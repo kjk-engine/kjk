@@ -113,7 +113,12 @@ and a `reason` (`campaign.md`, "A mod asks and the game decides").
 | `set_disguise(who, faction)` | `set_disguise(...)` | Others take a character for a member of this faction. |
 | `clear_disguise(who)` | `clear_disguise(...)` | The disguise ends. |
 | `create_faction(id, title, like)` | `create(...)` | Makes a faction while the game runs, for example a guild of players. It has the ranks and the rules of the record `like`. The id has to begin with `my_mod:faction/`. |
-| `remove_faction(faction)` | `remove(...)` | Removes a faction that this mod made. |
+| `remove_faction(faction)` | `remove(...)` | Removes a faction that this mod made. Its money disappears with it. |
+
+A faction that is removed leaves nothing behind. The money in its purse disappears. The same goes
+for the money that a waiting trade would pay to the faction or give back to it. A faction that a
+mod makes later with the same id begins without money. A mod that wants to keep the money moves
+it to another owner with a trade, and removes the faction when the trade was accepted.
 
 The save keeps all of this. A ship that flies to another server takes the memberships, the
 reputation and the marks of the characters on board with it.

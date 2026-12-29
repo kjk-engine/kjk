@@ -32,7 +32,7 @@ use crate::module::{Adjustments, Repute, Side, Standing, relation};
 use crate::script::factions::{
     Asked, FactionBook, FactionLedger, Mark, Present, Running, day_of, pair,
 };
-use crate::script::mods::{Refusal, refusals};
+use crate::script::mods::{HeldTrade, Refusal, refusals};
 
 /// What the area worked out last, so that it does nothing while nothing changes.
 #[derive(Resource, Default)]
@@ -1095,7 +1095,8 @@ fn leave(world: &mut World, who: SimId, faction: InternId) {
     }
 }
 
-/// A faction that a mod made disappears with everything that is known about it.
+/// A faction that a mod made disappears with everything that is known about it, and with its
+/// money. A later faction with the same id begins without any.
 fn remove(world: &mut World, faction: InternId, mod_id: &str) {
     let name = name_of(world, faction);
     let is_side = |own: &Running| own.agreement.sides.contains(&Owner::Faction(faction));
@@ -1114,6 +1115,21 @@ fn remove(world: &mut World, faction: InternId, mod_id: &str) {
     for (who, rank) in members {
         leave(world, who, faction);
         say_member(world, who, faction, (Some(rank), None), mod_id);
+    }
+    let mods = &mut world.resource_mut::<Scripts>().state.mods;
+    let is_its = |owner: Owner| owner == Owner::Faction(faction);
+    mods.money.retain(|purse, _| !is_its(purse.owner));
+    // What a trade that still waits would pay or give back to the faction is gone too.
+    let has_part = |held: &HeldTrade| {
+        let mut money = held.reserved.money.iter();
+        money.any(|(from, _)| is_its(from.owner))
+            || held.trade.legs.iter().any(|leg| leg.to.is_some_and(is_its))
+    };
+    for held in mods.trades.values_mut().filter(|held| has_part(held)) {
+        held.reserved.money.retain(|(from, _)| !is_its(from.owner));
+        for leg in &mut held.trade.legs {
+            leg.to = leg.to.filter(|to| !is_its(*to));
+        }
     }
     let ledger = ledger_mut(world);
     ledger.made.remove(&faction);

@@ -69,6 +69,7 @@ pub fn probes() -> Checks {
         ("a trade that ends in another area", late_in_another_area()),
         ("components in two areas", far_components()),
         ("a trade with a store that is away", store_away()),
+        ("the money of a removed faction", removed_faction()),
         ("a crate decides who fights whom", players_by_a_crate()),
         ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
@@ -2855,6 +2856,89 @@ fn store_away() -> Result<String, String> {
         ));
     }
     check(is_right, told.join(". "))
+}
+
+/// The money of a faction disappears with it. That goes for its purse and for what a trade that
+/// waits would pay or give back to it. The next faction with the same id begins without money.
+fn removed_faction() -> Result<String, String> {
+    let session = SessionRules {
+        approval_ms: Some(1_000),
+        ..SessionRules::default()
+    };
+    let config = WorldConfig::one_seat();
+    let watch = with_watch(shop()?)?;
+    let records = Arc::clone(watch.faction_records());
+    let mut game = Game::asking(config, session, |level| level.with_faction_records(records))?;
+    let player = game.players[0];
+    let guild = Owner::Faction(InternId::of(GUILD));
+    let create = || FactionRequest::Create {
+        id: GUILD.to_string(),
+        title: "Guild".to_string(),
+        like: WATCH,
+    };
+    let trade = |game: &Game, number, leg| {
+        game.ask(Request::Trade(Trade {
+            number,
+            actor: player,
+            legs: vec![leg],
+        }));
+    };
+    let (me, its) = (Some(Owner::Holder(player)), Some(guild));
+    let waiting = |game: &Game| -> Vec<u64> {
+        let trades = &game.world.script_state().mods.trades;
+        trades.keys().copied().collect()
+    };
+    let has = |game: &Game| (game.world.script_state().gold, game.money(guild));
+    game.ask(Request::Faction(create()));
+    game.steps(2);
+    trade(&game, 1, money(me, its, 100));
+    game.steps(2);
+    let answer = |number: u64, is_yes: bool| Action::AnswerTrade {
+        number,
+        refusal: (!is_yes).then(|| "banned".to_string()),
+    };
+    let first = *waiting(&game).first().ok_or("no trade waits")?;
+    game.step([(0, answer(first, true))]);
+    game.steps(2);
+    let rich = has(&game);
+    // The guild pays 30 credits. The player pays it 20 credits and then 5 credits.
+    trade(&game, 2, money(its, me, 30));
+    trade(&game, 3, money(me, its, 20));
+    trade(&game, 4, money(me, its, 5));
+    game.steps(2);
+    let numbers = waiting(&game);
+    let during = has(&game);
+    game.ask(Request::Faction(FactionRequest::Remove {
+        faction: InternId::of(GUILD),
+    }));
+    game.steps(2);
+    game.ask(Request::Faction(create()));
+    game.steps(2);
+    let anew = has(&game);
+    let [pays, takes, returns] = numbers[..] else {
+        return Err(format!("the trades {numbers:?} wait"));
+    };
+    game.step([
+        (0, answer(pays, false)),
+        (0, answer(takes, true)),
+        (0, answer(returns, false)),
+    ]);
+    game.steps(3);
+    let end = has(&game);
+    let heard: Vec<String> = (game.heard().into_iter())
+        .map(|(topic, _)| topic)
+        .filter(|topic| topic.starts_with("faction."))
+        .collect();
+    check(
+        rich == (900, 100)
+            && during == (875, 70)
+            && anew == (875, 0)
+            && end == (880, 0)
+            && heard == ["faction.created", "faction.removed", "faction.created"],
+        format!(
+            "The credits of the party and of the guild are {rich:?}, and {during:?} while three trades wait. With a new guild they are {anew:?}, and after the answers {end:?}. The mod heard {heard:?}."
+        ),
+    )
 }
 
 /// The groups 1 and 2 are enemies in every area that has a name.
