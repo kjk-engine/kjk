@@ -159,6 +159,11 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
 - The hidden edge of one layer comes through the layer above it. `lie_together` in `bind.py` gives the hidden edge the movement of the
   part above it, up to 2.5 cm below that part. This share runs out over 2 cm, so what can be seen keeps its own movement. It works on
   garments without loose cloth. Robes and tunics have `cinch` for the cloth below a belt, for the bones and for the sliders.
+- A long triangle of a smaller mesh lies across a joint and turns over when the joint bends. The simplifier in `light.py` keeps triangles where the weights of
+  the bones change. At the second and the third level it looks at the weights of each part alone (`patterns_of_parts`), so that small joints such as the toes count too.
+  A joint counts by how far its bones move apart in the clips (`places`), so that the twist of the forearm does not take triangles from other places.
+- The suit of an armor lies only 2 to 3 mm below a boot or below the top of a skirt, and in the middle mesh a corner of the one can cut through the other. `stay_inside` in `light.py`
+  follows the hidden places of the suit through the clips and moves them up to 5 mm inward where they would come through. They always stay above the skin. The test names this fault as inner layers.
 - A jacket or a vest hangs away from the body, and the long triangles of its light meshes cut into the shirt below when the back bends.
   `"bends": 3` on the part keeps about three times as many triangles where it bends, in the two smaller meshes. `"bends": [3, 1]` does so only
   in the first of them. `"below": 5` lets the suit lie 5 mm deeper below the part in the smallest mesh, where nobody sees it.

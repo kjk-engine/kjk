@@ -60,6 +60,50 @@ def patterns(weight, count: int = 14) -> np.ndarray:
     return (weight @ axes).astype("f4")
 
 
+def places(side: str, v, weight, bones: list, full: float = 0.04) -> np.ndarray:
+    """A place for each bone, so that two bones lie as far from each other as they matter to a joint: bones x numbers.
+
+    Two bones that move the points they share at least `full` metres apart in the clips lie as far apart as in a list with one number for each bone.
+    Bones that move less far apart lie closer together. The helper bones of the forearm share out its twist and move only 12 to 17 mm apart,
+    while the toes move 4 cm away from the foot and a thigh 35 cm away from the pelvis. The simplifier would otherwise turn its triangles
+    along the forearm for the sake of a twist that nobody sees, and a bracer came through the bands around it."""
+    from scipy.sparse.csgraph import shortest_path
+
+    import clips
+    import joints
+    import motion as mo
+    from common import GENDER
+
+    move = joints.place(clips.moves(side, 6), mo.motion(GENDER[side]).names, bones)
+    x, shared = np.c_[v, np.ones(len(v))], weight.T @ weight
+    far = np.zeros_like(shared)
+    for a, b in zip(*np.nonzero(np.tril(shared, -1) > 0.5)):
+        s = weight[:, a] * weight[:, b]
+        d = move[:, a] - move[:, b]
+        way = np.einsum("fij,jk,fik->f", d, (x * s[:, None]).T @ x / s.sum(), d)
+        far[a, b] = max(min(np.sqrt(np.quantile(way.clip(0), 0.95)) / full, 1.0), 1e-6)          # a 0 would mean that the two share no point
+    far = np.minimum(shortest_path(far, directed=False), 1.0)
+    middle = np.eye(len(far)) - 1 / len(far)
+    size, axes = np.linalg.eigh(-middle @ far**2 @ middle)          # twice the usual product, because the ones of a list lie the root of 2 apart
+    return axes * np.sqrt(size.clip(0))
+
+
+def patterns_of_parts(weight, part, count: int = 27) -> np.ndarray:
+    """The strongest patterns of each part of the garment. `part` tells the part of each point.
+
+    The newer bodies have 40 helper bones. 14 patterns of a whole garment then lose small joints. For the armor `m_m` they kept 4 % of the
+    weights of the toes, and 7 % of those of the thighs, on which its skirt hangs. The simplifier then laid long triangles over these joints, and they turned
+    over in a bent foot and in the skirt.
+    The parts share no points, so the same column may mean another pattern in each part. A part hangs on so few bones that `count` patterns
+    hold all of its joints. The library takes 32 numbers for each point, and five of them are the direction and the place in the texture."""
+    out = np.zeros((len(weight), count), "f4")
+    for k in np.unique(part):
+        i = np.nonzero(part == k)[0]
+        own = patterns(weight[i], count)
+        out[i, : own.shape[1]] = own
+    return out
+
+
 def library():
     """The simplifier, told what kinds of numbers it takes. The Python package forgets to say so for this function."""
     import ctypes as c
@@ -208,17 +252,15 @@ def make(name: str) -> dict:
     v = pressed(m, names, v, n)
     with np.load(BUILD / name / "bind.npz") as z:
         weight, bones = z["weight"].astype(float), [str(x) for x in z["bones"]]
-    bend = patterns(weight)
-    # The fingers are too small for the patterns of a whole garment, and so their joints get no triangles of their own. At the smaller
-    # levels, the fingers of a closed hand would then turn some triangles around, and these are holes in the game. So each glove has its own
-    # patterns, which count twice as much. "gloves": {"fingers": 1} in an outfit file would count them once, and 0 leaves them out.
-    outfit = pt.load(name)
-    closed, fingers = bend, (outfit.get("gloves") or {}).get("fingers", 2)
-    if fingers:
-        closed = bend.copy()
-        for k in [k for k, x in enumerate(names) if x.startswith("glove")]:
-            i = np.nonzero(point_part(m) == k)[0]
-            closed[i] = fingers * patterns(weight[i])
+    # The largest mesh has enough triangles for all joints, and the layout of the texture hangs on it. So it keeps the patterns of the whole garment.
+    bend, outfit = patterns(weight), pt.load(name)
+    # At the smaller levels each part has its own patterns (`patterns_of_parts`), and a joint counts by how far its bones move apart (`places`).
+    closed, fingers = patterns_of_parts(weight @ places(name[-1], v, weight, bones), point_part(m)), (outfit.get("gloves") or {}).get("fingers", 2)
+    # The joints of the fingers are small, but a triangle that turns around in a closed hand is a hole in the game. So all bones of a glove count the same,
+    # and they count twice as much. "gloves": {"fingers": 1} in an outfit file would count them once.
+    for k in [k for k, x in enumerate(names) if x.startswith("glove")]:
+        i = np.nonzero(point_part(m) == k)[0]
+        closed[i] = fingers * patterns_of_parts(weight[i], np.zeros(len(i)))
     # A jacket hangs away from the body. Its long triangles would cut into the shirt below when the back bends, so a part can ask for more
     # triangles there. "bends": 3 on a part lets its patterns count three times as much in the two smaller meshes, and [3, 1] does so only in
     # the first of them.
@@ -330,6 +372,8 @@ def make(name: str) -> dict:
             on, new = np.unique(b[k], return_inverse=True)
             levels[i] = a[on], new.reshape(-1, 3), c[on]
         piece = piece[good[0]]
+    else:
+        placed = stay_inside(name[-1], m, v, n, weight, bones, levels[1])
     # Only these points go down. The layout of the texture and the directions outward stay, so every painting still fits.
     placed = goes_below(m, v, placed, names, outfit["goes_below"], levels) if "goes_below" in outfit else placed
     split = sides(m, v, f, levels) if "merge" in m and (m["merge"] != np.arange(len(v))).any() else None
@@ -624,6 +668,124 @@ def off_skin(side: str, v, n, weight, bones: list, level, low, p, clear: float =
         out = np.maximum(out - push[same], low - most)
     say(f"  skin near the openings that comes through the smallest mesh: {counts[0]} of {len(p) * len(moves)} points in {len(moves)} poses before, {min(counts)} after")
     return best
+
+
+def outermost():
+    """A program that tells how far each place lies below the outermost of the triangles near it, or minus infinity where none lies above it.
+
+    It takes the points and their directions, the places as three points and their shares, and the triangles, where those of place `i` are the
+    ones from `first[i]` to `first[i + 1]`."""
+    import numba as nb
+
+    @nb.njit
+    def cross(ax, ay, az, bx, by, bz):
+        return ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+
+    @nb.njit
+    def mixed(x, h, u):
+        return u[0] * x[h[0], 0] + u[1] * x[h[1], 0] + u[2] * x[h[2], 0], u[0] * x[h[0], 1] + u[1] * x[h[1], 1] + u[2] * x[h[2], 1], u[0] * x[h[0], 2] + u[1] * x[h[1], 2] + u[2] * x[h[2], 2]
+
+    @nb.njit(parallel=True)
+    def run(y, way, places, one, near, first, back, far):
+        top = np.full(len(places), -np.inf)
+        for q in nb.prange(len(places)):
+            px, py, pz = mixed(y, places[q], one[q])
+            wx, wy, wz = mixed(way, places[q], one[q])
+            long = (wx * wx + wy * wy + wz * wz) ** 0.5
+            for j in range(first[q], first[q + 1]):
+                o, a, b = near[j, 0], near[j, 1], near[j, 2]
+                ox, oy, oz = y[o, 0], y[o, 1], y[o, 2]
+                ax, ay, az, bx, by, bz = y[a, 0] - ox, y[a, 1] - oy, y[a, 2] - oz, y[b, 0] - ox, y[b, 1] - oy, y[b, 2] - oz
+                tx, ty, tz = px - ox, py - oy, pz - oz
+                cx, cy, cz = cross(wx, wy, wz, bx, by, bz)
+                fx, fy, fz = cross(ax, ay, az, bx, by, bz)
+                flat = ax * cx + ay * cy + az * cz
+                # A triangle that the direction only grazes tells nothing.
+                if abs(flat) <= 0.3 * long * (fx * fx + fy * fy + fz * fz) ** 0.5:
+                    continue
+                rx, ry, rz = cross(tx, ty, tz, ax, ay, az)
+                s, t, d = (tx * cx + ty * cy + tz * cz) / flat, (wx * rx + wy * ry + wz * rz) / flat, long * (bx * rx + by * ry + bz * rz) / flat
+                if s >= 0 and t >= 0 and s + t <= 1 and -back < d < far and d > top[q]:
+                    top[q] = d
+        return top
+
+    return run
+
+
+def stay_inside(side: str, m, v, n, weight, bones: list, level, clear: float = 0.0005, most: float = 0.005, back: float = 0.012, far: float = 0.03) -> np.ndarray:
+    """The points `v` with the hidden places of the suit a little deeper, where the middle mesh would let the suit come through the parts on it.
+
+    The suit lies only 2 to 3 mm below a boot or below the top of a skirt. Both have triangles of up to 8 cm in the middle mesh, and they lie
+    differently. When the toes or the hip bend, a corner of the one cuts through the other. So the places of the suit that lie below another
+    part in the base pose are followed through every fourth frame of the clips. Where one of them comes closer to the outside than `clear` metres, the
+    corners of its triangle go inward, by up to `most` metres. Corners of triangles that can be seen, whole or in part, stay where they are.
+    A corner also stays `clear` metres above the skin, because the game still draws some of the skin below a skirt."""
+    import clips
+    import joints
+    import motion as mo
+    import onto_body
+    from common import GENDER
+
+    of, f, _ = level
+    ids, same = np.unique(of, return_inverse=True)
+    g, suit = same.reshape(-1)[f], point_part(m)[of[f[:, 0]]] < 0
+    a, b = g[suit], g[~suit]                                                  # the triangles of the suit, and those of all other parts
+    if not len(a) or not len(b):
+        return v
+    x, way = v[ids], n[ids]
+    # Six places in each triangle of the suit, three near its corners, and last the corners of all triangles.
+    share = np.r_[np.random.default_rng(1).dirichlet((1, 1, 1), 6), np.eye(3) * 0.9 + 0.1 / 3]
+    own = np.unique(a)
+    places, one = np.r_[np.repeat(a, len(share), 0), np.repeat(own[:, None], 3, 1)], np.r_[np.tile(share, (len(a), 1)), np.tile([1.0, 0, 0], (len(own), 1))]
+    mid = x[b].mean(1)
+    size = np.linalg.norm(x[b] - mid[:, None], axis=2).max(1)
+    close = core.B.cKDTree(np.einsum("qk,qkx->qx", one, x[places])).query_ball_point(mid, size + 0.02)
+    tri, at = np.repeat(np.arange(len(b)), [len(q) for q in close]), np.concatenate([np.asarray(q, int) for q in close])
+    run = outermost()
+
+    def pick(some):
+        """The places `some`, with the triangles near each of them."""
+        new = np.full(len(places), -1)
+        new[some] = np.arange(len(some))
+        k = np.nonzero(new[at] >= 0)[0]
+        k = k[np.argsort(new[at[k]], kind="stable")]
+        return places[some], one[some], b[tri[k]], np.searchsorted(new[at[k]], np.arange(len(some) + 1)), back, far
+
+    top = run(x, way, *pick(np.arange(len(places))))
+    can, room = np.zeros(len(ids)), np.zeros(len(ids))
+    can[own] = top[-len(own) :] > 0
+    can[a[(top[: -len(own)].reshape(len(a), -1) <= 0).any(1)]] = 0                # a corner of a triangle that can be seen in part stays too
+    room[own] = np.clip(onto_body.surface(side).closest(x[own], way[own], 0.1)[3] - clear, 0, most)
+    below = pick(np.nonzero(top[: -len(own)] > 0)[0])
+    names = mo.motion(GENDER[side]).names
+    moves = np.concatenate([np.tile(np.eye(3, 4), (1, len(names), 1, 1)), clips.moves(side, 4)])
+    cloth = np.einsum("pb,fbij->fpij", weight[ids], joints.place(moves, names, bones), optimize=True)
+    down, best, counts, left = np.zeros(len(ids)), np.zeros(len(ids)), [], np.arange(len(moves))
+    for _ in range(6):
+        x0, push, bad, still = x - way * down[:, None], np.zeros(len(ids)), 0, []
+        for k in left:
+            turned = np.einsum("pij,pj->pi", cloth[k][..., :3], way)
+            top = run(np.einsum("pij,pj->pi", cloth[k][..., :3], x0) + cloth[k][..., 3], turned, *below)
+            bad += int((np.isfinite(top) & (top < 0)).sum())
+            i = np.nonzero(np.isfinite(top) & (top < clear - 1e-4))[0]
+            if not len(i):
+                continue
+            still.append(k)
+            h, u = below[0][i], below[1][i]
+            # Each corner goes along its own direction. It helps as much as this direction leads away from the outside.
+            help_ = np.einsum("qkx,qx->qk", turned[h], core.unit(np.einsum("qk,qkx->qx", u, turned[h]))).clip(0) * u * can[h]
+            np.maximum.at(push, h.ravel(), ((clear - top[i])[:, None] * help_ / np.maximum((help_**2).sum(1, keepdims=True), 0.1)).ravel())
+        counts.append(bad)
+        if bad < min(counts[:-1], default=np.inf):
+            best = down.copy()
+        if not still or not push.any():
+            break
+        left, down = np.array(still), np.minimum(down + push, room)
+    say(f"  the suit comes through the parts on it: {counts[0]} of {len(below[0]) * len(moves)} places in {len(moves)} poses before, {min(counts)} after, "
+        f"and {(best > 1e-4).sum()} points lie up to {1000 * best.max():.1f} mm deeper")
+    out = v.copy()
+    out[ids] -= way * best[:, None]
+    return out
 
 
 def reach(mesh, q, way, far: float = 0.012):
