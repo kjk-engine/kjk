@@ -2,7 +2,8 @@
 
 The pictures of the head are painted from the front, so its lowest rows of polygons get stretched or hard-edged paint. This
 replaces the lowest 26 mm: the soft colour runs from the neck's own colour to the body's colour at the ring, and the fine
-grain comes from a clean part of the neck. The grain grows into the body's own grain, so the pores do not stop at the ring.
+grain comes from a clean part of the neck. The body's pictures are about five times coarser than the head's, so the finest
+relief fades out towards the ring. Without that the skin above the ring spreads a lamp's reflection and the skin below does not.
 """
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ SIZE = 4096
 FULL, GONE = 26.0, 42.0
 OWN = (36.0, 52.0)
 BINS = 360
+# The width of the body's relief in the game (`stage.SIZES`).
+BODY = 2048
 
 
 def places(gender: str) -> tuple[np.ndarray, np.ndarray]:
@@ -122,6 +125,20 @@ def look_up(table: np.ndarray, way: np.ndarray) -> np.ndarray:
 
 
 BORDER = 60  # texels around a patch that its blur reads
+
+
+def coarser(height: np.ndarray, corners: np.ndarray, uv: np.ndarray) -> float:
+    """How many texels of the head lie on the skin that one texel of the body covers. `corners` and `uv` are triangles of the body near the ring."""
+    up = np.hypot(*np.gradient(height))[(height > 2) & (height < FULL)]
+    skin = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    e, g = uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
+    drawn = np.abs(e[:, 0] * g[:, 1] - e[:, 1] * g[:, 0])
+    return float(np.median(1000 * np.sqrt(skin / np.maximum(drawn, 1e-12)) / BODY) / np.median(up))
+
+
+def as_coarse(fine: np.ndarray, wide: float) -> np.ndarray:
+    """What is left of a fine picture when each texel covers `wide` texels of it."""
+    return cv2.GaussianBlur(fine, (0, 0), 0.5 * wide).reshape(fine.shape)
 
 
 class Grain:
@@ -240,6 +257,18 @@ def clean(face: Path, out: Path, gender: str, factor=(1.0, 1.0, 1.0)) -> Path:
         a = np.concatenate([whole[: rows.start], np.clip(part + 0.5, 0, 255).astype(np.uint8), whole[rows.stop :]])
         open_.append(writer.submit(c.save_picture, out / f"face_{name}.png", a))
 
+    lod = np.load(c.WORK / "mhr_v122/lod1.npz")
+    b = c.body(gender)
+    corners = b["v"][b["f"][~b["head_faces"]]]
+    by_ring = np.linalg.norm(corners.mean(1) - b["v"][b["loop"]].mean(0), axis=1) < 0.09
+    corners, uv = corners[by_ring], lod["texcoords"][lod["texcoord_faces"]][~b["head_faces"]][by_ring]
+    wide = coarser(height, corners, uv)
+
+    def grown(a: np.ndarray) -> np.ndarray:
+        """The grain of the band. Towards the ring it loses what the body's coarser pictures cannot show."""
+        fine = grain.detail(a, 8)
+        return fine[band] * (1 - near) + as_coarse(fine, wide)[band] * near
+
     whole_normal, normal = load(face / "face_normal.png")
     whole, color = load(face / "face_color.png")
     grain = Grain(height, normal[..., 0], [color.mean(-1), load(face / "face_rough.png")[1][..., 0]])
@@ -248,26 +277,22 @@ def clean(face: Path, out: Path, gender: str, factor=(1.0, 1.0, 1.0)) -> Path:
     ring = ring_colours(gender, np.asarray(Image.open(body / "body_color.png").convert("RGB"))) * np.asarray(factor)
     flat = look_up(ring, w) * near + look_up(own(color), w) * (1 - near)
     jump = float(np.abs(own(color).mean(0) - ring.mean(0)).max())
-    color[band] = color[band] * (1 - new) + (flat + grain.detail(color, 8)[band]) * new
+    color[band] = color[band] * (1 - new) + (flat + grown(color)) * new
     write(whole, color, "color")
 
-    # The relief of the band is grain alone. It becomes as strong as the body's at the ring.
+    # The relief of the band is grain alone. At the ring it is as strong as the body's.
     bn = np.asarray(Image.open(body / "body_normal.png").convert("RGB")).astype(np.float32) if (body / "body_normal.png").is_file() else None
-    fine = grain.detail(normal, 8)[..., :2]
+    fine = coarse = grain.detail(normal, 8)[..., :2]
     much = 1.0
     if bn is not None:
-        lod = np.load(c.WORK / "mhr_v122/lod1.npz")
-        b = c.body(gender)
-        uv = lod["texcoords"][lod["texcoord_faces"]][~b["head_faces"]]
-        mid = b["v"][b["f"][~b["head_faces"]]].mean(1)
-        t = uv[np.linalg.norm(mid - b["v"][b["loop"]].mean(0), axis=1) < 0.09].reshape(-1, 2)
-        at = np.clip((t * bn.shape[0]).astype(int), 40, bn.shape[0] - 41)
-        there = np.concatenate([(lambda p: (p - cv2.GaussianBlur(p, (0, 0), 8)).reshape(-1, 3))(bn[y - 40 : y + 40, x - 40 : x + 40]) for x, y in at[::6]])
-        # The strength of the head's grain is measured over the whole picture, where most of it is empty.
-        strength = np.sqrt(float((fine.astype(np.float64) ** 2).sum()) / (2 * SIZE * SIZE))
-        much = float(np.clip(there[:, :2].std() / max(strength, 1e-3), 0.3, 3.0))
+        coarse = as_coarse(fine, wide)
+        # The body is read at the size it has in the game, and its waves are as long as those of the head's grain.
+        bn = cv2.resize(bn, (BODY, BODY), interpolation=cv2.INTER_AREA)
+        at = np.clip((uv.reshape(-1, 2) * BODY).astype(int), 40, BODY - 41)
+        there = np.concatenate([(lambda p: (p - cv2.GaussianBlur(p, (0, 0), 8 / wide)).reshape(-1, 3))(bn[y - 40 : y + 40, x - 40 : x + 40]) for x, y in at[::6]])
+        much = float(np.clip(there[:, :2].std() / max(float(coarse[band].std()), 1e-3), 0.2, 3.0))
     n = normal[band, :2] - 127.5
-    n = n * (1 - new) + fine[band] * (1 + (much - 1) * near) * new
+    n = n * (1 - new) + (fine[band] * (1 - near) + coarse[band] * much * near) * new
     z = np.sqrt(np.maximum(1 - (n / 127.5).__pow__(2).sum(1), 0.01))
     normal[band] = np.c_[n + 127.5, z * 127.5 + 127.5]
     write(whole_normal, normal, "normal")
@@ -276,13 +301,13 @@ def clean(face: Path, out: Path, gender: str, factor=(1.0, 1.0, 1.0)) -> Path:
         whole, a = (x[..., :1] for x in load(face / f"face_{name}.png"))
         r = ring_colours(gender, rm[..., channel])
         flat = look_up(r, w) * near + look_up(own(a), w) * (1 - near)
-        a[band] = a[band] * (1 - new) + (flat + grain.detail(a, 8)[band]) * new
+        a[band] = a[band] * (1 - new) + (flat + grown(a)) * new
         write(whole, a, name)
     for w in open_:
         w.result()
     writer.shutdown()
     note.write_text(mark, encoding="utf8")
-    print(f"{face.name}: neck cleaned, patch at {grain.x} {grain.y}, body grain {much:.2f} times the head's, colours were {jump:.1f} steps apart", flush=True)
+    print(f"{face.name}: neck cleaned, patch at {grain.x} {grain.y}, body {wide:.1f} times coarser, coarse grain of the body {much:.2f} times the head's, colours were {jump:.1f} steps apart", flush=True)
     return out
 
 
