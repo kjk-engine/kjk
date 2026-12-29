@@ -6,7 +6,7 @@
  "side": "f",
  "largest": 34700, "only_colours": [],
  "texture": "pfbi01",
- "cut": {"armhole": ["tunic"], "sewn": ["tunic"], "turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}, "thread": "dye", "calm": 9},
+ "cut": {"armhole": ["tunic"], "sewn": ["tunic"], "turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}, "thread": "dye", "calm": 9, "dense": {"skirt/inside": [2.2, 90, 270]}},
  "looks": [{"name": "k1_01",
    "label": "Red",
    "items": [["k1", 1]],

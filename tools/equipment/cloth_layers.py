@@ -1942,7 +1942,8 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     m = pile.out()
     if "seams" in layers["tunic"]:
         # Each panel of the cut has its own direction of the weave. 0 to 3 are the fronts and the back, see `Tunic.sewn`, 4 and 5 the sleeves,
-        # 6 the right and 7 the left panel of the skirt. All other parts have -1. There is one number for each triangle.
+        # 10 to 15 the right and 16 to 21 the left panel of the skirt. Each of these goes around the hips and cannot be laid flat, so it has six
+        # upright strips of 60 degrees, with the first one in front. All other parts have -1. There is one number for each triangle.
         kind = np.array([str(n).split("_")[0] for n in m["names"]])[m["part"]]
         mid = m["source"] * ([-1, 1, 1] if flip else 1)
         if "seam_calm" in layers["tunic"]:
@@ -1951,8 +1952,11 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         mid = mid[m["f"]].mean(1)
         cut = np.full(len(mid), -1)
         cut[kind == "tunic"] = tun.lines(mid[kind == "tunic"])[0]
-        for tag, k in (("skirt_r", 6), ("skirt_l", 7)):
-            cut[np.isin(m["part"], np.nonzero(m["names"] == tag)[0])] = k
+        hips = np.median(mid[kind == "skirt", 2]) if (kind == "skirt").any() else 0.0
+        strip = np.floor(np.degrees(np.arctan2(mid[:, 0], mid[:, 2] - hips)) / 60 + 0.5).astype(int) % 6
+        for tag, k in (("skirt_r", 10), ("skirt_l", 16)):
+            on = np.isin(m["part"], np.nonzero(m["names"] == tag)[0])
+            cut[on] = k + strip[on]
         m["panel"] = cut.astype(np.int8)
     say(f"{name}: {len(pile.rows)} parts, {len(m['f'])} triangles, {time.time() - t0:.0f} s")
     return m

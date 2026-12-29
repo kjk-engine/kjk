@@ -13,7 +13,10 @@ turned that way. An outfit file can ask for it with the field "cut". Garments wi
           It is for layers with panels of their own. The groove in their shape runs along the triangles of the fine mesh and looks torn from near.
 `turn`    names the parts whose threads follow the cut. They run upright on the trunk and along the limb on arms and legs, and the number turns
           them from there, in degrees. "/front", "/back", "/sleeve" and "/leg" name one panel of a layer. "suit" is the suit itself.
-`dense`   gives a part more dots of the texture. The number says how many times more along each side.
+`dense`   gives a part more dots of the texture. The number says how many times more along each side. "/inside" names the inner side of a part
+          alone. Inner sides get 0.45 times the dots of the outer side (`light.DENSITY`), so {"skirt/inside": 2.2} makes both equally fine.
+          All parts share one texture, so only an inner side that one sees is worth it. {"skirt/inside": [2.2, 90, 270]} takes only the back
+          half: the two angles go around the body, with 0 in front, 90 at the character's left and 180 behind.
 
 `parts.npz` can hold panels of its own, from the shape of the garment: `panel` has a number for each triangle of the fine mesh, or -1. They go
 before `armhole`. The threads of such a panel run upright, or along the limb when most of the panel lies on an arm or a leg. The field
@@ -94,6 +97,11 @@ def ways(side: str, lab, count: int) -> np.ndarray:
     return out
 
 
+def inside(label) -> np.ndarray:
+    """Which triangles lie on the inner side of their part. `light.labels` adds 1 for it to cloth that is cut like the suit, and 2 to other parts."""
+    return np.where(label >= 10000, label % 2, (label >= 100) * (label % 4 // 2)) == 1
+
+
 def panels(outfit: dict, m: dict, v, f, of, names: list, side: str, label, dens):
     """The labels and the density of the triangles `f` with the cut, and the direction of the threads for each one (0 where it has none)."""
     from scipy.spatial.transform import Rotation
@@ -111,6 +119,14 @@ def panels(outfit: dict, m: dict, v, f, of, names: list, side: str, label, dens)
         times = cut.get("dense", {}).get(short(name))
         if times:
             dens[on] *= times
+        within = cut.get("dense", {}).get(short(name) + "/inside")
+        if within:
+            times, *arc = np.atleast_1d(within)
+            i = on[inside(label[on])]
+            if arc:
+                around = np.degrees(np.arctan2(c[i, 0], c[i, 2] - np.median(c[on, 2]))) % 360
+                i = i[(around > arc[0]) & (around < arc[1])]
+            dens[i] *= times
         cloth = k >= 0 and 10000 + 100 * k <= label[on].min() and label[on].max() < 10100 + 100 * k
         lab = (label[on] - 10000 - 100 * k) // 2 if cloth else np.where(label[on] >= 100, 0, label[on])
         if cloth and name in cut.get("armhole", ()):
@@ -133,7 +149,8 @@ def panels(outfit: dict, m: dict, v, f, of, names: list, side: str, label, dens)
         lab = np.where(label[on] >= 10000, (label[on] % 100) // 2, 0)
         for k in np.unique(own):
             lab[own == k] = np.bincount(lab[own == k]).argmax()
-        label[on] = 1000000 + 4 * own + label[on] % 2
+        # Without its mark the inner side would share a piece of the texture with the outer one. Such a piece is closed and cannot be laid flat.
+        label[on] = 1000000 + 4 * own + inside(label[on])
         way[on] = m["panel_way"][own] if "panel_way" in m else ways(side, lab, len(on))
     return label, dens, way
 
