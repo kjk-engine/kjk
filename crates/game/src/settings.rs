@@ -4315,6 +4315,9 @@ impl Settings {
         settings.apply(PAD_PRESET, name);
         let mut bound = settings.pad_bindings();
         let live = settings.pad_set();
+        // Another mode's stay as the player has them, whatever preset this is.
+        let own = format!("{MODPAD_PREFIX}{live}.");
+        bound.retain(|name, _| preset_holds(name, Some(&own)));
         for (key, default) in (settings.pad_sets.iter())
             .filter(|set| set.id == live)
             .flat_map(|set| &set.own)

@@ -280,6 +280,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
         sim_modes: Vec::new(),
         component_lifetimes: Default::default(),
         control_sets: Vec::new(),
+        mode_presets: Vec::new(),
         component_places: Default::default(),
     };
 

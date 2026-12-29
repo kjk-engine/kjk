@@ -1198,7 +1198,7 @@ fn check_single_mod(
     };
     warnings.extend(manifest.long_control_names());
     warnings.extend(manifest.controls_unsaid());
-    warnings.extend(crate::gui_pad_monkey::preset_mistakes(&manifest));
+    warnings.extend(preset_mistakes(&manifest));
     let installs = InstallChecks {
         scripts: &scripts,
         ja: &ja_check,
@@ -3126,4 +3126,21 @@ pub fn parse_mod_args(args: &[&str]) -> Result<ModCommand, String> {
     ModCli::try_parse_from(args)
         .map(|parsed| parsed.cmd)
         .map_err(|err| err.to_string())
+}
+
+/// What `kjk mod check` says of the presets a mod has for the game's own modes
+/// (`control_share::mistakes`).
+fn preset_mistakes(manifest: &record::ModManifest) -> Vec<String> {
+    let given = (manifest.controls.iter()).flat_map(|controls| &controls.presets);
+    if given.filter(|preset| !preset.mode.is_empty()).count() == 0 {
+        return Vec::new();
+    }
+    let mut inputs = session::mod_hooks::ModInputs::default();
+    inputs.merge_combat_modes(
+        &crate::builtin_combat_modes(),
+        // KOTOR 2's Classic has every control KOTOR's has.
+        manifest.any_game || manifest.game == Game::Kotor2,
+    );
+    let sets = kjk_game::combat_modes::builtin_pad_sets(&inputs, &[]);
+    kjk_game::control_share::mistakes(manifest, &sets)
 }

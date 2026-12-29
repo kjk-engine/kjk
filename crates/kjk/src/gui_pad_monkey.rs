@@ -1060,23 +1060,6 @@ fn titles() -> Vec<ui::vm::CombatModeView> {
         .collect()
 }
 
-/// What `kjk mod check` says of the presets a mod has for the game's own modes
-/// (`control_share::mistakes`).
-pub fn preset_mistakes(manifest: &record::ModManifest) -> Vec<String> {
-    let given = (manifest.controls.iter()).flat_map(|controls| &controls.presets);
-    if given.filter(|preset| !preset.mode.is_empty()).count() == 0 {
-        return Vec::new();
-    }
-    let mut inputs = session::mod_hooks::ModInputs::default();
-    inputs.merge_combat_modes(
-        &crate::builtin_combat_modes(),
-        // KOTOR 2's Classic has every control KOTOR's has.
-        manifest.any_game || manifest.game == Game::Kotor2,
-    );
-    let sets = kjk_game::combat_modes::builtin_pad_sets(&inputs, &titles());
-    kjk_game::control_share::mistakes(manifest, &sets)
-}
-
 /// Adds to `inputs` a mod's combat mode with controls of its own: actions on
 /// several buttons, on others with a gun, on a hold and on the chord modifier,
 /// names, sections and a preset, built on the game's controls.
