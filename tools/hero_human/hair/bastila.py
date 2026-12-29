@@ -352,9 +352,10 @@ def laid(hair, p, high, turns=6):
     return p+n*np.maximum(high-d, 0)[:, None], n
 
 
-# Thin strands leave the hair over her left eye, cross the forehead and end in the hair of her right temple. Sideways and up, from the root to the tip.
-ACROSS = [[(37,88),(31,76),(21,65.5),(5,56.5),(-14,49.5),(-34,43),(-52,35),(-66,24),(-75,11)],
-          [(41,85),(35,72.5),(26,60.5),(11,49),(-8,40.5),(-28,33),(-46,23.5),(-61,10),(-72,-8)]]
+# Two thin strands leave the hair over her left eye and end in the hair of her right temple. The first lies on the hairline and covers it. The second
+# crosses the bare skin close under the first. Sideways and up, from the root to the tip.
+ACROSS = [[(42,82),(31,76),(18,71.5),(3,68),(-13,64.5),(-29,60),(-44,53),(-56,44),(-65,32),(-72,17)],
+          [(43,80),(37,69),(27,61.5),(11,56.5),(-8,52),(-26,47),(-42,40),(-55,31),(-65,19),(-72,6)]]
 
 
 def across(hair, s, rng):
@@ -365,20 +366,25 @@ def across(hair, s, rng):
         way = np.array([(x, y, 104-.0085*x*x) for x, y in points], float)
         base = layers.even(way, m)
         # Width, card, part, how far it strays, how much of the way it goes. The first card of each is closed, so that the skin does not show through the strand.
-        plan = [(8.5,'free3',0,0,1.),(6.5,'lock0',1,.5,.95),(6,'lock1',1,1.3,1.),(4,'fly2',1,2.6,.95)] if j == 0 else \
-               [(7.0,'free4',0,0,.97),(5.0,'lock0',1,.6,1.),(4,'fly3',1,2.4,1.)]
+        plan = [(10.5,'free3',0,0,1.),(8,'lock0',1,1.2,.97),(7,'lock1',1,-1.6,1.),(5,'fly2',1,2.8,.95)] if j == 0 else \
+               [(7.5,'free4',0,0,1.),(5.0,'lock0',1,.6,.97),(4,'fly3',1,2.2,1.)]
         for i, (width, card, part, stray, share) in enumerate(plan):
             p = np.stack([np.interp(k*share, k, x) for x in base.T], 1)
-            p[:,1] += stray*layers.blend(m, 3, rng, .9)*ramp(.05, .3, k)+.8*rng.normal()*(i > 0)
-            # The strand bows off the forehead, and its shadow falls on the skin.
-            high = 1.6+.25*i+(2.6+.5*j)*np.sin(np.pi*np.clip(k*1.05, 0, 1))**1.2
+            p[:, 1] += stray*layers.blend(m, 3, rng, .9)*ramp(.05, .3, k)+.8*rng.normal()*(i > 0)
+            # The second strand bows off the forehead, and its shadow falls on the skin.
+            high = 1.6+.25*i+(.6 if j == 0 else 3.1)*np.sin(np.pi*np.clip(k*1.05, 0, 1))**1.2
             p, n = laid(hair, p, high)
-            # Its root lies on the hair, and its tip runs into the hair of the temple.
-            p, top, over = rest(s, p, 1.7+.25*i, np.maximum(ramp(.30, .16, k), ramp(.80, .92, k)))
+            # The roots come out from under the hair. Then the strand on the hairline lies on the hair all the way, and the other one leaves it for the skin
+            # and meets it again at the temple.
+            lies = ramp(0, .12, k)*(1 if j == 0 else np.maximum(ramp(.30, .16, k), ramp(.80, .92, k)))
+            p, top, over = rest(s, p, 1.7+.25*i, lies)
             p = smooth(p, 1.)
-            # The light comes from above, and the original's strands are dark. So the strand takes its light as if it faced a little downwards.
-            layers.ribbon(hair, p, np.cross(np.gradient(p, axis=0), n), unit(n+np.array([0,-.9,0])), width*(.55+.45*ramp(0, .15, k))*(1-.72*k**2), card, part=part, curl=.10, strand=(.12, .95), flip=i%2 == 1,
-                          span=(.08, .62) if i < 3 else (0, 1))  # the darker upper part of the cards, because the light falls on it as on the bare forehead
+            if j == 0:
+                n = unit(n+top)
+            # The light comes from above, and the original's strand on the skin is dark. So the strands take their light as if they faced downwards, the second one more.
+            # The cards show their darker upper part.
+            layers.ribbon(hair, p, np.cross(np.gradient(p, axis=0), n), unit(n+np.array([0,-.3 if j == 0 else -.9,0])), width*(.55+.45*ramp(0, .15, k))*(1-.72*k**2), card,
+                          part=part, curl=.10, strand=(.12, .95), flip=i%2 == 1, span=(.08, .62) if i < 3 else (0, 1))
 
 
 # Pointed strands that hang from the hairline beside her left eye. The first number is the width at the root.
