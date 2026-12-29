@@ -765,6 +765,19 @@ pub fn box_at(
         .unwrap_or(0)
 }
 
+/// The frame of a bar of words over play (`Painter::bar`): KOTOR's own of its
+/// Cancel Combat button.
+const BAR_CORNER: &str = "uibit_brdr_16bct";
+const BAR_EDGE: &str = "uibit_brdr_16bet";
+/// The room its rounded ends take, of its height.
+const BAR_END: f32 = 0.2;
+
+/// How tall a bar for words `tall` stands: an even number of pixels, as its
+/// frame's halves meet at its middle.
+fn bar_tall(tall: f32) -> f32 {
+    (tall / 2.0).ceil() * 2.0
+}
+
 /// The follow line's words (`Painter::follow_prompt`), and the room
 /// between its three parts (layout pixels, at a 600-high window).
 const FOLLOWING: &[u8] = b"Following: ";
@@ -1765,12 +1778,41 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// A bar of words over play at `rect` (`bar_tall` tall), in the frame of
+    /// KOTOR's own Cancel Combat button (`BTN_CLEARALL`) and in the interface's
+    /// colour.
+    fn bar(&mut self, rect: [f32; 4], out: &mut DrawList) {
+        let [l, t, w, h] = rect;
+        let (d, tint) = (h / 2.0, rgba(self.palette.base, 1.0));
+        let (Some(edge), Some(corner)) = (
+            self.texture(self.source, BAR_EDGE),
+            self.texture(self.source, BAR_CORNER),
+        ) else {
+            out.quads.push(Quad::solid(rect, [0.0, 0.0, 0.0, 0.6]));
+            return;
+        };
+        let (inner, right, low) = (w - 2.0 * d, l + w - d, t + d);
+        for (id, at, uv) in [
+            (edge, [l + d, t, inner, d], [0.0, 0.0, 1.0, 1.0]),
+            (edge, [l + d, low, inner, d], [0.0, 1.0, 1.0, 0.0]),
+            (corner, [l, t, d, d], [0.0, 0.0, 1.0, 1.0]),
+            (corner, [right, t, d, d], [1.0, 0.0, 0.0, 1.0]),
+            (corner, [l, low, d, d], [0.0, 1.0, 1.0, 0.0]),
+            (corner, [right, low, d, d], [1.0, 1.0, 0.0, 0.0]),
+        ] {
+            out.quads.push(Quad {
+                uv,
+                ..Quad::image(at, id, tint)
+            });
+        }
+    }
+
     /// A long hold under way in play (`vm::LongHoldView`), centred across
     /// at `centre` in a frame `scale` times the hint bar's size: the
     /// chord's buttons as `kind`'s pad draws them, a ring round the last
     /// (the button held) filled as far as `progress`, as the hint bar's
     /// ring of a hold of Y (`ring`), and the action's `words` after them,
-    /// on a dark plate.
+    /// on a bar (`bar`).
     pub fn long_hold(
         &mut self,
         (kind, buttons): (&str, &[String]),
@@ -1796,15 +1838,17 @@ impl<'a> Painter<'a> {
         // Room for the ring round the last picture, on each side.
         let reach = (RING_OUT + RING_WIDTH) * scale + 2.0;
         let shown: f32 = pictures.iter().map(|(_, wide)| wide + gap).sum::<f32>() + reach + wide;
-        let tall = icon.max(font.line_height().ceil()) + 2.0 * reach;
+        let tall = bar_tall(icon.max(font.line_height().ceil()) + 2.0 * reach);
+        // In from the frame's rounded ends (`bar`).
+        let inset = reach + gap + tall * BAR_END;
         let plate = [
-            centre[0] - shown / 2.0 - reach - gap,
+            centre[0] - shown / 2.0 - inset,
             centre[1] - tall / 2.0,
-            shown + 2.0 * (reach + gap),
+            shown + 2.0 * inset,
             tall,
         ];
-        out.quads.push(Quad::solid(plate, [0.0, 0.0, 0.0, 0.6]));
-        let mut x = plate[0] + reach + gap;
+        self.bar(plate, out);
+        let mut x = plate[0] + inset;
         let last = pictures.len().saturating_sub(1);
         for (at, (id, wide)) in pictures.iter().enumerate() {
             let rect = [x, centre[1] - icon / 2.0, *wide, icon];
@@ -1827,7 +1871,7 @@ impl<'a> Painter<'a> {
     }
 
     /// A watching seat's follow line (`vm::FollowPromptView`), centred on
-    /// `centre` on a dark plate: each side's buttons (pictures of the pad's
+    /// `centre` on a bar (`bar`): each side's buttons (pictures of the pad's
     /// `kind`) or key, and between them "Following: <name>". A side with
     /// nothing bound is left out. A side just pressed is drawn larger and
     /// lit, its pictures and its words light (`press_light`), easing back (`FollowSide::pressed`),
@@ -1907,18 +1951,19 @@ impl<'a> Painter<'a> {
             .collect();
         let shown: f32 = groups.iter().map(|pieces| wide(pieces)).sum::<f32>()
             + apart * groups.len().saturating_sub(1) as f32;
-        let tall = icon.max(font.line_height().ceil()) + 2.0 * gap;
+        let tall = bar_tall(icon.max(font.line_height().ceil()) + 2.0 * gap);
+        let inset = 2.0 * gap + tall * BAR_END;
         let plate = [
-            centre[0] - shown / 2.0 - 2.0 * gap,
+            centre[0] - shown / 2.0 - inset,
             centre[1] - tall / 2.0,
-            shown + 4.0 * gap,
+            shown + 2.0 * inset,
             tall,
         ];
-        out.quads.push(Quad::solid(plate, [0.0, 0.0, 0.0, 0.6]));
+        self.bar(plate, out);
         let base = self.palette.base;
         let light = press_light(base);
         let tall_words = font.line_height().ceil();
-        let mut x = plate[0] + 2.0 * gap;
+        let mut x = plate[0] + inset;
         for pieces in &groups {
             for piece in pieces {
                 match piece {

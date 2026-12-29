@@ -372,9 +372,18 @@ pub(crate) fn event_at(
 }
 
 /// How far down the screen a long hold's ring stands (`Hud::layer`), of
-/// the HUD's height: over the crosshair, clear of the character and the
-/// target block.
-const LONG_HOLD_DOWN: f32 = 0.4;
+/// the HUD's height: Quick load's, in the middle of the screen and in the way
+/// on purpose. A load by a slip costs progress, so its ring must be seen.
+const LONG_HOLD_DOWN: f32 = 0.5;
+/// How far down the ring of a low one stands (`LongHoldView::low`, Switch
+/// combat mode's): over the character's legs, clear of the aim, the pause
+/// banner and the target block. Over Classic's combat queue while that shows
+/// (`hud::queue_top`).
+const LOW_HOLD_DOWN: f32 = 0.88;
+/// Its size beside the other's.
+const LOW_HOLD_SIZE: f32 = 0.85;
+/// The room between its middle and the queue under it, of the HUD's height.
+const LOW_HOLD_ROOM: f32 = 0.04;
 /// How far down the window the follow line of a watching seat sits
 /// (`ViewModel::follow_prompt`): its middle, under the screen's middle and
 /// over the HUD's bottom row.
@@ -1093,19 +1102,29 @@ impl Hud {
                 &mut out,
             );
         }
-        // A long hold under way on a pad (Quick load's): its ring under
-        // the middle of the screen, over the HUD as kept.
+        // A long hold under way on a pad (Quick load's, Switch combat
+        // mode's): its ring, over the HUD as kept.
         if !banner
             && let Some(held) = vm.long_hold.as_ref()
+            && let Some(placed) = self.gui(frame.assets, vm, window)
             && let Some((gui, source, _)) = self.layout()
         {
             let frame_at = hud::fitted(gui, window);
             let (wide, tall) = (frame_at.0 as f32, frame_at.1 as f32);
             let source = *source;
+            let scale = (tall / 600.0).max(1.0);
+            let (down, scale) = if held.low {
+                let over = hud::queue_top(&placed.gui, vm).map_or(1.0, |top| {
+                    top as f32 / placed.gui.extent.height.max(1) as f32 - LOW_HOLD_ROOM
+                });
+                (LOW_HOLD_DOWN.min(over), scale * LOW_HOLD_SIZE)
+            } else {
+                (LONG_HOLD_DOWN, scale)
+            };
             frame.painter(source).long_hold(
                 (&vm.pad_kind, &held.buttons),
                 (&held.words, held.progress),
-                ([wide / 2.0, tall * LONG_HOLD_DOWN], (tall / 600.0).max(1.0)),
+                ([wide / 2.0, tall * down], scale),
                 &mut out,
             );
         }

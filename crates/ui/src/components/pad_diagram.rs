@@ -1777,7 +1777,7 @@ fn full_size(
     None
 }
 
-/// `words` with a mode's slot by what it is for alone: "LB: Bar Slot 2
+/// `words` with a mode's slot by what it is for alone: "LB: Bar slot 2
 /// (Medpac)" as "LB: Medpac". Any other words as they are.
 fn slot_short(words: &[u8]) -> Vec<u8> {
     let text = fmt_odyssey::code_page(words);
@@ -1785,7 +1785,7 @@ fn slot_short(words: &[u8]) -> Vec<u8> {
         let (named, does) = text.strip_suffix(')')?.rsplit_once(" (")?;
         let at = named.rfind(": ").map_or(0, |colon| colon + 2);
         let slot = &named[at..];
-        (slot.ends_with(" Target Action") || slot.starts_with("Bar Slot "))
+        (slot.ends_with(" target action") || slot.starts_with("Bar slot "))
             .then(|| format!("{}{does}", &named[..at]))
     };
     short().map_or_else(
@@ -2466,7 +2466,7 @@ fn planned(
     // wider than another, and the two columns end level. Where a column
     // has not the room for that, it stays as stacked.
     let bottom = block_top + block;
-    for (_, column, _, tops, heights) in laid_out.iter_mut() {
+    for (_, column, ends, tops, heights) in laid_out.iter_mut() {
         let from = (column.iter())
             .position(|(spot, ..)| matches!(spot.button, "LeftTrigger" | "RightTrigger"))
             .unwrap_or(0);
@@ -2483,6 +2483,39 @@ fn planned(
         for at in from..tops.len() {
             tops[at] = top;
             top += heights[at] + gap;
+        }
+        // A slanting leader (`Drawing::slants`) under the bumper's ends
+        // clear of the bend in the bumper's, or it would take its path's
+        // level way instead (`unbent`): its words a little lower, and those
+        // under them evenly in the room left.
+        let slanting = from + 1;
+        let bumper = column[from].0;
+        if matches!(bumper.button, "LeftTrigger" | "RightTrigger")
+            && drawing.slants.contains(&column[slanting].0.button)
+        {
+            let bend = at(middle(bumper, drawing))[1];
+            // Low enough too that the slant passes under the outer end of the
+            // bumper itself, with a leader's room (`seg_blocked`).
+            let start = at(middle(column[slanting].0, drawing));
+            let [l, t, _, b] = bumper.part;
+            let corner = at([l - BUTTON_CLEAR, t + (b - t) * BUMPER_SEEN + BUTTON_CLEAR]);
+            let along = (start[0] - corner[0]) / (start[0] - ends[slanting][0]);
+            let under = if along > 0.0 && along < 1.0 {
+                start[1] - (start[1] - corner[1]) / along + 1.0
+            } else {
+                bend
+            };
+            let lowered = (bend + line * SLANT_UNDER).max(under) - line / 2.0;
+            let words: f32 = heights[slanting..].iter().sum();
+            let gaps = count - 2;
+            let gap = (bottom - lowered - words) / gaps.max(1) as f32;
+            if tops[slanting] < lowered && gap >= stand.between {
+                let mut top = lowered;
+                for at in slanting..tops.len() {
+                    tops[at] = top;
+                    top += heights[at] + gap;
+                }
+            }
         }
     }
     for (side, column, ends, tops, _) in laid_out {
@@ -3891,6 +3924,10 @@ fn unbent(labels: &mut [Label], arounds: &[(usize, Vec<[f32; 2]>)]) {
         }
     }
 }
+
+/// How far under the bend of the bumper's leader a slanting one ends, in
+/// lines of words (`planned`).
+const SLANT_UNDER: f32 = 0.8;
 
 /// How far across a leader's slant by its words reaches at most, in
 /// lines of words.

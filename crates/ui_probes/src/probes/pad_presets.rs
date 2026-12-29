@@ -5872,9 +5872,8 @@ pub(super) fn default_names_mode() -> Vec<Check> {
     )]
 }
 
-/// Co-op ready gives its line on a callout and its row in the panel to another
-/// action on its button, and has them alone, without Accept a join request, where
-/// there is none.
+/// Co-op ready and Accept a join request have no line on a callout, beside another
+/// action or alone.
 pub(super) fn ready_gives_way() -> Vec<Check> {
     let words = |setup: &str| {
         let mut vm = view("default");
@@ -5899,7 +5898,7 @@ pub(super) fn ready_gives_way() -> Vec<Check> {
     let good = beside.contains("Action bar setup")
         && !beside.contains("ready")
         && !beside.contains("Accept")
-        && alone.contains("Co-op ready")
+        && !alone.contains("ready")
         && !alone.contains("Accept")
         && !alone.contains(" or ");
     let said = format!("beside it {beside:?}, alone {alone:?}");
@@ -6270,11 +6269,11 @@ pub(super) fn named_after_save() -> Vec<Check> {
 /// drawing, and the words never smaller than with the short names.
 pub(super) fn slot_names_together() -> Vec<Check> {
     const SLOTS: [(&str, bool, &str, &str); 5] = [
-        ("RightTrigger2", false, "Left Target Action", "Attack"),
-        ("LeftTrigger2", false, "Middle Target Action", "Force Power"),
-        ("RightTrigger", false, "Right Target Action", "Grenade"),
-        ("South", true, "Bar Slot 1", "Self Power"),
-        ("East", true, "Bar Slot 2", "Medpac"),
+        ("RightTrigger2", false, "Left target action", "Attack"),
+        ("LeftTrigger2", false, "Middle target action", "Force power"),
+        ("RightTrigger", false, "Right target action", "Grenade"),
+        ("South", true, "Bar slot 1", "Self power"),
+        ("East", true, "Bar slot 2", "Medpac"),
     ];
     let vm = view("default");
     let with = |whole: bool| {
@@ -6325,7 +6324,7 @@ pub(super) fn slot_names_together() -> Vec<Check> {
                 .map(|piece| String::from_utf8_lossy(&piece.words).into_owned())
                 .collect();
             let long = (drawn.iter())
-                .filter(|words| words.contains(" Target Action") || words.contains("Bar Slot "))
+                .filter(|words| words.contains(" target action") || words.contains("Bar slot "))
                 .count();
             let all = (drawn.iter())
                 .filter(|words| SLOTS.iter().any(|(.., does)| words.contains(does)))

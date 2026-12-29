@@ -132,6 +132,18 @@ pub fn classic_combat_shown(vm: &ViewModel) -> bool {
         .is_some_and(crate::bus::BusValue::as_bool)
 }
 
+/// The top of KOTOR's combat queue in `gui` (as placed, `place`), while it
+/// shows.
+pub fn queue_top(gui: &Gui, vm: &ViewModel) -> Option<i32> {
+    (gui.controls.iter())
+        .filter(|control| {
+            (CLASSIC_COMBAT_QUEUE.iter()).any(|prefix| control.tag.starts_with(prefix))
+                && !state(control, vm).hidden
+        })
+        .map(|control| control.extent.top)
+        .min()
+}
+
 /// The combat message and its backing. In a switchable combat mode they show
 /// while the game is paused, as KOTOR's pause banner does, or whenever a mod
 /// binds them.

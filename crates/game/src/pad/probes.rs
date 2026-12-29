@@ -561,7 +561,7 @@ fn wheel_steps_rebound() -> Result<String, String> {
         vec![(total as i8, frames.iter().any(|frame| frame.1), false)],
         &[(1, false, false)],
     );
-    // Follow and Next form, on that chord by default, moved off it, so that
+    // Follow and Next Form, on that chord by default, moved off it, so that
     // the next interaction comes through the block there.
     let chorded = || {
         vec![
@@ -2217,7 +2217,7 @@ fn remapped_modifier() -> Result<String, String> {
     world.button(pad, Rt, false);
     world.button(pad, Lb, false);
 
-    // 5. LT+DPadRight is Next form, the modifier's chord moving with it
+    // 5. LT+DPadRight is Next Form, the modifier's chord moving with it
     // (layout 21), and cycles nothing; wheel badges show X and B.
     world.button(pad, Lt, true);
     world.button(pad, DPadRight, true);
@@ -2303,7 +2303,7 @@ fn remapped_modifier() -> Result<String, String> {
 /// Through bevy's own pad messages and play's reading of them (`sample`): the
 /// D-pad's right alone moves the target's chosen action on, and its left
 /// alone moves it back, the same on every object. With LB held the D-pad's
-/// right moves it not: LB with it is Next form (layout 21), which takes
+/// right moves it not: LB with it is Next Form (layout 21), which takes
 /// the button from what comes through the block (`THROUGH_BLOCK`), and it
 /// picks the Form instead. Once that pad has played, the target block's hint
 /// names those two buttons as its own. While the keys play there is no
@@ -5011,7 +5011,7 @@ fn classic_shows_what_acts() -> Result<String, String> {
             }
         }
     }
-    // Ready, Accept and Decline on a button of the mode's own (Clear Queue's
+    // Ready, Accept and Decline on a button of the mode's own (Clear queue's
     // and Cancel's B): theirs while they are asked for, else the mode's.
     for (action, asked) in [
         (

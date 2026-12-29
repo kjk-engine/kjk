@@ -912,10 +912,10 @@ pub const PAD_SET_JA: &str = "ja";
 const KOTOR_BINDS: [(&str, &str); 5] = [
     ("break", "RightTrigger"),
     ("view", "RightThumb"),
-    ("inventory", "LB+North"),
+    ("inventory", crate::settings::UNBOUND),
     // KOTOR 2's lightsaber forms; no page of K1's shows it.
-    ("next_form", "LeftThumb:Hold"),
-    ("previous_form", "LB+LeftThumb:Hold"),
+    ("next_form", crate::settings::UNBOUND),
+    ("previous_form", crate::settings::UNBOUND),
 ];
 
 /// What a mode giving KOTOR's controls has on the pad besides its own inputs
@@ -1088,11 +1088,6 @@ const SAME_ON_PAD: [&str; 1] = ["queue_cancel"];
 /// game's own (`Action::Break`), which is the pad's alone there.
 pub(crate) const PAUSE_KEY: &str = "key_pause";
 
-/// The buttons a mode's own inputs had before the update that moved or added
-/// them, which its Old Controls keeps (`ui::vm::PadSet::old`): none for the
-/// medpac, whose chord another action may have had.
-const BEFORE: [(&str, &str); 1] = [("use_medpac", crate::settings::UNBOUND)];
-
 /// The built-in preset of a mode giving KOTOR's controls for those used to
 /// Jedi Academy's. The target menu's three actions are on its attack, its
 /// alternate attack and its kick, and the action bar's first four slots on
@@ -1102,12 +1097,11 @@ const BEFORE: [(&str, &str); 1] = [("use_medpac", crate::settings::UNBOUND)];
 /// button pauses, and the targets are on the triggers as in the mode's
 /// Default, with the chord modifier. The D-pad chooses in the target menu and
 /// the bar as the mode's does, for those who play it so, and does nothing
-/// else, held or not. The forms are where the mode's Default has them. What
-/// gave way is the shortcut of the inventory.
-const LIKE_JA: [(&str, &str); 2] = [("break", "South"), ("inventory", crate::settings::UNBOUND)];
+/// else, held or not. The Forms are on the bar, as in the mode's Default.
+const LIKE_JA: [(&str, &str); 1] = [("break", "South")];
 /// Its buttons for the mode's own inputs. Those a game has not (KOTOR 2's
 /// weapon sets, its bar's fifth slot) do nothing in it (`Settings::mod_pads`).
-const LIKE_JA_OWN: [(&str, &str); 15] = [
+const LIKE_JA_OWN: [(&str, &str); 14] = [
     ("key_target_1", "RightTrigger2"),
     ("key_target_2", "LeftTrigger2"),
     ("key_target_3", "RightTrigger"),
@@ -1121,10 +1115,8 @@ const LIKE_JA_OWN: [(&str, &str); 15] = [
     ("bar_use", "LB+RightTrigger"),
     ("queue_clear", "East:Hold"),
     ("swap_weapons", "RightThumb:Hold"),
-    // Use's button acts on the target as it does, and the bar's second slot is
-    // the medpac's.
+    // Use's button acts on the target as it does.
     ("target_use", crate::settings::UNBOUND),
-    ("use_medpac", crate::settings::UNBOUND),
 ];
 
 /// `LIKE_JA` for the mode of the inputs `own`.
@@ -1253,7 +1245,7 @@ pub fn pad_sets(
             off.extend(["next_form", "previous_form"].map(String::from));
         }
         // A mode giving KOTOR's controls has actions the game sends itself
-        // with what they act on (Move to Point, Use Item, its autopauses'
+        // with what they act on (Move to point, Use item, its autopauses'
         // signals): with no binding by default, a button could send none
         // of that, and the menu leaves them out. So are the keyboard's alone.
         if spec.caps.contains(ModeCaps::KOTOR_CONTROLS) {
@@ -1319,14 +1311,6 @@ pub fn pad_sets(
                 })
             }),
             presets: kotor.then(|| like_ja(&own)).into_iter().collect(),
-            old: (own.iter())
-                .filter(|_| kotor)
-                .filter_map(|entry| {
-                    let (_, chord) = BEFORE.iter().find(|(id, _)| *id == entry.input_id)?;
-                    let key = crate::settings::mod_pad_setting_key(entry);
-                    Some((key, chord.to_string()))
-                })
-                .collect(),
             binds: true,
             mods: vec![id.clone()],
             ..if kotor {

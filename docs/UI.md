@@ -1202,8 +1202,8 @@ Running and checking:
     (`Settings::switch_pad_set`). A set starts on its own Default, with
     nothing of the other sets' changes or saved presets
     (`PadSet::defaults`: Classic's Pause on RB, First person on the right
-    stick's click, Inventory on LB with Y and Next form on the
-    left stick's click held, with LB Previous form (KOTOR 2); `KeySet::defaults`: the original games' keys, from their
+    stick's click, and none for Inventory, Next Form and Previous Form,
+    as KOTOR 2's Forms are the action bar's sixth slot; `KeySet::defaults`: the original games' keys, from their
     `keymap.2da`), which its Default preset and a reset put back. The controller's kind and feel are every set's.
   - A set's Default is named after its mode where there is more than one
     ("Jedi Academy Default", "Classic Default"), and so are its Custom bindings
@@ -1231,7 +1231,7 @@ Running and checking:
     ones before it makes its words smaller than their full size
     (`pad_diagram::plan_kind`).
   - The mode's own inputs (Classic's targets, target menu, action bar and
-    Use Medpac on LB with RB) are bound as the game's are, a hold too, and
+    Use medpac, which has no button of its own) are bound as the game's are, a hold too, and
     are listed in the set's sections (`PadSet::sections`, `key_mapping::grouped`; a
     mod's from `[[controls.sections]]`), in the Bindings list and the picker alike. With a
     gun in hand Classic's buttons are the same: what a gun would put on them
@@ -2772,8 +2772,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   always the long hold; the player may put it on a tap instead, in the key
   entry or on the Layout tab, and it then acts at once. A tap shorter than the Hold Time
   quick saves as Start is let go; held past the Hold Time, a ring fills
-  round Start's picture on a dark plate under the middle of the screen
-  (60% down the HUD, `hud_layer::LONG_HOLD_DOWN`), LB's picture before it
+  round Start's picture on a bar in the frame of KOTOR's Cancel Combat button (`Painter::bar`), in the middle of the screen
+  (`hud_layer::LONG_HOLD_DOWN`; Switch combat mode's stands low,
+  88% down or over Classic's combat queue, `LOW_HOLD_DOWN`), LB's picture before it
   and "Quick load" after (`ui::vm::LongHoldView`, `Painter::long_hold`,
   the ring of the controller menu's hold of Y, `paint::ring`), from empty
   at the Hold Time to full at 1.5 s; Quick load then acts once and the

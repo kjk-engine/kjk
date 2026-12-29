@@ -159,6 +159,9 @@ pub fn pad_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
 /// A pad's button just pressed: its picture white, its letters dark, for the
 /// painter to give the light's colour (`paint::press_light`).
 const LIT_PREFIX: &str = "kjklit_";
+/// How light the cross of a D-pad just pressed is beside its pressed
+/// arm and its rim.
+const LIT_CROSS: f32 = 0.28;
 
 /// The texture of the pad's button or chord whose own is `name`
 /// (`pad_texture`), just pressed. None for a picture of no pad's button.
@@ -168,11 +171,20 @@ pub fn lit_texture(name: &str) -> Option<String> {
 }
 
 fn lit_icon(name: &str) -> Option<Drawn> {
-    let (width, height, mut bytes) = pad_icon(name.strip_prefix(LIT_PREFIX)?)?;
-    for pixel in bytes.as_chunks_mut::<4>().0 {
+    let name = name.strip_prefix(LIT_PREFIX)?;
+    let (width, height, mut bytes) = pad_icon(name)?;
+    // A D-pad's picture shows which way by its one near white arm: that arm
+    // and the cross's rim are the light, and the rest of it is dimmer.
+    let cross = (name.rsplit(['_', '+']).next()).is_some_and(|button| button.starts_with("dpad"));
+    let from = width.saturating_sub(SIDE);
+    for (at, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         // Its letters are the near white of it, whatever the button's colour.
         let ink = f32::from(pixel[0].min(pixel[1]).min(pixel[2])) / 255.0;
-        let light = ((1.0 - ink) * 1.4).clamp(0.08, 1.0);
+        let light = if cross && at as u32 % width >= from {
+            LIT_CROSS + (1.0 - LIT_CROSS) * ((ink - 0.2) / 0.35).clamp(0.0, 1.0)
+        } else {
+            ((1.0 - ink) * 1.4).clamp(0.08, 1.0)
+        };
         pixel[..3].fill((light * 255.0) as u8);
     }
     Some((width, height, bytes))

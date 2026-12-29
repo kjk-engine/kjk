@@ -187,7 +187,7 @@ pub const FULL_WORDS: &str = "All preset slots are full. Delete an old preset to
 /// the modified page too: a description says what the preset does as it
 /// ships. `{set}` is Second set's chord as the preset ships it.
 const DESCRIPTIONS: [&str; 2] = [
-    "The default preset: block with {lb}; both triggers attack, no chord needed.",
+    "The default preset: block with {lb}, attack with {rt} and {lt}, press both for a kata, and tap {rb} to kick or hold it for the power wheel.",
     "For players who block with a trigger: block with {lt}, so jump and roll still work while you block.",
 ];
 
@@ -204,8 +204,10 @@ const SHORTER: [(&str, &[&str]); 7] = [
     (
         DESCRIPTIONS[0],
         &[
-            "Block with {lb}; both triggers attack, no chord needed.",
-            "Block with {lb}; both triggers attack.",
+            "The default preset: block with {lb}, attack with {rt} and {lt}, and tap {rb} to kick or hold it for the power wheel.",
+            "The default preset: block with {lb}, attack with {rt} and {lt}, and tap {rb} to kick.",
+            "Block with {lb}, attack with {rt} and {lt}, and tap {rb} to kick.",
+            "Block with {lb} and attack with {rt} and {lt}.",
         ],
     ),
     (
@@ -361,8 +363,8 @@ const SHORT: [(&str, &str); 37] = [
     ("block", "Block"),
     ("duel_alt_attack", "Throw, kata or feat"),
     ("holster", "Low ready or holster"),
-    ("next_form", "Next form"),
-    ("previous_form", "Previous form"),
+    ("next_form", "Next Form"),
+    ("previous_form", "Previous Form"),
     ("leader", "Switch leader"),
     // Its long hold on View would else reach over the left bumpers' callouts and
     // push them down.
@@ -389,9 +391,9 @@ const SHORT: [(&str, &str); 37] = [
 /// where the button has another action to show.
 const MOMENTS: [&str; 3] = ["leave_talk", "accept_call", "end_call"];
 /// The action that gives way to any other but those on its button, as it acts
-/// only while a ready check waits (`pad::PadMap::waits_on`): the action bar's
-/// setup shows there, and Classic's View, with nothing else on it, says Co-op
-/// ready.
+/// only while a ready check waits (`pad::PadMap::waits_on`), whose banner says
+/// its button. No callout names it, as none names `MOMENTS`; the button's panel
+/// does where the button has nothing else.
 const READY: &str = "ready";
 
 /// The button that opens the menu in play, which no preset binds, and what
@@ -665,17 +667,11 @@ fn named_in<'a>(rows: &[KeyRow], row: &'a KeyRow) -> &'a str {
 
 /// What a callout names the action of `row`, for a row a callout always
 /// shows: not the chord modifier's, and not an action that only stands in
-/// for another for a moment (`MOMENTS`, or `READY` beside another).
+/// for another for a moment (`MOMENTS`, `READY`).
 pub fn callout_name<'a>(rows: &[KeyRow], row: &'a KeyRow) -> Option<&'a str> {
-    let gives_way = row.action == READY
-        && (rows.iter()).any(|other| {
-            other.key == row.key
-                && other.action != READY
-                && !MOMENTS.contains(&other.action.as_str())
-        });
     (!row.action.is_empty()
         && row.action != PAD_MODIFIER
-        && !gives_way
+        && row.action != READY
         && !MOMENTS.contains(&row.action.as_str()))
     .then(|| named_in(rows, row))
 }
@@ -916,7 +912,16 @@ fn words(rows: &[KeyRow], button: &str, vm: &ViewModel) -> [Option<String>; 8] {
             held,
             wheel: false,
         };
-        bound(rows, button, slot)
+        // What acts only for a moment, which the game then says on screen, has
+        // no line.
+        let named = rows.iter().any(|row| {
+            callout_name(rows, row).is_some()
+                && !in_wheel(row)
+                && Bound::of(&row.key).is_some_and(|bound| {
+                    bound.button == button && bound.chorded == chorded && bound.held == held
+                })
+        });
+        named.then(|| bound(rows, button, slot)).flatten()
     };
     let click = on(false, false)
         .or_else(|| (button == MENU_BUTTON && on(false, true).is_none()).then(|| MENU.to_string()));
@@ -3253,7 +3258,7 @@ impl PadPresets {
         };
         paragraphs.extend(if every {
             // The longest of each line, as one row's may wrap where another's
-            // of as many lines does not ("Next Target" and "None").
+            // of as many lines does not ("Next target" and "None").
             let mut most: Vec<(String, [f32; 3])> = Vec::new();
             for lines in shown.iter().map(|slot| of_row(*slot)) {
                 for (at, line) in lines.into_iter().enumerate() {

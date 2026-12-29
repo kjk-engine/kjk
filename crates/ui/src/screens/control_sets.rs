@@ -527,8 +527,9 @@ impl SetSwitch {
     }
 
     /// The switch's controls, made from the list `template` (its rows'
-    /// look): the box first, under the rest, in the rounded frame `frame`
-    /// as the other dropdowns' boxes are; the dropdown last, over it.
+    /// look): the box just over the title bar, whose fill would dim its
+    /// button's picture, in the rounded frame `frame` as the other dropdowns'
+    /// boxes are; the dropdown last, over it all.
     pub fn add(
         gui: &mut fmt_odyssey::gui::Gui,
         template: &str,
@@ -539,7 +540,10 @@ impl SetSwitch {
         };
         let [mut boxed, fill, drop] = super::section_filter::make(&list, PARTS, [0, 0, 100], 1);
         boxed.border = frame;
-        gui.controls.insert(0, boxed);
+        let over = (gui.controls.iter())
+            .position(|control| control.tag == "LBL_TITLE")
+            .map_or(0, |title| title + 1);
+        gui.controls.insert(over, boxed);
         gui.controls.extend([fill, drop]);
     }
 

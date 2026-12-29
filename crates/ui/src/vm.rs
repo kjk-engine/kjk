@@ -947,6 +947,9 @@ pub struct LongHoldView {
     pub buttons: Vec<String>,
     pub words: Vec<u8>,
     pub progress: f32,
+    /// Its ring stands low, over the HUD's bottom row, not over the
+    /// crosshair (Switch combat mode's, `hud_layer`).
+    pub low: bool,
 }
 
 /// While the seat watches (spectating), the line that teaches how to

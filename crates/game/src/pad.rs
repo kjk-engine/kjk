@@ -5350,6 +5350,7 @@ fn long_hold_view(long: Option<Res<LongHold>>, ui: Option<ResMut<crate::ui_view:
                 .collect(),
             words: ui::strings::bytes(words),
             progress,
+            low: action == Action::SwitchCombatMode,
         })
     });
     if ui.vm.long_hold != shown {
