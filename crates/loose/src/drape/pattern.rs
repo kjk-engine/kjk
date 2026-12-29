@@ -610,6 +610,12 @@ impl Pattern {
         &self.cut.held
     }
 
+    /// Whether a guide hangs around the hips, as a skirt and the lower part of a coat do. It
+    /// does not feel a hilt on the belt, so the hilt has to lie on it.
+    pub fn is_skirt(&self, guide: usize) -> bool {
+        self.cut.skirt[guide]
+    }
+
     /// The room between the triangles of the guides and the lines through the
     /// arms and the legs.
     fn cores(&mut self) {

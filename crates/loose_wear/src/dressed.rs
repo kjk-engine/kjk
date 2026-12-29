@@ -303,10 +303,12 @@ impl BodySurface {
                 points: pattern.drawn(k).collect(),
             })
             .collect();
+        let skirts = (guides.iter().enumerate()).filter(|(at, _)| pattern.is_skirt(*at));
+        let hips = Hips::of(ir, skirts.map(|(_, worn)| worn), &meshes);
         Ok(Garments {
             pattern,
             wool: Wool::default(),
-            hips: Hips::of(ir, guides, &meshes),
+            hips,
             meshes,
             smaller: Vec::new(),
         })
