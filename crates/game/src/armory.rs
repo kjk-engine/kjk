@@ -35,7 +35,7 @@ use crate::area_data::AreaData;
 use crate::left_scenes::Left;
 use crate::lifecycle::ModuleResolver;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
-use crate::scene::{LiveBlades, PrimaryScene, SceneRoot};
+use crate::scene::{ActiveScenes, LiveBlades, PrimaryScene, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::viewer::{self, BladeSpec, Placed};
 use crate::weapons::{self, Armed, Arms, Owner, Sabers};
@@ -363,6 +363,10 @@ fn arm_with(
     models: &mut dyn SpawnModels,
     mut facts: ResMut<DumpFacts>,
 ) {
+    // The weapons of a new area are read with the area's own files.
+    if primary.scenes().is_some_and(ActiveScenes::is_emptying) {
+        return;
+    }
     let armory = &mut *armory;
     // A new scene holds the composed weapons again; loads under way are
     // dropped with it. In the same scene the seats hold what they held, and in

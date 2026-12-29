@@ -346,9 +346,10 @@ pub struct ActiveScenes {
     pending_removed: Vec<CellRemoved>,
     pending_primary_changed: Vec<PrimaryCellChanged>,
     needs_activate: bool,
-    /// The frames that the new primary cell's spawn still waits for the
-    /// memory of the area left ([`ActiveScenes::spawn_waits`]).
+    /// The frames that a new primary cell is still held back
+    /// ([`ActiveScenes::hold_back`]), and that cell.
     emptying: u8,
+    held_back: Option<RenderCell>,
 }
 
 /// How many frames a new area's spawn waits behind the loading screen for
@@ -414,12 +415,15 @@ impl ActiveScenes {
         self.entries.values().any(waits)
     }
 
-    /// Whether the spawn of the primary cell waits this frame, so that two
-    /// large areas are never in memory at once. It waits for
-    /// `EMPTYING_FRAMES` frames from the one that takes down the area left,
-    /// and only while a loading screen is up (`covered`), as nothing is drawn
-    /// meanwhile.
-    pub fn spawn_waits(&mut self, covered: bool) -> bool {
+    /// Holds a new primary cell back for `EMPTYING_FRAMES` frames from the one
+    /// that takes down the area left, so that two large areas are never in
+    /// memory at once. Meanwhile there is no primary cell, as before the first
+    /// area of a session: what is worked out once for each area still belongs
+    /// to the one left, and must not be read with the rooms of the new one.
+    /// Only a cell that is not spawned yet is held back, and only while a
+    /// loading screen is up (`covered`), as no area is drawn meanwhile. Called
+    /// once in every frame, right before the cells are spawned.
+    pub fn hold_back(&mut self, covered: bool) {
         self.emptying = if !covered {
             0
         } else if self.pending_teardowns.iter().any(|left| left.immediate) {
@@ -427,13 +431,34 @@ impl ActiveScenes {
         } else {
             self.emptying.saturating_sub(1)
         };
-        self.emptying > 0
+        if self.emptying == 0 {
+            self.bring_back();
+            return;
+        }
+        let waits = CellRenderState::PendingSpawn { hidden: false };
+        let unspawned =
+            |cell: &RenderCell| (self.entries.get(cell)).is_some_and(|e| e.state == waits);
+        if let Some(cell) = self.primary.filter(unspawned) {
+            self.primary = None;
+            self.held_back = Some(cell);
+        }
     }
 
-    /// Whether the memory of the area left is being let go of before the new
-    /// one is spawned ([`ActiveScenes::spawn_waits`]).
+    /// Makes the cell that is held back the primary one again. It counts as
+    /// another change of the scene, for whoever looked at the first one while
+    /// there was no primary cell.
+    fn bring_back(&mut self) {
+        self.emptying = 0;
+        if let Some(cell) = self.held_back.take() {
+            self.primary = Some(cell);
+            self.bump_primary_rev();
+        }
+    }
+
+    /// Whether a new area is held back while the one left goes
+    /// ([`ActiveScenes::hold_back`]).
     pub fn is_emptying(&self) -> bool {
-        self.emptying > 0
+        self.held_back.is_some()
     }
 
     /// Returns the active primary cell's [`LoadedScene`], if any.
@@ -611,6 +636,7 @@ impl ActiveScenes {
         scene: Box<LoadedScene>,
         origin_mm: [i64; 3],
     ) -> Option<RenderCell> {
+        self.bring_back();
         let old = self.primary;
         if let Some(old_cell) = old {
             self.enqueue_removal(old_cell, true);
@@ -647,6 +673,7 @@ impl ActiveScenes {
         &mut self,
         alloc: Option<&mut StreamSlotAllocator>,
     ) -> Option<RenderCell> {
+        self.bring_back();
         let old = self.primary?;
         if self.entries.get(&old)?.is_pruned() {
             return None;
@@ -715,6 +742,7 @@ impl ActiveScenes {
         if !self.entries.contains_key(&cell) {
             return None;
         }
+        self.bring_back();
         let old = self.primary;
         if old == Some(cell) {
             if let Some(entry) = self.entries.get_mut(&cell)
@@ -768,6 +796,9 @@ impl ActiveScenes {
     pub fn evict_cell(&mut self, cell: RenderCell, immediate: bool) -> bool {
         if !self.entries.contains_key(&cell) {
             return false;
+        }
+        if self.held_back == Some(cell) {
+            self.bring_back();
         }
         let was_primary = self.primary == Some(cell);
         self.enqueue_removal(cell, immediate);
@@ -874,6 +905,7 @@ impl ActiveScenes {
 
     /// Hard clear used by `scene::uninstall()` on return to the menu.
     pub fn clear_all(&mut self) {
+        self.bring_back();
         let old = self.primary;
         self.entries.clear();
         self.primary = None;
@@ -884,7 +916,6 @@ impl ActiveScenes {
         self.pending_removed.clear();
         self.pending_primary_changed.clear();
         self.needs_activate = false;
-        self.emptying = 0;
         if old.is_some() {
             self.primary_rev = self.primary_rev.wrapping_add(1).max(1);
             self.structure_rev = self.structure_rev.wrapping_add(1).max(1);

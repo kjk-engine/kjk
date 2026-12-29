@@ -4511,14 +4511,15 @@ pub(crate) fn spawn_cells(
     loading: Option<Res<kjk_game::sim_host::Loading>>,
 ) {
     let covered = loading.is_some_and(|loading| kjk_game::lifecycle_view::screen_up(&loading));
-    let spawn_waits = scenes.bypass_change_detection().spawn_waits(covered);
+    scenes.bypass_change_detection().hold_back(covered);
+    let held_back = scenes.is_emptying();
     let pending: Vec<(RenderCell, bool)> = scenes
         .iter()
         .filter_map(|(&cell, entry)| match entry.state {
             CellRenderState::PendingSpawn { hidden } => Some((cell, hidden)),
             _ => None,
         })
-        .filter(|(_, hidden)| *hidden || !spawn_waits)
+        .filter(|(_, hidden)| *hidden || !held_back)
         .collect();
     if pending.is_empty() {
         return;
@@ -5754,10 +5755,10 @@ pub(crate) fn activate_area(
     }
     // Wait until the primary cell has been spawned by `spawn_cells` (`M2`):
     // do NOT bump `PrimarySceneRev` until activation actually runs.
-    if let Some(p) = primary_cell
-        && scenes
-            .entry(p)
-            .is_some_and(|e| matches!(e.state, CellRenderState::PendingSpawn { .. }))
+    if scenes.is_emptying()
+        || primary_cell.and_then(|p| scenes.entry(p)).is_some_and(|e| {
+            matches!(e.state, CellRenderState::PendingSpawn { .. })
+        })
     {
         return;
     }

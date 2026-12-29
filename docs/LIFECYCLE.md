@@ -81,7 +81,7 @@ skips the check.
   scene, effect meshes included, despawned) and fades out. While the loading
   screen is up, the new scene is spawned a few frames after the old one is
   despawned, so that two large areas are not in memory at once
-  (`ActiveScenes::spawn_waits`). A transition
+  (`ActiveScenes::hold_back`). A transition
   that fails to plan (module and arrival) is not retried. `sim view
   --replay` makes the recording's installs, checked against it.
 - Console: `module <name> [<tag>]` (`travel` to go on while it loads); `wait world`,

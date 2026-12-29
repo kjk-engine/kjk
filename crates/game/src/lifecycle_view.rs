@@ -298,9 +298,10 @@ fn hold_scene(
 }
 
 /// `kjk sim probes --only "area left goes"`: behind the loading
-/// screen a new area's spawn waits a few frames after the one that takes the
-/// old area down. It does not wait for a first area, nor without a loading
-/// screen.
+/// screen a new area is held back for a few frames after the one that takes the
+/// old area down, and there is no primary cell meanwhile. A first area is not
+/// held back, nor is one without a loading screen. An area that comes while
+/// another is held back takes that one's place.
 #[cfg(feature = "probes")]
 pub fn area_left_probes() -> sim::probe::Checks {
     let waits_after = |areas: u32, covered: bool| {
@@ -312,13 +313,28 @@ pub fn area_left_probes() -> sim::probe::Checks {
             scenes.replace_primary(cell, None, None, Box::default(), [0; 3]);
         }
         let mut waits = 0;
-        while waits < 100 && scenes.spawn_waits(covered) {
+        loop {
+            scenes.hold_back(covered);
+            if waits == 100 || !scenes.is_emptying() || scenes.primary_cell().is_some() {
+                break;
+            }
             // The teardown runs right after the spawn (`spawn_cells`).
             scenes.take_pending_teardowns();
             waits += 1;
         }
-        waits
+        let shown = scenes.primary_cell().is_some() && scenes.len() == 1;
+        if shown { waits } else { 100 }
     };
+    let mut scenes = scene::ActiveScenes::default();
+    let mut last = None;
+    for _ in 0..3 {
+        let cell = scenes.allocate_cell(None);
+        scenes.replace_primary(cell, None, None, Box::default(), [0; 3]);
+        scenes.hold_back(true);
+        last = Some(cell);
+    }
+    scenes.hold_back(false);
+    let takes_place = scenes.len() == 1 && scenes.primary_cell() == last;
     let (first, next, seen) = (
         waits_after(1, true),
         waits_after(2, true),
@@ -327,9 +343,9 @@ pub fn area_left_probes() -> sim::probe::Checks {
     vec![(
         "area_left_goes_before_the_new_one",
         sim::probe::check(
-            first == 0 && (3..10).contains(&next) && seen == 0,
+            first == 0 && (3..10).contains(&next) && seen == 0 && takes_place,
             format!(
-                "a first area waits {first} frames, the next one {next}, and one without a loading screen {seen}"
+                "a first area waits {first} frames, the next one {next}, and one without a loading screen {seen}; an area that comes meanwhile takes the place of the one held back {takes_place}"
             ),
         ),
     )]
