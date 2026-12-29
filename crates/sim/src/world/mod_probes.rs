@@ -68,6 +68,7 @@ pub fn probes() -> Checks {
         ("players in two areas", two_areas()),
         ("a trade that ends in another area", late_in_another_area()),
         ("components in two areas", far_components()),
+        ("a trade with a store that is away", store_away()),
         ("a crate decides who fights whom", players_by_a_crate()),
         ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
@@ -2727,6 +2728,133 @@ fn far_components() -> Result<String, String> {
             again.2 == hash
         ),
     )
+}
+
+/// Two trades with the store of the second area wait for the project. Then the only player there
+/// leaves, and the area is stored. The answer comes while it is away. When it runs again, the
+/// store has got its payment or its refund, and it gets it only once.
+fn store_away() -> Result<String, String> {
+    const WAITS_MS: u32 = 40 * TICK_MS;
+    /// The credits of the store, of the second player and of those that wait for somebody, and
+    /// the blades and the gems of the store.
+    type Has = (Option<i64>, i64, i64, [u32; 2]);
+    let run = |answer: Option<bool>, is_saved: bool, order: bool| -> Result<_, String> {
+        let session = SessionRules {
+            own_credits: true,
+            approval_ms: Some(WAITS_MS),
+            ..SessionRules::default()
+        };
+        let mut all = Areas::new(order, session, |_| ())?;
+        let [here, there] = AREAS;
+        let (second, store) = (all.players[1], all.stores[1]);
+        let purse = |who| PurseId::credits_of(Owner::Holder(who));
+        let made = all.universe.with_cell_script_state_mut(there, |state| {
+            state.add_money(purse(store), 100);
+            state.add_money(purse(second), 50);
+            state.make_item(&catalog(), "blade", store.0, 1, None)
+        });
+        made.flatten().ok_or("the store has no blade")?;
+        all.steps(1);
+        let has = |all: &Areas| -> Has {
+            let mods = &all.universe.campaign().scripts.mods;
+            let waiting = mods.money.iter();
+            let waiting = waiting.filter(|(of, _)| matches!(of.owner, Owner::Character(_)));
+            let state = all.universe.cell_script_state(here);
+            let held = |template: &str| {
+                let items = state.map(|state| state.items.held_by(store.0));
+                let items = items.into_iter().flatten();
+                let of = items.filter(|(_, item)| item.template == template);
+                of.map(|(_, item)| u32::from(item.stack.max(1))).sum()
+            };
+            (
+                all.till(1),
+                state.map_or(-1, |state| state.money(purse(second))),
+                waiting.map(|(_, amount)| *amount).sum(),
+                ["blade", "gem"].map(held),
+            )
+        };
+        let before = has(&all);
+        let (me, shop) = (Some(Owner::Holder(second)), Some(Owner::Holder(store)));
+        let trades = [
+            // The store pays for gems.
+            vec![money(shop, me, 40), items(None, shop, "gem", 2)],
+            // The player pays for a blade.
+            vec![money(me, shop, 30), items(shop, me, "blade", 1)],
+        ];
+        for (number, legs) in (1..).zip(trades) {
+            all.desk.ask(Request::Trade(Trade {
+                number,
+                actor: second,
+                legs,
+            }));
+        }
+        all.steps(3);
+        let numbers: Vec<u64> = all.universe.held_trades().keys().copied().collect();
+        let during = has(&all);
+        if !all.universe.rehome_entity(second, there, here) {
+            return Err("the second player does not come back".to_string());
+        }
+        all.steps(1);
+        all.universe.demote_cell(there)?;
+        if is_saved {
+            all.reload()?;
+        }
+        let answers = answer.map(|is_yes| {
+            let answers = numbers.iter().map(|number| {
+                let refusal = (!is_yes).then(|| "banned".to_string());
+                let number = *number;
+                (0, Action::AnswerTrade { number, refusal })
+            });
+            answers.collect()
+        });
+        all.desk.heard();
+        all.step(answers.unwrap_or_default());
+        // Without an answer the time of the trades ends.
+        all.steps(50);
+        let heard = all.desk.heard();
+        let said = [1, 2].map(|number| outcome(&heard, number).unwrap_or_default());
+        let left = all.universe.held_trades().len();
+        if is_saved {
+            all.reload()?;
+        }
+        all.comes_up()?;
+        all.steps(3);
+        let back = has(&all);
+        // It goes and comes once more, and nothing is paid twice.
+        all.universe.demote_cell(there)?;
+        all.steps(2);
+        all.comes_up()?;
+        all.steps(3);
+        let end = has(&all);
+        let is_right = before == (Some(100), 50, 0, [1, 0])
+            && during == (Some(60), 20, 0, [0, 0])
+            && numbers.len() == 2
+            && left == 0
+            && back == end;
+        Ok((is_right, said, end, all.hash))
+    };
+    let paid: Has = (Some(90), 60, 0, [0, 2]);
+    let refunded: Has = (Some(100), 50, 0, [1, 0]);
+    let cases = [
+        (Some(true), "yes", paid),
+        (Some(false), "banned", refunded),
+        (None, refusals::TIME, refunded),
+    ];
+    let mut told = Vec::new();
+    let mut is_right = true;
+    for (answer, word, wanted) in cases {
+        let one = run(answer, false, false)?;
+        let other_order = run(answer, false, true)?;
+        let saved = run(answer, true, false)?;
+        is_right &= one.0 && one.1 == [word, word] && one.2 == wanted;
+        is_right &=
+            other_order == one && (&saved.0, &saved.1, &saved.2) == (&one.0, &one.1, &one.2);
+        told.push(format!(
+            "{:?} leaves {:?}, and with two saves {:?}. The steps between were right: {}",
+            one.1, one.2, saved.2, one.0
+        ));
+    }
+    check(is_right, told.join(". "))
 }
 
 /// The groups 1 and 2 are enemies in every area that has a name.

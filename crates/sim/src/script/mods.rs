@@ -772,7 +772,7 @@ impl State {
     }
 
     /// Whether the character `who` is a player's own one with a purse of its own.
-    pub(super) fn has_own_purse(&self, who: u32) -> bool {
+    pub(crate) fn has_own_purse(&self, who: u32) -> bool {
         self.mods.own.credits && self.mods.players.values().any(|player| player.own == who)
     }
 

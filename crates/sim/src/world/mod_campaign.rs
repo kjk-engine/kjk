@@ -14,14 +14,14 @@ use bevy_ecs::query::Allow;
 use script_ncs::vm::ObjectId;
 use sim_core::campaign::{
     Approval, Campaign, ClockRule, Good, Leg, MOST_CREATURES, MOST_LEGS, ModRequest, Owner,
-    PurseId, Request, Stack, Trade, Whereabouts,
+    PurseId, Request, Stack, Trade, Whereabouts, credits,
 };
 use sim_core::cold_cx::{ColdCxBackend, DeferredModEvent, KvError, KvSync, KvValue, Moment};
 use sim_core::craft::CraftRequest;
 use sim_core::events::topics;
 use sim_core::hooks::{ComponentLifetime, PendingModNotice};
 use sim_core::tables::Tables;
-use sim_core::{CellId, SimId};
+use sim_core::{CellId, SimId, UniverseId};
 
 use super::craft_facts;
 use super::scripts::Scripts;
@@ -145,6 +145,22 @@ impl<'a> Reader<'a> {
             owner => owner,
         };
         PurseId { owner, ..purse }
+    }
+
+    /// Who gets the money that belongs into this purse after a trade waited. The credits of a
+    /// creature or a store are in its own area. When it is not here any more, they wait for it
+    /// under its permanent number, and [`hand_out`] gives them to it.
+    fn payee(&self, purse: PurseId) -> Owner {
+        match purse.owner {
+            Owner::Holder(who)
+                if purse.currency == credits()
+                    && self.row(who).is_none()
+                    && !self.state().has_own_purse(who.0) =>
+            {
+                Owner::Character(UniverseId::of(who))
+            }
+            owner => owner,
+        }
     }
 
     /// Who carries the items of a character of the party.
@@ -969,9 +985,21 @@ pub(crate) fn answer(world: &mut World, number: u64, answer: &Approval) -> bool 
         return false;
     }
     let trades = &mut world.resource_mut::<Scripts>().state.mods.trades;
-    let Some(held) = trades.remove(&number) else {
+    let Some(mut held) = trades.remove(&number) else {
         return false;
     };
+    {
+        let reader = Reader::new(vec![&*world]);
+        for (purse, _) in &mut held.reserved.money {
+            purse.owner = reader.payee(*purse);
+        }
+        for leg in &mut held.trade.legs {
+            if let (Good::Money { currency, .. }, Some(owner)) = (&leg.good, leg.to) {
+                let currency = *currency;
+                leg.to = Some(reader.payee(PurseId { owner, currency }));
+            }
+        }
+    }
     let outcome = match answer {
         Approval::No(why) => Err(why.clone()),
         _ => Ok(()),

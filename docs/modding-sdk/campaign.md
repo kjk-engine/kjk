@@ -397,6 +397,9 @@ implements `sim_core::campaign::TradeApprover` and calls
 - `ask` receives a trade and its number. It answers yes, no with a word, or later.
 - `answers` gives the answers that came in the meantime.
 - What the trade takes is set aside while it waits. A refusal gives everything back.
+- The area of a creature or a store can stop running while its trade waits, because all players
+  left it. The creature gets its money as soon as the area runs again. Its items are in its hands
+  at once.
 - After `trade_approval_s` seconds without an answer the trade is refused with the word `time`.
 - After a save is loaded, the game asks again about the trades that still waited. An approver
   must therefore accept the same question twice.
