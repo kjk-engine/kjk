@@ -226,7 +226,7 @@ const FIGHT_VARIABLES: [&str; 5] = ["sum", "lit_sum", "spec_sum", "lit_raw", "sp
 /// between 0.0003 and 0.1 may decide whether a light is added. Such a test may
 /// still decide whether a light's shadow is traced.
 ///
-/// Proposed 2026-12-28, awaiting approval.
+/// Proposed 2026-12-28, approved 2026-12-29.
 #[test]
 fn a_fights_light_is_never_left_out_where_it_is_faint() {
     let shaders = Shaders::read();

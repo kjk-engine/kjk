@@ -1250,7 +1250,7 @@ fn undrawn_creature_named() {
 /// see-through surface, such as a lightsaber's blade and smoke, however near
 /// the middle of the room's mesh is. Before the fix a pool was drawn over the
 /// blades in front of it. Needs `--features rig`; no installs.
-/// (proposed 2026-12-28, awaiting approval)
+/// (proposed 2026-12-28, approved 2026-12-29)
 #[test]
 fn rooms_drawn_before_blades() {
     approved_tests::init_stage_plugins();
