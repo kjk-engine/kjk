@@ -169,7 +169,9 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
                         let tri_flow = if role == Role::River {
                             mesh.uv_scroll
                                 .and_then(|s| tri_scroll_way(&t.v, &t.uv, s))
-                                .or_else(|| mesh_flow.map(|w| (w * UV_PER_SCROLL).clamp_length_max(12.0)))
+                                .or_else(|| {
+                                    mesh_flow.map(|w| (w * UV_PER_SCROLL).clamp_length_max(12.0))
+                                })
                         } else {
                             mesh_flow
                         };
@@ -181,31 +183,50 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             }
         }
     }
-    // The rivers as a mod's rooms draw them. They can be longer than KOTOR's
-    // own, which the water above is read from.
+    // The rivers as a mod's rooms draw them, which can be longer than KOTOR's
+    // own that the water above is read from. A mod's stones may stand in them
+    // where KOTOR has none.
+    let drawn_rooms: Vec<_> = (scene.rooms.iter())
+        .filter_map(|room| scene.models.get(room.model?))
+        .filter_map(|placed| {
+            let meshes = kjk_game::replacement::draw_meshes(&scene.area_data, &placed.ir, true)?;
+            let frame = Mat4::from_quat(to_bevy) * kjk_game::scene::placement(placed);
+            let rest = kjk_game::scene::node_rest_transforms(&placed.ir.nodes);
+            Some((meshes, frame, rest))
+        })
+        .collect();
     let mut rivers: Vec<[Vec3; 3]> = Vec::new();
-    for placed in (scene.rooms.iter()).filter_map(|room| scene.models.get(room.model?)) {
-        let Some(drawn) = kjk_game::replacement::draw_meshes(&scene.area_data, &placed.ir, true)
-        else {
-            continue;
-        };
-        let frame = Mat4::from_quat(to_bevy) * kjk_game::scene::placement(placed);
-        let rest = kjk_game::scene::node_rest_transforms(&placed.ir.nodes);
-        for mesh in drawn.iter() {
-            let name = mesh.texture.as_deref().unwrap_or("");
-            let facts = facts(scene, mesh.texture.as_deref());
-            let kind = kind_of(files, name, facts, mesh.alpha, &liquid_index);
-            if !matches!(kind, Kind::Water(Role::River, _)) {
-                continue;
-            }
-            let node = frame * rest.get(mesh.node).copied().unwrap_or(Mat4::IDENTITY);
-            let corner = |i: u32| mesh.positions.get(i as usize).copied();
-            rivers.extend(
-                (mesh.indices.as_chunks::<3>().0.iter()).filter_map(|[a, b, c]| {
+    let mut stones: Vec<(usize, [Vec3; 3])> = Vec::new();
+    for want_rivers in [true, false] {
+        let at_river = around(&rivers);
+        let mut number = 0;
+        for (meshes, frame, rest) in &drawn_rooms {
+            for mesh in meshes.iter() {
+                let name = mesh.texture.as_deref().unwrap_or("");
+                let facts = facts(scene, mesh.texture.as_deref());
+                let kind = kind_of(files, name, facts, mesh.alpha, &liquid_index);
+                if (want_rivers && !matches!(kind, Kind::Water(Role::River, _)))
+                    || (!want_rivers && (kind != Kind::Solid || rivers.is_empty()))
+                {
+                    continue;
+                }
+                let node = *frame * rest.get(mesh.node).copied().unwrap_or(Mat4::IDENTITY);
+                let corner = |i: u32| mesh.positions.get(i as usize).copied();
+                let triangles = (mesh.indices.as_chunks::<3>().0.iter()).filter_map(|[a, b, c]| {
                     let corners = [corner(*a)?, corner(*b)?, corner(*c)?];
                     Some(corners.map(|p| node.transform_point3(Vec3::from_array(p))))
-                }),
-            );
+                });
+                if want_rivers {
+                    rivers.extend(triangles);
+                    continue;
+                }
+                number += 1;
+                stones.extend(
+                    triangles
+                        .filter(|corners| meets(around(std::slice::from_ref(corners)), at_river))
+                        .map(|corners| (number, corners)),
+                );
+            }
         }
     }
     // The height range of every mesh the files name, for the log.
@@ -302,6 +323,7 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         water: &water,
         solids: &solids,
         rivers: &rivers,
+        stones: &stones,
         textures: &textures,
         texture_names: &floor_textures,
         paint: &paint,
@@ -324,7 +346,8 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
             coarse.min + Vec2::splat(coarse.cell * coarse.n as f32),
         ],
     };
-    let ((fine_data, swell_dir, fine_floor, fine_offset, spray), early) = layers.stored_both(&fine, &coarse, swell_dir);
+    let ((fine_data, swell_dir, fine_floor, fine_offset, spray), early) =
+        layers.stored_both(&fine, &coarse, swell_dir);
     bevy::log::debug!(
         "water field: {} stretches of the break line throw spray",
         spray.len()
@@ -624,10 +647,7 @@ fn kind_of(
 }
 
 /// The bodies of the water triangles: buckets by role, liquid and height.
-fn bodies_of(
-    water: &[WaterTri],
-    liquids: &[String],
-) -> Vec<Body> {
+fn bodies_of(water: &[WaterTri], liquids: &[String]) -> Vec<Body> {
     struct Bucket {
         role: Role,
         liquid: Option<usize>,
@@ -889,6 +909,9 @@ pub(super) struct Layers<'a> {
     pub(super) solids: &'a [Tri],
     /// The rivers' triangles as a mod draws them, where one does.
     pub(super) rivers: &'a [[Vec3; 3]],
+    /// The triangles at a river's surface that a mod draws, each with the
+    /// number of its mesh.
+    pub(super) stones: &'a [(usize, [Vec3; 3])],
     pub(super) textures: &'a [FloorTexture],
     /// The floor textures' names, for the log.
     pub(super) texture_names: &'a [String],
@@ -967,11 +990,7 @@ impl Layers<'_> {
     /// direction (`swell_dir`, or the way the sea floor rises toward the
     /// shore when it is none), and the mean colour of the textured floor
     /// under the deep water, when some lies there.
-    pub(super) fn bake(
-        &self,
-        grid: &Grid,
-        swell_dir: Option<Vec2>,
-    ) -> Baked {
+    pub(super) fn bake(&self, grid: &Grid, swell_dir: Option<Vec2>) -> Baked {
         let n = grid.n;
         let cells = n * n;
         // The body over each cell, and its surface.
@@ -1175,6 +1194,14 @@ impl Layers<'_> {
             }
             if ny < 0.72 {
                 self.mark_contact(grid, tri, &surface, &is_river_cell, &mut contact);
+            }
+        }
+        // Where a mod draws the river's rooms, its stones take the place of
+        // KOTOR's, which may not be drawn at all.
+        if !self.stones.is_empty() {
+            let stands = stones_in_river(self.stones, &river_surface, grid);
+            for cell in (0..cells).filter(|&cell| is_river_cell[cell]) {
+                contact[cell] = stands[cell];
             }
         }
         {
@@ -1701,6 +1728,83 @@ fn fill_nearest(body: &mut [i32], n: usize) {
     }
 }
 
+/// How far above a river's surface a stone's side still counts as its waterline.
+const WATERLINE_M: f32 = 0.48;
+/// The longest side of a stone in a river. What is longer is its bank.
+const STONE_M: f32 = 9.0;
+
+/// The lowest and the highest corner of the box round `triangles`.
+fn around(triangles: &[[Vec3; 3]]) -> (Vec3, Vec3) {
+    let start = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    (triangles.iter().flatten()).fold(start, |(lo, hi), p| (lo.min(*p), hi.max(*p)))
+}
+
+/// Whether something in the box `thing` can stand at the waterline of the
+/// rivers in the box `river`.
+fn meets(thing: (Vec3, Vec3), river: (Vec3, Vec3)) -> bool {
+    thing.0.cmple(river.1 + Vec3::Y * WATERLINE_M).all() && thing.1.cmpge(river.0).all()
+}
+
+/// The cells where a stone comes out of the river whose height over each
+/// cell is `surface` (NaN beside it). Triangles of one mesh whose cells
+/// touch are one thing, and a thing longer than `STONE_M` is a bank.
+fn stones_in_river(stones: &[(usize, [Vec3; 3])], surface: &[f32], grid: &Grid) -> Vec<bool> {
+    let n = grid.n;
+    let mut by_mesh: std::collections::BTreeMap<usize, Vec<bool>> = Default::default();
+    for (mesh, corners) in stones {
+        let step = 0.45 * grid.cell;
+        let [a, b, c] = *corners;
+        let steps = ((b - a).length().max((c - a).length()).max((c - b).length()) / step)
+            .ceil()
+            .clamp(1.0, 400.0) as usize;
+        for i in 0..=steps {
+            for j in 0..=steps - i {
+                let p =
+                    a + (b - a) * (i as f32 / steps as f32) + (c - a) * (j as f32 / steps as f32);
+                let g = (Vec2::new(p.x, p.z) - grid.min) / grid.cell;
+                if g.x < 0.0 || g.y < 0.0 || g.x >= n as f32 || g.y >= n as f32 {
+                    continue;
+                }
+                let cell = g.y as usize * n + g.x as usize;
+                if (0.02..WATERLINE_M).contains(&(p.y - surface[cell])) {
+                    by_mesh.entry(*mesh).or_insert_with(|| vec![false; n * n])[cell] = true;
+                }
+            }
+        }
+    }
+    let mut found = vec![false; n * n];
+    for mut out in by_mesh.into_values() {
+        for start in 0..n * n {
+            if !std::mem::take(&mut out[start]) {
+                continue;
+            }
+            let mut thing = vec![start];
+            let mut at = 0;
+            let (mut lo, mut hi) = ((n, n), (0, 0));
+            while let Some(&cell) = thing.get(at) {
+                at += 1;
+                let (x, z) = (cell % n, cell / n);
+                lo = (lo.0.min(x), lo.1.min(z));
+                hi = (hi.0.max(x), hi.1.max(z));
+                for z in z.saturating_sub(1)..=(z + 1).min(n - 1) {
+                    for x in x.saturating_sub(1)..=(x + 1).min(n - 1) {
+                        if std::mem::take(&mut out[z * n + x]) {
+                            thing.push(z * n + x);
+                        }
+                    }
+                }
+            }
+            let long = (hi.0 - lo.0).max(hi.1 - lo.1) as f32 * grid.cell;
+            if long <= STONE_M {
+                for cell in thing {
+                    found[cell] = true;
+                }
+            }
+        }
+    }
+    found
+}
+
 /// How far from a river's water something can stand and still meet it.
 const RIVER_MEETS_M: f32 = 4.0;
 
@@ -2033,10 +2137,9 @@ fn bake_river_flow(
                 smoothstep(4.5, 7.5, local_width[c]) * smoothstep(1.1, 2.2, depth[c].max(0.0));
             let bank_drag = 0.62 + 0.38 * smoothstep(0.0, 1.15, d_edge);
             let rock_drag = 0.72 + 0.28 * smoothstep(0.0, 0.65, d_contact);
-            let speed_mul =
-                (1.0 + narrow * 0.24 + shallow * 0.12 + slope_boost - wide_pool * 0.18)
-                    * bank_drag
-                    * rock_drag;
+            let speed_mul = (1.0 + narrow * 0.24 + shallow * 0.12 + slope_boost - wide_pool * 0.18)
+                * bank_drag
+                * rock_drag;
 
             flow[c] = (dir * (base_speed * speed_mul.clamp(0.45, 1.45))).clamp_length_max(12.0);
         }
@@ -2098,5 +2201,38 @@ mod tests {
             assert_eq!(*away <= 0.0, column < 4, "cell {cell}");
             assert_eq!(*away > RIVER_MEETS_M, column > 7, "cell {cell}");
         }
+    }
+
+    /// A stone counts, a bank as long as the river does not, and neither
+    /// does a stone that stays under the water.
+    #[test]
+    fn a_stone_comes_out_of_the_river_and_the_bank_is_no_stone() {
+        let grid = Grid {
+            min: Vec2::ZERO,
+            cell: 0.5,
+            n: 60,
+        };
+        let surface = vec![1.0; 60 * 60];
+        let slab = |x: f32, z: f32, wide: f32, long: f32, y: f32| {
+            let corner = |a: f32, b: f32| Vec3::new(x + a * wide, y, z + b * long);
+            [
+                [corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0)],
+                [corner(0.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)],
+            ]
+        };
+        let mut stones = Vec::new();
+        for (mesh, slab) in [
+            (0, slab(10.0, 10.0, 1.0, 1.0, 1.2)),
+            (0, slab(10.0, 20.0, 1.0, 1.0, 0.8)),
+            (1, slab(0.0, 0.0, 2.0, 30.0, 1.2)),
+        ] {
+            stones.extend(slab.map(|corners| (mesh, corners)));
+        }
+        let found = stones_in_river(&stones, &surface, &grid);
+        let at = |x: f32, z: f32| found[(z * 2.0) as usize * 60 + (x * 2.0) as usize];
+        assert!(at(10.4, 10.4), "the stone");
+        assert!(!at(10.4, 20.4), "the stone under the water");
+        assert!(!at(1.0, 15.0), "the bank");
+        assert!(!at(20.0, 20.0), "open water");
     }
 }

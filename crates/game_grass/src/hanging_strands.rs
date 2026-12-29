@@ -774,7 +774,8 @@ fn spawn_strands_and_leaves(
         None => (Vec4::ZERO, Vec4::ZERO, false),
     };
     // The ground's wind (`params` in `lib.rs`).
-    let wind = Vec2::ONE.normalize() * loaded.grass.as_ref().map_or(1.0, |g| g.wind) * sway();
+    let area_wind = kjk_game::area_wind::of_plants(loaded);
+    let wind = area_wind.truncate().truncate() * sway();
     // How far the wind can move a point that hangs `free` metres.
     let swings = |free: f32| {
         if wind == Vec2::ZERO {
@@ -1164,7 +1165,7 @@ fn spawn_strands_and_leaves(
                     HANG_FADE_START_M * HANG_FADE_START_M,
                     flags as f32,
                 ),
-                wind: wind.extend(0.0).extend(0.0),
+                wind: wind.extend(area_wind.z).extend(area_wind.w),
                 flash_at: Vec4::ZERO,
                 flash_colour: Vec4::ZERO,
                 origin: origin.extend(0.0),
@@ -1597,7 +1598,7 @@ fn spawn_strands_and_leaves(
                     HANG_FADE_START_M * HANG_FADE_START_M,
                     flags as f32,
                 ),
-                wind: wind.extend(0.0).extend(0.0),
+                wind: wind.extend(area_wind.z).extend(area_wind.w),
                 flash_at: Vec4::ZERO,
                 flash_colour: Vec4::ZERO,
                 origin: origin.extend(0.0),

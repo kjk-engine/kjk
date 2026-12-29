@@ -484,7 +484,8 @@ pub struct GrassParams {
     /// 15 m), w: flags (1 = fogged, 2 = lightmap).
     pub shape: Vec4,
     /// xy: the area's wind direction × strength (`WindPower` 0, 1, 2 along
-    /// +X+Y, game space). The sway's clock is `CLOCK`.
+    /// +X+Y, game space). z and w: the area's gusts (`area_wind::of_plants`).
+    /// The sway's clock is `CLOCK`.
     pub wind: Vec4,
     /// The lightning's light (`weather::Flash`): xyz where (Bevy world
     /// space), w its radius (0: none).
@@ -1240,7 +1241,6 @@ fn params(
     if vertex_lit {
         flags |= VERTEX_LIT;
     }
-    let wind = Vec2::ONE.normalize() * grass.wind;
     GrassParams {
         ambient: colour(grass.ambient),
         diffuse: colour(grass.diffuse),
@@ -1257,7 +1257,7 @@ fn params(
             NEAR_M * NEAR_M,
             flags as f32,
         ),
-        wind: wind.extend(0.0).extend(0.0),
+        wind: kjk_game::area_wind::of_plants(scene),
         flash_at: Vec4::ZERO,
         flash_colour: Vec4::ZERO,
         origin: Vec3::from_array(origin).extend(1.0),

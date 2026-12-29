@@ -311,6 +311,13 @@ fn contact_wobble(xz: vec2<f32>, t: f32, reach: f32) -> f32 {
     return (wobble - 0.5) * 0.45 * reach;
 }
 
+// How much foam a river has where its rules ask for `amount` of it. Below a
+// quarter there is none: only the brightest points of the foam's pattern
+// would show, and they look like dirt.
+fn water_foam_amount(amount: f32) -> f32 {
+    return clamp((amount - 0.25) / 0.75, 0.0, 1.0);
+}
+
 // The shore system's contact foam thresholding (shore round 11): the amount
 // sets how much of the cellular lace is covered, and what is covered is crisp
 // white, never a grey veil over the water.
@@ -373,11 +380,31 @@ fn contact_wash_swell(
 // building a bright cushion on upstream faces, trailing stretched lines and
 // patches downstream, gathering in eddies behind rocks and piers, and running
 // along fast banks in proportion to flow speed.
+// The spectrum's picture, `across` metres wide, as the current `drift`
+// carries it. The place it is read from moves for a few seconds and starts
+// again, in two rides that take turns. A current that differs from place to
+// place would otherwise pull the picture into rings, more with every minute.
+fn carried_spectrum(xz: vec2<f32>, drift: vec2<f32>, across: f32, shift: vec2<f32>, lod: f32, t: f32) -> vec4<f32> {
+    const RIDE_S: f32 = 5.0;
+    let first = t / RIDE_S;
+    let second = first + 0.5;
+    let w = 1.0 - abs(2.0 * fract(first) - 1.0);
+    let a = (xz - drift * ((fract(first) - 0.5) * RIDE_S)) / across + shift + vec2<f32>(0.37, 0.71) * fract(floor(first) * 0.618);
+    let b = (xz - drift * ((fract(second) - 0.5) * RIDE_S)) / across + shift + vec2<f32>(0.83, 0.29) * fract(floor(second) * 0.618);
+    return textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, a, lod) * w
+        + textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, b, lod) * (1.0 - w);
+}
+
+// `drift` is the mean current round the place, which carries the foam's
+// patches, and `pace` the speed of the whole river, which sets how fast its
+// waves beat.
 fn contact_wash_current(
     xz: vec2<f32>,
     p: WaterPoint,
     flow: vec2<f32>,
     speed: f32,
+    drift: vec2<f32>,
+    pace: f32,
     reach_in: f32,
     bank_gain: f32,
     t: f32,
@@ -385,10 +412,14 @@ fn contact_wash_current(
     var out = ContactWash(vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0);
     let reach = max(reach_in, 0.35);
     let fwd = select(vec2<f32>(0.0, -1.0), flow / speed, speed > 1e-4);
+    // Right in front of a stone the current stands almost still and turns
+    // aside. How hard the water runs against it is the current round it.
+    let push = max(speed, length(drift));
+    let push_way = select(fwd, normalize(drift), length(drift) > 1e-3);
 
     // Amount follows flow speed: a slow pool stays quiet while a narrow fast
     // run builds richer contact foam.
-    let base_energy = smoothstep(0.16, 1.35, speed);
+    let base_energy = smoothstep(0.16, 1.35, push);
     let energy = base_energy * (1.0 + 0.35 * smoothstep(1.35, 2.75, speed));
     let fast_run = smoothstep(0.55, 1.75, speed);
 
@@ -399,9 +430,9 @@ fn contact_wash_current(
     let away_e = water_edge_away(xz);
 
     // 1. Upstream bow cushion and flank wash on rocks, piers, islands, and roots.
-    let up_face = clamp(dot(-fwd, away_c), 0.0, 1.0);
-    let side_face = clamp(1.0 - abs(dot(fwd, away_c)), 0.0, 1.0);
-    let bow_pulse = 0.82 + 0.18 * sin(t * (2.6 + speed * 1.5) + wobble * 5.0);
+    let up_face = clamp(dot(-push_way, away_c), 0.0, 1.0);
+    let side_face = clamp(1.0 - abs(dot(push_way, away_c)), 0.0, 1.0);
+    let bow_pulse = 0.82 + 0.18 * sin(t * (2.6 + pace * 1.5) + wobble * 5.0);
     var bow_rim = 0.0;
     var obj_churn = 0.0;
     var bow_milk = 0.0;
@@ -413,7 +444,7 @@ fn contact_wash_current(
 
         // Upstream standing bow wave ridge and short ripples pushing off the obstacle.
         let bow_near = (1.0 - smoothstep(0.04, reach * 1.4, c_obj)) * min(energy, 1.2);
-        let bow_phase = c_obj * 6.8 - t * (2.2 + speed * 1.6) + wobble * 4.5;
+        let bow_phase = c_obj * 6.8 - t * (2.2 + pace * 1.6) + wobble * 4.5;
         let bow_ridge = (0.36 * pow(up_face, 1.35) + 0.11 * side_face) * (0.65 + 0.35 * cos(bow_phase)) * bow_near;
         out.slope = out.slope + away_c * bow_ridge;
     }
@@ -424,13 +455,13 @@ fn contact_wash_current(
     if p.edge < reach * 2.2 {
         let bank_near = 1.0 - smoothstep(0.0, reach * 1.35, c_bank);
         let lap_dir = select(away_c, away_e, dot(away_e, away_e) > 0.01);
-        let lap_phase = c_bank * 6.0 - t * (1.2 + speed * 0.85) + wobble * 4.5;
+        let lap_phase = c_bank * 6.0 - t * (1.2 + pace * 0.85) + wobble * 4.5;
         out.slope = out.slope + lap_dir * (cos(lap_phase) * 0.09 * bank_near);
         if fast_run > 0.005 && bank_gain > 0.002 {
             let bank_patch = smoothstep(
                 0.24,
                 0.72,
-                textureSampleLevel(water_spectrum_texture, water_spectrum_sampler, (xz - flow * (t * 0.35)) / 5.2, 1.5).a,
+                carried_spectrum(xz, drift * 0.6, 5.2, vec2<f32>(0.0), 1.5, t).a,
             );
             bank_rim = exp(-c_bank / max(0.34 * reach, 0.14)) * fast_run * bank_gain * (0.32 + 0.68 * bank_patch);
             bank_churn = (1.0 - smoothstep(0.0, reach * 0.85, c_bank)) * fast_run * bank_gain * (0.28 + 0.72 * bank_patch);
@@ -452,12 +483,7 @@ fn contact_wash_current(
         // Recirculation eddy right behind an obstacle where foam gathers in pockets.
         let e0 = 1.0 - smoothstep(0.06, 0.78 * reach, up0.contact);
         let e1 = 1.0 - smoothstep(0.10, 0.98 * reach, up1.contact);
-        let eddy_swirl = textureSampleLevel(
-            water_spectrum_texture,
-            water_spectrum_sampler,
-            (xz - flow * (t * 0.42)) / 2.2 + vec2<f32>(0.37, 0.19),
-            1.0,
-        ).a;
+        let eddy_swirl = carried_spectrum(xz, drift * 0.6, 2.2, vec2<f32>(0.37, 0.19), 1.0, t).a;
         eddy_gather = max(e0, e1 * 0.78) * in_stream * (0.35 + 0.65 * smoothstep(0.24, 0.78, eddy_swirl)) * energy;
 
         // Trailing shear lines and patches carried, stretched, and broken downstream.
@@ -467,12 +493,7 @@ fn contact_wash_current(
         let t4 = (1.0 - smoothstep(0.14, 1.44 * reach, up4.contact)) * 0.34;
         let trail_raw = max(max(t1, t2), max(t3, t4)) * in_stream;
         if trail_raw > 0.01 {
-            let patch_n = textureSampleLevel(
-                water_spectrum_texture,
-                water_spectrum_sampler,
-                (xz - flow * (t * 0.85)) / 3.0,
-                1.0,
-            ).b;
+            let patch_n = carried_spectrum(xz, drift, 3.0, vec2<f32>(0.0), 1.0, t).b;
             let breakup = smoothstep(0.26, 0.78, patch_n + 0.18 * max(t1, t2));
             trail_lines = trail_raw * (0.28 + 0.72 * breakup) * energy;
         }
