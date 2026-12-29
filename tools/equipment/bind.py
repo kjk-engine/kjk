@@ -647,6 +647,9 @@ def make(name: str) -> dict:
             w /= w.sum(1, keepdims=True)
             move[:, on] = np.einsum("pk,cpki->cpi", w, move[:, below_[i]])
             weight[on] = np.einsum("pk,pkb->pb", w, weight[below_[i]])
+        # An outfit asks for it with "one_waist": 20. That many millimetres even out the weights.
+        if pt.load(name).get("one_waist"):
+            weight[:] = one_waist(side, v, outward, weight, ~firm, pt.load(name)["one_waist"] / 1000)
 
         # ---- stiff things on these sewn parts, such as a buckle on a strap. The strap goes with the cloth now, so the buckle takes the bones of the strap
         # below it, as far as it keeps its size with them. A buckle with a helper joint of its own keeps it, because the strap already follows this joint.
@@ -852,6 +855,45 @@ def loosen(side: str, v, n, f, weight, much: float = 2.0, free: float = 0.006, m
     area = np.maximum(area, 1e-12)
     w = np.clip(solver(sp.diags(area) + k).solve(area[:, None] * weight), 0, None)
     return w / w.sum(1, keepdims=True)
+
+
+def one_waist(side: str, v, n, weight, soft, much: float, cell: float = 0.005) -> np.ndarray:
+    """The weights with one common bend for all soft layers at the waist. `soft` tells which points belong to soft layers.
+
+    The skin goes over from the pelvis to the chest within about 5 cm. In a high kick to the side, the clothes on it are pushed together there
+    until they fold over, and each layer folds in its own way. The vest of the armor K then came out of the knitted band around it. So the
+    weights of all soft layers are evened out together, over `much` metres, and all layers of a place get the same weights. Above and below
+    the waist they run out into the weights that they had.
+
+    Only an outfit that asks for it gets this, because it does not help everywhere. In the same kick the armors `g_m` and `bm_m` went from
+    0.084 % and 0.090 % to 0.139 % and 0.188 %."""
+    import motion as mo
+
+    names = list(mo.motion(GENDER[side]).names)
+    on = np.nonzero(soft)[0]
+    w = body_weights(side, v[on], n[on])[0]
+    low, high = w[:, names.index("pelvis_g")], w[:, [names.index("torso_g"), names.index("torsoupr_g")]].sum(1)
+    trunk = low + high > 0.7
+    on, share = on[trunk], core.smoothstep(0, 0.1, np.minimum(low, high)[trunk])
+    if not (share > 0).any():
+        return weight
+    # The layers have many more points than this needs. So the mean of each small cube stands for its points.
+    reach = 2.5 * much
+    box = v[on][share > 0]
+    near = on[((v[on] > box.min(0) - reach) & (v[on] < box.max(0) + reach)).all(1)]
+    _, at, count = np.unique(np.floor(v[near] / cell).astype(int), axis=0, return_inverse=True, return_counts=True)
+    gather = sp.csr_matrix((1 / count[at.reshape(-1)], (at.reshape(-1), np.arange(len(near)))), (len(count), len(near)))
+    mid, mean = gather @ v[near], gather @ weight[near]
+    tree = core.B.cKDTree(mid)
+    pair = tree.sparse_distance_matrix(tree, reach, output_type="coo_matrix")
+    a = sp.csr_matrix((np.exp(-((pair.data / much) ** 2)), (pair.row, pair.col)), pair.shape)
+    even = (a @ mean) / np.asarray(a.sum(1))
+    on, share = on[share > 0], share[share > 0][:, None]
+    d, i = tree.query(v[on], k=8)
+    a = np.exp(-((d / cell) ** 2)) + 1e-9
+    out = weight.copy()
+    out[on] = (1 - share) * weight[on] + share * np.einsum("pk,pkb->pb", a / a.sum(1, keepdims=True), even[i])
+    return out
 
 
 def lie_together(m: dict, names: list, point, parts: list, move, weight=None, root: dict | None = None, fade: float = 0.02, room: float = 0.025, loose=(), wide: float = 0.045, tied=()) -> None:

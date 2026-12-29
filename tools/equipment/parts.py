@@ -97,6 +97,9 @@ The field `"clearance"` is a distance in millimetres, such as 5. It tells how fa
 Without the field, the cloth stays 1.5 mm below them, and the long triangles of the two smaller meshes can still come through. Where the cloth
 lies close to a plate in the base pose, it keeps 70 % of that distance instead. The cloth beside a plate then moves by
 a few millimetres at most, and the plates stay where they are.
+The field `"one_waist"` is a number of millimetres, such as 20. All soft layers at the waist then get the same weights, evened out over this
+distance, and bend together (`bind.one_waist`). It helps where a band is sewn around a loose vest, as on the armor K, whose vest came out of the
+band in a high kick to the side. Without the field the layers keep their own weights. That is better for the armors G and BM.
 The field `"arms_out"` is a number of degrees, such as 4. The upper arms are turned outward by this much while the outfit is worn, because
 the arms of thick clothes otherwise go into the belt, the tunic and the hip in calm movements. The turn is whole while an upper arm hangs down.
 It goes away when the arm is raised, when the hands come together, and when a hand follows a blade or aims a gun (`arms_out.py`). Without the
