@@ -1642,7 +1642,8 @@ record for its own ship and name it in the field `helmsman`.
 `on_disconnect` in the record of a vehicle says what happens when its pilot loses the
 connection. With `wait` the vehicle goes on under its flight assist until the player is
 back. With `ai` the pilot in the field `autopilot` takes over. With `despawn` the vehicle
-is removed after `despawn_after_s` seconds.
+is removed after `despawn_after_s` seconds. It stays in space, and a ship stays for as long as it
+has an inside, because nobody could get out of there without the ship.
 
 When the pilot of a ship gets up, the next person in a seat with the channel `flight` steers,
 such as the copilot. A ship in space without such a person flies by itself when its record has

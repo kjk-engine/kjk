@@ -161,7 +161,8 @@ enum Takeover {
 ///
 /// With the policy `despawn` the vehicle stays for some time and is then removed. Its
 /// characters stay where they are. They could not stay in a vacuum, so a ship in space
-/// waits for them. A vehicle with another player on board stays too.
+/// waits for them. A vehicle with another player on board stays too, and so does a ship as long as
+/// it has an inside (`has_inside`), because nobody would get out of there without the ship.
 ///
 /// A ship that carries out an order goes on with it when its pilot gets up.
 fn takeover(
@@ -169,7 +170,7 @@ fn takeover(
     (seats, crew): (&Seats, &[Option<&Seated>]),
     (body, medium): (&CraftBody, Medium),
     (pilot, helm): (Option<&CraftPilot>, Option<&Helm>),
-    is_walked: bool,
+    (has_inside, is_walked): (bool, bool),
 ) -> Option<Takeover> {
     let player = |nth: usize| seats.0[nth].player;
     let steering = vehicle.steering(seats);
@@ -204,7 +205,7 @@ fn takeover(
                 _ => false,
             });
             let has_player = seats.0.iter().any(|seat| seat.player == Presence::Here);
-            if is_over && !has_player && medium != Medium::Vacuum {
+            if is_over && !has_player && !has_inside && medium != Medium::Vacuum {
                 return Some(Takeover::Remove);
             }
         }
@@ -427,8 +428,8 @@ pub(super) fn vehicle_controls(
             .map(|seat| seat.occupant.and_then(of))
             .collect();
         let own = (&*craft, physics.medium);
-        let is_walked = insides.is_walked(id.0);
-        match takeover(vehicle, (&*seats, &crew), own, (pilot, helm), is_walked) {
+        let inside = (insides.has(id.0), insides.is_walked(id.0));
+        match takeover(vehicle, (&*seats, &crew), own, (pilot, helm), inside) {
             Some(Takeover::Pilot(pilot)) => {
                 commands.entity(entity).insert(pilot);
             }
