@@ -755,6 +755,10 @@ pub struct BladeSpec {
     /// along the blade as JA's does and reaches as far. Empty for a blade
     /// drawn as JA's.
     pub meshes: Vec<MeshIr>,
+    /// The blade's own planes as the games draw them, in the hilt's space.
+    /// They are drawn in place of JA's glow and core when their textures
+    /// need it (`weapons::blade_planes`), which no blade of the games does.
+    pub planes: Vec<MeshIr>,
     /// How far the shipped blade's core reaches from `origin` along `dir`
     /// (metres; its glow and planes when it has no core): it is drawn
     /// stretched along the blade so the core ends where the blade does.
@@ -802,6 +806,7 @@ impl BladeSpec {
             live: false,
             own: None,
             meshes: Vec::new(),
+            planes: Vec::new(),
             reach: 0.0,
             guard: 0.0,
             follows: None,

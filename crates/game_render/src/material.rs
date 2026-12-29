@@ -769,6 +769,9 @@ pub struct OdysseyMaterial {
     /// emitters: drawn after every other surface, in that order
     /// (`EMITTERS_LAST`).
     pub emitted: Option<u32>,
+    /// Drawn after the blended surfaces at its own place (`OVER_STEP`): the
+    /// dark core of a blade, over the core's own halo.
+    pub over: bool,
     /// Where a blended opaque surface (`OpaqueAlpha`) sorts among the
     /// others. A room's mesh has a rank from 0 to 1, which is the share of
     /// its texture that is not opaque. Every other model's mesh has
@@ -1742,6 +1745,7 @@ impl OdysseyMaterial {
             culled: false,
             sided: false,
             emitted: None,
+            over: false,
             rank: 0.0,
             motion_only: false,
             wound_cap: false,
@@ -2449,6 +2453,12 @@ impl OdysseyMaterial {
     /// Its back faces culled (`culled`), or not.
     pub fn culled(mut self, culled: bool) -> OdysseyMaterial {
         self.culled = culled;
+        self
+    }
+
+    /// Drawn after the blended surfaces at its own place (`over`), or not.
+    pub fn over(mut self, over: bool) -> OdysseyMaterial {
+        self.over = over;
         self
     }
 
@@ -3593,6 +3603,9 @@ pub const GRASS_AFTER_MESHES: f32 = OPAQUE_FIRST + RANK_STEP;
 /// two of the main menu's at one distance swapped as they were sorted, and
 /// the smoke in front of its figure came and went.
 pub const EMITTERS_LAST: f32 = 1.0e5;
+/// `depth_bias` of a surface drawn over those at its own place
+/// (`OdysseyMaterial::over`): one centimetre nearer.
+const OVER_STEP: f32 = 0.01;
 /// How far apart two ranks of emitters sort (`EMITTERS_LAST`).
 const EMITTER_STEP: f32 = 1.0e3;
 
@@ -4240,7 +4253,9 @@ impl Material for OdysseyMaterial {
             Surface::OpaqueAlpha => OPAQUE_FIRST + self.rank * RANK_STEP,
             _ => self
                 .emitted
-                .map_or(0.0, |rank| EMITTERS_LAST + rank as f32 * EMITTER_STEP),
+                .map_or(if self.over { OVER_STEP } else { 0.0 }, |rank| {
+                    EMITTERS_LAST + rank as f32 * EMITTER_STEP
+                }),
         }
     }
 

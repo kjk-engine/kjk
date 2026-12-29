@@ -3006,15 +3006,22 @@ impl<'t> Spawner<'t> {
     /// The material one mesh of a blade a mod ships is drawn with
     /// (`BladeSpec::meshes`): by its texture's TXI, as KOTOR draws a hilt's
     /// mesh (its glows added), lit as `Lighting::shipped_blade` says, its
-    /// flip-book cycling. `None` when its texture did not load.
+    /// flip-book cycling. `plane` says for one of the blade's own planes
+    /// (`BladeSpec::planes`) whether it covers what is behind it. `None`
+    /// when its texture did not load.
     fn shipped_material(
         &mut self,
         stores: &mut Stores,
         part: &asset_odyssey::model::MeshIr,
+        plane: Option<bool>,
     ) -> Option<Handle<OdysseyMaterial>> {
         let (name, image) = self.textures.get_key_value(part.texture.as_deref()?)?;
         let facts = &self.irs.get(*name)?.facts;
-        let made = shipped_odyssey_material(Some(image.clone()), part, facts, &self.area);
+        let image = Some(image.clone());
+        let made = match plane {
+            Some(covers) => blade_plane_material(image, part, (facts, covers), &self.area),
+            None => shipped_odyssey_material(image, part, facts, &self.area),
+        };
         let material = stores.materials.add(made);
         if let Some((frames, fps)) = self.frames.get(*name) {
             self.flipbooks
@@ -3036,9 +3043,18 @@ impl<'t> Spawner<'t> {
     ) {
         let mut parts = Vec::new();
         let mut shipped = Vec::new();
+        let facts = |name: &str| self.irs.get(name).map(|texture| &texture.facts);
+        let planes = kjk_game::weapons::blade_planes(&spec.planes, facts);
+        let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
+        let reach = if spec.meshes.is_empty() {
+            kjk_game::weapons::planes_reach(&planes, origin, dir)
+        } else {
+            spec.reach
+        };
         if !spec.trail_only {
-            for part in &spec.meshes {
-                let Some(material) = self.shipped_material(stores, part) else {
+            let own = planes.iter().map(|&(plane, covers)| (plane, Some(covers)));
+            for (part, plane) in spec.meshes.iter().map(|part| (part, None)).chain(own) {
+                let Some(material) = self.shipped_material(stores, part, plane) else {
                     continue;
                 };
                 let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
@@ -3063,6 +3079,19 @@ impl<'t> Spawner<'t> {
             .own
             .as_deref()
             .and_then(|name| kjk_game::weapons::own_colour(name, self.irs.get(name)?));
+        // A blade of its own planes is as bright as those that add light, or
+        // as its texture is when none does.
+        let own = match planes.first().filter(|_| spec.meshes.is_empty()) {
+            Some((plane, covers)) => plane.texture.as_deref().and_then(|name| {
+                let texture = self.irs.get(name)?;
+                if *covers {
+                    Some(kjk_game::weapons::covering_colour(texture))
+                } else {
+                    kjk_game::weapons::own_colour(name, texture)
+                }
+            }),
+            None => own,
+        };
         // The trail keeps its texture: its colour is its vertices'.
         let material = |name: &str, recolour: bool, glow: f32| {
             let made = OdysseyMaterial::new(
@@ -3144,7 +3173,6 @@ impl<'t> Spawner<'t> {
             glow_parts.push(glow.drawn());
             glow_parts.push(core.drawn());
         }
-        let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
         if !spec.trail.is_empty() || spec.live {
             trail_parts.push(trail_quads.drawn());
             if let Some(core) = &trail_core {
@@ -3243,7 +3271,7 @@ impl<'t> Spawner<'t> {
             glow_entities,
             trail_entities,
             shipped,
-            reach: spec.reach,
+            reach,
             capsule: capsule_parts,
         });
     }
@@ -5661,12 +5689,7 @@ pub(crate) fn shipped_odyssey_material(
     // Shipped blade materials never bind an envmap, so a blade texture's
     // alpha is always coverage rather than an envmap mask (`OpaqueEnvMasked`).
     blade_facts.envmap = None;
-    if blade_facts.blending == asset_odyssey::texture::Blending::Default
-        && blade_facts
-            .odd_blending
-            .as_deref()
-            .is_some_and(|v| v.eq_ignore_ascii_case("additive"))
-    {
+    if blade_facts.adds_light() {
         blade_facts.blending = asset_odyssey::texture::Blending::Additive;
     }
     let raw_surface = kjk_game::surface::surface(
@@ -5687,6 +5710,27 @@ pub(crate) fn shipped_odyssey_material(
         .culled(!blade_facts.decal)
         .glowing(shipped_glow(surface, has_alpha))
         .unlit_unshadowed()
+}
+
+/// The material of one of a blade's own planes (`BladeSpec::planes`), which
+/// the games draw from both sides. One that `covers` what is behind it is
+/// blended by its alpha and drawn over the blade's other planes, which lie in
+/// the same place. A cut-out one (`blending punchthrough`) is too, because
+/// the solid surfaces are drawn before the ones that add light, and the
+/// blade's halo would then brighten its dark core.
+fn blade_plane_material(
+    image: Option<Handle<Image>>,
+    part: &asset_odyssey::model::MeshIr,
+    (facts, covers): (&asset_odyssey::texture::TextureFacts, bool),
+    area: &kjk_game::lights::AreaLight,
+) -> OdysseyMaterial {
+    let mut facts = facts.clone();
+    if covers {
+        facts.blending = asset_odyssey::texture::Blending::Default;
+    }
+    shipped_odyssey_material(image, part, &facts, area)
+        .culled(false)
+        .over(covers)
 }
 
 /// How many times as bright one mesh of a blade a mod ships is drawn under
@@ -6626,6 +6670,58 @@ fn shipped_blade_unlit_unshadowed_probe() -> Result<String, String> {
             blended.is_unlit_unshadowed()
         ),
     )
+}
+
+/// The planes of a mod's blade with a black core (`blade_plane_material`).
+/// The halo adds light. The core is blended over it, whether its TXI says
+/// `blending punchthrough`, `decal 1` or nothing. Both are drawn from both
+/// sides, unlit, and no brighter than their textures.
+#[cfg(feature = "probes")]
+pub fn blade_plane_probes() -> sim::probe::Checks {
+    use asset_odyssey::texture::Blending;
+    let part = probe_blade_core();
+    let area = kjk_game::lights::AreaLight::ambient([0.2; 3]);
+    let halo = (Blending::Additive, true);
+    let cores = [
+        (Blending::PunchThrough, false),
+        (Blending::Default, true),
+        (Blending::Default, false),
+    ];
+    let mut wrong = Vec::new();
+    let mut bias = |(blending, decal), covers| {
+        let facts = TextureFacts {
+            blending,
+            decal,
+            alpha: true,
+            ..Default::default()
+        };
+        let made = blade_plane_material(None, &part, (&facts, covers), &area);
+        let surface = if covers {
+            Surface::Blend
+        } else {
+            Surface::Additive
+        };
+        if made.surface != surface
+            || made.culled
+            || made.params.glow.x != 1.0
+            || !made.is_unlit_unshadowed()
+        {
+            wrong.push(format!(
+                "{blending:?}, decal {decal}: {:?}, culled {}, glow {}",
+                made.surface, made.culled, made.params.glow.x
+            ));
+        }
+        Material::depth_bias(&made)
+    };
+    let halo = bias(halo, false);
+    let over = cores.map(|core| bias(core, true));
+    vec![(
+        "a dark core is drawn over its halo",
+        sim::probe::check(
+            wrong.is_empty() && over.iter().all(|&core| core > halo),
+            format!("wrong {wrong:?}, the halo sorts at {halo}, the cores at {over:?}"),
+        ),
+    )]
 }
 
 #[cfg(feature = "probes")]
