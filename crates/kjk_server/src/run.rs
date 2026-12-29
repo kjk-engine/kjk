@@ -192,7 +192,13 @@ pub fn universe(
             if has_read {
                 recorder.begin_again();
             }
-            record(recorder, landed, time, (&mut host, &mut server), &mut listener);
+            record(
+                recorder,
+                landed,
+                time,
+                (&mut host, &mut server),
+                &mut listener,
+            );
             while let Some(why) = recorder.poll_trouble() {
                 say(&format!("a recording was not written: {why}"));
             }

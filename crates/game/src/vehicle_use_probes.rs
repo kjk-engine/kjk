@@ -21,8 +21,8 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
     Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, SeatLook, Seated, Travel, VehicleCamera,
-    VehicleUse, angles_of, between, chase, look_view_angles, looking, nearby, next_aim, seat_camera,
-    seated, side_turn, steer, turn_rates, turned_on_way,
+    VehicleUse, angles_of, between, chase, look_view_angles, looking, nearby, next_aim,
+    seat_camera, seated, side_turn, steer, turn_rates, turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.

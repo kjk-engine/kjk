@@ -47,8 +47,7 @@ fn main() -> ExitCode {
             sim::set_trade_approver(Arc::new(ledger));
             // It hears of everything that happens in the universe.
             let journals = settings.folder.join(JOURNALS);
-            let world =
-                world.with_program(move |nth| Ok(Box::new(Journal::open(&journals, nth)?)));
+            let world = world.with_program(move |nth| Ok(Box::new(Journal::open(&journals, nth)?)));
             run::universe(&settings, &world, nth, stops, &say)
         }),
         ["check", file, mod_folder] => Settings::read(Path::new(file)).and_then(|settings| {
