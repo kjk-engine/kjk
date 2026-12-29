@@ -82,7 +82,10 @@ pub fn parse(words: &[&str]) -> Option<Screen> {
         ["upgrade"] => Screen::Upgrade { item: None },
         ["levelup"] => Screen::LevelUp,
         ["debugterminal"] => Screen::DebugTerminal,
-        ["party"] => Screen::PartySelection(Roster::default()),
+        ["party"] => Screen::PartySelection(Roster {
+            open: true,
+            ..Roster::default()
+        }),
         ["death"] => Screen::Death,
         ["end"] => Screen::End,
         ["credits"] => Screen::Credits,
@@ -500,6 +503,12 @@ fn open(
                 ui.stack.close("galaxymap");
             }
             Screen::PartySelection(ref roster) => {
+                // The table told for the screen a player opened: it is open
+                // already, or closed again before a paused game answered.
+                let told = !roster.open;
+                if told && !ui.stack.has("party") {
+                    continue;
+                }
                 let Some(assets) = ui.assets.as_mut() else {
                     waiting.push(screen);
                     continue;
@@ -511,9 +520,7 @@ fn open(
                     level.template(sim::module::ObjectKind::Creature, template)
                 };
                 ui.vm.party_selection = Some(party(assets, roster, &template_facts));
-                // The table told for the screen a player opened: it is
-                // open already.
-                if !roster.open && ui.stack.has("party") {
+                if told {
                     continue;
                 }
                 ui.stack.close("party");

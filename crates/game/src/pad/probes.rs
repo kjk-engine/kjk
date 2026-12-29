@@ -4412,7 +4412,6 @@ fn classic_shows_what_acts() -> Result<String, String> {
         ("bar_down", "LB+DPadDown"),
         ("bar_left", "LB+DPadLeft"),
         ("bar_right", "LB+DPadRight"),
-        ("use_medpac", "LB+RB"),
         // KOTOR 2's, whose key says that the game is.
         ("swap_weapons", "LB+X"),
     ]
@@ -4441,12 +4440,14 @@ fn classic_shows_what_acts() -> Result<String, String> {
         ("key_bar_3", "Digit6"),
         ("key_bar_4", "Digit7"),
         ("key_bar_5", "Digit8"),
+        ("key_bar_6", "Digit9"),
+        ("use_medpac", ""),
     ] {
         entries.push(ResolvedModInput {
             input_id: id.into(),
             name: id.into(),
             setting_key: format!("modkey.{MODE}.{id}"),
-            default_key: Some(key.into()),
+            default_key: (!key.is_empty()).then(|| key.to_string()),
             default_gamepad: None,
             default_gamepad_guns: None,
             ..entries[0].clone()

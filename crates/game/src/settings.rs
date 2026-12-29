@@ -1228,6 +1228,20 @@ impl KeyMap {
         if self.1.is_empty() && kept.is_empty() {
             return self.read_with_extra(keys, mouse, extra);
         }
+        // Nothing down, nor let go: nothing reads, with a gun or not.
+        fn quiet<T: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(
+            input: Option<&ButtonInput<T>>,
+        ) -> bool {
+            input.is_none_or(|input| {
+                input.get_pressed().next().is_none()
+                    && input.get_just_pressed().next().is_none()
+                    && input.get_just_released().next().is_none()
+            })
+        }
+        if quiet(keys) && quiet(mouse) {
+            kept.clear();
+            return Vec::new();
+        }
         let gunned = self.gunned();
         kept.retain(|(input, _)| input.state(keys, mouse).0);
         for binding in self.0.values().chain(gunned.0.values()) {
@@ -1336,18 +1350,16 @@ impl KeyMap {
         self.0
             .iter()
             .map(|(action, binding)| {
-                let outdone = self.0.values().chain(extra.iter()).any(|other| {
-                    other.input == binding.input
-                        && other.mods != binding.mods
-                        && other.mods.covers(binding.mods)
-                        && live(other).0
-                });
-                let (on, went) = if outdone {
-                    (false, false)
-                } else {
-                    live(binding)
-                };
-                (*action, on, went)
+                let (on, went) = live(binding);
+                // Only a key down has another binding to give way to.
+                let outdone = on
+                    && self.0.values().chain(extra.iter()).any(|other| {
+                        other.input == binding.input
+                            && other.mods != binding.mods
+                            && other.mods.covers(binding.mods)
+                            && live(other).0
+                    });
+                (*action, on && !outdone, went && !outdone)
             })
             .collect()
     }
@@ -1503,23 +1515,20 @@ impl ModKeyMap {
             .enumerate()
             .filter_map(|(idx, (_, binding))| {
                 let binding = binding.as_ref()?;
-                let outdone = self
-                    .entries
-                    .iter()
-                    .filter_map(|(_, b)| b.as_ref())
-                    .chain(extra.iter())
-                    .any(|other| {
-                        other.input == binding.input
-                            && other.mods != binding.mods
-                            && other.mods.covers(binding.mods)
-                            && live(other).0
-                    });
-                let (on, went) = if outdone {
-                    (false, false)
-                } else {
-                    live(binding)
-                };
-                Some((idx, on, went))
+                let (on, went) = live(binding);
+                let outdone = on
+                    && self
+                        .entries
+                        .iter()
+                        .filter_map(|(_, b)| b.as_ref())
+                        .chain(extra.iter())
+                        .any(|other| {
+                            other.input == binding.input
+                                && other.mods != binding.mods
+                                && other.mods.covers(binding.mods)
+                                && live(other).0
+                        });
+                Some((idx, on && !outdone, went && !outdone))
             })
             .collect()
     }
@@ -7512,10 +7521,17 @@ fn note_pad_sets(
     mut settings: ResMut<Settings>,
     mod_inputs: Option<Res<ActiveModInputs>>,
     ui: Option<ResMut<Ui>>,
+    mut seen: Local<Option<(usize, usize)>>,
 ) {
     let Some(mut ui) = ui else {
         return;
     };
+    // Compared in full only as either changed: the modes are published into a
+    // new list (`combat_modes::publish_modes`).
+    let made = (ui.vm.pad_sets.as_ptr().addr(), ui.vm.pad_sets.len());
+    if seen.replace(made) == Some(made) && !settings.is_changed() {
+        return;
+    }
     if settings.pad_sets == ui.vm.pad_sets {
         return;
     }

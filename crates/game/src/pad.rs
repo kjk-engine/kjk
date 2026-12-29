@@ -3437,8 +3437,13 @@ pub(crate) fn sample(
         let acts = |idx: usize| {
             (mod_keys.entries.get(idx)).is_some_and(|(entry, _)| active(&entry.mod_id))
         };
+        // None with no button down, nor let go this frame: they do nothing.
+        let any = gamepads.iter().any(|(_, gp, _)| {
+            gp.digital().get_pressed().next().is_some()
+                || gp.digital().get_just_released().next().is_some()
+        });
         let own: Vec<(usize, &str, Chord)> = (mod_keys.entries.iter().enumerate())
-            .filter(|(idx, _)| acts(*idx))
+            .filter(|(idx, _)| any && acts(*idx))
             .flat_map(|(idx, (entry, _))| {
                 let chords = match mod_pad_map.as_deref() {
                     Some(pad_map) => pad_map.acting(idx, gunned, acts),
@@ -3742,6 +3747,10 @@ pub(crate) fn sample(
         let layer = |button| pressed.layer(entity, pad, button, wheeling, pad_map);
         for (map, gunned) in maps.iter().take(if gun_pad.is_some() { 2 } else { 1 }) {
             for (action, chord) in map.played() {
+                // Only a button down, or let go this frame, does anything.
+                if !pad.pressed(chord.button) && !pad.just_released(chord.button) {
+                    continue;
+                }
                 // A button acts by the map of the mode it went down in, with a
                 // gun or not (`Pressed::gun`), whatever the mode is now.
                 if gun_pad.is_some() && pressed.gun_of(entity, chord.button, gun_now) != *gunned {
