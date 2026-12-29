@@ -4320,6 +4320,22 @@ pub(crate) fn forget_scene_textures(
     if keep_pixels.is_some() {
         return;
     }
+    let stones = |entry: &kjk_game::active_scenes::CellSceneEntry| {
+        !entry.stones_pruned
+            && entry.state == CellRenderState::Active
+            && (entry.scene.builds.get::<kjk_game::ground_stones::GroundStones>()).is_some()
+    };
+    if scenes.iter().any(|(_, entry)| stones(entry)) {
+        for (_, entry) in scenes.bypass_change_detection().iter_mut() {
+            if stones(entry)
+                && let Some(loaded) = entry.scene_mut()
+            {
+                let taken = kjk_game::ground_stones::take_drawn(loaded);
+                kjk_game::stream_loader::drop_off_thread(taken);
+                entry.stones_pruned = true;
+            }
+        }
+    }
     let any_to_prune = scenes
         .iter()
         .any(|(_, entry)| {

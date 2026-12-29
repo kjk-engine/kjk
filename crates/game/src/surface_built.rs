@@ -950,7 +950,7 @@ fn redo_built(
     if !uploads.is_changed() || uploads.is_added() {
         return;
     }
-    let pruned = (scenes.primary_entry()).is_some_and(|entry| entry.pixels_pruned);
+    let pruned = (scenes.primary_entry()).is_some_and(|entry| entry.is_pruned());
     let Some(loaded) = scenes.bypass_change_detection().primary_mut() else {
         return;
     };

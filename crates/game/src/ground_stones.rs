@@ -65,6 +65,33 @@ impl GroundStones {
     }
 }
 
+/// Takes what only the spawn reads of `scene`'s pieces: their corners, their
+/// triangles, their pictures and how far they are from the floor. The graphics
+/// card holds all of it by then. The meshes themselves stay in the model, with
+/// nothing in them, so that a mesh's place in its list still names it. The
+/// caller drops what this returns on another thread.
+pub fn take_drawn(scene: &mut crate::viewer::LoadedScene) -> impl Send + use<> {
+    let mut meshes = Vec::new();
+    for placed in (scene.models.iter_mut()).filter(|placed| placed.ir.name == MODEL) {
+        for mesh in &mut placed.ir.meshes {
+            meshes.push((
+                std::mem::take(&mut mesh.positions),
+                std::mem::take(&mut mesh.normals),
+                std::mem::take(&mut mesh.uv1),
+                std::mem::take(&mut mesh.uv2),
+                std::mem::take(&mut mesh.indices),
+            ));
+        }
+    }
+    let pixels: Vec<_> = (scene.textures.iter_mut())
+        .filter(|(name, _)| GroundStones::is_piece(name))
+        .map(|(_, texture)| crate::viewer::take_texture_pixels(texture))
+        .collect();
+    let stones = scene.builds.shared::<GroundStones>();
+    scene.builds.remove::<GroundStones>();
+    (meshes, pixels, stones)
+}
+
 /// The side in metres of the square tiles each mesh's pieces are merged
 /// in: one merged mesh over all of an area's pieces could pass the largest
 /// buffer a graphics card takes (wgpu's default is 256 MiB), and a tile out

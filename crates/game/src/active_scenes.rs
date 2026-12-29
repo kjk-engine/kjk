@@ -175,6 +175,9 @@ pub struct CellSceneEntry {
     pub room_base: u32,
     pub area_data: Option<CellAreaData>,
     pub pixels_pruned: bool,
+    /// The floor's stones and roots were let go of after the spawn
+    /// (`ground_stones::take_drawn`).
+    pub stones_pruned: bool,
     /// The bodies of the players' seats among the models of a hidden scene.
     pub bodies: Vec<usize>,
     /// The cell was the one that is shown, now or before.
@@ -203,6 +206,7 @@ impl CellSceneEntry {
             room_base: 0,
             area_data: None,
             pixels_pruned: false,
+            stones_pruned: false,
             bodies: Vec::new(),
             was_shown: !hidden,
         }
@@ -212,6 +216,12 @@ impl CellSceneEntry {
     /// cell's entities from it.
     pub fn scene_mut(&mut self) -> Option<&mut LoadedScene> {
         Arc::get_mut(&mut self.scene)
+    }
+
+    /// Whether the spawn's data was let go of, so that the scene cannot be
+    /// spawned again.
+    pub fn is_pruned(&self) -> bool {
+        self.pixels_pruned || self.stones_pruned
     }
 
     /// `scene_mut` for a change of the scene's models.
@@ -601,13 +611,14 @@ impl ActiveScenes {
     /// scene, place and simulation, and tears the old cell's entities down at
     /// once. A redo asks for it when it changed what the spawn reads
     /// (`redo`). `None` without a primary cell, and when the textures' pixels
-    /// were let go of (`pixels_pruned`), which the spawn needs.
+    /// or the floor's stones were let go of (`is_pruned`), which the spawn
+    /// needs.
     pub fn respawn_primary(
         &mut self,
         alloc: Option<&mut StreamSlotAllocator>,
     ) -> Option<RenderCell> {
         let old = self.primary?;
-        if self.entries.get(&old)?.pixels_pruned {
+        if self.entries.get(&old)?.is_pruned() {
             return None;
         }
         let mut entry = self.entries.remove(&old)?;
