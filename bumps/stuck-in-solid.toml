@@ -1,2 +1,0 @@
-# A stuck body walks out, and damaged geometry is left out of a level.
-sim = "a body that is stuck in solid with no free spot near it walks out on the walkmesh. Undamaged areas are built as before."
