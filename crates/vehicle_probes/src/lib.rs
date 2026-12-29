@@ -458,6 +458,11 @@ impl Drive {
         self.player
     }
 
+    /// The number of the vehicle.
+    pub const fn vehicle(&self) -> SimId {
+        self.craft
+    }
+
     /// Changes the rules of the first cell, as a project can, and returns all of them.
     pub fn change_rules(
         &mut self,
@@ -478,7 +483,8 @@ impl Drive {
         }
     }
 
-    fn notices(&mut self) -> Vec<Notice> {
+    /// What the players were told since the last question.
+    pub fn notices(&mut self) -> Vec<Notice> {
         let cell = self.universe.cell_mut(CELL);
         let told = cell.map(|cell| cell.take_notices()).into_iter().flatten();
         told.map(|(_, notice)| notice).collect()

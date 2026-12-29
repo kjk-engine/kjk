@@ -258,17 +258,17 @@ fn shields_of(
 }
 
 /// The first free seat that the character `who` reaches, of the vehicle that is the nearest.
-/// `around` is the ship that the character is inside of.
+/// `around` is the ship that the character is inside of, and `reach` is how far the character
+/// reaches, in metres.
 fn free_seat<'c>(
     snapshot: &Snapshot,
     around: Option<&(SimId, CraftState)>,
     level: &'c Level,
-    who: SimId,
+    (who, reach): (SimId, f32),
 ) -> Option<(SimId, u8, &'c VehicleDef)> {
     let catalog = level.vehicles();
     let from = snapshot.get(who)?.player?.origin;
     let from = from.map(|units| units * collision::UNIT);
-    let reach = rules::vehicles::seats::REACH_M;
     let mut nearest: Option<(f32, SimId, u8, &VehicleDef)> = None;
     for (id, state) in nearby(snapshot, around) {
         let (Some(craft), Some(seats)) = (&state.body, &state.seats) else {
@@ -333,7 +333,7 @@ fn damage_of<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn enter(
     (presented, seat, swap): (Res<PresentedSnapshot>, Option<Res<OwnSeat>>, Res<SceneSwap>),
-    joined: Option<Res<OwnView>>,
+    (joined, book): (Option<Res<OwnView>>, Option<Res<ActiveRules>>),
     (targeted, prompts, actions): (Option<Res<Targeted>>, Prompts, Option<Res<Actions>>),
     (taken, photo, mut used): (Busy, Option<Res<PhotoMode>>, Option<ResMut<VehicleUse>>),
     mut outgoing: Option<ResMut<Outgoing>>,
@@ -359,9 +359,12 @@ pub fn enter(
         }
         return;
     }
+    let reach = book.map_or(rules::vehicles::seats::REACH_M, |book| {
+        book.0.vehicles.seats.reach_m
+    });
     let found = (seat.filter(|_| !busy && crafts().next().is_some()))
         .and_then(|seat| snapshot.standing(seat.0))
-        .and_then(|me| free_seat(snapshot, around.as_ref(), &swap.level, me.id));
+        .and_then(|me| free_seat(snapshot, around.as_ref(), &swap.level, (me.id, reach)));
     if let Some(used) = &mut used {
         used.offers = found.is_some();
     }
@@ -441,8 +444,14 @@ enum Port {
     Near,
 }
 
-/// What the ship `own` has to do with dock ports, if anything.
-fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<Port> {
+/// What the ship `own` has to do with dock ports, if anything. `book` has the rule about how
+/// close two ports have to be.
+fn port_near(
+    snapshot: &Snapshot,
+    catalog: &VehicleCatalog,
+    own: SimId,
+    book: Option<&ActiveRules>,
+) -> Option<Port> {
     let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == own)?;
     let ship = state.body?;
     let is_forced = |on: &Attached| matches!(on.slot, AttachSlot::Held(_));
@@ -459,7 +468,10 @@ fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Optio
         return Some(Port::Captor);
     }
     let vehicle = catalog.vehicle(ship.class)?;
-    let most = f64::from(rules::vehicles::dock::REACH_M) * DOCK_HINT;
+    let reach = book.map_or(rules::vehicles::dock::REACH_M, |book| {
+        book.0.vehicles.dock.reach_m
+    });
+    let most = f64::from(reach) * DOCK_HINT;
     let place = |body: &RigidState, port: &DockPort| body.point(port.at.pos.metres_f32());
     let is_near = vehicle.docks().any(|mine| {
         let here = place(&ship.body, &mine);
@@ -554,7 +566,7 @@ pub fn dock(
         .and_then(|seated| {
             let (snapshot, catalog) = (presented.0.current(), swap.level.vehicles());
             let port = (seated.steers)
-                .then(|| port_near(snapshot, catalog, seated.vehicle))
+                .then(|| port_near(snapshot, catalog, seated.vehicle, book.as_deref()))
                 .flatten();
             let stands = (book.as_ref()).map(|book| book.0.vehicles.workshop.stands_m_s);
             let stands = stands.unwrap_or(rules::vehicles::workshop::STANDS_M_S);
@@ -1215,3 +1227,8 @@ pub fn clear(mut lines: Query<&mut Visibility, Shown>) {
         shown.set_if_neq(Visibility::Hidden);
     }
 }
+
+/// The probe group `keys of vehicles nearby`.
+#[cfg(feature = "probes")]
+#[path = "hud_probes.rs"]
+pub mod probes;

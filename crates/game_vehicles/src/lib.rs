@@ -34,6 +34,8 @@ mod tows;
 mod trails;
 
 #[cfg(feature = "probes")]
+pub use hud::probes as hint_probes;
+#[cfg(feature = "probes")]
 pub use pieces::probes as piece_probes;
 #[cfg(feature = "probes")]
 pub use riders::probes as rider_probes;
