@@ -401,14 +401,17 @@ fn foot_planting() {
 
 /// 3D head and neck look toward speakers and nearby players
 /// (`kjk_game::head_look_probes::probes`). Needs `--features rig`;
-/// install-free checks run without game files.
+/// install-free checks run without game files. The check that a conversation
+/// with a `StuntList` stops the talking animation and the head's look only
+/// for a body that the shown line poses on a stunt clip
+/// (`stunt_lines`, Kreia in the Peragus morgue) was approved 2026-12-29.
 #[test]
 fn head_looking() {
     approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("head_looking skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("head look", &kjk_game::head_look_probes::probes(), 15);
+    probed("head look", &kjk_game::head_look_probes::probes(), 16);
 }
 
 /// Gait catch-up, scripted fade-in/out blending, still poses, and conversation
