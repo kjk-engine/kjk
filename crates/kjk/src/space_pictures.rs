@@ -6,7 +6,7 @@
 //! - `cabin` (E13): a ship with ray-traced light turns near a star, and the camera is in its
 //!   cockpit. The frames after the turn are compared with the last ones.
 //! - `depth` (E14): one picture has a cockpit, a station 5 km away and a planet 20,000 km away.
-//!   The ship turns by a tenth of a degree at a time, and pixels that blink are counted.
+//!   The ship turns slowly without a break, and pixels that blink are counted.
 //!
 //! A film takes 1.5 MB for each frame at 960x540. It is deleted when it is measured, and the
 //! pictures that show the most are kept.
@@ -502,11 +502,12 @@ impl Shoot<'_> {
 
     /// E14. Halvane Prime has a radius of 6,100 km, so its middle is 20,000 km away.
     fn depth(&self, report: &mut Report) -> Result<Value, String> {
-        let turns: String = (1..=12)
-            .map(|nth| format!("ui look to {:.1} 0; wait 15f; ", f64::from(nth) * 0.1))
-            .collect();
+        // A hundredth of a degree is an eighth of a pixel. No edge is in a pixel for one frame only
+        // then. The names of the ships move by whole pixels, so they are hidden.
+        let turns = "ui look 0.01 0; wait 1f; ".repeat(180);
         let commands = format!(
-            "wait world; seat pilot; wait 1s; seat camera cockpit; ui look to 0 0; wait 5s; \
+            "wait world; seat pilot; wait 1s; seat camera cockpit; ui hotkey hide_interface; \
+             ui look to 0 0; wait 5s; \
              roll depth {FPS}fps; {turns}cut; dump end; quit"
         );
         let run = self.run("fleet:halvane_prime@3.28", &commands, None)?;

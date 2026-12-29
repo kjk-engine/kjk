@@ -270,6 +270,11 @@ impl Ui {
             .is_some_and(|a| a.replaces(ui::assets::Surface::Dialog))
     }
 
+    /// Whether the player hides the interface with the key for it.
+    pub fn hides_hud(&self) -> bool {
+        self.hud_hidden
+    }
+
     /// Whether a mod's layout stands in the place of the lines about the vehicle
     /// (`replaces = ["ui.vehicle_hud"]`). It does not when the layout cannot be read.
     pub fn replaces_vehicle_hud(&self) -> bool {

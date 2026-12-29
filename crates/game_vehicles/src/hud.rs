@@ -100,22 +100,26 @@ const LABEL_AT: f32 = 0.6;
 const LABEL_FONT: f32 = 16.0;
 const LETTER: Vec2 = Vec2::new(8.5, 20.0);
 
-/// What a ship has in place of its name when a nearer ship's name is there already.
-const NO_ROOM: &str = "\u{2022}";
+/// What a ship has in place of its name when a nearer ship's name is there already. The font has
+/// only the letters and signs of ASCII.
+const NO_ROOM: &str = "o";
 
 const PLAIN: Color = Color::srgb(0.85, 0.93, 1.0);
 const HOSTILE: Color = Color::srgb(1.0, 0.42, 0.34);
 
 /// Makes the [`Screen`] and its camera, which draws over the picture of the scene's
-/// camera. The camera rests while there is nothing to show.
+/// camera. The camera rests while there is nothing to show, and while the player hides the
+/// interface.
 pub fn screen(
+    ui: Option<Res<Ui>>,
     scene: Query<Option<&RenderTarget>, SceneCamera>,
     mut cameras: Query<(Entity, &mut Camera), With<ScreenCamera>>,
     screens: Query<(Entity, &UiTargetCamera), With<Screen>>,
     shown: Query<&Visibility, Shown>,
     mut commands: Commands,
 ) {
-    let shows = shown.iter().any(|shown| *shown != Visibility::Hidden);
+    let shows = !ui.is_some_and(|ui| ui.hides_hud())
+        && shown.iter().any(|shown| *shown != Visibility::Hidden);
     let camera = if let Some((camera, mut state)) = cameras.iter_mut().next() {
         if state.is_active != shows {
             state.is_active = shows;
