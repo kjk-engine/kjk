@@ -152,6 +152,7 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
 - A plate lifts off when the body moves, such as a shoulder plate when the arm goes up, and a camera looks under it. `"open": true` on this
   plate keeps the suit whole below it, and the suit then moves with the body and not with the plate. The plate also needs a complete inner
   side, so give it `"inside": 200`. Otherwise one looks at the back of its outer side, where the game draws nothing.
+  Where the suit would come out through such a plate, it still gets a part of the plate's movement, see the next rule.
 - Cloth comes out through a plate when the body bends. `stay_below` in `bind.py` gives the cloth a part of the plate's movement, up to
   1.5 cm. Below a plate that is mounted on a layer of clothing with `on_top_of` it is up to 3.5 cm. Far below a plate nobody sees the
   cloth, so there it may go along further. It gets 4 mm more for each millimetre between the point and the nearest place that no plate
@@ -193,7 +194,13 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
 - A plate over a joint that bends far stands off like an open hoop, such as a knee guard on a bent knee. `"joint": 0` on this plate gives it a
   helper joint between the bones around it (`joints.py`). The helper joint turns by the share of each bone and keeps the size of the plate. The
   number says how many millimetres its fixed place lies below the middle of the plate. The parts that sit on the plate follow it.
+  A plate on a soft part, such as a slide on a strap, gets such a joint by itself when less than 60 % of the skin below it hangs on the plate's own bones
+  (`JOINED`). It could not follow both the pelvis and the thigh otherwise, and it stood off the strap by up to 44 mm.
   The game and Studio work out the helper joint in each frame, and `docs/EQUIPMENT-BUILD.md` describes how the files hold it.
+- The body comes out through the lower end of a plate, or the plate stands far off the body. The plate then goes with the wrong bone. `best_bone` in `bind.py`
+  takes the bone that follows the skin best, or another one when the body stays clearly closer below the plate with it (`gaps`). A shoulder plate went with
+  the shoulder joint, and a raised arm came out below it. `"hang"` in an outfit file asks for fixed shares of bones. Shares from the time before the helper bones often name a limb
+  bone that carries hardly any skin any more, such as `lbicep_g`. `carried` then gives the share to the helper bone of the limb that fits best, such as `lhlp_upper0_g`.
 - A hand, a forearm or a sleeve goes into the belt, the tunic or the hip in calm clips, because the clothes are thicker than those of the
   games. `"arms_out": 4` in the outfit file turns the upper arms outward by 4 degrees while the outfit is worn (`arms_out.py`). The game and
   Studio use the same rule (`crates/character_gen/src/arms_out.rs`). `$PY arms_out.py` compares the two, and has to run after a change of either.

@@ -10,10 +10,12 @@ A plate hangs on one bone, or on a fixed mix of a few bones that is the same for
 example: it goes partly with the collar bone and partly with the upper arm. The mix is the one that keeps the plate closest to
 the skin below it in all test clips. A mix makes a plate a little smaller while its bones are turned against each other, so
 the mix is only as strong as `SQUEEZE` allows. A plate over a joint that bends far, such as a knee guard, asks for `"joint"`
-in the outfit file. It then hangs on a helper joint of its own, which never makes it smaller, see joints.py.
+in the outfit file. It then hangs on a helper joint of its own, which never makes it smaller, see joints.py. A plate on a soft
+part gets one by itself where the skin below it hangs on several bones, see `JOINED`.
 
 The newer bodies have helper bones between the ordinary ones, and their skin hangs on them. There, each plate takes the bone that fits the
-skin below it best over all clips as its main bone, see `best_bone`.
+skin below it best over all clips as its main bone, see `best_bone`. The shares that an outfit file asks for with `"hang"` go
+from a limb bone to the helper bones that carry its skin, see `carried`.
 
 The suit below a plate moves exactly as the plate does, up to a few millimetres outside its edge. From there it goes over to
 the movement of the body. So no gap opens at the edge of a plate, whatever the body does.
@@ -37,6 +39,12 @@ HOLD = 0.006            # The suit follows a plate up to this far outside its ed
 FADE = 0.025            # From there the plate's hold on the suit gets weaker over about this distance.
 JOINT = 0.010           # The same distance for the bones. Two plates near a joint hang on bones that are not neighbours, such as the
                         # chest and the upper arm. The suit between them has to follow the bone in the middle.
+CLOSER = 1.25           # A plate leaves the bone that follows the skin best when the body fits this much better below it with another bone.
+LIMBS = {                # The helper bones along each limb bone and at its two ends, such as `lhlp_upper0_g`.
+    "bicep_g": ("shoulder", "upper", "elbow"), "forearm_g": ("elbow", "fore", "wrist"), "thigh_g": ("hip", "thigh", "knee"), "shin_g": ("knee", "shin", "ankle"),
+}
+JOINED = 0.6            # A plate on a soft part gets a helper joint when less than this share of the skin below it hangs on its own bones.
+STEADY = 25.0           # A helper joint may turn by this many degrees more from one frame to the next than the bones around it.
 AGREE = (0.30, 0.70)     # A plate has no hold on the bones of the suit where less than the first share of the body hangs on the plate's own
                         # bones, and the full hold from the second share on.
 SQUEEZE = 0.95           # A plate on a mix of bones keeps at least this share of its size along every direction, in every frame of the clips.
@@ -220,11 +228,16 @@ def hang(side: str, bones: list, plates: list, least: float = SQUEEZE) -> tuple[
     return out, float(size(s))
 
 
-def best_bone(side: str, bones: list, plates: list) -> int:
+def best_bone(side: str, bones: list, plates: list, outside: list = ()) -> int:
     """The bone that moves a plate most like the skin below it, over all clips: the bone of the outfit file or a helper bone of the body.
 
     The skin of the newer bodies hangs on helper bones between the ordinary ones. They bend and turn only a part of the way, and the suit
     follows them. `plates` is the same list as in `hang`. A body without helper bones keeps the bone of the outfit file.
+
+    Skin that only slides along below a plate counts there too, but nobody sees it. What can be seen is a plate that stands off the body, and a
+    body that comes out through it. A shoulder plate went best with the shoulder joint, and in a raised arm the upper arm came out through
+    its lower end. So another bone wins when the body stays closer below the plate with it, by the factor `CLOSER`. `outside` holds the
+    points and the directions of the outer side for each plate.
     """
     import clips
 
@@ -238,7 +251,63 @@ def best_bone(side: str, bones: list, plates: list) -> int:
         to = np.einsum("fbij,pb,pj->fpi", move, w, q, optimize=True)
         for k, b in enumerate(some):
             miss[k] += ((np.einsum("fij,pj->fpi", move[:, b if i == 0 else other[b]], q) - to) ** 2).sum(2).mean()
-    return int(some[int(miss.argmin())])
+    best = int(miss.argmin())
+    if outside:
+        far = np.zeros(len(some))
+        for i, (x, n) in enumerate(outside):
+            far += gaps(side, x, n, clips.moves(side, 9)[:, [b if i == 0 else other[b] for b in some]])
+        if far[best] > CLOSER**2 * far.min():
+            best = int(far.argmin())
+    return int(some[best])
+
+
+def carried(side: str, bones: list, x, n, have, mix, more, joint) -> np.ndarray:
+    """The shares `more` of the outfit file, where a limb bone gives its share to a helper bone that carries more of the skin below.
+
+    The shares were chosen for bodies without helper bones. There the skin of the upper arm hung on `lbicep_g`. On the newer bodies it hangs on
+    `lhlp_upper0_g` to `lhlp_upper2_g`, so a shoulder plate with 84 % of `lbicep_g` went another way than the arm below it. Of the limb bone and the
+    helper bones beside it that carry more of the skin below the plate, it takes the one with which the body fits best, see `gaps`. `have` holds the
+    shares of the bones in this skin. A knee plate would otherwise take the helper bone at the hip, and the trousers came out through it."""
+    import clips
+
+    move, centre, more = clips.moves(side, 9), x.mean(0) - core.unit(n.mean(0)) * (joint or 0) / 1000, more.copy()
+    for b in np.nonzero(more)[0]:
+        kin = tuple(f"{bones[b][0]}hlp_{x}" for x in LIMBS.get(bones[b][1:], ()))
+        some = [b, *(k for k, a in enumerate(bones) if a.startswith(kin) and have[k] > have[b])] if kin else [b]
+        if len(some) == 1:
+            continue
+        tries = np.tile(more, (len(some), 1))
+        tries[:, b] = 0
+        tries[np.arange(len(some)), some] += more[b]
+        ways = [joints.one(move, s, centre) if joint is not None else np.einsum("fbij,b->fij", move, s) for s in (1 - more.sum()) * mix + tries]
+        more = tries[int(gaps(side, x, n, np.stack(ways, 1)).argmin())]
+    return more
+
+
+def gaps(side: str, x, n, ways, near: float = 0.12, deep: float = 0.008) -> np.ndarray:
+    """How badly the body fits below a plate in the clips with each of the movements in `ways` (every 9th frame x movements x 3 x 4), in square metres.
+
+    It counts how much further a point of the plate stands off the skin than on the base body, and how much closer it comes to the skin than
+    `deep` metres, or than on the base body where that is less. `x` and `n` are the points and the directions of the outer side of the plate."""
+    import clips
+    import motion as mo
+    import onto_body
+
+    move, v = clips.moves(side, 9), onto_body.skin(side).v
+    on = np.nonzero(core.B.cKDTree(x).query(v, distance_upper_bound=near)[0] < near)[0]
+    if not len(on):
+        return np.zeros(ways.shape[1])
+    y = np.einsum("pb,fbij,pj->fpi", np.asarray(mo.motion(GENDER[side]).w)[on], move, np.c_[v[on], np.ones(len(on))], optimize=True)
+    rest, i = core.B.cKDTree(v[on]).query(x)
+    room, out = np.minimum(((x - v[on][i]) * n).sum(1), deep), np.zeros(ways.shape[1])
+    for frame, skin in enumerate(y):
+        tree = core.B.cKDTree(skin)
+        for k, a in enumerate(ways[frame]):
+            p = x @ a[:, :3].T + a[:, 3]
+            d, i = tree.query(p)
+            up = np.where(((p - skin[i]) * (n @ a[:, :3].T)).sum(1) > 0, d, -d)
+            out[k] += (np.maximum(up - rest, 0) ** 2 + np.maximum(room - up, 0) ** 2).mean() / len(y)
+    return out
 
 
 def cotan(v, f):
@@ -385,11 +454,17 @@ def make(name: str) -> dict:
     bones = list(mo.motion(GENDER[side]).names)          # a list of its own, because the helper joints are added to it
     weight = np.zeros((len(v), len(bones)), np.float32)
     mix, other, chosen = {}, mirrored(bones), {}          # `chosen` holds the main bone of each plate
+    joint = {root: d for root in plates if (d := joint_of(name, names[root])) is not None}      # how far the middle of its helper joint lies below a plate
 
     def below(root):
         own = np.nonzero(point == root)[0]
         own = own[:: max(1, len(own) // 300)]
         return v[own], body_weights(side, v[own], normal[own])[0], bones.index(str(m["bone"][root]))
+
+    def outside(root):
+        own = np.unique(f[(part == root) & (m["face"] == 0)])
+        own = own[:: max(1, len(own) // 250)]
+        return v[own], normal[own]
 
     # A belt and all that sits on it are one stiff ring with one mix of bones. Otherwise the belt sinks between its stiff buckles when the body bends.
     ring, one_ring = [k for k in range(len(names)) if pt_field(name, names[k], "ring")], None
@@ -406,17 +481,28 @@ def make(name: str) -> dict:
         pair = [below(r) for r in (root, twin) if r is not None]
         if twin is not None and pair[1][2] != other[pair[0][2]]:
             raise SystemExit(f"{names[root]} and {names[twin]} hang on bones that are no pair")
-        good = best_bone(side, bones, pair)
+        # The soft part below a buckle follows it, so for a plate on a soft part the space between the plate and the body says nothing.
+        base = under_part(m, names, root)
+        turned, sits = root in joint, base >= 0 and base not in low
+        good = best_bone(side, bones, pair, [] if turned or sits else [outside(r) for r in (root, twin) if r is not None])
         pair = [(x, w, k) for (x, w, _), k in zip(pair, (good, other[good]))]
         chosen.update({r: k for r, (_, _, k) in zip((root, twin), pair) if r is not None})
-        turned = joint_of(name, names[root]) is not None
         mix[root], small = hang(side, bones, pair, 0.0 if turned else SQUEEZE)
         more = asked(name, names[root], bones, other)
         if more.any():
+            more = carried(side, bones, *outside(root), pair[0][1].mean(0), mix[root], more, joint.get(root))
             mix[root] = (1 - more.sum()) * mix[root] + more
             small = float(np.linalg.svd(np.einsum("fbij,b->fij", clips.moves(side, 3)[:, :, :, :3], mix[root]), compute_uv=False)[:, 2].min())
             if small < SQUEEZE and not turned:
                 raise SystemExit(f"{names[root]} would keep only {100 * small:.0f} % of its size with the bones that the outfit file asks for")
+        if sits and not turned and not more.any() and not (m["bone"][base] and pt_field(name, names[base], "bone")):
+            # The soft part below follows the plate only where the skin hangs on the same bones, see `AGREE`. A slide on a strap over the hip had
+            # to choose between the pelvis and the thigh, and the strap went between the two. The slide stood off it by 44 mm.
+            free = hang(side, bones, pair, 0.0)[0]
+            now, then = (np.mean([agreement(w, s if i == 0 else s[other]) for i, (_, w, _) in enumerate(pair)]) for s in (mix[root], free))
+            if now < JOINED < then and jump(side, bones, joints.name(names[root], shares_of(bones, free), pair[0][0].mean(0)))[0] <= STEADY:
+                mix[root], turned = free, True
+                joint.update({r: 0 for r in (root, twin) if r is not None})
         if twin is not None:
             mix[twin] = mix[root][other]
         if turned:
@@ -425,15 +511,15 @@ def make(name: str) -> dict:
             say(f"  {names[root]} hangs on " + ", ".join(f"{bones[b]} {100 * mix[root][b]:.0f} %" for b in np.argsort(-mix[root]) if mix[root][b] > 0) + f", and keeps {100 * small:.0f} % of its size")
     # ---- the helper joints. Each one is a bone more, and its plate hangs on it alone. `real` keeps the mix of ordinary bones.
     real, have, moves = mix, list(bones), clips.moves
-    turned = [root for root in plates if joint_of(name, names[root]) is not None and (mix[root] > 0).sum() > 1]
+    turned = [root for root in plates if root in joint and (mix[root] > 0).sum() > 1]
     wide = lambda w: w  # noqa: E731
     if turned:
         real = {root: np.r_[one, np.zeros(len(turned))] for root, one in mix.items()}
         mix = dict(real)
         for i, root in enumerate(turned):
             own = np.nonzero((point == root) & (m["deep"] >= 0))[0] if "deep" in m else np.nonzero(point == root)[0]
-            centre = v[own].mean(0) - core.unit(normal[own].mean(0)) * joint_of(name, names[root]) / 1000
-            bones.append(joints.name(names[root], {bones[b]: real[root][b] for b in np.argsort(-real[root]) if real[root][b] > 0}, centre))
+            centre = v[own].mean(0) - core.unit(normal[own].mean(0)) * joint[root] / 1000
+            bones.append(joints.name(names[root], shares_of(bones, real[root]), centre))
             steady(side, have, bones[-1], names[root])
             mix[root] = np.eye(len(real[root]))[len(have) + i]
         partner = [next((len(have) + k for k, r in enumerate(turned) if names[r] == names[root][:-2] + {"_l": "_r", "_r": "_l"}.get(names[root][-2:], "")), len(have) + i) for i, root in enumerate(turned)]
@@ -680,7 +766,8 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     own = np.isin(point[some], wide)
     inside = np.where(own, 0, core.B.cKDTree(x[~hidden & ~own]).query(x)[0]) if hidden.any() else np.zeros(len(x))
     for root, one in mix.items():
-        if root in whole or root not in away:
+        # The rule holds for an `open` plate too. The suit below it stays whole and goes with the body, but it may not come out through the plate.
+        if root not in away:
             continue
         d = away[root]
         # Parts that lie on the suit are about 1 cm thick, so a point below a plate is that far from its outside.
@@ -967,17 +1054,35 @@ def asked(name: str, part: str, bones: list, other) -> np.ndarray:
     return out[other] if part.endswith("_r") else out
 
 
-def steady(side: str, have: list, joint: str, part: str, most: float = 25.0) -> None:
-    """Stops the build when a helper joint jumps. The nearest pure rotation is not certain when the bones around the joint look in nearly
-    opposite directions, such as the collar and the upper arm in a high kick. The plate would then turn over from one frame to the next."""
+def agreement(w, mix) -> float:
+    """The share of the skin weights `w` that a plate with the shares in `mix` agrees with, from 0 to 1, as the middle over its points."""
+    return float(1 - np.abs(w - mix).sum(1).mean() / 2)
+
+
+def shares_of(bones: list, mix) -> dict:
+    """The bones of a mix with their shares, the largest first."""
+    return {bones[b]: mix[b] for b in np.argsort(-mix) if mix[b] > 0}
+
+
+def steady(side: str, have: list, joint: str, part: str) -> None:
+    """Stops the build when a helper joint jumps."""
+    most, frame = jump(side, have, joint)
+    if most > STEADY:
+        raise SystemExit(f"The helper joint of {part} jumps by {most:.0f} degrees more than the bones around it in {frame}. Give the largest bone a larger share with `hang`.")
+
+
+def jump(side: str, have: list, joint: str) -> tuple[float, str]:
+    """How many degrees a helper joint turns more from one frame to the next than the bones around it, and the frame.
+
+    The nearest pure rotation is not certain when the bones around the joint look in nearly opposite directions, such as the collar and the
+    upper arm in a high kick. The plate would then turn over from one frame to the next."""
     import clips
 
     turn = lambda a: np.degrees(np.arccos(np.clip((np.einsum("fij,fij->f", a[1:, :, :3], a[:-1, :, :3]) - 1) / 2, -1, 1)))  # noqa: E731
     moves, frames = clips.moves(side), [f"{c} {p.split('@')[1]}" for c, p in clips.frames(side)]
     around = np.max([turn(moves[:, have.index(b)]) for b in joints.read(joint)[1]], 0)
     beyond = (turn(joints.place(moves, have, [joint])[:, 0]) - around) * [a.split()[0] == b.split()[0] for a, b in zip(frames, frames[1:])]
-    if beyond.max() > most:
-        raise SystemExit(f"The helper joint of {part} jumps by {beyond.max():.0f} degrees more than the bones around it in {frames[beyond.argmax() + 1]}. Give the largest bone a larger share with `hang`.")
+    return float(beyond.max()), frames[beyond.argmax() + 1]
 
 
 def joint_of(name: str, part: str):
