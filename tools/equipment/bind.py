@@ -966,7 +966,10 @@ def lie_together(m: dict, names: list, point, parts: list, move, weight=None, ro
 def cinch(m: dict, names: list, v, f, point, weight, move, ring=(), near: float = 0.014, far: float = 0.035) -> None:
     """A belt or a strap holds the cloth below it. So the cloth moves like the strap there, and from `far` metres on by itself.
     This also counts for the sliders. A belt grows less than a heavy body, and the top of a skirt would otherwise come out through it.
-    An undershirt lies on the body, and no strap holds it."""
+    An undershirt lies on the body, and no strap holds it.
+
+    A coat hangs over the belt, up to 4 cm away from it. In a high kick to the side the belt then came through the side of the coat. So a layer
+    above a stiff ring goes with the ring as far out as it lies (`over_ring`), and is by itself 2 cm farther."""
     strap = np.nonzero([not c and not n.startswith(("sole", "glove")) for c, n in zip(m["cloth"], names)])[0]
     ids = np.nonzero(np.isin(point, strap))[0]
     tree, was = core.B.cKDTree(v[ids]), weight[ids].copy()
@@ -974,7 +977,8 @@ def cinch(m: dict, names: list, v, f, point, weight, move, ring=(), near: float 
         if names[k] == "shirt":
             continue
         on = np.nonzero(point == k)[0]
-        d, i = tree.query(v[on], k=6, distance_upper_bound=far)
+        high = over_ring(m, v, f, point, k, ring)
+        d, i = tree.query(v[on], k=6, distance_upper_bound=max(far, high + 0.02))
         q = np.isfinite(d[:, 0])
         if not q.any():
             continue
@@ -982,9 +986,11 @@ def cinch(m: dict, names: list, v, f, point, weight, move, ring=(), near: float 
         c = np.where(np.isfinite(d[q]), 1 / (np.minimum(d[q], 1) + 0.001) ** 2, 0)
         plate[q] = np.einsum("pk,pkb->pb", c / c.sum(1, keepdims=True), was[np.minimum(i[q], len(ids) - 1)])
         # A strap on another limb, such as a wrist next to the hip, holds nothing. A stiff ring always holds the cloth.
-        agree = core.smoothstep(*AGREE, 1 - np.abs(w - plate).sum(1) / 2)
-        agree[q] = np.where(np.isin(point[ids[i[q, 0]]], ring), 1, agree[q])
-        one = agree * np.where(q, 1 - core.smoothstep(near, far, np.minimum(d[:, 0], 1)), 0)
+        agree, round_ = core.smoothstep(*AGREE, 1 - np.abs(w - plate).sum(1) / 2), np.zeros(len(on), bool)
+        round_[q] = np.isin(point[ids[i[q, 0]]], ring)
+        agree[round_] = 1
+        start, end = np.where(round_, max(near, high), near), np.where(round_, max(far, high + 0.02), far)
+        one = agree * np.where(q, 1 - core.smoothstep(0, 1, (np.minimum(d[:, 0], 1) - start) / (end - start)), 0)
         g = np.full(len(v), -1)
         g[on] = np.arange(len(on))
         blend = Blend(v[on], g[f[m["part"] == k]], 0.02 + 0.98 * (1 - one), 50.0 * one**2, 0.006)
@@ -994,6 +1000,20 @@ def cinch(m: dict, names: list, v, f, point, weight, move, ring=(), near: float 
         held = own.copy()
         held[q] = np.einsum("pk,cpki->pci", c / c.sum(1, keepdims=True), move[:, ids[np.minimum(i[q], len(ids) - 1)]])
         move[:, on] = blend(own.reshape(len(on), -1), held.reshape(len(on), -1)).reshape(own.shape).transpose(1, 0, 2)
+
+
+def over_ring(m: dict, v, f, point, k: int, ring, most: float = 0.06) -> float:
+    """How far the layer `k` lies above the stiff `ring` of a belt, in metres, or 0 when it does not lie above it. A tenth of the ring may lie deeper."""
+    x = np.unique(f[np.isin(m["part"], ring) & (m["face"] == 0)])
+    t = f[(m["part"] == k) & (m["face"] == 0)]
+    if not len(x) or not len(t):
+        return 0.0
+    used, new = np.unique(t, return_inverse=True)
+    q, tri, _, _ = core.B.Surface(v[used], new.reshape(-1, 3), 8).closest(v[x])
+    way = core.normals(v[used], new.reshape(-1, 3))[new.reshape(-1, 3)[tri]].mean(1)
+    up = ((q - v[x]) * way).sum(1)
+    below = (up > 0) & (up < most) & (((q - v[x]) ** 2).sum(1) - up**2 < 0.005**2)
+    return float(np.quantile(up[below], 0.9)) if below.mean() > 0.2 else 0.0
 
 
 def bend_wide(v, point, weight, k: int, ring: list, far: float, near: float = 0.014) -> None:

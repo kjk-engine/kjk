@@ -454,8 +454,8 @@ def make(name: str) -> dict:
         out.update({f"of{i}": a, f"f{i}": b, f"uv{i}": c})
     low = rims_up(m, levels[2], deeper[out["of2"]])
     out["low2"] = off_skin(name[-1], v, n, weight, bones, levels[2], low, near)
-    if "worth" not in m:
-        out["low2"] = below_all(name[-1], m, placed, n, weight, bones, levels[2], out["low2"])
+    # In a robe many layers of cloth lie on each other there, and the suit is left out. So each layer goes below the next one.
+    out["low2"] = below_all(name[-1], m, placed, n, weight, bones, levels[2], out["low2"], soft_layers(name, m, names, placed, n) if "worth" in m else (-1,), "worth" in m)
     # The smallest mesh is shaded by its own form. The points at the edge of a plate look sideways in the fine form, and without the walls
     # this would darken whole plates.
     ids, same = np.unique(out["of2"], return_inverse=True)
@@ -820,7 +820,7 @@ def lies_above(x, way, low, high, back: float, far: float) -> bool:
     return (top > 0).sum() > (np.isfinite(top) & (top <= 0)).sum()
 
 
-def stay_inside(side: str, m, v, n, weight, bones: list, level, layer: int = -1, clear: float = 0.0005, most: float = 0.005, back: float = 0.012, far: float = 0.03) -> np.ndarray:
+def stay_inside(side: str, m, v, n, weight, bones: list, level, layer: int = -1, clear: float = 0.0005, most: float = 0.005, back: float = 0.012, far: float = 0.03, tilt: bool = False) -> np.ndarray:
     """The points `v` with the hidden places of the suit a little deeper, where a mesh would let the suit come through the parts on it.
 
     The suit lies only 2 to 3 mm below a boot or below the top of a skirt. Both have triangles of up to 8 cm in the middle mesh, and they lie
@@ -830,7 +830,9 @@ def stay_inside(side: str, m, v, n, weight, bones: list, level, layer: int = -1,
     A corner also stays `clear` metres above the skin, because the game still draws some of the skin below a skirt.
 
     `layer` names another soft part instead of the suit, such as a vest below a back plate. Then only the parts count that lie above it in the base
-    pose. The suit lies right below the vest, and without this rule it would count as an outside that the vest has left."""
+    pose. The suit lies right below the vest, and without this rule it would count as an outside that the vest has left.
+    With `tilt` a hidden corner also goes inward when one of its triangles can be seen in part. In the smallest mesh nobody sees such a triangle tilt by a
+    few millimetres."""
     import clips
     import joints
     import motion as mo
@@ -870,7 +872,8 @@ def stay_inside(side: str, m, v, n, weight, bones: list, level, layer: int = -1,
     top = run(x, way, *pick(np.arange(len(places))))
     can, room = np.zeros(len(ids)), np.zeros(len(ids))
     can[own] = top[-len(own) :] > 0
-    can[a[(top[: -len(own)].reshape(len(a), -1) <= 0).any(1)]] = 0                # a corner of a triangle that can be seen in part stays too
+    if not tilt:
+        can[a[(top[: -len(own)].reshape(len(a), -1) <= 0).any(1)]] = 0            # a corner of a triangle that can be seen in part stays too
     room[own] = np.clip(onto_body.surface(side).closest(x[own], way[own], 0.1)[3] - clear, 0, most)
     hidden = np.nonzero(top[: -len(own)] > 0)[0]
     below = pick(hidden)
@@ -925,6 +928,21 @@ def all_inside(name: str, m, names, v, n, weight, bones: list, levels) -> np.nda
     themselves in the game. Their two sides are paired (`pair`) and only 4 mm apart, so the outer one would go through the inner one."""
     import numba as nb
 
+    paired = np.unique(point_part(m)[m["pair"] >= 0]) if "pair" in m else []
+    soft = [k for k in soft_layers(name, m, names, v, n) if k not in paired]
+    # Two garments are built at once, and other programs need the processor too.
+    before = nb.get_num_threads()
+    nb.set_num_threads(min(4, before))
+    try:
+        for k in soft:
+            v = stay_inside(name[-1], m, v, n, weight, bones, levels[0], k)
+        return stay_inside(name[-1], m, v, n, weight, bones, levels[1])
+    finally:
+        nb.set_num_threads(before)
+
+
+def soft_layers(name: str, m, names, v, n) -> list:
+    """The soft parts of a garment that can lie below another one. The one that is farthest from the skin comes first."""
     import onto_body
 
     point, skin = point_part(m), onto_body.surface(name[-1])
@@ -935,27 +953,20 @@ def all_inside(name: str, m, names, v, n, weight, bones: list, levels) -> np.nda
         return np.median(skin.closest(v[some], n[some], 0.1)[3])
 
     with np.load(BUILD / name / "bind.npz") as z:
-        paired = np.unique(point[m["pair"] >= 0]) if "pair" in m else []
-        soft = [k for k in np.nonzero(z["plate"] < 0)[0] if (point == k).any() and k not in paired and not names[k].startswith(("skirt", "glove", "sole"))]
-    # Two garments are built at once, and other programs need the processor too.
-    before = nb.get_num_threads()
-    nb.set_num_threads(min(4, before))
-    try:
-        for k in sorted(soft, key=away, reverse=True):
-            v = stay_inside(name[-1], m, v, n, weight, bones, levels[0], k)
-        return stay_inside(name[-1], m, v, n, weight, bones, levels[1])
-    finally:
-        nb.set_num_threads(before)
+        soft = [k for k in np.nonzero(z["plate"] < 0)[0] if (point == k).any() and not names[k].startswith(("skirt", "glove", "sole"))]
+    return sorted(soft, key=away, reverse=True)
 
 
-def below_all(side: str, m, v, n, weight, bones: list, level, low) -> np.ndarray:
-    """The sink `low` of the smallest mesh, with `stay_inside` for its suit. Its triangles are up to 7 cm long, and the foot in a boot came out
-    at the edge of the sole when the toes bend."""
+def below_all(side: str, m, v, n, weight, bones: list, level, low, layers=(-1,), tilt: bool = False) -> np.ndarray:
+    """The sink `low` of the smallest mesh, with `stay_inside` for its suit or for the `layers`. Its triangles are up to 7 cm long, and the foot in a boot
+    came out at the edge of the sole when the toes bend. In a robe they are up to 24 cm long, and the coat of `n_m` came out through its shawl."""
     of = level[0]
-    sunk = v.copy()
-    sunk[of] -= n[of] * low[:, None]
-    deeper = stay_inside(side, m, sunk, n, weight, bones, level)
-    return low + ((sunk[of] - deeper[of]) * n[of]).sum(1)
+    for k in layers:
+        sunk = v.copy()
+        sunk[of] -= n[of] * low[:, None]
+        deeper = stay_inside(side, m, sunk, n, weight, bones, level, k, tilt=tilt)
+        low = low + ((sunk[of] - deeper[of]) * n[of]).sum(1)
+    return low
 
 
 def reach(mesh, q, way, far: float = 0.012):

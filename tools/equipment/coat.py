@@ -590,7 +590,8 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             # A layer may ask for a more exact shape of its own as well. The shawl, the cuffs and the lining belong to the coat.
             ask = {"lapel": {"worth": layers["tunic"].get("lapel_worth")}, "boot": layers["boots"], "shawl": p["shawl"], "lining": p.get("lining")}.get(kind, layers.get(kind))
             own = own or (ask or {}).get("worth")
-            m["worth"], m["sink"] = own or {**cl.SOFT, "coat": 0.7, "shawl": 0.5, "cuff": 0.5, "lining": 0.5, "collar": 0.4}.get(kind, 1.0), {**cl.SINK, "collar": 0.003}.get(kind, 0.0)
+            # The shawl lies a little higher in the smallest mesh. The coat below it has triangles of up to 17 cm there, and came through it at the shoulder blade.
+            m["worth"], m["sink"] = own or {**cl.SOFT, "coat": 0.7, "shawl": 0.5, "cuff": 0.5, "lining": 0.5, "collar": 0.4}.get(kind, 1.0), {**cl.SINK, "collar": 0.003, "shawl": -0.004}.get(kind, 0.0)
         elif own:
             m["worth"] = own
     if o.get("gloves"):
