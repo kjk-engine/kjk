@@ -568,7 +568,7 @@ impl Table {
         let made = (cell.ring)
             .receive_cell(id.0, payload.header, payload.packed, &waiting)
             .map(|made| {
-                let faults = host.map(|host| host.past.faults(made, 0, hidden));
+                let faults = host.map(|host| host.past.faults(made, 0, None, hidden));
                 (made.state.check, faults.unwrap_or(vec!["an unknown cell"]))
             })
             .map_err(|error| error.kind());

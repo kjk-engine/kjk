@@ -443,9 +443,11 @@ with one module has the same bytes as before.
   the player the ship keeps the body that the confirmed snapshot has, so the check still
   covers everything that the client has. The places go behind the rows that wait
   (`Payload::read_all`), and the check does not cover them. The client works out from them
-  where each ship is in every snapshot (`Tracks`, `CellRebuilt::shown`). A ship flies on with
-  its last speed for at most 1.5 seconds when no new place comes, because a ship that is far
-  away gets one only in every 12th send. The client also starts its prediction from these
+  where each ship is in every snapshot (`Tracks`, `CellRebuilt::shown`). A ship flies on for at
+  most 1.5 seconds when no new place comes, because a ship that is far away gets one only in
+  every 12th send. In this time it goes on to change its speed as it did between its last two
+  places, for twice as long as these were apart. So a ship that speeds up stays close to its real
+  place even when one place is lost. The client also starts its prediction from these
   places. The host decides every hit with the real ones.
 - Shots of these ships (`session::far_shots`): a new shot in the state of a cell goes with each
   send until the client confirms one of them, which is about 8 times. The shots of 300 ships

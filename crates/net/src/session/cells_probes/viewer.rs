@@ -8,12 +8,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sim::components::ComponentSection;
-use sim::{SimId, Snapshot, TickInput};
+use sim::{Seat, SimId, Snapshot, TickInput};
 
 use crate::codec::{CELL_RING, CellRebuilt, CellState, ClientRing, Pick, RowCache, encode_state};
 use crate::session::cells_rows::{CellRows, Estimates, OWN_BYTES, Skips, Wish, choose_rows};
 use crate::session::msg::{Payload, put_cell_seats};
 use crate::wire::WireError;
+
+/// How many metres a craft that a player only sees can be from its real place on each axis, within
+/// `NEAR_M` metres of the player and farther away. Far places are 192 ms apart, and 384 ms when one
+/// is lost. A craft that starts its engines after a place is about 5 m farther by then.
+const MOST_OFF_M: [f32; 2] = [5.0, 10.0];
+const NEAR_M: f32 = 8_000.0;
 
 /// The epoch of every cell here.
 pub const EPOCH: u16 = 1;
@@ -52,11 +58,12 @@ impl Past {
     /// What is wrong in a snapshot that a client rebuilt. `hidden` are the
     /// entities that the client may not know of. Rows with a state from before
     /// `from` are not compared: in the classic form a session with more than 4
-    /// seats does not say which rows are old.
+    /// seats does not say which rows are old. `seat` is the client's.
     pub fn faults(
         &self,
         made: &CellRebuilt,
         from: u64,
+        seat: Option<Seat>,
         hidden: impl Fn(SimId) -> bool,
     ) -> Vec<&'static str> {
         let mut faults = Vec::new();
@@ -79,6 +86,7 @@ impl Past {
                 .any(|section| !sections.iter().any(|here| same_name(here, section))),
         );
         let host = self.0.get(&made.state.tick);
+        let eye = (now.zip(seat)).and_then(|(world, seat)| Some(world.body(seat)?.position));
         for (at, row) in made.state.parts.entities.iter().enumerate() {
             fault("a hidden entity", hidden(row.id));
             if let Some((state, world)) = host
@@ -86,12 +94,19 @@ impl Past {
             {
                 // A craft that the player only sees has a rounded place.
                 let is_followed = !Arc::ptr_eq(&made.shown, &made.snapshot);
+                let real = craft_at(world, row.id);
                 let off = craft_at(&made.shown, row.id)
-                    .zip(craft_at(world, row.id))
+                    .zip(real)
                     .map(|(shown, real)| shown.minus(real).map(f32::abs));
+                let is_near = real.zip(eye).is_some_and(|(real, eye)| {
+                    let at = real.metres_f32();
+                    let way = [0, 1, 2].map(|axis| (at[axis] - eye[axis]).powi(2));
+                    way.iter().sum::<f32>() <= NEAR_M * NEAR_M
+                });
+                let most = MOST_OFF_M[usize::from(!is_near)];
                 fault(
                     "a craft far from the host's",
-                    is_followed && !off.is_some_and(|off| off.iter().all(|way| *way < 5.0)),
+                    is_followed && !off.is_some_and(|off| off.iter().all(|way| *way < most)),
                 );
                 continue;
             }
@@ -257,7 +272,7 @@ impl Lane {
         if back {
             self.fault("an entity went back to an older state");
         }
-        for what in past.faults(&made, 0, hidden) {
+        for what in past.faults(&made, 0, None, hidden) {
             self.fault(what);
         }
         self.client.get(tick)
