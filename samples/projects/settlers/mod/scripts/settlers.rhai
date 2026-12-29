@@ -1,5 +1,5 @@
 // The datapad of the settlers: the first credits, the speeder that comes when it is called, an
-// engine for a ship, and the tax for the town.
+// engine for a ship, and the tax for the town. A remote control calls the speeder too.
 //
 // The program of the project approves every trade, so the script gives nothing before it has heard
 // `trade.accepted`.
@@ -34,6 +34,11 @@ fn pressed(who, control) {
         "BTN_ENGINE" => buys_engine(who),
         "BTN_TAX" => asks(who, "tax", 0, [#{ from: who, to: TOWN_PURSE, credits: TAX }]),
     }
+}
+
+// `items` in `mod.toml` names the remote control, so no other item comes here.
+fn on_item_use(ctx) {
+    calls_speeder(ctx.user);
 }
 
 fn say(who, text) { set_screen_value(who, "said", text); }

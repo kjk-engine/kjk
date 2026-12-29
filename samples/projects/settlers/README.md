@@ -18,11 +18,24 @@ a project makes a server program of its own, and how that program approves the t
   knows this settler from then on, which is one point of fame. The fame travels along to the other
   universe, so nobody gets the credits a second time there.
 - **The speeder** comes when its settler calls it, and it goes away again with another button. Nobody
-  can send it away while somebody sits in it. There is also a bantha, which is an animal that
+  can send it away while somebody sits in it. An item can call it too (see "The remote control").
+  There is also a bantha, which is an animal that
   settlers can ride.
 - **The tuned engine** costs 600 credits. Its values are rolled when it is made, so no two of them
   are the same. When the ship is gone before the engine is in its place, the settler who paid gets
   the 600 credits back.
+
+## The remote control
+
+A settler who uses the item `settlers_remote` calls the speeder, as with the button of the datapad.
+`mod/mod.toml` names the item in the list `items`, and the function `on_item_use` of the script does
+the work.
+
+The item itself is not in this folder, because its file has a format of the games. Make it in kjk
+Studio. Open the window **Items & quests**, copy an item that casts a spell on its user, and save the
+copy as `settlers_remote.uti` in the folder `override` of the mod. The spell needs a script
+(`ImpactScript` in `spells.2da`), because the game tells a mod only about items that run a script.
+[`tier2-spec.md`](../../../docs/modding-sdk/tier2-spec.md) has a shorter example of such an item.
 
 ## The program
 

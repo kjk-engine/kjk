@@ -352,6 +352,19 @@ create_craft(#{
 | `pilot`, `faction` | The record of its AI pilot, and the side on which the pilot is. |
 | `key` | A whole number that the mod chooses. The event `vehicle.created` repeats it. |
 
+An item can call a vehicle. The list `items` in the section `[scripts]` of `mod.toml` names the item, as
+in `items = ["my_remote"]`, and the script has this function.
+
+```rust
+fn on_item_use(ctx) {
+    create_craft(#{ vehicle: "my_mod:vehicle/speeder", near: ctx.user, x: 5, z: 1 });
+}
+```
+
+The name in the list is that of the `.uti` file of the item. The item needs a property that casts a spell,
+and the spell needs a script (`ImpactScript` in `spells.2da`). The game tells a mod only about such items.
+The sample project Settlers calls its speeder in this way and lets nobody call a second one.
+
 `create_object` takes a map too. It works only in open space. A mod can create 16 objects in a tick,
 and a cell can have 512 of them.
 

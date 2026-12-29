@@ -283,6 +283,27 @@ impl Play {
         self.mods.iter().any(|name| Some(name.as_str()) == owner)
     }
 
+    /// The mods hear that the player `seat` used `item`, as after a real use of it.
+    fn uses(&mut self, seat: u8, item: &str) -> Result<(), String> {
+        let cell = self.drive.universe.seat_cell(Seat(seat));
+        let cell = cell.ok_or_else(|| format!("the player {seat} is in no cell"))?;
+        let who = Some(self.who[usize::from(seat)]);
+        let tick = self.drive.tick;
+        let own = (self.drive.universe.cell_mut(cell)).ok_or("the cell does not run")?;
+        let events = own.sim_mut().deferred_mod_events_mut();
+        events.push(DeferredModEvent {
+            emitter_mod_index: sim_core::events::ENGINE,
+            emitter_priority: sim_core::events::ENGINE_PRIORITY,
+            sequence: events.len() as u32,
+            tick,
+            cell,
+            actors: [who, who],
+            topic: topics::ITEM_USED.to_string(),
+            payload: sim_core::events::facts(&[("item", item)]),
+        });
+        Ok(())
+    }
+
     fn heard_of(&self, topic: &str) -> usize {
         (self.heard.iter())
             .filter(|event| event.topic == topic)
@@ -849,6 +870,30 @@ fn settlers_refund() -> Result<String, String> {
     ))
 }
 
+/// The remote control of a settler calls the speeder, and another item does not.
+fn settlers_remote() -> Result<String, String> {
+    const FOLDER: &str = "settlers/mod";
+    let mut project = Project::among(&[FOLDER], ground())?;
+    project.level = with_factions_of(project.level, &[Path::new(PROJECTS).join(FOLDER)])?;
+    let mut play = Play::begin_on_ground(&project, Host::Server(1))?;
+    let mut came = Vec::new();
+    for item in ["g_i_medeqpmnt01", "settlers_remote", "settlers_remote"] {
+        play.uses(0, item)?;
+        play.wait(1.0);
+        let created = |event: &&DeferredModEvent| {
+            let owner = fact(&event.payload, "mod");
+            event.topic == topics::VEHICLE_CREATED && owner == Some("settlers")
+        };
+        came.push(play.heard.iter().filter(created).count());
+    }
+    if came != [0, 1, 1] || play.fault.is_some() {
+        return Err(play.failed(&format!(
+            "after each of the three items {came:?} speeders came"
+        )));
+    }
+    Ok("a medical kit called no speeder, the remote control called one, and a second use brought no second one".into())
+}
+
 const MINE: &str = "gatelanes:station/ore_belt_factory";
 
 /// A ship can only jump at a gate, and it comes out of the gate at the other end.
@@ -992,7 +1037,7 @@ fn ships_dock() -> Result<String, String> {
 /// The checks whose names have one of the words in `only`, or all of them without a word.
 pub fn probes(only: &[String]) -> Checks {
     type Run = fn() -> Result<String, String>;
-    let all: [(&'static str, Run); 11] = [
+    let all: [(&'static str, Run); 12] = [
         ("frontier jobs", frontier_jobs),
         ("frontier bounty", frontier_bounty),
         ("wayfarers alone", wayfarers_alone),
@@ -1004,6 +1049,7 @@ pub fn probes(only: &[String]) -> Checks {
         }),
         ("wayfarers wreck", wayfarers_wreck),
         ("settlers refund", settlers_refund),
+        ("settlers remote control", settlers_remote),
         ("gate lanes gates", gates),
         ("gate lanes factories", factories),
         ("gate lanes carrier", carrier),
