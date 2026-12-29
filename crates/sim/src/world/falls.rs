@@ -538,4 +538,4 @@ pub fn revive_ms_with_rules(rank: u8, book: &rules::RuleBook) -> u32 {
         .max(rev.least_ms)
 }
 
-pub(super) mod defeat;
+pub mod defeat;

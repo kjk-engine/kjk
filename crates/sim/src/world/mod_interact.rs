@@ -126,11 +126,7 @@ fn with_body<R>(
 }
 
 /// Carries out what the mod `mod_id` asked for.
-pub(super) fn change(
-    world: &mut World,
-    mod_id: &str,
-    request: InteractRequest,
-) -> Result<(), Refusal> {
+pub fn change(world: &mut World, mod_id: &str, request: InteractRequest) -> Result<(), Refusal> {
     let now = world.resource::<Clock>().time_ms;
     match request {
         InteractRequest::Begin(paired) => begin(world, mod_id, &paired),

@@ -297,7 +297,7 @@ impl CellWorld {
     }
 
     /// The entity `id` as it is now, if it is in this cell.
-    pub(crate) fn entity(&mut self, id: SimId) -> Option<EntityState> {
+    pub fn entity(&mut self, id: SimId) -> Option<EntityState> {
         self.sim.entity_state(id)
     }
 

@@ -9,7 +9,7 @@ use crate::combat::sheet::races;
 use crate::creation::{self, Creation, Refused};
 use crate::input::{Command, Seat, TickInput};
 use crate::inventory::{Catalog, ItemFacts, PARTY, slots};
-use crate::levels::{Choices, Class, Classes, Plan, SKILLS};
+use crate::levels::{Choices, Classes, Plan, SKILLS};
 use crate::persona::{self, MALE, Persona};
 use crate::probe::character::{
     APPEARANCE, GRANTED, NEEDS_PICKED, PC_GRANTED, PICKED, RECOMMENDED, classes, made, persona,

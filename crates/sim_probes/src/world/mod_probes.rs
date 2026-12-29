@@ -28,14 +28,13 @@ use sim_world::native_hooks::{PlayersRule, Strangers};
 use super::SimWorld;
 use crate::action::{Action, Verb};
 use crate::combat::Relation;
-use crate::combat::sheet::factions;
 use crate::hooks::{Hooks, ModHooks};
 use crate::input::{Command, Seat};
 use crate::inventory::{PARTY, Terms};
 use crate::module::{Adjustments, ObjectData, ObjectKind, Placement, Repute, Side, relation};
 use crate::notice::Notice;
 use crate::probe::mod_game::{
-    BLADE, CATALOG, Desk, Game, MOD, MakesHooks, Profile, STORE, TICK_MS, asking, catalog, shop,
+    BLADE, Desk, Game, MOD, MakesHooks, Profile, STORE, TICK_MS, asking, catalog, shop,
     shop_without_scripts,
 };
 use crate::probe::{Checks, check};

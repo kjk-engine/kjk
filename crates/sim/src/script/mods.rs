@@ -296,7 +296,7 @@ impl ModCampaign {
         })
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         out.u8(u8::from(!self.is_blank()));
         if self.is_blank() {
             return;
@@ -338,7 +338,7 @@ impl ModCampaign {
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
         if input.u8()? == 0 {
             return Ok(Self::default());
         }
