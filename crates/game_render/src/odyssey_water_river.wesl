@@ -660,7 +660,11 @@ fn water_river(
         let contact_m = water_foam_amount(contact_amt);
         // A stream's foam stays a lace with water between its threads. It
         // never closes to a white sheet, as a sea's does on a rock.
-        let contact_f = contact_foam_cover(RIVER_FOAM_MOST * contact_m, cf.x, cf.y) * smoothstep(0.0, 0.15, contact_m);
+        let trail_f = contact_foam_cover(RIVER_FOAM_MOST * contact_m, cf.x, cf.y) * smoothstep(0.0, 0.15, contact_m);
+        // The water piles up on a stone's upstream side in a narrow bright rim.
+        let rim_m = water_foam_amount(wash.rim * wake_str);
+        let rim_f = contact_foam_cover(rim_m, cf.x, cf.y) * smoothstep(0.0, 0.3, rim_m);
+        let contact_f = max(trail_f, rim_f);
         let rapid_f = contact_foam_cover(rapid_foam, cf.x, cf.y);
         foam = clamp(max(foam, max(contact_f, rapid_f)), 0.0, 0.96);
     }
@@ -752,6 +756,11 @@ fn water_river(
     // Keep reflections crisp on smooth water so dark ripples read cleanly.
     let env_lod = clamp(eff_rough * 2.6 + smoothstep(35.0, 120.0, cam_dist) * 1.1, 0.0, 4.0);
     var refl = river_sky(mirrored, env_lod, liq) * mix(0.62, 1.0, sun_vis);
+    // From afar, waves hide a part of the bright sky toward the sun, as on the
+    // far land's rivers (`far_land.wesl`, `water_light`).
+    let sun_level = normalize(light.sun_dir.xz + vec2<f32>(1e-5));
+    let beside = 1.0 - max(dot(-normalize(v_dir.xz + vec2<f32>(1e-5)), sun_level), 0.0);
+    refl *= mix(1.0, mix(0.55, 0.85, smoothstep(0.15, 1.0, beside)), afar);
 @if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) {
     // Mirror what the screen holds along the reflected ray through the depth
     // pyramid (`odyssey_water_reflect.wesl`), keeping the cube map where the
@@ -770,12 +779,12 @@ fn water_river(
     let broad_spec = ggx_spec(w_normal, v_dir, light.sun_dir, clamp(eff_rough * 3.6, 0.16, 0.44), f0) * 0.38;
     var spec = (tight_spec + broad_spec) * light.sun * (liq.look.y * sun_vis * (1.0 - 0.8 * afar));
     if afar > 0.002 {
-        let sun_level = normalize(light.sun_dir.xz + vec2<f32>(1e-5));
-        let beside = 1.0 - max(dot(-normalize(v_dir.xz + vec2<f32>(1e-5)), sun_level), 0.0);
-        let sparks = river_sparks(adv.q0, v_dir, cam_dist, t) * adv.w0
-            + river_sparks(adv.q1, v_dir, cam_dist, t) * adv.w1;
+        // The whole river's sparks go one way: the uneven current beside the
+        // banks would smear them.
+        let gone = normalize(body.flow.xy + vec2<f32>(1e-5, 0.0)) * (0.5 * body_ref_mps * t);
+        let sparks = river_sparks(wxz - gone, v_dir, cam_dist, t);
         let path = exp(-beside * 70.0) * 2.6 + exp(-beside * 11.0) * 0.38 + 0.02;
-        spec += light.sun * vec3<f32>(1.0, 0.72, 0.36) * (sparks * path * fresnel * liq.look.y * sun_vis * afar);
+        spec += light.sun * vec3<f32>(1.0, 0.72, 0.36) * (sparks * path * mix(0.3, 1.0, fresnel) * liq.look.y * sun_vis * afar);
     }
     let room = mesh_room(in.instance_index);
     spec = spec + fight_highlights_pbr(world, w_normal, up, v_dir, max(eff_rough, 0.055), f0, room, no_casters(), in.position.xy);
