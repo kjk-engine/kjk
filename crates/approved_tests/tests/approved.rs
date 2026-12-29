@@ -634,7 +634,7 @@ fn input_devices() {
 /// target. There a tap leaves the weapon in the low ready for every frame of
 /// the next second, the next tap takes it out, and an attack ends it. The low
 /// ready had ended on every frame of a fight, so a lightsaber did not turn
-/// off. Needs `--features rig`; no installs (proposed 2026-12-29).
+/// off. Needs `--features rig`; no installs (proposed and approved 2026-12-29).
 #[test]
 fn holster_key() {
     #[cfg(not(feature = "rig"))]
