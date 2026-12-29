@@ -28,7 +28,7 @@ import kjk::odyssey_water_field::{WaterBody, WaterLiquid, WaterPoint, water_body
 @if(RIVER_SURFACE) import kjk::odyssey_light_list::mesh_room;
 @if(RIVER_SURFACE) import kjk::odyssey_shadows::no_casters;
 @if(RIVER_SURFACE) import kjk::odyssey_water_field::{
-    carried_spectrum, contact_foam_cover, contact_wash_current, water_foam_amount, water_clock, water_field_on, water_params
+    carried_spectrum, contact_foam_cover, contact_wash_current, water_clock, water_field_on, water_params
 };
 @if(RIVER_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_reflect::{
     water_mirror, water_mirror_on
@@ -36,8 +36,8 @@ import kjk::odyssey_water_field::{WaterBody, WaterLiquid, WaterPoint, water_body
 
 const RIVER_CYCLE_S: f32 = 2.4;
 const RIVER_TAU: f32 = 6.2831853;
-// The most foam that the current makes at a stone, where 1 is a white sheet.
-const RIVER_FOAM_MOST: f32 = 0.76;
+// The depth in metres above which foam begins, and where it is complete.
+const RIVER_FOAM_DEPTH: vec2<f32> = vec2<f32>(0.05, 0.14);
 
 // The current at the pixel drawn now, in metres a second along X and Z.
 var<private> river_current: vec2<f32>;
@@ -402,6 +402,33 @@ fn river_foam_sample(
     return fa * adv.w0 + fb * adv.w1;
 }
 
+/// One ride of a stream's foam at `q`: thin threads along the current with
+/// water between them, for an `amount` of 0 to 1. More foam gives more and
+/// wider threads, but never a closed sheet.
+fn river_lace_at(q: vec2<f32>, fwd: vec2<f32>, amount: f32, pixel_m: f32) -> f32 {
+    // The means along the current draw the pattern out along it.
+    let wide = 0.25 * (
+        riv_vnoise((q - fwd * 0.18) * 6.0) + riv_vnoise((q - fwd * 0.06) * 6.0)
+        + riv_vnoise((q + fwd * 0.06) * 6.0) + riv_vnoise((q + fwd * 0.18) * 6.0)
+    );
+    let fine = 0.3333 * (
+        riv_vnoise((q - fwd * 0.09) * 11.0 + vec2<f32>(3.7, 9.1)) + riv_vnoise(q * 11.0 + vec2<f32>(3.7, 9.1))
+        + riv_vnoise((q + fwd * 0.09) * 11.0 + vec2<f32>(3.7, 9.1))
+    );
+    // A thread is where a noise crosses its middle. A thread thinner than a
+    // pixel is drawn a pixel wide and fainter, so it does not sparkle.
+    let w_wide = mix(0.018, 0.055, amount);
+    let w_fine = mix(0.020, 0.070, amount);
+    let px_wide = max(w_wide, pixel_m * 6.0 * 0.7);
+    let px_fine = max(w_fine, pixel_m * 11.0 * 0.7);
+    let threads = (1.0 - smoothstep(0.35 * px_wide, px_wide, abs(wide - 0.5))) * (w_wide / px_wide);
+    let small = (1.0 - smoothstep(0.35 * px_fine, px_fine, abs(fine - 0.5))) * (w_fine / px_fine);
+    // The threads are broken, and small bubbles hang on them.
+    let whole = smoothstep(0.62 - 0.42 * amount, 0.86 - 0.36 * amount, riv_vnoise(q * 2.6 + vec2<f32>(17.3, 5.9)));
+    return max(threads, small * 0.62) * whole;
+}
+
+
 // Flow-advected shallow riverbed caustic filaments.
 fn river_caustics(adv: RiverAdvect, t: f32) -> f32 {
     let drift = vec2<f32>(0.022, 0.015) * t;
@@ -645,26 +672,33 @@ fn water_river(
     var foam = feet.x;
     if (wash.rim + wash.ring + wash.churn) * max(wake_str, bank_foam_str) > 0.004 || rapid_foam > 0.004 {
         let cf = river_foam_sample(river_advect(wxz, around, cycle_s, t), fwd, speed, cam_dist);
-        let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
-        // The current tears the foam into pieces of about half a metre, which
-        // it takes along.
+        // The current carries the foam in two rides that fade in and out in
+        // turns, so a patch comes and goes within one to two seconds.
+        let ride = river_advect(wxz, around, cycle_s, t);
+        let pixel_m = cam_dist * 0.0011 / max(v_dir.y, 0.2);
         let torn = smoothstep(0.30, 0.70, carried_spectrum(xz, around, 1.3, vec2<f32>(0.11, 0.47), 0.0, t).b);
-        let contact_amt = clamp(
-            max(
-                wash.ring * wake_str * (0.45 + 0.55 * clumps) * (0.35 + 0.75 * torn),
-                wash.churn * (0.45 + 0.55 * clumps) * max(wake_str, bank_foam_str) * (0.20 + 0.65 * torn),
-            ),
-            0.0,
-            1.0,
+        let trail_m = clamp(max(wash.ring * wake_str, wash.churn * max(wake_str, bank_foam_str)), 0.0, 1.0);
+        let trail_a = smoothstep(0.06, 0.95, trail_m) * mix(0.30, 1.0, torn);
+        let rim_a = smoothstep(0.12, 1.0, wash.rim * wake_str);
+        // The water piles up on a stone's upstream side in a thin rim that is
+        // always there.
+        let rim_line = smoothstep(0.55, 1.05, wash.rim * wake_str) * 0.42;
+        let trail_f = river_lace_at(ride.q0, fwd, trail_a, pixel_m) * ride.w0
+            + river_lace_at(ride.q1, fwd, trail_a, pixel_m) * ride.w1;
+        let rim_f = river_lace_at(ride.q0, fwd, rim_a, pixel_m) * ride.w0
+            + river_lace_at(ride.q1, fwd, rim_a, pixel_m) * ride.w1;
+        // No foam lies on a bed that the water only wets. A stone's face
+        // stands close behind the surface too, so there the level's own bed
+        // decides for the rim.
+        let seen_m = select(p.depth, v_depth * min(v_dir.y / 0.28, 1.0), has_depth);
+        let deep = smoothstep(RIVER_FOAM_DEPTH.x, RIVER_FOAM_DEPTH.y, seen_m);
+        let deep_rim = max(deep, smoothstep(0.18, 0.40, p.depth));
+        // Foam is bubbles: their pattern breaks the threads up.
+        let bubbles = mix(0.28, 1.0, smoothstep(0.30, 0.62, cf.x * 0.6 + cf.y * 0.5));
+        let contact_f = bubbles * max(
+            trail_f * smoothstep(0.0, 0.25, trail_a) * deep,
+            max(rim_f * smoothstep(0.0, 0.25, rim_a), rim_line) * deep_rim,
         );
-        let contact_m = water_foam_amount(contact_amt);
-        // A stream's foam stays a lace with water between its threads. It
-        // never closes to a white sheet, as a sea's does on a rock.
-        let trail_f = contact_foam_cover(RIVER_FOAM_MOST * contact_m, cf.x, cf.y) * smoothstep(0.0, 0.35, contact_m) * (0.5 + 0.45 * torn);
-        // The water piles up on a stone's upstream side in a narrow bright rim.
-        let rim_m = water_foam_amount(wash.rim * wake_str);
-        let rim_f = contact_foam_cover(RIVER_FOAM_MOST * rim_m, cf.x, cf.y) * smoothstep(0.0, 0.3, rim_m) * (0.62 + 0.33 * torn);
-        let contact_f = max(trail_f, rim_f);
         let rapid_f = contact_foam_cover(rapid_foam, cf.x, cf.y);
         foam = clamp(max(foam, max(contact_f, rapid_f)), 0.0, 0.96);
     }
