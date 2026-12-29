@@ -21,6 +21,7 @@ from common import BUILD, core, save, say
 LEVELS = (30000, 8000, 2000)           # the triangles of the three detail levels of a whole outfit
 TUCK = 0.008             # The game moves covered skin inward by this much below the smallest mesh, in metres (`Tuck` in dressing.rs).
 BEND = 0.35                            # How much the triangles around the joints count.
+TOE_REACH = 0.8                       # How much of the way from the foot to the toes one triangle of a sole may take up in the largest mesh.
 DENSITY = {"inner": 0.45, "suit": 0.85, "sole": 0.7}
 
 
@@ -127,6 +128,12 @@ def bends(side: str, v, weight, bones: list, count: int = 7, full: float = 0.013
     # The frames with a strong bend say how large the numbers are. The others would only make them smaller.
     y /= full * np.sqrt(max((far > 0.5 * far.max()).sum(), 1))
     return y @ np.linalg.eigh(y.T @ y)[1][:, ::-1][:, :count]
+
+
+def toe_reach(f, weight, bones: list, sole) -> float:
+    """The largest part of the way from the foot to the toes that one triangle of a sole takes up. `sole` tells the points of the soles."""
+    toes = weight[:, [k for k, x in enumerate(bones) if x in ("lfoott_g", "rfoott_g")]].sum(1)
+    return float(np.ptp(toes[f[sole[f].all(1)]], axis=1).max(initial=0))
 
 
 def library():
@@ -360,6 +367,19 @@ def make(name: str) -> dict:
     # A robe has wide cloth and about a hundred small parts. It may ask for more triangles in its largest mesh, such as "largest": 34000. The
     # budget ends at 35,000.
     g, err = lighter(v, f, n, outfit.get("largest", LEVELS[0]), 0.25, bend=bend)
+    # A sole follows its bend in the largest mesh too, when a triangle there reaches from the foot to the toes. In `k_m` one did, 9 cm long, and the foot
+    # came through it while kneeling. Other soles keep the triangles that they have.
+    soles = [k for k, x in enumerate(names) if x.startswith("sole")]
+    reach = toe_reach(g, weight, bones, np.isin(point_part(m), soles))
+    if reach > TOE_REACH:
+        own = np.zeros((len(v), 7), "f4")
+        for k in soles:
+            i = np.nonzero(point_part(m) == k)[0]
+            far = bends(name[-1], v[i], weight[i], bones)
+            own[i, : far.shape[1]] = far
+        g, err = lighter(v, f, n, outfit.get("largest", LEVELS[0]), 0.25, bend=np.c_[bend, own].astype("f4"))
+        now = toe_reach(g, weight, bones, np.isin(point_part(m), soles))
+        say(f"  the largest mesh follows the bend of the soles: one triangle takes up {now:.2f} of it, and {reach:.2f} before")
     say(f"  {len(f)} -> {len(g)} triangles, error {1000 * err:.2f} mm")
     used, new = np.unique(g, return_inverse=True)
     g = new.reshape(-1, 3)
