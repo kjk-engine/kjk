@@ -4,13 +4,15 @@
 //! Enhanced lighting. Classic lighting and an area without the file look as
 //! before.
 //!
-//! The land is worked out while the area loads (`land`). It is then a mesh of
-//! few triangles that keep its outline, a picture of its slopes and colours,
-//! and one small shader (`far_land.wesl`).
+//! The land is worked out on a thread of its own while the area loads (`land`),
+//! and kept in the store for the next load (`kept`). It is then a mesh of few
+//! triangles that keep its outline, a picture of its slopes and colours, and
+//! one small shader (`far_land.wesl`).
 //! `KJK_DISTANCE=off` hides it, for a benchmark. The perf server can change
 //! that while kjk runs.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
@@ -29,9 +31,10 @@ use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
 use kjk_game::scene::{PrimaryScene, SceneSpawn};
 use kjk_game::sky_now::{Reader, SkyNow, SkySet};
-use kjk_game::viewer::LoadedScene;
+use kjk_game::viewer::{LoadedScene, Placed, RoomView};
 
 mod country;
+mod kept;
 mod land;
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
@@ -72,6 +75,69 @@ impl Plugin for DistancePlugin {
                     follow.after(spawn).after(SkySet),
                 ),
             );
+    }
+}
+
+/// The land while a thread still works on it, and then the land.
+struct Making {
+    land: OnceLock<Option<AreaLand>>,
+    thread: Mutex<Option<JoinHandle<Option<AreaLand>>>>,
+}
+
+impl Making {
+    /// The land, for which this waits when it is not finished. `None` when it
+    /// could not be made.
+    fn land(&self) -> Option<&AreaLand> {
+        let finished = || {
+            let thread = self.thread.lock().ok()?.take()?;
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        };
+        self.land.get_or_init(finished).as_ref()
+    }
+}
+
+/// Everything of the area that its land is made from.
+struct Work {
+    folder: std::path::PathBuf,
+    file: Distance,
+    area_data: Arc<kjk_game::area_data::AreaData>,
+    /// The area's rooms, and their models alone.
+    rooms: Vec<RoomView>,
+    models: Vec<Placed>,
+    entry: Option<[f32; 3]>,
+    /// The way toward the area's first sun (game space).
+    sun: Option<Vec3>,
+    look: Option<Arc<kjk_game::look_file::Look>>,
+}
+
+impl Work {
+    fn of(scene: &LoadedScene, folder: std::path::PathBuf, file: Distance) -> Work {
+        let mut models = Vec::new();
+        let rooms = (scene.rooms.iter())
+            .map(|room| RoomView {
+                name: room.name.clone(),
+                model: room.model.map(|index| {
+                    models.push(scene.models[index].clone());
+                    models.len() - 1
+                }),
+                visible: Vec::new(),
+                sees_all: room.sees_all,
+                floor: room.floor.clone(),
+                floor_error: room.floor_error.clone(),
+            })
+            .collect();
+        Work {
+            folder,
+            file,
+            area_data: scene.area_data.clone(),
+            rooms,
+            models,
+            entry: scene.entry.map(|(at, _)| at),
+            sun: first_sun(scene),
+            look: scene.look.clone(),
+        }
     }
 }
 
@@ -142,36 +208,43 @@ fn count(parts: &[Part], middle: Vec2) -> (usize, usize) {
     ((0..WAYS).map(view).max().unwrap_or(0), round.iter().sum())
 }
 
+/// Starts the land's thread. The area's load goes on meanwhile, and `spawn`
+/// takes the land.
 fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
     let mods: Vec<&std::path::Path> = scene.area_data.mod_dirs().collect();
     let area = scene.area_data.area();
-    let made = match distance_file::find(mods.into_iter(), area)? {
-        Ok((folder, file)) => make(scene, &folder, &file),
-        Err(why) => Err(why),
-    };
-    match made {
-        Ok(land) => Some(Arc::new(land)),
-        Err(why) => {
-            warn!("far land: {area}: {why}");
-            None
-        }
-    }
+    let (folder, file) = distance_file::find(mods.into_iter(), area)?
+        .inspect_err(|why| warn!("far land: {area}: {why}"))
+        .ok()?;
+    let work = Work::of(scene, folder, file);
+    let thread = std::thread::spawn(move || {
+        finish(&work)
+            .inspect_err(|why| warn!("far land: {}: {why}", work.area_data.area()))
+            .ok()
+    });
+    Some(Arc::new(Making {
+        land: OnceLock::new(),
+        thread: Mutex::new(Some(thread)),
+    }))
 }
 
-fn make(
-    scene: &LoadedScene,
-    folder: &std::path::Path,
-    file: &Distance,
-) -> Result<AreaLand, String> {
-    let started = std::time::Instant::now();
+/// The meshes and the pictures of the land of `work`.
+fn make(work: &Work, wind: Option<Vec2>) -> Result<kept::Made, String> {
+    let Work {
+        folder,
+        file,
+        area_data,
+        ..
+    } = work;
     let area = Area {
         game: String::new(),
-        module: scene.area_data.area().to_string(),
+        module: area_data.area().to_string(),
         // Without an entry, the first corner of the floor. It may belong to a
         // scrap of floor that joins nothing.
-        entry: (scene.entry.map(|(at, _)| at))
+        entry: work
+            .entry
             .or_else(|| {
-                (scene.rooms.iter())
+                (work.rooms.iter())
                     .flat_map(|room| &room.floor)
                     .flatten()
                     .next()
@@ -179,13 +252,9 @@ fn make(
             })
             .map_or(Vec3::ZERO, Vec3::from_array),
         entry_bearing: 0.0,
-        rooms: distance::area::rooms(&scene.rooms, &scene.models, &scene.area_data, &|_| None)?,
+        rooms: distance::area::rooms(&work.rooms, &work.models, area_data, &|_| None)?,
     };
     let ground = Ground::with(&area, &file.edge.ground)?;
-    let wind = (scene.area_data.ground())
-        .filter(|ground| ground.dunes.is_none())
-        .map(|ground| Vec2::from_array(ground.sand_wind))
-        .filter(|wind| wind.length() > 0.0);
     let Some(land) = file.land.as_ref() else {
         return Err("the file has no [land]".into());
     };
@@ -200,8 +269,8 @@ fn make(
                 .map(move |corners| corners.each_ref().map(corner))
         })
         .collect();
-    let shaped = land::shape(&area, &ground, file, wind, &more, first_sun(scene))
-        .ok_or("the file has no land")?;
+    let shaped =
+        land::shape(&area, &ground, file, wind, &more, work.sun).ok_or("the file has no land")?;
     let shaper = land::Shaper::new(land, &ground, file);
     let strays = shaped.strays_px;
     let picture = shaped.picture;
@@ -259,15 +328,41 @@ fn make(
         heights: None,
         polar: Polar::default(),
     });
-    let of_land = count(&parts, ground.middle());
     parts.extend(built.into_iter().map(|(_, part)| part));
-    let (in_view, all) = count(&parts, ground.middle());
+    Ok(kept::Made {
+        parts,
+        strays_px: strays,
+    })
+}
+
+/// The land of `work`, from the store when it is there.
+fn finish(work: &Work) -> Result<AreaLand, String> {
+    let started = std::time::Instant::now();
+    let wind = (work.area_data.ground())
+        .filter(|ground| ground.dunes.is_none())
+        .map(|ground| Vec2::from_array(ground.sand_wind))
+        .filter(|wind| wind.length() > 0.0);
+    let file = &work.file;
+    let Some(land) = file.land.as_ref() else {
+        return Err("the file has no [land]".into());
+    };
+    let (kept::Made { parts, strays_px }, was_kept) =
+        kept::get_or_make(kept::key(work, wind), || make(work, wind))?;
+    let middle = (parts.first()).map_or(Vec2::ZERO, |part| part.polar.middle.truncate().truncate());
+    let of_land = count(&parts[..parts.len().min(2)], middle);
+    let (in_view, all) = count(&parts, middle);
     info!(
         "far land: {all} triangles, at most {in_view} in one view. The land and its {} landmarks \
-         have {} of them, at most {} in one view. The outline strays by {strays:.1} pixels. {} ms",
+         have {} of them, at most {} in one view. The outline strays by {strays_px:.1} pixels. \
+         {} in {} ms",
         file.landmarks.len(),
         of_land.1,
         of_land.0,
+        if was_kept {
+            "Read from the store"
+        } else {
+            "Worked out"
+        },
         started.elapsed().as_millis()
     );
     if all > MOST_TRIANGLES || in_view > MOST_IN_VIEW {
@@ -276,7 +371,7 @@ fn make(
              {MOST_IN_VIEW} in one view. Lower `triangles` in its [land], or its models"
         );
     }
-    let wind = (scene.look.as_deref())
+    let wind = (work.look.as_deref())
         .and_then(|look| look.table.get("weather"))
         .and_then(|weather| kjk_game::look_file::vec2(weather.as_table()?, "wind"))
         .map_or(Vec2::from_array(land.ripples.wind), Vec2::from_array);
@@ -310,10 +405,10 @@ fn first_sun(scene: &LoadedScene) -> Option<Vec3> {
 }
 
 /// A picture of the land with one texel for each place of its rings.
-fn ring_image(picture: &land::Picture, data: Vec<u8>, format: TextureFormat) -> Image {
+fn ring_image([width, height]: [u32; 2], data: Vec<u8>, format: TextureFormat) -> Image {
     let size = Extent3d {
-        width: picture.wide,
-        height: picture.high,
+        width,
+        height,
         depth_or_array_layers: 1,
     };
     let usage = RenderAssetUsages::RENDER_WORLD;
@@ -330,12 +425,12 @@ fn heights_of(picture: &land::Picture) -> Image {
     let data = (picture.heights.iter())
         .flat_map(|z| half::f16::from_f32(*z).to_le_bytes())
         .collect();
-    ring_image(picture, data, TextureFormat::R16Float)
+    ring_image([picture.wide, picture.high], data, TextureFormat::R16Float)
 }
 
 /// The land's two pictures for the shader.
 fn pictures_of(picture: &land::Picture) -> [Image; 2] {
-    let make = |data: Vec<u8>, format: TextureFormat| ring_image(picture, data, format);
+    let make = |data, format| ring_image([picture.wide, picture.high], data, format);
     let half = |v: f32| half::f16::from_f32(v).to_le_bytes();
     let slopes = (picture.normals.iter().zip(&picture.off).zip(&picture.sun))
         .flat_map(|((n, off), sun)| [n.x, n.y, *off, *sun])
@@ -366,6 +461,11 @@ fn read_picture(path: &std::path::Path) -> Result<Image, String> {
         level = image::imageops::resize(&level, wide, high, image::imageops::FilterType::Triangle);
         data.extend_from_slice(level.as_raw());
     }
+    Ok(built_image([width, height], levels, data))
+}
+
+/// A picture of what is built, from the bytes of all its copies.
+fn built_image([width, height]: [u32; 2], levels: u32, data: Vec<u8>) -> Image {
     let size = Extent3d {
         width,
         height,
@@ -383,7 +483,7 @@ fn read_picture(path: &std::path::Path) -> Result<Image, String> {
         anisotropy_clamp: 4,
         ..ImageSamplerDescriptor::linear()
     });
-    Ok(image)
+    image
 }
 
 /// The far buildings and the ground of `file`, one piece for each mesh, and
@@ -568,8 +668,10 @@ fn spawn(
     for entity in &old {
         commands.entity(entity).try_despawn();
     }
-    let (Some(land), Some(root), true) = (scene.builds.get::<AreaLand>(), primary.root(), enhanced)
-    else {
+    let made = (scene.builds.get::<Making>())
+        .filter(|_| enhanced)
+        .and_then(Making::land);
+    let (Some(land), Some(root), true) = (made, primary.root(), enhanced) else {
         return;
     };
     for part in &land.parts {
@@ -633,7 +735,7 @@ fn follow(
     let soft = (now.file().and_then(|sky| sky.soft_light)).map_or(Vec3::splat(0.02), |soft| {
         Vec3::from_array(soft.map(|v| v as f32)).powf(kjk_game::stored_fill::GAMMA)
     });
-    let Some(land) = scene.builds.get::<AreaLand>() else {
+    let Some(land) = scene.builds.get::<Making>().and_then(Making::land) else {
         return;
     };
     let fog = (scene.area_light().fog).map(|fog| kjk_game::lights::Fog {
