@@ -98,6 +98,7 @@ pub struct PcEntry {
 - `ChangeObjectAppearance` on the protagonist gives the new appearance to every guest's character in the area, by the same rule the routine follows: a character wearing a disguise item of its own keeps its look. The protagonist's own appearance back gives each guest's character its own appearance back.
 - `kill_xp`: TSL XP party-size divisor capped at `3` (`(party.members.len() + 1).min(3)`) so 4-player squads aren't XP-starved.
 - `may_dress`: Seat `S` can equip/level its active body AND its own Co-PC, never another player's Co-PC.
+- Powers and items for the whole party (`script::party_walk`): the games' impact scripts visit the party in a loop over `GetPartyMemberByIndex` 0 to 2. In a multi-PC session the loop goes round once more for each guest's character in the area, so Heal, Battle Meditation, Energy Resistance and the squad recovery stim reach everyone once, whoever uses them. `GetPartyMemberCount` in such a script counts the guests' characters too. Every other script, such as the story's and the AI's, still finds KOTOR's party of three.
 
 ### Irregular Mission Handling (Zero Per-Module Hacks)
 | Mission Category | Examples | Engine Rule |

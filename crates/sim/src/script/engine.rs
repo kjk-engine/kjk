@@ -856,6 +856,8 @@ pub(super) struct Engine<'a> {
     /// The saves this run's targets failed, each with whom it was against
     /// (`oSaveVersus`): a hold it applies after rolls that save each round.
     pub(super) failed: Vec<(ObjectId, ObjectId, crate::combat::force::HoldSave)>,
+    /// The walk over the party this run is on (`party_walk`).
+    pub(super) walk: Option<super::party_walk::Walk>,
 }
 
 /// An argument by place, of a type the VM checked.
@@ -2392,12 +2394,18 @@ impl Engine<'_> {
             // one has a user's actions waiting.
             GetUserActionsPending => Value::Int(0),
             ObjectToString => string(format!("{:x}", object(args, 0).0)),
-            GetPartyMemberByIndex => Value::Object(
-                usize::try_from(int(args, 0))
-                    .ok()
-                    .and_then(|at| self.party().get(at).copied())
-                    .unwrap_or(ObjectId::INVALID),
-            ),
+            // In a power's or an item's impact in a multi-PC session, a loop
+            // over the party also comes to the guests' characters
+            // (`party_walk`).
+            GetPartyMemberByIndex => {
+                let walked = self.walk.as_mut().and_then(|walk| walk.answer.take());
+                Value::Object(walked.unwrap_or_else(|| {
+                    usize::try_from(int(args, 0))
+                        .ok()
+                        .and_then(|at| self.party().get(at).copied())
+                        .unwrap_or(ObjectId::INVALID)
+                }))
+            }
             // True for a main character. It is also true for a character a
             // player controls, which is the companion leading (T3-M4 at the
             // Sith base's door) or the companion a guest drives. This is
@@ -6142,6 +6150,7 @@ impl Engine<'_> {
             depth: self.depth + 1,
             benched: self.benched,
             failed: Vec::new(),
+            walk: None,
         };
         let outcome = vm::run(program, library.routines(), caller, &mut nested);
         finish(self.report, script, outcome);
@@ -6991,7 +7000,7 @@ impl Engine<'_> {
     /// The party as scripts index it: the leader first (KOTOR's index 0),
     /// then the PCs by seat and the companions in joining order (the one
     /// the first seat is switched to once, as its PC).
-    fn party(&self) -> Vec<ObjectId> {
+    pub(super) fn party(&self) -> Vec<ObjectId> {
         let mut party = self.main_characters();
         for id in self.state.party.creatures().map(ObjectId) {
             if !party.contains(&id) {
@@ -7655,7 +7664,8 @@ impl Engine<'_> {
             GetPartyMemberCount => {
                 let switched = party.switched.filter(|npc| party.has(*npc));
                 let members = party.members.len() - usize::from(switched.is_some());
-                Value::Int((self.view.party.len() + members) as i32)
+                let guests = self.guests_reached().len();
+                Value::Int((self.view.party.len() + members + guests) as i32)
             }
             SetPartyLeader => {
                 party.leader = npc.filter(|npc| party.has(*npc));
@@ -7728,6 +7738,17 @@ fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
 }
 
 impl Host for Engine<'_> {
+    fn counts(&self) -> bool {
+        !self.guests_reached().is_empty()
+    }
+
+    fn counted(&mut self, routine: &Routine, counter: vm::Counter, value: &mut i32) {
+        let bound = self.library.bound.get(usize::from(routine.id));
+        if bound.copied().flatten() == Some(Bound::GetPartyMemberByIndex) {
+            self.walk_party(counter, value);
+        }
+    }
+
     fn action(
         &mut self,
         routine: &Routine,

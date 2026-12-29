@@ -2281,8 +2281,202 @@ fn everyone_down_loses_the_party() -> Result<String, String> {
     )
 }
 
+/// The routines of `REACH_SCRIPTS`.
+const REACH_ROUTINES: &str = r#"
+// 0
+object GetPartyMemberByIndex(int nIndex);
+// 1
+int IsObjectPartyMember(object oCreature);
+// 2
+int GetPartyMemberCount();
+// 3
+effect EffectHeal(int nDamageToHeal);
+// 4
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration=0.0f);
+// 5
+void DelayCommand(float fSeconds, action aActionToDelay);
+// 6
+object GetSpellTargetObject();
+// 7
+int GetIsObjectValid(object oObject);
+// 8
+void SetGlobalNumber(string sIdentifier, int nValue);
+"#;
+
+/// The impact scripts of `party_powers_reach_everyone_once`, by
+/// `spells.2da` row from 1 on, each with the hit points it is to heal of
+/// the caster, of its target and of everyone else. They have the shapes the
+/// games' own have:
+///
+/// - `walks`: K1's Heal. Whether the caster is in the party decides between
+///   the party and the caster alone, the first member is asked for before
+///   the loop, and what the loop defers heals 2 more. After the loop the
+///   caster is healed 1 more, to show that the script ran once.
+/// - `rounds`: K1's Energy Resistance, whose loop asks for its member
+///   first. The member in the middle of the loop is asked for again by a
+///   fixed number, as K1's Burst of Speed asks for the leader.
+/// - `numbered`: K1's cold serum, whose loop ends at the party's size.
+/// - `single`: a power for one target that asks about the party without
+///   going over it.
+const REACH_SCRIPTS: [(&str, &str, [i32; 3]); 4] = [
+    (
+        "walks",
+        r#"
+void main() {
+    int nCnt = 0;
+    object oParty = OBJECT_SELF;
+    if (IsObjectPartyMember(OBJECT_SELF)) oParty = GetPartyMemberByIndex(nCnt);
+    while (nCnt < 3) {
+        if (GetIsObjectValid(oParty)) {
+            ApplyEffectToObject(0, EffectHeal(5), oParty);
+            DelayCommand(0.1, ApplyEffectToObject(0, EffectHeal(2), oParty));
+        }
+        nCnt++;
+        if (IsObjectPartyMember(OBJECT_SELF)) oParty = GetPartyMemberByIndex(nCnt);
+        else oParty = OBJECT_INVALID;
+    }
+    ApplyEffectToObject(0, EffectHeal(1), OBJECT_SELF);
+}"#,
+        [8, 7, 7],
+    ),
+    (
+        "rounds",
+        r#"
+void main() {
+    int nCnt;
+    for (nCnt = 0; nCnt < 3; nCnt++) {
+        object oParty = GetPartyMemberByIndex(nCnt);
+        if (GetIsObjectValid(oParty) && GetIsObjectValid(GetPartyMemberByIndex(0)))
+            ApplyEffectToObject(0, EffectHeal(5), oParty);
+    }
+}"#,
+        [5, 5, 5],
+    ),
+    (
+        "numbered",
+        r#"
+void main() {
+    int i;
+    for (i = 0; i < GetPartyMemberCount(); i++)
+        ApplyEffectToObject(0, EffectHeal(5), GetPartyMemberByIndex(i));
+}"#,
+        [5, 5, 5],
+    ),
+    (
+        "single",
+        r#"
+void main() {
+    if (IsObjectPartyMember(OBJECT_SELF) && GetIsObjectValid(GetPartyMemberByIndex(0)))
+        ApplyEffectToObject(0, EffectHeal(5), GetSpellTargetObject());
+}"#,
+        [0, 5, 0],
+    ),
+];
+
+/// A story script that goes over the party as `REACH_SCRIPTS` do, and
+/// leaves how many members it met and how many the party has in globals.
+const STORY_WALK: &str = r#"
+void main() {
+    int nMet = 0;
+    int i;
+    for (i = 0; i < 3; i++)
+        if (GetIsObjectValid(GetPartyMemberByIndex(i))) nMet++;
+    SetGlobalNumber("met", nMet);
+    SetGlobalNumber("count", GetPartyMemberCount());
+}"#;
+
+/// The scripts above, `REACH_SCRIPTS` as the impacts of rows 1 to 4.
+fn reach_lib() -> Result<crate::script::Library, String> {
+    let catalog =
+        script_ncs::catalog::Catalog::parse(REACH_ROUTINES).map_err(|why| why.to_string())?;
+    let sources = REACH_SCRIPTS.map(|(name, source, _)| (name, source));
+    let scripts = (sources.into_iter())
+        .chain([("story", STORY_WALK)])
+        .map(|(name, source)| {
+            script_ncs::compile::compile(name, source.as_bytes(), &|_| None, &catalog)
+                .map(|ncs| (name, ncs))
+                .map_err(|why| format!("{name}: {why}"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let impacts: Vec<String> = std::iter::once(String::new())
+        .chain(sources.map(|(name, _)| name.to_string()))
+        .collect();
+    let talents = crate::script::Talents {
+        spells: vec![crate::script::Talent::default(); impacts.len()],
+        impacts,
+        ..crate::script::Talents::default()
+    };
+    Ok(crate::probe::library_with(REACH_ROUTINES, scripts, talents))
+}
+
+/// A power or an item that works on the whole party reaches the protagonist,
+/// both companions and both guests' characters once each. That is so for
+/// each script of `REACH_SCRIPTS`, whether the host's character, a companion
+/// or a guest's character uses it. A power for one target, here the second
+/// companion, reaches nobody else. A script of the story still meets KOTOR's
+/// party of three.
+fn party_powers_reach_everyone_once() -> Result<String, String> {
+    let (mut world, _, members) = session_with(reach_lib()?)?;
+    let guests = [join(&mut world, 3, 21)?, join(&mut world, 1, 22)?];
+    steps(&mut world, 2);
+    let all = [SimId(0), members[0], members[1], guests[0], guests[1]];
+    let mut wrong = Vec::new();
+    for (row, (name, _, [own, aimed, other])) in (1u16..).zip(REACH_SCRIPTS) {
+        for (who, caster) in [("host", all[0]), ("companion", all[1]), ("guest", all[3])] {
+            for id in all {
+                poke(&mut world, id, |fighter, _| fighter.hp = 300);
+            }
+            let target = crate::script::actions::Target::Object(ObjectId(members[1].0));
+            let queued = crate::script::actions::Queued {
+                action: crate::script::actions::Action::Cast {
+                    row,
+                    target,
+                    fake: false,
+                    cheat: true,
+                },
+                started_ms: None,
+            };
+            let queues = &mut scripts_of(&mut world).state.actions;
+            queues.entry(caster.0).or_default().push(queued);
+            let snap = steps(&mut world, 30);
+            let healed = all.map(|id| {
+                let hp = snap.get(id).and_then(|e| e.fighter).map_or(0, |f| f.hp);
+                (hp - 300) / 100
+            });
+            let wanted = all.map(|id| match id {
+                id if id == caster => own,
+                id if id == members[1] => aimed,
+                _ => other,
+            });
+            if healed != wanted {
+                wrong.push(format!("{name} by the {who}: {healed:?}, not {wanted:?}"));
+            }
+        }
+    }
+    run_script(&mut world, "story", SimId(0));
+    let numbers = &world.script_state().numbers;
+    let story = ["met", "count"].map(|name| numbers.get(name).copied().unwrap_or(-1));
+    if story != [3, 3] {
+        wrong.push(format!(
+            "the story's script met and counted {story:?}, not 3"
+        ));
+    }
+    check(
+        wrong.is_empty(),
+        format!(
+            "healed host, two companions, two guests in {} casts; wrong: {}",
+            REACH_SCRIPTS.len() * 3,
+            wrong.join("; ")
+        ),
+    )
+}
+
 pub fn probes() -> crate::probe::Checks {
     vec![
+        (
+            "party_powers_reach_everyone_once",
+            party_powers_reach_everyone_once(),
+        ),
         (
             "everyone_down_loses_the_party",
             everyone_down_loses_the_party(),

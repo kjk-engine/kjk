@@ -65,6 +65,7 @@ pub(crate) use pazaak::deal as deal_pazaak;
 pub(crate) use pazaak::{WatchRule, Watcher};
 pub mod party;
 pub mod party_choice;
+mod party_walk;
 pub mod presentation;
 mod rare;
 mod rows;
@@ -3980,6 +3981,7 @@ impl Step<'_> {
             depth: 0,
             benched: false,
             failed: Vec::new(),
+            walk: None,
         };
         engine.trace(&format!("{what} {script} for {}", name(caller)));
         let outcome = match code {

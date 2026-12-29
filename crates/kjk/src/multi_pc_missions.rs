@@ -19,9 +19,10 @@
 //! whose name ends in `reduced` reaches its moment by a global set by
 //! hand. Each such row says why in its documentation.
 //!
-//! Two further checks are no missions: four characters on the Endar Spire,
-//! and swapping between a guest's character and a companion on Dxun with a
-//! co-op save loaded solo and back.
+//! Further checks are no missions: four characters on the Endar Spire,
+//! swapping between a guest's character and a companion on Dxun with a
+//! co-op save loaded solo and back, and the powers of both games that work
+//! on the whole party (`REACHES`).
 //!
 //! A game whose install is not found is skipped.
 
@@ -318,6 +319,9 @@ pub fn probes() -> Checks {
         match game {
             Game::Kotor1 => checks.push(("k1_end_m01aa_four_pcs", end_m01aa_four_pcs(&inst))),
             _ => checks.push(("tsl_401dxn_hotswap_and_save", dxn_hotswap_and_save(&inst))),
+        }
+        for reach in REACHES.iter().filter(|reach| reach.game == game) {
+            checks.push((reach.name, party_powers(&inst, reach)));
         }
     }
     checks
@@ -1074,4 +1078,186 @@ fn dxn_hotswap_and_save(inst: &Installer) -> Result<String, String> {
             host.twice
         ),
     )
+}
+
+/// The powers of a game that work on the whole party, cast in a session
+/// with two companions and three guests' characters.
+struct Reach {
+    name: &'static str,
+    game: Game,
+    module: &'static str,
+    companions: [&'static str; 2],
+    /// The `spells.2da` rows, each with its name for the report and its Force
+    /// points for a caster who is neither light nor dark.
+    powers: &'static [(u16, &'static str, i32)],
+}
+
+const REACHES: &[Reach] = &[
+    Reach {
+        name: "k1_party_powers_reach_guests",
+        game: Game::Kotor1,
+        module: "tar_m02aa",
+        companions: ["p_carth", "p_bastilla"],
+        powers: &[
+            (10, "Cure", 25),
+            (28, "Heal", 25),
+            (40, "Energy Resistance", 10),
+            (22, "Force Valor", 20),
+        ],
+    },
+    Reach {
+        name: "tsl_party_powers_reach_guests",
+        game: Game::Kotor2,
+        module: "401dxn",
+        companions: ["p_atton", "p_handmaiden"],
+        powers: &[
+            (10, "Cure", 30),
+            (28, "Heal", 30),
+            (134, "Master Heal", 25),
+            (138, "Battle Meditation", 35),
+            (140, "Master Battle Meditation", 35),
+            (167, "Inspire Followers", 20),
+            (22, "Force Valor", 25),
+        ],
+    },
+];
+
+/// Hit points each character has at most, and has left before each cast, so
+/// that no cast heals anyone fully.
+const MOST_HP: u16 = 500;
+const HURT_HP: i32 = 100;
+const MORE_FP: u16 = 300;
+
+/// A character's state after a cast.
+struct After {
+    /// The hundredths of a hit point it gained.
+    gained: i32,
+    /// How many lasting effects of the power it has.
+    lasting: i32,
+    /// The fewest hundredths of a Force point it had meanwhile.
+    least_fp: i32,
+}
+
+/// Each power of `reach` cast by the host's character, by a companion and by
+/// a guest's character, with the game's own impact script. The party stands
+/// together, within every power's range. Each time the power must do the
+/// same for all six characters. A power that did nothing for the caster
+/// fails too.
+fn party_powers(inst: &Installer, reach: &Reach) -> Result<String, String> {
+    let (mut world, _) = session(inst, reach.game, reach.module, None, [1, 2, 3])?;
+    let companions = reach.companions.map(str::to_string);
+    crate::by_hand::party(&mut world, &companions, Some(inst))?;
+    let mut host = Host::new(inst, world);
+    host.wait(2, &idle)?;
+    let mut party = vec![host.snap.body(Seat(0)).ok_or("no protagonist")?.id];
+    for npc in host.world.script_state().party.available.values() {
+        party.extend(npc.object.map(SimId));
+    }
+    party.extend(guests(&host.snap).into_iter().flatten().map(|e| e.id));
+    if party.len() != 6 {
+        return Err(format!("{} of six characters are here", party.len()));
+    }
+    prepare(&mut host, &party, reach.powers)?;
+    let rested = cast(&host, &party, party[0], None)?;
+    let (mut lines, mut wrong) = (Vec::new(), Vec::new());
+    for &(row, power, cost) in reach.powers {
+        for (who, caster) in [("host", 0), ("companion", 1), ("guest", 3)] {
+            let after = cast(&host, &party, party[caster], Some(row))?;
+            let spent = (rested[caster].least_fp - after[caster].least_fp) / 100;
+            // A lasting effect may change what a character regenerates by its
+            // own scores, so only a power without one is judged by what it
+            // healed.
+            let did: Vec<i32> = (after.iter().zip(&rested))
+                .map(|(after, rested)| match after.lasting {
+                    0 => (after.gained - rested.gained + 50).div_euclid(100),
+                    lasting => lasting,
+                })
+                .collect();
+            let line = format!("{power} by the {who}: {spent} Force points, {did:?}");
+            if !(1..=cost).contains(&spent) || did[caster] == 0 || did.iter().any(|d| *d != did[caster]) {
+                wrong.push(line.clone());
+            }
+            lines.push(line);
+        }
+    }
+    check(
+        wrong.is_empty() && host.twice.is_empty(),
+        format!(
+            "hit points healed, or else lasting effects, of the host, two companions and three guests: {}; not the same for all six: {}",
+            lines.join("; "),
+            wrong.len()
+        ),
+    )
+}
+
+/// Every character of `party` taught `powers`, with `MOST_HP` hit points at
+/// most, of which `HURT_HP` are left, and enough Force points for each cast.
+fn prepare(host: &mut Host, party: &[SimId], powers: &[(u16, &str, i32)]) -> Result<(), String> {
+    for entity in (host.snap.entities.iter_mut()).filter(|e| party.contains(&e.id)) {
+        let (Some(sheet), Some(fighter)) = (&mut entity.sheet, &mut entity.fighter) else {
+            return Err("a character has no sheet".into());
+        };
+        sheet.max_hp = MOST_HP;
+        // A player's character with a Jedi class has the points of its levels
+        // and the bonus, and any other character `max_fp`.
+        sheet.max_fp = MORE_FP;
+        sheet.bonus_fp = MORE_FP as i16;
+        for (row, ..) in powers {
+            sheet.powers.insert(*row);
+        }
+        fighter.hp = HURT_HP * 100;
+        fighter.fp = i32::from(sheet.force_points()) * 100;
+    }
+    Ok(())
+}
+
+/// The power of `row`, or none, cast by `caster` in a copy of `host`'s world
+/// that then goes on for four seconds. The state of each of `party` after it.
+fn cast(
+    host: &Host,
+    party: &[SimId],
+    caster: SimId,
+    row: Option<u16>,
+) -> Result<Vec<After>, String> {
+    use sim::script::actions::{Action as Queue, Queued, Target};
+    let fighter = |host: &Host, id: SimId| {
+        (host.snap.get(id))
+            .and_then(|e| e.fighter)
+            .ok_or("a character is gone")
+    };
+    let mut world = copy(host)?;
+    let mut state = world.script_state().clone();
+    let queue = state.actions.entry(caster.0).or_default();
+    queue.clear();
+    queue.extend(row.map(|row| Queued {
+        action: Queue::Cast {
+            row,
+            target: Target::Object(script_ncs::vm::ObjectId(caster.0)),
+            fake: false,
+            cheat: false,
+        },
+        started_ms: None,
+    }));
+    world.set_script_state(state);
+    let mut run = Host::new(host.inst, world);
+    let mut least = vec![i32::MAX; party.len()];
+    for _ in 0..4 * sim::TICK_HZ {
+        run.step(&idle)?;
+        for (least, &id) in least.iter_mut().zip(party) {
+            *least = (*least).min(fighter(&run, id)?.fp);
+        }
+    }
+    (party.iter().zip(least))
+        .map(|(&id, least_fp)| {
+            let after = fighter(&run, id)?;
+            let lasting = (after.effects.lasting.iter().flatten())
+                .filter(|effect| Some(effect.spell) == row)
+                .count();
+            Ok(After {
+                gained: after.hp - HURT_HP * 100,
+                lasting: lasting as i32,
+                least_fp,
+            })
+        })
+        .collect()
 }

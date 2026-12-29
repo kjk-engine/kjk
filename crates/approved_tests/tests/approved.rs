@@ -6743,10 +6743,13 @@ fn guests_drive_companions() {
 /// changes. The party is lost only when everyone is down. A solo session is
 /// unchanged. The sim alone, no installs
 /// (proposed 2026-12-21, approved 2026-12-22).
+/// The case that a power for the whole party reaches everyone once
+/// (`party_powers_reach_everyone_once`) was proposed on 2026-12-29 and
+/// waits for approval.
 #[test]
 fn players_own_characters() {
     approved_tests::init_stage_plugins();
-    probed("multi_pc", &sim::multi_pc::probes(), 34);
+    probed("multi_pc", &sim::multi_pc::probes(), 35);
 }
 
 /// Conversations in co-op (I31): `sim::coop_talk::probes`, every phase's
