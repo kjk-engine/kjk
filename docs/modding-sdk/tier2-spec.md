@@ -355,7 +355,7 @@ create_craft(#{
 An item can call a vehicle. The list `items` in the section `[scripts]` of `mod.toml` names the item, as
 in `items = ["my_remote"]`, and the script has this function.
 
-```rust
+```rhai
 fn on_item_use(ctx) {
     create_craft(#{ vehicle: "my_mod:vehicle/speeder", near: ctx.user, x: 5, z: 1 });
 }
