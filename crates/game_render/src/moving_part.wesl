@@ -4,12 +4,17 @@
 // The part's place now and in the frame before are written once a frame, in
 // four slots of the sway list: the three axes, then the place. Both are in
 // the mesh's own space, from where the part rests.
+//
+// A tree's arm (`LIMBS`, `kjk_game::limb_sway`) has its turn and the place it
+// turns about in the first two slots. Each corner takes a share of the turn.
+// `crown_move.wesl` moves what grows on the arm in the same way.
 
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, decompress_vertex};
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::forward_io::{Vertex, decompress_vertex};
 import kjk::sway::{SwayVertex, last_slot};
+@if(LIMBS) import kjk::sway::{small_turn, turned};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(19) var<storage, read> sway: array<SwayVertex>;
 
@@ -57,6 +62,28 @@ fn three(at: array<f32, 3>) -> vec3<f32> {
     return vec3<f32>(at[0], at[1], at[2]);
 }
 
+@if(LIMBS)
+fn about(axis: vec3<f32>, pivot: vec3<f32>) -> mat4x3<f32> {
+    let q = small_turn(axis);
+    return mat4x3<f32>(
+        turned(q, vec3<f32>(1.0, 0.0, 0.0)),
+        turned(q, vec3<f32>(0.0, 1.0, 0.0)),
+        turned(q, vec3<f32>(0.0, 0.0, 1.0)),
+        pivot - turned(q, pivot),
+    );
+}
+
+@if(LIMBS)
+fn pose_of(corner: u32) -> Pose {
+    let last = last_slot(arrayLength(&sway));
+    let first = constants::MOVING_FIRST + (corner >> 16u) * 4u;
+    let turn = sway[min(first, last)];
+    let pivot = three(sway[min(first + 1u, last)].now);
+    let share = f32(corner & 0xffffu) / 65535.0;
+    return Pose(about(three(turn.now) * share, pivot), about(three(turn.was) * share, pivot));
+}
+
+@if(!LIMBS)
 fn pose_of(part: u32) -> Pose {
     let last = last_slot(arrayLength(&sway));
     let first = constants::MOVING_FIRST + part * 4u;

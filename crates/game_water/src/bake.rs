@@ -197,9 +197,9 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
         .collect();
     let mut rivers: Vec<[Vec3; 3]> = Vec::new();
     let mut stones: Vec<(usize, [Vec3; 3])> = Vec::new();
-    let mut drawn_textures: Vec<&str> = Vec::new();
     for want_rivers in [true, false] {
         let at_river = around(&rivers);
+        let mut number = 0;
         for (meshes, frame, rest) in &drawn_rooms {
             for mesh in meshes.iter() {
                 let name = mesh.texture.as_deref().unwrap_or("");
@@ -220,15 +220,11 @@ pub fn bake(scene: &LoadedScene, files: &WaterFiles) -> Option<WaterField> {
                     rivers.extend(triangles);
                     continue;
                 }
-                let texture =
-                    (drawn_textures.iter().position(|t| *t == name)).unwrap_or_else(|| {
-                        drawn_textures.push(name);
-                        drawn_textures.len() - 1
-                    });
+                number += 1;
                 stones.extend(
                     triangles
                         .filter(|corners| meets(around(std::slice::from_ref(corners)), at_river))
-                        .map(|corners| (texture, corners)),
+                        .map(|corners| (number, corners)),
                 );
             }
         }
@@ -914,7 +910,7 @@ pub(super) struct Layers<'a> {
     /// The rivers' triangles as a mod draws them, where one does.
     pub(super) rivers: &'a [[Vec3; 3]],
     /// The triangles at a river's surface that a mod draws, each with the
-    /// number of its texture.
+    /// number of its mesh.
     pub(super) stones: &'a [(usize, [Vec3; 3])],
     pub(super) textures: &'a [FloorTexture],
     /// The floor textures' names, for the log.
@@ -1750,12 +1746,12 @@ fn meets(thing: (Vec3, Vec3), river: (Vec3, Vec3)) -> bool {
 }
 
 /// The cells where a stone comes out of the river whose height over each
-/// cell is `surface` (NaN beside it). Triangles of one texture whose cells
+/// cell is `surface` (NaN beside it). Triangles of one mesh whose cells
 /// touch are one thing, and a thing longer than `STONE_M` is a bank.
 fn stones_in_river(stones: &[(usize, [Vec3; 3])], surface: &[f32], grid: &Grid) -> Vec<bool> {
     let n = grid.n;
-    let mut by_texture: std::collections::BTreeMap<usize, Vec<bool>> = Default::default();
-    for (texture, corners) in stones {
+    let mut by_mesh: std::collections::BTreeMap<usize, Vec<bool>> = Default::default();
+    for (mesh, corners) in stones {
         let step = 0.45 * grid.cell;
         let [a, b, c] = *corners;
         let steps = ((b - a).length().max((c - a).length()).max((c - b).length()) / step)
@@ -1771,15 +1767,13 @@ fn stones_in_river(stones: &[(usize, [Vec3; 3])], surface: &[f32], grid: &Grid) 
                 }
                 let cell = g.y as usize * n + g.x as usize;
                 if (0.02..WATERLINE_M).contains(&(p.y - surface[cell])) {
-                    by_texture
-                        .entry(*texture)
-                        .or_insert_with(|| vec![false; n * n])[cell] = true;
+                    by_mesh.entry(*mesh).or_insert_with(|| vec![false; n * n])[cell] = true;
                 }
             }
         }
     }
     let mut found = vec![false; n * n];
-    for mut out in by_texture.into_values() {
+    for mut out in by_mesh.into_values() {
         for start in 0..n * n {
             if !std::mem::take(&mut out[start]) {
                 continue;
@@ -2227,12 +2221,12 @@ mod tests {
             ]
         };
         let mut stones = Vec::new();
-        for (texture, slab) in [
+        for (mesh, slab) in [
             (0, slab(10.0, 10.0, 1.0, 1.0, 1.2)),
             (0, slab(10.0, 20.0, 1.0, 1.0, 0.8)),
             (1, slab(0.0, 0.0, 2.0, 30.0, 1.2)),
         ] {
-            stones.extend(slab.map(|corners| (texture, corners)));
+            stones.extend(slab.map(|corners| (mesh, corners)));
         }
         let found = stones_in_river(&stones, &surface, &grid);
         let at = |x: f32, z: f32| found[(z * 2.0) as usize * 60 + (x * 2.0) as usize];

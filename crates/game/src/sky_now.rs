@@ -195,6 +195,9 @@ pub enum Reader {
     /// the sun has moved.
     Grass,
     FarTrees,
+    /// The crowns of the trees, which work out again how much of the sun
+    /// reaches each twig when it has moved.
+    Crowns,
     /// The map of the shadows between the sand's ripples, drawn again when a
     /// sun has moved.
     Sand,
@@ -216,7 +219,7 @@ pub enum Reader {
 }
 
 impl Reader {
-    pub const ALL: [Reader; 20] = [
+    pub const ALL: [Reader; 21] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
@@ -229,6 +232,7 @@ impl Reader {
         Reader::PlantShadows,
         Reader::Grass,
         Reader::FarTrees,
+        Reader::Crowns,
         Reader::Sand,
         Reader::Sky,
         Reader::FarLand,
