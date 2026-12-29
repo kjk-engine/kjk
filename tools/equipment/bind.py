@@ -489,7 +489,8 @@ def make(name: str) -> dict:
         if bone:
             w = np.zeros_like(w)
             w[:, bones.index(bone)] = 1
-        if k in ring:
+        # The loops of a belt name the bone of the belt. The belt itself hangs on a mix of bones, and they have to go with it.
+        if k in ring or bone and under_part(m, names, k) in ring:
             w, sure = np.tile(one_ring, (len(on), 1)), np.ones_like(sure)
         hold = 500.0 * (1 - core.smoothstep(0.5 * HOLD, 2 * HOLD, away))
         free = 0.02 + 0.98 * core.smoothstep(HOLD, HOLD + 1.6 * FADE, away)
