@@ -3,14 +3,20 @@
 //! `planetary.2da`, and every area is there and has the name that its record gives. Every
 //! landing place has ground, and the courier fits on it.
 
+use std::sync::Arc;
+
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffValue};
 use fmt_odyssey::twoda::TwoDa;
+use kjk_game::profile::LoadedProfile;
+use kjk_game::space_arena;
+use kjk_game::stage::SessionAssets;
 use sim::probe::{Checks, check};
 use sim::{LandingRoom, Level};
 use space_api::records::{LandingRecord, SiteRecord};
 use space_api::{ShownText, UniverseCatalog};
 use vfs::Game;
+use vfs::profile::Profile;
 
 /// The rows that no record has: the ships, and the rows that the games never use.
 const NO_PLACE: [&str; 4] = ["ebon_hawk", "endar_spire", "leviathan", "peragus_tutorial"];
@@ -24,6 +30,38 @@ pub fn probes() -> Checks {
     (games.into_iter())
         .map(|(name, game)| (name, planets(game)))
         .collect()
+}
+
+/// Opens the stage in space with a profile of each game that this machine has.
+pub fn stages() -> Checks {
+    let games = [
+        ("the stage in space with KOTOR", Game::Kotor1),
+        ("the stage in space with KOTOR 2", Game::Kotor2),
+    ];
+    (games.into_iter())
+        .map(|(name, game)| (name, stage_in_space(game)))
+        .collect()
+}
+
+fn stage_in_space(game: Game) -> Result<String, String> {
+    let discovery = kjk_game::discover();
+    if discovery.get(game).is_none() {
+        return Ok("the game is not installed: skipped".into());
+    }
+    let text = format!(
+        "name = \"stage\"\ngame = \"{}\"\n[[layers]]\nname = \"game\"\nkind = \"install\"",
+        game.key()
+    );
+    let profile = LoadedProfile::from_profile(Profile::from_toml(&text)?, None)?;
+    let assets = SessionAssets::new(&discovery, Some(&Arc::new(profile)), false)?;
+    let modes = crate::builtin_combat_modes();
+    let stage = assets.stage(&discovery, space_arena::NAME, None, (1, 1), &modes)?;
+    let own = stage.installer.as_ref().map(|own| own.install().game);
+    let ships = stage.level.crafts().len();
+    check(
+        own == Some(game) && ships > 0,
+        format!("{ships} ships, and the files of {own:?}"),
+    )
 }
 
 /// The ship for which the landing places are made.

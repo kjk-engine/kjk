@@ -117,6 +117,9 @@ Ships can leave the space stage. There are four ways to start it:
 - `kjk host --stage space` does the same from the command line. `--seats` sets the number of
   players.
 
+The stage has the ships, the scripts and the creatures of one game. It is the game of the profile
+that `--profile` names, and otherwise KOTOR, or KOTOR 2 when only KOTOR 2 is installed.
+
 A host runs inside of the player's program for this (`kjk_game::own_host`), and the player's
 own game joins it. The stage cannot be saved. The options of `kjk play` for scripts, such as
 `--moves`, `--aim`, `--at`, `--hostile`, `--ally` and `--replay`, start the stage without such a
@@ -640,7 +643,7 @@ These rules apply to such a ship.
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. |
 | `remote_m` | Only for an `operator`. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
-| `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. A character whose model lacks it sits as on a chair. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
+| `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. `animloop01` sits as on a chair, and so does a character whose model lacks the animation or whose seat names none. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
 | `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. See "Entering and leaving". |
 | `leave`, `leave_ms` | The animation of leaving the seat and how long it takes. |
 | `ik` | What the hands and the feet hold on to. See "Hands and feet". |
