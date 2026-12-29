@@ -1450,11 +1450,10 @@ pub(crate) fn record_force_leap_landing(
     }
     let swing_row = rounds_table
         .and_then(|table| {
-            rounds::feat_swing(
+            table.feat_row(
                 crate::combat::sheet::feats::FORCE_JUMP[0],
                 attacker_grip.wield_number(),
             )
-            .and_then(|name| table.row(&name))
         })
         .unwrap_or(rounds::NONE);
 

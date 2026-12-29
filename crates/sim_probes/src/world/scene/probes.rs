@@ -200,6 +200,7 @@ const PROBES: &[Probe] = &[
     ("play_animation_lengths", play_animation_lengths),
     ("long_animation_once", long_animation_once),
     ("loop_ends_on_walk", loop_ends_on_walk),
+    ("loop_survives_a_slide", loop_survives_a_slide),
     ("looping_row_plays_on", looping_row_plays_on),
     ("loop_outlives_a_clear", loop_outlives_a_clear),
     (
@@ -6383,6 +6384,39 @@ fn loop_ends_on_walk() -> Found {
             played.walk,
             played.ended
         ),
+    )
+}
+
+/// S7: a looping animation played on at once goes on while its body still
+/// slides without walking, as after a run or a push. Only a walk ends it
+/// (`loop_ends_on_walk`). Darth Malak surrenders in the middle of a run, and
+/// he stood up again when his slide ended his kneeling.
+fn loop_survives_a_slide() -> Found {
+    let stage = Stage {
+        clips: [((0, TALK), TALK_MS)].into(),
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    let dummy = ground.place(DUMMY, DUMMY_AT)?;
+    let from = ground.at(dummy);
+    ground.run_script("probe_talk_on", DUMMY)?;
+    for _ in 0..steps(500) {
+        let mut players = ground.world.world.query::<(&Id, &mut Player)>();
+        for (id, mut player) in players.iter_mut(&mut ground.world.world) {
+            if id.0 == dummy {
+                player.0.velocity = [200.0, 0.0, 0.0];
+                player.0.flags |= crate::motion::motion_flags::KNOCKBACK_HOLD;
+            }
+        }
+        ground.step();
+    }
+    let to = ground.at(dummy);
+    let slid = (to[0] - from[0]).hypot(to[1] - from[1]) * UNIT;
+    let acting = ground.entity(dummy).and_then(|e| e.fighter?.acting);
+    check(
+        slid > 0.1
+            && acting.is_some_and(|acting| acting.animation == TALK && acting.ms == u32::MAX),
+        format!("slid {slid:.2} m, then {acting:?}"),
     )
 }
 

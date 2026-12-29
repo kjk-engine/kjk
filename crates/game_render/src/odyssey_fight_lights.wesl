@@ -6,7 +6,7 @@ import kjk::lighting::{flash, fog};
 import kjk::tone::{decode, encode, decode_22, encode_22};
 import kjk::odyssey_bindings::{
     COMBAT_WRAP, FAINT, FIGHT_CORE, GpuLight, HIGHLIGHT_GAIN, HIGHLIGHT_POWER, LIGHT_COMBAT,
-    LIGHT_DYNAMIC_TYPE_ALL, MAX_LIGHTS, PBR_SPEC_CAP, TILE_MASK_WORDS, lights, params, shadows
+    LIGHT_DYNAMIC_TYPE_ALL, MAX_LIGHTS, TILE_MASK_WORDS, lights, params, shadows
 };
 import kjk::odyssey_helpers::{max3, safe_normalize};
 import kjk::odyssey_light_list::{combat_light_count, fight_point, light_at, reaches_room};
@@ -67,36 +67,6 @@ fn fight_falloff_d2(dist2: f32, radius: f32) -> f32 {
 
 fn fight_falloff(distance: f32, radius: f32) -> f32 {
     return fight_falloff_d2(distance * distance, radius);
-}
-
-// What one fight's light gives a surface at `position`, measured from the
-// fragment itself. A surface turned away from the light keeps
-// `COMBAT_WRAP` of it. A light that only brightens the ambient lights from
-// all sides. So does any light on a mesh without normals.
-fn fight_light(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, has_normal: bool) -> vec3<f32> {
-    let radius = light.position_radius.w;
-    let to_light = fight_point(light, position) - position;
-    let distance = length(to_light);
-    if distance >= radius {
-        return vec3<f32>(0.0);
-    }
-    var facing = 1.0;
-    if has_normal && light.kind.x == 0u {
-        let lambert = max(0.0, dot(normal, to_light / max(1e-4, distance)));
-        facing = COMBAT_WRAP + (1.0 - COMBAT_WRAP) * lambert;
-    }
-    // A light fitting's trial light shines mostly out of its fitting. Only
-    // `KJK_FOUND_LIGHTS` gives a light a cone (`FITTED_LIGHTS`).
-    var cone = 1.0;
-@if(FITTED_LIGHTS) {
-    if light.aim.w > 0.0 {
-        let out = dot(light.aim.xyz, -to_light / max(1e-4, distance));
-        // What is beside or behind it keeps a third, so the panel a lamp
-        // sits in does not go black.
-        cone = 0.33 + 0.67 * smoothstep(light.aim.w - 0.5, light.aim.w + 0.1, out);
-    }
-}
-    return light.color_multiplier.rgb * (light.color_multiplier.w * fight_falloff(distance, radius) * facing * cone);
 }
 
 // Whether a fight's light reaches a room's surfaces in room `room`. Under
@@ -321,7 +291,6 @@ fn combat_lights_fused(
             diff_d2 = dot(to_light, to_light);
         }
         var lit_raw = vec3<f32>(0.0);
-        var has_diff = false;
         var point_falloff = 0.0;
         var point_has_falloff = false;
         if diff_d2 < r2 {
@@ -342,10 +311,8 @@ fn combat_lights_fused(
             }
 }
             lit_raw = light.color_multiplier.rgb * (light.color_multiplier.w * falloff * facing * cone);
-            has_diff = max3(lit_raw) > FAINT;
         }
         var spec_add = vec3<f32>(0.0);
-        var has_spec = false;
         if want_spec {
             var to_hl = to_light;
             var dist2 = diff_d2;
@@ -363,37 +330,23 @@ fn combat_lights_fused(
                             hl_falloff = fight_falloff_d2(dist2, radius);
                         }
                         let strength = light.color_multiplier.w * hl_falloff;
-                        if strength * (PBR_SPEC_CAP * 3.0) > FAINT {
-                            let inv_d = inverseSqrt(max(dist2, 1e-8));
-                            let spec = ggx_spec_fast(ggx_surf, shade_normal, view_dir, to_hl * inv_d);
-                            if max3(spec) * strength > FAINT {
-                                let lin_col = lights.linear_colors[min(i, MAX_LIGHTS - 1u)].rgb;
-                                spec_add = lin_col * spec * (strength * 2.2);
-                                has_spec = true;
-                            }
-                        }
+                        let inv_d = inverseSqrt(max(dist2, 1e-8));
+                        let spec = ggx_spec_fast(ggx_surf, shade_normal, view_dir, to_hl * inv_d);
+                        let lin_col = lights.linear_colors[min(i, MAX_LIGHTS - 1u)].rgb;
+                        spec_add = lin_col * spec * (strength * 2.2);
                     }
                 } else {
                     if !have_falloff {
                         hl_falloff = fight_falloff_d2(dist2, radius);
                     }
-                    let base_strength = light.color_multiplier.w * hl_falloff;
-                    if base_strength > FAINT {
-                        let inv_d = inverseSqrt(max(dist2, 1e-8));
-                        let halfway = safe_normalize(to_hl * inv_d + view_dir, geom_normal);
-                        let shine = pow(max(dot(geom_normal, halfway), 0.0), HIGHLIGHT_POWER);
-                        let strength = base_strength * shine;
-                        if strength > FAINT {
-                            let lin_col = lights.linear_colors[min(i, MAX_LIGHTS - 1u)].rgb;
-                            spec_add = lin_col * (strength * HIGHLIGHT_GAIN * legacy_shiny);
-                            has_spec = true;
-                        }
-                    }
+                    let inv_d = inverseSqrt(max(dist2, 1e-8));
+                    let halfway = safe_normalize(to_hl * inv_d + view_dir, geom_normal);
+                    let shine = pow(max(dot(geom_normal, halfway), 0.0), HIGHLIGHT_POWER);
+                    let strength = light.color_multiplier.w * hl_falloff * shine;
+                    let lin_col = lights.linear_colors[min(i, MAX_LIGHTS - 1u)].rgb;
+                    spec_add = lin_col * (strength * HIGHLIGHT_GAIN * legacy_shiny);
                 }
             }
-        }
-        if !has_diff && !has_spec {
-            continue;
         }
         var vis = 1.0;
 @if(!TRANSPARENT_SURFACE) {
@@ -414,69 +367,15 @@ fn combat_lights_fused(
         }
 }
 }
-        if has_diff {
-            let colour = select(
-                select(params.diffuse.rgb, params.ambient.rgb, light.kind.x != 0u),
-                vec3<f32>(1.0),
-                is_room,
-            );
-            lit_sum = lit_sum + lit_raw * colour * vis;
-        }
-        if has_spec {
-            spec_sum = spec_sum + spec_add * vis;
-        }
+        let colour = select(
+            select(params.diffuse.rgb, params.ambient.rgb, light.kind.x != 0u),
+            vec3<f32>(1.0),
+            is_room,
+        );
+        lit_sum = lit_sum + lit_raw * colour * vis;
+        spec_sum = spec_sum + spec_add * vis;
     }
     return CombatResult(lit_sum, spec_sum);
-}
-
-// What a fight's lights add to the surface at `position` of room `room`,
-// past the shadows of the characters `near` it. Under Ultra the walls,
-// pillars and closed doors stop them too.
-fn combat_lights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near: Near, frag_xy: vec2<f32>) -> vec3<f32> {
-@if(TILED_LIGHTS) {
-    var mask = tile_combat_mask(frag_xy);
-    if mask == 0u {
-        return vec3<f32>(0.0);
-    }
-    let has_normal = dot(raw_normal, raw_normal) > 1e-8;
-    let normal = normalize(select(vec3<f32>(0.0, 0.0, 1.0), raw_normal, has_normal));
-    let surface_normal = select(vec3<f32>(0.0), normal, has_normal);
-    var sum = vec3<f32>(0.0);
-    while mask != 0u {
-        let i = countTrailingZeros(mask);
-        mask = mask & (mask - 1u);
-        let light = light_at(i);
-        if !fight_reaches(light, room) {
-            continue;
-        }
-        let lit = fight_light(light, position, normal, has_normal);
-        if max3(lit) > FAINT {
-            sum = sum + lit * light_visibility(i, light, position, surface_normal, near);
-        }
-    }
-    return sum;
-} @else {
-    let cc = combat_light_count();
-    if cc == 0u {
-        return vec3<f32>(0.0);
-    }
-    let has_normal = dot(raw_normal, raw_normal) > 1e-8;
-    let normal = normalize(select(vec3<f32>(0.0, 0.0, 1.0), raw_normal, has_normal));
-    let surface_normal = select(vec3<f32>(0.0), normal, has_normal);
-    var sum = vec3<f32>(0.0);
-    for (var i = 0u; i < cc; i++) {
-        let light = light_at(i);
-        if light.kind.z != LIGHT_COMBAT || !fight_reaches(light, room) {
-            continue;
-        }
-        // A light too faint here to show is not traced.
-        let lit = fight_light(light, position, normal, has_normal);
-        if max3(lit) > FAINT {
-            sum = sum + lit * light_visibility(i, light, position, surface_normal, near);
-        }
-    }
-    return sum;
-}
 }
 
 // The point of a fight's light that a shiny surface at `position` mirrors
@@ -499,6 +398,19 @@ fn highlight_point(light: GpuLight, position: vec3<f32>, mirrored: vec3<f32>) ->
         along = (together * dot(mirrored, to_middle) - dot(way, to_middle)) / apart;
     }
     return at + way * clamp(along, -half, half);
+}
+
+// How much of a fight's highlight of strength `lit` the shadows leave. A
+// highlight too faint for a shadow to show in it is not traced, and it is
+// still added. A fight's light must never be left out where it is faint. The
+// highlights are linear light, where a thousandth shows on dark ground, and
+// leaving them out drew a hard edge round every blade.
+fn highlight_visibility(lit: f32, i: u32, light: GpuLight, position: vec3<f32>, normal: vec3<f32>, near: Near) -> f32 {
+    if lit <= COMBAT_SHADOW_SKIP {
+        return 1.0;
+    }
+    let seen = light_visibility(i, light, position, normal, near);
+    return mix(1.0, seen, smoothstep(COMBAT_SHADOW_SKIP, COMBAT_SHADOW_FULL, lit));
 }
 
 // GGX microfacet highlights a fight's lights leave on a surface at `position`
@@ -538,9 +450,8 @@ fn fight_highlights_pbr(
         let distance = dist2 * inv_d;
         let spec = ggx_spec(shade_normal, view_dir, to_light * inv_d, roughness, f0);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius);
-        if max3(spec) * strength > FAINT {
-            sum = sum + decode(light.color_multiplier.rgb) * spec * (strength * light_visibility(i, light, position, geom_normal, near));
-        }
+        let lit = decode(light.color_multiplier.rgb) * spec * strength;
+        sum = sum + lit * highlight_visibility(max3(lit), i, light, position, geom_normal, near);
     }
     return sum * 2.2;
 } @else {
@@ -565,9 +476,8 @@ fn fight_highlights_pbr(
         let distance = dist2 * inv_d;
         let spec = ggx_spec(shade_normal, view_dir, to_light * inv_d, roughness, f0);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius);
-        if max3(spec) * strength > FAINT {
-            sum = sum + decode(light.color_multiplier.rgb) * spec * (strength * light_visibility(i, light, position, geom_normal, near));
-        }
+        let lit = decode(light.color_multiplier.rgb) * spec * strength;
+        sum = sum + lit * highlight_visibility(max3(lit), i, light, position, geom_normal, near);
     }
     return sum * 2.2;
 }
@@ -601,9 +511,8 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         let halfway = safe_normalize(to_light / max(distance, 1e-4) + to_eye, normal);
         let shine = pow(max(dot(normal, halfway), 0.0), HIGHLIGHT_POWER);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius) * shine;
-        if strength > FAINT {
-            sum = sum + decode(light.color_multiplier.rgb) * (strength * light_visibility(i, light, position, normal, near));
-        }
+        let lit = decode(light.color_multiplier.rgb) * strength;
+        sum = sum + lit * highlight_visibility(max3(lit), i, light, position, normal, near);
     }
     return sum * HIGHLIGHT_GAIN;
 } @else {
@@ -629,9 +538,8 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         let halfway = safe_normalize(to_light / max(distance, 1e-4) + to_eye, normal);
         let shine = pow(max(dot(normal, halfway), 0.0), HIGHLIGHT_POWER);
         let strength = light.color_multiplier.w * fight_falloff(distance, radius) * shine;
-        if strength > FAINT {
-            sum = sum + decode(light.color_multiplier.rgb) * (strength * light_visibility(i, light, position, normal, near));
-        }
+        let lit = decode(light.color_multiplier.rgb) * strength;
+        sum = sum + lit * highlight_visibility(max3(lit), i, light, position, normal, near);
     }
     return sum * HIGHLIGHT_GAIN;
 }

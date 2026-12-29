@@ -115,6 +115,15 @@ impl FrameStrip {
 }
 
 impl TextureFacts {
+    /// Whether the texture is added to the picture (TXI `blending
+    /// additive`, in any case). It can then only make what is behind it
+    /// brighter, and its black shows nothing.
+    pub fn adds_light(&self) -> bool {
+        self.blending == Blending::Additive
+            || (self.odd_blending.as_deref())
+                .is_some_and(|value| value.eq_ignore_ascii_case("additive"))
+    }
+
     pub fn from_txi(txi: &Txi, alpha: bool) -> TextureFacts {
         let joined = |keyword: &str| txi.get(keyword).map(|values| values.join(" "));
         let (blending, odd_blending) = match joined("blending").as_deref() {

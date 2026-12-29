@@ -44,6 +44,7 @@ use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
 use bevy::prelude::*;
+use sim::combat::Fighter;
 use sim::combat::death::DIE;
 use sim::combat::fighter::Fists;
 use sim::combat::idle::{Acting, FIRE_AND_FORGET};
@@ -1870,9 +1871,6 @@ pub fn unbound(
             (false, true) => Arc::new(kneel(clip, ir, root.as_deref())),
             (false, false) => Arc::clone(clip),
         };
-        if clip.length <= 0.0 {
-            continue;
-        }
         let root_override = if upper_only { root.as_deref() } else { None };
         if let Some(bound) = crate::scene::unbound_under(ir, &clip, root_override) {
             out.push((*animation, Arc::new(bound)));
@@ -1880,7 +1878,7 @@ pub fn unbound(
     }
     if let Some(root) = root.as_deref() {
         for (animation, clip) in clips {
-            if !(attack.contains(animation) || unarmed.contains(animation)) || clip.length <= 0.0 {
+            if !(attack.contains(animation) || unarmed.contains(animation)) {
                 continue;
             }
             if let Some(bound) = crate::scene::unbound_under(ir, clip, Some(root)) {
@@ -2302,6 +2300,21 @@ fn rising(clip: &Animator, acting: &Acting, shown_since: Option<f64>, ms: f64) -
     ((ms - from) / 1000.0) < f64::from(clip.transition())
 }
 
+/// Whether a body stands, alive and out of a fight, so that the script's
+/// animation it plays (`acting`) goes on (`kept_on`). A weapon in its hand
+/// does not matter, as in the original game: a duelist who gives up falls to
+/// the ground with the sword still in the hand. An item's use
+/// (`sim::combat::items::clips`), such as a shield's, goes on in a fight
+/// too, and so does an animation that hides the equipped items
+/// (`hides_items`), such as Security.
+pub fn undisturbed(fighter: &Fighter, acting: Option<&Acting>, moving: bool, ms: f64) -> bool {
+    !moving
+        && fighter.alive()
+        && (!fighter.fighting(ms as u64)
+            || fighter.pack.using.is_some()
+            || acting.is_some_and(|acting| hides_items(acting, ms)))
+}
+
 /// Whether `acting`, playing on a body at `ms`, goes on being drawn
 /// (`Shows::follow`): a dying clip always; a round's clip, a blow or its
 /// answer, while its character lives and does not cross the floor
@@ -2402,7 +2415,7 @@ fn shown<'a>(
     let at = if plays_once(acting.animation) {
         clip_at.min(length)
     } else {
-        clip_at % length
+        animator.looped(clip_at)
     };
     (weight > 0.0).then_some((animator, at, weight))
 }
@@ -2441,6 +2454,6 @@ fn ready<'a>(
     let end = acting.since as f64 + f64::from(clip.length()) * 1000.0;
     let fade = f64::from(stance.transition()) * 1000.0;
     let weight = ((ms - (end - fade)) / fade).clamp(0.0, 1.0) as f32;
-    let at = (((ms - end).max(0.0) / 1000.0) as f32) % stance.length();
+    let at = stance.looped(((ms - end).max(0.0) / 1000.0) as f32);
     (weight > 0.0).then_some((stance, at, weight))
 }
