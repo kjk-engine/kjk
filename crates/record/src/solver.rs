@@ -357,7 +357,7 @@ fn waiting_for_jedi_academy(
     if engine.jedi_academy().is_on() {
         return waiting;
     }
-    let fits = |entry: &ModEntry| expected_game.is_none_or(|game| entry.manifest.game == game);
+    let fits = |entry: &ModEntry| expected_game.is_none_or(|game| entry.manifest.fits(game));
     loop {
         // Only the engine answers a requirement of one of its own
         // interfaces. A mod that says it provides one pauses with `M106`.
@@ -444,7 +444,7 @@ pub fn solve_order(
     let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
     for (idx, entry) in entries.iter().enumerate() {
         if let Some(expected) = expected_game
-            && entry.manifest.game != expected
+            && !entry.manifest.fits(expected)
         {
             return Err(SolveError::WrongGame {
                 mod_id: entry.manifest.id.clone(),

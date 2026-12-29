@@ -69,6 +69,7 @@ pub mod character;
 pub mod clip_events;
 pub mod combat_modes;
 pub mod console_view;
+pub mod control_share;
 pub mod course;
 pub mod crash;
 pub mod dangly;

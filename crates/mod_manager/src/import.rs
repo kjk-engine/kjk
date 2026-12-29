@@ -236,7 +236,7 @@ pub fn inspect(
         found.id = folder_id(&manifest.id)?;
         found.name = manifest.name.clone();
         found.version = Some(manifest.version.clone());
-        found.game = Some(manifest.game);
+        found.game = (!manifest.any_game).then_some(manifest.game);
     } else if child_ci(&root, "tslpatchdata").is_some() {
         found.kind = ModKind::TslPatch;
         let namespaces = patcher::discover_namespaces(&root)
@@ -306,7 +306,7 @@ fn inspect_packed(source: &Path) -> Result<Inspection> {
         id: folder_id(&manifest.id)?,
         name: manifest.name.clone(),
         version: Some(manifest.version.clone()),
-        game: Some(manifest.game),
+        game: (!manifest.any_game).then_some(manifest.game),
         options: Vec::new(),
         files: 1,
         bytes,

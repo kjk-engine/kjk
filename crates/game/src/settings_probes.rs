@@ -4776,6 +4776,14 @@ fn old_controls() -> Result<String, String> {
             got(&released, &custom_key(1, PAD_MODIFIER))
         ));
     }
+    // The launcher's, written before the game was played: nobody's old controls.
+    let unplayed = file(&[("mods.profile.k1", "default-k1")]);
+    if unplayed.contains_key(&custom_key(1, PAD_CUSTOM_NAME))
+        || unplayed.contains_key(PAD_ORIGINAL_NOTICE)
+        || got(&unplayed, KEY_LAYOUT.0).as_deref() != Some(KEY_LAYOUT.1)
+    {
+        findings.push(format!("a file with no bindings: {unplayed:?}"));
+    }
     // A test build's layout 16 to 19: today's defaults, nothing saved or
     // told.
     for layout in ["16", "17", "18", "19"] {

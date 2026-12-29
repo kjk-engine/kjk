@@ -151,6 +151,9 @@ const RENAME_KEY: &str = "F2";
 /// The button on a saved preset's page that opens the box that renames it
 /// (`Rename`), and the box's title.
 const RENAME_BUTTON: &str = "Rename";
+/// The button on a saved preset's page that writes it as a mod for other
+/// players (`key_mapping::PAD_PRESET_SHARE`).
+const SHARE_WORD: &str = "Share";
 const RENAME_TITLE: &str = "Rename preset";
 /// Its title where it opens by itself, after a save as a new preset.
 const SAVED_TITLE: &str = "Preset saved. Name it?";
@@ -1501,10 +1504,12 @@ const JUMP_HINT: &str = "Presets";
 /// The dropdown's headings, and what follows the preset in use.
 const BUILT_IN_HEADING: &str = "Built-in";
 const SAVED_HEADING: &str = "Saved";
+/// Over the presets mods add to a mode of the game's (`SetPreset::from`).
+const MODS_HEADING: &str = "From mods";
 const IN_USE_MARK: &str = " (in use)";
 
 /// The presets' dropdown's rows: each page (`pages`), under a heading for
-/// the built-in presets and one for the saved ones, the Custom bindings
+/// the built-in presets, one for the mods' and one for the saved ones, the Custom bindings
 /// first with none. A heading's row has no page.
 fn jump_rows(vm: &ViewModel) -> Vec<(Option<Page>, String)> {
     let mut rows = Vec::new();
@@ -1512,6 +1517,12 @@ fn jump_rows(vm: &ViewModel) -> Vec<(Option<Page>, String)> {
     for page in pages(vm) {
         let group = match page {
             Page::Yours => None,
+            Page::BuiltIn(_)
+                if super::key_mapping::set_preset(vm, &page.name())
+                    .is_some_and(|preset| !preset.from.is_empty()) =>
+            {
+                Some(MODS_HEADING)
+            }
             Page::BuiltIn(_) => Some(BUILT_IN_HEADING),
             Page::Saved(_) | Page::Empty(_) => Some(SAVED_HEADING),
         };
@@ -3636,7 +3647,7 @@ impl Screen for PadPresets {
             "BTN_APPLY" => self.saved_note.lit(Foot::new(vm, page).state("BTN_APPLY")),
             // The modified page has Restore and its preset's name where a
             // saved preset's page has Delete (`Undo`).
-            "BTN_DELETE" | "BTN_RENAME" => Foot::new(vm, page).state(&control.tag),
+            "BTN_DELETE" | "BTN_RENAME" | FOOT_SHARE => Foot::new(vm, page).state(&control.tag),
             "BTN_BACK" => words_state(strings::BACK),
             SAVE_NEW_BUTTON | DEFAULT_BUTTON => Foot::new(vm, page).state(&control.tag),
             _ => ControlState::default(),
@@ -3709,6 +3720,7 @@ impl Screen for PadPresets {
             "BTN_RENAME" => {
                 self.rename(vm, out);
             }
+            FOOT_SHARE => Foot::new(vm, page).press(FOOT_SHARE, out),
             // The modified page's bindings are saved into the custom preset
             // they came from, or into an empty slot (`Saving`).
             "BTN_APPLY" if self.saving(vm).is_some() => {
@@ -5951,7 +5963,10 @@ impl SavedNote {
         }
         self.words = saved_words(vm, *how, preset, layout);
         self.left = SAVED_SECONDS;
-        self.flash = FLASH_SECONDS;
+        // Sharing saves nothing, so the Save button has nothing to say.
+        if *how != crate::vm::PadSaved::Shared {
+            self.flash = FLASH_SECONDS;
+        }
     }
 
     pub(super) fn tick(&mut self, dt: f32) {
@@ -6050,6 +6065,7 @@ pub(super) fn saved_words(
         PadSaved::As => format!("Saved as {title}. Rename it on the Layout tab."),
         PadSaved::New => format!("Saved as {title}."),
         PadSaved::Over => format!("Saved over {title}."),
+        PadSaved::Shared => format!("Shared as {title}, in the folder that opened."),
     }
 }
 
@@ -6216,7 +6232,8 @@ impl<'a> Foot<'a> {
     }
 
     /// The state of the Layout tab's button `role` (`BTN_APPLY`,
-    /// `SAVE_NEW_BUTTON`, `DEFAULT_BUTTON`, `BTN_DELETE`, `BTN_RENAME`),
+    /// `SAVE_NEW_BUTTON`, `DEFAULT_BUTTON`, `BTN_DELETE`, `BTN_RENAME`,
+    /// `FOOT_SHARE`),
     /// before a save's note lights it.
     pub fn state(&self, role: &str) -> ControlState {
         match role {
@@ -6248,6 +6265,10 @@ impl<'a> Foot<'a> {
                 hidden: !matches!(self.page, Page::Saved(_)),
                 ..one_line(words_state(RENAME_BUTTON))
             },
+            FOOT_SHARE => ControlState {
+                hidden: !matches!(self.page, Page::Saved(_)),
+                ..one_line(words_state(SHARE_WORD))
+            },
             _ => ControlState::default(),
         }
     }
@@ -6278,6 +6299,7 @@ impl<'a> Foot<'a> {
             (DEFAULT_BUTTON, (10, 0), self.has_default()),
             ("BTN_DELETE", undo, saved || self.undo().is_some()),
             ("BTN_RENAME", (10, 0), saved),
+            (FOOT_SHARE, (10, 0), saved),
         ]
         .into_iter()
         .filter(|&(_, _, shows)| shows)
@@ -6597,7 +6619,7 @@ impl Foot<'_> {
 
     /// The button `role` of the row pressed, as the Layout tab presses it
     /// (Default aside, which each tab asks about itself): Save or Apply,
-    /// Save as new, Delete preset or Discard changes or Restore, Rename.
+    /// Save as new, Delete preset or Discard changes or Restore, Rename, Share.
     pub fn press(&self, role: &str, out: &mut Vec<Intent>) {
         let name = self.page.name();
         match role {
@@ -6622,6 +6644,10 @@ impl Foot<'_> {
             "BTN_RENAME" if matches!(self.page, Page::Saved(_)) => {
                 out.push(Intent::OpenFor(RENAME, name));
             }
+            FOOT_SHARE if matches!(self.page, Page::Saved(_)) => {
+                let share = super::key_mapping::PAD_PRESET_SHARE;
+                out.push(Intent::Setting(share.into(), name));
+            }
             _ => {}
         }
     }
@@ -6634,6 +6660,7 @@ pub(super) const FOOT_SAVE_NEW: &str = SAVE_NEW_BUTTON;
 pub(super) const FOOT_DEFAULT: &str = DEFAULT_BUTTON;
 pub(super) const FOOT_UNDO: &str = "BTN_DELETE";
 pub(super) const FOOT_RENAME: &str = "BTN_RENAME";
+pub(super) const FOOT_SHARE: &str = "BTN_SHARE";
 
 /// The gap between the tabs' buttons and their margin to the frame, for
 /// Back `back` wide: the game's own, 10 pixels to a 120 pixel button at

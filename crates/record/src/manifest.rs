@@ -364,6 +364,12 @@ pub fn classify_mod_sim_impact_in(
         return ModSimImpact::SimAffecting;
     }
 
+    // A mod for both games is its presets alone. With any other file it is
+    // taken to change the simulation, as that is asked of one game at a time.
+    if manifest.any_game && !only_words(source) {
+        return ModSimImpact::SimAffecting;
+    }
+
     // A level file with boxes, solid props or panels, links, a new map or
     // a Jedi Academy cut changes the simulation. A level file that cannot
     // be read counts as one that does.
@@ -443,6 +449,31 @@ pub fn classify_mod_sim_impact_in(
     }
 
     ModSimImpact::ClientOnly
+}
+
+/// Whether the mod has nothing but its `mod.toml` and texts about it.
+fn only_words(source: &crate::pkg::ModSource) -> bool {
+    let words = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        !name.contains('/')
+            && (name == "mod.toml"
+                || name == "license"
+                || name.ends_with(".md")
+                || name.ends_with(".txt"))
+    };
+    match source {
+        crate::pkg::ModSource::Archive(archive) => {
+            archive.entries().iter().all(|entry| words(&entry.path))
+        }
+        crate::pkg::ModSource::Dir(root) if root.exists() => {
+            fs::read_dir(root).is_ok_and(|files| {
+                files.flatten().all(|file| {
+                    file.path().is_file() && file.file_name().to_str().is_some_and(words)
+                })
+            })
+        }
+        crate::pkg::ModSource::Dir(_) => true,
+    }
 }
 
 /// Returns whether the mod at `root` contains any `.txi` or `.tpc` files (in
@@ -1184,7 +1215,9 @@ pub const CONTROL_SET_LONGEST: usize = 24;
 /// with the game's own controls the set does not use left out.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ControlsSection {
-    /// The set's name on the controller menu (`set = "Starship"`).
+    /// The set's name on the controller menu (`set = "Starship"`). Empty in a
+    /// mod with presets for other modes alone (`ControlPreset::mode`), which has
+    /// no set of its own.
     pub set: String,
     /// What a combat mode's Default preset is for (`about`), as a
     /// `ControlPreset`'s: none where empty.
@@ -1235,9 +1268,29 @@ pub struct ControlSection {
 /// characters.
 pub const CONTROL_SECTION_LONGEST: usize = 24;
 
+/// The game's own modes' names in a preset's `mode` (`ControlPreset::mode`):
+/// Jedi Academy's controls, which Advanced shares, and Classic's.
+pub const CONTROL_MODE_JA: &str = "jedi_academy";
+pub const CONTROL_MODE_CLASSIC: &str = "classic";
+
+/// `[mod].game` of a mod for KOTOR and KOTOR 2 alike (`ModManifest::any_game`).
+pub const BOTH_GAMES: &str = "both";
+
+/// The longest name of a preset for a mode not the mod's own
+/// (`ControlPreset::mode`), in characters: as a player may name a saved one,
+/// which Share makes it of.
+pub const CONTROL_SHARED_LONGEST: usize = 32;
+
+/// The chord modifier's name in a preset's `gamepad` table.
+pub const CONTROL_MODIFIER: &str = "modifier";
+
 /// A built-in preset of a combat mode's controls (`[[controls.presets]]`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ControlPreset {
+    /// The mode whose controls it is for (`CONTROL_MODE_JA`,
+    /// `CONTROL_MODE_CLASSIC` or a combat mode's mod ID). Empty for the mod's
+    /// own mode.
+    pub mode: String,
     /// The name the controller menu shows.
     pub name: String,
     /// What it is for, in a line: the longest wording first, of which the menu
@@ -1260,12 +1313,17 @@ pub const CONTROL_PRESET_LONGEST: (usize, usize) = (24, 60);
 pub const CONTROL_NAME_GOAL: usize = 20;
 
 impl ModManifest {
+    /// Whether the mod is for `game`.
+    pub fn fits(&self, game: Game) -> bool {
+        self.game == game || (self.any_game && matches!(game, Game::Kotor1 | Game::Kotor2))
+    }
+
     /// What `kjk mod check` asks the maker of a mod with controls of its own
     /// (`[controls]`) that does not say: whether they build on the game's
     /// (`LeavesOut`), and whether a combat mode's differ with a gun
     /// (`ControlsSection::guns`), which only the game's own may.
     pub fn controls_unsaid(&self) -> Vec<String> {
-        let Some(own) = &self.controls else {
+        let Some(own) = self.controls.as_ref().filter(|own| !own.set.is_empty()) else {
             return Vec::new();
         };
         let mode = self.sim.as_ref().is_some_and(|sim| sim.switchable);
@@ -1537,7 +1595,11 @@ pub struct ModManifest {
     /// Opt-in flag allowing a co-op host to redistribute this mod's `.kjkmod`
     /// archive to joining peers (`[mod].redistributable`, defaults to `false`, PR 4.4).
     pub redistributable: bool,
+    /// The game it is for. Of a mod for both games (`any_game`), KOTOR.
     pub game: Game,
+    /// `game = "both"`: a mod of nothing but controller presets for other modes
+    /// (`ControlPreset::mode`), which KOTOR and KOTOR 2 both take.
+    pub any_game: bool,
     pub tier: u8,
     pub engine_api: String,
     pub authors: Vec<String>,
@@ -1782,8 +1844,13 @@ impl ModManifest {
                 .ok_or_else(|| "mod.toml `[mod].redistributable` must be a boolean".to_string())?,
         };
         let game_raw = required_str(mod_tbl, "game", "[mod]")?;
-        let game = Game::from_key(&game_raw)
-            .ok_or_else(|| format!("mod.toml `[mod].game` has unknown value {game_raw:?}"))?;
+        let any_game = game_raw == BOTH_GAMES;
+        let game = if any_game {
+            Game::Kotor1
+        } else {
+            Game::from_key(&game_raw)
+                .ok_or_else(|| format!("mod.toml `[mod].game` has unknown value {game_raw:?}"))?
+        };
 
         let tier = match mod_tbl.get("tier") {
             None => SUPPORTED_TIER,
@@ -2207,7 +2274,7 @@ impl ModManifest {
         if let Some(own) = &controls
             && !(own.gamepad.is_empty()
                 && own.keys.is_empty()
-                && own.presets.is_empty()
+                && own.presets.iter().all(|preset| !preset.mode.is_empty())
                 && own.about.is_empty()
                 && own.guns.is_none()
                 && own.gamepad_guns.is_empty()
@@ -2215,7 +2282,7 @@ impl ModManifest {
             && !sim.as_ref().is_some_and(|sim| sim.switchable)
         {
             return Err(
-                "mod.toml has `[controls].about`, `[controls].guns`, `[controls.gamepad]`, `[controls.gamepad_guns]`, `[controls.keys]`, `[controls.names]` or `[[controls.presets]]`, which only a combat mode (`[sim]` with `switchable = true`) may have; a mod's own inputs have `default_gamepad` and `default_key`"
+                "mod.toml has `[controls].about`, `[controls].guns`, `[controls.gamepad]`, `[controls.gamepad_guns]`, `[controls.keys]`, `[controls.names]` or `[[controls.presets]]`, which only a combat mode (`[sim]` with `switchable = true`) may have; a mod's own inputs have `default_gamepad` and `default_key`, and a preset for another mode names it with `mode`"
                     .to_string(),
             );
         }
@@ -2225,18 +2292,31 @@ impl ModManifest {
                 && own
                     .presets
                     .iter()
-                    .all(|preset| preset.gamepad_guns.is_empty()))
+                    .all(|preset| !preset.mode.is_empty() || preset.gamepad_guns.is_empty()))
         {
             return Err(
                 "mod.toml has buttons for guns (`gamepad_guns` or `default_gamepad_guns`), which need `guns = true` in `[controls]`"
                     .to_string(),
             );
         }
-        if controls.is_some() && inputs.is_empty() {
+        if controls.as_ref().is_some_and(|own| !own.set.is_empty()) && inputs.is_empty() {
             return Err(
                 "mod.toml has a `[controls]` section but no `[inputs.<id>]` entries for it to show"
                     .to_string(),
             );
+        }
+
+        // Only presets mean the same in both games: a file, a rule or an input is
+        // one game's.
+        let presets_alone = controls.as_ref().is_some_and(|own| own.set.is_empty())
+            && capabilities == ModCapabilities::default()
+            && inputs.is_empty()
+            && settings.is_empty()
+            && sim.is_none();
+        if any_game && !presets_alone {
+            return Err(format!(
+                "mod.toml `[mod].game = \"{BOTH_GAMES}\"` is for a mod with nothing but `[[controls.presets]]` that each have a `mode`; any other mod is for one game"
+            ));
         }
 
         let streaming = match doc.get("streaming") {
@@ -2271,6 +2351,7 @@ impl ModManifest {
             schema_version,
             redistributable,
             game,
+            any_game,
             tier,
             engine_api,
             authors,
@@ -2930,11 +3011,23 @@ fn controls_section(item: &Item) -> Result<ControlsSection, String> {
         }
     }
     let mut shorter = Vec::new();
-    let set = control_named(tbl.get("set"), CONTROL_SET_LONGEST, &mut shorter).ok_or_else(|| {
-        format!(
-            "mod.toml `[controls].set` must be a name of 1 to {CONTROL_SET_LONGEST} characters, or {WORDINGS}"
-        )
-    })?;
+    // Presets for other modes alone need no set of controls of the mod's own.
+    let presets_alone = tbl.get("presets").is_some() && tbl.iter().all(|(key, _)| key == "presets");
+    let set = if presets_alone {
+        String::new()
+    } else {
+        control_named(tbl.get("set"), CONTROL_SET_LONGEST, &mut shorter).ok_or_else(|| {
+            format!(
+                "mod.toml `[controls].set` must be a name of 1 to {CONTROL_SET_LONGEST} characters, or {WORDINGS}"
+            )
+        })?
+    };
+    let presets = control_presets(tbl.get("presets"), &mut shorter)?;
+    if presets_alone && presets.iter().any(|preset| preset.mode.is_empty()) {
+        return Err(format!(
+            "mod.toml each `[[controls.presets]]` of a mod with no `[controls].set` must name the `mode` it is for: \"{CONTROL_MODE_JA}\", \"{CONTROL_MODE_CLASSIC}\" or the ID of a mod's combat mode"
+        ));
+    }
     let leaves_out = match tbl.get("leaves_out") {
         None => LeavesOut::Unsaid,
         Some(item) if item.as_str() == Some("all") => LeavesOut::All,
@@ -2988,7 +3081,7 @@ fn controls_section(item: &Item) -> Result<ControlsSection, String> {
         keys: control_defaults(tbl.get("keys"), "keys")?,
         names: control_names(tbl.get("names"), &mut shorter)?,
         notes: control_notes(tbl.get("notes"), &mut shorter)?,
-        presets: control_presets(tbl.get("presets"), &mut shorter)?,
+        presets,
         sections: control_sections(tbl.get("sections"), &mut shorter)?,
         shorter,
     })
@@ -3124,7 +3217,7 @@ fn control_presets(
     let (name_most, about_most) = CONTROL_PRESET_LONGEST;
     let wrong = || {
         format!(
-            "mod.toml each `[[controls.presets]]` must have a `name` of 1 to {name_most} characters (or {WORDINGS}), an `about` of 1 to {about_most} (or a list of up to {}, longest first and each up to {}, the last of 1 to {about_most}) and a `gamepad` table, may have a `gamepad_guns` table, and has nothing else",
+            "mod.toml each `[[controls.presets]]` must have a `name` of 1 to {name_most} characters, or {CONTROL_SHARED_LONGEST} with a `mode` (or {WORDINGS}), an `about` of 1 to {about_most} (or a list of up to {}, longest first and each up to {}, the last of 1 to {about_most}) and a `gamepad` table, may have a `gamepad_guns` table and the `mode` it is for, and has nothing else",
             CONTROL_ABOUT_MOST.0, CONTROL_ABOUT_MOST.1
         )
     };
@@ -3132,13 +3225,25 @@ fn control_presets(
     (tables.iter())
         .map(|table| {
             let about = (table.get("about").and_then(control_about)).ok_or_else(wrong)?;
-            if !(table.iter())
-                .all(|(key, _)| matches!(key, "name" | "about" | "gamepad" | "gamepad_guns"))
-            {
+            if !(table.iter()).all(|(key, _)| {
+                matches!(key, "name" | "about" | "mode" | "gamepad" | "gamepad_guns")
+            }) {
                 return Err(wrong());
             }
+            let mode: String = match table.get("mode") {
+                None => String::new(),
+                Some(mode) => (mode.as_str().map(validate_mod_id))
+                    .and_then(Result::ok)
+                    .ok_or_else(wrong)?,
+            };
+            let longest = if mode.is_empty() {
+                name_most
+            } else {
+                CONTROL_SHARED_LONGEST
+            };
             Ok(ControlPreset {
-                name: control_named(table.get("name"), name_most, shorter).ok_or_else(wrong)?,
+                mode,
+                name: control_named(table.get("name"), longest, shorter).ok_or_else(wrong)?,
                 about,
                 gamepad: control_defaults(
                     Some(table.get("gamepad").ok_or_else(wrong)?),

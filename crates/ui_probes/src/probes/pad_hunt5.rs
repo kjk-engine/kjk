@@ -765,13 +765,14 @@ fn foot_states() -> Vec<(&'static str, ViewModel)> {
 
 /// The same button on the two tabs: the Layout tab's tag and the
 /// Bindings tab's.
-const FOOT_PAIRS: [(&str, &str); 6] = [
+const FOOT_PAIRS: [(&str, &str); 7] = [
     ("BTN_BACK", "BTN_Cancel"),
     ("BTN_APPLY", "BTN_Accept"),
     ("BTN_SAVENEW", "BTN_SaveNew"),
     ("BTN_DEFAULT", "BTN_Default"),
     ("BTN_DELETE", "BTN_Discard"),
     ("BTN_RENAME", "BTN_Rename"),
+    ("BTN_SHARE", "BTN_Share"),
 ];
 
 /// A tab's row as it reads: each button that shows, left to right, with

@@ -56,7 +56,7 @@ const KEYS: [Key; 16] = [
 ];
 /// The controls the screens of the two menus have, which a step presses or
 /// points at.
-const TAGS: [&str; 35] = [
+const TAGS: [&str; 36] = [
     "BTN_Filter_Move",
     "BTN_Filter_Game",
     "BTN_Filter_Mini",
@@ -65,6 +65,7 @@ const TAGS: [&str; 35] = [
     "BTN_APPLY",
     "BTN_DELETE",
     "BTN_RENAME",
+    "BTN_SHARE",
     "BTN_BACK",
     "EDITBOX",
     "BTN_OK",
@@ -1004,6 +1005,28 @@ impl Run<'_> {
         }
     }
 
+    /// Each saved preset shared and added as a mod binds what it does here.
+    fn check_shared(&mut self, when: &str) {
+        if self.sets.is_empty() {
+            return;
+        }
+        for number in 1..=PAD_CUSTOM_MAX {
+            if !self.settings.pad_custom_saved(number) {
+                continue;
+            }
+            let shared = kjk_game::control_share::round_trip(
+                &self.settings,
+                number,
+                &self.inputs,
+                &titles(),
+            );
+            if let Err(why) = shared {
+                self.breaks
+                    .push(format!("{when}: preset {number} shared: {why}"));
+            }
+        }
+    }
+
     /// The settings read back from their file are the settings in use.
     fn check_file(&mut self, when: &str) {
         let mut loaded = Settings::load_from(Some(self.path.clone()));
@@ -1035,6 +1058,23 @@ fn titles() -> Vec<ui::vm::CombatModeView> {
             title: entry.description().title.clone(),
         })
         .collect()
+}
+
+/// What `kjk mod check` says of the presets a mod has for the game's own modes
+/// (`control_share::mistakes`).
+pub fn preset_mistakes(manifest: &record::ModManifest) -> Vec<String> {
+    let given = (manifest.controls.iter()).flat_map(|controls| &controls.presets);
+    if given.filter(|preset| !preset.mode.is_empty()).count() == 0 {
+        return Vec::new();
+    }
+    let mut inputs = session::mod_hooks::ModInputs::default();
+    inputs.merge_combat_modes(
+        &crate::builtin_combat_modes(),
+        // KOTOR 2's Classic has every control KOTOR's has.
+        manifest.any_game || manifest.game == Game::Kotor2,
+    );
+    let sets = kjk_game::combat_modes::builtin_pad_sets(&inputs, &titles());
+    kjk_game::control_share::mistakes(manifest, &sets)
 }
 
 /// Adds to `inputs` a mod's combat mode with controls of its own: actions on
@@ -1086,6 +1126,32 @@ fn add_modded(inputs: &mut session::mod_hooks::ModInputs) {
         caps: sim::hooks::ModeCaps::NONE,
         ground_nav: false,
     });
+    // Another mod's presets for the game's own modes.
+    let theirs =
+        |mode: &str, name: &str, gamepad: &[(&str, &str)]| session::mod_hooks::ModePreset {
+            mod_id: "test.presets".into(),
+            mod_name: "Test Presets".into(),
+            preset: record::ControlPreset {
+                mode: mode.into(),
+                name: name.into(),
+                about: vec!["Controls from another player.".into()],
+                gamepad: pairs(gamepad),
+                gamepad_guns: Vec::new(),
+            },
+            shorter: Vec::new(),
+        };
+    inputs.mode_presets = vec![
+        theirs(
+            record::CONTROL_MODE_JA,
+            "Zed's very own left-handed setup",
+            &[("jump", "LS"), ("stealth", "A")],
+        ),
+        theirs(
+            record::CONTROL_MODE_CLASSIC,
+            "Zed's Classic",
+            &[("queue_clear", "LB+Y"), ("stealth", "none")],
+        ),
+    ];
     inputs.control_sets.push(ResolvedControlSet {
         mod_id: MODDED.into(),
         name: "Starship".into(),
@@ -1099,6 +1165,7 @@ fn add_modded(inputs: &mut session::mod_hooks::ModInputs) {
             ("guns", "Turret"),
         ]),
         presets: vec![record::ControlPreset {
+            mode: String::new(),
             name: "Left-handed".into(),
             about: vec!["Fire on the left.".into()],
             gamepad: pairs(&[("fire", "LT, B"), ("boost", "RT")]),
@@ -1420,6 +1487,7 @@ pub fn monkey(
                 }
                 if script.is_some() || rng.chance(0.05) {
                     run.check_file(&when);
+                    run.check_shared(&when);
                 }
             }));
             if let Err(panic) = result {

@@ -98,7 +98,7 @@ The game accepts five values of `engine_api`. Version `"0.5"` is the newest. Lat
 - `"0.2"` marks a mod written for Phase 4. The game reads it the same way as a `"0.1"` mod.
 - `"0.3"` adds two sections, one key and two ABIs. A mod may replace parts of the simulation in a `[sim]` section. A mod may choose the character animation driver in a `[presentation]` section. A mod key may say what happens while the game is paused with `pause_policy`. A mod's modules may use Sim ABI v7 and View ABI v3.
 - `"0.4"` adds the level files of section 12 and the four capabilities `areas`, `lighting`, `maps` and `ja_assets`.
-- `"0.5"` adds the `[controls]` section: a mod's keys (`[inputs.<id>]`) as a set of controls of their own on the controller menu, with the game's own controls it does not use left out, lines of the mod's own on its buttons, sections of its own in the lists, and, for a switchable `[sim]` mode, its own default buttons, keys and built-in presets. `docs/MODS.md` describes it.
+- `"0.5"` adds the `[controls]` section: a mod's keys (`[inputs.<id>]`) as a set of controls of their own on the controller menu, with the game's own controls it does not use left out, lines of the mod's own on its buttons, sections of its own in the lists, and, for a switchable `[sim]` mode, its own default buttons, keys and built-in presets. A mod may have presets for the game's own modes alone. `docs/MODS.md` describes it.
 
 The game compares versions as two numbers, the major and the minor version, never as text. Version `0.10` would be newer than `0.4`.
 

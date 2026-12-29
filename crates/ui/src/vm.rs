@@ -2033,6 +2033,9 @@ pub struct PadSet {
 pub struct SetPreset {
     /// The name it is shown by.
     pub title: String,
+    /// The mod that adds it to a mode not its own: empty for the mode's own.
+    #[serde(default)]
+    pub from: String,
     /// What it is for, the longest wording first.
     pub about: Vec<String>,
     /// What it binds otherwise than the set's Default: the game's actions by
@@ -2130,6 +2133,8 @@ pub enum PadSaved {
     New,
     /// Into a slot that held a preset, over it (the save box).
     Over,
+    /// A saved preset written as a mod to share, by its file's name.
+    Shared,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

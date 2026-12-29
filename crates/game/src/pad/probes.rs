@@ -4295,6 +4295,7 @@ fn modded_mode_acts() -> Result<String, String> {
             leaves_out: record::LeavesOut::These(vec!["jump".into()]),
             gamepad: vec![pair("journal", "LB+LT")],
             presets: vec![record::ControlPreset {
+                mode: String::new(),
                 name: "Lefty".into(),
                 about: vec!["Fire with LT.".into()],
                 gamepad: vec![

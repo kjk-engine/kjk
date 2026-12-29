@@ -916,6 +916,8 @@ pub fn reset_mode_client_state(
 /// The id of Jedi Academy's set of controls (`ui::vm::PadSet`), which
 /// Advanced's rules share.
 pub const PAD_SET_JA: &str = "ja";
+/// The id of the built-in Classic KOTOR mode's set: its mod ID.
+pub const PAD_SET_CLASSIC: &str = "kjk.kotor.classic_rtwp";
 
 /// What KOTOR's controls bind by default that Jedi Academy's do not, on the
 /// buttons they leave free (`ui::vm::PadSet::defaults`): the pause and the own
@@ -1127,6 +1129,7 @@ fn like_ja(own: &[&session::mod_hooks::ResolvedModInput]) -> ui::vm::SetPreset {
         ))
     });
     ui::vm::SetPreset {
+        from: String::new(),
         title: "Action Style".to_string(),
         about: [
             "Classic combat with more active controls: attack with {rt}, {lt} and {rb}, and use the action bar with {lb} + {a}, {b}, {x} and {y}.",
@@ -1404,7 +1407,12 @@ pub fn pad_sets(
                 over(&mut set.keys.defaults, own_defaults(own, true));
                 set.notes.extend(notes);
                 set.sections.extend(sections);
-                set.presets.extend(own_presets(own, inputs_of));
+                set.presets.extend(own_presets(
+                    &own.mod_id,
+                    &own.mod_id,
+                    &own.presets,
+                    inputs_of,
+                ));
                 if !own.about.is_empty() {
                     set.about.clone_from(&own.about);
                 }
@@ -1438,7 +1446,54 @@ pub fn pad_sets(
             }),
         }
     }
+    for own in &inputs.0.mode_presets {
+        let id = control_mode_id(&own.preset.mode);
+        let Some(set) = sets.iter_mut().find(|set| set.binds && set.id == id) else {
+            warn!(
+                "{}: `[[controls.presets]]` {:?} is for {:?}, no combat mode there is",
+                own.mod_id, own.preset.name, own.preset.mode
+            );
+            continue;
+        };
+        let inputs_of = |input: &str| {
+            (inputs.0.entries.iter()).any(|entry| entry.mod_id == id && entry.input_id == input)
+        };
+        let made = own_presets(
+            &own.mod_id,
+            id,
+            std::slice::from_ref(&own.preset),
+            inputs_of,
+        );
+        set.presets
+            .extend(made.into_iter().map(|preset| ui::vm::SetPreset {
+                from: own.mod_name.clone(),
+                ..preset
+            }));
+        if !own.shorter.is_empty() && !set.shorter.iter().any(|(name, _)| *name == own.preset.name)
+        {
+            (set.shorter).push((own.preset.name.clone(), own.shorter.clone()));
+        }
+    }
     sets
+}
+
+/// The set of controls (`ui::vm::PadSet::id`) that a preset's `mode` names
+/// (`record::ControlPreset::mode`).
+pub(crate) fn control_mode_id(mode: &str) -> &str {
+    match mode {
+        record::CONTROL_MODE_JA => PAD_SET_JA,
+        record::CONTROL_MODE_CLASSIC => PAD_SET_CLASSIC,
+        id => id,
+    }
+}
+
+/// The `mode` that names the set of controls `id` (`control_mode_id`).
+pub(crate) fn control_mode_name(id: &str) -> &str {
+    match id {
+        PAD_SET_JA => record::CONTROL_MODE_JA,
+        PAD_SET_CLASSIC => record::CONTROL_MODE_CLASSIC,
+        id => id,
+    }
 }
 
 /// The shorter wordings of the names of the set `own`, by the name in full: as
@@ -1541,24 +1596,27 @@ fn own_guns(
         .collect()
 }
 
-/// The built-in presets the set `own` has besides Default
-/// (`[[controls.presets]]`), of the game's own controls and the mod's `inputs`.
+/// The mod `id`'s `presets` (`[[controls.presets]]`) for the set of controls
+/// `set`, of the game's own controls, the chord modifier and the set's `inputs`.
 /// A name or a button that is neither is left out, and the log says so.
 fn own_presets(
-    own: &session::mod_hooks::ResolvedControlSet,
+    id: &str,
+    set: &str,
+    presets: &[record::ControlPreset],
     inputs: impl Fn(&str) -> bool,
 ) -> Vec<ui::vm::SetPreset> {
     let bind = |(name, bound): &(String, String)| {
+        if name == record::CONTROL_MODIFIER {
+            let found = crate::settings::preset_modifier(bound);
+            if found.is_none() {
+                warn!("{id}: `[[controls.presets]]` has {name} = {bound:?}, no button");
+            }
+            return found;
+        }
         let key = if (crate::settings::ACTIONS.iter()).any(|(_, own, ..)| own == name) {
             Some(name.clone())
         } else {
-            inputs(name).then(|| {
-                format!(
-                    "{}{}.{name}",
-                    ui::screens::control_sets::MOD_PAD,
-                    own.mod_id
-                )
-            })
+            inputs(name).then(|| format!("{}{set}.{name}", ui::screens::control_sets::MOD_PAD))
         };
         let chord = if bound == crate::settings::UNBOUND {
             Some(bound.clone())
@@ -1567,19 +1625,17 @@ fn own_presets(
         };
         let found = key.zip(chord);
         if found.is_none() {
-            warn!(
-                "{}: `[[controls.presets]]` has {name} = {bound:?}, no control or no button",
-                own.mod_id
-            );
+            warn!("{id}: `[[controls.presets]]` has {name} = {bound:?}, no control or no button");
         }
         found
     };
-    (own.presets.iter())
+    (presets.iter())
         .map(|preset| ui::vm::SetPreset {
             title: preset.name.clone(),
+            from: String::new(),
             about: preset.about.clone(),
             binds: (preset.gamepad.iter().filter_map(bind))
-                .chain(own_guns(&own.mod_id, &preset.gamepad_guns, &inputs))
+                .chain(own_guns(set, &preset.gamepad_guns, &inputs))
                 .collect(),
         })
         .collect()
@@ -3311,6 +3367,10 @@ pub fn control_set_probes() -> sim::probe::Checks {
         ("mod.toml [controls] rules", control_section_rules()),
         ("controller menu sets", pad_sets_made()),
         ("a mode's controls from scratch", from_scratch()),
+        (
+            "a mod's presets for the game's own modes",
+            crate::control_share::probe(),
+        ),
     ]
 }
 
@@ -3735,6 +3795,7 @@ fn pad_sets_made() -> Result<String, String> {
                     noted("map", "Track"),
                 ],
                 presets: vec![record::ControlPreset {
+                    mode: String::new(),
                     name: "Lefty".into(),
                     about: vec![
                         "Go with {lt}, and look at the map.".into(),

@@ -1730,6 +1730,10 @@ pub fn preset_title(vm: &ViewModel, name: &str) -> Option<String> {
         .or_else(|| custom_number(name).map(|number| custom_title(vm, number)))
 }
 
+/// The setting that writes the saved custom preset its value names (`custom_2`)
+/// as a mod to share (`game::control_share`). It is never kept.
+pub const PAD_PRESET_SHARE: &str = "pad.preset_share";
+
 /// The setting that renames a saved custom preset. Its value is the
 /// preset's settings name (`custom_2`), a line break and the new name. An
 /// empty name gives the preset its slot's name back (`slot_name`).
@@ -5065,6 +5069,8 @@ const SAVE_NEW_BUTTON: &str = "BTN_SaveNew";
 /// The Bindings tab's Rename, as the Layout tab has it on a saved preset's
 /// page.
 const RENAME_BUTTON: &str = "BTN_Rename";
+/// The button that shares the saved preset, likewise.
+const SHARE_BUTTON: &str = "BTN_Share";
 
 /// Mouse and Keyboard's Default.
 const KBM_DEFAULT: &str = "Default";
@@ -5106,6 +5112,7 @@ fn foot_tag(role: &str) -> Option<&'static str> {
         "BTN_Default",
         DISCARD_BUTTON,
         RENAME_BUTTON,
+        SHARE_BUTTON,
     ]
     .into_iter()
     .find(|tag| foot_role(tag) == Some(role))
@@ -5114,13 +5121,16 @@ fn foot_tag(role: &str) -> Option<&'static str> {
 /// The Layout tab's button (`pad_presets::Foot`) that a button of the
 /// Bindings tab's row is.
 fn foot_role(tag: &str) -> Option<&'static str> {
-    use super::pad_presets::{FOOT_APPLY, FOOT_DEFAULT, FOOT_RENAME, FOOT_SAVE_NEW, FOOT_UNDO};
+    use super::pad_presets::{
+        FOOT_APPLY, FOOT_DEFAULT, FOOT_RENAME, FOOT_SAVE_NEW, FOOT_SHARE, FOOT_UNDO,
+    };
     match tag {
         "BTN_Accept" => Some(FOOT_APPLY),
         SAVE_NEW_BUTTON => Some(FOOT_SAVE_NEW),
         "BTN_Default" => Some(FOOT_DEFAULT),
         DISCARD_BUTTON => Some(FOOT_UNDO),
         RENAME_BUTTON => Some(FOOT_RENAME),
+        SHARE_BUTTON => Some(FOOT_SHARE),
         _ => None,
     }
 }
@@ -5137,7 +5147,7 @@ pub fn defaults() -> Vec<Intent> {
 impl KeyMapping {
     /// The controller's row of buttons, as the Layout tab's for its page
     /// (`pad_presets::Foot`): after Back, Save, Save as new, Default,
-    /// Discard changes (or Delete preset, or Restore) and Rename, each
+    /// Discard changes (or Delete preset, or Restore), Rename and Share, each
     /// that shows, made from Default, at the same widths and placed alike
     /// (`pad_presets::place_foot`) in the list's frame, which is where the
     /// Layout tab's panel is.
@@ -5153,7 +5163,7 @@ impl KeyMapping {
             return;
         };
         let added: &[&str] = if self.of_pad() {
-            &[SAVE_NEW_BUTTON, DISCARD_BUTTON, RENAME_BUTTON]
+            &[SAVE_NEW_BUTTON, DISCARD_BUTTON, RENAME_BUTTON, SHARE_BUTTON]
         } else {
             &[DISCARD_BUTTON]
         };

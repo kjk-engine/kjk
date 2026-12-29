@@ -377,4 +377,12 @@ move_to = { left = "BTN_DEFAULT", right = "BTN_RENAME", up = "none", down = "non
 tag = "BTN_RENAME"
 part = "optkeymapping:BTN_Default"
 text = "Rename"
-move_to = { left = "BTN_DELETE", right = "none", up = "none", down = "none" }
+move_to = { left = "BTN_DELETE", right = "BTN_SHARE", up = "none", down = "none" }
+
+# Shown on a saved custom preset's page alone, after Rename: writes the preset
+# as a mod for other players. The screen puts it in place.
+[[control]]
+tag = "BTN_SHARE"
+part = "optkeymapping:BTN_Default"
+text = "Share"
+move_to = { left = "BTN_RENAME", right = "none", up = "none", down = "none" }

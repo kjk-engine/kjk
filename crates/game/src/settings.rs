@@ -296,6 +296,115 @@ pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
     })
 }
 
+/// Whether `name` is a control a preset for the set of controls `set` may bind:
+/// the game's own, the set's, or the chord modifier.
+pub(crate) fn set_has_control(set: &ui::vm::PadSet, name: &str) -> bool {
+    let own = format!("{MODPAD_PREFIX}{}.{name}", set.id);
+    name == record::CONTROL_MODIFIER
+        || (ACTIONS.iter()).any(|(action, known, ..)| {
+            known == &name && !STICK.contains(action) && !PAD_UNSHOWN.contains(action)
+        })
+        || set.own.iter().any(|(key, _)| *key == own)
+}
+
+/// Whether a preset may bind `name` to `bound`: a button, several, or none.
+pub(crate) fn preset_button(name: &str, bound: &str) -> bool {
+    if name == record::CONTROL_MODIFIER {
+        preset_modifier(bound).is_some()
+    } else {
+        bound == UNBOUND || mod_pad_chords(bound).is_some()
+    }
+}
+
+/// The pairs of controls that `preset` puts on one button (the third) while they
+/// act in the same place (`crate::pad::situation`), and which `set`'s Default has
+/// apart. Those the mode leaves out are no clash.
+pub(crate) fn preset_clashes(
+    set: &ui::vm::PadSet,
+    preset: &record::ControlPreset,
+) -> Vec<(String, String, String)> {
+    let prefix = format!("{MODPAD_PREFIX}{}.", set.id);
+    let chords_of = |binds: &[(String, String)]| -> Vec<(String, u8, Vec<crate::pad::Chord>)> {
+        let mut values: BTreeMap<String, String> = (set.own.iter().chain(&set.defaults))
+            .map(|(name, bound)| (preset_key(name), bound.clone()))
+            .collect();
+        for (name, bound) in binds {
+            if name == record::CONTROL_MODIFIER {
+                values
+                    .extend(preset_modifier(bound).map(|(name, value)| (preset_key(&name), value)));
+            } else if let Some(chords) = mod_pad_chords(bound) {
+                let own = format!("{prefix}{name}");
+                let of_set = set.own.iter().any(|(key, _)| *key == own);
+                let key = if of_set { own } else { preset_key(name) };
+                values.insert(key, chords_name(&chords));
+            } else {
+                let own = format!("{prefix}{name}");
+                let of_set = set.own.iter().any(|(key, _)| *key == own);
+                let key = if of_set { own } else { preset_key(name) };
+                values.insert(key, UNBOUND.into());
+            }
+        }
+        let pads = Settings::defaults_with(&values).pads();
+        let games = (ACTIONS.iter())
+            .filter(|(action, ..)| !STICK.contains(action) && !PAD_UNSHOWN.contains(action))
+            .map(|(action, name, ..)| {
+                (
+                    name.to_string(),
+                    crate::pad::situation(*action),
+                    pads.chords(*action),
+                )
+            });
+        let own = (values.iter())
+            .filter_map(|(key, bound)| Some((key.strip_prefix(&prefix)?, bound)))
+            .map(|(name, bound)| {
+                (
+                    name.to_string(),
+                    0,
+                    mod_pad_chords(bound).unwrap_or_else(Vec::new),
+                )
+            });
+        games
+            .chain(own)
+            .filter(|(name, ..)| {
+                !set.off.contains(name) && !set.off.contains(&format!("{prefix}{name}"))
+            })
+            .collect()
+    };
+    let pairs = |all: &[(String, u8, Vec<crate::pad::Chord>)]| {
+        let mut pairs = Vec::new();
+        for (at, (one, place, chords)) in all.iter().enumerate() {
+            for (other, there, others) in &all[at + 1..] {
+                if let Some(chord) = chords.iter().find(|chord| others.contains(chord))
+                    && place == there
+                {
+                    pairs.push((one.clone(), other.clone(), chord.name()));
+                }
+            }
+        }
+        pairs
+    };
+    let default = pairs(&chords_of(&[]));
+    pairs(&chords_of(&preset.gamepad))
+        .into_iter()
+        .filter(|(one, other, _)| {
+            !default
+                .iter()
+                .any(|(was, with, _)| was == one && with == other)
+        })
+        .collect()
+}
+
+/// What a mod's preset binds the chord modifier to, `bound` a button
+/// (`record::CONTROL_MODIFIER`): the setting, without its `pad.`, and its value.
+/// None where it is no button: the modifier is never without one.
+pub(crate) fn preset_modifier(bound: &str) -> Option<(String, String)> {
+    let button = mod_pad_chord(bound)
+        .filter(|chord| chord.modifier.is_none() && !chord.held)
+        .map(|chord| crate::pad::button_name(chord.button))
+        .filter(|button| modifier_named(button).is_some())?;
+    Some((PAD_MODIFIER.strip_prefix("pad.")?.to_string(), button))
+}
+
 /// Every button `raw` names (`RT, LB+A`), each as `mod_pad_chord` reads it, the
 /// same one once and at most `MAX_BUTTONS`: none where it names none or one that
 /// is no button.
@@ -2797,6 +2906,10 @@ impl Settings {
             self.switch_pad_set(value);
             return;
         }
+        // A saved preset shared (`control_share`) changes nothing here.
+        if key == ui::screens::key_mapping::PAD_PRESET_SHARE {
+            return;
+        }
         // The bindings screens' switch to the "Guns" bindings: no
         // binding changes.
         if key == GUN_VIEW {
@@ -2829,15 +2942,15 @@ impl Settings {
         // (by `apply_change`, so that only this outer change notes the
         // preset), and the preset noted before it is put back when the
         // bindings match none after it.
-        let before = match self.value(PAD_BASE) {
-            Some(base) if !base.is_empty() => base.to_string(),
+        let before = match self.base_read(PAD_BASE) {
+            Some(base) if !base.is_empty() => base,
             _ => self.pad_preset_name(),
         };
         self.apply_change(key, value);
         // Custom bindings put back in use come from the preset they had
         // (`PAD_YOURS`), which `apply_change` noted.
         let before = if key == PAD_PRESET && value == PAD_YOURS {
-            self.value(PAD_BASE).map_or(before, str::to_string)
+            self.base_read(PAD_BASE).unwrap_or(before)
         } else {
             before
         };
@@ -2860,11 +2973,12 @@ impl Settings {
         }
         let base = if matched.is_empty() { before } else { matched };
 
-        if self.value(PAD_BASE).unwrap_or("") != base {
-            if base.is_empty() {
+        let kept = self.base_kept(&base);
+        if self.value(PAD_BASE).unwrap_or("") != kept {
+            if kept.is_empty() {
                 self.values.remove(PAD_BASE);
             } else {
-                self.values.insert(PAD_BASE.into(), base);
+                self.values.insert(PAD_BASE.into(), kept);
             }
             self.save();
         }
@@ -2881,13 +2995,13 @@ impl Settings {
         if !matched.is_empty() {
             return matched;
         }
-        let base = self.value(PAD_BASE).unwrap_or("");
-        let known = pad_preset_bindings(base).is_some()
-            || self.set_preset(base).is_some()
-            || ui::screens::key_mapping::custom_number(base)
+        let base = self.base_read(PAD_BASE).unwrap_or_else(String::new);
+        let known = pad_preset_bindings(&base).is_some()
+            || self.set_preset(&base).is_some()
+            || ui::screens::key_mapping::custom_number(&base)
                 .is_some_and(|number| self.pad_custom_saved(number));
         if known {
-            base.to_string()
+            base
         } else {
             PAD_PRESETS[0].0.to_string()
         }
@@ -3027,6 +3141,7 @@ impl Settings {
             let mods = self.preset_leaves();
             self.set_pad_bindings(kept);
             self.values.extend(mods);
+            let base = self.base_kept(&base);
             self.values.insert(PAD_BASE.into(), base);
             self.drop_yours();
             self.pad_snapshot = Some(self.pad_bindings());
@@ -3718,6 +3833,45 @@ impl Settings {
             .collect()
     }
 
+    /// The set in use's own built-in presets by their names (`set_1`), each with
+    /// its title.
+    fn set_titles(&self) -> Vec<(String, &str)> {
+        let live = self.pad_set();
+        (self.pad_sets.iter().filter(|set| set.id == live))
+            .flat_map(|set| &set.presets)
+            .zip(1..)
+            .map(|(preset, number)| {
+                (
+                    ui::screens::key_mapping::set_preset_name(number),
+                    preset.title.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    /// The preset `base` as the file keeps it for what the bindings come from: a
+    /// set's own with its title (`set_2:Lefty`), as a mod added or taken out
+    /// gives the presets after its own other numbers.
+    fn base_kept(&self, base: &str) -> String {
+        (self.set_titles().iter())
+            .find(|(name, _)| name == base)
+            .map_or_else(|| base.to_string(), |(_, title)| format!("{base}:{title}"))
+    }
+
+    /// The preset the setting `key` keeps (`base_kept`), by the name it has now:
+    /// empty where its mod is gone.
+    fn base_read(&self, key: &str) -> Option<String> {
+        let kept = self.value(key)?;
+        let Some((name, title)) = kept.split_once(':') else {
+            return Some(kept.to_string());
+        };
+        let titles = self.set_titles();
+        let now = (titles.iter())
+            .find(|(own, now)| own == name && *now == title)
+            .or_else(|| titles.iter().find(|(_, now)| *now == title));
+        Some(now.map_or_else(String::new, |(name, _)| name.clone()))
+    }
+
     /// What the set in use's preset `name` binds (`set_presets`).
     fn set_preset(&self, name: &str) -> Option<BTreeMap<String, String>> {
         (self.set_presets().into_iter())
@@ -4152,8 +4306,83 @@ impl Settings {
             && self.pad_preset_name().is_empty()
     }
 
+    /// The bindings in use with the preset `name` applied, by their settings: the
+    /// game's own and the set of controls in use's.
+    #[cfg(feature = "probes")]
+    pub(crate) fn bound_with(&self, name: &str) -> BTreeMap<String, String> {
+        let mut settings = self.clone();
+        settings.path = None;
+        settings.apply(PAD_PRESET, name);
+        let mut bound = settings.pad_bindings();
+        let live = settings.pad_set();
+        for (key, default) in (settings.pad_sets.iter())
+            .filter(|set| set.id == live)
+            .flat_map(|set| &set.own)
+        {
+            let value = settings.value(key).unwrap_or(default);
+            let none = ["", UNBOUND, GUN_SAME].contains(&value);
+            let value = if none { UNBOUND } else { value };
+            bound.insert(key.clone(), value.to_string());
+        }
+        bound
+    }
+
+    /// The saved preset `number` as a mod's preset for the mode of the set of
+    /// controls in use (`record::ControlPreset`): what it binds otherwise than
+    /// the set's Default, by the names of the controls. None where none is saved.
+    pub(crate) fn preset_shared(&self, number: usize) -> Option<record::ControlPreset> {
+        let saved = (self.pad_custom_saved(number)).then(|| self.pad_custom(number))?;
+        let live = self.pad_set();
+        let mut default = Settings::defaults_with(&self.set_defaults().into_iter().collect());
+        default.pad_sets.clone_from(&self.pad_sets);
+        default.values.insert(PAD_LIVE.into(), live.to_string());
+        let mut was = default.pad_bindings();
+        was.extend(
+            (self.pad_sets.iter().filter(|set| set.id == live)).flat_map(|set| set.own.clone()),
+        );
+        was.extend(self.set_defaults());
+        let own = format!("{MODPAD_PREFIX}{live}.");
+        let mut shared = record::ControlPreset {
+            mode: crate::combat_modes::control_mode_name(live).to_string(),
+            name: self.custom_title(number),
+            ..Default::default()
+        };
+        let modifier = (saved.get(PAD_MODIFIER))
+            .filter(|button| modifier_named(button) != Some(crate::pad::DEFAULT_MODIFIER));
+        // No button, and with a gun none of its own.
+        let none = |value: &str| ["", UNBOUND, GUN_SAME].contains(&value);
+        for (key, value) in &saved {
+            if key == PAD_MODIFIER || key == PAD_MODIFIER_UNBOUND {
+                continue;
+            }
+            let (gun, name) = match key.strip_prefix(PAD_GUN_PREFIX) {
+                Some(name) => (true, name),
+                None => (false, key.strip_prefix("pad.").unwrap_or(key)),
+            };
+            let name = name.strip_prefix(&own).unwrap_or(name);
+            let before = was.get(key).map_or("", String::as_str);
+            // With the chord modifier moved, all it binds: a default's chord is
+            // read otherwise then.
+            let same = before == value || (none(before) && none(value));
+            if same && (modifier.is_none() || none(value)) {
+                continue;
+            }
+            let bound = if none(value) { UNBOUND } else { value };
+            let table = if gun {
+                &mut shared.gamepad_guns
+            } else {
+                &mut shared.gamepad
+            };
+            table.push((name.to_string(), bound.to_string()));
+        }
+        if let Some(button) = modifier {
+            (shared.gamepad).push((record::CONTROL_MODIFIER.into(), button.to_string()));
+        }
+        Some(shared)
+    }
+
     /// Notes a save on the controller menu for its tabs' note (`ViewModel::pad_saved`).
-    fn note_saved(&mut self, how: PadSaved, preset: &str) {
+    pub(crate) fn note_saved(&mut self, how: PadSaved, preset: &str) {
         let count = self
             .pad_edits
             .saved
@@ -4171,9 +4400,9 @@ impl Settings {
     /// The preset the Custom bindings kept aside come from.
     fn yours_base(&self) -> Option<String> {
         self.yours_kept().then(|| {
-            self.value(PAD_YOURS_BASE)
-                .unwrap_or(PAD_PRESETS[0].0)
-                .to_string()
+            self.base_read(PAD_YOURS_BASE)
+                .filter(|base| !base.is_empty())
+                .unwrap_or_else(|| PAD_PRESETS[0].0.to_string())
         })
     }
 
@@ -4202,6 +4431,7 @@ impl Settings {
                 self.values.insert(yours_key(&name), value);
             }
         }
+        let base = self.base_kept(&base);
         self.values.insert(PAD_YOURS_BASE.into(), base);
     }
 
@@ -5874,10 +6104,17 @@ fn block_on_alt(read: &mut BTreeMap<String, String>) -> bool {
 ///
 /// A file of the layout before the overhaul (main's, 15) then keeps the
 /// controller bindings it had as a saved preset and takes today's
-/// defaults (`save_original`).
+/// defaults (`save_original`). A file with no layout and no binding is no
+/// player's old one: the launcher wrote it before the game was played.
 fn relayout(read: &mut BTreeMap<String, String>) -> bool {
+    let played = read.contains_key(KEY_LAYOUT.0)
+        || (read.keys()).any(|name| {
+            ["key.", "pad.", MODKEY_PREFIX, MODPAD_PREFIX]
+                .iter()
+                .any(|kind| name.starts_with(kind))
+        });
     let (changed, before_16) = relayout_steps(read);
-    if let Some(had) = before_16 {
+    if let Some(had) = before_16.filter(|_| played) {
         save_original(read, had);
     }
     changed
@@ -6462,6 +6699,10 @@ impl Plugin for SettingsPlugin {
                 (
                     (note_pad_sets, follow_pad_set)
                         .chain()
+                        .after(crate::ui_view::Stepped)
+                        .before(Applied),
+                    crate::control_share::share
+                        .run_if(crate::control_share::asked)
                         .after(crate::ui_view::Stepped)
                         .before(Applied),
                     apply.after(crate::ui_view::Stepped).in_set(Applied),

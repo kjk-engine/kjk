@@ -34,7 +34,8 @@ pub use id::{
 };
 pub use level::{check_level_files, mod_level_files};
 pub use manifest::{
-    ActionPausePolicy, AnimDriver, BUILTIN_MULTI_CELL_MODES, CONTROL_SET_LONGEST,
+    ActionPausePolicy, AnimDriver, BOTH_GAMES, BUILTIN_MULTI_CELL_MODES, CONTROL_MODE_CLASSIC,
+    CONTROL_MODE_JA, CONTROL_MODIFIER, CONTROL_SET_LONGEST, CONTROL_SHARED_LONGEST,
     CONTROL_WEAPON_NAMES, CONTROLS_ENGINE_API, ClientCapability, ControlNote, ControlPreset,
     ControlSection, ControlsSection, EngineApi, HudSlotKind, LEVEL_DATA_ENGINE_API, LeavesOut,
     LocomotionMode, MAX_MOD_SETTINGS, MAX_SETTING_CHOICES, MAX_SETTING_TEXT_BYTES,

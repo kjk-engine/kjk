@@ -1224,6 +1224,15 @@ Running and checking:
     slots say that the D-pad's left and right pick another item
     (`pad_presets::picks_note`, probe `pad_slot_notes`) and what a mod gives its own
     (`[[controls.presets]]`).
+  - A mod adds presets to a mode of the game's (`[[controls.presets]]` with a
+    `mode`, `ModInputs::mode_presets`), listed under "From mods"
+    (`SetPreset::from`). Share on a saved preset's page writes it as such a mod
+    (`game::control_share`, `key_mapping::PAD_PRESET_SHARE`), and the menu's
+    note names the file (`PadSaved::Shared`). What the bindings come from is
+    kept with the preset's title (`pad_base = "set_2:Lefty"`), as a mod added
+    or taken out numbers the others anew. Probe `a mod's presets for the game's
+    own modes`, and the menus' random runs share and read back every preset
+    they save.
   - A set leaves out what does nothing in it (`PadSet::off`), and so do its
     picker, its list and its questions about a button already taken. Its
     "Guns" switch shows only where a gun binding acts, or as a mod says
@@ -1676,7 +1685,7 @@ Running and checking:
     and the modified page have no Rename. The buttons at the foot
     of the page say what the page offers and are clicked with the mouse:
     Back, Apply (Save current bindings here on an empty slot)
-    and, on a saved preset's page alone, Delete preset and Rename. The button says
+    and, on a saved preset's page alone, Delete preset, Rename and Share. The button says
     Apply alone, because Apply preset does not fit it on one line in a
     4:3 window. While a pad
     plays, the hint bar names the same on the pad's buttons: A for Apply

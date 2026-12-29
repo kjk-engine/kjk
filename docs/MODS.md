@@ -379,6 +379,56 @@ controls by their settings names and the mod's `[inputs.<id>]` by theirs. It
 replaces nothing else, so a preset that puts one control on another's button
 should move that one too.
 
+### Presets for the game's own modes
+
+A mod can add a controller preset to a mode it does not have itself, such as
+Jedi Academy or Classic, so that players can use each other's controls. The
+easy way is the **Share** button on a saved preset's page of the controller
+menu (Options → Gameplay → Controller → Layout). It writes the preset as a
+`.kjkmod` file in the `shared-controls` folder beside the settings and opens
+that folder. Another player adds the file under **Mods** in the launcher
+("Installing a mod", above). The preset is then in the menu's list under
+"From mods", in the mode it was saved in.
+
+By hand it is a `mod.toml` with nothing but the presets, each with the `mode` it
+is for:
+
+```toml
+[mod]
+id = "zeds-controls"
+name = "Zed's Controls"
+version = "1.0.0"
+game = "both"             # KOTOR and KOTOR 2: only a mod of presets alone may
+engine_api = "0.5"
+
+[[controls.presets]]
+name = "Zed's Controls"
+mode = "jedi_academy"     # Or "classic", or the ID of a mod's combat mode
+about = "Jump on the left stick."
+gamepad = { jump = "LS", stealth = "A" }
+gamepad_guns = { swap_shoulder = "LB+RS" }
+```
+
+`jedi_academy` is Advanced's too, which has the same controls. `classic` takes
+the names of Classic's own controls beside the game's (`queue_clear`,
+`target_use`, `bar_use`). What the preset does not name is as in the mode's
+Default. `modifier` is the button of the chord modifier; Share writes it
+where the player moved it, with every chord on the new button.
+
+Adding the mod changes no one's buttons: the player picks the preset. A player
+who uses it and then takes the mod out keeps the buttons, as Custom bindings. It
+counts as graphics and sound only, so saves and co-op do not need it. `kjk mod
+check` warns of a control, a button or a mode the game does not know, and of two
+controls the preset puts on one button.
+
+The name may have 32 characters. `game = "both"` puts the mod in either game's
+profile; it is refused in a mod with anything but such presets.
+
+A mod with a set of controls of its own may have such presets too, beside its
+own mode's, which have no `mode`.
+
+### Lines on the Layout tab
+
 Any mod with `[controls]` can add lines to the buttons on the Layout tab, for
 what it does with one that no binding says:
 

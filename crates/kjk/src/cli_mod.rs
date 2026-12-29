@@ -1198,6 +1198,7 @@ fn check_single_mod(
     };
     warnings.extend(manifest.long_control_names());
     warnings.extend(manifest.controls_unsaid());
+    warnings.extend(crate::gui_pad_monkey::preset_mistakes(&manifest));
     let installs = InstallChecks {
         scripts: &scripts,
         ja: &ja_check,

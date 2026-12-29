@@ -98,6 +98,20 @@ pub struct ModInputs {
     /// the controller menu alone: no part of the digest, as no peer's
     /// simulation reads them.
     pub control_sets: Vec<ResolvedControlSet>,
+    /// The mods' controller presets for other modes than their own
+    /// (`record::ControlPreset::mode`), in load order, likewise.
+    pub mode_presets: Vec<ModePreset>,
+}
+
+/// A mod's controller preset for a mode that is not its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModePreset {
+    /// The mod's ID and name.
+    pub mod_id: String,
+    pub mod_name: String,
+    pub preset: record::ControlPreset,
+    /// The shorter wordings of its name.
+    pub shorter: Vec<String>,
 }
 
 /// A mod's own set of controls (`record::ControlsSection`): its inputs are
@@ -615,7 +629,8 @@ pub fn resolve_inputs_with_indices(
         component_lifetimes,
         control_sets: (solved.iter())
             .filter_map(|solved_mod| {
-                let controls = solved_mod.manifest.controls.as_ref()?;
+                let controls = (solved_mod.manifest.controls.as_ref())
+                    .filter(|controls| !controls.set.is_empty())?;
                 Some(ResolvedControlSet {
                     mod_id: solved_mod.manifest.id.clone(),
                     name: controls.set.clone(),
@@ -630,10 +645,30 @@ pub fn resolve_inputs_with_indices(
                     gamepad_guns: controls.gamepad_guns.clone(),
                     names: controls.names.clone(),
                     notes: controls.notes.clone(),
-                    presets: controls.presets.clone(),
+                    presets: (controls.presets.iter())
+                        .filter(|preset| preset.mode.is_empty())
+                        .cloned()
+                        .collect(),
                     sections: controls.sections.clone(),
                     shorter: controls.shorter.clone(),
                 })
+            })
+            .collect(),
+        mode_presets: (solved.iter())
+            .filter_map(|solved_mod| {
+                Some((&solved_mod.manifest, solved_mod.manifest.controls.as_ref()?))
+            })
+            .flat_map(|(manifest, controls)| {
+                (controls.presets.iter())
+                    .filter(|preset| !preset.mode.is_empty())
+                    .map(|preset| ModePreset {
+                        mod_id: manifest.id.clone(),
+                        mod_name: manifest.name.clone(),
+                        preset: preset.clone(),
+                        shorter: (controls.shorter.iter())
+                            .find(|(name, _)| *name == preset.name)
+                            .map_or_else(Vec::new, |(_, shorter)| shorter.clone()),
+                    })
             })
             .collect(),
         component_places: resolve_component_places(solved, sim_indices),
