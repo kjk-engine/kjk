@@ -219,7 +219,6 @@ fn the_light_on_placeables_adds_up_as_linear_light() {
         let level = (level_of(Vec3::splat(light)) / GAIN).to_array();
         let lit = BakedPlaceable {
             meshes: vec![None, Some(vec![level; 3])],
-            ..Default::default()
         };
         BTreeMap::from([(7u32, lit)])
     };

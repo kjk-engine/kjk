@@ -89,6 +89,11 @@ pub struct RoomPart(pub usize);
 #[derive(Component, Clone, Copy, Debug)]
 pub struct BackgroundStrip;
 
+/// On a mesh of a room that a tree's crown takes the place of (`crowns`). The
+/// crowns hide it while they are drawn.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct CrownReplaced;
+
 /// A placed model's root: its owning [`RenderCell`], its append-only index in
 /// `LoadedScene::models`, and its node entities (in the model's node order),
 /// for systems that pose it live.

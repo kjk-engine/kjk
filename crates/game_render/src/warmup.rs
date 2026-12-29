@@ -1406,7 +1406,7 @@ fn finish(
 /// The vertex attributes a remembered layout can name: those the scene's
 /// meshes are made of. A rendering system in a crate of its own names its
 /// own (`SystemCrate::vertex_attributes`).
-pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 11] = [
+pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 12] = [
     ("position", Mesh::ATTRIBUTE_POSITION),
     ("normal", Mesh::ATTRIBUTE_NORMAL),
     ("uv0", Mesh::ATTRIBUTE_UV_0),
@@ -1418,6 +1418,7 @@ pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 11] = [
     ("wind_reach", kjk_game::cloth_wind::REACH_ATTRIBUTE),
     ("wind_tilt", kjk_game::cloth_wind::TILT_ATTRIBUTE),
     ("moving", kjk_game::moving_parts::PART),
+    ("limb", kjk_game::limb_sway::LIMB),
 ];
 
 /// The word after a layout's attributes that says the mesh is packed
