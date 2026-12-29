@@ -84,15 +84,21 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 
 | Section | The design | The code, and why |
 |---|---|---|
+| 3 | The crate `vehicle_systems` has the parts, the power, the shields and the damage of vehicles. | There is no such crate. The rules are in `vehicle_api`, and the files `crates/sim/src/world/craft_*.rs` run them, because they need the characters and the world of the sim. |
+| 3 | The crate `space_core` has the rules of sensors, detail and encounters. | It has the rules of the hyperdrive and of the market. The rules of sensors and detail are in `vehicle_api`, and those of encounters are in `space_api`. A mod can replace all of them, as the design says. |
 | 4.2, 5.1 | A cell or a station can follow a rail (`FrameMotion::Rail`). | There is no such motion. Zones are cubes of 40 million km around bodies, and they move with the orbits of the catalogue. Nothing needs a rail. |
 | 4.3 | A cell of space gets another zone when ships fly far. | Only a fast flight or a jump gives another zone. |
 | 4.3, 4.10 | A stored cell keeps only the crafts that are marked. | It keeps the whole state of all crafts, so nothing gets lost. Only the ships of the traffic become groups again. |
 | 4.3 | Each kind of cell has a rule for time. | The project chooses with `[session] conversations` between `gather`, `stop_place` and `private`. Space and journeys never stop. |
+| 4.3 | The number of characters at the full rate grows with the threads of the computer. | It is the rule `space.cells.most_lively`, which is 48 on every computer. A recording must have the same result on a computer with other threads. |
+| 4.2 | An area can have a medium such as water. | The field `medium` of a site sets it for vehicles. Characters walk under water and in a vacuum as they do in air. They cannot swim, and they need no air. |
+| 4.3, 27.4 | `StartNewModule` moves only the group of the caller in every project that is not KOTOR or TSL. | The project chooses with `[session] new_module` between `everybody`, `place` and `group`. The default is `everybody`, because a project can also be a mod of KOTOR with flights. |
 | 4.6 | Arrivals wait when the processor has no time. | They wait when 300 ships are within 20 km. A recording could not repeat the time of a processor. |
 | 4.6 | `Masked` has the field `min_ms`. | The field is called `least_ms`. |
 | 4.7 | Groups of far ships have rows with a place. | A timetable gives the place when somebody asks. |
 | 4.7 | A long absence is computed in steps of one length. | The steps are 1 s for the last hour, 60 s for the rest of the day, 600 s for the rest of the week and one hour before that. |
 | 4.7 | 2,000 full fights are compared with quick fights in every test. | The results of the full fights are a table in `matchups.rs`, because the full fights take too long. The program `matchups` makes the table again. |
+| 4.8, 4.10 | The private data of a player is the third section of the part of a cell. | The contacts of a player are a message of their own. The third section is reserved and empty. |
 | 4.8, 8 | A ship that a player only sees is guessed for at most 100 ms. | It is guessed for up to 1.5 s, because far ships are in every twelfth packet. |
 | 4.8, 8 | A correction is at most 25 cm on a poor connection. | This holds when single packets are lost. It does not hold on some rides when two packets in a row are lost at 150 to 250 ms. A bike was over the limit on 11 of 96 rides, and the courier on 3 and 5 of 16. |
 | 4.8, 27.2 | Ships that the sensors have not found are never sent. | This is the setting `hide_unknown_ships` of the server, and it is off by default. Such a ship is still sent when it is very near, is a missile, is about to touch the player's ship, belongs to the player's group, or when the list of 64 contacts is full. Otherwise players would hit invisible ships. |
