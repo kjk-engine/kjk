@@ -181,6 +181,7 @@ class Hair:
         self.origin = np.array(origin, float)
         self.items = []
         self.tress = 0  # What the added cards belong to: 0 for hair on the head, `TAIL` or `LOCK`.
+        self.care = 1.  # How much the added cards count when `fewer` takes some of them out.
         self.face = dict(np.load(base/'hd_face.npz'))
         self.face['v'] = self.face['v']*1000-self.origin
         self.skin = Surface(self.face['v'], self.face['f'])
@@ -212,6 +213,7 @@ class Hair:
         for name, value in [('depth', depth), ('strand', strand), ('swing', swing)]:
             vals[name] = sat(np.broadcast_to(np.asarray(value).ravel(), len(v)))
         vals['tress'] = np.full(len(v), self.tress, np.uint8)
+        vals['care'] = self.care
         self.items.append(vals)
 
     def combine(self):
@@ -220,7 +222,7 @@ class Hair:
         for item in self.items:
             items.append(dict(item, f=item['f']+start))
             start += len(item['v'])
-        return {key: np.concatenate([a[key] for a in items]) for key in items[0]}
+        return {key: np.concatenate([a[key] for a in items]) for key in items[0] if key != 'care'}
 
     def depth(self, v, body=False):
         """Like `closest`, but right at the neck, where the head and the body are open.
@@ -297,7 +299,17 @@ class Hair:
                 mask = here & np.isin(f,ids).any(1)
         mesh['v'] = ((v+self.origin)*.001).astype(np.float32)
 
-    def export(self, sources, label, head, changes, lower=None):
+    def fewer(self, mesh, count):
+        """The same look with at most `count` triangles. It needs the style's picture `hair.png`."""
+        import fewer
+
+        alpha = cv2.imread(str(ROOT/self.name/'hair.png'), cv2.IMREAD_UNCHANGED)[..., 3]
+        alpha = cv2.resize(alpha, (2048, 2048), interpolation=cv2.INTER_AREA)
+        return fewer.fewer(mesh, np.array([len(i['v']) for i in self.items]), self.origin, alpha, (self.face['v'], self.face['f']), count,
+                           weight=np.array([i.get('care', 1.) for i in self.items]))[0]
+
+    def export(self, sources, label, head, changes, lower=None, count=None):
+        """Writes the style. With `count` it has at most that many triangles, and `hair_full.npz` holds all of them."""
         folder = ROOT / self.name
         folder.mkdir(exist_ok=True)
         mesh = self.combine()
@@ -312,6 +324,11 @@ class Hair:
         self.clear_faces(mesh)
         lower = lower(mesh) if lower else simplify(mesh)
         self.clear_faces(lower)
+        (folder/'hair_full.npz').unlink(missing_ok=True)
+        if count:
+            np.savez_compressed(folder/'hair_full.npz', **mesh)
+            mesh = self.fewer(mesh, count)
+            self.clear_faces(mesh)
         np.savez_compressed(folder/'hair.npz', **mesh)
         np.savez_compressed(folder/'hair_lod1.npz', **lower)
         data = dict(name=self.name, label=label, gender=self.gender, head=head,
