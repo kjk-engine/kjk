@@ -8,7 +8,7 @@ use glam::Vec3A;
 use wide::f32x4;
 
 use super::Drape;
-use super::cut::{COVERED, Cut, LIMBS, NONE, Part};
+use super::cut::{Cut, LIMBS, NONE, Part};
 use super::pattern::{Pattern, line, walk};
 use super::skin::{Field, dot, measure};
 use super::solve::{AWAY, Contact, EVERY, HIDDEN, SLACK};
@@ -153,7 +153,7 @@ impl Drape {
             let place = |c: &(u16, usize)| self.skin.place[usize::from(c.0)];
             let some = own().next().map_or(Vec3A::splat(AWAY), |(_, c)| place(c));
             let size = (own().map(|(_, c)| place(c).distance(some))).fold(0.0, f32::max);
-            if size > 1.0 || self.cloth_near(pattern, some) > size + FAR + COVERED {
+            if size > 1.0 || self.cloth_near(pattern, some) > size + FAR + pattern.cut.apart {
                 own().for_each(|(c, _)| feet.sides[c] = 0.0);
                 feet.last[end] = None;
                 continue;

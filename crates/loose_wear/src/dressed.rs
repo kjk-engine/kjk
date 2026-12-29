@@ -267,6 +267,7 @@ impl BodySurface {
                     },
                     held: guide.held.clone(),
                     thickness: guide.thickness,
+                    test_gap: guide.test_gap,
                 })
             })
             .collect::<Result<Vec<Guide>, String>>()?;

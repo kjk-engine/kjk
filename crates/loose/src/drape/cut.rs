@@ -55,6 +55,8 @@ pub struct Guide {
     pub held: Vec<f32>,
     /// Half of the thickness of the cloth, in metres.
     pub thickness: f32,
+    /// The distance between two samples, in metres. `None` stands for the usual one.
+    pub test_gap: Option<f32>,
 }
 
 /// A fine mesh that follows the guides.
@@ -285,6 +287,8 @@ pub struct Cut {
     pub(super) ring: Vec<u16>,
     pub(super) skin: Skin,
     pub(super) samples: Vec<Sample>,
+    /// The greatest distance between two samples, in metres.
+    pub(super) apart: f32,
     /// The samples as a surface that other cloth lies on.
     pub(super) sample_near: Vec<[u16; 8]>,
     pub(super) sample_patch: Vec<[u16; PATCH]>,
@@ -338,13 +342,13 @@ const SIDES: f32 = 2.1;
 /// Two sides of a thin rim can cross by this much, in metres.
 const LIES: f32 = 0.0003;
 
-/// The distance between the samples, in metres.
+/// The distance between the samples of a guide that asks for no other one, in metres.
 pub(super) const SAMPLE: f32 = 0.052;
 
 /// The same for cloth that hangs behind another sheet, at least `BEHIND` metres away from the
 /// edge of that sheet. Nobody sees there how exactly it lies on the body. Its leading points
 /// also stand `RARER` times as far apart.
-pub(super) const COVERED: f32 = 0.080;
+const COVERED: f32 = 0.080;
 const BEHIND: f32 = 0.05;
 const RARER: f32 = 2.0;
 
@@ -1100,6 +1104,10 @@ impl Cut {
         for (guide, members) in members.iter().enumerate() {
             let start = self.samples.len();
             let coat = self.skirt[guide] && self.hangs[guide] == Hangs::Cape;
+            let usual = if coat { COAT } else { SAMPLE };
+            let open = dress.guides[guide].test_gap.unwrap_or(usual);
+            let covered = open.max(COVERED);
+            self.apart = self.apart.max(covered);
             // The points farthest down the cloth come first, so that hems and
             // corners get samples.
             let first = usize::from(self.first[guide]);
@@ -1124,14 +1132,8 @@ impl Cut {
             let mut taken: HashMap<[i32; 3], Vec<Taken>> = HashMap::new();
             for (_, k) in order {
                 let (p, _, outer, main) = place(&self.prime[k as usize]);
-                let apart = if hides[k as usize] {
-                    COVERED
-                } else if coat {
-                    COAT
-                } else {
-                    SAMPLE
-                };
-                let cell = (p / COVERED).floor().as_ivec3().to_array();
+                let apart = if hides[k as usize] { covered } else { open };
+                let cell = (p / covered).floor().as_ivec3().to_array();
                 let close =
                     cube(cell)
                         .filter_map(|key| taken.get(&key))
