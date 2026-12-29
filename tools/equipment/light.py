@@ -901,7 +901,8 @@ def all_inside(name: str, m, names, v, n, weight, bones: list, levels) -> np.nda
     """`stay_inside` for the soft layers in the largest mesh and for the suit in the middle one.
 
     In a kick to the side a vest came a little too far out of the back plate on it, and trousers out of the pads at the hip. The outer layers
-    come first, so that those below them see where they lie now. A skirt moves by itself in the game, and gloves and soles lie below nothing."""
+    come first, so that those below them see where they lie now. Gloves and soles lie below nothing. A skirt and the flat piece on it move by
+    themselves in the game. Their two sides are paired (`pair`) and only 4 mm apart, so the outer one would go through the inner one."""
     import numba as nb
 
     import onto_body
@@ -914,7 +915,8 @@ def all_inside(name: str, m, names, v, n, weight, bones: list, levels) -> np.nda
         return np.median(skin.closest(v[some], n[some], 0.1)[3])
 
     with np.load(BUILD / name / "bind.npz") as z:
-        soft = [k for k in np.nonzero(z["plate"] < 0)[0] if (point == k).any() and not names[k].startswith(("skirt", "glove", "sole"))]
+        paired = np.unique(point[m["pair"] >= 0]) if "pair" in m else []
+        soft = [k for k in np.nonzero(z["plate"] < 0)[0] if (point == k).any() and k not in paired and not names[k].startswith(("skirt", "glove", "sole"))]
     # Two garments are built at once, and other programs need the processor too.
     before = nb.get_num_threads()
     nb.set_num_threads(min(4, before))
