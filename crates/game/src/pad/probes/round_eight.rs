@@ -48,7 +48,7 @@ fn matrix_actions() -> Vec<Action> {
     crate::settings::ACTIONS
         .iter()
         .map(|(action, ..)| *action)
-        .filter(|action| !unshown.contains(action) && !WHEEL_ONLY.contains(action))
+        .filter(|action| !unshown.contains(action) && situation(*action) == 0)
         .collect()
 }
 
@@ -72,12 +72,10 @@ fn matrix_chords() -> Vec<Chord> {
 /// leaves it), the power wheel's own beside it as they share any chord.
 fn moved_to(action: Action, chord: Chord) -> PadMap {
     let defaults = PadMap::default();
-    // As the action takes it: a long hold's any press is its hold.
-    let chord = long_held(action, chord, Some(SHIFT));
     let mut bound: Vec<(Action, Option<Chord>)> = vec![(action, Some(chord))];
     for (other, own) in &defaults.bindings {
         if *other != action
-            && !WHEEL_ONLY.contains(other)
+            && situation(*other) == 0
             && !ANSWERS.contains(other)
             && own.clicked() == chord.clicked()
             && own.held == chord.held
@@ -88,13 +86,17 @@ fn moved_to(action: Action, chord: Chord) -> PadMap {
     PadMap::with(bound)
 }
 
-/// The actions pressed on any frame while `chord` is pressed and let go
-/// on `map`: its modifier first, its button held as long as the chord
+/// The actions pressed on any frame while `chord`, `action`'s, is pressed and let
+/// go on `map` (a ready check waiting for Ready's, which gives way on a shared
+/// chord else): its modifier first, its button held as long as the chord
 /// needs (`LONG_HOLD_MS` for a long hold), then let go in the other
 /// order.
-pub(super) fn pressed_by(map: PadMap, chord: Chord, long: bool) -> Vec<Action> {
+pub(super) fn pressed_by(map: PadMap, (action, chord): (Action, Chord), long: bool) -> Vec<Action> {
     let (mut world, pad) = PadWorld::sampling();
-    world.0.insert_resource(map);
+    world.0.insert_resource(map).insert_resource(Asked {
+        request: false,
+        ready: action == Action::Ready,
+    });
     world.wait(16.0);
     let all: Vec<Action> = crate::settings::ACTIONS
         .iter()
@@ -161,9 +163,9 @@ pub(super) fn rebind_matrix() -> Result<String, String> {
                 wrong.push(format!("{action:?} on {}: unbound", chord.name()));
                 continue;
             };
-            let long = LONG_HOLD.contains(&action);
+            let long = now.held && long_hold_ms(action).is_some();
             cases += 1;
-            let fired = pressed_by(map.clone(), now, long);
+            let fired = pressed_by(map.clone(), (action, now), long);
             // The chord under the block makes the perfect block (`under_block_too`),
             // and Second set does nothing of its own on a face button, which
             // its own slots take (`settings::second_set_kept`).
@@ -196,7 +198,7 @@ pub(super) fn rebind_matrix() -> Result<String, String> {
                 if was.modifier == Some(SECOND_SET) || map.chords(action).contains(was) || shares {
                     continue;
                 }
-                let fired = pressed_by(map.clone(), *was, long);
+                let fired = pressed_by(map.clone(), (action, *was), long);
                 if fired.contains(&action) {
                     wrong.push(format!(
                         "{action:?} on {}: its old {} still fires it",
@@ -214,9 +216,9 @@ pub(super) fn rebind_matrix() -> Result<String, String> {
     }
 }
 
-/// A settings file with a keyboard "With guns" binding (`key_gun.attack`,
+/// A settings file with a keyboard "Guns" binding (`key_gun.attack`,
 /// left by an earlier build or made by hand) changes nothing: the keyboard
-/// and mouse have no "With guns" layer, so the key map with a gun is the
+/// and mouse have no "Guns" layer, so the key map with a gun is the
 /// key map, and no key mapping row has a gun binding to show.
 pub(super) fn keys_no_gun_layer() -> Result<String, String> {
     let mut settings = crate::settings::Settings::defaults();
@@ -240,8 +242,8 @@ pub(super) fn keys_no_gun_layer() -> Result<String, String> {
 
 /// The player's texts on the controller (the rulebook's controls, the
 /// README) say what the default bindings do: the power wheel's steps the
-/// right way round (Previous power on the D-pad's up and LB, Next power on
-/// its down and LT), LB stepping in the open wheel rather than blocking,
+/// right way round (Previous power on the D-pad's up and X, Next power on
+/// its down and B), LB blocking in the open wheel rather than stepping,
 /// eight slots on a controller, and LB's chords keeping the block. They
 /// said the old, four-slot, LB-steps-on controller.
 pub(super) fn texts_match_defaults() -> Result<String, String> {
@@ -252,11 +254,13 @@ pub(super) fn texts_match_defaults() -> Result<String, String> {
     let map = PadMap::default();
     let defaults = map.chord(Action::PreviousPower) == Some(alone(GamepadButton::DPadUp))
         && map.chord(Action::NextPower) == Some(alone(GamepadButton::DPadDown))
-        && map.more(Action::PreviousPower) == [alone(SHIFT)]
-        && map.more(Action::NextPower) == [alone(GamepadButton::LeftTrigger2)];
+        && map.more(Action::PreviousPower) == [alone(GamepadButton::West)]
+        && map.more(Action::NextPower) == [alone(GamepadButton::East)];
     let stale = [
         "Next power (the D-pad's up)",
-        "LB blocks while the wheel is open",
+        "or LB / LT",
+        "so LB does not block",
+        "D-pad down or LT",
         "the bar has four slots",
         "only the first four slots",
         "LB turns the ring on",
@@ -305,27 +309,48 @@ pub(super) fn stray_counts_start_again() -> Result<String, String> {
     )
 }
 
+/// The buttons `moved_modifier_fires` puts the chord modifier on, its own
+/// first.
+const MODIFIERS_TRIED: [GamepadButton; 7] = [
+    SHIFT,
+    GamepadButton::LeftTrigger2,
+    GamepadButton::RightTrigger,
+    GamepadButton::RightTrigger2,
+    GamepadButton::West,
+    GamepadButton::DPadUp,
+    GamepadButton::Select,
+];
+
 /// With the chord modifier moved to each other button (the settings
 /// trading the two buttons' bindings, `settings::migrate_pad_modifier`),
 /// every action keeps firing from each of its chords, and nothing fires
 /// with it but the block where the chord holds the block's button and
-/// what the matrix allows. Lists each case that does not.
+/// what the matrix allows. In Default, LT Block and Old Controls alike, the
+/// modifier on its own button too. Lists each case that does not.
 pub(super) fn moved_modifier_fires() -> Result<String, String> {
     let mut wrong: Vec<String> = Vec::new();
     let mut cases = 0;
-    for modifier in [
-        GamepadButton::LeftTrigger2,
-        GamepadButton::RightTrigger,
-        GamepadButton::RightTrigger2,
-        GamepadButton::West,
-        GamepadButton::DPadUp,
-        GamepadButton::Select,
-    ] {
-        let mut settings = crate::settings::Settings::defaults();
+    let default = crate::settings::Settings::defaults();
+    let mut lt_block = default.clone();
+    lt_block.apply(crate::settings::PAD_PRESET, "lt_block");
+    let mut old = crate::settings::probes::updated("old-controls-matrix");
+    old.apply(ui::screens::pad_menu::USE_OLD, "");
+    let presets = [
+        ("Default", default),
+        ("LT Block", lt_block),
+        ("Old Controls", old),
+    ];
+    for ((preset, start), modifier) in
+        (presets.iter()).flat_map(|preset| MODIFIERS_TRIED.map(|modifier| (preset, modifier)))
+    {
+        let mut settings = start.clone();
         settings.apply("pad.modifier", &button_name(modifier));
         let map = settings.pads();
         if map.modifier() != Some(modifier) {
-            wrong.push(format!("{modifier:?}: modifier {:?}", map.modifier()));
+            wrong.push(format!(
+                "{preset}, {modifier:?}: modifier {:?}",
+                map.modifier()
+            ));
             continue;
         }
         let block = map.chord(Action::Block);
@@ -335,12 +360,12 @@ pub(super) fn moved_modifier_fires() -> Result<String, String> {
                     continue;
                 }
                 cases += 1;
-                let long = LONG_HOLD.contains(&action);
-                let fired = pressed_by(map.clone(), chord, long);
+                let long = chord.held && long_hold_ms(action).is_some();
+                let fired = pressed_by(map.clone(), (action, chord), long);
                 let own_fire = !(action == HELD_UNDER_BLOCK && map.under_block_too(action, chord));
                 if own_fire && !fired.contains(&action) {
                     wrong.push(format!(
-                        "{modifier:?}: {action:?} on {} did not fire ({fired:?})",
+                        "{preset}, {modifier:?}: {action:?} on {} did not fire ({fired:?})",
                         chord.name()
                     ));
                 }
@@ -352,10 +377,18 @@ pub(super) fn moved_modifier_fires() -> Result<String, String> {
                     .filter(|other| !(!own_fire && **other == UNDER_BLOCK))
                     // An answer shares its button (Leave a conversation on B).
                     .filter(|other| !MOMENT_ONLY.contains(other))
+                    // Two that share a button by design, where the weapon or the
+                    // moment picks one: Old Controls' Alt attack and Aim.
+                    .filter(|other| {
+                        !(crate::settings::SHARES.iter())
+                            .any(|pair| pair.contains(&action) && pair.contains(other))
+                    })
+                    // The kata is the two attacks at once (LT Block's LB+RT).
+                    .filter(|other| !(map.kata_too(action, chord) && **other == UNDER_BLOCK))
                     .collect();
                 if !extra.is_empty() && !MOMENT_ONLY.contains(&action) {
                     wrong.push(format!(
-                        "{modifier:?}: {action:?} on {} also fires {extra:?}",
+                        "{preset}, {modifier:?}: {action:?} on {} also fires {extra:?}",
                         chord.name()
                     ));
                 }
@@ -504,48 +537,42 @@ pub(super) fn leave_shares_any() -> Result<String, String> {
 }
 
 /// A layout 16 file with Jump set on the D-pad's up kept Next feat there
-/// too, its old default written out as the file moved to layout 20: both
-/// on one button. Where an old default lands on a chord the player set
-/// for another action, the action the player did not set takes its new
-/// default (Next feat: LB with RB). Both set by the player stay as set. Where
-/// its new default is another action's already (Kick kept on LB with RB
-/// from before layout 19), it goes unbound rather than share that button.
+/// too, its old default written out as the file moved on: both on one
+/// button. A test build's file (layouts 16 to 19) now takes today's
+/// defaults once (`settings`, the review's E1), so Jump, Next feat and
+/// Kick are on their defaults, none on a button another holds, whatever
+/// the file set.
 pub(super) fn layout_16_collision() -> Result<String, String> {
     use crate::settings::probes::loaded;
-    let up = Chord::named("DPadUp");
-    let (set_one, _) = loaded("q1a", &[("keys.layout", "16"), ("pad.jump", "DPadUp")]);
-    let (set_both, _) = loaded(
-        "q1b",
-        &[
-            ("keys.layout", "16"),
-            ("pad.jump", "DPadUp"),
-            ("pad.next_feat", "DPadUp"),
-        ],
-    );
-    let (at_18, _) = loaded("q1c", &[("keys.layout", "18"), ("pad.jump", "DPadUp")]);
-    let of = |settings: &crate::settings::Settings, action| settings.pads().chords(action);
-    let jump = of(&set_one, Action::Jump);
-    let feat = of(&set_one, Action::NextFeat);
-    let kept = of(&set_both, Action::NextFeat);
-    let fresh = PadMap::default().chords(Action::NextFeat);
-    let kick = of(&set_one, Action::Kick);
-    let kick_18 = of(&at_18, Action::Kick);
-    let feat_18 = of(&at_18, Action::NextFeat);
-    // Next feat takes its new default, or goes unbound where Kick kept
-    // that chord: on no button another action holds.
-    let moved = |feat: &[Chord], kick: &[Chord]| {
-        !feat.iter().any(|chord| Some(*chord) == up)
-            && (feat == fresh.as_slice() || (feat.is_empty() && kick.first() == fresh.first()))
-    };
+    let fresh = PadMap::default();
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for (name, pairs) in [
+        ("q1a", vec![("keys.layout", "16"), ("pad.jump", "DPadUp")]),
+        (
+            "q1b",
+            vec![
+                ("keys.layout", "16"),
+                ("pad.jump", "DPadUp"),
+                ("pad.next_feat", "DPadUp"),
+            ],
+        ),
+        ("q1c", vec![("keys.layout", "18"), ("pad.jump", "DPadUp")]),
+    ] {
+        let (settings, _) = loaded(name, &pairs);
+        let map = settings.pads();
+        let got: Vec<_> = [Action::Jump, Action::NextFeat, Action::Kick]
+            .into_iter()
+            .map(|action| (map.chords(action), fresh.chords(action)))
+            .collect();
+        ok &= got.iter().all(|(chords, want)| chords == want);
+        seen.push(format!("{name}: {got:?}"));
+    }
     check(
-        up.is_some()
-            && jump.first().copied() == up
-            && moved(&feat, &kick)
-            && kept.first().copied() == up
-            && moved(&feat_18, &kick_18)
-            && feat_18.is_empty(),
+        ok,
         format!(
-            "layout 16, Jump set: Jump {jump:?}, Next feat {feat:?} (default {fresh:?}), Kick {kick:?}; both set: Next feat {kept:?}; layout 18: Next feat {feat_18:?}, Kick {kick_18:?}"
+            "(chords, default) of Jump, Next feat, Kick: {}",
+            seen.join("; ")
         ),
     )
 }
@@ -556,7 +583,7 @@ pub(super) fn layout_16_collision() -> Result<String, String> {
 /// with a warning. One the menu moved (its chords traded with it) stays.
 pub(super) fn stray_modifier_reset() -> Result<String, String> {
     use crate::settings::probes::loaded;
-    let (hand, saved) = loaded("q3a", &[("keys.layout", "20"), ("pad.modifier", "South")]);
+    let (hand, saved) = loaded("q3a", &[("keys.layout", "21"), ("pad.modifier", "South")]);
     let mut menu = crate::settings::Settings::defaults();
     menu.apply("pad.modifier", "DPadRight");
     let file: Vec<(String, String)> = (menu.values().iter())
@@ -580,48 +607,185 @@ pub(super) fn stray_modifier_reset() -> Result<String, String> {
     )
 }
 
-/// Y in the open power wheel switched to the next party member as Switch
-/// leader, and the wheel closed with the change. It is now the wheel's own
-/// Next character (`WHEEL_ONLY`, Y by default): a press of Y in the open
-/// wheel presses it (which `leader_view` leads with, and `wheel_view`
-/// keeps the wheel open for) and not Switch leader, and steps nothing.
-/// With the wheel shut Y is Switch leader as before.
-pub(super) fn wheel_next_character() -> Result<String, String> {
-    use GamepadButton::North;
-    let read = |world: &PadWorld| {
-        let actions = world.actions();
-        (
-            actions.pressed(Action::WheelNextCharacter),
-            actions.pressed(Action::Leader),
-            actions.wheel_step,
-        )
+/// The wheel's Switch leader (`WHEEL_ONLY`, Y by default) and Switch leader
+/// itself in the open power wheel, which `leader_view` leads with alike and
+/// `wheel_view` keeps the wheel open for:
+/// - Y presses the wheel's as it goes down, and nothing as it is let go or held
+///   (Party, on Y held, does not open there), and never both;
+/// - the wheel's moved to LS acts there, and outside the wheel LS is Stealth;
+/// - Switch leader moved to LS leaves the wheel's on Y, and acts in the wheel
+///   too;
+/// - the wheel's unbound, Y in the wheel is Switch leader as it is let go.
+///
+/// With the wheel shut Y tapped is Switch leader, and Party held.
+pub(super) fn leader_in_wheel() -> Result<String, String> {
+    use GamepadButton::{LeftThumb, North};
+    // How often the wheel's own, Switch leader, Party and Stealth are pressed
+    // as `button` goes down, is held for `ms` and let go, and whether the first
+    // of the leaders came as it went down.
+    let press = |bound: Vec<(Action, Option<Chord>)>, button, open: bool, ms: f32| {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(PadMap::with(bound));
+        world.0.insert_resource(crate::hud_api::ActionWheelState {
+            open,
+            ..Default::default()
+        });
+        let mut counts = [0; 4];
+        let mut read = |world: &PadWorld| {
+            let actions = world.actions();
+            for (count, action) in counts.iter_mut().zip([
+                Action::WheelNextCharacter,
+                Action::Leader,
+                Action::Party,
+                Action::Stealth,
+            ]) {
+                *count += i32::from(actions.pressed(action));
+            }
+        };
+        world.button(pad, button, true);
+        read(&world);
+        for _ in 0..4 {
+            world.wait(ms / 4.0);
+            read(&world);
+        }
+        world.button(pad, button, false);
+        read(&world);
+        counts
     };
-    let (mut world, pad) = PadWorld::sampling();
-    world.button(pad, RB, true);
-    world.wait(HOLD_MS);
-    world.0.insert_resource(crate::hud_api::ActionWheelState {
-        open: true,
-        ..Default::default()
-    });
-    world.button(pad, North, true);
-    let in_wheel = read(&world);
-    world.wait(16.0);
-    world.button(pad, North, false);
-    let let_go = read(&world);
-    world
-        .0
-        .insert_resource(crate::hud_api::ActionWheelState::default());
-    world.button(pad, RB, false);
-    world.wait(16.0);
-    world.button(pad, North, true);
-    let down = read(&world);
-    world.button(pad, North, false);
-    let shut = read(&world);
-    let outside = (down.0 || shut.0, down.1 || shut.1);
+    let (tap, hold) = (80.0, HOLD_MS * 2.0);
+    let to = |action| vec![(action, Some(alone(LeftThumb)))];
+    let got = [
+        press(Vec::new(), North, true, tap),
+        press(Vec::new(), North, true, hold),
+        press(to(Action::WheelNextCharacter), LeftThumb, true, tap),
+        press(to(Action::WheelNextCharacter), LeftThumb, false, tap),
+        press(
+            vec![
+                (Action::Leader, Some(alone(LeftThumb))),
+                (Action::Stealth, None),
+            ],
+            LeftThumb,
+            true,
+            tap,
+        ),
+        press(to(Action::Leader), North, true, tap),
+        press(vec![(Action::WheelNextCharacter, None)], North, true, tap),
+        press(Vec::new(), North, false, tap),
+        press(Vec::new(), North, false, hold),
+    ];
+    let want = [
+        [1, 0, 0, 0],
+        [1, 0, 0, 0],
+        [1, 0, 0, 0],
+        [0, 0, 0, 1],
+        [0, 1, 0, 0],
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 1, 0, 0],
+        [0, 0, 1, 0],
+    ];
     check(
-        in_wheel == (true, false, 0) && !let_go.0 && !let_go.1 && outside == (false, true),
+        got == want,
         format!(
-            "(next character, switch leader, steps) in the wheel as Y goes down {in_wheel:?}, let go {let_go:?}; the wheel shut, (next character, switch leader) {outside:?}"
+            "presses of (the wheel's, Switch leader, Party, Stealth): in the wheel Y tapped, held; the wheel's on LS, in it, outside; Switch leader on LS, in it on LS, on Y; the wheel's unbound, Y; the wheel shut, Y tapped, held: {got:?}, wanted {want:?}"
         ),
     )
+}
+
+/// Cancel (View) in the open power wheel presses its own action once, as it
+/// goes down, and nothing of any other button acts with it, on a tap or a hold
+/// (`HOLD_MS`, and past every long hold), alone or with LB held:
+/// - View let go or held on after the wheel has shut opens no page (Equipment,
+///   Map), and with LB no Ready, action bar setup or combat mode;
+/// - the wheel's other buttons (X, B, Y, the D-pad) and LT, held as it shuts,
+///   do nothing until they are pressed again;
+/// - RB let go after does not kick, and LB held blocks all along.
+///
+/// Pressed again with the wheel shut, View is Equipment.
+pub(super) fn cancel_in_wheel() -> Result<String, String> {
+    use GamepadButton::{
+        DPadDown, DPadLeft, DPadRight, DPadUp, East, LeftTrigger2, North, Select, West,
+    };
+    let wheel = |world: &mut PadWorld, open: bool| {
+        world.0.insert_resource(crate::hud_api::ActionWheelState {
+            open,
+            ..Default::default()
+        });
+    };
+    // The actions pressed or held but those that are to be: the wheel's key,
+    // and the block with LB.
+    let seen = |world: &PadWorld, lb: bool| -> Vec<Action> {
+        let actions = world.actions();
+        (crate::settings::ACTIONS.iter())
+            .map(|(action, ..)| *action)
+            .filter(|action| actions.pressed(*action) || actions.held(*action))
+            .filter(|action| *action != Action::Wheel && !(lb && *action == Action::Block))
+            .collect()
+    };
+    let mut wrong = Vec::new();
+    let mut runs = 0;
+    let long = LONG_HOLD_MS + 200.0;
+    for lb in [false, true] {
+        for with in [
+            None,
+            Some(West),
+            Some(East),
+            Some(North),
+            Some(DPadUp),
+            Some(DPadDown),
+            Some(DPadLeft),
+            Some(DPadRight),
+            Some(LeftTrigger2),
+        ] {
+            for ms in [80.0, HOLD_MS * 2.0, long] {
+                runs += 1;
+                let (mut world, pad) = PadWorld::sampling();
+                world.button(pad, RB, true);
+                world.wait(HOLD_MS);
+                wheel(&mut world, true);
+                world.wait(16.0);
+                if lb {
+                    world.button(pad, SHIFT, true);
+                }
+                if let Some(with) = with {
+                    world.button(pad, with, true);
+                    world.wait(16.0);
+                }
+                world.button(pad, Select, true);
+                let first = seen(&world, lb);
+                // The wheel shuts by it that frame.
+                wheel(&mut world, false);
+                let mut after = Vec::new();
+                let mut blocked = true;
+                for _ in 0..8 {
+                    world.wait(ms / 8.0);
+                    after.extend(seen(&world, lb));
+                    blocked &= !lb || world.actions().held(Action::Block);
+                }
+                for button in [Some(Select), with, Some(RB)].into_iter().flatten() {
+                    world.button(pad, button, false);
+                    after.extend(seen(&world, lb));
+                    world.wait(16.0);
+                    after.extend(seen(&world, lb));
+                }
+                if first != [Action::WheelCancel] || !after.is_empty() || !blocked {
+                    wrong.push(format!(
+                        "LB {lb}, with {with:?}, {ms} ms: first {first:?}, after {after:?}, blocked {blocked}"
+                    ));
+                }
+                if lb {
+                    world.button(pad, SHIFT, false);
+                }
+                world.wait(16.0);
+                world.button(pad, Select, true);
+                let mut again = seen(&world, false);
+                world.button(pad, Select, false);
+                again.extend(seen(&world, false));
+                if !again.contains(&Action::Equipment) || again.contains(&Action::WheelCancel) {
+                    wrong.push(format!("LB {lb}, with {with:?}: View again {again:?}"));
+                }
+            }
+        }
+    }
+    check(wrong.is_empty(), format!("{runs} runs; wrong {wrong:?}"))
 }

@@ -182,7 +182,7 @@ pub(crate) const MELEE: Profile = Profile {
     defaults: PRESETS[0].1,
 };
 
-/// The guns' camera, for blasters. It has its own settings by default,
+/// The guns' camera, for guns. It has its own settings by default,
 /// over the shoulder.
 pub(crate) const GUNS: Profile = Profile {
     preset: GUN,

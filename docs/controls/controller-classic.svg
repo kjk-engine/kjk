@@ -54,7 +54,7 @@
 <text x="715" y="136" class="glyph" text-anchor="middle">RB</text>
 </g>
 <text x="360" y="100" class="main" text-anchor="end"><tspan class="key">LT</tspan>  Previous target</text>
-<text x="360" y="118" class="sub" text-anchor="end">Hostiles in combat · LB+LT: solo mode</text>
+<text x="360" y="118" class="sub" text-anchor="end">Hostiles in combat</text>
 <polyline class="lead" points="368,96 525,146"/>
 <circle class="dot" cx="525" cy="146" r="3"/>
 <text x="360" y="160" class="main" text-anchor="end"><tspan class="key">LB</tspan>  Hold: Personal Action Bar layer (LB+…)</text>
@@ -62,7 +62,7 @@
 <polyline class="lead" points="368,156 512,176"/>
 <circle class="dot" cx="512" cy="176" r="3"/>
 <text x="360" y="285" class="main" text-anchor="end"><tspan class="key">Left stick</tspan>  Move leader (cancels action queue)</text>
-<text x="360" y="303" class="sub" text-anchor="end">Click (L3): toggle stealth</text>
+<text x="360" y="303" class="sub" text-anchor="end">L3: stealth · Hold L3: next form (KOTOR 2) · LB+L3: solo</text>
 <polyline class="lead" points="368,281 520,305"/>
 <circle class="dot" cx="520" cy="305" r="3"/>
 <text x="335" y="340" class="glyph" style="font-size:15px">↑</text>
@@ -84,7 +84,7 @@
 <polyline class="lead" points="992,96 835,146"/>
 <circle class="dot" cx="835" cy="146" r="3"/>
 <text x="1000" y="160" class="main" text-anchor="start"><tspan class="key">RB</tspan>  Tactical Pause / Unpause</text>
-<text x="1000" y="178" class="sub" text-anchor="start">Menus: next tab</text>
+<text x="1000" y="178" class="sub" text-anchor="start">LB+RB: use medpac · Menus: next tab</text>
 <polyline class="lead" points="992,156 848,176"/>
 <circle class="dot" cx="848" cy="176" r="3"/>
 <circle cx="1025" cy="215" r="10" fill="var(--a)" fill-opacity="0.22" stroke="var(--a)" stroke-width="1.6"/>
@@ -98,22 +98,22 @@
 <circle cx="1025" cy="295" r="10" fill="var(--x)" fill-opacity="0.22" stroke="var(--x)" stroke-width="1.6"/>
 <text x="1025" y="295" class="glyph">X</text>
 <text x="1044" y="300" class="main" text-anchor="start">Interact / Queue target action</text>
-<text x="1044" y="318" class="sub" text-anchor="start">LB+X: swap weapon set (KOTOR 2)</text>
+<text x="1044" y="318" class="sub" text-anchor="start">LB+X: swap weapon set (KOTOR 2) · Hold on a lock: security</text>
 <circle cx="1025" cy="335" r="10" fill="var(--y)" fill-opacity="0.22" stroke="var(--y)" stroke-width="1.6"/>
 <text x="1025" y="335" class="glyph">Y</text>
 <text x="1044" y="340" class="main" text-anchor="start">Switch party leader</text>
-<text x="1044" y="358" class="sub" text-anchor="start">LB+Y: unholster / flourish / off (hold: holster)</text>
+<text x="1044" y="358" class="sub" text-anchor="start">Hold: party · LB+Y: inventory</text>
 <polyline class="lead" points="992,270 825,305"/>
 <circle class="dot" cx="825" cy="305" r="3"/>
 <text x="1000" y="410" class="main" text-anchor="start"><tspan class="key">Right stick</tspan>  Orbit camera · Look (1st person)</text>
-<text x="1000" y="428" class="sub" text-anchor="start">Click (R3): 1st person · LB+R3: follow / end join</text>
+<text x="1000" y="428" class="sub" text-anchor="start">Click (R3): 1st person · LB+R3 held: switch combat mode</text>
 <text x="1000" y="446" class="sub" text-anchor="start">LB + stick up/down: zoom 3rd-person camera</text>
 <polyline class="lead" points="992,406 776,395"/>
 <circle class="dot" cx="776" cy="395" r="3"/>
 <polyline class="lead" points="645,302 645,560"/>
 <circle class="dot" cx="645" cy="560" r="3"/>
-<text x="635" y="580" class="main" text-anchor="end"><tspan class="key">View</tspan>  Inventory (LB / RB: the other tabs)</text>
-<text x="635" y="598" class="sub" text-anchor="end">LB+View: ready / accept a join request</text>
+<text x="635" y="580" class="main" text-anchor="end"><tspan class="key">View</tspan>  Equipment (hold: map)</text>
+<text x="635" y="598" class="sub" text-anchor="end">LB+View: co-op ready / accept a join</text>
 <polyline class="lead" points="715,302 715,560"/>
 <circle class="dot" cx="715" cy="560" r="3"/>
 <text x="725" y="580" class="main" text-anchor="start"><tspan class="key">Menu</tspan>  Game menu</text>

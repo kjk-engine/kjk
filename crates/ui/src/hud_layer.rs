@@ -529,7 +529,7 @@ impl Hud {
             window,
             pictures: self.pictures(vm),
             target_top: target_top(vm),
-            cross: vm.pad_playing,
+            cross: vm.pad_playing && vm.hud.as_ref().is_none_or(|hud| !hud.row),
             slots: vm.hud.as_ref().map_or(0, |hud| hud.bar.len()),
             swap: vm.hud.as_ref().map_or(0, |hud| {
                 (hud.set_swap.clamp(0.0, 1.0) * 1000.0).round() as u16

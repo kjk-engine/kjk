@@ -12,24 +12,26 @@ type Read = (bool, bool, bool, bool, bool, bool, bool);
 
 fn read(world: &PadWorld) -> Read {
     let actions = world.actions();
+    // A tap of LB with RB kicks, through the block (layout 21); Next feat
+    // has no chord there now and must never fire.
     (
-        actions.pressed(Action::NextFeat),
+        actions.pressed(Action::Kick),
         actions.held(Action::SecondSet),
         actions.pressed(Action::Bar5),
         actions.pressed(Action::Bar1),
         actions.pressed(Action::Jump),
-        actions.pressed(Action::Kick),
+        actions.pressed(Action::NextFeat),
         actions.held(Action::Wheel),
     )
 }
 
-/// Whether any frame of `frames` pressed Next feat.
+/// Whether any frame of `frames` kicked (the chord's tap).
 fn feat(frames: &[Read]) -> bool {
     frames.iter().any(|frame| frame.0)
 }
 
-/// Whether any frame of `frames` pressed slot 5, slot 1, Jump or Kick, or
-/// held the wheel: anything but Next feat and Second set.
+/// Whether any frame of `frames` pressed slot 5, slot 1, Jump or Next
+/// feat, or held the wheel: anything but the tap's Kick and Second set.
 fn other(frames: &[Read]) -> bool {
     frames
         .iter()
@@ -98,24 +100,25 @@ fn run(hold: f32, steps: &[(GamepadButton, bool, f32)]) -> Vec<Read> {
 /// The second set's chord, case by case, each with the default hold time
 /// and at the shortest and longest the options offer (`HOLD_MS_LEAST`,
 /// `HOLD_MS_MOST`), a "moment" being a third of it:
-/// - LB then RB, let go within the hold time, no face button: Next feat,
-///   once, as RB is let go, and nothing else (no Kick, no wheel).
+/// - LB then RB, let go within the hold time, no face button: Kick, once,
+///   as RB is let go (through the block), and nothing else (no Next feat,
+///   no wheel).
 /// - LB then RB, held past it, no face button: Second set held from the
-///   hold time; let go, nothing (no Next feat).
+///   hold time; let go, nothing (no Kick).
 /// - LB then RB, then A at once: slot 5 on A's own frame (not Jump, not slot
-///   1); then RB let go within the hold time: no Next feat.
+///   1); then RB let go within the hold time: no Kick.
 /// - RB then LB a moment later (within the grace, the hold time): the
-///   same chord: a tap is Next feat (no Kick), A is slot 5.
+///   same chord: a tap is one Kick, A is slot 5.
 /// - RB then LB on the very frame the hold time is reached: still the
 ///   chord (A is slot 5, no wheel).
 /// - RB then LB after the hold time: the wheel, held; LB is no layer, and
 ///   A jumps.
-/// - LB let go a frame before RB, within the hold time: Next feat as RB is
-///   let go; RB let go first: Next feat then, and LB's let-go nothing.
+/// - LB let go a frame before RB, within the hold time: Kick as RB is let
+///   go; RB let go first: Kick then, and LB's let-go nothing.
 /// - LB let go and pressed again while RB is held, then A: slot 5, and no
-///   Next feat at the end.
-/// - RB tapped and pressed again while LB is held: Next feat for the tap;
-///   the second press held past the hold time: Second set, no Next feat.
+///   Kick at the end.
+/// - RB tapped and pressed again while LB is held: Kick for the tap; the
+///   second press held past the hold time: Second set, no Kick.
 pub(super) fn second_set_chord() -> Result<String, String> {
     use GamepadButton::South as A;
     let mut seen = Vec::new();
@@ -304,62 +307,100 @@ pub(super) fn second_set_chord() -> Result<String, String> {
     check(ok, seen.join("; "))
 }
 
-/// The wheel's steps on the shoulders (`PAD_MORE`): in the open wheel LB
-/// steps back (Previous power) and does not block, and LT steps on (Next
-/// power) and makes no alternate attack; the D-pad's up steps back and its
-/// down on. With the wheel shut LB blocks and LT makes the alternate
-/// attack, stepping nothing. In LT Block's bindings (LT blocks), LT still
-/// steps on in the wheel and does not block there.
-pub(super) fn wheel_shoulder_steps() -> Result<String, String> {
-    use GamepadButton::{DPadDown, DPadUp, LeftTrigger2 as Lt};
-    let tap = |world: &mut PadWorld, pad, button| {
-        world.button(pad, button, true);
+/// The wheel's steps on X and B (`PAD_MORE`): in the open wheel X steps back
+/// (Previous power) and uses nothing, and B steps on (Next power) and does not
+/// crouch; the D-pad's up steps back and its down on. Block's button blocks
+/// there and steps nothing: LB by default, and LT in LT Block. LT by default
+/// makes no alternate attack in the wheel, nor as it shuts with LT held; with a
+/// gun it aims there. With the wheel shut X uses, B crouches, LB blocks and LT
+/// makes the alternate attack.
+pub(super) fn wheel_face_steps() -> Result<String, String> {
+    use GamepadButton::{DPadDown, DPadUp, East, LeftTrigger2 as Lt, West};
+    let read = |world: &PadWorld| {
         let actions = world.actions();
-        let down = (
-            actions.wheel_step,
-            actions.held(Action::Block),
-            actions.held(Action::AltAttack),
-        );
-        world.button(pad, button, false);
-        down
+        let held = [
+            Action::Block,
+            Action::AltAttack,
+            Action::Use,
+            Action::Crouch,
+        ]
+        .map(|action| actions.held(action) || actions.pressed(action));
+        (actions.wheel_step, held)
     };
-    let steps = |map: PadMap| {
-        let (mut world, pad) = PadWorld::sampling();
-        world.0.insert_resource(map);
-        world.button(pad, RB, true);
-        world.wait(HOLD_MS);
+    let wheel = |world: &mut PadWorld, open: bool| {
         world.0.insert_resource(crate::hud_api::ActionWheelState {
-            open: true,
+            open,
             ..Default::default()
         });
+    };
+    let world = |map: PadMap, gun: bool| {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(map).insert_resource(GunMode(gun));
+        world.button(pad, RB, true);
+        world.wait(HOLD_MS);
+        wheel(&mut world, true);
         world.wait(16.0);
-        let open = [SHIFT, Lt, DPadUp, DPadDown].map(|button| tap(&mut world, pad, button));
-        world
-            .0
-            .insert_resource(crate::hud_api::ActionWheelState::default());
+        (world, pad)
+    };
+    let steps = |map: PadMap| {
+        let (mut world, pad) = world(map, false);
+        let tap = |world: &mut PadWorld, button| {
+            world.button(pad, button, true);
+            let down = read(world);
+            world.button(pad, button, false);
+            let up = read(world);
+            (
+                down.0 + up.0,
+                std::array::from_fn::<bool, 4, _>(|at| down.1[at] || up.1[at]),
+            )
+        };
+        let open = [West, East, DPadUp, DPadDown, SHIFT, Lt].map(|button| tap(&mut world, button));
+        wheel(&mut world, false);
         world.button(pad, RB, false);
         world.wait(16.0);
-        let shut = [SHIFT, Lt].map(|button| tap(&mut world, pad, button));
+        let shut = [West, East, SHIFT, Lt].map(|button| tap(&mut world, button));
         (open, shut)
     };
+    let (none, block, alt) = (
+        [false; 4],
+        [true, false, false, false],
+        [false, true, false, false],
+    );
     let default = steps(PadMap::default());
     let lt_block = steps(PadMap::with([
         (Action::Block, Some(alone(Lt))),
         (Action::AltAttack, Chord::named("LB+LeftTrigger2")),
     ]));
-    let good_default = default.0
-        == [
-            (-1, false, false),
-            (1, false, false),
-            (-1, false, false),
-            (1, false, false),
-        ]
-        && default.1 == [(0, true, false), (0, false, true)];
-    let good_lt = lt_block.0[1] == (1, false, false) && lt_block.1[1].1;
+    let stepped = [(-1, none), (1, none), (-1, none), (1, none)];
+    // LT pressed in the wheel and held as it shuts.
+    let (mut held, pad) = world(PadMap::default(), false);
+    held.button(pad, Lt, true);
+    let in_wheel = read(&held).1[1];
+    wheel(&mut held, false);
+    held.button(pad, RB, false);
+    held.wait(50.0);
+    let after = read(&held).1[1];
+    let (mut gun, pad) = world(PadMap::default(), true);
+    gun.button(pad, Lt, true);
+    let aims = gun.actions().held(Action::Aim);
     check(
-        good_default && good_lt,
+        default.0[..4] == stepped
+            && default.0[4..] == [(0, block), (0, none)]
+            && default.1
+                == [
+                    (0, [false, false, true, false]),
+                    (0, [false, false, false, true]),
+                    (0, block),
+                    (0, alt),
+                ]
+            && lt_block.0[..4] == stepped
+            && lt_block.0[4..] == [(0, none), (0, block)]
+            && lt_block.1[3] == (0, block)
+            && !in_wheel
+            && !after
+            && aims,
         format!(
-            "(steps, block, alt attack) for LB, LT, D-pad up and down in the open wheel {:?}, LB and LT with it shut {:?}; with LT blocking, in the wheel {:?}, shut {:?}",
+            "(steps, [block, alt attack, use, crouch]) for X, B, D-pad up and down, LB, LT in the open wheel {:?}, X, B, LB, LT with it shut {:?}; with LT blocking {:?}, {:?}; LT held in it and as it shuts: alt attack {in_wheel} {after}; with a gun LT aims {aims}",
             default.0, default.1, lt_block.0, lt_block.1
         ),
     )

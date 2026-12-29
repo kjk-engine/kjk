@@ -573,6 +573,7 @@ fn remote_view(
         .collect();
     ui::vm::HudView {
         bar,
+        row: true,
         bar_label: label,
         ..ui::vm::HudView::default()
     }

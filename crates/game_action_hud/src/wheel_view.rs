@@ -28,7 +28,7 @@
 //!
 //! The mouse wheel also steps through the arc. On a controller, RB held is
 //! the wheel's key, and Previous power and Next power (the D-pad's up and
-//! down by default, and LB and LT, `pad::WHEEL_ONLY`, `pad::PAD_MORE`) step
+//! down by default, and X and B, `pad::WHEEL_ONLY`, `pad::PAD_MORE`) step
 //! back and on by one item, and the wheel's own Previous and Next
 //! interaction (its left and right) swap the target's interaction. LB
 //! blocks there only where none of those is bound to it. With no arc open and
@@ -38,7 +38,8 @@
 //! is. While the pointer is in the centre (closer than
 //! `ui::screens::wheel::DEAD_IN`, or with the right stick pushed less than
 //! `STICK_CENTRE`), nothing is highlighted. Moving the pointer back to the
-//! centre clears the highlight, so letting go there uses nothing.
+//! centre clears the highlight, so letting go there uses nothing. Cancel (View
+//! on a controller, `Wheel::cancel`) shuts the wheel with nothing used.
 //!
 //! Letting go of the key uses the highlighted entry, as a press of a bar
 //! slot holding it would (`bar_view::slot_use`). Each use joins the end of
@@ -103,7 +104,7 @@ const PICK_WAIT: f32 = 0.5;
 /// pad's own dead middle) leaves the pointer in the wheel's centre, where
 /// nothing is highlighted.
 pub const STICK_CENTRE: f32 = 0.3;
-/// How long after the wheel's Next character a change of the body played
+/// How long after Switch leader in the wheel a change of the body played
 /// keeps the wheel open (seconds): the game takes the lead a few frames
 /// later (`Wheel::led`).
 const LED_WAIT: f32 = 1.0;
@@ -143,18 +144,18 @@ pub struct Wheel {
     queue: VecDeque<Due>,
     /// What a run's commands do with the wheel (`script`).
     scripted: Scripted,
-    /// How many times its steps (`Frame::steps`: the D-pad, LB and LT on a
+    /// How many times its steps (`Frame::steps`: the D-pad, X and B on a
     /// controller) have landed the highlight on a power it was not on: the
     /// pad's tick follows it (`pad::WHEEL_STEPPED`).
     pub landed: u32,
     /// Seconds left in which the body the seat plays may change with the
-    /// wheel kept open: the wheel's Next character (`pad::WHEEL_ONLY`) asked
+    /// wheel kept open: Switch leader, on a button or a key, asked
     /// to lead through the next party member, and the change comes a few
     /// frames later, once the game has taken it. Any other change of body
     /// (a click on a portrait, a death) closes the wheel as before.
     pub(crate) led: f32,
     /// The power each body last used from the wheel, which the wheel
-    /// highlights as it opens on that body after Next character.
+    /// highlights as it opens on that body after Switch leader.
     last: Vec<(SimId, Content)>,
 }
 
@@ -312,6 +313,17 @@ impl Wheel {
         true
     }
 
+    /// Shuts the open wheel with nothing used. It stays shut until its key is
+    /// let go.
+    pub(crate) fn cancel(&mut self) {
+        if self.open {
+            self.open = false;
+            self.cancelled = true;
+            self.at = None;
+            self.arc_at = None;
+        }
+    }
+
     /// Takes one frame. Returns what letting go uses, on the frame the key
     /// is let go with something highlighted.
     pub fn frame(&mut self, frame: &Frame) -> Option<Release> {
@@ -326,7 +338,7 @@ impl Wheel {
         let led = self.led > 0.0;
         self.led = (self.led - frame.seconds).max(0.0);
         if self.open && !blocked && frame.held && led && alive != self.body {
-            // Next character: the wheel stays open on the new body's powers,
+            // Switch leader: the wheel stays open on the new body's powers,
             // on the one it last used, as a step lands.
             *self = Wheel {
                 open: true,
@@ -927,13 +939,13 @@ pub(crate) fn steer(
             .as_ref()
             .map_or(0, |actions| i32::from(actions.wheel_step))
         + std::mem::take(&mut wheel.scripted.steps);
-    // The wheel's Next character asks to lead through the next member
+    // Switch leader asks to lead through the next member
     // (`leader_view`), and the wheel stays open on them once the game has
     // taken it (`Wheel::led`).
     if wheel.open
-        && actions
-            .as_ref()
-            .is_some_and(|actions| actions.pressed(Key::WheelNextCharacter))
+        && actions.as_ref().is_some_and(|actions| {
+            actions.pressed(Key::WheelNextCharacter) || actions.pressed(Key::Leader)
+        })
     {
         wheel.led = LED_WAIT;
     }
@@ -961,6 +973,12 @@ pub(crate) fn steer(
     };
     if !wheel.open {
         wheel.spare = 0.0;
+    }
+    if actions
+        .as_ref()
+        .is_some_and(|actions| actions.pressed(Key::WheelCancel))
+    {
+        wheel.cancel();
     }
     let Some(release) = wheel.frame(&frame) else {
         sync(wheel, &mut wheel_state);

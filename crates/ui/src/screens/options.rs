@@ -337,14 +337,6 @@ pub struct Page {
     /// The part of that row the pointer was last on: its minus arrow
     /// (`paint::ROW_MINUS`), its plus arrow, or the rest of it.
     part: usize,
-    /// Whether this is the controller menu's Settings tab while the
-    /// controller's bindings are unsaved, as of this frame's view: leaving
-    /// asks first whether to save them (`pad_unsaved`).
-    pad_unsaved: bool,
-    /// What leaving the controller menu from its Settings tab asks about
-    /// the Layout tab's edits once the bindings are saved
-    /// (`pad_unsaved::leaving`), as of this frame's view.
-    pad_ask: Option<Intent>,
 }
 
 use Help::{Ours, Told};
@@ -757,8 +749,7 @@ pub const PAD_TYPE_AUTO: &str = "auto";
 
 /// The controller types the Settings tab steps through, in order, each
 /// with its setting's value, its kind's key (`icons::Kind::key`) and its
-/// name. Automatic comes first; the Layout page's Select steps through the
-/// rest (`next_pad_type`).
+/// name. Automatic comes first.
 pub const PAD_TYPES: [(&str, &str, &str); 7] = [
     (PAD_TYPE_AUTO, "", "Automatic"),
     ("xbox", "xbox", "Xbox"),
@@ -786,7 +777,7 @@ const PAD_TYPE_CHOICES: [(&str, &str); 7] = [
 ];
 
 /// What the controller type's row and the Layout page's prompt start with.
-pub const PAD_TYPE_WORDS: &str = "Controller type";
+pub const PAD_TYPE_WORDS: &str = "Controller Type";
 
 /// The name of the controller of the kind `key` (`icons::Kind::key`),
 /// Xbox's for a key that is none.
@@ -836,7 +827,7 @@ const PAD_TYPE_SHORT: [(&str, &str); 3] = [
 /// `pad_type_words` in shorter words, longest first, for a row or a hint
 /// too narrow for them (`ControlState::shorter`, `Hint::shorter`): "(auto)"
 /// for "(automatic)", then the type's shorter name, then "Type" for
-/// "Controller type", and last the type alone.
+/// "Controller Type", and last the type alone.
 pub fn pad_type_shorter(vm: &ViewModel) -> Vec<Vec<u8>> {
     let at = pad_type_at(vm);
     let key = match at {
@@ -868,21 +859,6 @@ pub fn pad_type_shorter(vm: &ViewModel) -> Vec<Vec<u8>> {
     forms.iter().map(|form| strings::bytes(form)).collect()
 }
 
-/// The controller type setting's value the Layout page's Select sets: the
-/// type after the one shown (the one chosen, or on Automatic the pad's
-/// own), past Automatic, so that a press always changes the drawing.
-pub fn next_pad_type(vm: &ViewModel) -> &'static str {
-    let shown = match pad_type_at(vm) {
-        // Automatic shows the pad's own kind, Xbox's for none.
-        0 => (PAD_TYPES.iter().skip(1))
-            .position(|(_, kind, _)| *kind == vm.pad_detected)
-            .map_or(1, |at| at + 1),
-        at => at,
-    };
-    let next = shown % (PAD_TYPES.len() - 1) + 1;
-    PAD_TYPES[next].0
-}
-
 /// The setting of the devices the game reads (`game::input_devices`):
 /// `auto` (the default), `pad` or `keys`.
 pub const INPUT_DEVICES: &str = "input.devices";
@@ -899,7 +875,7 @@ const INPUT_DEVICE_CHOICES: &[(&str, &str)] = &[
 /// its shorter name (`PAD_TYPE_SHORT`).
 const PAD_TYPE_TINY: [(&str, &str); 3] = [
     ("deck", "Deck"),
-    ("steam", "Steam Pad"),
+    ("steam", "Steam Controller"),
     ("nintendo", "Switch Pro"),
 ];
 
@@ -969,7 +945,7 @@ const INPUT_DEVICES_PAIRED: &[(&str, &[&str])] = &[
             "Input: Controller only",
             "Input: Controller",
             "Controller only",
-            "Pad only",
+            "Controller only",
         ],
     ),
     (
@@ -2989,8 +2965,6 @@ fn opened(spec: &'static Spec, _vm: &ViewModel) -> Box<dyn Screen> {
         focus: None,
         row: 0,
         part: 0,
-        pad_unsaved: false,
-        pad_ask: None,
     })
 }
 
@@ -3446,8 +3420,8 @@ impl Page {
                 out.push(Intent::Setting(key.into(), choices[next].0.into()));
             }
             Some(Open(screen) | OpenAs(screen, _)) => {
-                // The controller menu notes the bindings it opens with,
-                // which Discard goes back to (`pad_unsaved`).
+                // The controller menu notes the bindings it opens with, so
+                // that it knows whether they changed (`pad_unsaved`).
                 if screen == super::pad_menu::LAYOUT {
                     out.push(super::pad_unsaved::snapshot());
                 }
@@ -3479,6 +3453,10 @@ impl Page {
 }
 
 impl Screen for Page {
+    fn still(&self) -> bool {
+        true
+    }
+
     /// Its OK or Close, which keeps what changed.
     fn accept(&self) -> Option<&str> {
         // The controller menu's Settings tab hints only B's Back, as its
@@ -3506,23 +3484,15 @@ impl Screen for Page {
         self.focus = Some(tag.to_string());
     }
 
-    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
-        let settings = self.spec.name == super::pad_menu::SETTINGS;
-        self.pad_unsaved = settings && vm.pad_unsaved;
-        self.pad_ask = (settings)
-            .then(|| super::pad_unsaved::leaving(vm, None))
-            .flatten()
-            .map(|(ask, _)| ask);
+    /// Back closes the page. The controller menu asks nothing as it is
+    /// left: every edit of its bindings is in use already.
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        out.push(Intent::Close);
     }
 
-    /// The controller menu is not left with unsaved bindings unasked, nor
-    /// with the Layout tab's edits not yet saved or not applied.
-    fn back(&mut self, out: &mut Vec<Intent>) {
-        if self.pad_unsaved {
-            super::pad_unsaved::back(out);
-        } else {
-            out.push(self.pad_ask.clone().unwrap_or(Intent::Close));
-        }
+    /// The controller's tabs are the bumpers' (`pad_menu::passes`).
+    fn passed_by(&self, tag: &str, vm: &ViewModel) -> bool {
+        self.spec.name == super::pad_menu::SETTINGS && super::pad_menu::passes(tag, vm)
     }
 
     /// The controller's page is the Settings tab of the controller menu

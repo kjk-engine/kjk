@@ -367,6 +367,16 @@ fn bar_view(
     (slots, label)
 }
 
+/// The second set of a controller's slots (5 to 8), from 0.
+const SECOND: std::ops::Range<usize> = 4..8;
+
+/// Whether the second set holds nothing: a controller's HUD then leaves it
+/// out. With one slot filled its empty ones keep their frames, as the main
+/// set's do. The action bar setup page shows it always.
+pub(crate) fn second_bare<T>(slots: &[Option<T>]) -> bool {
+    slots[SECOND].iter().all(Option::is_none)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_bar(
     presented: Option<Res<PresentedSnapshot>>,
@@ -451,7 +461,20 @@ fn show_bar(
         // them up to the last one that holds something (`Bar::shown`). A
         // controller's, the slots up to the last its bindings reach (eight by
         // default), those it does not reach left out (`BarSlot::unreached`).
-        let shown = if prompts.pad() {
+        // A combat mode without the bar has none, on the keyboard either.
+        let vm = &ui.vm;
+        let stopped = (vm.pad_sets.iter())
+            .find(|set| set.id == vm.pad_set)
+            .is_some_and(|set| {
+                set.stops
+                    .iter()
+                    .filter(|stop| stop.starts_with("bar_"))
+                    .count()
+                    >= BAR.len()
+            });
+        let shown = if stopped {
+            0
+        } else if prompts.pad() {
             (BAR.iter())
                 .rposition(|key| prompts.reaches(*key))
                 .map_or(0, |last| last + 1)
@@ -480,13 +503,16 @@ fn show_bar(
                 .as_ref()
                 .and_then(|picking| picking.label(real.elapsed_secs())),
         );
-        for (slot, key) in bar.iter_mut().zip(BAR) {
-            slot.unreached = !prompts.reaches(key);
+        let bare = prompts.pad() && second_bare(sheet.bar.slots());
+        for (at, (slot, key)) in bar.iter_mut().zip(BAR).enumerate() {
+            slot.unreached = !prompts.reaches(key) || (bare && SECOND.contains(&at));
         }
         if let Some(hud_view) = ui.vm.hud.as_mut() {
             hud_view.bar = bar;
             hud_view.bar_label = bar_label;
-            hud_view.set_swap = ui::screens::hud::eased(*set_swap);
+            // Left out, it does not swap with the main set.
+            let swap = if bare { 0.0 } else { *set_swap };
+            hud_view.set_swap = ui::screens::hud::eased(swap);
             hud_view.set_lit = *set_lit;
         }
     }

@@ -372,8 +372,9 @@ pub(super) fn held_for(
 
 /// The triggers either side of the filter, as the Layout tab's pager:
 /// - On the Bindings tab and in the picker: LT's picture, an arrow, the
-///   box, an arrow and RT's picture, in that order in one row, RT's at
-///   the Bindings frame's right edge. The pictures name the triggers
+///   box, an arrow and RT's picture, in that order in one row, RT's just
+///   inside the Bindings frame's right edge, clear of its line
+///   (`key_mapping::FRAME_CLEAR`). The pictures name the triggers
 ///   (`Own::prompt`), which the stack draws for the pad played and hides
 ///   while the keys play, as the pager's.
 /// - At the first section LT's picture is dimmed and RT's not; at the
@@ -442,13 +443,19 @@ pub(super) fn pager() -> Vec<Check> {
     let rt_right = parts[4]
         .as_ref()
         .map(|control| control.extent.left + control.extent.width);
+    // RT's picture clear of the frame's line by its part of the box's
+    // height (`key_mapping::FRAME_CLEAR`), not touching it.
+    let clear = parts[2].as_ref().map(|control| {
+        (control.extent.height as f32 * crate::screens::key_mapping::FRAME_CLEAR).round() as i32
+    });
     let named = prompts(&parts);
     checks.push(check(
         "pad_sections_pager_row",
         verdict(
             ordered(&parts)
                 && rt_right.is_some()
-                && rt_right == frame_right
+                && clear.is_some_and(|clear| clear > 0)
+                && rt_right == frame_right.zip(clear).map(|(right, clear)| right - clear)
                 && named == (Some("LeftTrigger2".into()), Some("RightTrigger2".into())),
             format!(
                 "{:?}; RT ends at {rt_right:?}, the frame at {frame_right:?}; pictures {named:?}",

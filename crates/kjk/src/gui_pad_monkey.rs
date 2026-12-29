@@ -27,7 +27,6 @@ const OPEN_CONTROLLER: &str = "BTN_DIFFICULTY";
 const OPEN_KEYS: &str = "BTN_MOUSE";
 const KEYMAP: &str = "options_keymap";
 const KEY_ENTRY: &str = "key_entry";
-const DISCARD: &str = "keymap_discard";
 const AIM_ASSIST: &str = "options_aim_assist";
 
 const SIZES: [(u32, u32); 5] = [
@@ -57,7 +56,7 @@ const KEYS: [Key; 16] = [
 ];
 /// The controls the screens of the two menus have, which a step presses or
 /// points at.
-const TAGS: [&str; 33] = [
+const TAGS: [&str; 35] = [
     "BTN_Filter_Move",
     "BTN_Filter_Game",
     "BTN_Filter_Mini",
@@ -90,6 +89,8 @@ const TAGS: [&str; 33] = [
     "LST_EDIT",
     "LST_PICK",
     "LST_EventList",
+    "LST_PAD_SET_BOX",
+    "LST_PAD_SETS",
     "LB_MESSAGE",
 ];
 /// Letters a step types.
@@ -104,7 +105,14 @@ const TYPED: [&str; 8] = [
     " x ",
 ];
 /// The lists whose rows a step clicks.
-const LISTS: [&str; 4] = ["LST_EventList", "LST_EDIT", "LST_PICK", "LB_MESSAGE"];
+const LISTS: [&str; 6] = [
+    "LST_EventList",
+    "LST_EDIT",
+    "LST_PICK",
+    "LB_MESSAGE",
+    "LST_PAD_SET_BOX",
+    "LST_PAD_SETS",
+];
 /// The keys and buttons a step presses by name, for the key entry.
 const RAW: [&str; 33] = [
     "Pad:South",
@@ -171,6 +179,9 @@ impl Rng {
 pub enum Menu {
     Controller,
     Keys,
+    /// The controller menu with Classic's controls beside Jedi Academy's,
+    /// and its switch of the two (`control_sets`).
+    Modes,
 }
 
 impl Menu {
@@ -178,6 +189,7 @@ impl Menu {
         match name {
             "controller" => Some(Menu::Controller),
             "keys" => Some(Menu::Keys),
+            "modes" => Some(Menu::Modes),
             _ => None,
         }
     }
@@ -202,6 +214,13 @@ struct Run<'a> {
     /// How many times the menu was left, and how many settings were set.
     left: usize,
     set: BTreeMap<String, usize>,
+    /// The mods' controls, and the sets the menu switches between
+    /// (`Menu::Modes`): neither on the other menus.
+    inputs: session::mod_hooks::ModInputs,
+    sets: Vec<ui::vm::PadSet>,
+    /// The bindings of each set of controls but the one in use, as they were
+    /// after the last step, with the one in use then.
+    kept: (String, BTreeMap<String, String>),
 }
 
 impl Run<'_> {
@@ -209,27 +228,43 @@ impl Run<'_> {
     /// brings it (`Settings::shown`).
     fn show(&mut self) {
         let settings = &self.settings;
+        let (inputs, sets) = (&self.inputs, &self.sets);
         let vm = self.staged.vm_mut();
+        vm.pad_sets.clone_from(sets);
+        vm.pad_set_view = settings.pad_set_view().to_string();
         vm.settings = settings.values_shown();
         vm.keys = settings.rows();
-        vm.pad_keys = settings.pad_rows();
+        vm.pad_keys = settings.pad_rows_with_mods(inputs);
         vm.pad_matched = settings.pad_preset_names();
         vm.pad_preset = settings.pad_preset_name();
         vm.pad_base = settings.pad_base_name();
-        vm.pad_customs = settings.pad_custom_rows();
+        settings.show_presets(vm, inputs);
         vm.pad_custom_names = settings.pad_custom_names();
         vm.pad_unsaved = settings.pad_unsaved();
-        vm.pad_pending = settings.pad_pending();
         // The last save, for the tabs' note, and the page the Layout tab
         // shows, which the Bindings tab follows.
         (vm.pad_saved, vm.pad_page) = settings.pad_saved();
-        vm.pad_unapplied = settings.pad_unapplied();
         vm.gun_view = settings.gun_view();
-        if vm.pad_presets.is_empty() {
-            vm.pad_presets = kjk_game::settings::pad_preset_rows();
+        (vm.key_defaults, vm.mouse_defaults) = settings.keys_defaults();
+    }
+
+    /// The bindings in use made those of the set of controls shown, as the
+    /// game makes them (`settings::follow_pad_set`): the menu's pick while it
+    /// is open, else the mode's.
+    fn follow(&mut self) {
+        if self.menu != Menu::Modes {
+            return;
         }
-        if vm.key_defaults.is_empty() {
-            (vm.key_defaults, vm.mouse_defaults) = kjk_game::settings::Settings::keys_defaults();
+        let view = self.settings.pad_set_view().to_string();
+        let binds = self.sets.iter().any(|set| set.id == view && set.binds);
+        let want = if self.in_menu() && binds {
+            view
+        } else {
+            self.staged.vm().pad_set.clone()
+        };
+        self.settings.note_pad_sets(&self.sets);
+        if want != self.settings.pad_set() {
+            self.settings.apply("pad_set", &want);
         }
     }
 
@@ -285,6 +320,7 @@ impl Run<'_> {
                 Intent::Setting(key, value) => {
                     *self.set.entry(key.clone()).or_default() += 1;
                     self.settings.apply(&key, &value);
+                    self.follow();
                     self.show();
                 }
                 Intent::Sound(_) | Intent::Remember(_) => {}
@@ -306,7 +342,7 @@ impl Run<'_> {
         }
         if self.staged.stack().top().map(|screen| screen.0) == Some(GAMEPLAY) {
             self.staged.stack_mut().0.press(match self.menu {
-                Menu::Controller => OPEN_CONTROLLER,
+                Menu::Controller | Menu::Modes => OPEN_CONTROLLER,
                 Menu::Keys => OPEN_KEYS,
             });
             let quiet = self.input(Vec::new(), 0.016);
@@ -425,6 +461,7 @@ impl Run<'_> {
     /// random steps describe themselves: `open`, `press TAG`,
     /// `key NAME [MS]`, `wait MS`, `click X Y`, `point X Y`, `wheel N`,
     /// `row LIST N`, `raw NAME`, `size WxH`, `set KEY VALUE`, `type TEXT`
+    /// `time N` (N quiet frames timed), `mode SET` (the combat mode in force),
     /// (letters typed), `pad KIND` (`xbox`, `playstation`), `keys` (the keys played
     /// with) or `focus` (the
     /// top screen and its focus printed).
@@ -493,6 +530,32 @@ impl Run<'_> {
                     width.parse().unwrap_or(1920),
                     height.parse().unwrap_or(1080),
                 );
+                self.input(Vec::new(), 0.016)
+            }
+            ["time", frames] => {
+                // How long a frame takes with nothing pressed, the fastest
+                // and the middle one.
+                let mut took: Vec<f32> = Vec::new();
+                for _ in 0..frames.parse().unwrap_or(60) {
+                    let quiet = self.input(Vec::new(), 0.016);
+                    let from = std::time::Instant::now();
+                    self.frame(&quiet);
+                    took.push(from.elapsed().as_secs_f32() * 1000.0);
+                }
+                took.sort_by(f32::total_cmp);
+                outln!(
+                    "  {}: fastest {:.2} ms, middle {:.2} ms",
+                    self.staged.stack().top().map_or("", |screen| screen.0),
+                    took[0],
+                    took[took.len() / 2]
+                );
+                return Ok(());
+            }
+            ["mode", set] => {
+                // The combat mode in force, by its set of controls.
+                self.staged.vm_mut().pad_set = (*set).to_string();
+                self.settings.apply("pad_set", set);
+                self.show();
                 self.input(Vec::new(), 0.016)
             }
             ["shot", name] => {
@@ -619,8 +682,48 @@ impl Run<'_> {
             })
     }
 
+    /// The rules of the sets of controls (`Menu::Modes`): the bindings in
+    /// use are those of the set shown, only a switch of set changes the
+    /// other set's, and nothing is put on a button the mode has.
+    fn check_sets(&mut self, when: &str) {
+        if self.menu != Menu::Modes {
+            return;
+        }
+        let vm = self.staged.vm();
+        let live = self.settings.pad_set().to_string();
+        if let Some(set) = ui::screens::control_sets::shown(vm)
+            && self.in_menu()
+            && set.id != live
+        {
+            self.breaks
+                .push(format!("{when}: {} shown with {live}'s bindings", set.id));
+        }
+        let kept: BTreeMap<String, String> = (self.settings.values().iter())
+            .filter(|(name, _)| name.starts_with("padset:"))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        if live == self.kept.0 && kept != self.kept.1 {
+            self.breaks
+                .push(format!("{when}: another set's bindings changed"));
+        }
+        self.kept = (live, kept);
+        // The drawing never names an action the set leaves out.
+        let vm = self.staged.vm();
+        let Some(set) = ui::screens::control_sets::shown(vm) else {
+            return;
+        };
+        let acting = ui::screens::control_sets::acting(vm, vm.pad_keys.clone());
+        if let Some(row) = acting.iter().find(|row| set.off.contains(&row.action)) {
+            self.breaks.push(format!(
+                "{when}: {} acts, left out of {}",
+                row.action, set.id
+            ));
+        }
+    }
+
     /// The rules that hold after every step.
     fn check(&mut self, when: &str) {
+        self.check_sets(when);
         let screens = self.screens();
         let top = screens.last().copied().unwrap_or("closed");
         *self.tops.entry(top.to_string()).or_default() += 1;
@@ -629,22 +732,31 @@ impl Run<'_> {
         // The stack: the gameplay page, one of the menu's tabs, and over
         // it only the boxes that tab opens, each over what opens it.
         let tabs: &[&str] = match self.menu {
-            Menu::Controller => &[pad_menu::LAYOUT, pad_menu::BINDINGS, pad_menu::SETTINGS],
+            Menu::Controller | Menu::Modes => {
+                &[pad_menu::LAYOUT, pad_menu::BINDINGS, pad_menu::SETTINGS]
+            }
             Menu::Keys => &[KEYMAP],
         };
         let allowed = match screens.as_slice() {
             [] | [GAMEPLAY] => true,
             [GAMEPLAY, tab, over @ ..] if tabs.contains(tab) => match over {
                 [] => true,
-                [KEY_ENTRY] | [DISCARD] => [pad_menu::BINDINGS, KEYMAP].contains(tab),
+                [KEY_ENTRY] => [pad_menu::BINDINGS, KEYMAP].contains(tab),
                 [AIM_ASSIST, ..] => *tab == pad_menu::SETTINGS,
                 [pad_presets::CONFIRM] => {
                     [pad_menu::LAYOUT, pad_menu::BINDINGS, KEYMAP].contains(tab)
                 }
-                [pad_presets::RENAME] => *tab == pad_menu::LAYOUT,
-                [pad_unsaved::SAVE_AS] => self.menu == Menu::Controller,
-                [pad_unsaved::SAVE_AS, pad_presets::CONFIRM] => true,
-                [pad_unsaved::PENDING] | [pad_unsaved::UNAPPLIED] => true,
+                // A name for a preset, a button already taken, and which of
+                // an action's buttons to change.
+                [
+                    pad_presets::RENAME
+                    | ui::screens::bind_more::ASK
+                    | ui::screens::bind_more::CHOOSE,
+                ] => [pad_menu::LAYOUT, pad_menu::BINDINGS].contains(tab),
+                [KEY_ENTRY, ui::screens::bind_more::ASK] => *tab == pad_menu::BINDINGS,
+                [pad_unsaved::REPLACE_YOURS] => {
+                    [pad_menu::LAYOUT, pad_menu::BINDINGS].contains(tab)
+                }
                 _ => false,
             },
             _ => false,
@@ -652,22 +764,26 @@ impl Run<'_> {
         if !allowed {
             self.breaks.push(format!("{when}: stack {screens:?}"));
         }
-        // The box that saves the bindings is only over bindings that
-        // match no preset. The menu may be left with those, by the box's
-        // row that saves nothing.
-        if top == pad_unsaved::SAVE_AS
-            && !self.staged.vm().pad_preset.is_empty()
-            && self.staged.vm().pad_pending.is_none()
-        {
-            self.breaks.push(format!(
-                "{when}: asked to save bindings that match {}",
-                self.staged.vm().pad_preset
-            ));
+        // The question about Custom bindings kept aside opens only while
+        // there are some.
+        if top == pad_unsaved::REPLACE_YOURS && self.staged.vm().pad_yours.is_none() {
+            self.breaks
+                .push(format!("{when}: asked to replace no Custom bindings"));
         }
         // A built-in preset is never changed, and the page marked as
         // modified is the page of the preset the bindings come from.
         let vm = self.staged.vm();
-        if vm.pad_presets != kjk_game::settings::pad_preset_rows() {
+        let own = |rows: &[ui::vm::KeyRow]| -> Vec<ui::vm::KeyRow> {
+            (rows.iter().take_while(|row| !row.action.is_empty()))
+                .cloned()
+                .collect()
+        };
+        if (vm.pad_presets.iter().map(|(_, rows)| own(rows))).ne((self
+            .settings
+            .preset_rows()
+            .iter())
+        .map(|(_, rows)| own(rows)))
+        {
             self.breaks
                 .push(format!("{when}: a built-in preset changed"));
         }
@@ -676,9 +792,7 @@ impl Run<'_> {
             let marked = name.ends_with(ui::screens::key_mapping::MODIFIED_MARK);
             let title = ui::screens::key_mapping::preset_title(vm, &vm.pad_base);
             let own = title.is_some_and(|title| name.starts_with(&title));
-            // A page with edits not yet saved is marked so too, whatever
-            // the bindings match.
-            if marked && vm.pad_pending.is_none() && (!vm.pad_preset.is_empty() || !own) {
+            if marked && (!vm.pad_preset.is_empty() || !own) {
                 self.breaks.push(format!(
                     "{when}: {name:?} while the bindings match {:?} and come from {:?}",
                     vm.pad_preset, vm.pad_base
@@ -727,6 +841,14 @@ impl Run<'_> {
         }
         if top == pad_menu::LAYOUT {
             let title = self.text("LBL_NAME");
+            // The Custom bindings' page, in use or kept aside, and the
+            // dropdown's heading while it is open: no preset's.
+            let custom = ui::screens::key_mapping::preset_title(
+                self.staged.vm(),
+                ui::screens::key_mapping::PAD_YOURS,
+            )
+            .is_some_and(|own| own == title);
+            let listing = title == ui::screens::section_filter::PRESET_HEADING;
             // The modified page shows the bindings in use over its preset,
             // with Revert where Delete is.
             let modified = title.ends_with(ui::screens::key_mapping::MODIFIED_MARK);
@@ -736,14 +858,37 @@ impl Run<'_> {
                 .trim_end()
                 .to_string();
             let empty = title.ends_with("(empty)");
-            let slot = slot_of(self.staged.vm(), &page);
+            let slot = slot_of(self.staged.vm(), &page).filter(|_| !empty);
+            // An empty slot's page has the name a preset saved next gets
+            // (`next_name`), which no saved one has.
+            if empty
+                && (1..=PAD_CUSTOM_MAX).any(|number| {
+                    saved[number - 1]
+                        && ui::screens::key_mapping::custom_title(self.staged.vm(), number) == page
+                })
+            {
+                self.breaks
+                    .push(format!("{when}: {title:?}, the name of a saved preset"));
+            }
             // A name the player gave a preset that another page has too says
             // nothing about which page this is.
-            let ambiguous = slot.is_none()
-                && (1..=PAD_CUSTOM_MAX).any(|number| {
-                    ui::screens::key_mapping::custom_title(self.staged.vm(), number) == page
-                        || ui::screens::key_mapping::slot_name(number) == page
-                });
+            let ambiguous = custom
+                || listing
+                || title.ends_with("...")
+                || slot.is_none()
+                    && (1..=PAD_CUSTOM_MAX).any(|number| {
+                        ui::screens::key_mapping::custom_title(self.staged.vm(), number) == page
+                            || ui::screens::key_mapping::slot_name(number) == page
+                    });
+            if custom
+                && self.settings.pad_preset_name().is_empty()
+                && (self.text("LBL_USE") != "Active"
+                    || self.staged.stack().hidden("LBL_USE", self.staged.vm()))
+                && self.text("LBL_USE").is_empty()
+            {
+                self.breaks
+                    .push(format!("{when}: Custom bindings in use, not said so"));
+            }
             if title.is_empty() {
                 self.breaks.push(format!("{when}: a page with no name"));
             }
@@ -768,13 +913,13 @@ impl Run<'_> {
             }
             let used = self.text("LBL_USE");
             let marked =
-                !self.staged.stack().hidden("LBL_USE", self.staged.vm()) && used == "In use";
+                !self.staged.stack().hidden("LBL_USE", self.staged.vm()) && used == "Active";
             let matched: Vec<String> = (self.settings.pad_preset_names().iter())
                 .filter_map(|name| ui::screens::key_mapping::preset_title(self.staged.vm(), name))
                 .collect();
             // A note about an edit stands in the marker's place for a moment.
-            let noted = !used.is_empty() && used != "In use";
-            let live = modified && self.staged.vm().pad_pending.is_none();
+            let noted = !used.is_empty() && used != "Active";
+            let live = modified;
             if !noted && !ambiguous && marked != (live || (matched.contains(&page) && !empty)) {
                 self.breaks.push(format!(
                     "{when}: {title:?} marked in use {marked}, the bindings match {matched:?}"
@@ -789,6 +934,10 @@ impl Run<'_> {
                 .stack()
                 .hidden(pad_presets::BOX, self.staged.vm());
             let focus = self.staged.stack().focused().unwrap_or("").to_string();
+            if focus == pad_presets::NAME_BOX && self.staged.vm().pad_playing {
+                self.breaks
+                    .push(format!("{when}: a pad's focus is on the preset's name"));
+            }
             if panel
                 && ![
                     pad_presets::SLOTS,
@@ -827,15 +976,24 @@ impl Run<'_> {
         if top == pad_menu::BINDINGS || top == KEYMAP {
             let rows = self.rows("LST_EventList");
             let device = if top == KEYMAP {
-                &self.staged.vm().keys
+                self.staged.vm().keys.as_slice()
             } else {
-                &self.staged.vm().pad_keys
+                // The page the list shows: a preset's browsed, else those in
+                // use.
+                ui::screens::key_mapping::pad_rows(self.staged.vm())
             };
             let listing = top == pad_menu::BINDINGS || !rows.is_empty();
             // The headings are left out: Party is a heading and an action.
             let shown: Vec<String> = (self.rows_shown("LST_EventList").iter())
                 .filter(|row| !row.starts_with("# "))
                 .filter_map(|row| row.split_once(" | ").map(|(label, _)| label.to_string()))
+                .collect();
+            let vm = self.staged.vm();
+            let device: Vec<&ui::vm::KeyRow> = (device.iter())
+                .filter(|row| top == KEYMAP || ui::screens::control_sets::shows(vm, row))
+                // The "Guns" view names some actions as a gun's, and has no
+                // mod's.
+                .filter(|_| !vm.gun_view || top == KEYMAP)
                 .collect();
             for row in device.iter().filter(|row| !row.action.is_empty()) {
                 let times = shown.iter().filter(|shown| **shown == row.label).count();
@@ -869,8 +1027,10 @@ impl Run<'_> {
 
     /// The settings read back from their file are the settings in use.
     fn check_file(&mut self, when: &str) {
-        let loaded = Settings::load_from(Some(self.path.clone()));
+        let mut loaded = Settings::load_from(Some(self.path.clone()));
+        loaded.note_pad_sets(&self.sets);
         let same = loaded.pad_rows() == self.settings.pad_rows()
+            && loaded.pad_set() == self.settings.pad_set()
             && loaded.pad_custom_rows() == self.settings.pad_custom_rows()
             && loaded.pad_preset_name() == self.settings.pad_preset_name()
             && loaded.pad_base_name() == self.settings.pad_base_name()
@@ -888,11 +1048,264 @@ impl Run<'_> {
     }
 }
 
+/// The built-in combat modes by their titles.
+fn titles() -> Vec<ui::vm::CombatModeView> {
+    (crate::builtin_combat_modes().entries().iter())
+        .map(|entry| ui::vm::CombatModeView {
+            mod_id: entry.description().id.clone(),
+            title: entry.description().title.clone(),
+        })
+        .collect()
+}
+
+/// Adds to `inputs` a mod's combat mode with controls of its own: actions on
+/// several buttons, on others with a gun, on a hold and on the chord modifier,
+/// names, sections and a preset, built on the game's controls.
+fn add_modded(inputs: &mut session::mod_hooks::ModInputs) {
+    use session::mod_hooks::{ResolvedControlSet, ResolvedModInput, ResolvedModInputKind};
+    let index = 900;
+    let pairs = |given: &[(&str, &str)]| -> Vec<(String, String)> {
+        (given.iter())
+            .map(|(name, on)| (name.to_string(), on.to_string()))
+            .collect()
+    };
+    inputs.entries.extend(
+        [
+            (
+                "fire",
+                "Fire the forward laser cannons",
+                Some("RT, A"),
+                Some("LB+RB"),
+            ),
+            ("boost", "Boost", Some("LT"), None),
+            (
+                "shield",
+                "Raise the deflector shields",
+                Some("X:Hold, LB+A"),
+                Some("RS"),
+            ),
+            ("scan", "Scan", None, None),
+        ]
+        .into_iter()
+        .zip(40..)
+        .map(|((id, name, on, guns), bit)| ResolvedModInput {
+            mod_id: MODDED.into(),
+            mod_name: "Test Starship".into(),
+            mod_index: index,
+            input_id: id.into(),
+            setting_key: format!("modkey.{MODDED}.{id}"),
+            name: name.into(),
+            default_key: None,
+            default_gamepad: on.map(String::from),
+            default_gamepad_guns: guns.map(String::from),
+            kind: ResolvedModInputKind::Held { bit },
+        }),
+    );
+    inputs.sim_modes.push(sim::hooks::SimModeSpec {
+        mod_index: index,
+        switchable: true,
+        caps: sim::hooks::ModeCaps::NONE,
+        ground_nav: false,
+    });
+    inputs.control_sets.push(ResolvedControlSet {
+        mod_id: MODDED.into(),
+        name: "Starship".into(),
+        leaves_out: record::LeavesOut::These(vec!["jump".into(), "wheel".into()]),
+        guns: Some(true),
+        gamepad: pairs(&[("map", "LB+Y"), ("view", "none")]),
+        gamepad_guns: pairs(&[("aim", "LB+LT")]),
+        names: pairs(&[
+            ("map", "Star chart"),
+            ("any_weapon", "Pilot"),
+            ("guns", "Turret"),
+        ]),
+        presets: vec![record::ControlPreset {
+            name: "Left-handed".into(),
+            about: vec!["Fire on the left.".into()],
+            gamepad: pairs(&[("fire", "LT, B"), ("boost", "RT")]),
+            gamepad_guns: pairs(&[("fire", "none"), ("boost", "RS")]),
+        }],
+        sections: vec![record::ControlSection {
+            name: "Flight".into(),
+            controls: vec!["boost".into(), "map".into(), "fire".into()],
+        }],
+        shorter: vec![
+            ("Starship".into(), vec!["Ship".into()]),
+            ("Star chart".into(), vec!["Chart".into()]),
+            (
+                "Raise the deflector shields".into(),
+                vec!["Raise shields".into(), "Shields".into()],
+            ),
+            (
+                "Fire the forward laser cannons".into(),
+                vec!["Fire cannons".into(), "Fire".into()],
+            ),
+            ("Turret".into(), vec!["Gun".into()]),
+        ],
+        ..Default::default()
+    });
+}
+
+/// The mod of `add_modded`.
+const MODDED: &str = "test.starship";
+
+/// `game` by its key, with its Gameplay options open in a window of `pixels`.
+fn staged(
+    discovery: &Discovery,
+    game: &str,
+    pixels: (u32, u32),
+) -> Result<(Game, Staged), std::process::ExitCode> {
+    let Some(game) = Game::from_key(game) else {
+        eprintln!("{game}: use k1 or tsl");
+        return Err(std::process::ExitCode::from(2));
+    };
+    let scene = Scene {
+        game,
+        screen: GAMEPLAY.into(),
+        steps: Vec::new(),
+        error: None,
+        capture: None,
+    };
+    let size = ui::catalogue::Size {
+        name: "pads",
+        pixels,
+        factor: 1.0,
+    };
+    let staged = Staged::open(discovery, scene, size).map_err(|error| {
+        eprintln!("{error}");
+        std::process::ExitCode::FAILURE
+    })?;
+    Ok((game, staged))
+}
+
 /// The gameplay options page opened alone, where the menus are opened from.
 fn open_gameplay(staged: &mut Staged) {
     let (stack, vm) = staged.stack_mut();
     stack.clear();
     stack.open(GAMEPLAY, vm);
+}
+
+/// `kjk gui monkey --menu sizes`: how large the Layout tab writes its words, of
+/// their font's own size, on every controller, in each mode's built-in presets
+/// and Old Controls, and in a mod's mode with shorter names (`add_modded`), at
+/// each of `SIZES_MEASURED`, with the game's own font. A
+/// line a preset and a window, a number a controller, with `*` where the
+/// controller does not stand in the middle and how many lines there are.
+/// It fails where any is under their own size at 1280x720.
+pub fn layout_sizes(discovery: &Discovery, game: &str) -> std::process::ExitCode {
+    use ui::components::pad_diagram;
+    const SIZES_MEASURED: [(u32, u32); 4] = [(1280, 720), (1280, 800), (1920, 1080), (800, 600)];
+    let (game, mut staged) = match staged(discovery, game, (1280, 720)) {
+        Ok(opened) => opened,
+        Err(code) => return code,
+    };
+    let mut inputs = session::mod_hooks::ModInputs::default();
+    inputs.merge_combat_modes(&crate::builtin_combat_modes(), game == Game::Kotor2);
+    add_modded(&mut inputs);
+    let sets = kjk_game::combat_modes::builtin_pad_sets(&inputs, &titles());
+    let path = std::env::temp_dir().join(format!("kjk-pad-sizes-{}.json", std::process::id()));
+    let kinds = ui::icons::Kind::ALL;
+    let mut small = 0;
+    outln!(
+        "{:44} {}",
+        "",
+        kinds.map(|kind| format!("{:>12}", kind.key())).join("")
+    );
+    for (width, height) in SIZES_MEASURED {
+        for set in &sets {
+            let own = (1..=set.presets.len()).map(ui::screens::key_mapping::set_preset_name);
+            let presets: Vec<String> = ["default", "lt_block", "old"]
+                .map(String::from)
+                .into_iter()
+                .filter(|preset| preset != "lt_block" || set.defaults.is_empty())
+                .chain(own)
+                .collect();
+            for preset in presets {
+                // Old Controls are those of a player of main's layout.
+                let _ = std::fs::write(&path, r#"{"keys.layout":"15"}"#);
+                let mut settings = Settings::load_from(Some(path.clone()));
+                settings.note_pad_sets(&sets);
+                settings.apply("pad_set", &set.id);
+                if preset == "old" {
+                    settings.apply(pad_menu::USE_OLD, "");
+                } else {
+                    settings.apply("pad.preset", &preset);
+                }
+                let mut run = Run {
+                    staged: &mut staged,
+                    shots: PathBuf::new(),
+                    settings,
+                    path: path.clone(),
+                    menu: Menu::Modes,
+                    window: (1280.0, 720.0),
+                    pointer: [0.0; 2],
+                    log: Vec::new(),
+                    breaks: Vec::new(),
+                    refusals: BTreeMap::new(),
+                    unhandled: BTreeMap::new(),
+                    tops: BTreeMap::new(),
+                    focuses: BTreeMap::new(),
+                    left: 0,
+                    set: BTreeMap::new(),
+                    inputs: inputs.clone(),
+                    sets: sets.clone(),
+                    kept: Default::default(),
+                };
+                run.resize(width, height);
+                run.staged.vm_mut().pad_set.clone_from(&set.id);
+                run.show();
+                let mut cells = String::new();
+                let mut title = preset.clone();
+                for kind in kinds {
+                    let vm = run.staged.vm_mut();
+                    vm.pad_playing = true;
+                    vm.pad_kind = kind.key().to_string();
+                    vm.pad_names = (kjk_game::pad::PadKind::ALL.into_iter())
+                        .find(|pad| pad.key() == kind.key())
+                        .map_or_else(Vec::new, |pad| pad.names());
+                    let (stack, vm) = run.staged.stack_mut();
+                    stack.clear();
+                    stack.open(pad_presets::NAME, vm);
+                    let _ = pad_diagram::take_plans();
+                    let quiet = run.input(Vec::new(), 0.016);
+                    for _ in 0..3 {
+                        run.frame(&quiet);
+                    }
+                    title = run.text("LBL_NAME");
+                    let cell = pad_diagram::take_plans().pop().map_or_else(
+                        || "none".to_string(),
+                        |plan| {
+                            let area = (run.staged.stack().extent_of("PAD_DIAGRAM"))
+                                .map_or(0.0, |area| area.left as f32 + area.width as f32 / 2.0);
+                            let aside = (plan.pad[0] + plan.pad[2] / 2.0 - area).abs() > 2.0;
+                            if height == 720 && plan.size < 0.999 {
+                                small += 1;
+                            }
+                            let lines: usize =
+                                plan.labels.iter().map(|label| label.lines.len()).sum();
+                            format!(
+                                "{:.0}%{}/{lines}",
+                                plan.size * 100.0,
+                                if aside { "*" } else { "" }
+                            )
+                        },
+                    );
+                    cells.push_str(&format!("{cell:>12}"));
+                }
+                outln!(
+                    "{:44} {cells}",
+                    format!("{width}x{height} {}: {title}", set.name)
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    outln!("{small} drawings under 100% at 1280x720");
+    if small == 0 {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
 }
 
 /// `seeds` runs from `first`, of `steps` steps each, on `game`.
@@ -904,28 +1317,9 @@ pub fn monkey(
     seeds: u64,
     steps: usize,
 ) -> std::process::ExitCode {
-    let Some(game) = Game::from_key(game) else {
-        eprintln!("{game}: use k1 or tsl");
-        return std::process::ExitCode::from(2);
-    };
-    let scene = Scene {
-        game,
-        screen: GAMEPLAY.into(),
-        steps: Vec::new(),
-        error: None,
-        capture: None,
-    };
-    let size = ui::catalogue::Size {
-        name: "monkey",
-        pixels: (1920, 1080),
-        factor: 1.0,
-    };
-    let mut staged = match Staged::open(discovery, scene, size) {
-        Ok(staged) => staged,
-        Err(error) => {
-            eprintln!("{error}");
-            return std::process::ExitCode::FAILURE;
-        }
+    let (game, mut staged) = match staged(discovery, game, (1920, 1080)) {
+        Ok(opened) => opened,
+        Err(code) => return code,
     };
     let base = staged.vm().clone();
     let folder = std::env::temp_dir().join(format!("kjk-pad-monkey-{}", std::process::id()));
@@ -964,11 +1358,41 @@ pub fn monkey(
             focuses: BTreeMap::new(),
             left: 0,
             set: BTreeMap::new(),
+            inputs: session::mod_hooks::ModInputs::default(),
+            sets: Vec::new(),
+            kept: Default::default(),
         };
         *run.staged.vm_mut() = base.clone();
         run.staged.vm_mut().pad_playing = seed % 3 != 0;
         run.staged.stack_mut().0.clear();
         run.resize(1920, 1080);
+        if menu == Menu::Modes {
+            run.inputs
+                .merge_combat_modes(&crate::builtin_combat_modes(), game == Game::Kotor2);
+            add_modded(&mut run.inputs);
+            run.sets = kjk_game::combat_modes::builtin_pad_sets(&run.inputs, &titles());
+            // A third of the runs each in Classic, Jedi Academy's and a mod's.
+            let classic = (run.sets.iter())
+                .find(|set| !set.defaults.is_empty() && set.id != MODDED)
+                .map_or_else(String::new, |set| set.id.clone());
+            assert!(
+                !classic.is_empty(),
+                "no built-in mode gives KOTOR's controls"
+            );
+            run.staged.vm_mut().pad_set = match seed / 3 % 3 {
+                0 => classic,
+                1 => "ja".into(),
+                _ => MODDED.into(),
+            };
+            let set = run.staged.vm().pad_set.clone();
+            run.settings.note_pad_sets(&run.sets);
+            run.settings.apply("pad_set", &set);
+            run.kept.0 = set;
+            run.kept.1 = (run.settings.values().iter())
+                .filter(|(name, _)| name.starts_with("padset:"))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+        }
         run.show();
         let mut first_break = None;
         let script: Option<Vec<String>> = replayed.as_ref().map(|steps| {
@@ -1116,7 +1540,11 @@ fn slot_of(vm: &ui::vm::ViewModel, page: &str) -> Option<usize> {
     let slots: Vec<usize> = (1..=PAD_CUSTOM_MAX)
         .filter(|number| named(*number))
         .collect();
-    let built_in = (PAD_PRESETS.iter()).any(|(_, shown)| builtin_title(vm, shown) == page);
+    let own = (vm.pad_sets.iter()).flat_map(|set| &set.presets);
+    let built_in = (PAD_PRESETS.iter().map(|(_, shown)| *shown))
+        .chain(own.map(|preset| preset.title.as_str()))
+        .any(|shown| builtin_title(vm, shown) == page)
+        || ui::screens::key_mapping::preset_title(vm, PAD_PRESETS[0].0).as_deref() == Some(page);
     match slots.as_slice() {
         [number] if !built_in => Some(*number),
         _ => None,

@@ -856,7 +856,7 @@ fn requests_keys(
 /// its answers' keys would answer (`pad::Asked`): the host's request card
 /// is up and nothing keeps the answer waiting (`Snapshot::request_wait`).
 /// While one does, the answers' chords win on their buttons over what
-/// comes through the block.
+/// comes through the block. A ready check on is noted too.
 fn note_asked(
     (presented, authority): (Res<PresentedSnapshot>, Option<Res<AuthoritySnapshot>>),
     own: Option<Res<OwnSeat>>,
@@ -866,10 +866,13 @@ fn note_asked(
         return;
     };
     let snapshot = authority_or_presented(authority.as_deref(), &presented);
-    let now = own.is_some_and(|own| !asking(snapshot, own.0).is_empty())
-        && snapshot.request_wait().is_none();
-    if asked.0 != now {
-        asked.0 = now;
+    let now = crate::pad::Asked {
+        request: own.is_some_and(|own| !asking(snapshot, own.0).is_empty())
+            && snapshot.request_wait().is_none(),
+        ready: snapshot.ready.is_some(),
+    };
+    if *asked != now {
+        *asked = now;
     }
 }
 

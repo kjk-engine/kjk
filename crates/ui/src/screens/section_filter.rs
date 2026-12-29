@@ -37,11 +37,16 @@ use crate::vm::ViewModel;
 
 /// The filter's box, and its dropdown.
 pub const BOX: &str = "LST_SECTION";
+/// The filter's box and its arrows, which a pad works by Y and the triggers and
+/// its cursor passes by.
+pub const STEPPED: [&str; 3] = [BOX, PREV_ARROW, NEXT_ARROW];
 pub const DROP: &str = "LST_SECTIONS";
 /// The dark fill under the dropdown, which hides the list under it.
 pub const FILL: &str = "LBL_SECTIONS_FILL";
-/// The fill's colour.
-const FILL_COLOUR: [f32; 3] = [0.0, 0.02, 0.04];
+/// The fill's colour, and its box's while it is open: the game's own
+/// list ground (measured, 0 22 34), so that an open dropdown looks as the
+/// game's lists do, its lit row with their dark band.
+const FILL_COLOUR: [f32; 3] = [0.0, 22.0 / 255.0, 34.0 / 255.0];
 /// The box's words before the section's name.
 pub const SECTION: &str = "Section: ";
 /// The hints' words for Y and for the triggers.
@@ -75,21 +80,47 @@ const FLASH_ALPHA: f32 = 0.28;
 const DIM_ARROW: f32 = 0.3;
 
 /// How long a pager's side stays lit after a step, in seconds.
-pub const PRESS_SECONDS: f32 = 0.18;
+pub const PRESS_SECONDS: f32 = 0.24;
 
 /// A pager's side lit as it is pressed: the arrow and the trigger's
-/// picture of the side that stepped, in the highlight colour and a
-/// little larger, easing back over `PRESS_SECONDS` (`paint::PRESSED`).
-/// Only a step that moves lights it; a press again starts it over.
+/// picture of the side that stepped, in its light (`paint::press_light`) and a little larger, easing back
+/// over `PRESS_SECONDS` (`paint::PRESSED`).
+/// Only a step that moves lights it; a press again starts it over. A button
+/// with a picture of its own beside a box lights so too (`Pressed::note`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Pressed {
-    /// The side (on, the next), and how long it has been lit.
-    side: Option<(bool, f32)>,
+pub struct Pressed<K = bool> {
+    /// The side (on, the next), or the button, and how long it has been lit.
+    side: Option<(K, f32)>,
 }
 
-impl Pressed {
+/// The pad's buttons with a picture beside what they work in the controller
+/// menu: the guns' switch, the sections, the presets and the modes.
+const PICTURED: [&str; 4] = ["West", BUTTON, "Select", super::control_sets::BUTTON];
+
+impl Pressed<&'static str> {
+    /// The raw press `key`: a pictured button's lights it.
+    pub fn note(&mut self, key: &str) {
+        let button = key.strip_prefix("Pad:");
+        if let Some(button) = PICTURED.into_iter().find(|own| Some(*own) == button) {
+            self.start(button);
+        }
+    }
+
+    /// `state` with the picture of the button just pressed lit, where it is a
+    /// box's of one row (`Row::badge`).
+    pub fn light(&self, state: &mut ControlState, vm: &ViewModel) {
+        if let Some((button, _)) = self.side
+            && let Some([row]) = state.list.as_mut().map(|list| list.rows.as_mut_slice())
+            && row.badge == Some(crate::icons::pad_texture(&vm.pad_kind, button))
+        {
+            row.badge_lit = self.share(button);
+        }
+    }
+}
+
+impl<K: Copy + PartialEq> Pressed<K> {
     /// A step that moved, to the next (`on`) or back.
-    pub fn start(&mut self, on: bool) {
+    pub fn start(&mut self, on: K) {
         self.side = Some((on, 0.0));
     }
 
@@ -101,17 +132,25 @@ impl Pressed {
         }
     }
 
-    /// How lit the side is now: 1 as it is pressed, easing to 0.
-    pub fn share(&self, on: bool) -> f32 {
+    /// Whether no side is lit.
+    pub fn still(&self) -> bool {
+        self.side.is_none()
+    }
+
+    /// How lit the side is now: 1 as it is pressed and for a quarter of its
+    /// time, then easing to 0.
+    pub fn share(&self, on: K) -> f32 {
         match self.side {
             Some((side, lit)) if side == on => {
-                let left = 1.0 - (lit / PRESS_SECONDS).clamp(0.0, 1.0);
+                let left = ((1.0 - lit / PRESS_SECONDS) * 4.0 / 3.0).clamp(0.0, 1.0);
                 left * left * (3.0 - 2.0 * left)
             }
             _ => 0.0,
         }
     }
+}
 
+impl Pressed {
     /// A control's values for the side `on` (`ControlState::values`).
     pub fn values(&self, on: bool) -> Vec<(&'static str, f32)> {
         let share = self.share(on);
@@ -135,15 +174,13 @@ pub struct Section {
 /// The filter's state on a screen.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
-    /// The dropdown is open.
-    pub open: bool,
+    /// The dropdown: whether it is open, and its cursor as it opens.
+    pub drop: Dropdown,
     /// The row at the list's top, as last told (`Screen::list_scrolled`).
     top: usize,
     /// A jump waiting for the stack: the row to show at the top, and the
     /// cursor's.
     jump: Option<(usize, usize)>,
-    /// The dropdown's row to put the cursor on as it opens.
-    start: Option<usize>,
     /// The list's tag, which is focused again as the dropdown closes.
     pub back_to: Option<&'static str>,
     /// The list's cursor's row, as last told.
@@ -175,6 +212,11 @@ impl Filter {
             let lit = lit + dt.max(0.0);
             self.flash = (lit < FLASH_SECONDS).then_some((heading, lit));
         }
+    }
+
+    /// Whether nothing is lit, and no jump waits.
+    pub fn still(&self) -> bool {
+        self.pressed.still() && self.flash.is_none() && self.jump.is_none()
     }
 
     /// The heading lit after a jump, and its opacity now: full as the
@@ -239,22 +281,20 @@ impl Filter {
 
     /// Opens the dropdown, its cursor on the section shown, or closes it.
     pub fn toggle(&mut self, sections: &[Section]) {
-        self.open = !self.open && !sections.is_empty();
-        self.start = self.open.then(|| self.current(sections));
+        let start = (!sections.is_empty()).then(|| self.current(sections));
+        self.drop.toggle(start);
     }
 
     /// A row of the dropdown chosen: the list jumps there, and the
     /// dropdown closes.
     pub fn chose(&mut self, at: usize, sections: &[Section]) {
         self.jump(at, sections);
-        self.open = false;
-        self.start = None;
+        self.drop.close();
     }
 
     /// Closes the dropdown; false where it was not open.
     pub fn close(&mut self) -> bool {
-        self.start = None;
-        std::mem::replace(&mut self.open, false)
+        self.drop.close()
     }
 
     /// The jump waiting for the stack, for the list `list`
@@ -267,14 +307,12 @@ impl Filter {
     /// The dropdown's cursor as it opens (`Screen::cursor_to`), asked
     /// for until the dropdown's cursor is there (`drop_scrolled`).
     pub fn cursor_to(&mut self) -> Option<(&'static str, usize)> {
-        Some((DROP, self.start?))
+        self.drop.cursor_to(DROP)
     }
 
     /// The dropdown's cursor is on `row`.
     pub fn drop_scrolled(&mut self, row: usize) {
-        if self.start == Some(row) {
-            self.start = None;
-        }
+        self.drop.drop_scrolled(row);
     }
 
     /// The box's state: the selected row's section, in its words from
@@ -293,63 +331,40 @@ impl Filter {
             .filter(|_| labels.len() == sections.len())
             .cloned()
             .unwrap_or_else(|| strings::bytes(&format!("{SECTION}{name}")));
-        ControlState {
+        let mut state = ControlState {
             hidden: sections.is_empty(),
-            list: Some(ListView {
-                rows: vec![Row {
-                    text: words,
-                    badge: vm
-                        .pad_playing
-                        .then(|| crate::icons::pad_texture(&vm.pad_kind, BUTTON)),
-                    ..Row::default()
-                }],
-                ..ListView::default()
-            }),
-            ..ControlState::default()
+            ..box_state(words, vm.pad_playing.then_some(BUTTON), vm)
+        };
+        if self.drop.open {
+            heading_box(&mut state, SECTION_HEADING);
         }
+        self.drop.backed_box(state)
     }
 
     /// The fill under the dropdown, while it is open.
     pub fn fill_state(&self) -> ControlState {
-        ControlState {
-            hidden: !self.open,
-            shown_colour: Some(FILL_COLOUR),
-            ..ControlState::default()
-        }
+        self.drop.fill_state()
     }
 
     /// The dropdown's state: a row a section, the one shown lit. Hidden
     /// while closed.
     pub fn drop_state(&self, sections: &[Section], labels: &[Vec<u8>]) -> ControlState {
-        if !self.open {
-            return ControlState {
-                hidden: true,
-                ..ControlState::default()
-            };
-        }
         let at = self.current(sections);
-        ControlState {
-            list: Some(ListView {
-                rows: (sections.iter().enumerate())
-                    .map(|(index, section)| Row {
-                        // Cut to its row where the dropdown cannot be
-                        // made wide enough (`drop_labels`).
-                        text: labels
-                            .get(index)
-                            .filter(|_| labels.len() == sections.len())
-                            .cloned()
-                            .unwrap_or_else(|| strings::bytes(&section.name)),
-                        tint: (index == at).then(crate::paint::accent),
-                        ..Row::default()
-                    })
-                    .collect(),
-                // Every section shows where there is room, with no bar;
-                // a bar only where the window is too short for them all.
-                bar_while_scrolls: true,
-                ..ListView::default()
-            }),
-            ..ControlState::default()
-        }
+        self.drop.drop_state(
+            (sections.iter().enumerate())
+                .map(|(index, section)| Row {
+                    // Cut to its row where the dropdown cannot be
+                    // made wide enough (`drop_labels`).
+                    text: labels
+                        .get(index)
+                        .filter(|_| labels.len() == sections.len())
+                        .cloned()
+                        .unwrap_or_else(|| strings::bytes(&section.name)),
+                    tint: (index == at).then(crate::paint::accent),
+                    ..Row::default()
+                })
+                .collect(),
+        )
     }
 }
 
@@ -388,45 +403,7 @@ pub fn add(gui: &mut Gui, from: &str, [left, top, width]: [i32; 3], rows: usize)
         .proto
         .as_deref()
         .map_or(22, |proto| proto.extent.height);
-    let make = |tag: &str, top: i32, height: i32, bordered: bool| {
-        let mut control: Control = list.clone();
-        control.tag = tag.to_string();
-        control.extent.left = left;
-        control.extent.top = top;
-        control.extent.width = width;
-        control.extent.height = height;
-        control.padding = 0;
-        if !bordered {
-            control.scrollbar = None;
-        }
-        if let Some(proto) = control.proto.as_deref_mut() {
-            proto.extent.left = left + 4;
-            proto.extent.top = top;
-            proto.extent.width = width - 8;
-            proto.extent.height = row;
-        }
-        if let Some(bar) = control.scrollbar.as_deref_mut() {
-            bar.extent.left = left + width - bar.extent.width;
-            bar.extent.top = top;
-            bar.extent.height = height;
-        }
-        control
-    };
-    let filter = make(BOX, top, row, false);
-    let mut drop = make(DROP, top + row, row * rows as i32, true);
-    // The fill draws the dropdown's frame, and the rows fill the frame's
-    // inside, a whole number of them.
-    let mut fill = drop.clone();
-    drop.border = None;
-    fill.tag = FILL.to_string();
-    fill.kind = fmt_odyssey::gui::Kind::Label;
-    fill.proto = None;
-    fill.scrollbar = None;
-    fill.hilight = None;
-    fill.component = Some(Box::new(fmt_odyssey::gui::Component {
-        name: "swatch".into(),
-        options: Vec::new(),
-    }));
+    let [filter, fill, drop] = make(&list, PARTS, [left, top, width], rows);
     // The triggers' pictures and the arrows, made from a tab of the
     // controller menu as the Layout tab's pager's pictures are
     // (`pad_presets.toml`'s `LBL_PROMPT_PREV`), placed by `fit_box`.
@@ -475,6 +452,216 @@ pub fn add(gui: &mut Gui, from: &str, [left, top, width]: [i32; 3], rows: usize)
     gui.controls.push(drop);
 }
 
+/// A dropdown under a box: its box's, its rows' and its fill's tags. The
+/// section filter is one (`PARTS`), and so is the Layout tab's preset
+/// name (`pad_presets`); the box, the rows, the fill, the arrow
+/// (`drop_arrow`), the opening and closing and the placing are the same
+/// code for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    pub boxed: &'static str,
+    pub drop: &'static str,
+    pub fill: &'static str,
+    /// Layout pixels the fill reaches under the last row (`fit_drop`), so
+    /// that the room under the last row's words is the room over the
+    /// box's words, clear of the rounded foot (`ROUND`).
+    pub foot: i32,
+}
+
+/// The section filter's parts.
+pub const PARTS: Parts = Parts {
+    boxed: BOX,
+    drop: DROP,
+    fill: FILL,
+    foot: FOOT_ROOM,
+};
+
+/// A dropdown's state: whether it is open, and the row its cursor goes to
+/// as it opens, asked for until the cursor is there (`drop_scrolled`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Dropdown {
+    pub open: bool,
+    start: Option<usize>,
+}
+
+impl Dropdown {
+    /// Closes the dropdown where it is open; else opens it, its cursor on
+    /// `start`, where there is a row to start on.
+    pub fn toggle(&mut self, start: Option<usize>) {
+        if !self.close() && start.is_some() {
+            self.open = true;
+            self.start = start;
+        }
+    }
+
+    /// Closes the dropdown; false where it was not open.
+    pub fn close(&mut self) -> bool {
+        self.start = None;
+        std::mem::replace(&mut self.open, false)
+    }
+
+    /// The dropdown `drop`'s cursor as it opens (`Screen::cursor_to`).
+    pub fn cursor_to(&self, drop: &'static str) -> Option<(&'static str, usize)> {
+        Some((drop, self.start?))
+    }
+
+    /// The dropdown's cursor is on `row`.
+    pub fn drop_scrolled(&mut self, row: usize) {
+        if self.start == Some(row) {
+            self.start = None;
+        }
+    }
+
+    /// Whether the pointer, over `under`, is outside the open dropdown
+    /// `parts` (its rows and its fill): a press there closes it.
+    pub fn outside(&self, parts: Parts, under: Option<&str>) -> bool {
+        self.open && under != Some(parts.drop) && under != Some(parts.fill)
+    }
+
+    /// The fill under the dropdown, while it is open: its box's colour,
+    /// its foot rounded as the box's top (`backed_box`).
+    pub fn fill_state(&self) -> ControlState {
+        let mut state = ControlState {
+            hidden: !self.open,
+            ..ControlState::default()
+        };
+        state.look.backed = Some(crate::paint::Backed {
+            colour: FILL_COLOUR,
+            round: ROUND,
+            top: false,
+            bottom: true,
+        });
+        state
+    }
+
+    /// The box over the dropdown, `state`, while the dropdown is open: no
+    /// frame of its own, but a plain shape in the fill's colour, its top
+    /// corners rounded, so that box and dropdown read as one piece, which
+    /// `drop_outline` frames.
+    pub fn backed_box(&self, mut state: ControlState) -> ControlState {
+        if self.open {
+            state.look.backed = Some(crate::paint::Backed {
+                colour: FILL_COLOUR,
+                round: ROUND,
+                top: true,
+                bottom: false,
+            });
+        }
+        state
+    }
+
+    /// The dropdown's rows, `rows`, while it is open: every row where
+    /// there is room, with no bar; a bar only where the window is too
+    /// short for them all. Hidden while closed.
+    pub fn drop_state(&self, rows: Vec<Row>) -> ControlState {
+        if !self.open {
+            return ControlState {
+                hidden: true,
+                ..ControlState::default()
+            };
+        }
+        ControlState {
+            list: Some(ListView {
+                rows,
+                bar_while_scrolls: true,
+                ..ListView::default()
+            }),
+            ..ControlState::default()
+        }
+    }
+}
+
+/// What the sections' box says while its list is open (`heading_box`).
+pub const SECTION_HEADING: &str = "Section";
+/// What a presets' box says while its list is open (`heading_box`).
+pub const PRESET_HEADING: &str = "Preset";
+
+/// A dropdown's box while its list is open: it names what the list is
+/// (`word`), underlined and dim as the list's own headings are.
+pub fn heading_box(state: &mut ControlState, word: &str) {
+    if let Some(row) = state.list.as_mut().and_then(|list| list.rows.first_mut()) {
+        row.text = strings::bytes(word);
+        row.shorter = Vec::new();
+        row.section = true;
+        row.underline = true;
+        row.tint = None;
+    }
+}
+
+/// A dropdown's box's state: its one row's words, and the picture of the
+/// pad's button `badge` at its right, where a pad plays (the button that
+/// opens it: Y the sections', View the presets').
+pub fn box_state(words: Vec<u8>, badge: Option<&str>, vm: &ViewModel) -> ControlState {
+    ControlState {
+        list: Some(ListView {
+            rows: vec![Row {
+                text: words,
+                badge: badge.map(|button| crate::icons::pad_texture(&vm.pad_kind, button)),
+                ..Row::default()
+            }],
+            boxed: true,
+            ..ListView::default()
+        }),
+        ..ControlState::default()
+    }
+}
+
+/// A dropdown's box, fill and rows, in that order, made from the list
+/// `list` (its rows' look): the box `[left, top, width]` one row tall, the
+/// rows under it, `rows` rows tall at most, and the fill, which draws
+/// their frame, behind them.
+pub fn make(
+    list: &Control,
+    parts: Parts,
+    [left, top, width]: [i32; 3],
+    rows: usize,
+) -> [Control; 3] {
+    let row = list
+        .proto
+        .as_deref()
+        .map_or(22, |proto| proto.extent.height);
+    let make = |tag: &str, top: i32, height: i32, bordered: bool| {
+        let mut control: Control = list.clone();
+        control.tag = tag.to_string();
+        control.extent.left = left;
+        control.extent.top = top;
+        control.extent.width = width;
+        control.extent.height = height;
+        control.padding = 0;
+        if !bordered {
+            control.scrollbar = None;
+        }
+        if let Some(proto) = control.proto.as_deref_mut() {
+            proto.extent.left = left + 4;
+            proto.extent.top = top;
+            proto.extent.width = width - 8;
+            proto.extent.height = row;
+        }
+        if let Some(bar) = control.scrollbar.as_deref_mut() {
+            bar.extent.left = left + width - bar.extent.width;
+            bar.extent.top = top;
+            bar.extent.height = height;
+        }
+        control
+    };
+    let boxed = make(parts.boxed, top, row, false);
+    let mut drop = make(parts.drop, top + row, row * rows as i32, true);
+    // The fill draws the dropdown's frame, and the rows fill the frame's
+    // inside, a whole number of them.
+    let mut fill = drop.clone();
+    drop.border = None;
+    fill.tag = parts.fill.to_string();
+    fill.kind = fmt_odyssey::gui::Kind::Label;
+    fill.proto = None;
+    fill.scrollbar = None;
+    fill.hilight = None;
+    fill.component = Some(Box::new(fmt_odyssey::gui::Component {
+        name: "swatch".into(),
+        options: Vec::new(),
+    }));
+    [boxed, fill, drop]
+}
+
 /// The tags of everything `add` adds.
 pub const TAGS: [&str; 7] = [
     BOX,
@@ -509,13 +696,15 @@ pub fn arrow_state(sections: &[Section]) -> ControlState {
 
 /// The box's words for each of `sections`, as the box in `gui` holds
 /// them beside the arrow and the pad's button: the name ("Section:
-/// Combat" where `PREFIXED` and every name fits so), cut where even that
-/// does not fit ("Power wheel and act.").
+/// Combat" where `PREFIXED` and every name fits so), in a mod's `shorter`
+/// wording where it does not fit, and cut where even that does not ("Power
+/// wheel and act.").
 pub fn labels(
     gui: &Gui,
     textures: &mut dyn crate::draw::Textures,
     source: crate::skin::Source,
     sections: &[String],
+    shorter: &super::control_sets::Shorter,
 ) -> Vec<Vec<u8>> {
     let full: Vec<Vec<u8>> = (sections.iter())
         .map(|name| strings::bytes(&format!("{SECTION}{name}")))
@@ -538,6 +727,12 @@ pub fn labels(
             if fits(&kept) {
                 return kept;
             }
+            for words in super::control_sets::row_forms(shorter, &kept) {
+                if fits(&words) {
+                    return words;
+                }
+                kept = words;
+            }
             while kept.len() > 1 && !fits(&[kept.as_slice(), b"."].concat()) {
                 kept.pop();
             }
@@ -552,23 +747,31 @@ pub fn labels(
         .collect()
 }
 
-/// Makes the dropdown (and its fill and bar) as tall as all `count` of
-/// its sections need, by its own rows' height, so that it shows every one
-/// with no bar where there is room. It stops at `bottom` (its list's foot)
+/// Makes the dropdown `parts` (its rows, fill and bar) as tall as all
+/// `count` of its rows need, by its own rows' height (the fill has no rows
+/// of its own), so that it shows every one with no bar where there is
+/// room. It stops at `bottom` (its list's foot, or the row of buttons)
 /// where there is not, a whole number of rows, and only then scrolls.
-pub fn fit_drop(gui: &mut Gui, count: usize, bottom: i32) {
-    let Some(drop) = gui.find(DROP) else {
+pub fn fit_drop(gui: &mut Gui, parts: Parts, count: usize, bottom: i32) {
+    let Some(drop) = gui.find(parts.drop) else {
         return;
     };
     let Some(row) = drop.proto.as_deref().map(|proto| proto.extent.height) else {
         return;
     };
     let top = drop.extent.top;
-    let room = ((bottom - top) / row.max(1)).max(1) as usize;
+    let room = ((bottom - top - parts.foot) / row.max(1)).max(1) as usize;
     let height = row * count.clamp(1, room) as i32;
     for control in &mut gui.controls {
-        if control.tag == DROP || control.tag == FILL {
-            control.extent.height = height;
+        if control.tag == parts.drop || control.tag == parts.fill {
+            // The fill reaches a little under the last row, so that its
+            // rounded foot (`ROUND`) clears the row's words.
+            control.extent.height = height
+                + if control.tag == parts.fill {
+                    parts.foot
+                } else {
+                    0
+                };
             if let Some(bar) = control.scrollbar.as_deref_mut() {
                 bar.extent.top = top;
                 bar.extent.height = height;
@@ -577,38 +780,50 @@ pub fn fit_drop(gui: &mut Gui, count: usize, bottom: i32) {
     }
 }
 
-/// Widens the dropdown (and its fill) leftward, keeping its right edge,
-/// so that every one of `sections` fits its row beside the scroll bar, up
-/// to `leftmost`.
-pub fn widen(
+/// The dropdown of `parts` (and its fill) under its box, whose left edge
+/// and width are `under`: from the box's left edge, at least as wide as
+/// the box, and wider where its widest row of `rows` needs it, so that it
+/// grows when a longer name comes (a preset the player named, a mod's
+/// section) and shrinks back to the box's width when it goes; the whole
+/// of it within `[leftmost, rightmost]` (moved left where it would run
+/// past `rightmost`).
+pub fn fit_width(
     gui: &mut Gui,
-    textures: &mut dyn crate::draw::Textures,
-    source: crate::skin::Source,
-    sections: &[String],
-    leftmost: i32,
+    (textures, source): (&mut dyn crate::draw::Textures, crate::skin::Source),
+    parts: Parts,
+    rows: &[Vec<u8>],
+    [under_left, under_width]: [i32; 2],
+    [leftmost, rightmost]: [i32; 2],
 ) {
-    let Some(proto) = gui.find(DROP).and_then(|drop| drop.proto.clone()) else {
+    let Some(drop) = gui.find(parts.drop) else {
         return;
     };
-    let room = crate::paint::row_room(textures, &proto, false);
-    let widest = (sections.iter())
-        .map(|name| {
-            crate::paint::row_wide(textures, source, &proto, name.as_bytes(), &[]).unwrap_or(0.0)
-        })
-        .fold(0.0, f32::max);
-    let more = (widest + DROP_END - room).ceil() as i32;
-    if more <= 0 {
+    let Some(proto) = drop.proto.clone() else {
         return;
-    }
+    };
+    let extent = drop.extent;
+    // The room between the rows' frame and their words, either side.
+    let inset_left = proto.extent.left - extent.left;
+    let inset_right = extent.left + extent.width - proto.extent.left - proto.extent.width;
+    let padding = proto.extent.width as f32 - crate::paint::row_room(textures, &proto, false);
+    let widest = (rows.iter())
+        .map(|words| crate::paint::row_wide(textures, source, &proto, words, &[]).unwrap_or(0.0))
+        .fold(0.0, f32::max);
+    let most = (rightmost - leftmost).max(1);
+    let width = ((widest + DROP_END + padding).ceil() as i32 + inset_left + inset_right)
+        .max(under_width)
+        .min(most);
+    let left = under_left.clamp(leftmost, rightmost - width);
     for control in &mut gui.controls {
-        if control.tag == DROP || control.tag == FILL {
-            let left = (control.extent.left - more).max(leftmost);
-            let by = control.extent.left - left;
+        if control.tag == parts.drop || control.tag == parts.fill {
             control.extent.left = left;
-            control.extent.width += by;
+            control.extent.width = width;
             if let Some(proto) = control.proto.as_deref_mut() {
-                proto.extent.left -= by;
-                proto.extent.width += by;
+                proto.extent.left = left + inset_left;
+                proto.extent.width = width - inset_left - inset_right;
+            }
+            if let Some(bar) = control.scrollbar.as_deref_mut() {
+                bar.extent.left = left + width - bar.extent.width;
             }
         }
     }
@@ -616,7 +831,7 @@ pub fn widen(
 
 /// The room the pad's button and the arrow take at the box's right, as
 /// parts of its height.
-const BADGE_ROOM: f32 = 1.0 + ARROW_WIDE + 2.0 * ARROW_GAP;
+pub const BADGE_ROOM: f32 = 1.0 + ARROW_WIDE + 2.0 * ARROW_GAP;
 /// Layout pixels a dropdown's row keeps at its end.
 const DROP_END: f32 = 8.0;
 
@@ -650,25 +865,12 @@ pub fn quads(
     if sections.is_empty() {
         return Vec::new();
     }
-    let [left, top, width, tall] = [
-        proto.extent.left as f32,
-        proto.extent.top as f32,
-        proto.extent.width as f32,
-        proto.extent.height as f32,
-    ];
-    let badge = if pad { tall } else { 0.0 };
-    let [wide_most, high, gap] = [ARROW_WIDE, ARROW_TALL, ARROW_GAP].map(|part| part * tall);
-    let right = left + width - badge - gap;
-    let [r, g, b] = match proto.text.as_ref().and_then(|text| text.color) {
-        Some(color) => painter.color(Some(color)),
-        None => painter.palette.base,
-    };
-    let middle = top + tall / 2.0;
-    let mut out = triangle(
-        [right - wide_most, middle - high / 2.0, wide_most, high],
-        if filter.open { Point::Up } else { Point::Down },
-        [r, g, b, 1.0],
-    );
+    let [r, g, b] = words_colour(proto, painter);
+    let light = crate::paint::press_light(painter.palette.base);
+    let mut out = drop_arrow(proto, filter.drop.open, pad, [r, g, b]);
+    if filter.drop.open {
+        out.extend(drop_outline(gui, PARTS, [r, g, b]));
+    }
     let (first, last) = filter.ends(sections);
     for (tag, at_end, point, on) in [
         (PREV_ARROW, first, Point::Left, false),
@@ -686,7 +888,7 @@ pub fn quads(
         let colour = if at_end {
             [r, g, b, DIM_ARROW]
         } else {
-            let [lr, lg, lb] = crate::paint::mix([r, g, b], painter.palette.hilight, pressed);
+            let [lr, lg, lb] = crate::paint::mix([r, g, b], light, pressed);
             [lr, lg, lb, 1.0]
         };
         out.extend(triangle(
@@ -711,7 +913,7 @@ pub fn quads(
         let e = row.extent;
         let y = e.top + (heading - filter.top) as i32 * e.height;
         if y + e.height <= list.extent.top + list.extent.height {
-            let [hr, hg, hb] = painter.palette.hilight;
+            let [hr, hg, hb] = light;
             out.push(crate::draw::Quad::solid(
                 [e.left as f32, y as f32, e.width as f32, e.height as f32],
                 [hr, hg, hb, alpha],
@@ -792,6 +994,19 @@ pub fn fit_box(
     sections: &[String],
     leftmost: i32,
 ) -> Option<i32> {
+    fit_box_from(gui, (textures, source), sections, leftmost, None)
+}
+
+/// As `fit_box`, the box and its arrow and trigger's picture starting at
+/// `from` where its names leave it the room: wider than they need, so that
+/// what stands left of it can stand in the line's middle.
+pub fn fit_box_from(
+    gui: &mut Gui,
+    (textures, source): (&mut dyn crate::draw::Textures, crate::skin::Source),
+    sections: &[String],
+    leftmost: i32,
+    from: Option<i32>,
+) -> Option<i32> {
     // The pager's parts at the right: the trigger's picture at the edge,
     // the arrow, and the box left of them; the same at the left of the
     // box.
@@ -832,6 +1047,7 @@ pub fn fit_box(
     let right = filter.extent.left + filter.extent.width;
     let [top, height] = [filter.extent.top, filter.extent.height];
     let left = (right - inner - 8).max(leftmost);
+    let left = from.map_or(left, |from| left.min(from + side).max(leftmost));
     for control in &mut gui.controls {
         if [BOX, DROP, FILL].contains(&control.tag.as_str()) {
             let by = left - control.extent.left;
@@ -903,22 +1119,158 @@ pub fn drop_labels(
         .collect()
 }
 
-/// Stretches the dropdown's fill (its frame and dark ground) rightward to
-/// `right`, the right end of the list's rows under it, so that none of
-/// the rows' badges shows in halves beside it. The dropdown's rows, their
-/// words and the row lit keep where they are, clear of the list's bar.
-pub fn fill_to(gui: &mut Gui, right: i32) {
-    for control in &mut gui.controls {
-        if control.tag == FILL {
-            let now = control.extent.left + control.extent.width;
-            control.extent.width += (right - now).max(0);
-        }
+/// A dropdown box's words' colour: its prototype's, else the palette's.
+pub fn words_colour(proto: &Control, painter: &crate::paint::Painter) -> [f32; 3] {
+    match proto.text.as_ref().and_then(|text| text.color) {
+        Some(color) => painter.color(Some(color)),
+        None => painter.palette.base,
     }
 }
 
-/// The right end of the rows of the list `list` (its prototype's), where
-/// the dropdown's fill reaches (`fill_to`).
-pub fn rows_right(gui: &Gui, list: &str) -> Option<i32> {
-    let proto = gui.find(list)?.proto.as_deref()?;
-    Some(proto.extent.left + proto.extent.width)
+/// The arrow in a dropdown's box (`proto`, its one row): just left of the
+/// pad's button while a pad plays (`pad`), else at the box's end; down
+/// while the dropdown is shut, up while it is `open`. The filter's box
+/// has it, and the Layout tab's preset name (`pad_presets`).
+pub fn drop_arrow(
+    proto: &Control,
+    open: bool,
+    pad: bool,
+    [r, g, b]: [f32; 3],
+) -> Vec<crate::draw::Quad> {
+    let [left, top, width, tall] = [
+        proto.extent.left as f32,
+        proto.extent.top as f32,
+        proto.extent.width as f32,
+        proto.extent.height as f32,
+    ];
+    let badge = if pad { tall } else { 0.0 };
+    let [wide_most, high, gap] = [ARROW_WIDE, ARROW_TALL, ARROW_GAP].map(|part| part * tall);
+    let right = left + width - badge - gap;
+    let middle = top + tall / 2.0;
+    triangle(
+        [right - wide_most, middle - high / 2.0, wide_most, high],
+        if open { Point::Up } else { Point::Down },
+        [r, g, b, 1.0],
+    )
 }
+
+/// How thick a dropdown's outline is (layout pixels), and how bright
+/// beside its box's words' colour: as bright as the box's frame, which
+/// the game's edge texture draws in that colour darker (measured, 0.71).
+const OUTLINE_WIDTH: f32 = 2.0;
+const OUTLINE_SHADE: f32 = 0.71;
+
+/// A thin outline round an open dropdown's fill, in its box's frame's
+/// colour, so that it stands apart from the list under it. The fill keeps
+/// no frame of its own: the list's frame is far thicker than a row
+/// (`make`). Nothing where the fill has a frame.
+///
+/// The box and the dropdown under it are one piece: while the dropdown is
+/// open the box has no frame of its own but a plain shape in the fill's
+/// colour (`Dropdown::backed_box`), and one outline runs round both, its
+/// top corners and its bottom ones rounded alike (`ROUND`).
+pub fn drop_outline(gui: &Gui, parts: Parts, [r, g, b]: [f32; 3]) -> Vec<crate::draw::Quad> {
+    let Some(fill) = gui.find(parts.fill).filter(|fill| fill.border.is_none()) else {
+        return Vec::new();
+    };
+    let e = fill.extent;
+    let [l, t, w, h] = [e.left as f32, e.top as f32, e.width as f32, e.height as f32];
+    let line = OUTLINE_WIDTH;
+    let colour = [r * OUTLINE_SHADE, g * OUTLINE_SHADE, b * OUTLINE_SHADE, 1.0];
+    let quad = |rect: [f32; 4]| crate::draw::Quad::solid(rect, colour);
+    // The box over the dropdown, touching it.
+    let over = gui
+        .find(parts.boxed)
+        .map(|boxed| boxed.extent)
+        .filter(|boxed| {
+            (boxed.top + boxed.height - e.top).abs() <= 2
+                && boxed.left < e.left + e.width
+                && boxed.left + boxed.width > e.left
+        });
+    let Some(boxed) = over else {
+        return [
+            [l, t, w, line],
+            [l, t + h - line, w, line],
+            [l, t, line, h],
+            [l + w - line, t, line, h],
+        ]
+        .map(quad)
+        .to_vec();
+    };
+    let [bl, bt, bw] = [boxed.left as f32, boxed.top as f32, boxed.width as f32];
+    let br = bl + bw;
+    let [dl, dr, foot] = [l, l + w, t + h];
+    let round = ROUND;
+    let half = line / 2.0;
+    let mut out = vec![
+        // Across the box's top, and across the dropdown's foot.
+        quad([bl + round, bt, bw - 2.0 * round, line]),
+        quad([dl + round, foot - line, w - 2.0 * round, line]),
+    ];
+    for (centre, start) in [
+        ([bl + round, bt + round], 270.0_f32),
+        ([br - round, bt + round], 0.0),
+        ([dr - round, foot - round], 90.0),
+        ([dl + round, foot - round], 180.0),
+    ] {
+        // A faint wider arc under it, which softens its stepped edge as
+        // the frame's texture is soft.
+        let soft = [colour[0], colour[1], colour[2], 0.35];
+        out.extend(corner(centre, round - half, start, line + 1.0, soft));
+        out.extend(corner(centre, round - half, start, line, colour));
+    }
+    // Each side: down the box, a step across where the dropdown is wider
+    // or narrower, and down the dropdown.
+    for (boxed, drop, outward) in [(bl, dl, -1.0_f32), (br - line, dr - line, 1.0)] {
+        if (boxed - drop).abs() < 0.5 {
+            out.push(quad([boxed, bt + round, line, foot - round - bt - round]));
+            continue;
+        }
+        let wider = (drop - boxed) * outward > 0.0;
+        // Where the step is: the dropdown's top where it is wider (its
+        // own top line), else the box's foot.
+        let step = if wider { t } else { t - line };
+        out.push(quad([boxed, bt + round, line, step + line - bt - round]));
+        out.push(quad([
+            boxed.min(drop),
+            step,
+            (boxed - drop).abs() + line,
+            line,
+        ]));
+        out.push(quad([drop, step, line, foot - round - step]));
+    }
+    out
+}
+
+/// A quarter of a circle of `radius` round `centre`, `line` thick: from
+/// `start` degrees (clockwise from straight up) a quarter turn on, as
+/// short pieces each turned along it (as `paint::ring` draws its own).
+fn corner(
+    [x, y]: [f32; 2],
+    radius: f32,
+    start: f32,
+    line: f32,
+    colour: [f32; 4],
+) -> Vec<crate::draw::Quad> {
+    const PIECES: usize = 12;
+    let step = std::f32::consts::FRAC_PI_2 / PIECES as f32;
+    let long = radius * step + 0.75;
+    (0..PIECES)
+        .map(|piece| {
+            let angle = start.to_radians() + (piece as f32 + 0.5) * step;
+            let [px, py] = [x + radius * angle.sin(), y - radius * angle.cos()];
+            crate::draw::Quad {
+                spin: angle,
+                ..crate::draw::Quad::solid([px - long / 2.0, py - line / 2.0, long, line], colour)
+            }
+        })
+        .collect()
+}
+
+/// Layout pixels the dropdown's fill reaches under its last row
+/// (`fit_drop`): room for its rounded foot clear of the row's words.
+pub const FOOT_ROOM: i32 = 6;
+
+/// How round a dropdown and its box are at their corners, top and foot
+/// alike (layout pixels): as round as the game's frame of a box.
+const ROUND: f32 = 13.0;

@@ -710,7 +710,10 @@ fn act(
                         .ok()
                         .is_some_and(|(_, meta)| game_of(&root, quick, &meta) == active)
                 });
-            if exists {
+            if exists && actions.load_tapped {
+                let ask = ui::screens::options_in_game::LOAD_ASK;
+                ui.stack.open(&format!("{ask}:{quick}"), &ui.vm);
+            } else if exists {
                 rest.push(Intent::Session(SessionIntent::Solo {
                     save: Some(quick.into()),
                     character: None,

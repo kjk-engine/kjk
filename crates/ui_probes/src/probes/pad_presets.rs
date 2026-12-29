@@ -11,7 +11,7 @@ use crate::components::pad_diagram::{self, Callout, Measure, Side};
 use crate::input::{Key, UiInput};
 use crate::intent::Intent;
 use crate::screen::Stack;
-use crate::screens::key_mapping::PAD_PRESETS;
+use crate::screens::key_mapping::{PAD_CUSTOM_MAX, PAD_PRESETS};
 use crate::screens::{pad_menu, pad_presets, pad_unsaved};
 use crate::vm::{KeyRow, ViewModel};
 
@@ -144,8 +144,6 @@ pub(super) fn layouts(assets: &mut Fake) -> Result<(), String> {
     Ok(())
 }
 
-/// The Layout page's first hint: the pad's Select and the controller type.
-const TYPE_HINT: &str = "Select: Controller type: Xbox (automatic)";
 /// The hint for the bumpers, which step the controller menu's tabs.
 const TABS_HINT: &str = "LeftTrigger+RightTrigger: Tabs";
 
@@ -389,6 +387,10 @@ pub(super) fn menu() -> Vec<Check> {
         clicked.push(top(&stack));
     }
     // The Settings tab's rows.
+    let vm = ViewModel {
+        pad_playing: false,
+        ..vm
+    };
     let mut settings = Stack::new(crate::screens::open);
     settings.open(pad_menu::SETTINGS, &vm);
     settings.step(&mut assets, &vm, &keys(&[]));
@@ -432,19 +434,21 @@ pub(super) fn menu() -> Vec<Check> {
             &format!("the Bindings tab's list: {rows:?}"),
             rows.first()
                 == Some(&(
-                    "Matches: LT Block".to_string(),
+                    "LT Block".to_string(),
                     None,
                     true,
                     String::new(),
                 ))
                 && rows.get(1).map(|row| (row.0.as_str(), row.2)) == Some(("Chords", true))
                 && rows.get(2).map(|row| row.0.as_str()) == Some("Chord modifier")
-                && rows.iter().all(|row| !row.0.contains("Custom #")),
+                && rows.iter().all(|row| !row.0.contains("Preset #")),
         )
         .and_then(|()| {
             expect(
                 &format!("Custom while the bindings match none: {:?}", custom.first()),
-                custom.first().map(|row| row.0.as_str()) == Some("Matches: Custom"),
+                custom
+                    .first()
+                    .is_some_and(|row| row.0.starts_with("Custom bindings")),
             )
         })
         .and_then(|()| {
@@ -455,7 +459,7 @@ pub(super) fn menu() -> Vec<Check> {
                 saved.is_empty()
                     && after_save == "key_entry"
                     && full_rows.len() == rows.len()
-                    && full_rows.iter().all(|row| !row.0.contains("Custom #")),
+                    && full_rows.iter().all(|row| !row.0.contains("Preset #")),
             )
         })
         .and_then(|()| {
@@ -498,19 +502,16 @@ pub(super) fn menu() -> Vec<Check> {
 }
 
 /// The presets screen:
-/// - It opens on the preset in use, and on Default while the bindings
-///   match none, with the focus on Apply.
-/// - Right, the right trigger and the right arrow step on, round the end.
-///   Left, the left trigger and the left arrow step back, round the start.
-///   Stepping sets nothing.
+/// - It opens on the preset in use, and on the Custom bindings while the
+///   bindings match none, with the focus on Apply.
+/// - The pages are the built-in presets and the first empty slot alone
+///   (`key_mapping::PAD_CUSTOM_MAX`). The triggers and the arrows step on
+///   and back, round the ends. Left and Right only move the focus.
+///   Stepping sets nothing, and asks nothing.
 /// - Activate on Apply sets the preset shown, and the screen stays open.
 ///   Back closes it and sets nothing.
-/// - With unsaved bindings, a step and Apply ask first
-///   (`pad_unsaved::Unsaved`). Cancel stays on the page and sets nothing.
-///   Discard before a step puts the bindings back, and the step goes on
-///   once they are. Discard before Apply sets the preset alone. Save opens
-///   the save box, and a new preset saved there is followed by the
-///   preset applied.
+/// - On the Custom bindings' page the first button is Save as new preset,
+///   which saves them into the first empty slot at once.
 pub(super) fn screen() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -549,8 +550,8 @@ pub(super) fn screen() -> Vec<Check> {
         }
         names
     };
-    // Six steps on, past the four empty slots and the first built-in
-    // preset, come back round to where it opened.
+    // Six steps on, past the empty slot and the first built-in preset, go
+    // round twice.
     let mut seen = Vec::new();
     let mut stepped = Vec::new();
     for key in [
@@ -581,7 +582,7 @@ pub(super) fn screen() -> Vec<Check> {
     stack.press("BTN_NEXT");
     stack.step(&mut assets, &vm, &keys(&[]));
     let arrow_on = words(&stack, "LBL_NAME", &vm);
-    // Back past the four slots and the preset in use.
+    // Back past the slot and the preset in use, round twice.
     for _ in 0..5 {
         stack.press("BTN_PREV");
         stack.step(&mut assets, &vm, &keys(&[]));
@@ -618,21 +619,9 @@ pub(super) fn screen() -> Vec<Check> {
         .intents);
     stack.step(&mut assets, &own, &keys(&[]));
     let asking = (top(&stack), words(&stack, "LBL_NAME", &own));
-    // Apply, on the first page.
+    // Save as new preset, the first button of the Custom bindings' page.
     let mut stack = open(&own, &mut assets);
-    stack.step(&mut assets, &own, &keys(&[Key::Activate]));
-    stack.step(&mut assets, &own, &keys(&[]));
-    stack.step(&mut assets, &own, &keys(&[]));
-    let apply_asks = top(&stack);
-    let last_row = listing_of(&stack, &own).pop().unwrap_or_else(String::new);
-    stack.click_row("LB_MESSAGE", 5);
-    let agreed = set(&stack.step(&mut assets, &own, &keys(&[])).intents);
-    stack.step(&mut assets, &own, &keys(&[]));
-    let after_yes = top(&stack);
-    let mut stack = open(&own, &mut assets);
-    stack.step(&mut assets, &own, &keys(&[Key::Activate]));
-    stack.step(&mut assets, &own, &keys(&[]));
-    stack.step(&mut assets, &own, &keys(&[]));
+    let first_button = words(&stack, "BTN_APPLY", &own);
     let saved = set(&stack
         .step(&mut assets, &own, &keys(&[Key::Activate]))
         .intents);
@@ -651,10 +640,10 @@ pub(super) fn screen() -> Vec<Check> {
                 &format!("steps on and round: {seen:?}; another is not in use: {not_in_use}"),
                 seen
                     == [
-                        "Custom #1 (empty)",
-                        "Custom #2 (empty)",
-                        "Custom #3 (empty)",
-                        "Custom #4 (empty)",
+                        "Preset #1 (empty)",
+                        "Default",
+                        "LT Block",
+                        "Preset #1 (empty)",
                         "Default",
                         "LT Block",
                     ]
@@ -664,7 +653,7 @@ pub(super) fn screen() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("steps back and round: {back:?}, the arrows {arrow_on:?} {arrow_back:?}"),
-                back == ["Default", "Custom #4 (empty)"]
+                back == ["Default", "Preset #1 (empty)"]
                     && arrow_on == "Default"
                     && arrow_back == "Default",
             )
@@ -695,30 +684,21 @@ pub(super) fn screen() -> Vec<Check> {
                 &format!(
                     "unsaved bindings: opens on {own_first:?}, a step sets {asked:?} and shows {asking:?}"
                 ),
-                own_first == "Default"
+                own_first == "Custom bindings"
                     && asked.is_empty()
-                    && asking == (pad_presets::NAME, "LT Block".to_string()),
+                    && asking == (pad_presets::NAME, "Default".to_string()),
             )
         })
         .and_then(|()| {
             expect(
-                &format!(
-                    "Apply asks {apply_asks:?} with {last_row:?}, which sets {agreed:?} {after_yes:?}; a slot sets {saved:?} {after_save:?}"
-                ),
-                apply_asks == pad_unsaved::SAVE_AS
-                    && last_row == "Discard and apply"
-                    && agreed == preset("default")
-                    && after_yes == pad_presets::NAME
-                    && saved
-                        == vec![
-                            ("pad.preset_save".to_string(), "custom_1".to_string()),
-                            ("pad.preset".to_string(), "default".to_string()),
-                        ]
+                &format!("the Custom bindings' {first_button:?} sets {saved:?}, then {after_save:?}"),
+                first_button == "Save as new preset"
+                    && saved == vec![("pad.preset_save".to_string(), "custom_1".to_string())]
                     && after_save == pad_presets::NAME,
             )
         })
         .map(|()| {
-            "opens on the preset in use; arrows, keys and bumpers step and wrap; Apply sets, Back does not; a step asks nothing, and Apply over bindings that match no preset opens the save box".into()
+            "opens on the preset in use; arrows, keys and bumpers step and wrap; Apply sets, Back does not; a step asks nothing, and the Custom bindings save into the first empty slot".into()
         }),
     )]
 }
@@ -799,7 +779,7 @@ pub(super) fn callouts() -> Vec<Check> {
         pair("Kick / Hold: Power wheel", ""),
         pair("Crouch", ""),
         pair("Jump", "With LB: Slot 1"),
-        pair("Block", "Chord modifier"),
+        pair("Block", "Chord modifier (LB)"),
         pair("Menu", "With LB: Quick save"),
         pair("Previous interaction", ""),
         pair(
@@ -809,8 +789,9 @@ pub(super) fn callouts() -> Vec<Check> {
         pair("Lock on", ""),
         pair("", "None"),
         pair("+Block", ""),
-        // LB is the chord modifier alone.
-        pair("", "Chord modifier"),
+        // LB is the chord modifier alone: its heading, as large as the
+        // others'.
+        pair("Chord modifier (LB)", ""),
         pair("Kick / Hold: Power wheel", ""),
     ];
     // The buttons with anything in the presets' colour, for each preset,
@@ -859,9 +840,12 @@ const LEADER_GAP_SHARE: f32 = 0.25;
 ///   page has at 800x600, 1024x768, 1280x720, 1280x800, 1920x1080 and
 ///   2560x1080 as well.
 /// - Where the callouts' longer words have a shorter (`SHORTHANDS`), a
-///   drawing has the one or the other, never both.
+///   drawing has the one or the other, never both of one pair. With its words
+///   under their own size it has the longer of all or the shorter of all:
+///   only a drawing at that size shortens some alone, to stay there
+///   (`full_size`).
 /// - The power wheel's lines, for the D-pad's callouts with their default
-///   wheel lines, all start "In power wheel:" or all "In wheel:", never
+///   wheel lines, all start "Power wheel:" or all "In wheel:", never
 ///   both on one drawing: the longer words where there is room (the
 ///   widest box with the smallest words), and the shorter in narrower
 ///   boxes with large words, as at 800x600.
@@ -880,18 +864,21 @@ pub(super) fn diagram_plan() -> Vec<Check> {
             let rows = set_rows(&vm.pad_presets[index].1);
             let mut callouts = pad_presets::callouts(&rows, &set_rows(&vm.pad_presets[0].1), &vm);
             // The probes' presets bind none of the wheel's actions: the
-            // D-pad's, LB's and LT's callouts get the wheel's lines they
+            // D-pad's, X's and B's callouts get the wheel's lines they
             // have by default.
             for callout in &mut callouts {
                 let wheel = match callout.button.as_str() {
-                    "DPadUp" | "LeftTrigger" => "In power wheel: Previous power",
-                    "DPadDown" | "LeftTrigger2" => "In power wheel: Next power",
-                    "DPadLeft" => "In power wheel: Previous interaction",
-                    "DPadRight" => "In power wheel: Next interaction",
+                    "DPadUp" | "West" => "Power wheel: Previous power",
+                    "DPadDown" | "East" => "Power wheel: Next power",
+                    "DPadLeft" => "Power wheel: Previous interaction",
+                    "DPadRight" => "Power wheel: Next interaction",
+                    "North" => "Power wheel: Switch leader",
+                    "Select" => "Power wheel: Cancel",
                     _ => continue,
                 };
                 if callout.wheel.is_empty() {
                     callout.wheel = vec![pad_diagram::Segment {
+                        shorter: Vec::new(),
                         words: wheel.as_bytes().to_vec(),
                         accent: false,
                         preset: false,
@@ -900,6 +887,116 @@ pub(super) fn diagram_plan() -> Vec<Check> {
             }
             callouts
         };
+        // What a button does with a gun comes before its power wheel's lines.
+        let mut armed = callouts_of(0);
+        for callout in &mut armed {
+            callout.gun = vec![pad_diagram::Segment {
+                words: b"Guns: Aim".to_vec(),
+                ..Default::default()
+            }];
+        }
+        let measure = &mut Fixed {
+            letter: 10.0,
+            line: 17.0,
+        };
+        let plan = pad_diagram::plan([92.0, 186.0, 1480.0, 525.0], &armed, measure);
+        let mut ordered = 0;
+        for label in &plan.labels {
+            let pieces = || label.lines.iter().flat_map(|(_, pieces)| pieces);
+            let gun = pieces().position(|piece| piece.gun);
+            if let Some(wheel) = pieces().position(|piece| piece.wheel) {
+                if gun.is_none_or(|gun| gun > wheel) {
+                    return Err("the power wheel's line stands before the guns'".to_string());
+                }
+                ordered += 1;
+            }
+        }
+        // The left stick's leader is one slant, level into its icon, in every preset,
+        // however many lines the callouts over it have, on the pads that have
+        // the stick above the D-pad.
+        // So is the shape of the Nintendo pad's D-pad right, its corner cut.
+        let mut corners = std::collections::BTreeSet::new();
+        for kind in [crate::icons::Kind::Xbox, crate::icons::Kind::Nintendo] {
+            for index in 0..vm.pad_presets.len() {
+                for lines in [0, 2, 3, 4] {
+                    let mut callouts = callouts_of(index);
+                    for callout in &mut callouts {
+                        if lines > 0 && callout.button == "Select" {
+                            callout.chorded.truncate(lines - 1);
+                        }
+                    }
+                    let rect = [92.0, 186.0, 1480.0, 525.0];
+                    let measure = &mut Fixed {
+                        letter: 10.0,
+                        line: 17.0,
+                    };
+                    let plan = pad_diagram::plan_kind(rect, &callouts, kind, measure);
+                    let of = |button: &str| {
+                        (plan.labels.iter())
+                            .find(|label| label.button == button)
+                            .map(|label| label.leader.clone())
+                    };
+                    if kind == crate::icons::Kind::Nintendo {
+                        corners.insert(of("DPadRight").map_or(0, |leader| leader.len()));
+                    }
+                    let leader = of("LeftThumb");
+                    if leader.as_ref().is_none_or(|leader| leader.len() > 3) {
+                        return Err(format!(
+                            "{} preset {index}, {lines}: the left stick's leader bends: {leader:?}",
+                            kind.key()
+                        ));
+                    }
+                }
+            }
+        }
+        if corners.len() != 1 || corners.first().is_none_or(|count| *count < 5) {
+            return Err(format!(
+                "nintendo's D-pad right turns otherwise by preset: {corners:?}"
+            ));
+        }
+        // No leader passes its words' level and turns back to it, on any pad.
+        let mut bent = std::collections::BTreeSet::new();
+        for kind in crate::icons::Kind::ALL {
+            for index in 0..vm.pad_presets.len() {
+                for (rect, letter) in [
+                    ([92.0, 186.0, 1480.0, 525.0], 10.0),
+                    ([92.0, 186.0, 988.0, 366.0], 7.0),
+                ] {
+                    let measure = &mut Fixed {
+                        letter,
+                        line: letter * 1.7,
+                    };
+                    let plan = pad_diagram::plan_kind(rect, &callouts_of(index), kind, measure);
+                    for label in &plan.labels {
+                        // The long slants run level into their icons.
+                        let level = matches!(label.leader.as_slice(), [.., one, two]
+                            if (one[1] - two[1]).abs() < 0.5);
+                        let long = ["LeftThumb", "RightThumb", "DPadRight", "West"];
+                        if pad_diagram::doubles_back(&label.leader)
+                            || (long.contains(&label.button) && !level)
+                        {
+                            bent.insert(format!(
+                                "{} {index} {} {}: {:?}",
+                                kind.key(),
+                                rect[2],
+                                label.button,
+                                label.leader
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if !bent.is_empty() {
+            return Err(format!(
+                "leaders that turn back, or slant into their icons: {bent:?}"
+            ));
+        }
+        if ordered < 6 {
+            return Err(format!(
+                "{ordered} callouts with both a gun's line and the wheel's"
+            ));
+        }
         // The Layout page's boxes (`PAD_DIAGRAM`) and their letters.
         let pages = [
             (617.0, 242.0, 10.0, 17.0),
@@ -993,7 +1090,8 @@ pub(super) fn diagram_plan() -> Vec<Check> {
                     if off > 0.5 {
                         sided.push(format!("{at}: {off:.0}"));
                     }
-                    // Never a longer and a shorter word on one drawing.
+                    // Never one's longer and shorter words on one drawing, nor,
+                    // under their own size, any longer beside any shorter.
                     let words: Vec<String> = (plan.labels.iter())
                         .flat_map(|label| &label.lines)
                         .map(|(_, pieces)| {
@@ -1010,7 +1108,10 @@ pub(super) fn diagram_plan() -> Vec<Check> {
                         && pad_diagram::SHORTHANDS
                             .iter()
                             .any(|(_, shorter)| has(shorter));
-                    if mixed {
+                    let both = pad_diagram::SHORTHANDS
+                        .iter()
+                        .any(|(longer, shorter)| has(longer) && has(shorter));
+                    if both || (mixed && plan.size < 0.999) {
                         return Err(format!("{at}: longer and shorter words mixed: {words:?}"));
                     }
                     // Each line of the wheel's: whether it has the longer words.
@@ -1019,7 +1120,7 @@ pub(super) fn diagram_plan() -> Vec<Check> {
                         .flat_map(|(_, pieces)| pieces)
                         .filter(|piece| piece.wheel && piece.words.len() > 3)
                         .map(|piece| {
-                            if piece.words.starts_with(b"In power wheel: ") {
+                            if piece.words.starts_with(b"Power wheel: ") {
                                 Some(true)
                             } else if piece.words.starts_with(b"In wheel: ") {
                                 Some(false)
@@ -1061,6 +1162,7 @@ pub(super) fn diagram_plan() -> Vec<Check> {
                 _ => continue,
             };
             let segment = pad_diagram::Segment {
+                shorter: Vec::new(),
                 words: long.to_vec(),
                 accent: false,
                 preset: false,
@@ -1088,23 +1190,59 @@ pub(super) fn diagram_plan() -> Vec<Check> {
         // Boxes from narrow to wide, with large words, as at 800x600: never
         // the two words on one drawing, and the shorter in some.
         let mut narrow = Vec::new();
+        // With D-pad down's hold as the game ships it ("Saber style or
+        // pistol grip"), whose words are the widest a shorter form is made
+        // for: the probes' preset has the older "Saber style".
+        let mut narrow_callouts = callouts_of(0);
+        // Without the power wheel's lines of Select and North, whose height
+        // leaves the taps and holds alone in these boxes, with no words to shorten.
+        for callout in &mut narrow_callouts {
+            if matches!(callout.button.as_str(), "Select" | "North") {
+                callout.wheel.clear();
+            }
+        }
+        if let Some(down) = narrow_callouts
+            .iter_mut()
+            .find(|callout| callout.button == "DPadDown")
+        {
+            down.alone.push(pad_diagram::Segment {
+                shorter: Vec::new(),
+                words: b"Hold: Saber style or pistol grip".to_vec(),
+                accent: false,
+                preset: false,
+            });
+        }
         for width in (360..=900).step_by(20) {
-            for letter in [6.5, 8.0] {
+            for letter in [6.5, 8.0, 10.0] {
                 let rect = [92.0, 186.0, width as f32, 300.0];
                 let measure = &mut Fixed {
                     letter,
                     line: letter * 2.0,
                 };
-                let plan = pad_diagram::plan(rect, &callouts_of(0), measure);
+                let plan = pad_diagram::plan(rect, &narrow_callouts, measure);
+                // The power wheel's words have no shorter form ("Power wheel"),
+                // so every word that has one (`SHORTHANDS`, the D-pad's names
+                // aside, which the game's words keep) stands for them: each
+                // piece with them, whether in the shorter words.
+                let shorthands = &pad_diagram::SHORTHANDS[..pad_diagram::SHORTHANDS.len() - 4];
                 let starts: Vec<bool> = (plan.labels.iter())
                     .flat_map(|label| &label.lines)
                     .flat_map(|(_, pieces)| pieces)
-                    .filter(|piece| piece.wheel && piece.words.len() > 3)
-                    .map(|piece| piece.words.starts_with(b"In wheel: "))
+                    .filter_map(|piece| {
+                        let words = String::from_utf8_lossy(&piece.words);
+                        if shorthands.iter().any(|(_, short)| words.contains(short)) {
+                            Some(true)
+                        } else if shorthands.iter().any(|(long, _)| words.contains(long)) {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
                     .collect();
-                if starts.iter().any(|shorter| *shorter) && starts.iter().any(|shorter| !shorter) {
+                let mixed = starts.contains(&true) && starts.contains(&false);
+                if mixed && plan.size < 0.999 {
                     return Err(format!(
-                        "in {width}x300, letters {letter}, the wheel's lines mixed {starts:?}"
+                        "in {width}x300, letters {letter}, the longer and shorter words mixed {starts:?}"
                     ));
                 }
                 if starts.first() == Some(&true) {
@@ -1114,7 +1252,7 @@ pub(super) fn diagram_plan() -> Vec<Check> {
             }
         }
         if narrow.is_empty() {
-            return Err("the wheel's lines never shortened, in any box".into());
+            return Err("the words never shortened, in any box".to_string());
         }
         Ok(())
     })();
@@ -1136,25 +1274,24 @@ pub(super) fn diagram_plan() -> Vec<Check> {
 }
 
 /// The custom presets a player saves, on the presets screen:
-/// - After the built-in presets come the four custom presets' slots,
-///   always. An empty one says so after its name, draws the controller
-///   faintly with no callouts, and its button says Save current bindings
-///   here. Save asks first, with No focused. Yes sets `pad.preset_save`
-///   for that slot and leaves the presets open.
+/// - After the built-in presets come the saved ones, then the first empty
+///   slot alone. With the Custom bindings in use their page comes first.
+///   An empty slot says so after its name, draws the controller faintly
+///   with no callouts, and its button says Save current bindings here,
+///   which sets `pad.preset_save` for that slot at once, as it replaces
+///   nothing, and leaves the presets open.
 /// - A saved preset has its slot's page. Apply sets it as it sets a
-///   built-in one. With the player's own bindings it asks first
-///   (`pad_unsaved::Unsaved`), and Discard sets it.
-/// - A saved preset's page has a Delete button, which the pad's X and the
-///   Delete key press too. Delete asks first. Yes sets `pad.preset_delete`
-///   to the preset, and the page stays on its slot, now empty. No sets
-///   nothing.
+///   built-in one, at once, also over Custom bindings, which are kept.
+/// - A saved preset's page has a Delete button, which the Delete key
+///   presses too; the pad's X renames (`pad_rename`). Delete asks first.
+///   Yes sets `pad.preset_delete` to the preset. No sets nothing.
 /// - A built-in preset's page and an empty slot's have no Delete button,
 ///   and X and the Delete key do nothing there.
-/// - The hint bar names A by the page: Apply preset, or Save current
-///   bindings here on an empty slot. It names X Delete preset on a saved preset's page
-///   alone. On every page it names B Back and the bumpers Tabs.
-/// - With four saved no slot is empty, and there are as many pages.
-/// - The key mapping's Presets row names a saved preset the bindings match.
+/// - The hint bar names Y Presets on every page, X Rename on a saved
+///   preset's page alone, A Save current bindings here on an empty slot,
+///   B Back and the bumpers Tabs.
+/// - With ten saved (`key_mapping::PAD_CUSTOM_MAX`) no slot is empty.
+/// - The Bindings tab's first row names a saved preset the bindings match.
 pub(super) fn custom() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -1205,7 +1342,7 @@ pub(super) fn custom() -> Vec<Check> {
             names.push(name);
         }
     };
-    // Nothing saved, the player's own bindings: the last empty slot.
+    // Nothing saved, the player's own bindings: the empty slot, last.
     let mut own = view("");
     own.pad_keys = rows(&[("jump", "East"), ("crouch", "South")]);
     let none_saved = names(&own, &mut assets);
@@ -1231,14 +1368,11 @@ pub(super) fn custom() -> Vec<Check> {
         .intents);
     nothing.extend(set(&stack.step(&mut assets, &own, &delete_key()).intents));
     let no_delete_here = top(&stack) == pad_presets::NAME;
-    let ask_save = set(&stack
+    let save = set(&stack
         .step(&mut assets, &own, &keys(&[Key::Activate]))
         .intents);
     stack.step(&mut assets, &own, &keys(&[]));
-    let asking_save = (top(&stack), stack.focused().map(str::to_string));
-    stack.press("BTN_OK");
-    let save = set(&stack.step(&mut assets, &own, &keys(&[])).intents);
-    let after_save = top(&stack);
+    let after_save = (top(&stack), stack.focused().map(str::to_string));
     // Two saved, the bindings matching the second.
     let two = saved(2, "custom_2");
     let two_saved = names(&two, &mut assets);
@@ -1265,11 +1399,14 @@ pub(super) fn custom() -> Vec<Check> {
         .step(&mut assets, &two, &keys(&[Key::Activate]))
         .intents);
     let after_apply = top(&stack);
-    // Delete by the pad's X, refused, then by the Delete key, agreed to.
+    // The pad's X renames.
     let mut stack = open(&two, &mut assets);
-    let ask_delete = set(&stack
-        .step(&mut assets, &two, &keys(&[Key::Primary]))
-        .intents);
+    stack.step(&mut assets, &two, &keys(&[Key::Primary]));
+    stack.step(&mut assets, &two, &keys(&[]));
+    let x_opens = top(&stack);
+    // Delete by the Delete key, refused, then by the button, agreed to.
+    let mut stack = open(&two, &mut assets);
+    let ask_delete = set(&stack.step(&mut assets, &two, &delete_key()).intents);
     stack.step(&mut assets, &two, &keys(&[]));
     let asking_delete = (top(&stack), stack.focused().map(str::to_string));
     let refused = set(&stack
@@ -1277,13 +1414,15 @@ pub(super) fn custom() -> Vec<Check> {
         .intents);
     stack.step(&mut assets, &two, &keys(&[]));
     let after_no = (top(&stack), stack.focused().map(str::to_string));
-    stack.step(&mut assets, &two, &delete_key());
+    stack.press("BTN_DELETE");
+    stack.step(&mut assets, &two, &keys(&[]));
     stack.step(&mut assets, &two, &keys(&[]));
     let asking_again = top(&stack);
     stack.press("BTN_OK");
     let delete = set(&stack.step(&mut assets, &two, &keys(&[])).intents);
     let after_delete = top(&stack);
-    // The second gone: the screen is still on its slot's page, now empty.
+    // The second gone, the preset in use: its bindings stay, and are the
+    // Custom bindings now, whose page shows.
     let one = saved(1, "");
     stack.step(&mut assets, &one, &keys(&[]));
     let moved_to = words(&stack, "LBL_NAME", &one);
@@ -1299,41 +1438,30 @@ pub(super) fn custom() -> Vec<Check> {
         .step(&mut assets, &two_default, &delete_key())
         .intents));
     let built_in_top = top(&stack);
-    // The player's own bindings over a saved preset: asked about.
+    // A saved preset applied over the Custom bindings: at once (they are
+    // kept aside, `pad_live_edits`).
     let mut own_two = saved(2, "");
     own_two.pad_keys = own.pad_keys.clone();
     let mut stack = open(&own_two, &mut assets);
-    for _ in 0..PAD_PRESETS.len() {
+    for _ in 0..=PAD_PRESETS.len() {
         stack.step(&mut assets, &own_two, &keys(&[Key::NextPage]));
     }
     let own_on = words(&stack, "LBL_NAME", &own_two);
-    let own_ask = set(&stack
+    let own_apply = set(&stack
         .step(&mut assets, &own_two, &keys(&[Key::Activate]))
         .intents);
     stack.step(&mut assets, &own_two, &keys(&[]));
-    stack.step(&mut assets, &own_two, &keys(&[]));
-    let own_asking = top(&stack);
-    stack.click_row("LB_MESSAGE", 5);
-    let own_apply = set(&stack.step(&mut assets, &own_two, &keys(&[])).intents);
     let own_after = top(&stack);
-    // Four saved.
+    // Four saved, and the most.
     let four = names(&saved(4, "default"), &mut assets);
+    let most = names(&saved(PAD_CUSTOM_MAX, "default"), &mut assets);
     let setting = |key: &str, value: &str| vec![(key.to_string(), value.to_string())];
-    let apply_focus = Some("BTN_APPLY".to_string());
     let no_focus = Some("BTN_CANCEL".to_string());
     vec![check(
         "pad_presets_custom",
         expect(
-            &format!("four empty slots after the built-in presets: {none_saved:?}"),
-            none_saved
-                == [
-                    "Default",
-                    "LT Block",
-                        "Custom #1 (empty)",
-                    "Custom #2 (empty)",
-                    "Custom #3 (empty)",
-                    "Custom #4 (empty)",
-                ],
+            &format!("the Custom bindings, the built-in presets, then one empty slot: {none_saved:?}"),
+            none_saved == ["Custom bindings", "Default", "LT Block", "Preset #1 (empty)"],
         )
         .and_then(|()| {
             expect(
@@ -1342,7 +1470,7 @@ pub(super) fn custom() -> Vec<Check> {
                 ),
                 empty
                     == (
-                        "Custom #4 (empty)".to_string(),
+                        "Preset #1 (empty)".to_string(),
                         "Save current bindings here".to_string(),
                         false,
                         false,
@@ -1355,27 +1483,17 @@ pub(super) fn custom() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("Save asks {ask_save:?} {asking_save:?}, Yes saves {save:?}, then {after_save:?}"),
-                ask_save.is_empty()
-                    && asking_save == (pad_presets::CONFIRM, no_focus.clone())
-                    && save == setting("pad.preset_save", "custom_4")
-                    && after_save == pad_presets::NAME,
+                &format!("Save sets {save:?}, then {after_save:?}"),
+                save == setting("pad.preset_save", "custom_1") && after_save.0 == pad_presets::NAME,
             )
         })
         .and_then(|()| {
             expect(
                 &format!("two saved: {two_saved:?}, opens on {opens_on:?}, the row {row:?}"),
                 two_saved
-                    == [
-                        "Custom #2",
-                        "Custom #3 (empty)",
-                        "Custom #4 (empty)",
-                        "Default",
-                        "LT Block",
-                        "Custom #1",
-                    ]
-                    && opens_on == ("Custom #2".to_string(), true, true)
-                    && row.as_deref() == Some("Matches: Custom #2"),
+                    == ["Preset #2", "Preset #3 (empty)", "Default", "LT Block", "Preset #1"]
+                    && opens_on == ("Preset #2".to_string(), true, true)
+                    && row.as_deref() == Some("Preset #2"),
             )
         })
         .and_then(|()| {
@@ -1387,16 +1505,17 @@ pub(super) fn custom() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!(
-                    "X asks {ask_delete:?} {asking_delete:?}, No {refused:?} {after_no:?}, the Delete key asks {asking_again:?}, Yes {delete:?} {after_delete:?}, then on {moved_to:?}"
+                    "X opens {x_opens:?}; the Delete key asks {ask_delete:?} {asking_delete:?}, No {refused:?} {after_no:?}, the button asks {asking_again:?}, Yes {delete:?} {after_delete:?}, then on {moved_to:?}"
                 ),
-                ask_delete.is_empty()
+                x_opens == pad_presets::RENAME
+                    && ask_delete.is_empty()
                     && asking_delete == (pad_presets::CONFIRM, no_focus)
                     && refused.is_empty()
-                    && after_no == (pad_presets::NAME, apply_focus)
+                    && after_no.0 == pad_presets::NAME
                     && asking_again == pad_presets::CONFIRM
                     && delete == setting("pad.preset_delete", "custom_2")
                     && after_delete == pad_presets::NAME
-                    && moved_to == "Custom #2 (empty)",
+                    && moved_to == "Custom bindings",
             )
         })
         .and_then(|()| {
@@ -1409,55 +1528,49 @@ pub(super) fn custom() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!(
-                    "own bindings over {own_on:?}: asks {own_ask:?} {own_asking:?}, Discard {own_apply:?} {own_after:?}"
-                ),
-                own_on == "Custom #1"
-                    && own_ask.is_empty()
-                    && own_asking == pad_unsaved::SAVE_AS
+                &format!("over the Custom bindings on {own_on:?}: Apply sets {own_apply:?}, then {own_after:?}"),
+                own_on == "Preset #1"
                     && own_apply == setting("pad.preset", "custom_1")
                     && own_after == pad_presets::NAME,
             )
         })
         .and_then(|()| {
+            let has = |hints: &[String], hint: &str| hints.iter().any(|shown| shown == hint);
             expect(
                 &format!(
                     "the hints by page: built-in {built_in_hints:?}, saved {saved_hints:?}, empty {empty_hints:?}"
                 ),
-                built_in_hints == [TYPE_HINT, "East: Back", TABS_HINT]
-                    && saved_hints
-                        == [TYPE_HINT, "West: Delete preset", "North: Rename", "East: Back", TABS_HINT]
-                    && empty_hints == [TYPE_HINT, "South: Save current bindings here", "East: Back", TABS_HINT],
+                [&built_in_hints, &saved_hints, &empty_hints].iter().all(|hints| {
+                    has(hints, "Select: Presets") && !hints.iter().any(|hint| hint.starts_with("North")) && has(hints, "East: Back") && has(hints, TABS_HINT)
+                })
+                    && has(&saved_hints, "West: Rename")
+                    && !has(&built_in_hints, "West: Rename")
+                    && !(saved_hints.iter().chain(&built_in_hints)).any(|hint| hint.contains("Delete"))
+                    && has(&empty_hints, "South: Save current bindings here"),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("four saved, no empty slot: {four:?}"),
-                four.len() == PAD_PRESETS.len() + 4
-                    && four.last().map(String::as_str) == Some("Custom #4")
-                    && !four.iter().any(|name| name.contains("(empty)")),
+                &format!("four saved {four:?}; ten {most:?}"),
+                four.len() == PAD_PRESETS.len() + 5
+                    && four.last().map(String::as_str) == Some("Preset #5 (empty)")
+                    && most.len() == PAD_PRESETS.len() + PAD_CUSTOM_MAX
+                    && !most.iter().any(|name| name.contains("(empty)")),
             )
         })
         .map(|()| {
-            "four slots, always shown; an empty one saves the bindings in use; saved presets apply and delete in place, asked first; no Delete on built-ins".into()
+            "the saved presets and one empty slot; an empty one saves the bindings in use; saved presets apply at once and delete asked first; no Delete on built-ins".into()
         }),
     )]
 }
 
-/// The controller type on the Layout page (`pad.kind`):
-/// - The pad's Select steps the setting to the type after the one drawn,
-///   in the order Xbox, PlayStation 5, PlayStation 4, Steam Deck, Steam
-///   Controller, Nintendo Pro Controller and Xbox again, never to
-///   Automatic.
-/// - The hint bar's first hint names Select and the type: "(automatic)"
-///   after the pad found while the setting is Automatic.
-/// - Under a button's panel Select sets no type.
-/// - While the keys play, the words stand at the page's foot as a button
-///   that steps the type, which never takes the focus; while a pad plays
-///   the button is hidden.
+/// The controller type (`pad.kind`) is the Settings tab's alone: on the
+/// Layout page the pad's Select sets nothing, no hint names the type,
+/// and the page has no button for it, with a pad playing or the keys.
+/// Every type's words keep shorter ones for the Settings tab's narrow
+/// row, the shortest no longer than a narrow row holds (800x600).
 pub(super) fn controller_type() -> Vec<Check> {
     use crate::screens::options::{PAD_TYPE, PAD_TYPES};
-    const TYPE_BUTTON: &str = "BTN_PADTYPE";
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
         return vec![check("pad_controller_type", Err(why))];
@@ -1466,136 +1579,46 @@ pub(super) fn controller_type() -> Vec<Check> {
         raw: vec!["Pad:Select".to_string()],
         ..keys(&[])
     };
-    let viewed = |chosen: &str, kind: &str, playing: bool| {
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for playing in [true, false] {
         let mut vm = view("default");
-        vm.pad_kind = kind.to_string();
-        vm.pad_detected = "xbox".to_string();
         vm.pad_playing = playing;
-        vm.settings.insert(PAD_TYPE.to_string(), chosen.to_string());
-        vm
-    };
-    let open = |vm: &ViewModel, assets: &mut Fake| {
         let mut stack = Stack::new(crate::screens::open);
-        stack.open(pad_presets::NAME, vm);
-        stack.step(assets, vm, &keys(&[]));
-        stack
-    };
-    // The type each type steps to, by Select.
-    let mut steps = Vec::new();
-    for (chosen, kind) in [
-        ("auto", "xbox"),
-        ("xbox", "xbox"),
-        ("ps5", "playstation"),
-        ("ps4", "ps4"),
-        ("deck", "deck"),
-        ("steam", "steam"),
-        ("nintendo", "nintendo"),
-    ] {
-        let vm = viewed(chosen, kind, true);
-        let mut stack = open(&vm, &mut assets);
+        stack.open(pad_presets::NAME, &vm);
+        stack.step(&mut assets, &vm, &keys(&[]));
         let sets = set(&stack.step(&mut assets, &vm, &select()).intents);
-        steps.push(sets.first().map_or_else(String::new, |(key, value)| {
-            if key == PAD_TYPE {
-                value.clone()
-            } else {
-                key.clone()
-            }
-        }));
+        let named = (stack.hints(&mut assets, &vm).iter())
+            .chain(stack.key_hints(&vm).iter())
+            .any(|hint| String::from_utf8_lossy(&hint.words).contains("Controller Type"));
+        let button = stack
+            .state_of("BTN_PADTYPE", &vm)
+            .is_some_and(|state| !state.hidden);
+        let good = sets.iter().all(|(key, _)| key != PAD_TYPE) && !named && !button;
+        ok &= good;
+        seen.push(format!(
+            "pad playing {playing}: Select sets {sets:?}, a hint names it {named}, a button {button}"
+        ));
     }
-    let hint_of = |vm: &ViewModel, assets: &mut Fake| {
-        let stack = open(vm, assets);
-        stack
-            .hints(assets, vm)
-            .first()
-            .map_or_else(String::new, |hint| {
-                format!(
-                    "{}: {}",
-                    hint.buttons.join("+"),
-                    String::from_utf8_lossy(&hint.words)
-                )
-            })
-    };
-    let automatic = hint_of(&viewed("auto", "xbox", true), &mut assets);
-    let chosen = hint_of(&viewed("ps5", "playstation", true), &mut assets);
-    let found = {
-        let mut vm = viewed("auto", "nintendo", true);
-        vm.pad_detected = "nintendo".to_string();
-        hint_of(&vm, &mut assets)
-    };
-    // Under the right bumper's panel.
-    let vm = viewed("auto", "xbox", true);
-    let mut stack = open(&vm, &mut assets);
-    stack.press("BTN_PAD_RightTrigger");
-    stack.step(&mut assets, &vm, &keys(&[]));
-    stack.step(&mut assets, &vm, &keys(&[]));
-    let under_panel = set(&stack.step(&mut assets, &vm, &select()).intents);
-    // The keys' button at the page's foot.
-    let keys_vm = viewed("auto", "xbox", false);
-    let mut stack = open(&keys_vm, &mut assets);
-    // Its words stand on the hint bar's band and name no button; the
-    // button that takes the click is shown and draws no words of its own.
-    let shown = (stack.state_of(TYPE_BUTTON, &keys_vm))
-        .is_some_and(|state| !state.hidden && state.text.as_ref().is_some_and(Vec::is_empty));
-    let button = (stack.key_hints(&keys_vm).first())
-        .filter(|hint| shown && hint.buttons.is_empty())
-        .map(|hint| String::from_utf8_lossy(&hint.words).into_owned());
-    let focusable = (stack.focus_links(&keys_vm).iter()).any(|(tag, _)| tag == TYPE_BUTTON);
-    stack.press(TYPE_BUTTON);
-    let clicked = set(&stack.step(&mut assets, &keys_vm, &keys(&[])).intents);
-    let pad_vm = viewed("auto", "xbox", true);
-    let stack = open(&pad_vm, &mut assets);
-    let hidden_playing = stack
-        .state_of(TYPE_BUTTON, &pad_vm)
-        .is_none_or(|state| state.hidden);
-    // Under a panel the keys' words are gone too.
-    let mut stack = open(&keys_vm, &mut assets);
-    stack.press("BTN_PAD_RightTrigger");
-    stack.step(&mut assets, &keys_vm, &keys(&[]));
-    let keys_under_panel = stack.key_hints(&keys_vm).len();
-    // Every type's words have shorter ones for a narrow row or hint bar,
-    // the shortest no longer than a narrow row holds (800x600).
     let mut shortest = Vec::new();
     for (value, kind, _) in PAD_TYPES {
         for detected in PAD_TYPES.iter().skip(1).map(|(_, kind, _)| *kind) {
-            let mut vm = viewed(value, if value == "auto" { detected } else { kind }, true);
+            let mut vm = view("default");
+            vm.pad_kind = if value == "auto" { detected } else { kind }.to_string();
             vm.pad_detected = detected.to_string();
+            vm.settings.insert(PAD_TYPE.to_string(), value.to_string());
             let forms = crate::screens::options::pad_type_shorter(&vm);
             shortest.push(forms.last().map_or(0, Vec::len));
         }
     }
-    // Before any pad says what it is, Automatic shows Xbox's, and Select
-    // steps on from it.
-    let unknown = {
-        let mut vm = viewed("auto", "xbox", true);
-        vm.pad_detected = String::new();
-        crate::screens::options::next_pad_type(&vm)
-    };
+    ok &= shortest.iter().all(|len| (1..=23).contains(len));
     vec![check(
         "pad_controller_type",
         expect(
-            &format!(
-                "shortest words {shortest:?}; from no pad Select sets {unknown}; Select steps {steps:?}; hints {automatic:?} {chosen:?} {found:?}; under a panel {under_panel:?}; the keys' button {button:?} focusable {focusable}, clicked {clicked:?}, hidden while a pad plays {hidden_playing}, the keys' words under a panel {keys_under_panel}"
-            ),
-            steps == ["playstation", "playstation", "ps4", "deck", "steam", "nintendo", "xbox"]
-                .map(|key| {
-                    PAD_TYPES
-                        .iter()
-                        .find(|(_, kind, _)| *kind == key)
-                        .map_or(String::new(), |(value, ..)| value.to_string())
-                })
-                && automatic == "Select: Controller type: Xbox (automatic)"
-                && chosen == "Select: Controller type: PlayStation 5"
-                && found == "Select: Controller type: Nintendo Pro Controller (automatic)"
-                && under_panel.iter().all(|(key, _)| key != PAD_TYPE)
-                && button.as_deref() == Some("Controller type: Xbox (automatic)")
-                && !focusable
-                && clicked == [(PAD_TYPE.to_string(), "ps5".to_string())]
-                && hidden_playing
-                && keys_under_panel == 0
-                && shortest.iter().all(|len| (1..=23).contains(len))
-                && unknown == "ps5",
+            &format!("{}; shortest words {shortest:?}", seen.join("; ")),
+            ok,
         )
-        .map(|()| "Select and the keys' button step the type; hints named, with shorter words; no step under a panel".into()),
+        .map(|()| "the Layout page steps no controller type; the Settings tab does".into()),
     )]
 }
 
@@ -1608,15 +1631,13 @@ pub(super) fn controller_type() -> Vec<Check> {
 /// - A row opens the picker: None first, then the sections' headings and
 ///   their actions, with the row's own action marked.
 /// - An action the row's own may not share with asks (`bind_more::Ask`),
-///   and Swap sets the swap as one edit of the page's preset
-///   (`pad.preset_edit`), which waits for Save. Once the game has it the
-///   page is "Default (modified)".
-/// - None unbinds the row's action. On a saved preset's page the edit
-///   names that preset. An empty slot's page has no callouts, and nothing
-///   is edited there. A built-in page's edit names the built-in preset
-///   whatever slots are saved.
-/// - Back closes the picker, then the panel, then asks about the edit not
-///   saved (`pad_unsaved::PENDING`). The panel
+///   and Swap sets the swap at once, the bindings in use being the page's
+///   preset's. Once the game has it the page is the Custom bindings'.
+/// - None unbinds the row's action, on a saved preset's page in use as
+///   on a built-in one, whatever slots are saved. An empty slot's page
+///   has no callouts, and nothing is edited there.
+/// - Back closes the picker, then the panel, then the menu, asking
+///   nothing. The panel
 ///   closed leaves the focus on its callout, which the drawing lights,
 ///   with nothing dimmed.
 /// - With four saved, a callout on a built-in page opens its panel as
@@ -1706,8 +1727,9 @@ pub(super) fn edit() -> Vec<Check> {
         listed(&stack, pad_presets::SLOTS, &vm).len(),
     );
     // The game has the edit, and the page shows it.
-    let mut copied = view("default");
-    copied.pad_pending = Some(("default".into(), copied.pad_presets[0].1.clone()));
+    let rows = vm.pad_presets[0].1.clone();
+    let copied =
+        super::pad_pending::pending(&vm, "default", &rows, &[("jump", "RightTrigger:Hold")]);
     stack.step(&mut assets, &copied, &keys(&[]));
     let on_copy = (words(&stack, "LBL_NAME", &copied),);
     // Back closes the panel, then the menu.
@@ -1779,7 +1801,12 @@ pub(super) fn edit() -> Vec<Check> {
     let nothing = set(&stack.step(&mut assets, &full, &keys(&[])).intents);
     stack.step(&mut assets, &full, &keys(&[]));
     let told = (top(&stack), listed(&stack, pad_presets::SLOTS, &full).len());
-    let edit = |value: &str| vec![("pad.preset_edit".to_string(), value.to_string())];
+    let edit = |value: &str| -> Vec<(String, String)> {
+        (value.lines())
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
     let lit = |button: &str| Some((Some(button.to_string()), true, true));
     vec![check(
         "pad_presets_edit",
@@ -1791,13 +1818,13 @@ pub(super) fn edit() -> Vec<Check> {
             expect(
                 &format!("the panel: drawn {panel:?}, rows {slots:?}; the modifier's {modifier:?}, Menu's {menu:?}"),
                 panel == lit("RightTrigger")
-                    && labels(&slots) == ["Tap", "Hold", "With LB", "With LB, hold", "In power wheel"]
+                    && labels(&slots) == ["Tap", "Hold", "With LB", "With LB, hold", "Power wheel"]
                     && slots[0].1 == "Kick"
                     && slots[1].1 == "Power wheel"
                     // LB with RB is free, so the Kick comes through the
                     // block there (`pad_presets::through`).
                     && slots[2].1 == "Kick"
-                    && labels(&modifier) == ["Tap", "In power wheel"]
+                    && labels(&modifier) == ["Tap", "Power wheel"]
                     && menu == ["With LB", "With LB, hold"],
             )
         })
@@ -1806,7 +1833,7 @@ pub(super) fn edit() -> Vec<Check> {
                 &format!("the picker: opening sets {opened:?}, starts {:?}, headings {headings:?}, marked {marked:?}", picks.first()),
                 opened.is_empty()
                     && picks.first().map(|row| row.0.as_str()) == Some("None")
-                    && headings == ["Movement", "Combat", "Power wheel and action bar", "Interaction", "Camera", "Game"]
+                    && headings == ["Movement", "Combat", "Weapons", "Power wheel", "Action bar", "Interaction", "Camera", "Game"]
                     && marked == ["Power wheel"],
             )
         })
@@ -1817,30 +1844,30 @@ pub(super) fn edit() -> Vec<Check> {
                     && asked.0 == crate::screens::bind_more::ASK
                     && asked.1.starts_with("Power wheel is already on")
                     && second
-                        == edit("default\npad.wheel\tSouth\npad.jump\tRightTrigger:Hold")
+                        == edit("pad.wheel\tSouth\npad.jump\tRightTrigger:Hold")
                     && after_pick == (0, 5),
             )
         })
         .and_then(|()| {
             expect(
                 &format!("the copy: {on_copy:?}; Back {closed:?}, drawn {browsing:?}, again {left:?}; from the picker {picking} to {back_one:?}"),
-                on_copy == ("Default (modified)".to_string(),)
+                on_copy == ("Custom bindings".to_string(),)
                     && browsing == Some((Some("RightTrigger".to_string()), false, false))
                     && closed == (pad_presets::NAME, 0, Some("BTN_PAD_RightTrigger".to_string()))
-                    && left == pad_unsaved::PENDING
+                    && left.is_empty()
                     && picking > 5
                     && back_one.0 == 0
-                    && back_one.1 == ["Tap", "Hold", "With LB", "With LB, hold", "In power wheel"],
+                    && back_one.1 == ["Tap", "Hold", "With LB", "With LB, hold", "Power wheel"],
             )
         })
         .and_then(|()| {
             expect(
                 &format!("None {none:?}; a saved preset in place {in_place:?} {in_place_note:?}; an empty slot {from_own:?}; a built-in page with a slot saved {first_empty:?}"),
-                none == edit("default\npad.jump\tnone")
-                    && in_place == edit("custom_2\npad.jump\tnone")
-                    && in_place_note == "In use"
+                none == edit("pad.jump\tnone")
+                    && in_place == edit("pad.jump\tnone")
+                    && in_place_note == "Active"
                     && from_own.is_empty()
-                    && first_empty == edit("default\npad.jump\tnone"),
+                    && first_empty == edit("pad.jump\tnone"),
             )
         })
         .and_then(|()| {
@@ -1850,20 +1877,18 @@ pub(super) fn edit() -> Vec<Check> {
             )
         })
         .map(|()| {
-            "callouts take the focus and light; a panel of the button's rows, a picker in it, clashes asked; edits go to a custom preset; a box when all are in use".into()
+            "callouts take the focus and light; a panel of the button's rows, a picker in it, clashes asked; edits are in use at once; four saved edit as ever".into()
         }),
     )]
 }
 
-/// The unsaved bindings' question from each tab (`screens::pad_unsaved`):
-/// - Back on the Layout, Bindings and Settings tabs asks first while the
-///   bindings are unsaved, and closes the menu at once while they are not.
-/// - Cancel stays on the tab. Discard puts the bindings back
-///   (`pad.preset_restore`) and closes the menu.
-/// - Save opens the save box. Cancel there goes back to the question. A
-///   The box lists the four slots, an empty one marked so. An empty one
-///   chosen saves there and closes the menu too.
-/// - With four saved the question says that saving replaces a preset.
+/// Leaving, and another preset applied over the Custom bindings:
+/// - Back on the Layout, Bindings and Settings tabs, and the pad's Menu on
+///   the Bindings tab, close the menu at once, the bindings unsaved or not:
+///   they are in use as they are.
+/// - Another preset applied while the bindings match no preset (the Custom
+///   bindings) asks nothing: Apply sets it at once, and the game keeps the
+///   Custom bindings aside on their page (`settings::keep_yours`).
 pub(super) fn unsaved() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -1887,161 +1912,53 @@ pub(super) fn unsaved() -> Vec<Check> {
         (pad_menu::SETTINGS, Key::Back),
         (pad_menu::BINDINGS, Key::Accept),
     ];
-    let mut asked = Vec::new();
-    let mut unasked = Vec::new();
+    let mut left = Vec::new();
     for (tab, key) in leaves {
-        let mut stack = open(tab, &own, &mut assets);
-        stack.step(&mut assets, &own, &keys(&[key]));
-        stack.step(&mut assets, &own, &keys(&[]));
-        asked.push(top(&stack));
-        let mut stack = open(tab, &kept, &mut assets);
-        stack.step(&mut assets, &kept, &keys(&[key]));
-        stack.step(&mut assets, &kept, &keys(&[]));
-        unasked.push(top(&stack));
+        for vm in [&own, &kept] {
+            let mut stack = open(tab, vm, &mut assets);
+            let sets = set(&stack.step(&mut assets, vm, &keys(&[key])).intents);
+            stack.step(&mut assets, vm, &keys(&[]));
+            left.push((top(&stack), sets));
+        }
     }
-    // Back on the Bindings tab (which has no OK: its Save button saves).
-    // The cursor is on the first empty slot, and Activate saves there and
-    // leaves.
-    let ok = |vm: &ViewModel, assets: &mut Fake| {
-        let mut stack = open(pad_menu::BINDINGS, vm, assets);
-        stack.step(assets, vm, &keys(&[Key::Back]));
-        stack.step(assets, vm, &keys(&[]));
-        stack.step(assets, vm, &keys(&[]));
-        stack
-    };
-    let mut stack = ok(&own, &mut assets);
-    let ok_asks = top(&stack);
-    let listing = listing_of(&stack, &own);
-    let cancel = words(&stack, "BTN_CANCEL", &own);
-    let saved = set(&stack
+    // LT Block's Apply, from the Custom bindings: two steps on past
+    // Default.
+    let mut stack = open(pad_menu::LAYOUT, &own, &mut assets);
+    let mut shown = Vec::new();
+    for _ in 0..2 {
+        stack.step(&mut assets, &own, &keys(&[Key::NextPage]));
+        shown.push(words(&stack, "LBL_NAME", &own));
+    }
+    let applied = set(&stack
         .step(&mut assets, &own, &keys(&[Key::Activate]))
         .intents);
     stack.step(&mut assets, &own, &keys(&[]));
-    let after_save = top(&stack);
-    // Cancel stays and sets nothing.
-    let mut stack = ok(&own, &mut assets);
-    stack.press("BTN_CANCEL");
-    let cancelled = set(&stack.step(&mut assets, &own, &keys(&[])).intents);
-    stack.step(&mut assets, &own, &keys(&[]));
-    let after_cancel = top(&stack);
-    // The row after the slots leaves and sets nothing.
-    let mut stack = ok(&own, &mut assets);
-    stack.click_row("LB_MESSAGE", 5);
-    let used = set(&stack.step(&mut assets, &own, &keys(&[])).intents);
-    stack.step(&mut assets, &own, &keys(&[]));
-    let after_use = top(&stack);
-    // The first and third slots saved: the cursor is on the second.
-    let mut some = own.clone();
-    let preset = some.pad_presets[1].1.clone();
-    some.pad_customs = vec![preset.clone(), Vec::new(), preset.clone()];
-    let mut stack = ok(&some, &mut assets);
-    let some_listing = listing_of(&stack, &some);
-    let second = set(&stack
-        .step(&mut assets, &some, &keys(&[Key::Activate]))
-        .intents);
-    // A saved slot is asked about. No keeps the box, and Yes saves and
-    // leaves.
-    let mut stack = ok(&some, &mut assets);
-    stack.click_row("LB_MESSAGE", 1);
-    let unasked_save = set(&stack.step(&mut assets, &some, &keys(&[])).intents);
-    stack.step(&mut assets, &some, &keys(&[]));
-    let overwrite = (top(&stack), message(&stack, &some));
-    stack.press("BTN_CANCEL");
-    stack.step(&mut assets, &some, &keys(&[]));
-    stack.step(&mut assets, &some, &keys(&[]));
-    let after_no = top(&stack);
-    stack.click_row("LB_MESSAGE", 1);
-    stack.step(&mut assets, &some, &keys(&[]));
-    stack.step(&mut assets, &some, &keys(&[]));
-    stack.press("BTN_OK");
-    let replaced = set(&stack.step(&mut assets, &some, &keys(&[])).intents);
-    stack.step(&mut assets, &some, &keys(&[]));
-    let after_yes = top(&stack);
-    // Four saved: the cursor is on the row that saves nothing.
-    let mut full = own.clone();
-    full.pad_customs = vec![preset; 4];
-    let mut stack = ok(&full, &mut assets);
-    let full_listing = listing_of(&stack, &full);
-    let quick = set(&stack
-        .step(&mut assets, &full, &keys(&[Key::Activate]))
-        .intents);
-    stack.step(&mut assets, &full, &keys(&[]));
-    let after_quick = top(&stack);
-    let save = |name: &str| vec![("pad.preset_save".to_string(), name.to_string())];
+    let after = top(&stack);
     vec![
         check(
             "pad_unsaved",
             expect(
-                &format!("leaving with unsaved bindings {asked:?}, without {unasked:?}"),
-                asked.iter().all(|top| *top == pad_unsaved::SAVE_AS)
-                    && unasked.iter().all(|top| top.is_empty()),
+                &format!("leaving, unsaved and not: {left:?}"),
+                left.iter().all(|(top, sets)| top.is_empty() && sets.is_empty()),
             )
-            .map(|()| "Back from every tab and the pad's Menu ask about unsaved bindings only".into()),
+            .map(|()| "Back from every tab and the pad's Menu leave at once, asking nothing".into()),
         ),
         check(
             "pad_save_box",
             expect(
-                &format!("Back opens {ok_asks:?} {listing:?} over {cancel:?}"),
-                ok_asks == pad_unsaved::SAVE_AS
-                    && listing
-                        == [
-                            "Save your changes?",
-                            "Custom #1 (empty)",
-                            "Custom #2 (empty)",
-                            "Custom #3 (empty)",
-                            "Custom #4 (empty)",
-                            "Use without saving as preset",
-                            "Discard changes",
-                        ]
-                    && cancel == "Cancel",
+                &format!("from the Custom bindings, stepped to {shown:?}, Apply sets {applied:?}, then {after:?}"),
+                shown == ["Default", "LT Block"]
+                    && applied == vec![("pad.preset".to_string(), "lt_block".to_string())]
+                    && after == pad_presets::NAME,
             )
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "a quick press saves {saved:?} and leaves {after_save:?}; Cancel {cancelled:?} {after_cancel:?}; Use without saving {used:?} {after_use:?}"
-                    ),
-                    saved == save("custom_1")
-                        && after_save.is_empty()
-                        && cancelled.is_empty()
-                        && after_cancel == pad_menu::BINDINGS
-                        && used.is_empty()
-                        && after_use.is_empty(),
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "with {some_listing:?} a quick press saves {second:?}; a saved slot sets {unasked_save:?} and asks {overwrite:?}, No {after_no:?}, Yes {replaced:?} {after_yes:?}"
-                    ),
-                    some_listing[1..4] == ["Custom #1", "Custom #2 (empty)", "Custom #3"]
-                        && second == save("custom_2")
-                        && unasked_save.is_empty()
-                        && overwrite == (pad_presets::CONFIRM, "Overwrite Custom #1?".to_string())
-                        && after_no == pad_unsaved::SAVE_AS
-                        && replaced == save("custom_1")
-                        && after_yes.is_empty(),
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "four saved {full_listing:?}: a quick press sets {quick:?} and leaves {after_quick:?}"
-                    ),
-                    full_listing[1..5] == ["Custom #1", "Custom #2", "Custom #3", "Custom #4"]
-                        && quick.is_empty()
-                        && after_quick.is_empty(),
-                )
-            })
-            .map(|()| {
-                "the save box lists the four slots, starts on the first empty one or on the row that saves nothing, and asks before it replaces a preset".into()
-            }),
+            .map(|()| "another preset applied over the Custom bindings asks nothing".into()),
         ),
     ]
 }
 
 /// Presets that hold the same bindings (`ViewModel::pad_matched`):
-/// - With the default bindings saved as Custom #1, the Default preset's
-///   page and Custom #1's page both say In use, and Apply on either sets
+/// - With the default bindings saved as Preset #1, the Default preset's
+///   page and Preset #1's page both say Active, and Apply on either sets
 ///   nothing. A page whose preset the bindings do not match does not say
 ///   it.
 pub(super) fn twins() -> Vec<Check> {
@@ -2081,8 +1998,8 @@ pub(super) fn twins() -> Vec<Check> {
                 == [
                     ("Default", true),
                     ("LT Block", false),
-                    ("Custom #1", true),
-                    ("Custom #2", false),
+                    ("Preset #1", true),
+                    ("Preset #2", false),
                 ]
                 && applied == [0, 1, 0, 1],
         )
@@ -2149,8 +2066,9 @@ pub(super) fn saved_then_back() -> Vec<Check> {
 /// - The picker's question about a binding another action has is as tall
 ///   as its lines, and the panel's box reaches under it.
 /// - The pad's A on a row of the Bindings tab opens its box once.
-/// - A description of several lines is as tall as its lines, and the
-///   drawing starts under it.
+/// - A description never has a second line: a mod's of its Default preset
+///   (`PadSet::about`) takes the longest wording that fits, or its last cut
+///   short, and the drawing stays where a short one leaves it.
 pub(super) fn panel() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -2221,7 +2139,7 @@ pub(super) fn panel() -> Vec<Check> {
     let fits =
         frame == Some(crate::screens::bind_more::ASK) && note.is_some_and(|note| note.height > 44);
     // The Bindings tab, and the pad's A on its first binding's row (X
-    // switches the "With guns" view there).
+    // switches the "Guns" view there).
     let mut saved = view("default");
     saved.pad_customs = vec![saved.pad_presets[1].1.clone()];
     let mut list = Stack::new(crate::screens::open);
@@ -2234,15 +2152,6 @@ pub(super) fn panel() -> Vec<Check> {
     list.step(&mut assets, &saved, &keys(&[Key::Back]));
     list.step(&mut assets, &saved, &keys(&[]));
     let under = top(&list);
-    // The description with a long name for the right bumper, as a small
-    // window's larger words are long.
-    let mut long = view("default");
-    for (button, name) in &mut long.pad_names {
-        if button == "RightTrigger" {
-            *name = "the right bumper of the controller in your hands ".repeat(20);
-        }
-    }
-    let short = stack.extent_of("LBL_DESC").map_or(0, |label| label.height);
     // The description's own font is measured as the list's is.
     if let Ok(layout) = file_layout()
         && let Some(words) = layout
@@ -2251,25 +2160,49 @@ pub(super) fn panel() -> Vec<Check> {
     {
         assets.fonts.insert(words.font.to_string().leak());
     }
-    let mut wordy = Stack::new(crate::screens::open);
-    wordy.open(pad_presets::NAME, &long);
-    wordy.step(&mut assets, &long, &keys(&[]));
-    wordy.step(&mut assets, &long, &keys(&[]));
-    let described = wordy.extent_of("LBL_DESC");
-    let drawing = wordy.extent_of("PAD_DIAGRAM");
-    let lower = described.zip(drawing).is_some_and(|(words, drawing)| {
-        words.height > short && drawing.top >= words.top + words.height
-    });
+    let mut described = |about: &[&str]| {
+        let mut vm = view("default");
+        vm.pad_sets = vec![crate::vm::PadSet {
+            id: "racer".into(),
+            name: "Racer".into(),
+            about: about.iter().map(|words| words.to_string()).collect(),
+            binds: true,
+            ..Default::default()
+        }];
+        vm.pad_set = "racer".into();
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_presets::NAME, &vm);
+        for _ in 0..2 {
+            stack.step(&mut assets, &vm, &keys(&[]));
+        }
+        let words = (stack.state_of("LBL_DESC", &vm))
+            .and_then(|state| state.text)
+            .map_or_else(String::new, |words| {
+                String::from_utf8_lossy(&words).into_owned()
+            });
+        let tall = stack.extent_of("LBL_DESC").map(|label| label.height);
+        let drawing = stack.extent_of("PAD_DIAGRAM").map(|drawing| drawing.top);
+        (words, tall, drawing)
+    };
+    let endless = "drive with the right hand ".repeat(40);
+    let (short, long, cut) = (
+        described(&["Drive."]),
+        described(&[&endless, "Drive."]),
+        described(&[&endless]),
+    );
+    let one_line = short.0 == "Drive."
+        && long == short
+        && cut.0.starts_with("drive with")
+        && cut.0.ends_with("...")
+        && (cut.1, cut.2) == (short.1, short.2);
     vec![
         check(
             "pad_presets_description_fits",
             expect(
-                &format!(
-                    "a long description is in {described:?} over the drawing in {drawing:?}; a short one is {short} tall"
-                ),
-                lower,
+                &format!("short {short:?}, long and short {long:?}, long alone {cut:?}"),
+                one_line,
             )
-            .map(|()| "the description grows to its lines and the drawing starts under it".into()),
+            .map(|()| "a description keeps to one line, and the drawing to its place".into()),
         ),
         check(
             "pad_presets_panel_click",
@@ -2384,6 +2317,9 @@ pub(super) fn mods() -> Vec<Check> {
     let mut vm = view("default");
     vm.pad_kind = "playstation".into();
     vm.pad_keys.push(row("", "Probe mod", ""));
+    // The mod's mode on, so that the callouts name its actions
+    // (`pad_presets::callout_mod_rows`).
+    vm.bus.populate_modes(["probe_mod"], ["probe_mod"]);
     vm.pad_keys.push(row(DASH, "Dash", "North"));
     let mut stack = Stack::new(crate::screens::open);
     stack.open(pad_presets::NAME, &vm);
@@ -2456,11 +2392,12 @@ pub(super) fn mods() -> Vec<Check> {
     let second = set(&stack
         .step(&mut assets, &vm, &keys(&[Key::Activate]))
         .intents);
-    let swapped = second.iter().any(|(key, value)| {
-        key == crate::screens::key_mapping::PAD_PRESET_EDIT
-            && value.lines().any(|line| line == format!("{DASH}\tSouth"))
-            && value.lines().any(|line| line == "pad.jump\tNorth")
-    });
+    let swapped = second
+        .iter()
+        .any(|(key, value)| key == DASH && value == "South")
+        && second
+            .iter()
+            .any(|(key, value)| key == "pad.jump" && value == "North");
     vec![check(
         "pad_presets_mods",
         expect(
@@ -2468,7 +2405,7 @@ pub(super) fn mods() -> Vec<Check> {
                 "kind {kind:?}; the button {button:?}, the hint {hint}; North on Default {on_default:?}, on the next page {on_next:?}, in the panel {slot:?}; first pick set {first:?} and asked {asked:?}; second set {second:?}"
             ),
             kind == "playstation"
-                && button == "Preset active"
+                && button == "Active"
                 && !hint.contains("Apply")
                 && on_default.contains("Dash")
                 && on_next.contains("Dash")
@@ -2482,21 +2419,22 @@ pub(super) fn mods() -> Vec<Check> {
 }
 
 /// The Layout tab while the bindings in use match no preset, as after a
-/// change on the Bindings list. The page of the preset they come from
-/// (`ViewModel::pad_base`) is the modified page:
-/// - The tab opens on it. Its name ends with "(modified)", it says In use,
-///   and its buttons are Save to a custom preset and Revert. It draws the
-///   bindings in use, with only what differs from its own preset in the
-///   accent colour. The Bindings list's first line names it the same way.
-/// - Save opens the save box with the slots alone, and after the save the
-///   page is the saved preset's. Revert asks, and Yes applies the page's
-///   own preset. The pad's Y presses Revert, and its X does nothing.
-/// - A step to another page asks nothing, and the modified page is still
-///   there on the way back. Apply on another page opens the save box with
-///   "Discard and apply".
-/// - An edit on the modified page, of a built-in preset or a saved one,
-///   changes the bindings in use, as the Bindings list does. An edit on
-///   another page opens the save box first.
+/// change on the Bindings list: the Custom bindings' page, first.
+/// - The tab opens on it. It is named Custom bindings and says Active, and
+///   its buttons are Save as new preset and Restore, of the preset they
+///   come from (`ViewModel::pad_base`). It draws the bindings in use, with
+///   only what differs from that preset in the accent colour. The Bindings
+///   list's first line names it "Custom bindings (based on ...)".
+/// - Save as new saves into the first empty slot at once, and after the
+///   save the page is the saved preset's. Restore asks, and Yes applies
+///   the preset they come from and lets the Custom bindings go. The pad's
+///   X and a press of Y do nothing here.
+/// - A step to another page asks nothing, and Apply there sets its preset
+///   at once (the Custom bindings are kept aside). A step back shows them.
+/// - An edit on their page, from a built-in preset or a saved one, changes
+///   the bindings in use, as the Bindings list does. An edit on another
+///   page applies that page's preset and makes the edit there. With Custom
+///   bindings kept aside, an edit asks first (`pad_unsaved::ReplaceYours`).
 pub(super) fn modified() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -2549,15 +2487,10 @@ pub(super) fn modified() -> Vec<Check> {
     let primary = set(&stack.step(&mut assets, &vm, &keys(&[Key::Primary])).intents);
     stack.step(&mut assets, &vm, &keys(&[]));
     let after_primary = top(&stack);
-    // Save, into the first empty slot. The game then says the bindings
-    // match Custom #1.
+    // Save as new, into the first empty slot at once. The game then says
+    // the bindings match Custom #1.
     stack.press("BTN_APPLY");
-    let pressed = set(&stack.step(&mut assets, &vm, &keys(&[])).intents);
-    stack.step(&mut assets, &vm, &keys(&[]));
-    let save_box = (top(&stack), listing_of(&stack, &vm).len());
-    let saved = set(&stack
-        .step(&mut assets, &vm, &keys(&[Key::Activate]))
-        .intents);
+    let saved = set(&stack.step(&mut assets, &vm, &keys(&[])).intents);
     stack.step(&mut assets, &vm, &keys(&[]));
     let after_save = top(&stack);
     let mut kept = view("custom_1");
@@ -2567,8 +2500,8 @@ pub(super) fn modified() -> Vec<Check> {
     stack.step(&mut assets, &kept, &keys(&[]));
     stack.step(&mut assets, &kept, &keys(&[]));
     let saved_page = page(&stack, &kept);
-    // Restore, by its button and by the pad's Y held; a tap of Y does
-    // nothing here.
+    // Restore, by its button; the pad's Y does nothing here, tapped or
+    // held.
     let mut stack = open(&vm, &mut assets);
     stack.step(&mut assets, &vm, &keys(&[Key::Second]));
     stack.step(&mut assets, &vm, &keys(&[]));
@@ -2586,36 +2519,25 @@ pub(super) fn modified() -> Vec<Check> {
     stack.step(&mut assets, &stored, &keys(&[]));
     stack.step(&mut assets, &stored, &keys(&[]));
     let reverted_page = (top(&stack), page(&stack, &stored));
-    // A step back to Default, Apply there, and a step on again.
+    // A step on to Default, Apply there, and a step back again.
     let mut stack = open(&vm, &mut assets);
     let stepped = set(&stack
-        .step(&mut assets, &vm, &keys(&[Key::PrevPage]))
+        .step(&mut assets, &vm, &keys(&[Key::NextPage]))
         .intents);
     stack.step(&mut assets, &vm, &keys(&[]));
     let next = (top(&stack), page(&stack, &vm));
     stack.press("BTN_APPLY");
+    let applied = set(&stack.step(&mut assets, &vm, &keys(&[])).intents);
     stack.step(&mut assets, &vm, &keys(&[]));
-    stack.step(&mut assets, &vm, &keys(&[]));
-    let apply_asks = (top(&stack), listing_of(&stack, &vm));
-    stack.click_row("LB_MESSAGE", 5);
-    let discarded = set(&stack.step(&mut assets, &vm, &keys(&[])).intents);
-    stack.step(&mut assets, &vm, &keys(&[]));
-    let after_discard = top(&stack);
-    stack.press("BTN_APPLY");
-    stack.step(&mut assets, &vm, &keys(&[]));
-    stack.step(&mut assets, &vm, &keys(&[]));
-    let save_apply = set(&stack
-        .step(&mut assets, &vm, &keys(&[Key::Activate]))
-        .intents);
-    stack.step(&mut assets, &vm, &keys(&[]));
-    stack.step(&mut assets, &vm, &keys(&[Key::NextPage]));
+    let after_apply = top(&stack);
+    stack.step(&mut assets, &vm, &keys(&[Key::PrevPage]));
     stack.step(&mut assets, &vm, &keys(&[]));
     let back_on = (top(&stack), words(&stack, "LBL_NAME", &vm));
     // Quick save picked for a hold of the bottom face button.
     let edit = |vm: &ViewModel, steps: usize, assets: &mut Fake| {
         let mut stack = open(vm, assets);
         for _ in 0..steps {
-            stack.step(assets, vm, &keys(&[Key::PrevPage]));
+            stack.step(assets, vm, &keys(&[Key::NextPage]));
             stack.step(assets, vm, &keys(&[]));
         }
         stack.press("BTN_PAD_South");
@@ -2643,6 +2565,11 @@ pub(super) fn modified() -> Vec<Check> {
     let custom_name = words(&open(&custom, &mut assets), "LBL_NAME", &custom);
     let in_place = edit(&custom, 0, &mut assets).2;
     let elsewhere = edit(&vm, 1, &mut assets);
+    // Custom bindings kept aside, Default in use: an edit asks first.
+    let mut aside = view("default");
+    aside.pad_yours = Some(("lt_block".into(), vm.pad_keys.clone()));
+    let aside_first = words(&open(&aside, &mut assets), "LBL_NAME", &aside);
+    let asked_aside = edit(&aside, 0, &mut assets);
     // The picker adds the button beside Quick save's own.
     let wanted = || {
         vec![(
@@ -2660,91 +2587,92 @@ pub(super) fn modified() -> Vec<Check> {
                 ),
                 shown
                     == [
-                        "LT Block (modified)",
-                        "In use",
-                        "Save to a custom preset",
+                        "Custom bindings",
+                        "Active",
+                        "Save as new preset",
                         "Restore LT Block",
                     ]
-                    && matches == "Matches: LT Block (modified)"
+                    && matches == "Custom bindings (based on LT Block)"
                     && north.contains("*Hold: ")
                     && !stick.is_empty()
                     && !stick.contains('*')
                     && stored_stick.contains('+'),
             )
-            .map(|()| "the modified page draws the bindings in use and marks what differs from its preset".into()),
+            .map(|()| "the Custom bindings' page draws the bindings in use and marks what differs from their preset".into()),
         ),
         check(
             "pad_modified_save",
             expect(
                 &format!(
-                    "X sets {primary:?} on {after_primary:?}; Save sets {pressed:?} and opens {save_box:?}; a slot saves {saved:?}, then {after_save:?} {saved_page:?}"
+                    "X sets {primary:?} on {after_primary:?}; Save as new sets {saved:?}, then {after_save:?} {saved_page:?}"
                 ),
                 primary.is_empty()
                     && after_primary == pad_presets::NAME
-                    && pressed.is_empty()
-                    && save_box == (pad_unsaved::SAVE_AS, 5)
                     && saved == [setting("pad.preset_save", "custom_1")]
                     && after_save == pad_presets::NAME
-                    && saved_page[..3] == ["Custom #1", "In use", "Preset active"],
+                    && saved_page[..3] == ["Preset #1", "Active", "Active"],
             )
-            .map(|()| "Save opens the slots alone, and the page becomes the saved preset's".into()),
+            .map(|()| "Save as new saves into the first empty slot, and the page becomes the saved preset's".into()),
         ),
         check(
             "pad_modified_revert",
             expect(
                 &format!(
-                    "Y tapped leaves {tapped:?}, held opens {second:?}; Restore asks {revert:?}; Yes sets {reverted:?}, then {reverted_page:?}"
+                    "Y tapped leaves {tapped:?}, held {second:?}; Restore asks {revert:?}; Yes sets {reverted:?}, then {reverted_page:?}"
                 ),
                 tapped == pad_presets::NAME
-                    && second == pad_presets::CONFIRM
+                    && second == pad_presets::NAME
                     && revert
                         == (
                             pad_presets::CONFIRM,
-                            "Restore LT Block? Your current bindings will be lost."
+                            "Restore LT Block? Your Custom bindings will be replaced."
                                 .to_string(),
                         )
-                    && reverted == [setting("pad.preset", "lt_block")]
+                    && reverted
+                        == [
+                            setting("pad.preset", "lt_block"),
+                            setting("pad.yours_drop", ""),
+                        ]
                     && reverted_page.0 == pad_presets::NAME
-                    && reverted_page.1[..3] == ["LT Block", "In use", "Preset active"],
+                    && reverted_page.1[..3] == ["LT Block", "Active", "Active"],
             )
-            .map(|()| "Revert asks, and Yes puts the preset's own bindings back".into()),
+            .map(|()| "Restore asks, and Yes puts the preset's own bindings back".into()),
         ),
         check(
             "pad_modified_apply",
             expect(
                 &format!(
-                    "a step sets {stepped:?} and shows {next:?}; Apply there asks {apply_asks:?}; its last row sets {discarded:?}, then {after_discard:?}; a slot sets {save_apply:?}; a step back {back_on:?}"
+                    "a step sets {stepped:?} and shows {next:?}; Apply there sets {applied:?}, then {after_apply:?}; a step back {back_on:?}"
                 ),
                 stepped.is_empty()
                     && next.0 == pad_presets::NAME
                     && next.1[0] == "Default"
                     && next.1[2] == "Apply"
-                    && apply_asks.0 == pad_unsaved::SAVE_AS
-                    && apply_asks.1.len() == 6
-                    && apply_asks.1.last().map(String::as_str) == Some("Discard and apply")
-                    && discarded == [setting("pad.preset", "default")]
-                    && after_discard == pad_presets::NAME
-                    && save_apply
-                        == [
-                            setting("pad.preset_save", "custom_1"),
-                            setting("pad.preset", "default"),
-                        ]
-                    && back_on == (pad_presets::NAME, "LT Block (modified)".to_string()),
+                    && applied == [setting("pad.preset", "default")]
+                    && after_apply == pad_presets::NAME
+                    && back_on == (pad_presets::NAME, "Custom bindings".to_string()),
             )
-            .map(|()| "steps ask nothing, and Apply on another page offers a save or Discard and apply".into()),
+            .map(|()| "steps ask nothing, and Apply on another page sets it at once".into()),
         ),
         check(
             "pad_layout_shows_list",
             expect(
                 &format!(
-                    "an edit on a built-in preset's modified page sets {built_in:?}; on {custom_name:?} {in_place:?}; on another page {elsewhere:?}"
+                    "an edit on the Custom bindings from a built-in preset sets {built_in:?}; from a saved one, on {custom_name:?}, {in_place:?}; on another page {elsewhere:?}; kept aside, on {aside_first:?}, {asked_aside:?}"
                 ),
                 built_in == wanted()
-                    && custom_name == "Custom #2 (modified)"
+                    && custom_name == "Custom bindings"
                     && in_place == wanted()
-                    && elsewhere == (pad_unsaved::SAVE_AS, 5, Vec::new()),
+                    && elsewhere
+                        == (
+                            pad_presets::NAME,
+                            0,
+                            [vec![setting("pad.preset", "default")], wanted()].concat(),
+                        )
+                    && aside_first == "Default"
+                    && asked_aside.0 == pad_unsaved::REPLACE_YOURS,
             )
-            .map(|()| "an edit on the modified page changes the bindings in use, and one elsewhere asks first".into()),
+            .map(|()| "an edit on the Custom bindings changes them in use, one elsewhere applies that preset first, and one over Custom bindings kept aside asks".into()),
         ),
     ]
 }
@@ -2833,7 +2761,8 @@ pub(super) fn picker() -> Vec<Check> {
 }
 
 /// The focus on the Settings tabs. The key mapping's description box takes
-/// no focus, and Left and Right step along the controller menu's tabs.
+/// no focus, and Left and Right step along the controller menu's tabs while the
+/// keys play (a pad's bumpers step them, `tabs_skipped`).
 pub(super) fn focus() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -3063,28 +2992,23 @@ pub(super) fn tabs_remembered() -> Vec<Check> {
     )]
 }
 
-/// The save box's rows and the questions with two answers, by the pad and
-/// the keys:
-/// - Back on any tab with unsaved bindings opens the save box with
-///   "Discard changes" after "Use without saving as preset". It sets
-///   `pad.preset_restore` and leaves the menu. OK on the Bindings tab has
-///   no such row.
-/// - The focus goes round the save box in every form of it: Down from the
-///   last row to Cancel and from Cancel to the first slot, Up from the
-///   first slot to Cancel and from Cancel to the last row.
-/// - A question with two answers (Overwrite, the Bindings tab's "exit
-///   without saving", Quit) stops at its ends: a second press the same way
-///   leaves the focus where the first put it.
-/// - The pad's X does nothing on the save box or on its overwrite question.
+/// The box about Custom bindings kept aside (`pad_unsaved::ReplaceYours`)
+/// and the questions with two answers, by the pad and the keys:
+/// - The box opens with the focus on Cancel, and the focus stops at its
+///   ends, as a question's answers do: Up from Cancel to Replace, then to
+///   Save as new preset, and no further; Down back to Cancel, and no
+///   further.
+/// - A question with two answers (Delete, Quit) stops at its ends: a
+///   second press the same way leaves the focus where the first put it.
+/// - The pad's X does nothing on the box or on the Delete question.
 pub(super) fn save_box_round() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
         return vec![check("pad_save_box_round", Err(why))];
     }
-    let own = ViewModel {
-        pad_unsaved: true,
-        ..view("")
-    };
+    let mut vm = view("default");
+    vm.pad_yours = Some(("lt_block".into(), vm.pad_presets[1].1.clone()));
+    vm.pad_customs = vec![vm.pad_presets[1].1.clone()];
     let open = |name: &str, vm: &ViewModel, assets: &mut Fake| {
         let mut stack = Stack::new(crate::screens::open);
         stack.open(name, vm);
@@ -3100,223 +3024,74 @@ pub(super) fn save_box_round() -> Vec<Check> {
             focus
         }
     };
-    // Back on each tab, then the Discard row.
-    let mut discards = Vec::new();
-    for tab in [pad_menu::LAYOUT, pad_menu::BINDINGS, pad_menu::SETTINGS] {
-        let mut stack = open(tab, &own, &mut assets);
-        stack.step(&mut assets, &own, &keys(&[Key::Back]));
-        stack.step(&mut assets, &own, &keys(&[]));
-        let listing = listing_of(&stack, &own);
-        let row = listing
-            .iter()
-            .position(|words| words == pad_unsaved::DISCARD);
-        stack.click_row("LB_MESSAGE", row.unwrap_or(0));
-        let sets = set(&stack.step(&mut assets, &own, &keys(&[])).intents);
-        stack.step(&mut assets, &own, &keys(&[]));
-        discards.push((tab, listing.last().cloned(), sets, top(&stack)));
-    }
-    // Save on the Bindings tab (once OK) opens the slots with no Discard
-    // row.
-    let mut stack = open(pad_menu::BINDINGS, &own, &mut assets);
-    stack.press("BTN_Accept");
-    stack.step(&mut assets, &own, &keys(&[]));
-    stack.step(&mut assets, &own, &keys(&[]));
-    let ok_listing = listing_of(&stack, &own);
-    // Round the box: Down eight times, then Up twice, from where the
-    // cursor starts, in each form of the box.
-    let mut rounds = Vec::new();
-    // The box is as tall as its rows: none scrolls out of sight.
-    let mut scrolled = 0;
-    for word in ["back", "leave", "apply:lt_block", ""] {
-        let mut stack = open(
-            &format!("{}:{word}", pad_unsaved::SAVE_AS),
-            &own,
-            &mut assets,
-        );
-        stack.step(&mut assets, &own, &keys(&[]));
-        let rows = listing_of(&stack, &own).len() - 1;
-        let mut went = vec![at(&stack)];
-        for key in [Key::Down; 8].into_iter().chain([Key::Up; 3]) {
-            stack.step(&mut assets, &own, &keys(&[key]));
-            went.push(at(&stack));
-            scrolled = scrolled.max(stack.list_at("LB_MESSAGE").map_or(0, |(first, _)| first));
-        }
-        let mut want = vec!["row 1".to_string()];
-        for step in 0..8 {
-            let place = (step + 1) % (rows + 1);
-            want.push(if place == rows {
-                "BTN_CANCEL".into()
-            } else {
-                format!("row {}", place + 1)
-            });
-        }
-        // Down eight times from row 1 ends on a place; Up from there.
-        let end = 8 % (rows + 1);
-        for step in 1..=3 {
-            let place = (end + 2 * (rows + 1) - step) % (rows + 1);
-            want.push(if place == rows {
-                "BTN_CANCEL".into()
-            } else {
-                format!("row {}", place + 1)
-            });
-        }
-        rounds.push((word, went == want, went));
-    }
-    // Questions with two answers stop at their ends.
-    let mut some = own.clone();
-    some.pad_customs = vec![some.pad_presets[1].1.clone()];
-    let mut overwrite = open(
-        &format!("{}:leave", pad_unsaved::SAVE_AS),
-        &some,
+    // Up three times from Cancel, then Down three times.
+    let word = pad_unsaved::replace_word(None, &[("pad.jump".into(), "none".into())]);
+    let mut stack = open(
+        &format!("{}:{word}", pad_unsaved::REPLACE_YOURS),
+        &vm,
         &mut assets,
     );
-    overwrite.click_row("LB_MESSAGE", 1);
-    overwrite.step(&mut assets, &some, &keys(&[]));
-    overwrite.step(&mut assets, &some, &keys(&[]));
-    let overwrite_top = top(&overwrite);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let rows = listing_of(&stack, &vm);
+    let mut went = vec![at(&stack)];
+    for key in [Key::Up; 3].into_iter().chain([Key::Down; 3]) {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        went.push(at(&stack));
+    }
+    let round = [
+        "BTN_CANCEL",
+        "row 2",
+        "row 1",
+        "row 1",
+        "row 2",
+        "BTN_CANCEL",
+        "BTN_CANCEL",
+    ];
+    // Questions with two answers stop at their ends.
+    let delete = format!("{}:delete:custom_1", pad_presets::CONFIRM);
     let questions = [
-        (overwrite_top, overwrite),
-        (
-            "keys discard",
-            open(
-                "pad_preset_confirm:keys_discard:key.jump\tSpace",
-                &own,
-                &mut assets,
-            ),
-        ),
-        ("quit_confirm", open("quit_confirm:menu", &own, &mut assets)),
+        ("delete", open(&delete, &vm, &mut assets)),
+        ("quit_confirm", open("quit_confirm:menu", &vm, &mut assets)),
     ];
     let mut wrapped = Vec::new();
     for (name, mut stack) in questions {
         for key in [Key::Up, Key::Down, Key::Left, Key::Right] {
-            stack.step(&mut assets, &some, &keys(&[key]));
+            stack.step(&mut assets, &vm, &keys(&[key]));
             let once = stack.focused().map(str::to_string);
-            stack.step(&mut assets, &some, &keys(&[key]));
+            stack.step(&mut assets, &vm, &keys(&[key]));
             let twice = stack.focused().map(str::to_string);
             if once != twice {
                 wrapped.push(format!("{name} {key:?}: {once:?} then {twice:?}"));
             }
         }
     }
-    // The pad's X does nothing on the box and on its question.
-    let mut stack = open(
-        &format!("{}:back", pad_unsaved::SAVE_AS),
-        &some,
-        &mut assets,
-    );
-    stack.step(&mut assets, &some, &keys(&[]));
-    let mut x_box = set(&stack
-        .step(&mut assets, &some, &keys(&[Key::Primary]))
-        .intents);
-    stack.step(&mut assets, &some, &keys(&[]));
-    let x_box_top = top(&stack);
-    stack.click_row("LB_MESSAGE", 1);
-    stack.step(&mut assets, &some, &keys(&[]));
-    stack.step(&mut assets, &some, &keys(&[]));
-    for key in [Key::Primary, Key::Up, Key::Primary] {
-        x_box.extend(set(&stack.step(&mut assets, &some, &keys(&[key])).intents));
-    }
-    stack.step(&mut assets, &some, &keys(&[]));
-    let x_question_top = top(&stack);
-    let restore = vec![(pad_unsaved::PAD_RESTORE.to_string(), String::new())];
-    vec![
-        check(
-            "pad_discard_changes",
-            expect(
-                &format!("Back's box and its Discard row {discards:?}; Save's box {ok_listing:?}"),
-                discards.iter().all(|(_, last, sets, closed)| {
-                    last.as_deref() == Some(pad_unsaved::DISCARD)
-                        && *sets == restore
-                        && closed.is_empty()
-                }) && ok_listing.iter().any(|words| words == "Custom #1 (empty)")
-                    && !ok_listing.iter().any(|words| words == pad_unsaved::DISCARD),
-            )
-            .map(|()| "Back's save box discards and leaves; Save's has no Discard row".into()),
-        ),
-        check(
-            "pad_save_box_round",
-            expect(
-                &format!("round the save box {rounds:?}, scrolled to row {scrolled}"),
-                scrolled == 0 && rounds.iter().all(|(_, ok, _)| *ok),
-            )
-            .and_then(|()| {
-                expect(
-                    &format!("{overwrite_top:?} is the overwrite question; wrapped {wrapped:?}"),
-                    overwrite_top == pad_presets::CONFIRM && wrapped.is_empty(),
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "X on the box sets {x_box:?}, leaving {x_box_top:?} then {x_question_top:?}"
-                    ),
-                    x_box.is_empty()
-                        && x_box_top == pad_unsaved::SAVE_AS
-                        && x_question_top == pad_presets::CONFIRM,
-                )
-            })
-            .map(|()| {
-                "the save box goes round; questions with two answers stop at their ends".into()
-            }),
-        ),
-    ]
-}
-
-/// Each built-in preset's description names its bumpers as the pad in
-/// use names them, every mark filled, with an Xbox pad and a PlayStation
-/// pad, and both name the buttons they put Lock on and Saber style on.
-pub(super) fn descriptions() -> Vec<Check> {
-    let mut assets = Fake::new();
-    if let Err(why) = layouts(&mut assets) {
-        return vec![check("pad_presets_descriptions", Err(why))];
-    }
-    let mut said = Vec::new();
-    for (kind, lb, rb, lt, rt) in [
-        ("xbox", "LB", "RB", "LT", "RT"),
-        ("playstation", "L1", "R1", "L2", "R2"),
-    ] {
-        let mut vm = view("default");
-        vm.pad_kind = kind.into();
-        vm.pad_names = [
-            ("LeftTrigger", lb),
-            ("RightTrigger", rb),
-            ("LeftTrigger2", lt),
-            ("RightTrigger2", rt),
-        ]
-        .map(|(button, name)| (button.to_string(), name.to_string()))
-        .to_vec();
-        let mut stack = Stack::new(crate::screens::open);
-        stack.open(pad_menu::LAYOUT, &vm);
-        stack.step(&mut assets, &vm, &keys(&[]));
-        for _ in 0..PAD_PRESETS.len() {
-            said.push((kind, lb, lt, rt, words(&stack, "LBL_DESC", &vm)));
-            stack.step(&mut assets, &vm, &keys(&[Key::NextPage]));
-            stack.step(&mut assets, &vm, &keys(&[]));
+    // The pad's X does nothing on the box and on the question.
+    let mut x_set = Vec::new();
+    let mut tops = Vec::new();
+    for name in [format!("{}:{word}", pad_unsaved::REPLACE_YOURS), delete] {
+        let mut stack = open(&name, &vm, &mut assets);
+        for key in [Key::Primary, Key::Up, Key::Primary] {
+            x_set.extend(set(&stack.step(&mut assets, &vm, &keys(&[key])).intents));
         }
+        stack.step(&mut assets, &vm, &keys(&[]));
+        tops.push(top(&stack));
     }
-    let filled = said.iter().all(|(_, lb, lt, rt, words)| {
-        !words.contains('{')
-            && words.contains(lb)
-            && words.contains(lt)
-            && words.contains(rt)
-            && !words.contains("Trigger")
-    });
-    let default = |(_, lb, lt, _, words): &(&str, &str, &str, &str, String)| {
-        words.contains(&format!("Hold {lb} to block"))
-            && words.contains(&format!("Press {lt} to throw your saber"))
-            && words.contains(&format!("Hold {lb} + "))
-            && words.ends_with("to use action bar slots 5-8.")
-    };
-    let lt_block = |(_, lb, lt, rt, words): &(&str, &str, &str, &str, String)| {
-        words.contains(&format!("Hold {lt} to block"))
-            && words.contains(&format!("{lb} + {rt} for a kata"))
-    };
-    let changes = said.iter().filter(|said| default(said)).count() == 2
-        && said.iter().filter(|said| lt_block(said)).count() == 2;
     vec![check(
-        "pad_presets_descriptions",
-        expect(&format!("the descriptions {said:?}"), filled && changes).map(|()| {
-            "every description names the pad's own bumpers and triggers and its changes".into()
+        "pad_save_box_round",
+        expect(
+            &format!("the box {rows:?} went {went:?}"),
+            rows.len() == 3 && went == round,
+        )
+        .and_then(|()| expect(&format!("wrapped {wrapped:?}"), wrapped.is_empty()))
+        .and_then(|()| {
+            expect(
+                &format!("X sets {x_set:?}, leaving {tops:?}"),
+                x_set.is_empty() && tops == [pad_unsaved::REPLACE_YOURS, pad_presets::CONFIRM],
+            )
+        })
+        .map(|()| {
+            "the box starts on Cancel and stops at its ends, as questions with two answers do"
+                .into()
         }),
     )]
 }
@@ -3355,34 +3130,31 @@ pub(super) fn questions_start_on_no() -> Vec<Check> {
         let sets = set(&stack.step(assets, vm, &resting(&[Key::Activate])).intents);
         seen.push((name, asked, focus, sets));
     };
-    // The Bindings tab's Back asks the Layout tab's questions
-    // (`pad_unsaved`), which have more than two answers.
-    // The presets' own questions and the Mouse and Keyboard one.
+    // The presets' own questions.
     let words = [
         (format!("{}:delete:custom_1", pad_presets::CONFIRM), &some),
-        (format!("{}:save:custom_2", pad_presets::CONFIRM), &some),
+        (format!("{}:into:custom_1", pad_presets::CONFIRM), &some),
+        (format!("{}:default:", pad_presets::CONFIRM), &some),
         (format!("{}:revert:custom_1", pad_presets::CONFIRM), &some),
-        (
-            format!(
-                "{}:{}",
-                pad_presets::CONFIRM,
-                pad_presets::overwrite_word(1, &pad_unsaved::Then::Leave)
-            ),
-            &some,
-        ),
-        ("keymap_discard:key.jump\tSpace".to_string(), &own),
+        (format!("{}:discard:", pad_presets::CONFIRM), &some),
     ];
     for (word, vm) in words {
         let mut stack = Stack::new(crate::screens::open);
         stack.open(&word, vm);
         look(word, &mut stack, vm, &mut assets);
     }
-    // The overwrite question as the save box opens it.
+    // The box about Custom bindings kept aside starts on Cancel too.
+    let mut aside = some.clone();
+    aside.pad_yours = Some(("lt_block".into(), some.pad_presets[1].1.clone()));
+    let word = pad_unsaved::replace_word(None, &[("pad.jump".into(), "none".into())]);
     let mut stack = Stack::new(crate::screens::open);
-    stack.open(&format!("{}:leave", pad_unsaved::SAVE_AS), &some);
-    stack.step(&mut assets, &some, &resting(&[]));
-    stack.click_row("LB_MESSAGE", 1);
-    look("save box overwrite".into(), &mut stack, &some, &mut assets);
+    stack.open(&format!("{}:{word}", pad_unsaved::REPLACE_YOURS), &aside);
+    look(
+        "replace Custom bindings".into(),
+        &mut stack,
+        &aside,
+        &mut assets,
+    );
     let wrong: Vec<_> = seen
         .iter()
         .filter(|(_, asked, focus, sets)| {
@@ -3400,20 +3172,19 @@ pub(super) fn questions_start_on_no() -> Vec<Check> {
 }
 
 /// Renaming a saved custom preset from the Layout tab:
-/// - A saved preset's page has Rename, which the pad's Y and F2 press too,
-///   and the hint bar names Y so. A built-in preset's page, an empty
-///   slot's and the modified page have none, and Y and F2 rename nothing
-///   there (Y reverts the modified page).
+/// - A saved preset's page has Rename, which the pad's X and F2 press too,
+///   and the hint bar names X so. A built-in preset's page, an empty
+///   slot's and the Custom bindings' have none, and X and F2 rename
+///   nothing there.
 /// - The box opens holding the preset's name, and letters typed go after
 ///   it (Steam's keyboard shows for it). OK
 ///   renames the preset by its slot's number. Back, Cancel and the pad's X
 ///   set nothing, and X leaves the box open (`rename_keyboard` has the
 ///   pad's keyboard). OK pressed over and over
 ///   renames once and presses nothing under the box.
-/// - The name shows wherever the preset's does: the page's name, its
-///   modified page's name and Revert, the Bindings list's first line, the
-///   save box's rows (every form of it) and its overwrite question, and the
-///   delete question.
+/// - The name shows wherever the preset's does: the page's name, the
+///   Custom bindings' Update and Restore, the Bindings list's first line,
+///   the question before an update, and the delete question.
 pub(super) fn rename() -> Vec<Check> {
     use crate::screens::key_mapping::{PAD_PRESET_RENAME, matches_row, rename_word};
     let mut assets = Fake::new();
@@ -3434,15 +3205,15 @@ pub(super) fn rename() -> Vec<Check> {
     // Each page: its name, whether Rename shows, and what Y and F2 open.
     let mut pages = Vec::new();
     let mut stack = layout(&vm, &mut assets);
-    for _ in 0..PAD_PRESETS.len() + 4 {
+    for _ in 0..PAD_PRESETS.len() + 3 {
         let name = words(&stack, "LBL_NAME", &vm);
         let shown = !stack.hidden("BTN_RENAME", &vm);
         let hint = (stack.hints(&mut assets, &vm).iter())
-            .find(|hint| hint.buttons == ["North"])
+            .find(|hint| hint.buttons == ["West"])
             .map(|hint| String::from_utf8_lossy(&hint.words).into_owned());
         let mut opened: Vec<&str> = Vec::new();
         for input in [
-            keys(&[Key::Second]),
+            keys(&[Key::Primary]),
             crate::input::UiInput {
                 raw: vec!["F2".into()],
                 ..keys(&[])
@@ -3525,17 +3296,11 @@ pub(super) fn rename() -> Vec<Check> {
     let stack = layout(&modified, &mut assets);
     let modified_page = (
         words(&stack, "LBL_NAME", &modified),
+        words(&stack, "BTN_APPLY", &modified),
         words(&stack, "BTN_DELETE", &modified),
         stack.hidden("BTN_RENAME", &modified),
     );
     let matches = matches_row(&modified);
-    let mut boxes = Vec::new();
-    for word in ["back", "leave", "apply:lt_block", ""] {
-        let mut stack = Stack::new(crate::screens::open);
-        stack.open(&format!("{}:{word}", pad_unsaved::SAVE_AS), &modified);
-        stack.step(&mut assets, &modified, &keys(&[]));
-        boxes.push(listing_of(&stack, &modified)[1..4].to_vec());
-    }
     let asked = |word: String, assets: &mut Fake| {
         let mut stack = Stack::new(crate::screens::open);
         stack.open(&word, &modified);
@@ -3543,11 +3308,7 @@ pub(super) fn rename() -> Vec<Check> {
         message(&stack, &modified)
     };
     let overwrite = asked(
-        format!(
-            "{}:{}",
-            pad_presets::CONFIRM,
-            pad_presets::overwrite_word(1, &pad_unsaved::Then::Leave)
-        ),
+        format!("{}:into:custom_1", pad_presets::CONFIRM),
         &mut assets,
     );
     let delete = asked(
@@ -3563,12 +3324,12 @@ pub(super) fn rename() -> Vec<Check> {
     let got: Vec<_> = (pages.iter())
         .map(|(name, shown, _, opened)| (name.clone(), *shown, opened[0].to_string()))
         .collect();
-    // The tab opens on the preset in use, Custom #1.
+    // The tab opens on the preset in use, My duels; the saved presets come
+    // before the empty slot a new one takes, numbered after them.
     let want = vec![
         page("My duels", true, pad_presets::RENAME),
-        page("Custom #2 (empty)", false, pad_presets::NAME),
-        page("Custom #3", true, pad_presets::RENAME),
-        page("Custom #4 (empty)", false, pad_presets::NAME),
+        page("Preset #3", true, pad_presets::RENAME),
+        page("Preset #4 (empty)", false, pad_presets::NAME),
         page("Default", false, pad_presets::NAME),
         page("LT Block", false, pad_presets::NAME),
     ];
@@ -3576,11 +3337,6 @@ pub(super) fn rename() -> Vec<Check> {
     let hinted = pages
         .iter()
         .all(|(_, shown, hint, _)| (hint.as_deref() == Some("Rename")) == *shown);
-    let rows = vec![
-        "My duels".to_string(),
-        "Custom #2 (empty)".to_string(),
-        "Custom #3".to_string(),
-    ];
     vec![check(
         "pad_rename",
         expect(&format!("the pages {got:?}, F2 alike {f2_same}, hints {pages:?}"), got == want && f2_same && hinted)
@@ -3604,18 +3360,18 @@ pub(super) fn rename() -> Vec<Check> {
             .and_then(|()| {
                 expect(
                     &format!(
-                        "the modified page {modified_page:?}, the list {matches:?}, the save boxes {boxes:?}, asked {overwrite:?} {delete:?} {revert:?}"
+                        "the Custom bindings' page {modified_page:?}, the list {matches:?}, asked {overwrite:?} {delete:?} {revert:?}"
                     ),
                     modified_page
                         == (
-                            "My duels (modified)".to_string(),
+                            "Custom bindings".to_string(),
+                            "Update My duels".to_string(),
                             "Restore My duels".to_string(),
                             true,
                         )
-                        && matches.ends_with("My duels (modified)")
-                        && boxes.iter().all(|rows_| *rows_ == rows)
-                        && overwrite.contains("Overwrite My duels?")
-                        && delete.contains("delete custom preset #1, \"My duels\"?")
+                        && matches.ends_with("(based on My duels)")
+                        && overwrite == "Replace My duels with your current bindings?"
+                        && delete == "Delete My duels? This cannot be undone."
                         && revert.contains("Restore My duels?"),
                 )
             })
@@ -3664,12 +3420,9 @@ pub(super) fn picker_unbound_clash() -> Vec<Check> {
     };
     let (left_said, left_edit) = pick("Report a bug", &mut assets);
     let (swap_said, swap_edit) = pick("Lock-On", &mut assets);
-    let edits = |edit: &[(String, String)], lines: &[&str]| {
-        edit.first().is_some_and(|(_, value)| {
-            lines
-                .iter()
-                .all(|line| value.lines().any(|have| have == *line))
-        })
+    // Each change is a setting of its own, set at once.
+    let edits = |edit: &[(String, String)], lines: &[(&str, &str)]| {
+        (lines.iter()).all(|(key, value)| edit.iter().any(|(k, v)| k == key && v == value))
     };
     vec![check(
         "pad_picker_unbound_clash",
@@ -3681,7 +3434,7 @@ pub(super) fn picker_unbound_clash() -> Vec<Check> {
                 && left_said.ends_with("Jump will have no button. Hold South to replace anyway.")
                 && left_edit.is_empty()
                 && swap_said.starts_with("Jump is already on")
-                && edits(&swap_edit, &["pad.jump\tRightThumb", "pad.lock_on\tSouth"]),
+                && edits(&swap_edit, &[("pad.jump", "RightThumb"), ("pad.lock_on", "South")]),
         )
         .map(|()| "the picker swaps only an action with one button, and a tap never leaves one without".into()),
     )]
@@ -3755,7 +3508,7 @@ pub(super) fn wheel_through() -> Vec<Check> {
             .cloned()
             .unwrap_or_else(|| (String::new(), String::new(), false))
     };
-    let replaces = "replaces the power wheel while blocking";
+    let replaces = "Replaces power wheel while blocking";
     let (default, default_note) = panel(rows(&[]), "RightTrigger", &mut assets);
     let clicked = rows(&[("wheel", "RightTrigger"), ("kick", "LB+DPadRight")]);
     let (first, first_note) = panel(clicked, "RightTrigger", &mut assets);
@@ -3802,7 +3555,7 @@ pub(super) fn wheel_through() -> Vec<Check> {
             })
     };
     let kick_through = kick.get(2).cloned() == Some(("With LB".into(), "Kick".into(), true))
-        && kick_note.contains("replaces the kick while blocking")
+        && kick_note.contains("Replaces kick while blocking")
         && through(hold_row(&kick));
     let none = |row: (String, String, bool)| row.1 == "None" && row.2;
     vec![check(
@@ -3991,7 +3744,7 @@ pub(super) fn lock_and_interactions_through() -> Vec<Check> {
             .unwrap_or_else(|| (String::new(), String::new(), false))
     };
     let replaces =
-        |note: &str, action: &str| note.contains(&format!("replaces the {action} while blocking"));
+        |note: &str, action: &str| note.contains(&format!("Replaces {action} while blocking"));
     let any_replaces = |note: &str| note.contains("while blocking");
     vec![check(
         "pad_lock_and_interactions_through",
@@ -4227,7 +3980,7 @@ pub(super) fn moments_give_way() -> Vec<Check> {
                  ({kept_note:?})"
             ),
             shown(&moved) == ("Lock on".into(), true)
-                && moved_note.contains("replaces the lock on while blocking")
+                && moved_note.contains("Replaces lock on while blocking")
                 && shown(&kept) == ("Follow next".into(), false)
                 && !kept_note.contains("while blocking"),
         )
@@ -4242,27 +3995,27 @@ pub(super) fn moments_give_way() -> Vec<Check> {
 /// right:
 /// - The D-pad's right's callout says "Next interaction" for the button
 ///   alone and, on a line of its own after the chord modifier's, "In power
-///   wheel: Next interaction"; the left's "In power wheel: Previous
-///   interaction", the up's "In power wheel: Next power" and the down's "In power
+///   wheel: Next interaction"; the left's "Power wheel: Previous
+///   interaction", the up's "Power wheel: Next power" and the down's "In power
 ///   wheel: Previous power".
-/// - The D-pad's right's panel ends with an In power wheel row (the wheel's Next
+/// - The D-pad's right's panel ends with an Power wheel row (the wheel's Next
 ///   interaction), not faint, after its four rows. LB's panel has its Tap
-///   (Chord modifier) and an In power wheel row (None).
-/// - The In power wheel row's picker has None and the four alone, under "Only in
+///   (Chord modifier) and an Power wheel row (None).
+/// - The Power wheel row's picker has None and the four alone, under "Only in
 ///   the power wheel", the wheel's Next interaction marked Current. The
 ///   Tap row's picker has none of them.
-/// - The wheel's Next interaction chosen for LB's In power wheel row adds
+/// - The wheel's Next interaction chosen for LB's Power wheel row adds
 ///   LB alone to its buttons at once, with no question, and nothing else
 ///   moves: Block
 ///   stays on LB, and Swap to next interaction on the D-pad's right (the
 ///   wheel's actions share with the rest).
-/// - Previous power chosen for the D-pad's right's In power wheel row, which is
+/// - Previous power chosen for the D-pad's right's Power wheel row, which is
 ///   the wheel's Next interaction's, is asked about first (the four may
 ///   not share), and then the two swap.
-/// - The In power wheel rows and the Bindings tab's four rows are drawn in the
+/// - The Power wheel rows and the Bindings tab's four rows are drawn in the
 ///   power wheel's colour (`pad_diagram::WHEEL_COLOUR`), and no other.
-/// - The Bindings tab lists the four under "Only in the power wheel",
-///   after the power wheel and action bar's section, and its entry binds
+/// - The Bindings tab lists the four under "Power wheel", after the
+///   wheel's own button, and its entry binds
 ///   Next power to LB alone (LB pressed and let go) at once, with no
 ///   question.
 pub(super) fn wheel_steps() -> Vec<Check> {
@@ -4373,11 +4126,10 @@ pub(super) fn wheel_steps() -> Vec<Check> {
         stack.step(&mut assets, &vm, &keys(&[Key::Down]));
         stack.step(&mut assets, &vm, &keys(&[]));
     }
-    let tap_powers = (tap_picks.iter()).any(|row| {
-        row.0.ends_with(" power")
-            || row.0.ends_with("(wheel)")
-            || row.0 == "Only in the power wheel"
-    });
+    // A tap lists the power wheel's button under "Power wheel", and none
+    // of what acts only in the wheel.
+    let tap_powers =
+        (tap_picks.iter()).any(|row| row.0.ends_with(" power") || row.0.ends_with("(wheel)"));
     // The wheel's Next interaction onto LB's In wheel row.
     let mut stack = opened(&mut assets);
     panel(&mut stack, &mut assets, "LeftTrigger");
@@ -4389,8 +4141,11 @@ pub(super) fn wheel_steps() -> Vec<Check> {
         .unwrap_or(0);
     let on_lb = chosen(&mut stack, &mut assets, pad_presets::PICKS, next_at);
     let on_lb_edit: Vec<String> = (on_lb.iter())
-        .filter(|(key, _)| key == crate::screens::key_mapping::PAD_PRESET_EDIT)
-        .flat_map(|(_, value)| value.lines().skip(1).map(str::to_string))
+        .filter(|(key, _)| {
+            key != crate::screens::key_mapping::PAD_PRESET
+                && key != crate::screens::key_mapping::PAD_PAGE
+        })
+        .map(|(key, value)| format!("{key}\t{value}"))
         .collect();
     // Previous power onto the wheel's Next interaction's row: asked
     // (`bind_more::Ask`), then swapped.
@@ -4408,8 +4163,11 @@ pub(super) fn wheel_steps() -> Vec<Check> {
         .step(&mut assets, &vm, &keys(&[Key::Activate]))
         .intents);
     let mut swapped: Vec<String> = (second.iter())
-        .filter(|(key, _)| key == crate::screens::key_mapping::PAD_PRESET_EDIT)
-        .flat_map(|(_, value)| value.lines().skip(1).map(str::to_string))
+        .filter(|(key, _)| {
+            key != crate::screens::key_mapping::PAD_PRESET
+                && key != crate::screens::key_mapping::PAD_PAGE
+        })
+        .map(|(key, value)| format!("{key}\t{value}"))
         .collect();
     swapped.sort_unstable();
     // The Bindings tab.
@@ -4420,10 +4178,11 @@ pub(super) fn wheel_steps() -> Vec<Check> {
         .into_iter()
         .map(|row| row.0)
         .collect();
-    let heading = lines
-        .iter()
-        .position(|line| line == "Only in the power wheel");
-    let under = heading.map(|at| lines[at + 1..].iter().take(4).cloned().collect::<Vec<_>>());
+    let heading = lines.iter().position(|line| line == "Power wheel");
+    // Under the heading the wheel's own button first, then the four.
+    let under = heading
+        .filter(|at| lines.get(at + 1).map(String::as_str) == Some("Power wheel"))
+        .map(|at| lines[at + 2..].iter().take(4).cloned().collect::<Vec<_>>());
     // The rows drawn in the power wheel's colour, in the list and in the
     // D-pad's right's panel.
     let tinted = |stack: &Stack, tag: &str| -> Vec<String> {
@@ -4462,25 +4221,25 @@ pub(super) fn wheel_steps() -> Vec<Check> {
     let ok = right
         == Some((
             strings(&["Next interaction"]),
-            strings(&["In power wheel: Next interaction"]),
+            strings(&["Power wheel: Next interaction"]),
         ))
         && left.as_ref().map(|(_, wheel)| wheel.clone())
-            == Some(strings(&["In power wheel: Previous interaction"]))
+            == Some(strings(&["Power wheel: Previous interaction"]))
         && up.as_ref().map(|(_, wheel)| wheel.clone())
-            == Some(strings(&["In power wheel: Next power"]))
+            == Some(strings(&["Power wheel: Next power"]))
         && down.as_ref().map(|(_, wheel)| wheel.clone())
-            == Some(strings(&["In power wheel: Previous power"]))
+            == Some(strings(&["Power wheel: Previous power"]))
         && right_rows.len() == 5
-        && right_rows.last() == Some(&("In power wheel".into(), "Next interaction".into(), false))
+        && right_rows.last() == Some(&("Power wheel".into(), "Next interaction".into(), false))
         && lb_rows
             == [
                 ("Tap".into(), "Chord modifier".into(), false),
-                ("In power wheel".into(), "None".into(), true),
+                ("Power wheel".into(), "None".into(), true),
             ]
         && wheel_picks
             == [
                 ("None".into(), String::new(), false),
-                ("Only in the power wheel".into(), String::new(), true),
+                ("Power wheel".into(), String::new(), true),
                 ("Previous power".into(), String::new(), false),
                 ("Next power".into(), String::new(), false),
                 ("Previous interaction (wheel)".into(), String::new(), false),
@@ -4502,13 +4261,9 @@ pub(super) fn wheel_steps() -> Vec<Check> {
                 "Previous interaction (wheel)",
                 "Next interaction (wheel)",
             ]))
-        && entered
-            == [(
-                "pad.preset_edit".to_string(),
-                "default\npad.next_power\tLeftTrigger".to_string(),
-            )]
+        && entered == [("pad.next_power".to_string(), "LeftTrigger".to_string())]
         && Some(list_tinted.clone()) == under
-        && panel_tinted == ["In power wheel"];
+        && panel_tinted == ["Power wheel"];
     vec![check(
         "pad_wheel_steps",
         expect(
@@ -4530,11 +4285,11 @@ pub(super) fn wheel_steps() -> Vec<Check> {
 
 /// The power wheel's hint (`pad_presets::WHEEL_HINT`), in the picker of a
 /// slot of the wheel alone:
-/// - The D-pad's up's panel names its last row "In power wheel" and its
+/// - The D-pad's up's panel names its last row "Power wheel" and its
 ///   others Tap, Hold, With LB and With LB, hold.
 /// - The panel says nothing under its rows wherever its cursor is, the In
 ///   power wheel row too, and keeps its size.
-/// - The picker opened from the In power wheel row says "These only work
+/// - The picker opened from the Power wheel row says "These only work
 ///   while the power wheel is open."; the one opened from the Tap row
 ///   does not.
 pub(super) fn wheel_hint() -> Vec<Check> {
@@ -4609,9 +4364,9 @@ pub(super) fn wheel_hint() -> Vec<Check> {
         expect(
             &format!(
                 "the D-pad's up's rows {names:?}; (panel note, box height) from Tap down {seen:?}; \
-                 the In power wheel picker {wheel:?}; the Tap picker {tap:?}"
+                 the Power wheel picker {wheel:?}; the Tap picker {tap:?}"
             ),
-            names == ["Tap", "Hold", "With LB", "With LB, hold", "In power wheel"]
+            names == ["Tap", "Hold", "With LB", "With LB, hold", "Power wheel"]
                 && seen
                     .iter()
                     .all(|(words, high)| words.is_empty() && *high == tall)
@@ -4620,7 +4375,7 @@ pub(super) fn wheel_hint() -> Vec<Check> {
                 && !tap.is_empty()
                 && !tap.contains(hint),
         )
-        .map(|()| "the hint in the In power wheel row's picker alone, not on the panel".into()),
+        .map(|()| "the hint in the Power wheel row's picker alone, not on the panel".into()),
     )]
 }
 
@@ -4632,9 +4387,9 @@ pub(super) fn wheel_hint() -> Vec<Check> {
 ///   chord's hold beside its tap.
 /// - The D-pad's left's callout says "With LT: Security", and the D-pad's
 ///   up's line of the power wheel for Next power on the modifier with the
-///   D-pad's up held "In power wheel, with LT, hold: Next power".
+///   D-pad's up held "Power wheel, with LT, hold: Next power".
 /// - The D-pad's up's panel names its rows "With LT", "With LT, hold" and
-///   "In power wheel, with LT, hold", and the picker of its "With LT,
+///   "Power wheel, with LT, hold", and the picker of its "With LT,
 ///   hold" row says so in its heading.
 /// - RB's "With LT" picker says the kick, which comes through the block
 ///   there, is replaced while blocking, and names no LB.
@@ -4783,14 +4538,14 @@ pub(super) fn modifier_words() -> Vec<Check> {
         let with = format!("With {name}");
         let ok = left.contains(&format!("{with}: Security"))
             && down.contains(&format!("{with}, hold: Free look"))
-            && up.contains(&format!("In power wheel, with {name}, hold: Next power"))
+            && up.contains(&format!("Power wheel, with {name}, hold: Next power"))
             && labels.contains(&with)
             && labels.contains(&format!("{with}, hold"))
-            && labels.contains(&format!("In power wheel, with {name}, hold"))
+            && labels.contains(&format!("Power wheel, with {name}, hold"))
             && heading
                 .iter()
                 .any(|line| line.contains(&format!("{with}, hold")))
-            && note.contains("replaces the kick while blocking")
+            && note.contains("Replaces kick while blocking")
             && !note.contains(other)
             && !note.contains(&format!(" {name} "))
             && bound == (Some(format!("{with}:")), Some(format!("{with}, hold:")))
@@ -4820,7 +4575,7 @@ pub(super) fn modifier_words() -> Vec<Check> {
 
 /// The pad's keyboard in the box that renames a saved preset, as in the
 /// save's rename box (`save_groups_pad`):
-/// - While a pad plays, the pad's Y on a saved preset's page opens the box
+/// - While a pad plays, the pad's X on a saved preset's page opens the box
 ///   with the keyboard's keys under it and the focus on the first letter
 ///   key. The hint bar names X Delete and Y Space.
 /// - A opens on a key and types its letter after the preset's name, with
@@ -4843,7 +4598,7 @@ pub(super) fn rename_keyboard() -> Vec<Check> {
     vm.pad_matched = vec!["custom_1".into()];
     let mut keys_vm = vm.clone();
     keys_vm.pad_playing = false;
-    // The Layout tab on My duels, and Y pressed there.
+    // The Layout tab on My duels, and X pressed there.
     let open_box = |vm: &ViewModel, assets: &mut Fake| {
         let mut stack = Stack::new(crate::screens::open);
         stack.open(pad_menu::LAYOUT, vm);
@@ -4856,7 +4611,7 @@ pub(super) fn rename_keyboard() -> Vec<Check> {
             stack.step(assets, vm, &keys(&[Key::NextPage]));
             stack.step(assets, vm, &keys(&[]));
         }
-        stack.step(assets, vm, &keys(&[Key::Second]));
+        stack.step(assets, vm, &keys(&[Key::Primary]));
         stack.step(assets, vm, &keys(&[]));
         stack
     };
@@ -4921,7 +4676,7 @@ pub(super) fn rename_keyboard() -> Vec<Check> {
     vec![check(
         "pad_preset_rename_keyboard",
         expect(
-            &format!("Y opens the box with the keys, the focus on the first: {opened:?}"),
+            &format!("X opens the box with the keys, the focus on the first: {opened:?}"),
             opened
                 == (
                     pad_presets::RENAME,
@@ -4978,10 +4733,10 @@ pub(super) fn rename_keyboard() -> Vec<Check> {
 /// presses itself.
 type Ask = fn(&mut Stack) -> crate::input::UiInput;
 
-/// The question before a saved preset is deleted names it by its slot's
-/// number: "Are you sure you want to delete custom preset #1?", and with
-/// the name the player gave it after the number: `... custom preset #3,
-/// "Duel"?`. The pad's X, the Delete key and the Delete button each ask,
+/// The question before a saved preset is deleted names it as its page
+/// does: "Delete Preset #1? This cannot be undone.", or by the name the
+/// player gave it ("Delete Duel?"). The Delete key and the Delete button
+/// each ask (the pad's X renames, `pad_rename`),
 /// with No focused, and set nothing. No, Back and the pad's X in the
 /// question delete nothing. Yes alone deletes.
 pub(super) fn delete_asks() -> Vec<Check> {
@@ -5006,8 +4761,7 @@ pub(super) fn delete_asks() -> Vec<Check> {
         }
         stack
     };
-    let ways: [(&str, Ask); 3] = [
-        ("X", |_| keys(&[Key::Primary])),
+    let ways: [(&str, Ask); 2] = [
         ("Delete key", |_| crate::input::UiInput {
             raw: vec!["Delete".to_string()],
             ..keys(&[])
@@ -5019,7 +4773,7 @@ pub(super) fn delete_asks() -> Vec<Check> {
     ];
     let mut asked = Vec::new();
     let mut deleted = Vec::new();
-    for (title, slot) in [("Custom #1", "custom_1"), ("Duel", "custom_3")] {
+    for (title, slot) in [("Preset #1", "custom_1"), ("Duel", "custom_3")] {
         for (way, ask) in ways {
             let mut stack = on(title, &mut assets);
             let input = ask(&mut stack);
@@ -5056,8 +4810,8 @@ pub(super) fn delete_asks() -> Vec<Check> {
         }
     }
     let want = |title: &str| match title {
-        "Duel" => "Are you sure you want to delete custom preset #3, \"Duel\"?",
-        _ => "Are you sure you want to delete custom preset #1?",
+        "Duel" => "Delete Duel? This cannot be undone.",
+        _ => "Delete Preset #1? This cannot be undone.",
     };
     let wrong: Vec<_> = (asked.iter())
         .filter(|(title, _, (top_, words_, focus), no, back)| {
@@ -5076,7 +4830,7 @@ pub(super) fn delete_asks() -> Vec<Check> {
     vec![check(
         "pad_preset_delete_asks",
         expect(
-            &format!("every way asks, by number and name, No focused: {wrong:?}"),
+            &format!("every way asks, by name, No focused: {wrong:?}"),
             wrong.is_empty(),
         )
         .and_then(|()| {
@@ -5085,17 +4839,18 @@ pub(super) fn delete_asks() -> Vec<Check> {
                 early.is_empty(),
             )
         })
-        .map(|()| "X, the Delete key and the button ask first, by number and name".into()),
+        .map(|()| "X, the Delete key and the button ask first, by name".into()),
     )]
 }
 
-/// The Layout tab's spectating lines ("While spectating: Follow next",
-/// `pad_diagram::SPECTATING`) are drawn faint in the words' own colour, as
+/// The Layout tab's item step lines ("LB + face button: Next item",
+/// `pad_diagram::PICKING`) are drawn faint in the words' own colour, as
 /// the chord modifier's "With LB:" lines are, and not in the power wheel's
 /// lavender (`pad_diagram::WHEEL_COLOUR`), which the wheel's own lines
 /// keep, in a wide box and a narrow one.
-pub(super) fn spectating_faint() -> Vec<Check> {
+pub(super) fn item_steps_faint() -> Vec<Check> {
     let segment = |words: &str| pad_diagram::Segment {
+        shorter: Vec::new(),
         words: words.as_bytes().to_vec(),
         accent: false,
         preset: false,
@@ -5105,8 +4860,8 @@ pub(super) fn spectating_faint() -> Vec<Check> {
         alone: vec![segment("Swap to next interaction")],
         chorded: vec![segment("With LB: Next feat")],
         wheel: vec![
-            segment("In power wheel: Next interaction"),
-            segment("While spectating: Follow next"),
+            segment("Power wheel: Next interaction"),
+            segment("LB + face button: Next item"),
         ],
         gun: Vec::new(),
     };
@@ -5138,18 +4893,19 @@ pub(super) fn spectating_faint() -> Vec<Check> {
                     })
                     .ok_or(format!("in {width} wide, no line starting {starts:?}"))
             };
-            let watching = colour_of(&["While spectating", "Spectating"])?;
-            let chorded = colour_of(&["With LB"])?;
-            let wheel = colour_of(&["In power wheel", "In wheel"])?;
+            let step = colour_of(&["LB + face"])?;
+            // The drawing says a chord's line without its "With".
+            let chorded = colour_of(&["With LB", "LB:"])?;
+            let wheel = colour_of(&["Power wheel", "In wheel"])?;
             let lavender = |colour: [f32; 4]| colour[..3] == pad_diagram::WHEEL_COLOUR[..];
-            if lavender(watching) {
+            if lavender(step) {
                 return Err(format!(
-                    "in {width} wide, the spectating line is the wheel's colour"
+                    "in {width} wide, the item step line is the wheel's colour"
                 ));
             }
-            if watching != chorded {
+            if step != chorded {
                 return Err(format!(
-                    "in {width} wide, the spectating line is {watching:?}, the With LB line {chorded:?}"
+                    "in {width} wide, the item step line is {step:?}, the With LB line {chorded:?}"
                 ));
             }
             if !lavender(wheel) {
@@ -5159,10 +4915,10 @@ pub(super) fn spectating_faint() -> Vec<Check> {
         Ok(format!("lines {seen:?}"))
     })();
     vec![check(
-        "pad_spectating_faint",
+        "pad_item_steps_faint",
         result.map(|seen| {
             format!(
-                "the spectating line is as faint as the With LB line, not the wheel's lavender, which the wheel's line keeps, in a wide box and a narrow one: {seen}"
+                "the item step line is as faint as the With LB line, not the wheel's lavender, which the wheel's line keeps, in a wide box and a narrow one: {seen}"
             )
         }),
     )]
@@ -5176,6 +4932,7 @@ pub(super) fn bar_setup_words() -> Vec<Check> {
     let callout = Callout {
         button: "Select".into(),
         chorded: vec![pad_diagram::Segment {
+            shorter: Vec::new(),
             words: b"With LB, hold: Action bar setup".to_vec(),
             accent: false,
             preset: false,
@@ -5208,7 +4965,11 @@ pub(super) fn set_rows(rows: &[KeyRow]) -> Vec<KeyRow> {
     let mut rows = rows.to_vec();
     for new in [
         row("next_feat", "Next feat attack", "LB+RightTrigger"),
-        row("second_set", "Second set", "LB+RightTrigger:Hold"),
+        row(
+            "second_set",
+            "Action bar second set",
+            "LB+RightTrigger:Hold",
+        ),
         row("bar_5", "Action bar slot 5", "SecondSet+South"),
         row("bar_6", "Action bar slot 6", "SecondSet+East"),
         row("bar_7", "Action bar slot 7", "SecondSet+West"),
@@ -5262,7 +5023,7 @@ pub(super) fn set_callouts() -> Vec<Check> {
         .and_then(|callout| callout.chorded.last())
         .map(|segment| fmt_odyssey::code_page(&segment.words));
     let mut unset = rows.clone();
-    set_row(&mut unset, row("second_set", "Second set", ""));
+    set_row(&mut unset, row("second_set", "Action bar second set", ""));
     let unset_lines = pad_presets::callouts(&unset, &unset, &vm);
     let none_unset = !(unset_lines.iter())
         .flat_map(|callout| &callout.chorded)
@@ -5323,10 +5084,10 @@ pub(super) fn set_callouts() -> Vec<Check> {
 /// The Layout and Bindings tabs link to each other
 /// (`pad_menu::SHOW_LINKS`): RB (or a right click on the row) on the
 /// Layout tab's panel, picker or focused callout opens the Bindings tab
-/// with its cursor on that action's row, and LB on a row of the Bindings
-/// list opens the Layout tab with the focus on the callout of the action's
-/// button, each bumper's hint saying so. A row of no binding hints Tabs,
-/// and LB only steps to the Layout tab.
+/// with its cursor on that action's row, its hint saying so. On the
+/// Bindings list LB only steps to the Layout tab, as it changes tabs
+/// everywhere else (review D12), and a right click on a row opens the
+/// Layout tab on the callout of the action's button.
 pub(super) fn show_links() -> Vec<Check> {
     const NAME: &str = "pad_show_links";
     if !pad_menu::SHOW_LINKS {
@@ -5337,6 +5098,9 @@ pub(super) fn show_links() -> Vec<Check> {
         return vec![check(NAME, Err(why))];
     }
     let (rb, lb) = (keys(&[Key::NextTab]), keys(&[Key::PrevTab]));
+    // The left stick's click, which shows the cursor's action on the
+    // other tab (`pad_menu::SHOW_BUTTON`); the bumpers only step the tabs.
+    let show = super::pad_sections::raw(&[pad_menu::SHOW_DOWN]);
     let steps = |stack: &mut Stack, assets: &mut Fake, vm: &ViewModel, n: usize| {
         for _ in 0..n {
             stack.step(assets, vm, &keys(&[]));
@@ -5375,10 +5139,22 @@ pub(super) fn show_links() -> Vec<Check> {
     steps(&mut stack, &mut assets, &vm, 1);
     stack.press("BTN_PAD_RightTrigger");
     steps(&mut stack, &mut assets, &vm, 2);
-    if !hinted(&stack, &mut assets, &vm, RB, pad_menu::SHOW_IN_BINDINGS) {
-        findings.push("the panel does not hint RB Show in Bindings".to_string());
+    if !hinted(
+        &stack,
+        &mut assets,
+        &vm,
+        pad_menu::SHOW_BUTTON,
+        pad_menu::SHOW_IN_BINDINGS,
+    ) {
+        findings.push("the panel does not hint RS click Show in Bindings".to_string());
     }
+    // RB under the panel carries nothing, and steps no tab either.
     stack.step(&mut assets, &vm, &rb);
+    steps(&mut stack, &mut assets, &vm, 2);
+    if top(&stack) != pad_presets::NAME {
+        findings.push(format!("RB under the panel showed {}", top(&stack)));
+    }
+    stack.step(&mut assets, &vm, &show);
     steps(&mut stack, &mut assets, &vm, 3);
     let (screen, row) = (top(&stack), bindings_row(&stack, &vm));
     if screen != pad_menu::BINDINGS || !row.starts_with("Kick") {
@@ -5390,27 +5166,44 @@ pub(super) fn show_links() -> Vec<Check> {
             stack.focused()
         ));
     }
-    // From that row back: the Layout tab with RB's callout focused.
-    if !hinted(&stack, &mut assets, &vm, LB, pad_menu::SHOW_ON_LAYOUT) {
-        findings.push("the Bindings row does not hint LB Show on Layout".to_string());
+    // From that row LB only steps to the Layout tab, as it changes tabs
+    // everywhere else in the menu (review D12), and hints Tabs.
+    if hinted(&stack, &mut assets, &vm, LB, pad_menu::SHOW_ON_LAYOUT) {
+        findings.push("the Bindings row hints LB Show on Layout".to_string());
     }
     stack.step(&mut assets, &vm, &lb);
     steps(&mut stack, &mut assets, &vm, 3);
     let back = (top(&stack), stack.focused().map(str::to_string));
-    if back != (pad_presets::NAME, Some("BTN_PAD_RightTrigger".to_string())) {
-        findings.push(format!("Kick's row showed {back:?}"));
+    if back.0 != pad_presets::NAME || back.1.as_deref() == Some("BTN_PAD_RightTrigger") {
+        findings.push(format!("Kick's row's LB showed {back:?}"));
     }
-    // The page's focused callout: RB shows its button's first action.
-    if !hinted(&stack, &mut assets, &vm, RB, pad_menu::SHOW_IN_BINDINGS)
-        || (stack.hints(&mut assets, &vm).iter()).any(|hint| hint.buttons.contains(&LB))
+    // RB's callout focused: its panel opened and closed again.
+    stack.press("BTN_PAD_RightTrigger");
+    steps(&mut stack, &mut assets, &vm, 2);
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    steps(&mut stack, &mut assets, &vm, 2);
+    // The page's focused callout: the left stick's click shows its button's first action.
+    if !hinted(
+        &stack,
+        &mut assets,
+        &vm,
+        pad_menu::SHOW_BUTTON,
+        pad_menu::SHOW_IN_BINDINGS,
+    ) || !(stack.hints(&mut assets, &vm).iter())
+        .any(|hint| hint.buttons == [LB, RB] && hint.words == crate::strings::TABS.as_bytes())
     {
-        findings.push("the focused callout does not hint RB Show in Bindings alone".to_string());
+        findings.push(
+            "the focused callout does not hint RS click Show in Bindings and the bumpers Tabs"
+                .to_string(),
+        );
     }
-    stack.step(&mut assets, &vm, &rb);
+    stack.step(&mut assets, &vm, &show);
     steps(&mut stack, &mut assets, &vm, 3);
     let (screen, row) = (top(&stack), bindings_row(&stack, &vm));
     if screen != pad_menu::BINDINGS || !row.starts_with("Kick") {
-        findings.push(format!("RB's callout showed {screen} on {row:?}"));
+        findings.push(format!(
+            "RS click on RB's callout showed {screen} on {row:?}"
+        ));
     }
     stack.step(&mut assets, &vm, &lb);
     steps(&mut stack, &mut assets, &vm, 3);
@@ -5419,8 +5212,14 @@ pub(super) fn show_links() -> Vec<Check> {
     steps(&mut stack, &mut assets, &vm, 2);
     stack.click_row(pad_presets::SLOTS, 0);
     steps(&mut stack, &mut assets, &vm, 2);
-    if !hinted(&stack, &mut assets, &vm, RB, pad_menu::SHOW_IN_BINDINGS) {
-        findings.push("the picker does not hint RB Show in Bindings".to_string());
+    if !hinted(
+        &stack,
+        &mut assets,
+        &vm,
+        pad_menu::SHOW_BUTTON,
+        pad_menu::SHOW_IN_BINDINGS,
+    ) {
+        findings.push("the picker does not hint RS click Show in Bindings".to_string());
     }
     let picked = stack
         .list_at(pad_presets::PICKS)
@@ -5429,7 +5228,7 @@ pub(super) fn show_links() -> Vec<Check> {
             Some(String::from_utf8_lossy(&list.rows.get(at)?.text).into_owned())
         })
         .unwrap_or(String::new());
-    stack.step(&mut assets, &vm, &rb);
+    stack.step(&mut assets, &vm, &show);
     steps(&mut stack, &mut assets, &vm, 3);
     let (screen, row) = (top(&stack), bindings_row(&stack, &vm));
     if screen != pad_menu::BINDINGS || picked.is_empty() || !row.starts_with(&picked) {
@@ -5463,6 +5262,36 @@ pub(super) fn show_links() -> Vec<Check> {
             unbound.focused()
         ));
     }
+    // The left stick's click on a bound row shows it on the Layout tab,
+    // its button's callout focused, as a right click does, and the row
+    // hints it; on the row of no binding it hints nothing and does nothing.
+    // View opens the presets there (`pad_menu::PRESETS_BUTTON`).
+    const VIEW: &str = pad_menu::SHOW_BUTTON;
+    let click = super::pad_sections::raw(&[pad_menu::SHOW_DOWN]);
+    let mut viewed = Stack::new(crate::screens::open);
+    viewed.open(&format!("{}:kick", pad_menu::BINDINGS), &vm);
+    steps(&mut viewed, &mut assets, &vm, 3);
+    let hint = hinted(&viewed, &mut assets, &vm, VIEW, pad_menu::SHOW_ON_LAYOUT);
+    viewed.step(&mut assets, &vm, &click);
+    steps(&mut viewed, &mut assets, &vm, 3);
+    let shown = (top(&viewed), viewed.focused().map(str::to_string));
+    if !hint || shown.0 != pad_presets::NAME || shown.1.as_deref() != Some("BTN_PAD_RightTrigger") {
+        findings.push(format!(
+            "Kick's row: RS click hinted {hint}, showed {shown:?}"
+        ));
+    }
+    let mut unbound = Stack::new(crate::screens::open);
+    unbound.open(&format!("{}:jump", pad_menu::BINDINGS), &vm);
+    steps(&mut unbound, &mut assets, &vm, 3);
+    let hint = hinted(&unbound, &mut assets, &vm, VIEW, pad_menu::SHOW_ON_LAYOUT);
+    unbound.step(&mut assets, &vm, &click);
+    steps(&mut unbound, &mut assets, &vm, 3);
+    if hint || top(&unbound) != pad_menu::BINDINGS {
+        findings.push(format!(
+            "Jump unbound: RS click hinted {hint}, showed {}",
+            top(&unbound)
+        ));
+    }
     // A slot of the second set (LB and RB held with A) lights A's callout,
     // where it shows ("LB+RB: Slot 5").
     let set_vm = ViewModel {
@@ -5474,7 +5303,12 @@ pub(super) fn show_links() -> Vec<Check> {
     steps(&mut second, &mut assets, &set_vm, 3);
     second.step(&mut assets, &set_vm, &lb);
     steps(&mut second, &mut assets, &set_vm, 3);
-    if (top(&second), second.focused()) != (pad_presets::NAME, Some("BTN_PAD_South")) {
+    // LB steps to the Layout tab and lights no callout (review D12).
+    if top(&second) != pad_presets::NAME
+        || second
+            .focused()
+            .is_some_and(|tag| tag.starts_with("BTN_PAD_"))
+    {
         findings.push(format!(
             "slot 5's LB showed {} focused on {:?}",
             top(&second),
@@ -5542,4 +5376,1392 @@ pub(super) fn show_links() -> Vec<Check> {
         Err(findings.join("; "))
     };
     vec![check(NAME, result)]
+}
+
+/// The chord modifier's callout names its button after "Chord modifier",
+/// as the other callouts' "LB: ..." lines do: "Chord modifier (LB)" on LB
+/// by default; rebound to LT, "Chord modifier (LT)" on LT's callout and
+/// none on LB's.
+pub(super) fn chord_named() -> Vec<Check> {
+    let vm = view("default");
+    let rows = set_rows(&vm.pad_keys);
+    let chorded = |rows: &[KeyRow], button: &str| -> Vec<String> {
+        (pad_presets::callouts(rows, rows, &vm).iter())
+            .find(|callout| callout.button == button)
+            .map(|callout| {
+                (callout.alone.iter().chain(&callout.chorded))
+                    .map(|segment| fmt_odyssey::code_page(&segment.words))
+                    .collect()
+            })
+            .unwrap_or_else(Vec::new)
+    };
+    let has = |lines: &[String], words: &str| lines.iter().any(|line| line == words);
+    let mut rebound = rows.clone();
+    set_row(
+        &mut rebound,
+        row("modifier", "Chord modifier", "LeftTrigger2"),
+    );
+    let lb = chorded(&rows, "LeftTrigger");
+    let lb_after = chorded(&rebound, "LeftTrigger");
+    let lt_after = chorded(&rebound, "LeftTrigger2");
+    vec![check(
+        "pad_chord_named",
+        if !has(&lb, "Chord modifier (LB)") {
+            Err(format!("LB's lines {lb:?}"))
+        } else if !has(&lt_after, "Chord modifier (LT)") {
+            Err(format!("rebound to LT, LT's lines {lt_after:?}"))
+        } else if lb_after
+            .iter()
+            .any(|line| line.starts_with("Chord modifier"))
+        {
+            Err(format!("rebound to LT, LB's lines {lb_after:?}"))
+        } else {
+            Ok("\"Chord modifier (LB)\", and \"(LT)\" on LT once rebound".into())
+        },
+    )]
+}
+
+/// The Layout shows one set of controls at a time (`control_sets`):
+/// - Jedi Academy's has none of Classic's own actions, though Classic's
+///   mod id has dots (`kjk.kotor.classic_rtwp`, once read as `kjk`, and so
+///   shown in every set).
+/// - Classic's has its own, and not the game's own it turns off: a button
+///   with nothing else says None, as an unbound one does.
+/// - A mod's own set (`[controls]`) that leaves out all the game's own has
+///   only its mod's controls.
+/// - The switch's pick (`ViewModel::pad_set_view`) shows its set whatever
+///   set is in force.
+pub(super) fn mode_controls() -> Vec<Check> {
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_layout_mode_controls", Err(why))];
+    }
+    const CLASSIC: &str = "kjk.kotor.classic_rtwp";
+    const SHIP: &str = "starship";
+    let mut vm = view("default");
+    vm.pad_keys.push(row("", "Classic KOTOR", ""));
+    vm.pad_keys.push(row(
+        &format!("modpad.{CLASSIC}.queue_clear"),
+        "Clear action queue",
+        "East",
+    ));
+    vm.pad_keys.push(row("", "Starship", ""));
+    vm.pad_keys
+        .push(row(&format!("modpad.{SHIP}.boost"), "Boost", "South"));
+    let set = |id: &str, name: &str, off: &[&str], all_off: bool| crate::vm::PadSet {
+        id: id.into(),
+        name: name.into(),
+        off: off.iter().map(|name| name.to_string()).collect(),
+        all_off,
+        mods: if id == "ja" {
+            Vec::new()
+        } else {
+            vec![id.into()]
+        },
+        ..Default::default()
+    };
+    vm.pad_sets = vec![
+        set("ja", "Jedi Academy", &[], false),
+        set(
+            CLASSIC,
+            "Classic KOTOR",
+            &["jump", "crouch", "bar_1"],
+            false,
+        ),
+        set(SHIP, "Starship", &[], true),
+    ];
+    vm.party = vec![Default::default()];
+    let shown = |vm: &ViewModel, assets: &mut Fake| -> Vec<(String, String)> {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_presets::NAME, vm);
+        stack.step(assets, vm, &keys(&[]));
+        stack.step(assets, vm, &keys(&[]));
+        stack
+            .state_of("PAD_DIAGRAM", vm)
+            .and_then(|state| state.text)
+            .map(|text| pad_diagram::read(&text))
+            .map_or_else(Vec::new, |shown| {
+                (shown.callouts.iter())
+                    .filter(|callout| ["East", "South"].contains(&callout.button.as_str()))
+                    .map(|callout| {
+                        let (one, two) = said(callout);
+                        (
+                            callout.button.clone(),
+                            format!("{one} {two}").trim().to_string(),
+                        )
+                    })
+                    .collect()
+            })
+    };
+    let says = |shown: &[(String, String)], button: &str| {
+        (shown.iter())
+            .find(|(on, _)| on == button)
+            .map(|(_, words)| words.clone())
+            .unwrap_or_else(String::new)
+    };
+    let with = |set: &str, view: &str| {
+        let mut vm = vm.clone();
+        vm.pad_set = set.into();
+        vm.pad_set_view = view.into();
+        vm
+    };
+    let knight = shown(&with("ja", ""), &mut assets);
+    let classic = shown(&with(CLASSIC, ""), &mut assets);
+    let ship = shown(&with("ja", SHIP), &mut assets);
+    let knight_ok = says(&knight, "East").contains("Crouch")
+        && !says(&knight, "East").contains("Clear action queue")
+        && says(&knight, "South").contains("Jump")
+        && !says(&knight, "South").contains("Boost");
+    let classic_ok = says(&classic, "East").contains("Clear action queue")
+        && !says(&classic, "East").contains("Crouch")
+        && says(&classic, "South") == "None";
+    let ship_ok = says(&ship, "South") == "Boost" && says(&ship, "East") == "None";
+    vec![check(
+        "pad_layout_mode_controls",
+        expect(
+            &format!("Jedi Academy {knight:?}; Classic {classic:?}; Starship picked {ship:?}"),
+            knight_ok && classic_ok && ship_ok,
+        )
+        .map(|()| "the Layout shows one set of controls at a time".into()),
+    )]
+}
+
+/// The switch of sets of controls in the title bar (`control_sets`), on
+/// the Layout tab and the Bindings tab alike:
+/// - with one set it is hidden, and the right stick's click does nothing;
+/// - with two or three it names the one shown, and its click and the
+///   right stick's click open a dropdown of them all, whose row picks its
+///   set (`PAD_SET_VIEW`), never the combat mode, and closes it;
+/// - the Bindings list has only the set shown: Starship's has its Boost and
+///   none of the game's own controls, Jedi Academy's the game's and not
+///   Boost.
+pub(super) fn set_switch() -> Vec<Check> {
+    use crate::screens::control_sets::{BOX, DOWN, DROP};
+    const CLASSIC: &str = "kjk.kotor.classic_rtwp";
+    let set = |id: &str, name: &str, all_off: bool| crate::vm::PadSet {
+        id: id.into(),
+        binds: !all_off,
+        name: name.into(),
+        all_off,
+        mods: if id == "ja" {
+            Vec::new()
+        } else {
+            vec![id.into()]
+        },
+        ..Default::default()
+    };
+    let with = |sets: Vec<crate::vm::PadSet>, picked: &str| {
+        let mut vm = view("default");
+        vm.pad_keys.push(row("", "Starship", ""));
+        vm.pad_keys
+            .push(row("modpad.starship.boost", "Boost", "South"));
+        vm.pad_sets = sets;
+        vm.pad_set = "ja".into();
+        vm.pad_set_view = picked.into();
+        vm.pad_playing = true;
+        vm
+    };
+    let two = || {
+        vec![
+            set("ja", "Jedi Academy", false),
+            set(CLASSIC, "Classic", false),
+        ]
+    };
+    let three = || {
+        let mut sets = two();
+        sets.push(set("starship", "Starship", true));
+        sets
+    };
+    let mut seen = Vec::new();
+    let mut good = true;
+    for tab in [pad_presets::NAME, pad_menu::BINDINGS] {
+        let open = |vm: &ViewModel| crate::screens::open(tab, vm);
+        let state = |screen: &dyn crate::screen::Screen, tag: &str, vm: &ViewModel| {
+            screen.state(&button(tag, [0, 0, 1, 1], b""), vm)
+        };
+        let words = |state: &crate::paint::ControlState| {
+            (state.list.as_ref())
+                .and_then(|list| list.rows.first())
+                .map(|row| {
+                    let aside = row.aside.first().cloned().unwrap_or_else(Vec::new);
+                    let value = row.value.clone().unwrap_or_else(Vec::new);
+                    String::from_utf8_lossy(&[aside, row.text.clone(), value].concat()).into_owned()
+                })
+                .unwrap_or_else(String::new)
+        };
+        // One set: hidden, and the right stick's click is not the switch's.
+        let one = with(vec![set("ja", "Jedi Academy", false)], "");
+        let Some(mut screen) = open(&one) else {
+            return vec![check("pad_set_switch", Err(format!("{tab} did not open")))];
+        };
+        let hidden_one = state(screen.as_ref(), BOX, &one).hidden;
+        let mut out = Vec::new();
+        screen.raw(DOWN, &one, &mut out);
+        let one_ok = hidden_one && set_of(&out).is_empty();
+        // Two: the one shown named, and either way opens the dropdown, whose
+        // row picks the other, never the combat mode.
+        let pair = with(two(), "");
+        let Some(mut screen) = open(&pair) else {
+            return vec![check("pad_set_switch", Err(format!("{tab} did not open")))];
+        };
+        let box_two = state(screen.as_ref(), BOX, &pair);
+        let mut by_stick = Vec::new();
+        screen.raw(DOWN, &pair, &mut by_stick);
+        let stick_opens = !state(screen.as_ref(), DROP, &pair).hidden;
+        let mut picked = Vec::new();
+        screen.row(DROP, 1, &pair, &mut picked);
+        let stick_shut = state(screen.as_ref(), DROP, &pair).hidden;
+        let mut by_click = Vec::new();
+        screen.row(BOX, 0, &pair, &mut by_click);
+        let click_opens = !state(screen.as_ref(), DROP, &pair).hidden;
+        let two_ok = !box_two.hidden
+            && words(&box_two).contains("Jedi Academy")
+            && !words(&box_two).contains("Classic")
+            && by_stick.is_empty()
+            && by_click.is_empty()
+            && stick_opens
+            && stick_shut
+            && click_opens
+            && set_of(&picked) == picks(CLASSIC, CLASSIC);
+        // Three: a dropdown, whose row picks its set and closes it.
+        let trio = with(three(), "");
+        let Some(mut screen) = open(&trio) else {
+            return vec![check("pad_set_switch", Err(format!("{tab} did not open")))];
+        };
+        let closed = state(screen.as_ref(), DROP, &trio).hidden;
+        let mut out = Vec::new();
+        screen.raw(DOWN, &trio, &mut out);
+        let opened = !state(screen.as_ref(), DROP, &trio).hidden
+            && (state(screen.as_ref(), DROP, &trio).list.as_ref())
+                .is_some_and(|list| list.rows.len() == 3);
+        let mut chose = Vec::new();
+        screen.row(DROP, 2, &trio, &mut chose);
+        let shut = state(screen.as_ref(), DROP, &trio).hidden;
+        let three_ok =
+            closed && out.is_empty() && opened && set_of(&chose) == picks("starship", "ja") && shut;
+        good &= one_ok && two_ok && three_ok;
+        seen.push(format!(
+            "{tab}: one {one_ok}, two {two_ok} ({:?}), three {three_ok} (closed {closed}, opened {opened}, shut {shut})",
+            words(&box_two)
+        ));
+    }
+    // The Bindings list has only the set shown.
+    let listed = |vm: &ViewModel| -> Vec<String> {
+        crate::screens::open(pad_menu::BINDINGS, vm)
+            .map(|screen| screen.state(&button("LST_EventList", [0, 0, 1, 1], b""), vm))
+            .and_then(|state| state.list)
+            .map(|list| {
+                (list.rows.iter())
+                    .map(|row| String::from_utf8_lossy(&row.text).into_owned())
+                    .collect()
+            })
+            .unwrap_or_else(Vec::new)
+    };
+    let ship = listed(&with(three(), "starship"));
+    let academy = listed(&with(three(), ""));
+    let has = |rows: &[String], words: &str| rows.iter().any(|row| row.contains(words));
+    let list_ok = has(&ship, "Boost")
+        && !has(&ship, "Jump")
+        && has(&academy, "Jump")
+        && !has(&academy, "Boost");
+    good &= list_ok;
+    seen.push(format!(
+        "Bindings list: Starship {ship:?}, Jedi Academy has Jump {}",
+        has(&academy, "Jump")
+    ));
+    vec![check(
+        "pad_set_switch",
+        expect(&seen.join("; "), good).map(|()| "the switch is a dropdown of two sets or more, hides with one, and the Bindings list follows it".into()),
+    )]
+}
+
+/// The settings `intents` set, but the Layout tab's page told to the game.
+fn set_of(intents: &[Intent]) -> Vec<(String, String)> {
+    set(intents)
+}
+
+/// What picking the set `view` on the switch sets: the set shown, and the
+/// one whose bindings are then in use.
+fn picks(view: &str, live: &str) -> Vec<(String, String)> {
+    use crate::screens::key_mapping::{PAD_SET_LIVE, PAD_SET_VIEW};
+    vec![
+        (PAD_SET_VIEW.to_string(), view.to_string()),
+        (PAD_SET_LIVE.to_string(), live.to_string()),
+    ]
+}
+
+/// The Custom bindings are named after their mode, as Default is, without the
+/// brackets at its name's end. With one set, by themselves.
+pub(super) fn custom_names_mode() -> Vec<Check> {
+    const NAME: &str = "pad_custom_names_mode";
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check(NAME, Err(why))];
+    }
+    let mut said = |sets: &[(&str, &str)], shown: &str| {
+        let mut vm = view("");
+        vm.pad_keys = rows(&[("jump", "none")]);
+        vm.pad_base = "default".into();
+        vm.pad_matched = Vec::new();
+        vm.pad_sets = (sets.iter())
+            .map(|(id, name)| crate::vm::PadSet {
+                id: (*id).into(),
+                name: (*name).into(),
+                binds: true,
+                ..Default::default()
+            })
+            .collect();
+        vm.pad_set = shown.into();
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_presets::NAME, &vm);
+        stack.step(&mut assets, &vm, &keys(&[]));
+        words(&stack, "LBL_NAME", &vm)
+    };
+    let both = [("ja", "Advanced"), ("classic", "Classic (RTwP)")];
+    let (academy, classic) = (said(&both, "ja"), said(&both, "classic"));
+    let alone = said(&both[..1], "ja");
+    let good =
+        academy == "Advanced Custom" && classic == "Classic Custom" && alone == "Custom bindings";
+    let seen = format!("{academy:?}; {classic:?}; {alone:?}");
+    vec![check(NAME, expect(&seen, good).map(|()| seen.clone()))]
+}
+
+/// Mouse and Keyboard's Bindings tab has the switch of sets of controls too,
+/// with keys of each set's own (`PadSet::keys`): the set picked leaves out
+/// what a key does nothing for, names what another action does there, marks a
+/// key one of the mode's own is on, and lists those, which open the key entry
+/// as any does. The Settings tab has no switch, and the page opens on the mode in force.
+pub(super) fn keys_switch() -> Vec<Check> {
+    use crate::screens::control_sets::{BOX, DOWN, DROP};
+    const NAME: &str = "keys_set_switch";
+    let mut vm = view("default");
+    vm.keys = vec![
+        row("jump", "Jump", "Space"),
+        row("left", "Strafe left", "KeyA"),
+        row("use", "Use", "KeyE"),
+        row("map", "Map", "KeyM"),
+        row("", "Classic", ""),
+        row("modkey.classic.key_pause", "Pause", "Space"),
+        row("modkey.classic.key_next", "Next target", "KeyE"),
+    ];
+    let pair = |one: &str, two: &str| (one.to_string(), two.to_string());
+    vm.pad_sets = vec![
+        crate::vm::PadSet {
+            id: "ja".into(),
+            name: "Jedi Academy".into(),
+            binds: true,
+            ..Default::default()
+        },
+        crate::vm::PadSet {
+            id: "classic".into(),
+            name: "Classic".into(),
+            binds: true,
+            mods: vec!["classic".into()],
+            sections: vec![("Game".into(), vec!["key_pause".into()])],
+            keys: crate::vm::KeySet {
+                off: vec!["jump".into()],
+                named: vec![pair("left", "Turn camera left")],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ];
+    vm.pad_set = "ja".into();
+    let open = |name: &str, vm: &ViewModel| crate::screens::open(name, vm);
+    let (Some(mut keys), Some(mouse)) = (open("options_keymap", &vm), open("options_mouse", &vm))
+    else {
+        return vec![check(NAME, Err("Mouse and Keyboard did not open".into()))];
+    };
+    let state = |screen: &dyn crate::screen::Screen, tag: &str, vm: &ViewModel| {
+        screen.state(&button(tag, [0, 0, 1, 1], b""), vm)
+    };
+    let list = |screen: &dyn crate::screen::Screen, vm: &ViewModel| -> Vec<String> {
+        state(screen, "LST_EventList", vm)
+            .list
+            .map_or_else(Vec::new, |list| {
+                (list.rows.iter())
+                    .map(|row| {
+                        let aside = row.aside.first().cloned().unwrap_or_else(Vec::new);
+                        String::from_utf8_lossy(&[row.text.clone(), aside].concat()).into_owned()
+                    })
+                    .collect()
+            })
+    };
+    let has = |rows: &[String], words: &str| rows.iter().any(|row| row.contains(words));
+    let academy = list(keys.as_ref(), &vm);
+    // Opened after the controller menu showed another mode: back on the one
+    // in force, once; else nothing is sent.
+    let mut fresh = Vec::new();
+    keys.advance(0.0, &mut fresh);
+    let quiet = fresh.is_empty();
+    let mut left = vm.clone();
+    left.pad_set_view = "classic".into();
+    if let Some(mut again) = open("options_keymap", &left) {
+        again.advance(0.0, &mut fresh);
+        again.advance(0.0, &mut fresh);
+    }
+    let on_mode = set(&fresh) == [pair(crate::screens::key_mapping::PAD_SET_VIEW, "")];
+    let mut out = Vec::new();
+    keys.raw(DOWN, &vm, &mut out);
+    let opens = !state(keys.as_ref(), DROP, &vm).hidden;
+    keys.row(DROP, 1, &vm, &mut out);
+    let picked = set_of(&out) == picks("classic", "classic");
+    let mut classic_vm = vm.clone();
+    classic_vm.pad_set_view = "classic".into();
+    let classic = list(keys.as_ref(), &classic_vm);
+    let mut pressed = Vec::new();
+    if let Some(at) = classic.iter().position(|row| row == "Pause") {
+        keys.row("LST_EventList", at, &classic_vm, &mut pressed);
+    }
+    let good = has(&academy, "Jump")
+        && has(&academy, "Strafe left")
+        && !has(&academy, "nothing")
+        && !has(&academy, "Pause")
+        && !has(&classic, "Jump")
+        && has(&classic, "Turn camera left")
+        && has(&classic, "Use(does nothing on this key)")
+        && has(&classic, "Map")
+        && has(&classic, "Pause")
+        && matches!(&pressed[..], [Intent::OpenFor("key_entry", key)] if key == "modkey.classic.key_pause")
+        && on_mode
+        && quiet
+        // Under its own section of the mode's.
+        && classic.windows(2).any(|rows| rows == ["Game", "Pause"])
+        && opens
+        && picked
+        && !state(keys.as_ref(), BOX, &vm).hidden
+        && state(mouse.as_ref(), BOX, &vm).hidden;
+    let seen = format!(
+        "Jedi Academy {academy:?}, Classic {classic:?}; on the mode {on_mode}, opens {opens}, picked {picked}, Pause pressed {pressed:?}"
+    );
+    vec![check(NAME, expect(&seen, good).map(|()| seen.clone()))]
+}
+
+/// Default is named after the mode of the set shown, without what its name
+/// has in brackets, and by itself with one set alone.
+pub(super) fn default_names_mode() -> Vec<Check> {
+    use crate::screens::key_mapping::preset_title;
+    let mut vm = view("default");
+    let alone = preset_title(&vm, "default");
+    let set = |id: &str, name: &str| crate::vm::PadSet {
+        id: id.into(),
+        name: name.into(),
+        binds: true,
+        ..Default::default()
+    };
+    vm.pad_sets = vec![set("ja", "Jedi Academy"), set("classic", "Classic (RTwP)")];
+    vm.pad_set = "ja".into();
+    let academy = preset_title(&vm, "default");
+    let other = preset_title(&vm, "lt_block");
+    vm.pad_set_view = "classic".into();
+    let classic = preset_title(&vm, "default");
+    let seen = [alone, academy, classic, other];
+    vec![check(
+        "pad_default_names_mode",
+        expect(
+            &format!("{seen:?}"),
+            seen.each_ref().map(|title| title.as_deref())
+                == [
+                    Some("Default"),
+                    Some("Jedi Academy Default"),
+                    Some("Classic Default"),
+                    Some("LT Block"),
+                ],
+        )
+        .map(|()| "each mode's Default by its mode's name".into()),
+    )]
+}
+
+/// Co-op ready gives its line on a callout and its row in the panel to another
+/// action on its button, and has them alone, without Accept a join request, where
+/// there is none.
+pub(super) fn ready_gives_way() -> Vec<Check> {
+    let words = |setup: &str| {
+        let mut vm = view("default");
+        let mut rows = vm.pad_keys.clone();
+        for (action, label, key) in [
+            ("ready", "Co-op ready", "LB+Select"),
+            ("accept_call", "Accept a join request", "LB+Select"),
+            ("bar_setup", "Action bar setup", setup),
+        ] {
+            rows.retain(|row| row.action != action);
+            rows.push(row(action, label, key));
+        }
+        vm.pad_keys.clone_from(&rows);
+        (pad_presets::callouts(&rows, &rows, &vm).iter())
+            .filter(|callout| callout.button == "Select")
+            .flat_map(|callout| callout.chorded.clone())
+            .map(|segment| String::from_utf8_lossy(&segment.words).into_owned())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    let (beside, alone) = (words("LB+Select"), words(""));
+    let good = beside.contains("Action bar setup")
+        && !beside.contains("ready")
+        && !beside.contains("Accept")
+        && alone.contains("Co-op ready")
+        && !alone.contains("Accept")
+        && !alone.contains(" or ");
+    let said = format!("beside it {beside:?}, alone {alone:?}");
+    vec![check(
+        "pad_ready_gives_way",
+        expect(&said, good).map(|()| said.clone()),
+    )]
+}
+
+/// The Mode box is as wide in every mode, on both tabs, at each window's size,
+/// and its words fit it. A mod's name too long for it is cut, and shortens no
+/// other mode's. Its dropdown is drawn after everything else, so that a list of
+/// three modes covers the page's boxes under it.
+pub(super) fn mode_box_keeps_size() -> Vec<Check> {
+    use crate::screens::control_sets::{BOX, DROP, FILL};
+    let mut under = Vec::new();
+    let mut assets = Fake::new();
+    let made = layouts(&mut assets);
+    // Both tabs with a title bar with room for the box.
+    let title = fmt_odyssey::gui::Control {
+        tag: "LBL_TITLE".into(),
+        extent: fmt_odyssey::gui::Rect {
+            left: 0,
+            top: 0,
+            width: 760,
+            height: 24,
+        },
+        ..Default::default()
+    };
+    for gui in assets.layouts.values_mut() {
+        gui.controls.retain(|control| control.tag != title.tag);
+        gui.controls.push(title.clone());
+    }
+    let mut vm = view("default");
+    let sets = |third: &str| {
+        [
+            ("ja", "Jedi Academy"),
+            ("classic", "Classic (RTwP)"),
+            ("racer", third),
+        ]
+        .map(|(id, name)| crate::vm::PadSet {
+            id: id.into(),
+            name: name.into(),
+            binds: true,
+            ..Default::default()
+        })
+        .to_vec()
+    };
+    // The letters of the test's font are narrow.
+    let long = &"The Outer Rim Swoop Bike Racing Championship ".repeat(20);
+    let mut seen = Vec::new();
+    for third in ["A racing mode", long.as_str()] {
+        vm.pad_sets = sets(third);
+        for page in [pad_presets::NAME, crate::screens::pad_menu::BINDINGS] {
+            for window in [(1280.0, 720.0), (800.0, 600.0), (1920.0, 1080.0)] {
+                let mut stack = Stack::new(crate::screens::open);
+                let boxes = ["ja", "classic", "racer", "ja"].map(|mode| {
+                    vm.pad_set = mode.into();
+                    if !stack.is_open() {
+                        stack.open(page, &vm);
+                    }
+                    let input = crate::input::UiInput {
+                        window,
+                        ..keys(&[])
+                    };
+                    for _ in 0..3 {
+                        stack.step(&mut assets, &vm, &input);
+                    }
+                    let at = (stack.extent_of(BOX)).map_or((0, 0), |at| (at.left, at.width));
+                    let row = (stack.state_of(BOX, &vm))
+                        .and_then(|state| state.list?.rows.into_iter().next())
+                        .map_or_else(Vec::new, |row| row.text);
+                    (at, String::from_utf8_lossy(&row).into_owned())
+                });
+                let last: Vec<String> = (stack.layout_shown().into_iter())
+                    .flat_map(|gui| gui.controls.iter().rev().take(2))
+                    .map(|control| control.tag.clone())
+                    .collect();
+                if last != [DROP, FILL] {
+                    under.push((page, window.0, last));
+                }
+                seen.push((page, window.0, third == long.as_str(), boxes));
+            }
+        }
+    }
+    let good = made.is_ok()
+        && (seen.iter())
+            .all(|(.., boxes)| boxes[0].0.1 > 0 && boxes.iter().all(|(at, _)| *at == boxes[0].0))
+        // The built-in modes' words are the same beside a long name, which is cut.
+        && (seen.iter()).all(|(page, window, long, boxes)| {
+            (seen.iter())
+                .filter(|(other, at, ..)| other == page && at == window)
+                .all(|(.., beside)| (0..2).all(|mode| beside[mode].1 == boxes[mode].1))
+                && boxes[2].1.ends_with("...") == *long
+        });
+    let good = good && under.is_empty();
+    let said = format!("under others {under:?}; {seen:?}");
+    vec![check(
+        "pad_mode_box_keeps_size",
+        expect(&said, good).map(|()| said.clone()),
+    )]
+}
+
+/// A set's own sections (`PadSet::sections`): a new one before the game's, with
+/// a control of the game's moved there; one of the game's with the set's first;
+/// what none names under the mod's name. The picker has the list's order. A set
+/// with none lists the game's as they are.
+pub(super) fn own_sections() -> Vec<Check> {
+    use crate::screens::key_mapping::listed_groups;
+    let mut vm = view("default");
+    vm.pad_keys.push(row("", "Racer", ""));
+    for id in ["boost", "horn", "look_back"] {
+        vm.pad_keys
+            .push(row(&format!("modpad.racer.{id}"), id, "none"));
+    }
+    let set = |id: &str, mods: &[&str], sections: &[(&str, &[&str])]| crate::vm::PadSet {
+        id: id.into(),
+        name: id.into(),
+        mods: mods.iter().map(|id| id.to_string()).collect(),
+        sections: (sections.iter())
+            .map(|(name, own)| {
+                let own = own.iter().map(|id| id.to_string()).collect();
+                (name.to_string(), own)
+            })
+            .collect(),
+        ..Default::default()
+    };
+    vm.pad_sets = vec![
+        set("ja", &[], &[]),
+        set(
+            "racer",
+            &["racer"],
+            &[("Driving", &["boost", "kick"]), ("camera", &["look_back"])],
+        ),
+    ];
+    let of = |vm: &ViewModel| {
+        let groups = listed_groups(vm);
+        let tap = pad_presets::Slot {
+            chorded: false,
+            held: false,
+            wheel: false,
+        };
+        let picked: Vec<String> = (pad_presets::shown_picks(vm, &vm.pad_keys, tap).iter())
+            .filter_map(|pick| match pick {
+                pad_presets::Pick::Heading(words) => Some(words.clone()),
+                _ => None,
+            })
+            .collect();
+        (groups, picked)
+    };
+    vm.pad_set = "ja".into();
+    let (plain, _) = of(&vm);
+    vm.pad_set = "racer".into();
+    let (own, picked) = of(&vm);
+    let at = |name: &str| own.iter().position(|(heading, _)| heading == name);
+    let actions = |name: &str| at(name).map_or(&[][..], |at| &own[at].1);
+    let kick = |groups: &[(String, Vec<String>)]| -> Vec<String> {
+        (groups.iter())
+            .filter(|(_, actions)| actions.iter().any(|action| action == "kick"))
+            .map(|(heading, _)| heading.clone())
+            .collect()
+    };
+    let headings: Vec<String> = own.iter().map(|(heading, _)| heading.clone()).collect();
+    let good = actions("Driving") == ["modpad.racer.boost", "kick"]
+        && actions("Racer") == ["modpad.racer.horn"]
+        && actions("Camera").first().map(String::as_str) == Some("modpad.racer.look_back")
+        && at("Racer") < at("Driving")
+        && at("Driving") < at("Movement")
+        && kick(&own) == ["Driving"]
+        && kick(&plain) == ["Combat"]
+        && !plain
+            .iter()
+            .any(|(heading, _)| heading == "Driving" || heading == "Racer")
+        && picked == headings;
+    vec![check(
+        "pad_own_sections",
+        expect(
+            &format!("racer's {own:?}, picked {picked:?}; Jedi Academy's {plain:?}"),
+            good,
+        )
+        .map(|()| format!("a mod's sections: {headings:?}")),
+    )]
+}
+
+/// The Bindings list colours a mode's own control the preset has otherwise than
+/// Default (in the presets' colour), as it does the game's, and not one it has
+/// where Default does. The cursor's row says what Default has ("(Default: A)"),
+/// a game's control or a mode's, and none that has the same.
+pub(super) fn own_tinted() -> Vec<Check> {
+    const NAME: &str = "pad_own_tinted";
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check(NAME, Err(why))];
+    }
+    let mut vm = view("lt_block");
+    vm.pad_keys.clone_from(&vm.pad_presets[1].1);
+    let own = |boost: &str| {
+        [
+            row("", "Racer", ""),
+            row("modpad.racer.boost", "Boost", boost),
+            row("modpad.racer.horn", "Horn", "Start"),
+        ]
+    };
+    vm.pad_keys.extend(own("LB+North"));
+    vm.pad_presets[0].1.extend(own("South"));
+    vm.pad_presets[1].1.extend(own("LB+North"));
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open(pad_menu::BINDINGS, &vm);
+    for _ in 0..2 {
+        stack.step(&mut assets, &vm, &keys(&[]));
+    }
+    let rows = (stack.state_of("LST_EventList", &vm))
+        .and_then(|state| state.list)
+        .map_or_else(Vec::new, |list| list.rows);
+    let tint = |words: &str| -> Option<Option<[f32; 3]>> {
+        (rows.iter())
+            .find(|row| row.text == words.as_bytes())
+            .map(|row| row.tint)
+    };
+    let preset = pad_presets::preset_tint(&vm);
+    let seen = [tint("Boost"), tint("Horn")];
+    // The words right after each row's own while it has the cursor, the
+    // pictures as `#`. None stand among its buttons' (`Row::aside`).
+    let mut among = false;
+    let mut said = std::collections::BTreeMap::new();
+    for _ in 0..rows.len() {
+        let at = (stack.state_of("LST_EventList", &vm))
+            .and_then(|state| state.list)
+            .map_or_else(Vec::new, |list| list.rows);
+        for (now, before) in at.iter().zip(&rows) {
+            let shown = |words: &[u8]| {
+                String::from_utf8_lossy(words).replace(char::from(crate::paint::BUTTON_MARK), "#")
+            };
+            among |= (now.aside.iter()).any(|words| shown(words).contains("Default"));
+            if let Some(beside) = &now.beside {
+                let name = String::from_utf8_lossy(&before.text).into_owned();
+                said.insert(name, (shown(&beside.words), beside.buttons.last().cloned()));
+            }
+        }
+        stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+        stack.step(&mut assets, &vm, &keys(&[]));
+    }
+    let has = |name: &str, button: &str| {
+        said.get(name).is_some_and(|(words, last)| {
+            words == "(Default: #)" && last.as_deref().is_some_and(|last| last.ends_with(button))
+        })
+    };
+    let hinted = !among
+        && has("Boost", "_south")
+        && said.keys().any(|name| name.starts_with("Block"))
+        && !said.contains_key("Horn")
+        && !said.contains_key("Jump");
+    vec![check(
+        NAME,
+        expect(
+            &format!("{seen:?}; beside the cursor's row {said:?}"),
+            seen == [Some(Some(preset)), Some(None)] && hinted,
+        )
+        .map(|()| "a control Default has otherwise is coloured, and says where".into()),
+    )]
+}
+
+/// A save as a new preset opens the box that names it, on both tabs: one press
+/// of A keeps the name it offers, Back changes nothing, and what is typed takes
+/// its place. A save into a preset that has a name opens none.
+pub(super) fn named_after_save() -> Vec<Check> {
+    use crate::vm::PadSaved;
+    const NAME: &str = "pad_named_after_save";
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check(NAME, Err(why))];
+    }
+    let mut seen = Vec::new();
+    let mut good = true;
+    for screen in [pad_presets::NAME, pad_menu::BINDINGS] {
+        for (how, asks) in [
+            (PadSaved::As, true),
+            (PadSaved::New, true),
+            (PadSaved::To, false),
+            (PadSaved::Over, false),
+        ] {
+            for (key, sent) in [(Key::Activate, true), (Key::Back, false)] {
+                let mut vm = view("default");
+                let mut stack = Stack::new(crate::screens::open);
+                stack.open(screen, &vm);
+                stack.step(&mut assets, &vm, &keys(&[]));
+                vm.pad_customs = vec![Vec::new(), vm.pad_presets[0].1.clone()];
+                vm.pad_custom_names = vec![String::new(), "Preset #1".into()];
+                vm.pad_saved = Some((1, how, "custom_2".into()));
+                for _ in 0..4 {
+                    stack.step(&mut assets, &vm, &keys(&[]));
+                }
+                let opened = top(&stack) == pad_presets::RENAME;
+                let mut intents = Vec::new();
+                if opened {
+                    for keys_in in [&[key][..], &[], &[]] {
+                        intents.extend(stack.step(&mut assets, &vm, &keys(keys_in)).intents);
+                    }
+                }
+                let named = set_of(&intents)
+                    .into_iter()
+                    .filter(|(name, _)| name == crate::screens::key_mapping::PAD_PRESET_RENAME)
+                    .map(|(_, value)| value)
+                    .collect::<Vec<_>>();
+                let right = opened == asks
+                    && top(&stack) == screen
+                    && if asks && sent {
+                        named == ["custom_2\nPreset #1"]
+                    } else {
+                        named.is_empty()
+                    };
+                if !right {
+                    seen.push(format!(
+                        "{screen} {how:?} {key:?}: opened {opened}, named {named:?}, then {}",
+                        top(&stack)
+                    ));
+                }
+                good &= right;
+            }
+        }
+    }
+    // A key pressed as the box opens does nothing: X, which opens the same box,
+    // opened two, and a bumper swapped the tab under it.
+    for key in [Key::Primary, Key::NextTab, Key::Activate] {
+        let mut vm = view("default");
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_presets::NAME, &vm);
+        stack.step(&mut assets, &vm, &keys(&[]));
+        vm.pad_customs = vec![vm.pad_presets[0].1.clone()];
+        vm.pad_preset = "custom_1".into();
+        vm.pad_saved = Some((1, PadSaved::As, "custom_1".into()));
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        let screens: Vec<&str> = stack.screens().map(|screen| screen.0).collect();
+        let once = screens
+            .iter()
+            .filter(|name| **name == pad_presets::RENAME)
+            .count()
+            <= 1
+            && screens.first() == Some(&pad_presets::NAME)
+            && screens.len() <= 2;
+        good &= once;
+        if !once {
+            seen.push(format!("{key:?} as it opens: {screens:?}"));
+        }
+        // Named, the note says that name.
+        stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+        vm.pad_custom_names = vec!["Duels".into()];
+        stack.step(&mut assets, &vm, &keys(&[]));
+        let note = stack
+            .hint_note()
+            .map(|(words, _)| String::from_utf8_lossy(&words).into_owned());
+        if note.as_deref().is_some_and(|note| !note.contains("Duels")) {
+            good = false;
+            seen.push(format!("named Duels, the note says {note:?}"));
+        }
+    }
+    vec![check(
+        NAME,
+        expect(&format!("wrong: {seen:?}"), good).map(|()| {
+            "a new preset is named as it is saved, and one press keeps its number".into()
+        }),
+    )]
+}
+
+/// A mode's slots on the drawing have their whole names where those cost it
+/// nothing, else all of them what they are for alone: never both on one
+/// drawing, and the words never smaller than with the short names.
+pub(super) fn slot_names_together() -> Vec<Check> {
+    const SLOTS: [(&str, bool, &str, &str); 5] = [
+        ("RightTrigger2", false, "Left Target Action", "Attack"),
+        ("LeftTrigger2", false, "Middle Target Action", "Force Power"),
+        ("RightTrigger", false, "Right Target Action", "Grenade"),
+        ("South", true, "Bar Slot 1", "Self Power"),
+        ("East", true, "Bar Slot 2", "Medpac"),
+    ];
+    let vm = view("default");
+    let with = |whole: bool| {
+        let rows = &vm.pad_presets[0].1;
+        let mut callouts = pad_presets::callouts(rows, rows, &vm);
+        for (button, chorded, name, does) in SLOTS {
+            let named = if whole {
+                format!("{name} ({does})")
+            } else {
+                does.to_string()
+            };
+            let segment = |words: String| pad_diagram::Segment {
+                shorter: Vec::new(),
+                words: words.into_bytes(),
+                accent: false,
+                preset: false,
+            };
+            for callout in (callouts.iter_mut()).filter(|callout| callout.button == button) {
+                if chorded {
+                    callout.chorded = vec![segment(format!("With LB: {named}"))];
+                } else {
+                    callout.alone = vec![segment(named.clone())];
+                }
+            }
+        }
+        callouts
+    };
+    let (whole, short) = (with(true), with(false));
+    let (mut wholes, mut shorts) = (0, 0);
+    let mut wrong = Vec::new();
+    for (width, height) in [
+        (617.0, 242.0),
+        (789.0, 349.0),
+        (988.0, 366.0),
+        (1480.0, 525.0),
+        (2400.0, 900.0),
+    ] {
+        for (letter, line) in [(4.0, 8.0), (6.5, 13.0), (10.0, 17.0)] {
+            let rect = [92.0, 186.0, width, height];
+            let mut measure = Fixed { letter, line };
+            let mut plan = |callouts: &[pad_diagram::Callout]| {
+                pad_diagram::plan_kind(rect, callouts, crate::icons::Kind::Xbox, &mut measure)
+            };
+            let (plan, least) = (plan(&whole), plan(&short));
+            let drawn: Vec<String> = (plan.labels.iter())
+                .flat_map(|label| &label.lines)
+                .flat_map(|(_, pieces)| pieces)
+                .map(|piece| String::from_utf8_lossy(&piece.words).into_owned())
+                .collect();
+            let long = (drawn.iter())
+                .filter(|words| words.contains(" Target Action") || words.contains("Bar Slot "))
+                .count();
+            let all = (drawn.iter())
+                .filter(|words| SLOTS.iter().any(|(.., does)| words.contains(does)))
+                .count();
+            if long == 0 {
+                shorts += 1;
+            } else {
+                wholes += 1;
+            }
+            if (long != 0 && long != all) || plan.size < least.size - 0.001 {
+                wrong.push(format!(
+                    "{width}x{height}, letters {letter}: {long} of {all} whole, size {} to {}",
+                    plan.size, least.size
+                ));
+            }
+        }
+    }
+    vec![check(
+        "pad_slot_names_together",
+        expect(
+            &format!("whole on {wholes} drawings, short on {shorts}; wrong: {wrong:?}"),
+            wrong.is_empty() && wholes > 0 && shorts > 0,
+        )
+        .map(|()| format!("whole on {wholes} drawings, short on {shorts}, never both")),
+    )]
+}
+
+/// A button's panel says how to pick another of what a slot on it has: Jedi
+/// Academy's slots on LB with a face button, stepped by the D-pad's left and
+/// right; not where nothing steps them, nor for a button with no slot.
+pub(super) fn slot_notes() -> Vec<Check> {
+    const NAME: &str = "pad_slot_notes";
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check(NAME, Err(why))];
+    }
+    let mut vm = view("default");
+    for (action, key) in [
+        ("bar_1", "LB+South"),
+        ("second_set", "LB+RightTrigger:Hold"),
+        ("bar_5", "SecondSet+South"),
+        ("previous_item", "DPadLeft"),
+        ("next_item", "DPadRight"),
+    ] {
+        set_row(&mut vm.pad_keys, row(action, action, key));
+    }
+    // The preset in use, whose page shows.
+    let shown = |mut vm: ViewModel| {
+        vm.pad_presets[0].1.clone_from(&vm.pad_keys);
+        vm
+    };
+    let mut unbound = vm.clone();
+    set_row(&mut unbound.pad_keys, row("next_item", "next_item", "none"));
+    // With no Second set, its slots have no button.
+    let mut one = vm.clone();
+    set_row(&mut one.pad_keys, row("second_set", "second_set", "none"));
+    let mut says = |vm: &ViewModel, button: &str| {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_presets::NAME, vm);
+        stack.step(&mut assets, vm, &keys(&[]));
+        stack.press(&format!("BTN_PAD_{button}"));
+        for _ in 0..2 {
+            stack.step(&mut assets, vm, &keys(&[]));
+        }
+        let rows = (stack.state_of(pad_presets::NOTE, vm))
+            .and_then(|state| state.list)
+            .map_or_else(Vec::new, |list| list.rows);
+        // The two lines' pictures.
+        (rows.windows(2))
+            .find(|two| String::from_utf8_lossy(&two[0].text).starts_with("To change item: hold"))
+            .map(|two| [two[0].buttons.clone(), two[1].buttons.clone()].concat())
+    };
+    let vm = shown(vm);
+    let (unbound, one) = (shown(unbound), shown(one));
+    // The chord modifier moved to LT, as the settings move its chords.
+    let mut moved = vm.clone();
+    for (action, key) in [
+        ("modifier", "LeftTrigger2"),
+        ("bar_1", "LeftTrigger2+South"),
+        ("second_set", "LeftTrigger2+RightTrigger:Hold"),
+    ] {
+        set_row(&mut moved.pad_keys, row(action, action, key));
+    }
+    let on_lt = says(&shown(moved), "South").unwrap_or_else(Vec::new);
+    let named = |button: &str| on_lt.iter().filter(|name| name.contains(button)).count();
+    let follows = named("lefttrigger2") == 2 && named("_lb") == 0;
+    let seen = [
+        says(&vm, "South"),
+        says(&vm, "LeftThumb"),
+        says(&unbound, "South"),
+        says(&one, "South"),
+    ]
+    .map(|buttons| buttons.map(|buttons| buttons.len()));
+    vec![check(
+        NAME,
+        expect(
+            &format!("pictures in each: {seen:?}; the modifier on LT: {on_lt:?}"),
+            seen == [Some(4), None, None, Some(3)] && follows,
+        )
+        .map(|()| "a slot's button says how to pick another item".into()),
+    )]
+}
+
+/// While a pad plays, moving never reaches the preset's name on the Layout
+/// tab, in any mode's controls: View opens its dropdown, as on the Bindings
+/// tab. The keys, which have no View, reach it still.
+pub(super) fn name_skipped() -> Vec<Check> {
+    const NAME: &str = "pad_layout_name_skipped";
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check(NAME, Err(why))];
+    }
+    let mut seen = Vec::new();
+    let mut good = true;
+    for set in ["ja", "classic", "mod"] {
+        for playing in [true, false] {
+            let mut vm = view("default");
+            vm.pad_sets = ["ja", "classic", "mod"]
+                .map(|id| crate::vm::PadSet {
+                    id: id.into(),
+                    name: id.into(),
+                    binds: true,
+                    ..Default::default()
+                })
+                .to_vec();
+            vm.pad_set = set.into();
+            vm.pad_playing = playing;
+            let mut stack = Stack::new(crate::screens::open);
+            stack.open(pad_presets::NAME, &vm);
+            stack.step(&mut assets, &vm, &keys(&[]));
+            let mut stopped = false;
+            let moves = [Key::Up, Key::Left, Key::Up, Key::Right, Key::Up, Key::Down];
+            for key in moves.into_iter().cycle().take(60) {
+                stack.step(&mut assets, &vm, &keys(&[key]));
+                stack.step(&mut assets, &vm, &keys(&[]));
+                stopped |= stack.focused() == Some(pad_presets::NAME_BOX);
+            }
+            let reached = crate::screens::open(pad_presets::NAME, &vm)
+                .is_some_and(|page| page.takes_focus(pad_presets::NAME_BOX, &vm));
+            good &= reached != playing && !(stopped && playing);
+            seen.push(format!("{set}, pad {playing}: reached {reached}"));
+        }
+    }
+    vec![check(
+        NAME,
+        expect(&seen.join("; "), good).map(|()| seen.join("; ")),
+    )]
+}
+
+/// While a pad plays, moving never stops on a tab of the controller menu, nor
+/// on the Layout tab's arrows or a section filter's, in the Bindings list or the
+/// Layout tab's picker: the bumpers and the triggers step those, and still do.
+/// The keys reach them.
+pub(super) fn tabs_skipped() -> Vec<Check> {
+    const NAME: &str = "pad_tabs_skipped";
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check(NAME, Err(why))];
+    }
+    let mut seen = Vec::new();
+    let mut good = true;
+    let arrows = [
+        "BTN_PREV",
+        "BTN_NEXT",
+        crate::screens::section_filter::PREV_ARROW,
+        crate::screens::section_filter::NEXT_ARROW,
+        crate::screens::section_filter::BOX,
+    ];
+    let stops = |tag: &str| pad_menu::tags().contains(&tag) || arrows.contains(&tag);
+    for screen in [pad_menu::LAYOUT, pad_menu::BINDINGS, pad_menu::SETTINGS] {
+        for playing in [true, false] {
+            let mut vm = view("default");
+            vm.pad_playing = playing;
+            let mut stack = Stack::new(crate::screens::open);
+            stack.open(screen, &vm);
+            stack.step(&mut assets, &vm, &keys(&[]));
+            let mut on = std::collections::BTreeSet::new();
+            let moves = [Key::Up, Key::Left, Key::Up, Key::Right, Key::Up, Key::Down];
+            for key in moves.into_iter().cycle().take(90) {
+                stack.step(&mut assets, &vm, &keys(&[key]));
+                stack.step(&mut assets, &vm, &keys(&[]));
+                on.extend(stack.focused().map(str::to_string));
+            }
+            let stopped: Vec<&String> = on.iter().filter(|tag| stops(tag)).collect();
+            // The keys reach them, but on the Settings tab, whose rows Up and
+            // Down keep to.
+            good &= if playing {
+                stopped.is_empty()
+            } else {
+                !stopped.is_empty() || screen == pad_menu::SETTINGS
+            };
+            seen.push(format!("{screen}, pad {playing}: stops on {stopped:?}"));
+        }
+    }
+    // The Layout tab's picker, open on A's tap.
+    for playing in [true, false] {
+        let mut vm = view("default");
+        vm.pad_playing = playing;
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_menu::LAYOUT, &vm);
+        stack.step(&mut assets, &vm, &keys(&[]));
+        stack.press("BTN_PAD_South");
+        for key in [&[][..], &[], &[Key::Activate], &[], &[]] {
+            stack.step(&mut assets, &vm, &keys(key));
+        }
+        let open = !stack.hidden(pad_presets::PICKS, &vm);
+        let mut on = std::collections::BTreeSet::new();
+        for key in [Key::Up, Key::Left, Key::Right, Key::Up]
+            .into_iter()
+            .cycle()
+            .take(60)
+        {
+            stack.step(&mut assets, &vm, &keys(&[key]));
+            stack.step(&mut assets, &vm, &keys(&[]));
+            on.extend(stack.focused().map(str::to_string));
+        }
+        let stopped: Vec<&String> = on.iter().filter(|tag| stops(tag)).collect();
+        good &= open && (!playing || stopped.is_empty());
+        seen.push(format!(
+            "the picker (open {open}), pad {playing}: stops on {stopped:?}"
+        ));
+    }
+    // The bumpers and the triggers.
+    let vm = view("default");
+    let went = |key: Key, assets: &mut Fake| {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_menu::LAYOUT, &vm);
+        stack.step(assets, &vm, &keys(&[]));
+        for key in [&[key][..], &[], &[]] {
+            stack.step(assets, &vm, &keys(key));
+        }
+        (top(&stack), words(&stack, "LBL_NAME", &vm))
+    };
+    let (tab, _) = went(Key::NextTab, &mut assets);
+    let (_, page) = went(Key::NextPage, &mut assets);
+    good &= tab == pad_menu::BINDINGS && page == "LT Block";
+    seen.push(format!("RB to {tab}, RT to {page}"));
+    vec![check(
+        NAME,
+        expect(&seen.join("; "), good).map(|()| seen.join("; ")),
+    )]
+}
+
+/// The pop-up that binds an action says what Default has it on, under "Now",
+/// where that is something else, and nothing where it is the same; of a "Guns"
+/// binding, what Default has it on with a gun.
+pub(super) fn entry_default() -> Vec<Check> {
+    const NAME: &str = "pad_entry_default";
+    let mut vm = view("lt_block");
+    vm.pad_keys.clone_from(&vm.pad_presets[1].1);
+    let lines = |setting: &str| -> Vec<(String, Vec<String>)> {
+        let Some(entry) = crate::screens::open(&format!("key_entry:{setting}"), &vm) else {
+            return Vec::new();
+        };
+        (entry
+            .state(&button("LB_MESSAGE", [0, 0, 1, 1], b""), &vm)
+            .list)
+            .map_or_else(Vec::new, |list| list.rows)
+            .into_iter()
+            .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.buttons))
+            .collect()
+    };
+    let default = |setting: &str| {
+        (lines(setting).into_iter())
+            .find(|(text, _)| text.starts_with("Default:"))
+            .map(|(_, buttons)| buttons)
+    };
+    let (moved, same) = (default("pad.block"), default("pad.jump"));
+    // Aim, on LT with a gun by Default, put on RB with one.
+    let on = |button: &str| {
+        let mut aim = row("aim", "Aim", "");
+        aim.gun = Some(button.into());
+        aim.gun_key = Some(button.into());
+        aim
+    };
+    let mut guns = vm.clone();
+    guns.gun_view = true;
+    set_row(&mut guns.pad_presets[0].1, on("LeftTrigger2"));
+    set_row(&mut guns.pad_keys, on("RightTrigger"));
+    let with_gun = |vm: &ViewModel| {
+        let entry = crate::screens::open("key_entry:pad_gun.aim", vm)?;
+        (entry
+            .state(&button("LB_MESSAGE", [0, 0, 1, 1], b""), vm)
+            .list?
+            .rows)
+            .into_iter()
+            .find(|row| row.text.starts_with(b"Default:"))
+            .map(|row| row.buttons)
+    };
+    let gun_moved = with_gun(&guns);
+    guns.pad_keys.retain(|row| row.action != "aim");
+    guns.pad_keys.push(on("LeftTrigger2"));
+    let gun_same = with_gun(&guns);
+    let good = (moved.as_ref())
+        .is_some_and(|buttons| buttons.len() == 1 && buttons[0].ends_with("_lefttrigger"))
+        && same.is_none()
+        && (gun_moved.as_ref())
+            .is_some_and(|buttons| buttons.len() == 1 && buttons[0].ends_with("_lefttrigger2"))
+        && gun_same.is_none()
+        && lines("pad.jump")
+            .iter()
+            .any(|(text, _)| text.starts_with("Now:"));
+    vec![check(
+        NAME,
+        expect(
+            &format!(
+                "Block's {moved:?}, Jump's {same:?}, Aim's with a gun {gun_moved:?} and {gun_same:?}; Block's lines {:?}",
+                lines("pad.block")
+            ),
+            good,
+        )
+        .map(|()| "the pop-up says what Default has".into()),
+    )]
+}
+
+/// A set of controls whose mode has inputs of its own, as Classic's has:
+/// - an action of the game's on a button or chord of one of them is on no
+///   callout, and the mode's own is;
+/// - what the mode does with a button besides (`PadSet::notes`) is a line of
+///   that button's, or of the one its action is on, wherever that is;
+/// - Jedi Academy's controls are as they were.
+pub(super) fn set_acts() -> Vec<Check> {
+    use crate::screens::control_sets;
+    const NAME: &str = "pad_set_acts";
+    const CLASSIC: &str = "kjk.kotor.classic_rtwp";
+    let mut vm = view("default");
+    let mut rows = set_rows(&vm.pad_keys);
+    for (action, label, key) in [
+        ("kick", "Kick", "RightTrigger"),
+        ("view", "First person", "LB+DPadUp"),
+        ("holster", "Holster", "DPadDown:Hold"),
+        (
+            "switch_combat_mode",
+            "Switch combat mode",
+            "LB+DPadDown:Hold",
+        ),
+        ("map", "Map", "East:Hold"),
+    ] {
+        set_row(&mut rows, row(action, label, key));
+    }
+    rows.push(row("", "Classic", ""));
+    rows.push(row(&format!("modpad.{CLASSIC}.cancel"), "Cancel", "East"));
+    rows.push(row(
+        &format!("modpad.{CLASSIC}.bar_up"),
+        "Bar item up",
+        "LB+DPadUp",
+    ));
+    rows.push(row(
+        &format!("modpad.{CLASSIC}.bar_down"),
+        "Bar item down",
+        "LB+DPadDown",
+    ));
+    vm.pad_keys.clone_from(&rows);
+    vm.pad_sets = vec![
+        crate::vm::PadSet {
+            id: "ja".into(),
+            name: "Jedi Academy".into(),
+            ..Default::default()
+        },
+        crate::vm::PadSet {
+            id: CLASSIC.into(),
+            name: "Classic".into(),
+            off: vec!["kick".into(), "jump".into(), "holster".into()],
+            mods: vec![CLASSIC.into()],
+            notes: vec![
+                crate::vm::PadNote {
+                    on: "pad.use".into(),
+                    words: "Enemy: Act on target".into(),
+                    chorded: false,
+                },
+                crate::vm::PadNote {
+                    on: "RightThumb".into(),
+                    words: "With {with}, stick: Zoom".into(),
+                    chorded: true,
+                },
+            ],
+            ..Default::default()
+        },
+    ];
+    vm.pad_set = "ja".into();
+    let lines = |vm: &ViewModel, rows: &[KeyRow], button: &str| {
+        let acts = control_sets::acting(vm, rows.to_vec());
+        (pad_presets::callouts(&acts, &acts, vm).iter())
+            .find(|callout| callout.button == button)
+            .map(|callout| {
+                let (one, two) = said(callout);
+                format!("{one} {two}")
+            })
+            .unwrap_or_else(String::new)
+    };
+    let knight = lines(&vm, &rows, "RightTrigger");
+    let knight_up = lines(&vm, &rows, "DPadUp");
+    let mut classic = vm.clone();
+    classic.pad_set = CLASSIC.into();
+    let bumper = lines(&classic, &rows, "RightTrigger");
+    let up = lines(&classic, &rows, "DPadUp");
+    let down = lines(&classic, &rows, "DPadDown");
+    let north = lines(&classic, &rows, "North");
+    let stick = lines(&classic, &rows, "RightThumb");
+    let mut on_x = rows.clone();
+    set_row(&mut on_x, row("use", "Use", "West"));
+    let x = lines(&classic, &on_x, "West");
+    let mut moved_use = rows.clone();
+    set_row(&mut moved_use, row("use", "Use", "LeftThumb"));
+    let x_after = lines(&classic, &moved_use, "West");
+    let ls_after = lines(&classic, &moved_use, "LeftThumb");
+    let east = lines(&classic, &rows, "East");
+    let mut bare = rows.clone();
+    set_row(&mut bare, row("modifier", "Chord modifier", ""));
+    let bare_up = lines(&classic, &bare, "DPadUp");
+    let good = knight.contains("Kick")
+        && !knight.contains("Pause")
+        && knight_up.contains("First person")
+        && !bumper.contains("Kick")
+        && up.contains("Bar item up")
+        && !up.contains("First person")
+        && !down.contains("olster")
+        && !north.contains("olster")
+        // A hold beside the mode's own click on it acts, and is named.
+        && down.contains("Combat mode")
+        && stick.contains("With LB, stick: Zoom")
+        && !lines(&vm, &rows, "RightThumb").contains("Zoom")
+        && x.contains("Enemy: Act on target")
+        && !x_after.contains("Enemy")
+        && ls_after.contains("Enemy: Act on target")
+        && east.contains("Cancel")
+        && east.contains("Hold: Map")
+        && !bare_up.contains("Zoom");
+    vec![check(
+        NAME,
+        expect(
+            &format!(
+                "RB {knight:?} then {bumper:?}; Up {knight_up:?} then {up:?}, with no modifier {bare_up:?}; Down {down:?}; Y {north:?}; RS {stick:?}; X {x:?}, moved {x_after:?} {ls_after:?}; B {east:?}"
+            ),
+            good,
+        )
+        .map(|()| "a mode's own buttons and lines named, and the rest left out".into()),
+    )]
 }

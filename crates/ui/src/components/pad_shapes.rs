@@ -25,7 +25,7 @@ use crate::icons::{Kind, STROKES, length, to_round_rect, to_segment};
 
 /// Which drawing the Steam Deck has: false for the whole Deck (a), true for
 /// the Deck with the middle of its screen cut out (b), which leaves the
-/// callouts more room. Flip it to compare the two.
+/// Flip it to compare the two.
 pub const DECK_CUT: bool = true;
 
 /// A rounded box: its middle, its half size and its corners' radius.
@@ -62,6 +62,9 @@ const fn rounded(middle: [f32; 2], half: [f32; 2], round: f32) -> Rounded {
 pub(crate) struct Curves {
     pub start: [f32; 2],
     pub curves: &'static [[[f32; 2]; 3]],
+    /// How many straight pieces each curve is drawn as (`CURVE_PIECES`
+    /// but for the Xbox's outline, which has always had 12).
+    pub pieces: usize,
 }
 
 /// The bumper, as the Xbox drawing's: a band on the shoulder, the body
@@ -134,6 +137,18 @@ pub(crate) struct Pad {
     /// Select (View, Create, Share, minus) and Start (Menu, Options, plus).
     pub select: Rounded,
     pub start: Rounded,
+    /// The D-pad cross's corners' radius: two thirds of an arm's half
+    /// width where none is given.
+    pub cross_round: Option<f32>,
+    /// A lit D-pad arm (`Pad::arm_lit`): how much shorter and narrower it
+    /// is than the arm, and its corners' radius (`LIT`).
+    pub lit: [f32; 3],
+    /// Select and Start are discs (the Xbox's View and Menu), of the
+    /// radius of their box's half width, not rounded boxes.
+    pub discs: bool,
+    /// The buttons' spots as given whole, the texture boxes too, in place
+    /// of those made from `paths` (`Pad::spots`).
+    pub own_spots: Option<&'static [Spot]>,
     /// What else is drawn.
     pub marks: &'static [Mark],
     /// Each button's leader path, a column after the other, each column
@@ -163,8 +178,8 @@ impl Flat {
         let mut from = line.start;
         for [first, second, to] in line.curves {
             let mut corners = vec![from];
-            for piece in 1..=CURVE_PIECES {
-                let t = piece as f32 / CURVE_PIECES as f32;
+            for piece in 1..=line.pieces {
+                let t = piece as f32 / line.pieces as f32;
                 let u = 1.0 - t;
                 let at = |axis: usize| {
                     u * u * u * from[axis]
@@ -383,7 +398,7 @@ impl Pad {
     /// The D-pad's cross, grown by `grow`, as a signed distance.
     fn cross(&self, p: [f32; 2], grow: f32) -> f32 {
         let (arm, half) = (self.arm + grow, self.arm_half + grow);
-        let round = half * 0.66;
+        let round = self.cross_round.unwrap_or(half * 0.66);
         to_round_rect(p, self.dpad, [half, arm], round).min(to_round_rect(
             p,
             self.dpad,
@@ -435,16 +450,27 @@ impl Pad {
         let (_, [dx, dy]) = ARMS[at];
         let out = (self.arm + self.arm_half) / 2.0 - 0.002;
         let middle = [self.dpad[0] + dx * out, self.dpad[1] + dy * out];
+        let [shorter, narrower, round] = self.lit;
         let (along, across) = (
-            (self.arm - self.arm_half) / 2.0 - 0.003,
-            self.arm_half - 0.005,
+            (self.arm - self.arm_half) / 2.0 - shorter,
+            self.arm_half - narrower,
         );
         let half = if dx == 0.0 {
             [across, along]
         } else {
             [along, across]
         };
-        to_round_rect(p, middle, half, 0.003)
+        to_round_rect(p, middle, half, round)
+    }
+
+    /// Select's or Start's shape (`shape`), as a signed distance: a disc
+    /// where the pad's are (`discs`), else the rounded box.
+    fn small(&self, shape: &Rounded, p: [f32; 2]) -> f32 {
+        if self.discs {
+            length(p[0] - shape.middle[0], p[1] - shape.middle[1]) - shape.half[0]
+        } else {
+            shape.to(p)
+        }
     }
 
     /// How far `p` is from the line of the marks.
@@ -490,8 +516,8 @@ impl Pad {
             near = near.min(self.face_line(p, at, half, kind));
         }
         near = near
-            .min(self.select.to(p).abs() - half)
-            .min(self.start.to(p).abs() - half);
+            .min(self.small(&self.select, p).abs() - half)
+            .min(self.small(&self.start, p).abs() - half);
         near.min(self.marks(p))
     }
 
@@ -512,8 +538,8 @@ impl Pad {
             "RightTrigger2" => self.trigger_line(p, true, half, self.body(p)),
             "LeftThumb" => self.stick_line(p, self.sticks[0], half),
             "RightThumb" => self.stick_line(p, self.sticks[1], half),
-            "Select" => self.select.to(p).abs() - half,
-            "Start" => self.start.to(p).abs() - half,
+            "Select" => self.small(&self.select, p).abs() - half,
+            "Start" => self.small(&self.start, p).abs() - half,
             _ => return None,
         })
     }
@@ -540,8 +566,8 @@ impl Pad {
             }
             "LeftThumb" => disc(self.sticks[0], self.rim),
             "RightThumb" => disc(self.sticks[1], self.rim),
-            "Select" => self.select.to(p),
-            "Start" => self.start.to(p),
+            "Select" => self.small(&self.select, p),
+            "Start" => self.small(&self.start, p),
             _ => return None,
         })
     }
@@ -605,6 +631,9 @@ impl Pad {
 
     /// Its buttons' spots.
     pub fn spots(&'static self) -> &'static [Spot] {
+        if let Some(spots) = self.own_spots {
+            return spots;
+        }
         static MADE: std::sync::Mutex<Vec<Made<Spot>>> = std::sync::Mutex::new(Vec::new());
         let key = self as *const Pad as usize;
         let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -631,7 +660,37 @@ const L: Side = Side::Left;
 const R: Side = Side::Right;
 
 const fn curves(start: [f32; 2], curves: &'static [[[f32; 2]; 3]]) -> Curves {
-    Curves { start, curves }
+    curves_in(start, curves, CURVE_PIECES)
+}
+
+/// A line of curves, each drawn as `pieces` straight pieces.
+pub(crate) const fn curves_in(
+    start: [f32; 2],
+    curves: &'static [[[f32; 2]; 3]],
+    pieces: usize,
+) -> Curves {
+    Curves {
+        start,
+        curves,
+        pieces,
+    }
+}
+
+/// A lit D-pad arm's insets and corners (`Pad::lit`) on every pad but the
+/// Xbox.
+const LIT: [f32; 3] = [0.003, 0.005, 0.003];
+
+/// The leader paths of `spots`, as `Pad::paths` holds them.
+pub(crate) const fn paths_of(
+    spots: &'static [Spot; 16],
+) -> [(&'static str, Side, &'static [[f32; 2]]); 16] {
+    let mut paths: [(&'static str, Side, &'static [[f32; 2]]); 16] = [("", Side::Left, &[]); 16];
+    let mut at = 0;
+    while at < 16 {
+        paths[at] = (spots[at].button, spots[at].side, spots[at].path);
+        at += 1;
+    }
+    paths
 }
 
 const fn mark(shape: Shape) -> Mark {
@@ -705,6 +764,10 @@ pub(crate) static PS5: Pad = Pad {
     radius: 0.031,
     select: rounded([0.278, 0.089], [0.011, 0.02], 0.011),
     start: rounded([0.722, 0.089], [0.011, 0.02], 0.011),
+    cross_round: None,
+    lit: LIT,
+    discs: false,
+    own_spots: None,
     marks: &[
         mark(Shape::Curve(curves(
             [0.31, 0.036],
@@ -732,36 +795,46 @@ pub(crate) static PS5: Pad = Pad {
     ],
     paths: [
         ("LeftTrigger2", L, &[[0.205, 0.011], [-REACH, 0.002]]),
-        ("LeftTrigger", L, &[[0.125, 0.052], [-REACH, 0.087]]),
+        ("LeftTrigger", L, &[[0.125, 0.052], [-REACH, 0.105]]),
         (
             "Select",
-            L,
-            &[[0.278, 0.069], [0.215, 0.06], [-REACH, 0.167]],
+            Side::Top,
+            &[
+                [0.278, 0.069],
+                [0.278, -0.02],
+                [0.45, -0.02],
+                [0.45, -REACH],
+            ],
         ),
-        ("DPadUp", L, &[[0.2, 0.107], [0.14, 0.118], [-REACH, 0.247]]),
-        ("DPadLeft", L, &[[0.118, 0.189], [-REACH, 0.332]]),
-        ("DPadDown", L, &[[0.2, 0.271], [-REACH, 0.427]]),
+        ("DPadUp", L, &[[0.2, 0.107], [0.14, 0.118], [-REACH, 0.209]]),
+        ("DPadLeft", L, &[[0.118, 0.189], [-REACH, 0.312]]),
+        ("DPadDown", L, &[[0.2, 0.271], [-REACH, 0.415]]),
         (
             "DPadRight",
             L,
-            &[[0.282, 0.189], [0.262, 0.264], [-REACH, 0.522]],
+            &[[0.282, 0.189], [0.262, 0.282], [-REACH, 0.519]],
         ),
         ("LeftThumb", L, &[[0.289, 0.347], [-REACH, 0.622]]),
         ("RightTrigger2", R, &[[0.795, 0.011], [1.0 + REACH, 0.002]]),
-        ("RightTrigger", R, &[[0.875, 0.052], [1.0 + REACH, 0.087]]),
+        ("RightTrigger", R, &[[0.875, 0.052], [1.0 + REACH, 0.105]]),
         (
             "Start",
-            R,
-            &[[0.722, 0.069], [0.785, 0.058], [1.0 + REACH, 0.167]],
+            Side::Top,
+            &[
+                [0.722, 0.069],
+                [0.722, -0.02],
+                [0.55, -0.02],
+                [0.55, -REACH],
+            ],
         ),
-        ("North", R, &[[0.829, 0.107], [1.0 + REACH, 0.247]]),
-        ("East", R, &[[0.902, 0.189], [1.0 + REACH, 0.332]]),
+        ("North", R, &[[0.829, 0.107], [1.0 + REACH, 0.209]]),
+        ("East", R, &[[0.902, 0.189], [1.0 + REACH, 0.312]]),
+        ("South", R, &[[0.8, 0.291], [1.0 + REACH, 0.415]]),
         (
             "West",
             R,
-            &[[0.76, 0.189], [0.836, 0.225], [1.0 + REACH, 0.427]],
+            &[[0.76, 0.189], [0.785, 0.36], [1.0 + REACH, 0.519]],
         ),
-        ("South", R, &[[0.8, 0.291], [1.0 + REACH, 0.522]]),
         ("RightThumb", R, &[[0.711, 0.347], [1.0 + REACH, 0.622]]),
     ],
 };
@@ -810,6 +883,10 @@ pub(crate) static PS4: Pad = Pad {
     radius: 0.03,
     select: rounded([0.288, 0.107], [0.009, 0.021], 0.009),
     start: rounded([0.712, 0.107], [0.009, 0.021], 0.009),
+    cross_round: None,
+    lit: LIT,
+    discs: false,
+    own_spots: None,
     marks: &[
         mark(Shape::Curve(curves(
             [0.335, 0.06],
@@ -826,32 +903,46 @@ pub(crate) static PS4: Pad = Pad {
     ],
     paths: [
         ("LeftTrigger2", L, &[[0.2, 0.012], [-REACH, 0.008]]),
-        ("LeftTrigger", L, &[[0.12, 0.047], [-REACH, 0.09]]),
-        ("Select", L, &[[0.288, 0.086], [0.22, 0.07], [-REACH, 0.16]]),
-        ("DPadUp", L, &[[0.19, 0.13], [0.14, 0.138], [-REACH, 0.235]]),
-        ("DPadLeft", L, &[[0.125, 0.197], [-REACH, 0.32]]),
-        ("DPadDown", L, &[[0.19, 0.262], [-REACH, 0.42]]),
+        ("LeftTrigger", L, &[[0.12, 0.047], [-REACH, 0.11]]),
+        (
+            "Select",
+            Side::Top,
+            &[
+                [0.288, 0.086],
+                [0.288, -0.02],
+                [0.45, -0.02],
+                [0.45, -REACH],
+            ],
+        ),
+        ("DPadUp", L, &[[0.19, 0.13], [0.14, 0.138], [-REACH, 0.212]]),
+        ("DPadLeft", L, &[[0.125, 0.197], [-REACH, 0.314]]),
+        ("DPadDown", L, &[[0.19, 0.262], [-REACH, 0.416]]),
         (
             "DPadRight",
             L,
-            &[[0.255, 0.2], [0.24, 0.32], [-REACH, 0.52]],
+            &[[0.255, 0.2], [0.24, 0.32], [-REACH, 0.518]],
         ),
         ("LeftThumb", L, &[[0.274, 0.345], [-REACH, 0.62]]),
         ("RightTrigger2", R, &[[0.8, 0.012], [1.0 + REACH, 0.008]]),
-        ("RightTrigger", R, &[[0.88, 0.047], [1.0 + REACH, 0.09]]),
+        ("RightTrigger", R, &[[0.88, 0.047], [1.0 + REACH, 0.11]]),
         (
             "Start",
-            R,
-            &[[0.712, 0.086], [0.78, 0.07], [1.0 + REACH, 0.16]],
+            Side::Top,
+            &[
+                [0.712, 0.086],
+                [0.712, -0.02],
+                [0.55, -0.02],
+                [0.55, -REACH],
+            ],
         ),
-        ("North", R, &[[0.84, 0.131], [1.0 + REACH, 0.235]]),
-        ("East", R, &[[0.907, 0.198], [1.0 + REACH, 0.32]]),
+        ("North", R, &[[0.84, 0.131], [1.0 + REACH, 0.212]]),
+        ("East", R, &[[0.907, 0.198], [1.0 + REACH, 0.314]]),
+        ("South", R, &[[0.81, 0.295], [1.0 + REACH, 0.416]]),
         (
             "West",
             R,
-            &[[0.773, 0.2], [0.843, 0.232], [1.0 + REACH, 0.42]],
+            &[[0.773, 0.2], [0.753, 0.305], [1.0 + REACH, 0.518]],
         ),
-        ("South", R, &[[0.81, 0.295], [1.0 + REACH, 0.52]]),
         ("RightThumb", R, &[[0.726, 0.345], [1.0 + REACH, 0.62]]),
     ],
 };
@@ -893,6 +984,10 @@ pub(crate) static STEAM: Pad = Pad {
     radius: 0.027,
     select: rounded([0.315, 0.1], [0.03, 0.012], 0.012),
     start: rounded([0.685, 0.1], [0.03, 0.012], 0.012),
+    cross_round: None,
+    lit: LIT,
+    discs: false,
+    own_spots: None,
     marks: &[
         mark(Shape::Ring([0.5, 0.165], 0.032)),
         both(Shape::Curve(curves(
@@ -915,50 +1010,41 @@ pub(crate) static STEAM: Pad = Pad {
     ],
     paths: [
         ("LeftTrigger2", L, &[[0.16, 0.008], [-REACH, -0.01]]),
-        ("LeftTrigger", L, &[[0.215, 0.039], [-REACH, 0.055]]),
+        ("LeftTrigger", L, &[[0.215, 0.039], [-REACH, 0.105]]),
         (
             "Select",
-            L,
-            &[[0.285, 0.1], [0.235, 0.075], [0.15, 0.082], [-REACH, 0.165]],
+            Side::Top,
+            &[[0.285, 0.1], [0.285, -0.02], [0.47, -0.02], [0.47, -REACH]],
         ),
-        ("DPadUp", L, &[[0.172, 0.11], [0.12, 0.125], [-REACH, 0.26]]),
-        ("DPadLeft", L, &[[0.12, 0.177], [-REACH, 0.36]]),
+        ("DPadUp", L, &[[0.172, 0.11], [0.12, 0.125], [-REACH, 0.22]]),
+        ("DPadLeft", L, &[[0.12, 0.177], [-REACH, 0.335]]),
         ("DPadDown", L, &[[0.166, 0.228], [-REACH, 0.45]]),
         (
             "DPadRight",
             L,
-            &[[0.26, 0.18], [0.248, 0.265], [0.172, 0.268], [-REACH, 0.57]],
-        ),
-        (
-            "LeftThumb",
-            L,
             &[
-                [0.306, 0.272],
-                [0.255, 0.298],
-                [0.18, 0.301],
-                [-REACH, 0.68],
+                [0.26, 0.18],
+                [0.248, 0.265],
+                [0.172, 0.268],
+                [-REACH, 0.565],
             ],
         ),
+        ("LeftThumb", L, &[[0.306, 0.272], [-REACH, 0.68]]),
         ("RightTrigger2", R, &[[0.84, 0.008], [1.0 + REACH, -0.01]]),
-        ("RightTrigger", R, &[[0.785, 0.039], [1.0 + REACH, 0.055]]),
+        ("RightTrigger", R, &[[0.785, 0.039], [1.0 + REACH, 0.105]]),
         (
             "Start",
-            R,
-            &[
-                [0.715, 0.1],
-                [0.745, 0.066],
-                [0.86, 0.066],
-                [1.0 + REACH, 0.17],
-            ],
+            Side::Top,
+            &[[0.715, 0.1], [0.715, -0.02], [0.53, -0.02], [0.53, -REACH]],
         ),
-        ("North", R, &[[0.828, 0.091], [1.0 + REACH, 0.2583]]),
-        ("East", R, &[[0.89, 0.165], [1.0 + REACH, 0.36]]),
+        ("North", R, &[[0.828, 0.091], [1.0 + REACH, 0.22]]),
+        ("East", R, &[[0.89, 0.165], [1.0 + REACH, 0.335]]),
+        ("South", R, &[[0.807, 0.248], [1.0 + REACH, 0.45]]),
         (
             "West",
             R,
-            &[[0.778, 0.165], [0.8364, 0.193], [1.0 + REACH, 0.46]],
+            &[[0.778, 0.165], [0.761, 0.258], [1.0 + REACH, 0.565]],
         ),
-        ("South", R, &[[0.807, 0.248], [1.0 + REACH, 0.57]]),
         ("RightThumb", R, &[[0.694, 0.272], [1.0 + REACH, 0.68]]),
     ],
 };
@@ -1000,6 +1086,10 @@ pub(crate) static PRO: Pad = Pad {
     radius: 0.034,
     select: rounded([0.385, 0.137], [0.018, 0.018], 0.018),
     start: rounded([0.615, 0.137], [0.018, 0.018], 0.018),
+    cross_round: None,
+    lit: LIT,
+    discs: false,
+    own_spots: None,
     marks: &[
         mark(Shape::Round(rounded([0.432, 0.217], [0.016, 0.016], 0.005))),
         mark(Shape::Ring([0.568, 0.217], 0.02)),
@@ -1013,41 +1103,53 @@ pub(crate) static PRO: Pad = Pad {
     ],
     paths: [
         ("LeftTrigger2", L, &[[0.225, 0.011], [-REACH, 0.002]]),
-        ("LeftTrigger", L, &[[0.13, 0.054], [-REACH, 0.087]]),
+        ("LeftTrigger", L, &[[0.13, 0.054], [-REACH, 0.105]]),
         (
             "Select",
-            L,
-            &[[0.385, 0.119], [0.3, 0.092], [-REACH, 0.172]],
+            Side::Top,
+            &[
+                [0.385, 0.119],
+                [0.385, -0.02],
+                [0.45, -0.02],
+                [0.45, -REACH],
+            ],
         ),
-        ("LeftThumb", L, &[[0.167, 0.207], [-REACH, 0.262]]),
-        ("DPadUp", L, &[[0.35, 0.283], [-REACH, 0.352]]),
-        ("DPadLeft", L, &[[0.286, 0.347], [-REACH, 0.442]]),
-        ("DPadDown", L, &[[0.35, 0.411], [-REACH, 0.532]]),
+        ("LeftThumb", L, &[[0.167, 0.207], [-REACH, 0.209]]),
+        ("DPadUp", L, &[[0.35, 0.283], [-REACH, 0.312]]),
+        ("DPadLeft", L, &[[0.286, 0.347], [-REACH, 0.415]]),
+        ("DPadDown", L, &[[0.35, 0.411], [-REACH, 0.519]]),
         (
             "DPadRight",
             L,
-            &[[0.414, 0.347], [0.405, 0.437], [-REACH, 0.622]],
-        ),
-        ("RightTrigger2", R, &[[0.775, 0.011], [1.0 + REACH, 0.002]]),
-        ("RightTrigger", R, &[[0.87, 0.054], [1.0 + REACH, 0.087]]),
-        (
-            "Start",
-            R,
             &[
-                [0.615, 0.119],
-                [0.66, 0.074],
-                [0.8, 0.074],
-                [1.0 + REACH, 0.172],
+                [0.414, 0.347],
+                // The corner cut, so that the line turns smoothly.
+                [0.392, 0.425],
+                [0.36, 0.455],
+                [0.19, 0.455],
+                [-REACH, 0.622],
             ],
         ),
-        ("North", R, &[[0.792, 0.138], [1.0 + REACH, 0.262]]),
-        ("East", R, &[[0.866, 0.212], [1.0 + REACH, 0.352]]),
+        ("RightTrigger2", R, &[[0.775, 0.011], [1.0 + REACH, 0.002]]),
+        ("RightTrigger", R, &[[0.87, 0.054], [1.0 + REACH, 0.105]]),
+        (
+            "Start",
+            Side::Top,
+            &[
+                [0.615, 0.119],
+                [0.615, -0.02],
+                [0.55, -0.02],
+                [0.55, -REACH],
+            ],
+        ),
+        ("North", R, &[[0.792, 0.138], [1.0 + REACH, 0.209]]),
+        ("East", R, &[[0.866, 0.212], [1.0 + REACH, 0.312]]),
+        ("South", R, &[[0.758, 0.32], [1.0 + REACH, 0.415]]),
         (
             "West",
             R,
-            &[[0.718, 0.212], [0.795, 0.249], [1.0 + REACH, 0.442]],
+            &[[0.718, 0.212], [0.712, 0.31], [1.0 + REACH, 0.519]],
         ),
-        ("South", R, &[[0.758, 0.32], [1.0 + REACH, 0.532]]),
         ("RightThumb", R, &[[0.703, 0.347], [1.0 + REACH, 0.622]]),
     ],
 };
@@ -1086,6 +1188,10 @@ pub(crate) static DECK: Pad = Pad {
     radius: 0.0128,
     select: rounded([0.122, 0.056], [0.016, 0.007], 0.007),
     start: rounded([0.878, 0.056], [0.016, 0.007], 0.007),
+    cross_round: None,
+    lit: LIT,
+    discs: false,
+    own_spots: None,
     marks: &[
         mark(Shape::Round(rounded([0.5, 0.2235], [0.283, 0.1775], 0.01))),
         fine(Shape::Round(rounded([0.5, 0.2235], [0.25, 0.155], 0.004))),
@@ -1117,58 +1223,62 @@ pub(crate) static DECK: Pad = Pad {
     ],
     paths: [
         ("LeftTrigger2", L, &[[0.11, 0.008], [-REACH, -0.01]]),
-        ("LeftTrigger", L, &[[0.045, 0.031], [-REACH, 0.04]]),
+        ("LeftTrigger", L, &[[0.045, 0.031], [-REACH, 0.06]]),
+        // Up from its top, just above the body, then toward the middle
+        // (short of the cut screen) before it rises to its words: they
+        // stand clear of the triggers' callouts, and it passes right of
+        // where the left trigger's leader starts (`0.11`).
         (
             "Select",
-            L,
+            Side::Top,
             &[
-                [0.106, 0.054],
-                [0.09, 0.0455],
-                [0.05, 0.0455],
-                [-REACH, 0.085],
+                [0.122, 0.049],
+                [0.122, -0.02],
+                [0.36, -0.02],
+                [0.36, -REACH],
             ],
         ),
         (
             "DPadUp",
             L,
-            &[[0.0725, 0.061], [0.045, 0.066], [-REACH, 0.135]],
+            &[[0.0725, 0.061], [0.045, 0.066], [-REACH, 0.13]],
         ),
         ("DPadLeft", L, &[[0.035, 0.0985], [-REACH, 0.2]]),
-        ("DPadDown", L, &[[0.0725, 0.136], [-REACH, 0.265]]),
+        ("DPadDown", L, &[[0.0725, 0.136], [-REACH, 0.27]]),
         (
             "DPadRight",
             L,
-            &[[0.11, 0.0985], [0.104, 0.146], [-REACH, 0.335]],
+            &[[0.11, 0.0985], [0.112, 0.155], [-REACH, 0.34]],
         ),
         (
             "LeftThumb",
             L,
-            &[[0.135, 0.146], [0.115, 0.16], [-REACH, 0.41]],
+            &[[0.135, 0.146], [0.15, 0.215], [-REACH, 0.41]],
         ),
         ("RightTrigger2", R, &[[0.89, 0.008], [1.0 + REACH, -0.01]]),
-        ("RightTrigger", R, &[[0.955, 0.031], [1.0 + REACH, 0.04]]),
+        ("RightTrigger", R, &[[0.955, 0.031], [1.0 + REACH, 0.06]]),
         (
             "Start",
-            R,
+            Side::Top,
             &[
-                [0.894, 0.054],
-                [0.91, 0.0455],
-                [0.95, 0.0455],
-                [1.0 + REACH, 0.085],
+                [0.878, 0.049],
+                [0.878, -0.02],
+                [0.64, -0.02],
+                [0.64, -REACH],
             ],
         ),
-        ("North", R, &[[0.9365, 0.0605], [1.0 + REACH, 0.135]]),
+        ("North", R, &[[0.9365, 0.0605], [1.0 + REACH, 0.13]]),
         ("East", R, &[[0.9713, 0.1005], [1.0 + REACH, 0.2]]),
+        ("South", R, &[[0.9275, 0.1443], [1.0 + REACH, 0.27]]),
         (
             "West",
             R,
-            &[[0.909, 0.1005], [0.943, 0.116], [1.0 + REACH, 0.265]],
+            &[[0.909, 0.1005], [0.9015, 0.152], [1.0 + REACH, 0.34]],
         ),
-        ("South", R, &[[0.9275, 0.1443], [1.0 + REACH, 0.335]]),
         (
             "RightThumb",
             R,
-            &[[0.865, 0.146], [0.885, 0.16], [1.0 + REACH, 0.41]],
+            &[[0.865, 0.146], [0.85, 0.215], [1.0 + REACH, 0.41]],
         ),
     ],
 };
@@ -1323,18 +1433,17 @@ impl Art {
     }
 }
 
-/// The drawing of a pad of the kind `kind`, None for the Xbox's own
-/// (`pad_diagram`).
-pub(crate) fn art(kind: Kind) -> Option<Art> {
-    Some(match kind {
-        Kind::Xbox => return None,
+/// The drawing of a pad of the kind `kind`.
+pub(crate) fn art(kind: Kind) -> Art {
+    match kind {
+        Kind::Xbox => Art::Whole(&super::pad_diagram::XBOX),
         Kind::PlayStation => Art::Whole(&PS5),
         Kind::Ps4 => Art::Whole(&PS4),
         Kind::Steam => Art::Whole(&STEAM),
         Kind::Nintendo => Art::Whole(&PRO),
         Kind::Deck if DECK_CUT => Art::Cut(&DECK),
         Kind::Deck => Art::Whole(&DECK),
-    })
+    }
 }
 
 /// Whether the Deck is drawn cut (`DECK_CUT`), for the probes, and the

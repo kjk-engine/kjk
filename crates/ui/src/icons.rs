@@ -55,6 +55,11 @@ pub const MADE: &[Made] = &[
         probe: Some(("pad_icons", probe)),
     },
     Made {
+        prefix: LIT_PREFIX,
+        make: |name, _| lit_icon(name),
+        probe: None,
+    },
+    Made {
         prefix: EYE_PREFIX,
         make: |name, _| eye_icon(name),
         probe: None,
@@ -149,6 +154,28 @@ pub fn pad_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
         left += part.width() as f32;
     }
     Some((width, SIDE, canvas.bytes()))
+}
+
+/// A pad's button just pressed: its picture white, its letters dark, for the
+/// painter to give the light's colour (`paint::press_light`).
+const LIT_PREFIX: &str = "kjklit_";
+
+/// The texture of the pad's button or chord whose own is `name`
+/// (`pad_texture`), just pressed. None for a picture of no pad's button.
+pub fn lit_texture(name: &str) -> Option<String> {
+    name.starts_with(PREFIX)
+        .then(|| format!("{LIT_PREFIX}{name}"))
+}
+
+fn lit_icon(name: &str) -> Option<Drawn> {
+    let (width, height, mut bytes) = pad_icon(name.strip_prefix(LIT_PREFIX)?)?;
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        // Its letters are the near white of it, whatever the button's colour.
+        let ink = f32::from(pixel[0].min(pixel[1]).min(pixel[2])) / 255.0;
+        let light = ((1.0 - ink) * 1.4).clamp(0.08, 1.0);
+        pixel[..3].fill((light * 255.0) as u8);
+    }
+    Some((width, height, bytes))
 }
 
 /// The buttons of a chord as the settings name it (`LB+South`,
@@ -637,7 +664,7 @@ enum MouseButton {
 }
 
 /// The keys an input's icon may show, by the name a texture gives each.
-const INPUT_KEYS: &[(&str, &str)] = &[("ctrl", "CTRL"), ("a", "A")];
+const INPUT_KEYS: &[(&str, &str)] = &[("ctrl", "CTRL"), ("a", "A"), ("c", "C")];
 
 impl Input {
     fn named(name: &str) -> Option<Input> {

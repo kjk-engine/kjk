@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// A "With guns" binding on a chord of a button other than the chord
+/// A "Guns" binding on a chord of a button other than the chord
 /// modifier (Switch leader on LT with A) acts with a gun: A goes down on
 /// LT's layer, so it does not jump as well, and the leader switches.
 /// Without a gun A jumps.
@@ -58,14 +58,15 @@ pub(super) fn second_set_prompt() -> Result<String, String> {
     )
 }
 
-/// A "With guns" binding of one of the power wheel's own steps (Previous
+/// A "Guns" binding of one of the power wheel's own steps (Previous
 /// power on X) steps the open wheel with a gun, as the Bindings list's
-/// "With guns" view offers it: it went down on the wheel's layer by the
+/// "Guns" view offers it: it went down on the wheel's layer by the
 /// gun's map, but stepped by the map without guns, so it did nothing.
 /// Without a gun X steps nothing there.
 pub(super) fn gun_wheel_step() -> Result<String, String> {
     use GamepadButton::West;
-    let map = PadMap::default().with_gun(true, [(Action::PreviousPower, vec![alone(West)])]);
+    let map = super::without_more(PadMap::default())
+        .with_gun(true, [(Action::PreviousPower, vec![alone(West)])]);
     let steps = |gun: bool| {
         let (mut world, pad) = PadWorld::sampling();
         world.0.insert_resource(map.clone());
@@ -176,7 +177,7 @@ pub(super) fn block_back_after_wheel() -> Result<String, String> {
 }
 
 /// The HUD's slots name the buttons that use them now: with a gun
-/// equipped, a "With guns" binding of slot 1 on LB with B takes that chord
+/// equipped, a "Guns" binding of slot 1 on LB with B takes that chord
 /// from slot 2 (`gun_displaces`), so slot 2 shows no badge, as no button
 /// uses it then; without a gun it shows LB with B.
 pub(super) fn gun_slot_badge() -> Result<String, String> {
@@ -210,7 +211,7 @@ pub(super) fn gun_slot_badge() -> Result<String, String> {
 }
 
 /// The power wheel's step badges name the buttons that step it now: with
-/// a gun equipped, a "With guns" binding of Next power on the D-pad's up
+/// a gun equipped, a "Guns" binding of Next power on the D-pad's up
 /// takes that button from Previous power (`gun_displaces`), so its badge
 /// is none and Next power's is still its own first; without a gun, each
 /// shows its own.

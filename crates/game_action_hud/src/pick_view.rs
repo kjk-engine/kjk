@@ -1,7 +1,8 @@
 //! Which kind of item each key uses, from the player's side
 //! (`sim::combat::picks`). An item kind's key is the key of the action bar
 //! slot that holds the kind (`keys`). Hold that key and the mouse wheel (a
-//! pad's D-pad left and right) moves through the kinds carried, sending
+//! pad's Previous item and Next item, the D-pad's left and right by
+//! default, `pad::PICKING`) moves through the kinds carried, sending
 //! `Action::PickItem`, and a label over the slot names the one chosen. Let
 //! go having moved, and nothing is used.
 //!
@@ -125,8 +126,8 @@ impl Picking {
     }
 
     /// The key held that has kinds to choose among. `pad` keeps this key
-    /// held whatever the bumpers do, and its D-pad's left and right step
-    /// through the kinds.
+    /// held whatever the bumpers do, and its item steps (`pad::PICKING`, the
+    /// D-pad's left and right by default) step through the kinds.
     pub(crate) fn choosing(&self) -> Option<Key> {
         let hold = self.hold.filter(|hold| hold.choice && !hold.cancelled)?;
         self.keys[hold.shelf as usize]

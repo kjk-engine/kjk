@@ -282,6 +282,7 @@ fn holster(
                 Key::Aim,
                 Key::Block,
                 Key::DuelAltAttack,
+                Key::Kata,
             ]
             .into_iter()
             .any(|key| actions.held(key) || actions.pressed(key));

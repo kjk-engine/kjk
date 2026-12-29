@@ -901,6 +901,812 @@ pub fn reset_mode_client_state(
     }
 }
 
+/// The id of Jedi Academy's set of controls (`ui::vm::PadSet`), which
+/// Advanced's rules share.
+pub const PAD_SET_JA: &str = "ja";
+
+/// What KOTOR's controls bind by default that Jedi Academy's do not, on the
+/// buttons they leave free (`ui::vm::PadSet::defaults`): the pause and the own
+/// eyes where the original games have them, and the pages. Switch combat mode is
+/// where Jedi Academy's controls have it, so that the same buttons switch back.
+const KOTOR_BINDS: [(&str, &str); 5] = [
+    ("break", "RightTrigger"),
+    ("view", "RightThumb"),
+    ("inventory", "LB+North"),
+    // KOTOR 2's lightsaber forms; no page of K1's shows it.
+    ("next_form", "LeftThumb:Hold"),
+    ("previous_form", "LB+LeftThumb:Hold"),
+];
+
+/// What a mode giving KOTOR's controls has on the pad besides its own inputs
+/// (`combat_rtwp`'s `classic_inputs`): what it binds by default (`KOTOR_BINDS`)
+/// and what no binding says.
+fn kotor_pad_set() -> ui::vm::PadSet {
+    ui::vm::PadSet {
+        about: [
+            "Based on the original KOTOR controls: choose actions with the D-pad and use them with {a}, so you can pause and plan every move.",
+            "Based on the original KOTOR controls: choose actions with the D-pad, and pause to plan every move.",
+            "Based on the original controls: pause and plan every move.",
+        ]
+        .map(String::from)
+        .to_vec(),
+        sections: (KOTOR_SECTIONS.iter())
+            .map(|(name, controls)| {
+                let controls = controls.iter().map(|id| id.to_string()).collect();
+                (name.to_string(), controls)
+            })
+            .collect(),
+        defaults: KOTOR_BINDS
+            .map(|(action, chord)| (action.to_string(), chord.to_string()))
+            .to_vec(),
+        always: ["break", "view", "switch_combat_mode"]
+            .map(String::from)
+            .to_vec(),
+        notes: vec![
+            // `X` queues the target menu's action as `A` does, wherever Use is
+            // (the HUD's `navigate_kotor_hud`).
+            ui::vm::PadNote {
+                on: format!("{}use", ui::vm::PAD_NOTE_ACTION),
+                words: "Enemy: Act on target".to_string(),
+                chorded: false,
+            },
+            // The rig's zoom (`feed_rig`).
+            ui::vm::PadNote {
+                on: "RightThumb".to_string(),
+                words: "With {with}, stick up/down: Zoom".to_string(),
+                chorded: true,
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+/// What a mode giving KOTOR's controls makes of the keyboard's bindings:
+/// `off`, what the pad leaves out, does nothing on a key either, and of the
+/// mode's own `inputs` the pad's alone are left out. With the original games'
+/// keys (`classic`, `session::view_rig::resolve_controls`) A and D turn the
+/// camera; without them the mode's keys for that (`ORIGINAL_KEYS`) do nothing.
+fn kotor_key_set(
+    off: &[String],
+    inputs: &[&session::mod_hooks::ResolvedModInput],
+    classic: bool,
+) -> ui::vm::KeySet {
+    let idle = inputs.iter().filter(|entry| {
+        if entry.input_id.starts_with(KEYS_ALONE) {
+            entry.default_key.is_none() || (!classic && ORIGINAL_KEYS.contains(&&*entry.input_id))
+        } else {
+            entry.default_key.is_none()
+        }
+    });
+    let mut keys = ui::vm::KeySet {
+        // The game's Pause beside the mode's own would be a second, and does
+        // nothing (`pad::sample`).
+        off: (off.iter().cloned())
+            .chain(
+                (inputs.iter().any(|entry| entry.input_id == PAUSE_KEY))
+                    .then(|| "break".to_string()),
+            )
+            .chain(idle.map(|entry| entry.setting_key.clone()))
+            .collect(),
+        ..Default::default()
+    };
+    if classic {
+        // The original games' (their `keymap.2da`), where they have the
+        // action: they have no Use, as R does all of it, nor Security, which is
+        // on the target menu. Party and a join request's answer, which they
+        // have not, are off the keys these take.
+        keys.defaults = [
+            ("use", crate::settings::UNBOUND),
+            ("security", crate::settings::UNBOUND),
+            ("solo", "KeyV"),
+            ("stealth", "KeyG"),
+            ("equipment", "KeyU"),
+            ("character", "KeyP"),
+            ("party", "KeyO"),
+            ("quick_save", "F4"),
+            ("quick_load", "F5"),
+            ("view", "CapsLock"),
+            ("ready", "KeyT"),
+            ("accept_call", "KeyT"),
+        ]
+        .map(|(action, key)| (action.to_string(), key.to_string()))
+        .to_vec();
+        keys.named = [("left", "Turn camera left"), ("right", "Turn camera right")]
+            .map(|(action, name)| (action.to_string(), name.to_string()))
+            .to_vec();
+    }
+    keys
+}
+
+/// The sections of the controls of a mode giving KOTOR's
+/// (`ui::vm::PadSet::sections`), the pad's and the keyboard's: a fight's, then
+/// the two pieces of the original games' interface, and what goes in the
+/// game's own sections.
+const KOTOR_SECTIONS: [(&str, &[&str]); 6] = [
+    (
+        "Combat",
+        &[
+            "target_use",
+            "key_target_use",
+            "pad_target_prev",
+            "pad_target_next",
+            "key_target_prev",
+            "key_target_next",
+            "pad_cancel",
+            "queue_cancel",
+            "queue_clear",
+        ],
+    ),
+    (
+        "Target menu",
+        &[
+            "key_target_1",
+            "key_target_2",
+            "key_target_3",
+            "target_up",
+            "target_down",
+            "target_left",
+            "target_right",
+        ],
+    ),
+    (
+        "Action bar",
+        &[
+            "key_bar_1",
+            "key_bar_2",
+            "key_bar_3",
+            "key_bar_4",
+            "key_bar_5",
+            "key_bar_6",
+            "use_medpac",
+            "bar_use",
+            "bar_up",
+            "bar_down",
+            "bar_left",
+            "bar_right",
+        ],
+    ),
+    (
+        "Movement",
+        &[
+            "forward",
+            "backward",
+            "left",
+            "right",
+            "key_strafe_left",
+            "key_strafe_right",
+        ],
+    ),
+    ("Weapons", &["swap_weapons"]),
+    ("Game", &[PAUSE_KEY]),
+];
+
+/// A mode's inputs with one of the pad's own that does the same (`pad_cancel`).
+const SAME_ON_PAD: [&str; 1] = ["queue_cancel"];
+
+/// The keyboard's pause of a mode giving KOTOR's controls, in place of the
+/// game's own (`Action::Break`), which is the pad's alone there.
+pub(crate) const PAUSE_KEY: &str = "key_pause";
+
+/// The buttons a mode's own inputs had before the update that moved or added
+/// them, which its Old Controls keeps (`ui::vm::PadSet::old`): none for the
+/// medpac, whose chord another action may have had.
+const BEFORE: [(&str, &str); 1] = [("use_medpac", crate::settings::UNBOUND)];
+
+/// The built-in preset of a mode giving KOTOR's controls for those used to
+/// Jedi Academy's. The target menu's three actions are on its attack, its
+/// alternate attack and its kick, and the action bar's first four slots on
+/// its own, the chord modifier with the face buttons, as the original games'
+/// number keys have the seven: each held, the D-pad's up and down choose what
+/// it has (`pad::picks_with`). Use stays where it is there too, the jump's
+/// button pauses, and the targets are on the triggers as in the mode's
+/// Default, with the chord modifier. The D-pad chooses in the target menu and
+/// the bar as the mode's does, for those who play it so, and does nothing
+/// else, held or not. The forms are where the mode's Default has them. What
+/// gave way is the shortcut of the inventory.
+const LIKE_JA: [(&str, &str); 2] = [("break", "South"), ("inventory", crate::settings::UNBOUND)];
+/// Its buttons for the mode's own inputs. Those a game has not (KOTOR 2's
+/// weapon sets, its bar's fifth slot) do nothing in it (`Settings::mod_pads`).
+const LIKE_JA_OWN: [(&str, &str); 15] = [
+    ("key_target_1", "RightTrigger2"),
+    ("key_target_2", "LeftTrigger2"),
+    ("key_target_3", "RightTrigger"),
+    ("key_bar_1", "LB+South"),
+    ("key_bar_2", "LB+East"),
+    ("key_bar_3", "LB+West"),
+    ("key_bar_4", "LB+North"),
+    ("key_bar_5", "LB+RightThumb"),
+    ("pad_target_prev", "LB+LeftTrigger2"),
+    ("pad_target_next", "LB+RightTrigger2"),
+    ("bar_use", "LB+RightTrigger"),
+    ("queue_clear", "East:Hold"),
+    ("swap_weapons", "RightThumb:Hold"),
+    // Use's button acts on the target as it does, and the bar's second slot is
+    // the medpac's.
+    ("target_use", crate::settings::UNBOUND),
+    ("use_medpac", crate::settings::UNBOUND),
+];
+
+/// `LIKE_JA` for the mode of the inputs `own`.
+fn like_ja(own: &[&session::mod_hooks::ResolvedModInput]) -> ui::vm::SetPreset {
+    let inputs = LIKE_JA_OWN.iter().filter_map(|(id, chord)| {
+        let entry = own.iter().find(|entry| entry.input_id == *id)?;
+        Some((
+            crate::settings::mod_pad_setting_key(entry),
+            chord.to_string(),
+        ))
+    });
+    ui::vm::SetPreset {
+        title: "Action Style".to_string(),
+        about: [
+            "Classic combat with more active controls: attack with {rt}, {lt} and {rb}, and use the action bar with {lb} + {a}, {b}, {x} and {y}.",
+            "Classic combat with more active controls: attack with {rt}, {lt} and {rb}, and use the action bar with {lb}.",
+            "Classic combat with more active controls: attack with {rt}, {lt} and {rb}.",
+            "More active controls: attack with {rt}, {lt} and {rb}.",
+        ]
+        .map(String::from)
+        .to_vec(),
+        binds: (LIKE_JA.iter())
+            .map(|(name, chord)| (name.to_string(), chord.to_string()))
+            .chain(inputs)
+            .collect(),
+    }
+}
+
+/// The starts of the ids of those the original games have on their number
+/// keys, which a button may have too, though none does by default: a column
+/// of the target menu and a slot of the bar, used at once.
+pub(crate) const NUMBERED: [&str; 4] = ["key_target_1", "key_target_2", "key_target_3", "key_bar_"];
+
+/// What a combat mode's controls from scratch (`leaves_out = "all"`) still
+/// have of the game's: the way out of the mode and of a conversation, a co-op
+/// session's answers, who a watcher follows, and the tools.
+const KEPT: [crate::settings::Action; 10] = {
+    use crate::settings::Action;
+    [
+        Action::SwitchCombatMode,
+        Action::LeaveTalk,
+        Action::AcceptCall,
+        Action::EndCall,
+        Action::Ready,
+        Action::Follow,
+        Action::FollowPrevious,
+        Action::Report,
+        Action::Screenshot,
+        Action::Console,
+    ]
+};
+
+/// The start of the ids of a mode's inputs that are the keyboard's alone.
+const KEYS_ALONE: &str = "key_";
+
+/// The sets of controls the controller menu shows (`ui::vm::PadSet`): Jedi
+/// Academy's, then each switchable combat mode's that changes the controls
+/// (one giving KOTOR's turns off what `pad::classic_mode_suppressed` names;
+/// one with controls of its own shows them on its page alone), then each
+/// mod's own (`[controls]`), a combat mode's named by it. `modes` names the
+/// combat modes (`[sim].mode_title`), and `classic_keys` says that KOTOR's
+/// controls have the original games' keys (`combat_options::controls_preset`).
+pub fn pad_sets(
+    inputs: Option<&crate::settings::ActiveModInputs>,
+    ids: &CombatModeIds,
+    modes: &[ui::vm::CombatModeView],
+    classic_keys: bool,
+) -> Vec<ui::vm::PadSet> {
+    let Some(inputs) = inputs else {
+        return Vec::new();
+    };
+    let names = |off: &record::LeavesOut| match off {
+        record::LeavesOut::Unsaid => (false, Vec::new()),
+        record::LeavesOut::All => (true, Vec::new()),
+        record::LeavesOut::These(names) => (false, names.clone()),
+    };
+    let has_controls = |id: &str| (inputs.0.entries.iter()).any(|entry| entry.mod_id == id);
+    let mut sets = vec![ui::vm::PadSet {
+        id: PAD_SET_JA.to_string(),
+        name: ui::strings::SABER_RULES_JA.to_string(),
+        binds: true,
+        ..Default::default()
+    }];
+    for spec in inputs.0.sim_modes.iter().filter(|spec| spec.switchable) {
+        let Some(id) = ids.0.get(&spec.mod_index) else {
+            continue;
+        };
+        let off: Vec<String> = if spec.caps.contains(ModeCaps::KOTOR_CONTROLS) {
+            (crate::settings::ACTIONS.iter())
+                .filter(|(action, ..)| crate::pad::classic_mode_suppressed(*action))
+                .map(|(_, name, ..)| name.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if off.is_empty() && !has_controls(id) {
+            continue;
+        }
+        let mut off = off;
+        if spec.caps.contains(ModeCaps::KOTOR_CONTROLS) {
+            off.extend(
+                (crate::settings::ACTIONS.iter())
+                    .filter(|(action, ..)| crate::pad::classic_mode_inert(*action))
+                    .map(|(_, name, ..)| name.to_string()),
+            );
+        }
+        // Under KOTOR's camera (`ModeCaps::KOTOR_RIG`) the camera's zoom
+        // and its shoulder do nothing (`camera_tune`).
+        if spec.caps.contains(ModeCaps::KOTOR_RIG) {
+            use crate::settings::Action;
+            let inert = [Action::ZoomIn, Action::ZoomOut, Action::SwapShoulder];
+            off.extend(
+                (crate::settings::ACTIONS.iter())
+                    .filter(|(action, ..)| inert.contains(action))
+                    .map(|(_, name, ..)| name.to_string()),
+            );
+        }
+        let own: Vec<_> = (inputs.0.entries.iter())
+            .filter(|entry| entry.mod_id == *id)
+            .collect();
+        // K1 has no lightsaber forms. Its weapon set has no key either, which
+        // tells the two games' inputs apart.
+        let two_sets = (own.iter())
+            .any(|entry| entry.input_id == "swap_weapons" && entry.default_key.is_some());
+        if spec.caps.contains(ModeCaps::KOTOR_CONTROLS) && !two_sets {
+            off.extend(["next_form", "previous_form"].map(String::from));
+        }
+        // A mode giving KOTOR's controls has actions the game sends itself
+        // with what they act on (Move to Point, Use Item, its autopauses'
+        // signals): with no binding by default, a button could send none
+        // of that, and the menu leaves them out. So are the keyboard's alone.
+        if spec.caps.contains(ModeCaps::KOTOR_CONTROLS) {
+            off.extend(
+                (own.iter())
+                    .filter(|entry| {
+                        (entry.input_id.starts_with(KEYS_ALONE)
+                            && !(NUMBERED.iter().any(|id| entry.input_id.starts_with(id))
+                                && entry.default_key.is_some()))
+                            || SAME_ON_PAD.contains(&&*entry.input_id)
+                            || (entry.default_key.is_none()
+                                && entry.default_gamepad.is_none()
+                                && matches!(
+                                    entry.kind,
+                                    session::mod_hooks::ResolvedModInputKind::Action { .. }
+                                ))
+                    })
+                    .copied()
+                    .map(crate::settings::mod_pad_setting_key),
+            );
+        }
+        let kotor = spec.caps.contains(ModeCaps::KOTOR_CONTROLS);
+        sets.push(ui::vm::PadSet {
+            keys: if kotor {
+                kotor_key_set(&off, &own, classic_keys)
+            } else {
+                ui::vm::KeySet::default()
+            },
+            id: id.clone(),
+            // Shorter here, in a box beside the title: one with KOTOR's controls
+            // need not say so ("Classic (RTwP)").
+            name: (modes.iter().find(|mode| mode.mod_id == *id)).map_or_else(
+                || id.clone(),
+                |mode| match kotor {
+                    true => mode.title.replace(" KOTOR", ""),
+                    false => mode.title.clone(),
+                },
+            ),
+            off,
+            all_off: false,
+            own: (own.iter())
+                .flat_map(|entry| {
+                    let key = crate::settings::mod_pad_setting_key(entry);
+                    let named = |chord: &Option<String>| {
+                        chord
+                            .clone()
+                            .unwrap_or_else(|| crate::settings::UNBOUND.to_string())
+                    };
+                    let guns = format!("{}{key}", crate::settings::PAD_GUN_PREFIX);
+                    [
+                        (key, named(&entry.default_gamepad)),
+                        (guns, named(&entry.default_gamepad_guns)),
+                    ]
+                })
+                .collect(),
+            picks: (own.iter())
+                .filter(|entry| kotor && NUMBERED.iter().any(|id| entry.input_id.starts_with(id)))
+                .map(|entry| crate::settings::mod_pad_setting_key(entry))
+                .collect(),
+            pick_steps: ["target_up", "target_down"].map(|id| {
+                (own.iter().find(|entry| entry.input_id == id)).map_or_else(String::new, |entry| {
+                    crate::settings::mod_pad_setting_key(entry)
+                })
+            }),
+            presets: kotor.then(|| like_ja(&own)).into_iter().collect(),
+            old: (own.iter())
+                .filter(|_| kotor)
+                .filter_map(|entry| {
+                    let (_, chord) = BEFORE.iter().find(|(id, _)| *id == entry.input_id)?;
+                    let key = crate::settings::mod_pad_setting_key(entry);
+                    Some((key, chord.to_string()))
+                })
+                .collect(),
+            binds: true,
+            mods: vec![id.clone()],
+            ..if kotor {
+                kotor_pad_set()
+            } else {
+                ui::vm::PadSet::default()
+            }
+        });
+    }
+    for own in &inputs.0.control_sets {
+        let (all_off, mut off) = names(&own.leaves_out);
+        for name in (off.iter()).filter(|name| {
+            !crate::settings::ACTIONS
+                .iter()
+                .any(|(_, own, ..)| own == name)
+        }) {
+            warn!(
+                "{}: `[controls].leaves_out` names {name:?}, no control of the game's",
+                own.mod_id
+            );
+        }
+        // A combat mode's from scratch: none but those it gives a button or a key,
+        // and what no player can do without (`KEPT`).
+        if all_off && sets.iter().any(|set| set.id == own.mod_id) {
+            let given = |name: &str| {
+                (own.gamepad.iter().chain(&own.keys).chain(&own.gamepad_guns))
+                    .any(|(of, bound)| of == name && bound != crate::settings::UNBOUND)
+            };
+            off = (crate::settings::ACTIONS.iter())
+                .filter(|(action, name, ..)| !KEPT.contains(action) && !given(name))
+                .map(|(_, name, ..)| name.to_string())
+                .collect();
+        }
+        // With no power wheel, nothing opens what acts only in it.
+        let named = |of: crate::settings::Action| {
+            (crate::settings::ACTIONS.iter())
+                .filter(move |(action, ..)| *action == of)
+                .map(|(_, name, ..)| name.to_string())
+        };
+        if named(crate::settings::Action::Wheel).any(|wheel| off.contains(&wheel)) {
+            for step in crate::pad::WHEEL_ONLY.into_iter().flat_map(named) {
+                if !off.contains(&step) {
+                    off.push(step);
+                }
+            }
+        }
+        let inputs_of = |id: &str| {
+            (inputs.0.entries.iter())
+                .any(|entry| entry.mod_id == own.mod_id && entry.input_id == id)
+        };
+        let notes = own_notes(own, inputs_of);
+        let sections = own_sections(own, inputs_of);
+        let title = (inputs.0.entries.iter())
+            .find(|entry| entry.mod_id == own.mod_id)
+            .map_or("", |entry| entry.mod_name.as_str());
+        let shorter = own_shorter(own, title);
+        match sets.iter_mut().find(|set| set.id == own.mod_id) {
+            Some(set) => {
+                set.guns = own.guns;
+                // Its own movement has the stick and the keys, whatever it shows.
+                let walks = |name: &str| {
+                    (crate::settings::ACTIONS.iter())
+                        .any(|(of, own, ..)| *own == name && crate::settings::STICK.contains(of))
+                };
+                set.stops = (off.iter())
+                    .filter(|name| !(own.moves && walks(name)))
+                    .cloned()
+                    .collect();
+                set.still = ["forward", "backward", "left", "right"]
+                    .iter()
+                    .all(|way| set.stops.iter().any(|stop| stop == way));
+                over(&mut set.defaults, own_defaults(own, false));
+                over(
+                    &mut set.defaults,
+                    own_guns(&own.mod_id, &own.gamepad_guns, inputs_of),
+                );
+                set.weapons = record::CONTROL_WEAPON_NAMES.map(|of| {
+                    (own.names.iter().find(|(name, _)| name == of))
+                        .map_or_else(String::new, |(_, words)| words.clone())
+                });
+                set.names = (own.names.iter())
+                    .filter(|(name, _)| !record::CONTROL_WEAPON_NAMES.contains(&name.as_str()))
+                    .cloned()
+                    .collect();
+                for (name, _) in &set.names {
+                    if !(crate::settings::ACTIONS.iter()).any(|(_, own, ..)| own == name) {
+                        warn!(
+                            "{}: `[controls.names]` has {name:?}, no control of the game's",
+                            own.mod_id
+                        );
+                    }
+                }
+                over(&mut set.keys.defaults, own_defaults(own, true));
+                set.notes.extend(notes);
+                set.sections.extend(sections);
+                set.presets.extend(own_presets(own, inputs_of));
+                if !own.about.is_empty() {
+                    set.about.clone_from(&own.about);
+                }
+                for name in &off {
+                    if !set.keys.off.contains(name) {
+                        set.keys.off.push(name.clone());
+                    }
+                }
+                set.name = own.name.clone();
+                set.shorter = shorter;
+                for name in off {
+                    if !set.off.contains(&name) {
+                        set.off.push(name);
+                    }
+                }
+            }
+            None => sets.push(ui::vm::PadSet {
+                id: own.mod_id.clone(),
+                name: own.name.clone(),
+                keys: ui::vm::KeySet {
+                    off: off.clone(),
+                    ..Default::default()
+                },
+                off,
+                all_off,
+                notes,
+                sections,
+                shorter,
+                mods: vec![own.mod_id.clone()],
+                ..Default::default()
+            }),
+        }
+    }
+    sets
+}
+
+/// The shorter wordings of the names of the set `own`, by the name in full: as
+/// the mod says, and what the menu names after the set as the set is, "Starship
+/// Default" as "Ship Default". The section of its controls that are in none is
+/// named after the mod (`title`): as the set, where that is shorter.
+fn own_shorter(
+    own: &session::mod_hooks::ResolvedControlSet,
+    title: &str,
+) -> Vec<(String, Vec<String>)> {
+    let mut all = own.shorter.clone();
+    let of_set = (all.iter())
+        .find(|(name, _)| *name == own.name)
+        .map_or_else(Vec::new, |(_, forms)| forms.clone());
+    if !of_set.is_empty() {
+        for last in ui::screens::control_sets::NAMED_AFTER {
+            all.push((
+                format!("{} {last}", own.name),
+                of_set.iter().map(|form| format!("{form} {last}")).collect(),
+            ));
+        }
+    }
+    let shorter: Vec<String> = (std::iter::once(&own.name).chain(&of_set))
+        .filter(|name| name.chars().count() < title.chars().count())
+        .cloned()
+        .collect();
+    if !shorter.is_empty() && !all.iter().any(|(name, _)| name == title) {
+        all.push((title.to_string(), shorter));
+    }
+    all
+}
+
+/// `defaults` with `own` in place of what they say of the same actions.
+fn over(defaults: &mut Vec<(String, String)>, own: Vec<(String, String)>) {
+    defaults.retain(|(name, _)| !own.iter().any(|(own, _)| own == name));
+    defaults.extend(own);
+}
+
+/// The buttons, or with `keys` the keys, the set `own` gives the game's own
+/// controls by default (`[controls.gamepad]`, `[controls.keys]`), as the
+/// settings name them. One that is no control of the game's, or no button or
+/// key, is left out, and the log says so.
+fn own_defaults(own: &session::mod_hooks::ResolvedControlSet, keys: bool) -> Vec<(String, String)> {
+    let (table, given) = if keys {
+        ("keys", &own.keys)
+    } else {
+        ("gamepad", &own.gamepad)
+    };
+    (given.iter())
+        .filter_map(|(name, bound)| {
+            let known = (crate::settings::ACTIONS.iter()).any(|(_, own, ..)| own == name);
+            let named = if bound == crate::settings::UNBOUND {
+                Some(bound.clone())
+            } else if keys {
+                crate::settings::mod_key_binding(bound).map(|binding| binding.name())
+            } else {
+                named_chords(bound)
+            };
+            let found = named.filter(|_| known);
+            if found.is_none() {
+                warn!(
+                    "{}: `[controls.{table}]` has {name} = {bound:?}, no control of the game's or no binding",
+                    own.mod_id
+                );
+            }
+            Some((name.clone(), found?))
+        })
+        .collect()
+}
+
+/// The buttons the mod `id` gives the game's own controls with a gun
+/// (`gamepad_guns`), as the settings name them; `none` for its button with any
+/// weapon alone. One that is no control or no button is left out, and the log
+/// says so.
+fn own_guns(
+    id: &str,
+    given: &[(String, String)],
+    inputs: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    (given.iter())
+        .filter_map(|(name, bound)| {
+            let known = (crate::settings::ACTIONS.iter()).any(|(_, own, ..)| own == name);
+            let own = if known {
+                Some(name.clone())
+            } else {
+                inputs(name).then(|| format!("{}{id}.{name}", ui::screens::control_sets::MOD_PAD))
+            };
+            let chord = if bound == crate::settings::UNBOUND {
+                Some(crate::settings::GUN_SAME.to_string())
+            } else {
+                named_chords(bound)
+            };
+            let found = own.zip(chord);
+            if found.is_none() {
+                warn!("{id}: `gamepad_guns` has {name} = {bound:?}, no control or no button");
+            }
+            let (own, chord) = found?;
+            Some((format!("{}{own}", crate::settings::PAD_GUN_PREFIX), chord))
+        })
+        .collect()
+}
+
+/// The built-in presets the set `own` has besides Default
+/// (`[[controls.presets]]`), of the game's own controls and the mod's `inputs`.
+/// A name or a button that is neither is left out, and the log says so.
+fn own_presets(
+    own: &session::mod_hooks::ResolvedControlSet,
+    inputs: impl Fn(&str) -> bool,
+) -> Vec<ui::vm::SetPreset> {
+    let bind = |(name, bound): &(String, String)| {
+        let key = if (crate::settings::ACTIONS.iter()).any(|(_, own, ..)| own == name) {
+            Some(name.clone())
+        } else {
+            inputs(name).then(|| {
+                format!(
+                    "{}{}.{name}",
+                    ui::screens::control_sets::MOD_PAD,
+                    own.mod_id
+                )
+            })
+        };
+        let chord = if bound == crate::settings::UNBOUND {
+            Some(bound.clone())
+        } else {
+            named_chords(bound)
+        };
+        let found = key.zip(chord);
+        if found.is_none() {
+            warn!(
+                "{}: `[[controls.presets]]` has {name} = {bound:?}, no control or no button",
+                own.mod_id
+            );
+        }
+        found
+    };
+    (own.presets.iter())
+        .map(|preset| ui::vm::SetPreset {
+            title: preset.name.clone(),
+            about: preset.about.clone(),
+            binds: (preset.gamepad.iter().filter_map(bind))
+                .chain(own_guns(&own.mod_id, &preset.gamepad_guns, &inputs))
+                .collect(),
+        })
+        .collect()
+}
+
+/// The sections the set `own` lists its controls in (`[[controls.sections]]`),
+/// of the game's own controls and the mod's `inputs`. A name that is neither is
+/// left out, and the log says so.
+fn own_sections(
+    own: &session::mod_hooks::ResolvedControlSet,
+    inputs: impl Fn(&str) -> bool,
+) -> Vec<(String, Vec<String>)> {
+    let known = |name: &&String| {
+        let known =
+            inputs(name) || (crate::settings::ACTIONS.iter()).any(|(_, own, ..)| own == name);
+        if !known {
+            warn!(
+                "{}: `[[controls.sections]]` names {name:?}, no control",
+                own.mod_id
+            );
+        }
+        known
+    };
+    (own.sections.iter())
+        .map(|section| {
+            let controls = section.controls.iter().filter(known).cloned().collect();
+            (section.name.clone(), controls)
+        })
+        .collect()
+}
+
+/// The buttons `raw` names (`RT, LB+Y:Hold`), as the settings do.
+fn named_chords(raw: &str) -> Option<String> {
+    crate::settings::mod_pad_chords(raw).map(|chords| crate::settings::chords_name(&chords))
+}
+
+/// The lines the set `own` adds to buttons (`[[controls.notes]]`): on a
+/// control of the game's, on one of the mod's `inputs`, or on a button, alone
+/// or with the chord modifier. One on none of these is left out, and the log
+/// says so.
+fn own_notes(
+    own: &session::mod_hooks::ResolvedControlSet,
+    inputs: impl Fn(&str) -> bool,
+) -> Vec<ui::vm::PadNote> {
+    let note = |on: String, words: &str| ui::vm::PadNote {
+        on,
+        words: words.to_string(),
+        chorded: false,
+    };
+    (own.notes.iter())
+        .filter_map(|given| {
+            let action = ui::vm::PAD_NOTE_ACTION;
+            if (crate::settings::ACTIONS.iter()).any(|(_, own, ..)| *own == given.on) {
+                return Some(note(format!("{action}{}", given.on), &given.text));
+            }
+            if inputs(&given.on) {
+                let on = format!(
+                    "{action}{}{}.{}",
+                    ui::screens::control_sets::MOD_PAD,
+                    own.mod_id,
+                    given.on
+                );
+                return Some(note(on, &given.text));
+            }
+            let chord = crate::settings::mod_pad_chord(&given.on).filter(|chord| {
+                !chord.held
+                    && chord
+                        .modifier
+                        .is_none_or(|with| with == crate::pad::DEFAULT_MODIFIER)
+            });
+            let Some(chord) = chord else {
+                warn!(
+                    "{}: `[[controls.notes]]` is on {:?}, no control or button",
+                    own.mod_id, given.on
+                );
+                return None;
+            };
+            let button = crate::pad::button_name(chord.button).to_string();
+            Some(if chord.modifier.is_some() {
+                ui::vm::PadNote {
+                    chorded: true,
+                    ..note(button, &format!("With {{with}}: {}", given.text))
+                }
+            } else {
+                note(button, &given.text)
+            })
+        })
+        .collect()
+}
+
+/// The sets of controls of the built-in combat modes among `inputs`, named by
+/// `modes`, for a test of the menu with no game round it.
+pub fn builtin_pad_sets(
+    inputs: &session::mod_hooks::ModInputs,
+    modes: &[ui::vm::CombatModeView],
+) -> Vec<ui::vm::PadSet> {
+    let ids = CombatModeIds(
+        (inputs.entries.iter())
+            .map(|entry| (entry.mod_index, entry.mod_id.clone()))
+            .collect(),
+    );
+    pad_sets(
+        Some(&crate::settings::ActiveModInputs(inputs.clone())),
+        &ids,
+        modes,
+        true,
+    )
+}
+
 /// Reads which switchable and built-in modes are active and publishes them on
 /// the UI data bus, in `ActiveCombatModes` and in `ActiveModeCapabilities`.
 /// The bus says whether an active mode provides KOTOR's HUD and KOTOR's
@@ -913,6 +1719,7 @@ fn publish_modes(
     (mut active, mut caps): (ResMut<ActiveCombatModes>, ResMut<ActiveModeCapabilities>),
     ui: Option<ResMut<Ui>>,
     mut base_fixed: Local<Option<bool>>,
+    mut sets_of: Local<Option<(Vec<ui::vm::CombatModeView>, bool)>>,
 ) {
     let (now, caps_now) = match (presented.as_deref(), inputs.as_deref()) {
         (Some(presented), Some(inputs)) => {
@@ -959,6 +1766,50 @@ fn publish_modes(
             caps.provider(ModeCaps::KOTOR_HUD),
             caps.has(ModeCaps::KOTOR_CONTROLS),
         );
+        // The controller menu's sets of controls, made again only when what
+        // they are made of changes, and the one in force. With no game on
+        // (the main menu), the Combat Mode setting's.
+        let classic_keys = session::view_rig::ControlsPreset::parse(controls_preset(&ui.vm))
+            == session::view_rig::ControlsPreset::Classic;
+        if inputs.as_ref().is_some_and(|inputs| inputs.is_changed())
+            || ids.is_changed()
+            || ui.vm.pad_sets.is_empty()
+            || !(sets_of.as_ref())
+                .is_some_and(|(modes, keys)| *modes == ui.vm.combat.modes && *keys == classic_keys)
+        {
+            let sets = pad_sets(inputs.as_deref(), &ids, &ui.vm.combat.modes, classic_keys);
+            ui.vm.pad_sets = sets;
+            *sets_of = Some((ui.vm.combat.modes.clone(), classic_keys));
+        }
+        // Jedi Academy's and the Advanced rules share their controls, named
+        // by the rules chosen.
+        let rules = pad_set_rules(&ui.vm);
+        if ui.vm.pad_sets.first().is_some_and(|set| set.name != rules) {
+            ui.vm.pad_sets[0].name = rules.to_string();
+        }
+        let chosen = match (presented.is_none(), combat_choice(&ui.vm)) {
+            (true, CombatChoice::Mod(mod_id)) => vec![mod_id],
+            (true, _) => Vec::new(),
+            (false, _) => active.0.clone(),
+        };
+        let set = (chosen.into_iter())
+            .find(|id| ui.vm.pad_sets.iter().any(|set| set.id == *id))
+            .unwrap_or_else(|| PAD_SET_JA.to_string());
+        if ui.vm.pad_set != set {
+            ui.vm.pad_set = set;
+        }
+    }
+}
+
+/// The name of the controls Jedi Academy's rules and the Advanced rules
+/// share: the rules' of the session, else of the setting.
+fn pad_set_rules(vm: &ui::vm::ViewModel) -> &'static str {
+    let rules =
+        (vm.session_rules.as_deref()).or(vm.settings.get(SABER_RULES_KEY).map(String::as_str));
+    if rules == Some(MODE_ADVANCED) {
+        ui::strings::SABER_RULES_ADVANCED
+    } else {
+        ui::strings::SABER_RULES_JA
     }
 }
 
@@ -1280,6 +2131,15 @@ fn send_hud_actions(
     }
 }
 
+/// The mode's inputs that act only with the original games' keys
+/// (`session::view_rig::ControlsPreset::Classic`).
+const ORIGINAL_KEYS: [&str; 4] = [
+    "key_target_prev",
+    "key_target_next",
+    "key_strafe_left",
+    "key_strafe_right",
+];
+
 /// Applies the Classic KOTOR controls preset while a combat mode is on and no
 /// screen or dialogue is open (`session::view_rig::resolve_controls`):
 /// - `W`/`S`: move forward / backward
@@ -1294,23 +2154,9 @@ fn send_hud_actions(
 fn classic_controls(
     caps: Res<ActiveModeCapabilities>,
     ui: Option<Res<Ui>>,
-    (
-        keys_in,
-        mouse_in,
-        pad_presses,
-        pad_map,
-        keymap,
-        mod_keys,
-        mod_actions,
-        replies,
-        hud_events,
-        showing,
-        photo,
-    ): (
-        Option<Res<ButtonInput<KeyCode>>>,
+    (mouse_in, pad_presses, keymap, mod_keys, mod_actions, replies, hud_events, showing, photo): (
         Option<Res<ButtonInput<MouseButton>>>,
         Option<Res<crate::pad::PadPresses>>,
-        Option<Res<crate::pad::PadMap>>,
         Option<Res<crate::settings::KeyMap>>,
         Option<Res<crate::settings::ModKeyMap>>,
         Option<Res<crate::pad::ModActions>>,
@@ -1335,19 +2181,23 @@ fn classic_controls(
     }
     let ui_open = ui.as_deref().is_some_and(|ui| ui.stack.is_open());
     let talking = replies.is_some_and(|r| r.active);
-    let key_held = |code| keys_in.as_deref().is_some_and(|k| k.pressed(code));
-    let key_pressed = |code| keys_in.as_deref().is_some_and(|k| k.just_pressed(code));
+    // The mode's own inputs (`combat_rtwp`'s `classic_inputs`), on whatever
+    // key the player has them.
+    let named = |on: fn(&crate::pad::ModActions) -> &Vec<usize>, id: &str| {
+        (mod_keys.as_deref().zip(mod_actions.as_deref()))
+            .is_some_and(|(keys, actions)| keys.any_named(on(actions), id))
+    };
+    let held = |id: &str| named(|actions| &actions.held, id);
+    let pressed = |id: &str| named(|actions| &actions.pressed, id);
     let mouse_held = |btn| mouse_in.as_deref().is_some_and(|m| m.pressed(btn));
 
-    // While `input.kotor_controls` is provided, Space and RB send the engine's
-    // pause call (`party_calls::break_call`), which pauses or resumes.
+    // While `input.kotor_controls` is provided, its pause key (Space) sends the
+    // engine's pause call (`party_calls::break_call`), which pauses or resumes.
+    // The pad's pause is the game's own, on RB (`KOTOR_BINDS`).
     let pause_blocked =
         ui_open || talking || showing.is_some_and(|s| s.0) || photo.is_some_and(|p| p.is_on());
-    let rb_pressed = pad_presses
-        .as_deref()
-        .is_some_and(|p| p.any(&[GamepadButton::RightTrigger]));
     if !pause_blocked
-        && (key_pressed(KeyCode::Space) || rb_pressed)
+        && pressed("key_pause")
         && let (Some(presented), Some(outgoing)) = (presented.as_deref(), outgoing.as_deref_mut())
     {
         outgoing
@@ -1356,23 +2206,6 @@ fn classic_controls(
         if let Some(actions) = actions.as_deref_mut() {
             actions.clear_pressed(crate::settings::Action::Break);
         }
-    }
-
-    // Clicking the right stick (R3) toggles first-person look in Classic mode,
-    // matching KOTOR's Xbox and Switch layout, unless the player explicitly
-    // bound `Action::View` to another gamepad chord.
-    let r3_pressed = pad_presses
-        .as_deref()
-        .is_some_and(|p| p.any(&[GamepadButton::RightThumb]));
-    let view_has_pad_chord = pad_map
-        .as_deref()
-        .is_some_and(|map| map.chord(crate::settings::Action::View).is_some());
-    if !pause_blocked
-        && r3_pressed
-        && !view_has_pad_chord
-        && let Some(actions) = actions.as_deref_mut()
-    {
-        actions.set_pressed(crate::settings::Action::View);
     }
 
     // Route gamepad target cycling (`pad_target_prev` / `pad_target_next`,
@@ -1410,6 +2243,10 @@ fn classic_controls(
             session::view_rig::ControlsPreset::parse(controls_preset(&ui.vm))
         });
     let hud_captured = hud_events.is_some_and(|h| h.captured);
+    let (move_left, move_right) = (
+        actions.held(crate::settings::Action::Left),
+        actions.held(crate::settings::Action::Right),
+    );
 
     let out = session::view_rig::resolve_controls(session::view_rig::ClassicControlsInput {
         mode_active: true,
@@ -1419,15 +2256,37 @@ fn classic_controls(
         hud_captured,
         move_forward: actions.held(crate::settings::Action::Forward),
         move_backward: actions.held(crate::settings::Action::Backward),
-        move_left: actions.held(crate::settings::Action::Left),
-        move_right: actions.held(crate::settings::Action::Right),
-        key_z_held: key_held(KeyCode::KeyZ),
-        key_c_held: key_held(KeyCode::KeyC),
-        key_q_pressed: key_pressed(KeyCode::KeyQ),
-        key_e_pressed: key_pressed(KeyCode::KeyE),
+        move_left,
+        move_right,
+        key_z_held: held("key_strafe_left"),
+        key_c_held: held("key_strafe_right"),
+        key_q_pressed: pressed("key_target_prev"),
+        key_e_pressed: pressed("key_target_next"),
         lmb_held: mouse_held(MouseButton::Left),
         rmb_held: mouse_held(MouseButton::Right),
     });
+    // A key the mode has is its own alone, as a button is on the pad
+    // (`pad::sample`): the game's own action on it does nothing.
+    let original = preset == session::view_rig::ControlsPreset::Classic;
+    let keymap = keymap
+        .as_deref()
+        .unwrap_or_else(|| crate::settings::KeyMap::defaults());
+    if let (Some(mod_keys), Some(mod_actions)) = (mod_keys.as_deref(), mod_actions.as_deref()) {
+        for index in mod_actions.held.iter().chain(&mod_actions.pressed) {
+            let Some((entry, Some(binding))) = mod_keys.entries.get(*index) else {
+                continue;
+            };
+            if ORIGINAL_KEYS.contains(&&*entry.input_id) && !original {
+                continue;
+            }
+            for (action, ..) in &crate::settings::ACTIONS {
+                if keymap.binding(*action) == Some(*binding) {
+                    actions.set_held(*action, false);
+                    actions.clear_pressed(*action);
+                }
+            }
+        }
+    }
     rig.pan = out.camera_pan;
     classic_target.pending_cycle = if out.target_cycle != 0 {
         out.target_cycle
@@ -1441,24 +2300,6 @@ fn classic_controls(
     actions.set_held(crate::settings::Action::Backward, out.backward);
     actions.set_held(crate::settings::Action::Left, out.strafe_left);
     actions.set_held(crate::settings::Action::Right, out.strafe_right);
-
-    // Suppress stock JA actions bound to Z / C / Q / E only when those
-    // keyboard keys are actually down or pressed, so gamepad bindings for
-    // Use (`X`) and Solo (`LB+LT`) still pass through cleanly.
-    let keymap = keymap
-        .as_deref()
-        .unwrap_or_else(|| crate::settings::KeyMap::defaults());
-    for (action, key) in [
-        (crate::settings::Action::Break, KeyCode::KeyZ),
-        (crate::settings::Action::Crouch, KeyCode::KeyC),
-        (crate::settings::Action::Solo, KeyCode::KeyQ),
-        (crate::settings::Action::Use, KeyCode::KeyE),
-    ] {
-        if keymap.key(action) == Some(key) && (key_held(key) || key_pressed(key)) {
-            actions.set_held(action, false);
-            actions.clear_pressed(action);
-        }
-    }
 }
 
 /// The input of a combat mode for K1's Target Changed pause. The game sends
@@ -2340,9 +3181,9 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 Action::AltAttack,
                 Action::Aim,
                 Action::DuelAltAttack,
+                Action::Kata,
                 Action::Kick,
                 Action::NextFeat,
-                Action::Form,
                 Action::SaberStyle,
                 Action::Bar1,
                 Action::Bar2,
@@ -2472,4 +3313,576 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
     ));
 
     checks
+}
+
+/// A mod's own set of controls (`[controls]` in `mod.toml`, engine API
+/// 0.5), read and refused as its rules say, and the controller menu's sets
+/// (`pad_sets`) made of it.
+#[cfg(feature = "probes")]
+pub fn control_set_probes() -> sim::probe::Checks {
+    vec![
+        ("mod.toml [controls] rules", control_section_rules()),
+        ("controller menu sets", pad_sets_made()),
+        ("a mode's controls from scratch", from_scratch()),
+    ]
+}
+
+/// A `mod.toml` with one input, asking for `api`, and `controls` after it.
+#[cfg(feature = "probes")]
+fn ship_toml(api: &str, controls: &str) -> String {
+    format!(
+        "[mod]\nid = \"starship\"\nname = \"Starship\"\nversion = \"0.1.0\"\ngame = \"tsl\"\ntier = 1\nengine_api = \"{api}\"\n\n[capabilities]\ninputs = true\n\n[inputs.boost]\nname = \"Boost\"\ndefault_key = \"KeyB\"\nkind = \"held\"\n\n{controls}"
+    )
+}
+
+#[cfg(feature = "probes")]
+fn control_section_rules() -> Result<String, String> {
+    use record::{LeavesOut, ModManifest};
+    let read = |api: &str, controls: &str| ModManifest::from_toml(&ship_toml(api, controls));
+    let controls = |api: &str, text: &str| read(api, text).map(|manifest| manifest.controls);
+    let refused = |api: &str, text: &str, why: &str| match read(api, text) {
+        Err(error) if error.contains(why) => Ok(()),
+        Err(error) => Err(format!(
+            "{text:?} refused, but as {error:?}, not for {why:?}"
+        )),
+        Ok(_) => Err(format!("{text:?} under engine_api {api} was not refused")),
+    };
+    let all = controls(
+        "0.5",
+        "[controls]\nset = \"Starship\"\nleaves_out = \"all\"\n",
+    )?;
+    let some = controls(
+        "0.5",
+        "[controls]\nset = \" Ship \"\nleaves_out = [\"jump\", \"block\"]\n",
+    )?;
+    let none = controls("0.5", "[controls]\nset = \"Ship\"\n")?;
+    let without = controls("0.5", "")?;
+    let want = |set: &str, leaves_out: LeavesOut| {
+        Some(record::ControlsSection {
+            set: set.to_string(),
+            leaves_out,
+            ..Default::default()
+        })
+    };
+    if all != want("Starship", LeavesOut::All)
+        || some
+            != want(
+                "Ship",
+                LeavesOut::These(vec!["jump".into(), "block".into()]),
+            )
+        || none != want("Ship", LeavesOut::Unsaid)
+        || without.is_some()
+    {
+        return Err(format!(
+            "read as {all:?}, {some:?}, {none:?} and {without:?}"
+        ));
+    }
+    refused(
+        "0.4",
+        "[controls]\nset = \"Ship\"\n",
+        "engine_api = \"0.5\"",
+    )?;
+    refused(
+        "0.5",
+        "[controls]\nleaves_out = \"all\"\n",
+        "`[controls].set`",
+    )?;
+    refused("0.5", "[controls]\nset = \"\"\n", "`[controls].set`")?;
+    refused(
+        "0.5",
+        "[controls]\nset = \"A name far longer than the switch\"\n",
+        "`[controls].set`",
+    )?;
+    refused(
+        "0.5",
+        "[controls]\nset = \"Ship\"\nleaves_out = \"some\"\n",
+        "`[controls].leaves_out`",
+    )?;
+    refused(
+        "0.5",
+        "[controls]\nset = \"Ship\"\nleaves_out = [\"Jump\"]\n",
+        "`[controls].leaves_out`",
+    )?;
+    refused(
+        "0.5",
+        "[controls]\nset = \"Ship\"\nbuttons = 1\n",
+        "unknown key `buttons`",
+    )?;
+    // Buttons and keys of its own are a combat mode's alone; notes any mod's.
+    let noted = controls(
+        "0.5",
+        "[controls]\nset = \"Ship\"\n\n[[controls.notes]]\non = \"RT\"\ntext = \"Hold: Charge\"\n",
+    )?;
+    let note = record::ControlNote {
+        on: "RT".into(),
+        text: "Hold: Charge".into(),
+    };
+    if noted.is_none_or(|controls| controls.notes != [note]) {
+        return Err("a note was not read".into());
+    }
+    // A control's long name is a warning, not a refusal (`CONTROL_NAME_GOAL`),
+    // and only where a page of the mod's draws it.
+    let long = |controls: &str| {
+        let mut manifest = read("0.5", controls)?;
+        for input in &mut manifest.inputs {
+            input.name = "A name of far more than twenty".into();
+        }
+        Ok::<_, String>((manifest.long_control_names().len(), manifest.inputs.len()))
+    };
+    let (drawn, all) = long("[controls]\nset = \"Ship\"\n")?;
+    if drawn != all || all == 0 || long("")?.0 != 0 {
+        return Err(format!("{drawn} of {all} long names warned of"));
+    }
+    // A name may be a list, each wording shorter than the last (`shorter`), and
+    // the long names' warning goes by the shortest.
+    let worded = controls(
+        "0.5",
+        "[controls]\nset = [\"Starship\", \"Ship\"]\n\n[[controls.sections]]\nname = [\"Flight deck\", \"Flight\"]\ncontrols = [\"map\"]\n\n[[controls.notes]]\non = \"RT\"\ntext = [\"Hold: Charge\", \"Charge\"]\n",
+    )?;
+    let forms = [
+        ("Starship", "Ship"),
+        ("Hold: Charge", "Charge"),
+        ("Flight deck", "Flight"),
+    ]
+    .map(|(name, form)| (name.to_string(), vec![form.to_string()]));
+    if worded.is_none_or(|controls| controls.set != "Starship" || controls.shorter != forms) {
+        return Err("shorter wordings were not read".into());
+    }
+    for (set, why) in [
+        ("[]", "`[controls].set`"),
+        ("[\"Ship\", \"Starship\"]", "`[controls].set`"),
+        ("[\"Ship\", \"Boat\"]", "`[controls].set`"),
+        (
+            "[\"Fives\", \"Four\", \"Thr\", \"Tw\", \"O\"]",
+            "`[controls].set`",
+        ),
+        ("[\"Ship\", 1]", "`[controls].set`"),
+    ] {
+        refused("0.5", &format!("[controls]\nset = {set}\n"), why)?;
+    }
+    let input = |controls: &str| {
+        let text = ship_toml("0.5", controls);
+        let at = text.find("[inputs.").unwrap_or(0);
+        let named =
+            text[at..].replacen("name = \"", "name = [\"Engage the engines at once\", \"", 1);
+        let named = named.replacen("\"\n", "\"]\n", 1);
+        ModManifest::from_toml(&format!("{}{named}", &text[..at]))
+    };
+    let own = input("[controls]\nset = \"Ship\"\n")?;
+    if own
+        .controls
+        .as_ref()
+        .is_none_or(|own| own.shorter.len() != 1)
+        || !own.long_control_names().is_empty()
+    {
+        return Err(format!("an input's wordings read as {:?}", own.controls));
+    }
+    match input("") {
+        Err(error) if error.contains("need a `[controls]` section") => {}
+        other => return Err(format!("wordings with no page: {:?}", other.map(|_| ()))),
+    }
+    // Sections are any mod's too.
+    let sectioned = controls(
+        "0.5",
+        "[controls]\nset = \"Ship\"\n\n[[controls.sections]]\nname = \"Flight\"\ncontrols = [\"boost\", \"map\"]\n",
+    )?;
+    let section = record::ControlSection {
+        name: "Flight".into(),
+        controls: vec!["boost".into(), "map".into()],
+    };
+    if sectioned.is_none_or(|controls| controls.sections != [section]) {
+        return Err("a section was not read".into());
+    }
+    for (text, why) in [
+        ("[controls.gamepad]\nmap = \"LB+Y\"\n", "only a combat mode"),
+        ("[controls.keys]\nmap = \"KeyM\"\n", "only a combat mode"),
+        ("about = \"Fly with {rt}.\"\n", "only a combat mode"),
+        ("guns = false\n", "only a combat mode"),
+        ("guns = \"no\"\n", "`[controls].guns`"),
+        ("[controls.names]\nmap = \"Chart\"\n", "only a combat mode"),
+        ("[controls.names]\nmap = 1\n", "`[controls.names].map`"),
+        (
+            "[controls.names]\nguns = \"Turbolaser battery\"\n",
+            "`[controls.names].guns`",
+        ),
+        (
+            "guns = false\n\n[controls.gamepad_guns]\naim = \"RB\"\n",
+            "only a combat mode",
+        ),
+        ("about = []\n", "`[controls].about`"),
+        ("about = 3\n", "`[controls].about`"),
+        (
+            "[[controls.presets]]\nname = \"Lefty\"\nabout = \"For the left hand\"\ngamepad = { map = \"A\" }\n",
+            "only a combat mode",
+        ),
+        (
+            "[[controls.presets]]\nname = \"Lefty\"\ngamepad = { map = \"A\" }\n",
+            "`[[controls.presets]]`",
+        ),
+        // Several wordings are read, and refused here only as this mod is no
+        // combat mode; an empty list, or a last one too long, is wrong itself.
+        (
+            "[[controls.presets]]\nname = \"Lefty\"\nabout = [\"For the left hand, with the attacks there\", \"For the left hand\"]\ngamepad = { map = \"A\" }\n",
+            "only a combat mode",
+        ),
+        (
+            "[[controls.presets]]\nname = \"Lefty\"\nabout = []\ngamepad = { map = \"A\" }\n",
+            "`[[controls.presets]]`",
+        ),
+        (
+            "[[controls.presets]]\nname = \"Lefty\"\nabout = [\"Short\", \"A last wording that is far longer than the smallest window has room for\"]\ngamepad = { map = \"A\" }\n",
+            "`[[controls.presets]]`",
+        ),
+        (
+            "[[controls.sections]]\nname = \"Flight\"\ncontrols = []\n",
+            "`[[controls.sections]]`",
+        ),
+        (
+            "[[controls.sections]]\ncontrols = [\"map\"]\n",
+            "`[[controls.sections]]`",
+        ),
+        ("[controls.gamepad]\nmap = 1\n", "`[controls.gamepad].map`"),
+        ("[controls.keys]\nMap = \"KeyM\"\n", "`[controls.keys].Map`"),
+        ("[[controls.notes]]\non = \"RT\"\n", "`[[controls.notes]]`"),
+        (
+            "[[controls.notes]]\non = \"RT\"\ntext = \"A line far too long for a button's callout\"\n",
+            "`[[controls.notes]]`",
+        ),
+    ] {
+        refused("0.5", &format!("[controls]\nset = \"Ship\"\n\n{text}"), why)?;
+    }
+    // A combat mode says whether it builds on the game's controls and whether
+    // guns have buttons of their own, and is asked what it does not
+    // (`ModManifest::controls_unsaid`).
+    for (own, guns, asked) in [
+        ("", None, 2),
+        ("guns = true\n", Some(true), 1),
+        ("leaves_out = []\n", None, 1),
+        ("leaves_out = [\"jump\"]\nguns = false\n", Some(false), 0),
+        ("leaves_out = \"all\"\n", None, 0),
+    ] {
+        let text = ship_toml("0.5", &format!("[sim]\nreplaces = [\"combat.action\"]\nswitchable = true\n\n[controls]\nset = \"Ship\"\n{own}"))
+            .replace("inputs = true\n", "inputs = true\nsim_replace = true\n");
+        let manifest = ModManifest::from_toml(&text)?;
+        let read = manifest
+            .controls
+            .as_ref()
+            .and_then(|controls| controls.guns);
+        if read != guns || manifest.controls_unsaid().len() != asked {
+            return Err(format!(
+                "{own:?} read as {read:?}, asked {:?}",
+                manifest.controls_unsaid()
+            ));
+        }
+    }
+    let no_inputs = "[mod]\nid = \"starship\"\nname = \"Starship\"\nversion = \"0.1.0\"\ngame = \"tsl\"\ntier = 1\nengine_api = \"0.5\"\n\n[controls]\nset = \"Ship\"\n";
+    match ModManifest::from_toml(no_inputs) {
+        Err(error) if error.contains("no `[inputs.<id>]`") => {}
+        other => return Err(format!("a set with no inputs: {other:?}")),
+    }
+    Ok("read under 0.5 with \"all\", a list or nothing left out; refused under 0.4, with no or a bad name, a bad leaves_out, an unknown key, or no inputs".into())
+}
+
+/// A combat mode whose controls start from scratch (`leaves_out = "all"`) has in
+/// play, and on its page, none of the game's but those it gives a button and
+/// those of `KEPT`, nor walking, unless it moves characters itself; one that
+/// leaves out some stops those. Jedi Academy's are whole again after it.
+#[cfg(feature = "probes")]
+fn from_scratch() -> Result<String, String> {
+    use crate::settings::{ACTIONS, Action, PAD_LIVE, STICK, Settings};
+    use session::mod_hooks::{ModInputs, ResolvedControlSet};
+    let made = |leaves_out: record::LeavesOut, moves: bool| {
+        let inputs = crate::settings::ActiveModInputs(ModInputs {
+            sim_modes: vec![SimModeSpec {
+                mod_index: 0,
+                switchable: true,
+                caps: ModeCaps::NONE,
+                ground_nav: false,
+            }],
+            entries: vec![session::mod_hooks::ResolvedModInput {
+                mod_id: "wing".into(),
+                mod_name: "wing".into(),
+                mod_index: 0,
+                input_id: "go".into(),
+                setting_key: "modkey.wing.go".into(),
+                name: "Go".into(),
+                default_key: None,
+                default_gamepad: None,
+                default_gamepad_guns: None,
+                kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 0 },
+            }],
+            control_sets: vec![ResolvedControlSet {
+                mod_id: "wing".into(),
+                name: "Wing".into(),
+                leaves_out,
+                moves,
+                gamepad: vec![
+                    ("map".into(), "LB+Y".into()),
+                    ("view".into(), "none".into()),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let ids = CombatModeIds([(0, "wing".to_string())].into());
+        pad_sets(Some(&inputs), &ids, &[], true)
+    };
+    let whole = Settings::defaults();
+    let mut wrong = Vec::new();
+    for (what, leaves_out, moves) in [
+        ("from scratch", record::LeavesOut::All, false),
+        ("from scratch, moving", record::LeavesOut::All, true),
+        (
+            "without jump",
+            record::LeavesOut::These(vec!["jump".into()]),
+            false,
+        ),
+        ("built on", record::LeavesOut::These(Vec::new()), false),
+    ] {
+        let scratch = leaves_out == record::LeavesOut::All;
+        let mut settings = Settings::defaults();
+        settings.note_pad_sets(&made(leaves_out, moves));
+        settings.apply(PAD_LIVE, "wing");
+        let (keys, pads) = (settings.played_keys(), settings.played_pads());
+        for (action, name, ..) in &ACTIONS {
+            let walks = STICK.contains(action);
+            let acts = if scratch {
+                KEPT.contains(action) || *action == Action::Map || walks && moves
+            } else {
+                what == "built on" || *action != Action::Jump
+            };
+            let key = settings.keys().binding(*action).filter(|_| acts);
+            let chord = settings.pads().chord(*action).filter(|_| acts);
+            if keys.binding(*action) != key || pads.chord(*action) != chord {
+                wrong.push(format!("{what}: {name}"));
+            }
+        }
+        if pads.still != (scratch && !moves) {
+            wrong.push(format!("{what}: the stick still {}", pads.still));
+        }
+        if pads
+            .chord(Action::Map)
+            .map(crate::pad::Chord::name)
+            .as_deref()
+            != Some("LB+North")
+        {
+            wrong.push(format!("{what}: the map"));
+        }
+        settings.apply(PAD_LIVE, PAD_SET_JA);
+        if settings.played_pads() != whole.pads()
+            || (ACTIONS.iter()).any(|(action, ..)| {
+                settings.played_keys().binding(*action) != whole.keys().binding(*action)
+            })
+        {
+            wrong.push(format!("{what}: Jedi Academy's after it"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok("from scratch, moving itself, without jump, built on".into())
+    } else {
+        Err(format!("{wrong:?}"))
+    }
+}
+
+#[cfg(feature = "probes")]
+fn pad_sets_made() -> Result<String, String> {
+    use session::mod_hooks::{
+        ModInputs, ResolvedControlSet, ResolvedModInput, ResolvedModInputKind,
+    };
+    const CLASSIC: &str = "test.old.rules";
+    let mode = |index: u16, caps: ModeCaps| SimModeSpec {
+        mod_index: index,
+        switchable: true,
+        caps,
+        ground_nav: false,
+    };
+    let input = |mod_id: &str| ResolvedModInput {
+        mod_id: mod_id.into(),
+        mod_name: mod_id.into(),
+        mod_index: 0,
+        input_id: "go".into(),
+        setting_key: format!("modkey.{mod_id}.go"),
+        name: "Go".into(),
+        default_key: None,
+        default_gamepad: None,
+        default_gamepad_guns: None,
+        kind: ResolvedModInputKind::Held { bit: 0 },
+    };
+    let pairs = |given: &[(&str, &str)]| -> Vec<(String, String)> {
+        (given.iter())
+            .map(|(name, bound)| (name.to_string(), bound.to_string()))
+            .collect()
+    };
+    let noted = |on: &str, text: &str| record::ControlNote {
+        on: on.into(),
+        text: text.into(),
+    };
+    let inputs = crate::settings::ActiveModInputs(ModInputs {
+        entries: vec![input("starship"), input("racing")],
+        sim_modes: vec![
+            mode(0, ModeCaps::KOTOR_CONTROLS),
+            mode(1, ModeCaps::NONE),
+            mode(2, ModeCaps::NONE),
+        ],
+        control_sets: vec![
+            ResolvedControlSet {
+                mod_id: "starship".into(),
+                name: "Starship".into(),
+                leaves_out: record::LeavesOut::All,
+                notes: vec![noted("go", "Hold: Boost"), noted("nothing", "Lost")],
+                ..Default::default()
+            },
+            ResolvedControlSet {
+                mod_id: "racing".into(),
+                name: "Swoop racing".into(),
+                leaves_out: record::LeavesOut::These(vec!["jump".into(), "wheel".into()]),
+                guns: Some(false),
+                moves: false,
+                gamepad: pairs(&[("map", "LB+Y:Hold"), ("view", "none"), ("nope", "A")]),
+                keys: pairs(&[("map", "B"), ("journal", "NoKey")]),
+                gamepad_guns: pairs(&[("saber_style", "none")]),
+                names: pairs(&[("map", "Track chart"), ("guns", "Turret")]),
+                notes: vec![
+                    noted("RT", "Brake"),
+                    noted("LB+RS", "Look back"),
+                    noted("map", "Track"),
+                ],
+                presets: vec![record::ControlPreset {
+                    name: "Lefty".into(),
+                    about: vec![
+                        "Go with {lt}, and look at the map.".into(),
+                        "Go with {lt}.".into(),
+                    ],
+                    gamepad: pairs(&[("go", "LT"), ("map", "LB+RT:Hold"), ("nope", "A")]),
+                    gamepad_guns: pairs(&[("aim", "RB"), ("nope", "A")]),
+                }],
+                about: vec!["Go with {rt}.".into()],
+                sections: vec![record::ControlSection {
+                    name: "Driving".into(),
+                    controls: vec!["go".into(), "nope".into(), "map".into()],
+                }],
+                shorter: vec![("Swoop racing".into(), vec!["Racing".into()])],
+            },
+        ],
+        ..Default::default()
+    });
+    let ids = CombatModeIds(
+        [
+            (0, CLASSIC.to_string()),
+            (1, "quiet".to_string()),
+            (2, "racing".to_string()),
+        ]
+        .into(),
+    );
+    let modes = vec![
+        ui::vm::CombatModeView {
+            mod_id: CLASSIC.into(),
+            title: "Classic KOTOR".into(),
+        },
+        ui::vm::CombatModeView {
+            mod_id: "racing".into(),
+            title: "Racing rules".into(),
+        },
+    ];
+    let sets = pad_sets(Some(&inputs), &ids, &modes, true);
+    let seen: Vec<(String, String, bool, usize)> = (sets.iter())
+        .map(|set| (set.id.clone(), set.name.clone(), set.all_off, set.off.len()))
+        .collect();
+    let classic_off = (sets.iter())
+        .find(|set| set.id == CLASSIC)
+        .is_some_and(|set| {
+            ["jump", "next_power", "bar_setup"]
+                .iter()
+                .all(|own| set.off.iter().any(|name| name == own))
+                && !set.all_off
+                && (set.defaults.iter()).any(|(action, _)| action == "break")
+                && set.off.iter().any(|off| off == "holster")
+                && !set.off.iter().any(|off| off == "security")
+        })
+        && sets[0].defaults.is_empty();
+    let ids: Vec<&str> = seen.iter().map(|(id, ..)| id.as_str()).collect();
+    let names: Vec<&str> = seen.iter().map(|(_, name, ..)| name.as_str()).collect();
+    let racing = sets.iter().find(|set| set.id == "racing");
+    let starship = sets.iter().find(|set| set.id == "starship");
+    let lines = |set: &ui::vm::PadSet| -> Vec<String> {
+        (set.notes.iter())
+            .map(|note| format!("{}: {}", note.on, note.words))
+            .collect()
+    };
+    // What acts only in the power wheel is left out with it.
+    let no_wheel = [
+        "jump",
+        "wheel",
+        "previous_power",
+        "next_power",
+        "wheel_previous_interaction",
+        "wheel_next_interaction",
+        "wheel_next_character",
+        "wheel_cancel",
+    ];
+    let ok = ids == ["ja", CLASSIC, "racing", "starship"]
+        && names
+            == [
+                ui::strings::SABER_RULES_JA,
+                "Classic",
+                "Swoop racing",
+                "Starship",
+            ]
+        && classic_off
+        && racing.is_some_and(|set| {
+            set.off == no_wheel && set.mods == ["racing"] && set.guns == Some(false)
+        })
+        && starship.is_some_and(|set| set.all_off && set.mods == ["starship"])
+        && racing.is_some_and(|set| {
+            set.keys.off == no_wheel
+                && set.defaults
+                    == pairs(&[
+                        ("map", "LB+North:Hold"),
+                        ("view", "none"),
+                        ("pad_gun.saber_style", crate::settings::GUN_SAME),
+                    ])
+                && set.names == pairs(&[("map", "Track chart")])
+                && set.weapons == ["", "Turret"]
+                && set.shorter.starts_with(
+                    &[
+                        ("Swoop racing", "Racing"),
+                        ("Swoop racing Default", "Racing Default"),
+                        ("Swoop racing Custom", "Racing Custom"),
+                    ]
+                    .map(|(name, form)| (name.to_string(), vec![form.to_string()])),
+                )
+                && set.keys.defaults == pairs(&[("map", "KeyB")])
+                && set.sections == [("Driving".to_string(), vec!["go".to_string(), "map".into()])]
+        })
+        && racing.is_some_and(|set| {
+            set.presets.len() == 1
+                && set.presets[0].title == "Lefty"
+                && set.presets[0].about.len() == 2
+                && set.about == ["Go with {rt}."]
+                && set.presets[0].binds
+                    == pairs(&[
+                        ("modpad.racing.go", "LeftTrigger2"),
+                        ("map", "LB+RightTrigger2:Hold"),
+                        ("pad_gun.aim", "RightTrigger"),
+                    ])
+        })
+        && racing.map(lines).as_deref()
+            == Some(
+                &[
+                    "RightTrigger2: Brake",
+                    "RightThumb: With {with}: Look back",
+                    "pad.map: Track",
+                ]
+                .map(String::from)[..],
+            )
+        && starship.map(lines).as_deref()
+            == Some(&["pad.modpad.starship.go: Hold: Boost".to_string()][..])
+        && pad_sets(None, &CombatModeIds::default(), &[], true).is_empty();
+    if ok {
+        Ok("Jedi Academy's first; Classic's leaves out what it turns off; a mode with controls of its own named by its [controls]; a mode changing nothing left out; a mod's own set last".into())
+    } else {
+        Err(format!(
+            "sets {seen:?}; racing {racing:?}; starship {starship:?}"
+        ))
+    }
 }

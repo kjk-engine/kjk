@@ -49,6 +49,8 @@ pub struct ResolvedModInput {
     pub default_key: Option<String>,
     /// The default gamepad binding string from `mod.toml`, if any.
     pub default_gamepad: Option<String>,
+    /// Its default buttons besides with a gun in hand, if any.
+    pub default_gamepad_guns: Option<String>,
     /// What pressing or holding this key does.
     pub kind: ResolvedModInputKind,
 }
@@ -88,6 +90,44 @@ pub struct ModInputs {
     /// `(sim_mod_index, local_index)` (Phase F). Non-default (`Area` / `Game`)
     /// entries are populated here; omitted entries default to `Entity`.
     pub component_lifetimes: std::collections::BTreeMap<(u32, u16), ComponentLifetime>,
+    /// The mods' own sets of controls (`[controls]`), in load order, for
+    /// the controller menu alone: no part of the digest, as no peer's
+    /// simulation reads them.
+    pub control_sets: Vec<ResolvedControlSet>,
+}
+
+/// A mod's own set of controls (`record::ControlsSection`): its inputs are
+/// shown on a page of their own of the controller menu, named `name`, with
+/// the game's own controls `leaves_out` names left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedControlSet {
+    /// The mod's ID.
+    pub mod_id: String,
+    /// The set's name (`[controls].set`).
+    pub name: String,
+    /// What a combat mode's Default preset is for, the longest wording first.
+    pub about: Vec<String>,
+    /// The game's own controls the set does not use.
+    pub leaves_out: record::LeavesOut,
+    /// Whether a combat mode's buttons may differ with a gun.
+    pub guns: Option<bool>,
+    /// The mod moves characters itself (`kjk_move_tick`), by the movement keys
+    /// and the left stick.
+    pub moves: bool,
+    /// A combat mode's default buttons and keys for the game's own controls.
+    pub gamepad: Vec<(String, String)>,
+    pub keys: Vec<(String, String)>,
+    /// Its buttons with a gun, and what it calls the game's own controls.
+    pub gamepad_guns: Vec<(String, String)>,
+    pub names: Vec<(String, String)>,
+    /// The lines the controller menu adds to a button.
+    pub notes: Vec<record::ControlNote>,
+    /// A combat mode's built-in presets besides Default.
+    pub presets: Vec<record::ControlPreset>,
+    /// The sections its controls are listed in.
+    pub sections: Vec<record::ControlSection>,
+    /// The shorter wordings of its names, by the name in full.
+    pub shorter: Vec<(String, Vec<String>)>,
 }
 
 impl ModInputs {
@@ -259,9 +299,12 @@ impl ModInputs {
                     mod_index: entry_index,
                     input_id: spec.input_id.clone(),
                     setting_key: format!("modkey.{}.{}", desc.id, spec.input_id),
-                    name: spec.name.clone(),
+                    name: (spec.tsl_name.as_ref().filter(|_| tsl))
+                        .unwrap_or(&spec.name)
+                        .clone(),
                     default_key,
                     default_gamepad,
+                    default_gamepad_guns: None,
                     kind,
                 });
             }
@@ -507,6 +550,7 @@ pub fn resolve_inputs_with_indices(
                 name: spec.name.clone(),
                 default_key,
                 default_gamepad: spec.default_gamepad.clone(),
+                default_gamepad_guns: spec.default_gamepad_guns.clone(),
                 kind,
             });
         }
@@ -539,6 +583,7 @@ pub fn resolve_inputs_with_indices(
                 name: spec.name.clone(),
                 default_key,
                 default_gamepad: spec.default_gamepad.clone(),
+                default_gamepad_guns: spec.default_gamepad_guns.clone(),
                 kind: ResolvedModInputKind::View { tag },
             });
         }
@@ -564,6 +609,29 @@ pub fn resolve_inputs_with_indices(
         pause_actions,
         sim_modes,
         component_lifetimes,
+        control_sets: (solved.iter())
+            .filter_map(|solved_mod| {
+                let controls = solved_mod.manifest.controls.as_ref()?;
+                Some(ResolvedControlSet {
+                    mod_id: solved_mod.manifest.id.clone(),
+                    name: controls.set.clone(),
+                    about: controls.about.clone(),
+                    leaves_out: controls.leaves_out.clone(),
+                    guns: controls.guns,
+                    moves: (solved_mod.manifest.wasm.iter())
+                        .flat_map(|wasm| &wasm.hooks)
+                        .any(|(hook, _)| hook == "kjk_move_tick"),
+                    gamepad: controls.gamepad.clone(),
+                    keys: controls.keys.clone(),
+                    gamepad_guns: controls.gamepad_guns.clone(),
+                    names: controls.names.clone(),
+                    notes: controls.notes.clone(),
+                    presets: controls.presets.clone(),
+                    sections: controls.sections.clone(),
+                    shorter: controls.shorter.clone(),
+                })
+            })
+            .collect(),
     })
 }
 

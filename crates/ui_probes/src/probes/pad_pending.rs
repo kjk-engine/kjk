@@ -1,19 +1,17 @@
-//! The Layout tab's edits not yet saved, and the custom presets saved from
-//! them but not applied (`screens::pad_presets`, `screens::pad_unsaved::Ask`),
-//! the colours of the drawing (`components::pad_diagram::preset_colour`)
-//! and the panel's words about them, and how many rows the picker shows.
+//! The Layout tab's edits, which are the bindings in use at once, and the
+//! modified page they make (`screens::pad_presets`), the colours of the
+//! drawing (`components::pad_diagram::preset_colour`) and the panel's
+//! words about them, and how many rows the picker shows.
 
 use super::menus::keys;
-use super::pad_presets::{layouts, listing_of, rows, set, top, view, words};
+use super::pad_presets::{layouts, rows, set, top, view, words};
 use super::paint::Fake;
 use super::{Check, check, expect};
 use crate::components::pad_diagram::{self, Shown};
 use crate::input::{Key, UiInput};
 use crate::screen::Stack;
-use crate::screens::key_mapping::{
-    PAD_PENDING_DISCARD, PAD_PENDING_SAVE, PAD_PRESET, PAD_PRESET_EDIT,
-};
-use crate::screens::{pad_menu, pad_presets, pad_unsaved};
+use crate::screens::key_mapping::{PAD_PRESET, PAD_PRESET_SAVE};
+use crate::screens::{pad_menu, pad_presets};
 use crate::vm::{KeyRow, ViewModel};
 
 /// The view: Default in use, Custom #1 saved with LT Block's
@@ -25,7 +23,9 @@ pub(super) fn saved() -> ViewModel {
     vm
 }
 
-/// `vm` with the edits not yet saved of `preset`: its rows with `changed`.
+/// `vm` with the bindings in use changed from `preset`'s: its rows with
+/// `changed`, matching no preset and coming from `preset` (its modified
+/// page), as the game has them after an edit on that preset's page.
 pub(super) fn pending(
     vm: &ViewModel,
     preset: &str,
@@ -39,19 +39,14 @@ pub(super) fn pending(
         }
     }
     ViewModel {
-        pad_pending: Some((preset.to_string(), rows)),
+        pad_keys: rows,
+        pad_preset: String::new(),
+        pad_matched: Vec::new(),
+        pad_base: preset.to_string(),
+        pad_unsaved: true,
         ..vm.clone()
     }
 }
-
-/// An answer to a question: its box's lines, where its focus started,
-/// what the answer set, and the screen on top after.
-type Answered = (
-    Vec<String>,
-    Option<String>,
-    Vec<(String, String)>,
-    &'static str,
-);
 
 /// The stack with `screen` open on `vm`, a frame taken.
 fn open(screen: &str, vm: &ViewModel, assets: &mut Fake) -> Stack {
@@ -102,24 +97,26 @@ fn marked(shown: &Shown) -> (Vec<String>, Vec<String>) {
     (accent, preset)
 }
 
-/// The edits not yet saved (`screens::pad_presets`):
-/// - An edit on a saved preset's page sets the edit alone
-///   (`pad.preset_edit`, `custom_2` and the change), and nothing in use.
-/// - With edits the page is "Custom #2 (modified)", with Save and Discard
-///   changes, and no Rename. Save saves them into it
-///   (`pad.preset_pending_save`). Discard changes asks, and Yes drops them.
-/// - On a built-in page the button is Save to a custom preset, which opens
-///   the save box. An empty slot chosen there saves the edits into it, and
-///   the page steps to that slot once the game has it.
-/// - The tab opens on the page with the edits, and a switch to the
-///   Bindings tab asks nothing and keeps them.
-pub(super) fn pending_edits() -> Vec<Check> {
+/// The Layout tab's edits are the bindings in use at once
+/// (`pad_presets::PadPresets::commit`):
+/// - An edit on the page of a saved preset that is not in use applies that
+///   preset, then makes the change.
+/// - The bindings are then the Custom bindings, with Update and Restore
+///   Preset #2. Update asks "Replace Preset #2 with your current
+///   bindings?", and Yes saves them into it and leaves the page open.
+///   Restore asks first, and Yes applies Preset #2 and lets the Custom
+///   bindings go.
+/// - Custom bindings from a built-in preset have Save as new preset,
+///   which saves into the first empty slot at once.
+/// - The tab opens on the Custom bindings, a switch to the Bindings tab
+///   keeps them, and Back leaves with nothing asked or set.
+pub(super) fn live_edits() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
-        return vec![check("pad_pending_edits", Err(why))];
+        return vec![check("pad_live_edits", Err(why))];
     }
     let vm = saved();
-    // An edit on Custom #2's page (the fourth).
+    // An edit on Preset #2's page.
     let mut stack = open(pad_presets::NAME, &vm, &mut assets);
     to_page(&mut stack, &vm, &mut assets, 3);
     stack.press("BTN_PAD_South");
@@ -136,20 +133,21 @@ pub(super) fn pending_edits() -> Vec<Check> {
         words(&stack, "LBL_NAME", &with),
         words(&stack, "BTN_APPLY", &with),
         words(&stack, "BTN_DELETE", &with),
-        stack
-            .state_of("BTN_RENAME", &with)
-            .is_some_and(|state| state.hidden),
     );
+    // Update asks, and Yes saves into Preset #2.
     stack.press("BTN_APPLY");
+    frame(&mut stack, &with, &mut assets, &[]);
+    let replace = (top(&stack), super::pad_presets::message(&stack, &with));
+    stack.press("BTN_OK");
     let saved_in = frame(&mut stack, &with, &mut assets, &[]);
-    // Discard changes asks, and Yes drops the edits.
+    let after_save = top(&stack);
+    // Restore asks, and Yes applies Preset #2.
     stack.press("BTN_DELETE");
     frame(&mut stack, &with, &mut assets, &[]);
-    let revert = (top(&stack), super::pad_presets::message(&stack, &with));
+    let restore = (top(&stack), super::pad_presets::message(&stack, &with));
     stack.press("BTN_OK");
-    let dropped = frame(&mut stack, &with, &mut assets, &[]);
-    // A built-in page's edits: Save as new, into the first empty slot,
-    // applied, and the page steps to it.
+    let restored = frame(&mut stack, &with, &mut assets, &[]);
+    // A built-in page's Save as new: the first empty slot, at once.
     let default = vm.pad_presets[0].1.clone();
     let built = pending(&vm, "default", &default, &[("jump", "")]);
     let mut stack = open(pad_presets::NAME, &built, &mut assets);
@@ -159,13 +157,9 @@ pub(super) fn pending_edits() -> Vec<Check> {
     );
     stack.press("BTN_APPLY");
     let into = frame(&mut stack, &built, &mut assets, &[]);
-    let save_box = top(&stack);
-    let mut after = saved();
-    after.pad_customs.push(default.clone());
-    after.pad_unapplied = vec!["custom_3".into()];
-    frame(&mut stack, &after, &mut assets, &[]);
-    let stepped = (top(&stack), words(&stack, "LBL_NAME", &after));
-    // The tab opens on the edits' page; a switch of tabs asks nothing.
+    let after_new = top(&stack);
+    // The tab opens on the modified page; a switch of tabs keeps it, and
+    // Back leaves.
     let mut stack = open(pad_presets::NAME, &with, &mut assets);
     let opened = words(&stack, "LBL_NAME", &with);
     stack.press("BTN_Filter_Game");
@@ -174,345 +168,60 @@ pub(super) fn pending_edits() -> Vec<Check> {
     stack.press("BTN_Filter_Move");
     frame(&mut stack, &with, &mut assets, &[]);
     let back = (top(&stack), words(&stack, "LBL_NAME", &with));
+    let left = frame(&mut stack, &with, &mut assets, &[Key::Back]);
+    let gone = top(&stack);
     let setting = |key: &str, value: &str| vec![(key.to_string(), value.to_string())];
     vec![check(
-        "pad_pending_edits",
+        "pad_live_edits",
         expect(
             &format!("the edit sets {edited:?}; the page {page:?}"),
-            edited == setting(PAD_PRESET_EDIT, "custom_2\npad.jump\tnone")
+            edited
+                == [setting(PAD_PRESET, "custom_2"), setting("pad.jump", "none")].concat()
                 && page
                     == (
-                        "Custom #2 (modified)".to_string(),
-                        "Save".to_string(),
-                        "Discard changes".to_string(),
-                        true,
+                        "Custom bindings".to_string(),
+                        "Update Preset #2".to_string(),
+                        "Restore Preset #2".to_string(),
                     ),
         )
         .and_then(|()| {
             expect(
-                &format!("Save sets {saved_in:?}; Discard asks {revert:?}, Yes sets {dropped:?}"),
-                saved_in == setting(PAD_PENDING_SAVE, "custom_2")
-                    && revert
+                &format!("Update asks {replace:?}, Yes sets {saved_in:?}, then {after_save:?}; Restore asks {restore:?}, Yes sets {restored:?}"),
+                replace
+                    == (
+                        pad_presets::CONFIRM,
+                        "Replace Preset #2 with your current bindings?".to_string(),
+                    )
+                    && saved_in == setting(PAD_PRESET_SAVE, "custom_2")
+                    && after_save == pad_presets::NAME
+                    && restore
                         == (
                             pad_presets::CONFIRM,
-                            "Discard your changes to Custom #2?".to_string(),
+                            "Restore Preset #2? Your Custom bindings will be replaced.".to_string(),
                         )
-                    && dropped == setting(PAD_PENDING_DISCARD, ""),
+                    && restored
+                        == [setting(PAD_PRESET, "custom_2"), setting("pad.yours_drop", "")].concat(),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("a built-in page {built_page:?} opens {save_box:?}, the third slot sets {into:?}, then {stepped:?}"),
-                built_page == ("Default (modified)".to_string(), "Save as new preset".to_string())
-                    && save_box == pad_presets::NAME
-                    && into
-                        == [
-                            setting(PAD_PENDING_SAVE, "custom_3"),
-                            setting(crate::screens::key_mapping::PAD_PRESET, "custom_3"),
-                        ]
-                        .concat()
-                    && stepped == (pad_presets::NAME, "Custom #3".to_string()),
+                &format!("a built-in page {built_page:?} sets {into:?}, then {after_new:?}"),
+                built_page == ("Custom bindings".to_string(), "Save as new preset".to_string())
+                    && into == setting(PAD_PRESET_SAVE, "custom_3")
+                    && after_new == pad_presets::NAME,
             )
         })
         .and_then(|()| {
             expect(
-                &format!("opened on {opened:?}; the Bindings tab {swapped:?}; back {back:?}"),
-                opened == "Custom #2 (modified)"
+                &format!("opened on {opened:?}; the Bindings tab {swapped:?}; back {back:?}; Back sets {left:?}, then {gone:?}"),
+                opened == "Custom bindings"
                     && swapped == pad_menu::BINDINGS
-                    && back == (pad_presets::NAME, "Custom #2 (modified)".to_string()),
+                    && back == (pad_presets::NAME, "Custom bindings".to_string())
+                    && left.is_empty()
+                    && gone != pad_presets::NAME,
             )
         })
-        .map(|()| "edits wait for Save: Save, Discard, a built-in page's Save as new, tabs keep them".into()),
-    )]
-}
-
-/// The question about edits not yet saved (`pad_unsaved::Ask`, `PENDING`):
-/// - Back, Menu and the Back button on the Layout tab, Back and the Back
-///   button on the Bindings tab and Back on the Settings tab ask it, and so do the
-///   triggers and the arrows, which do not step until it is answered.
-/// - Its focus starts on Cancel. A custom preset not in use has Save and
-///   apply, Save, Save as new and Discard changes; one in use Save, Save
-///   as new and Discard; a built-in one Save as new and Discard. Each
-///   answer sets
-///   what it says and leaves; Cancel stays on the page with the edits.
-/// - Asked by a trigger, Discard drops the edits and the page steps once
-///   they are gone.
-/// - With bindings saved nowhere too, leaving asks about those alone.
-pub(super) fn pending_asks() -> Vec<Check> {
-    let mut assets = Fake::new();
-    if let Err(why) = layouts(&mut assets) {
-        return vec![check("pad_pending_asks", Err(why))];
-    }
-    let vm = saved();
-    let two = vm.pad_customs[1].clone();
-    let with = pending(&vm, "custom_2", &two, &[("jump", "")]);
-    let routes: [(&str, Option<Key>, Option<&str>); 9] = [
-        (pad_menu::LAYOUT, Some(Key::Back), None),
-        (pad_menu::LAYOUT, Some(Key::Accept), None),
-        (pad_menu::LAYOUT, None, Some("BTN_BACK")),
-        (pad_menu::LAYOUT, Some(Key::NextPage), None),
-        (pad_menu::LAYOUT, Some(Key::PrevPage), None),
-        (pad_menu::LAYOUT, None, Some("BTN_NEXT")),
-        (pad_menu::BINDINGS, Some(Key::Back), None),
-        (pad_menu::BINDINGS, None, Some("BTN_Cancel")),
-        (pad_menu::SETTINGS, Some(Key::Back), None),
-    ];
-    let mut asked = Vec::new();
-    for (tab, key, button) in routes {
-        let mut stack = open(tab, &with, &mut assets);
-        if let Some(button) = button {
-            stack.press(button);
-        }
-        let keys: Vec<Key> = key.into_iter().collect();
-        frame(&mut stack, &with, &mut assets, &keys);
-        asked.push((top(&stack), words(&stack, "LBL_NAME", &with)));
-    }
-    // The answers, by Back on the Layout tab.
-    let answer = |vm: &ViewModel, row: Option<usize>, assets: &mut Fake| {
-        let mut stack = open(pad_presets::NAME, vm, assets);
-        frame(&mut stack, vm, assets, &[Key::Back]);
-        let listing = listing_of(&stack, vm);
-        let focus = stack.focused().map(str::to_string);
-        match row {
-            Some(row) => stack.click_row("LB_MESSAGE", row),
-            None => {
-                stack.press("BTN_CANCEL");
-            }
-        }
-        let sets = set(&stack.step(assets, vm, &keys(&[])).intents);
-        stack.step(assets, vm, &keys(&[]));
-        (listing, focus, sets, top(&stack))
-    };
-    let (listing, focus, ..) = answer(&with, Some(1), &mut assets);
-    let save_apply = answer(&with, Some(1), &mut assets);
-    let save = answer(&with, Some(2), &mut assets);
-    let discard = answer(&with, Some(4), &mut assets);
-    let cancel = answer(&with, None, &mut assets);
-    let mut in_use = with.clone();
-    in_use.pad_matched = vec!["custom_2".into()];
-    in_use.pad_preset = "custom_2".into();
-    let in_use = answer(&in_use, Some(1), &mut assets);
-    let default = vm.pad_presets[0].1.clone();
-    let built = pending(&vm, "default", &default, &[("jump", "")]);
-    let built = answer(&built, Some(1), &mut assets);
-    // A trigger's question: Discard, and the page steps once the edits are
-    // gone.
-    let mut stack = open(pad_presets::NAME, &with, &mut assets);
-    frame(&mut stack, &with, &mut assets, &[Key::NextPage]);
-    stack.click_row("LB_MESSAGE", 4);
-    let step_sets = set(&stack.step(&mut assets, &with, &keys(&[])).intents);
-    frame(&mut stack, &vm, &mut assets, &[]);
-    let stepped = (top(&stack), words(&stack, "LBL_NAME", &vm));
-    // Bindings saved nowhere too: their box alone.
-    let both = ViewModel {
-        pad_unsaved: true,
-        pad_preset: String::new(),
-        pad_matched: Vec::new(),
-        ..with.clone()
-    };
-    let mut stack = open(pad_menu::BINDINGS, &both, &mut assets);
-    frame(&mut stack, &both, &mut assets, &[Key::Back]);
-    let first = top(&stack);
-    stack.click_row("LB_MESSAGE", 5);
-    frame(&mut stack, &both, &mut assets, &[]);
-    let then = top(&stack);
-    let setting = |key: &str, value: &str| (key.to_string(), value.to_string());
-    let left =
-        |answer: &Answered, sets: Vec<(String, String)>| answer.2 == sets && answer.3.is_empty();
-    vec![check(
-        "pad_pending_asks",
-        expect(
-            &format!("every route asks {asked:?}"),
-            asked.iter().all(|(top, _)| *top == pad_unsaved::PENDING)
-                && asked
-                    .iter()
-                    .filter(|(_, name)| !name.is_empty())
-                    .all(|(_, name)| name == "Custom #2 (modified)"),
-        )
-        .and_then(|()| {
-            expect(
-                &format!("the question {listing:?}, focus {focus:?}"),
-                listing
-                    == [
-                        "You have unsaved changes to Custom #2. Save them?",
-                        "Save and apply",
-                        "Save",
-                        "Save as new preset",
-                        "Discard changes",
-                    ]
-                    && focus.as_deref() == Some("BTN_CANCEL"),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("Save and apply {save_apply:?}; Save {save:?}; Discard {discard:?}; Cancel {cancel:?}"),
-                left(
-                    &save_apply,
-                    vec![
-                        setting(PAD_PENDING_SAVE, "custom_2"),
-                        setting(PAD_PRESET, "custom_2"),
-                    ],
-                ) && left(&save, vec![setting(PAD_PENDING_SAVE, "custom_2")])
-                    && left(&discard, vec![setting(PAD_PENDING_DISCARD, "")])
-                    && cancel.2.is_empty()
-                    && cancel.3 == pad_presets::NAME,
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("in use {in_use:?}; built-in {built:?}"),
-                in_use.0[1..] == ["Save", "Save as new preset", "Discard changes"]
-                    && left(&in_use, vec![setting(PAD_PENDING_SAVE, "custom_2")])
-                    && built.0[1..] == ["Save as new preset", "Discard changes"]
-                    && left(
-                        &built,
-                        vec![
-                            setting(PAD_PENDING_SAVE, "custom_3"),
-                            setting(PAD_PRESET, "custom_3"),
-                        ],
-                    ),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("a trigger's Discard sets {step_sets:?}, then {stepped:?}; with bindings saved nowhere {first:?} then {then:?}"),
-                step_sets == [setting(PAD_PENDING_DISCARD, "")]
-                    && stepped == (pad_presets::NAME, "Custom #3 (empty)".to_string())
-                    && first == pad_unsaved::SAVE_AS
-                    && then.is_empty(),
-            )
-        })
-        .map(|()| "every way out asks about edits not yet saved, once, and each answer does what it says".into()),
-    )]
-}
-
-/// The question about a custom preset saved but not applied
-/// (`pad_unsaved::Ask`, `UNAPPLIED`):
-/// - Leaving by Back on the Layout tab with Custom #2 saved from edits and
-///   not in use asks "You changed Custom #2 but didn't apply it. Apply it
-///   now?", and the page shows Custom #2 under it. A renamed preset is
-///   named as the delete question names it.
-/// - Its focus starts on Cancel. Apply and leave sets `pad.preset` and
-///   leaves; Leave without applying sets nothing and leaves; Cancel stays
-///   on Custom #2's page.
-/// - Nothing is asked once it is in use, or after it was applied (the game
-///   drops it from `pad_unapplied`), nor on a switch of tabs. The Bindings
-///   and Settings tabs ask it too, after the bindings saved nowhere alone.
-/// - Of two, the one shown is asked about, else the last saved.
-pub(super) fn unapplied() -> Vec<Check> {
-    let mut assets = Fake::new();
-    if let Err(why) = layouts(&mut assets) {
-        return vec![check("pad_unapplied", Err(why))];
-    }
-    let mut vm = saved();
-    vm.pad_unapplied = vec!["custom_2".into()];
-    let answer = |vm: &ViewModel, row: Option<usize>, assets: &mut Fake| {
-        let mut stack = open(pad_presets::NAME, vm, assets);
-        frame(&mut stack, vm, assets, &[Key::Back]);
-        let listing = listing_of(&stack, vm);
-        let focus = stack.focused().map(str::to_string);
-        match row {
-            Some(row) => stack.click_row("LB_MESSAGE", row),
-            None => {
-                stack.press("BTN_CANCEL");
-            }
-        }
-        let sets = set(&stack.step(assets, vm, &keys(&[])).intents);
-        stack.step(assets, vm, &keys(&[]));
-        (
-            listing,
-            focus,
-            sets,
-            top(&stack),
-            words(&stack, "LBL_NAME", vm),
-        )
-    };
-    let (listing, focus, ..) = answer(&vm, None, &mut assets);
-    let apply = answer(&vm, Some(1), &mut assets);
-    let leave = answer(&vm, Some(2), &mut assets);
-    let cancel = answer(&vm, None, &mut assets);
-    let mut named = vm.clone();
-    named.pad_custom_names = vec![String::new(), "Duel".into()];
-    let (named, ..) = answer(&named, None, &mut assets);
-    // In use: nothing asked.
-    let mut live = vm.clone();
-    live.pad_matched = vec!["custom_2".into()];
-    live.pad_preset = "custom_2".into();
-    let mut stack = open(pad_presets::NAME, &live, &mut assets);
-    frame(&mut stack, &live, &mut assets, &[Key::Back]);
-    let unasked = top(&stack);
-    // Tabs ask nothing; the Bindings and Settings tabs ask it on leaving.
-    let mut stack = open(pad_presets::NAME, &vm, &mut assets);
-    stack.press("BTN_Filter_Mini");
-    frame(&mut stack, &vm, &mut assets, &[]);
-    let swapped = top(&stack);
-    frame(&mut stack, &vm, &mut assets, &[Key::Back]);
-    let from_settings = top(&stack);
-    let mut stack = open(pad_menu::BINDINGS, &vm, &mut assets);
-    frame(&mut stack, &vm, &mut assets, &[Key::Back]);
-    let from_bindings = top(&stack);
-    let unsaved = ViewModel {
-        pad_unsaved: true,
-        pad_preset: String::new(),
-        pad_matched: Vec::new(),
-        ..vm.clone()
-    };
-    let mut stack = open(pad_menu::BINDINGS, &unsaved, &mut assets);
-    frame(&mut stack, &unsaved, &mut assets, &[Key::Back]);
-    let precedence = top(&stack);
-    // Two: the one shown, else the last.
-    let mut two = vm.clone();
-    two.pad_unapplied = vec!["custom_1".into(), "custom_2".into()];
-    let (last, ..) = answer(&two, None, &mut assets);
-    let mut stack = open(pad_presets::NAME, &two, &mut assets);
-    to_page(&mut stack, &two, &mut assets, 2);
-    frame(&mut stack, &two, &mut assets, &[Key::Back]);
-    let shown = listing_of(&stack, &two);
-    let setting = |key: &str, value: &str| vec![(key.to_string(), value.to_string())];
-    vec![check(
-        "pad_unapplied",
-        expect(
-            &format!("the question {listing:?}, focus {focus:?}; renamed {named:?}"),
-            listing
-                == [
-                    "You changed Custom #2 but didn't apply it. Apply it now?",
-                    "Apply and leave",
-                    "Leave without applying",
-                ]
-                && focus.as_deref() == Some("BTN_CANCEL")
-                && named.first().map(String::as_str)
-                    == Some("You changed custom preset #2, \"Duel\" but didn't apply it. Apply it now?"),
-        )
-        .and_then(|()| {
-            expect(
-                &format!("Apply {apply:?}; Leave {leave:?}; Cancel {cancel:?}"),
-                apply.2 == setting(PAD_PRESET, "custom_2")
-                    && apply.3.is_empty()
-                    && leave.2.is_empty()
-                    && leave.3.is_empty()
-                    && cancel.2.is_empty()
-                    && cancel.3 == pad_presets::NAME
-                    && cancel.4 == "Custom #2",
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("in use {unasked:?}; a tab {swapped:?}, Settings' Back {from_settings:?}, Bindings' {from_bindings:?}, with bindings saved nowhere {precedence:?}"),
-                unasked.is_empty()
-                    && swapped == pad_menu::SETTINGS
-                    && from_settings == pad_unsaved::UNAPPLIED
-                    && from_bindings == pad_unsaved::UNAPPLIED
-                    && precedence == pad_unsaved::SAVE_AS,
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("of two, from Default {:?}, from Custom #1 {:?}", last.first(), shown.first()),
-                last.first().is_some_and(|line| line.contains("Custom #2"))
-                    && shown.first().is_some_and(|line| line.contains("Custom #1")),
-            )
-        })
-        .map(|()| "leaving with a saved preset not applied asks once, on its page, and each answer does what it says".into()),
+        .map(|()| "edits are in use at once: the Custom bindings' Update and Restore ask, Save as new saves at once, Back asks nothing".into()),
     )]
 }
 
@@ -520,12 +229,12 @@ pub(super) fn unapplied() -> Vec<Check> {
 /// - Default's page has neither colour. LT Block's has the
 ///   presets' colour on the button it moves Block to (LT), and no accent. So has a
 ///   saved custom preset with its bindings.
-/// - One edit not yet saved there turns that button alone to the accent.
-///   Saved, it has the presets' colour (it differs from Default); dropped,
-///   the page is as it was.
+/// - One change there (the bindings in use, its modified page) turns that
+///   button alone to the accent. Saved, it has the presets' colour (it
+///   differs from Default); restored, the page is as it was.
 /// - The panel of the edited button says "Unsaved change to Tap (was:
 ///   Jump). Save to keep it." in the accent; of a button the preset moves,
-///   "Different from Default: Tap (Default: Kick)." in the presets' colour; of a
+///   "Default: Kick" on its Tap row in the presets' colour; of a
 ///   plain button nothing.
 pub(super) fn colours() -> Vec<Check> {
     let mut assets = Fake::new();
@@ -568,10 +277,11 @@ pub(super) fn colours() -> Vec<Check> {
     let plain_note = note(&mut stack, "West", &with, &mut assets);
     // Saved, and dropped.
     let mut after = vm.clone();
-    after.pad_customs[0] = with
-        .pad_pending
-        .clone()
-        .map_or_else(Vec::new, |(_, rows)| rows);
+    after.pad_customs[0] = with.pad_keys.clone();
+    after.pad_keys = with.pad_keys.clone();
+    after.pad_preset = "custom_1".into();
+    after.pad_matched = vec!["custom_1".into()];
+    after.pad_base = "custom_1".into();
     frame(&mut stack, &after, &mut assets, &[]);
     let saved_marks = marked(&drawn(&stack, &after));
     frame(&mut stack, &vm, &mut assets, &[]);
@@ -581,7 +291,6 @@ pub(super) fn colours() -> Vec<Check> {
         list.sort();
         list
     };
-    let tint = pad_diagram::preset_colour(crate::paint::Palette::k1().base);
     vec![check(
         "pad_preset_colours",
         expect(
@@ -607,8 +316,9 @@ pub(super) fn colours() -> Vec<Check> {
                 unsaved_note.0.starts_with("Unsaved change to ")
                     && unsaved_note.0.ends_with("). Save to keep it.")
                     && unsaved_note.1 == Some(crate::paint::accent())
-                    && preset_note.0.starts_with("Different from Default: ")
-                    && preset_note.1 == Some(tint)
+                    && preset_note.0.starts_with("Default: ")
+                    && preset_note.1
+                        == Some(pad_diagram::preset_colour(crate::paint::Palette::k1().base))
                     && plain_note.0.is_empty(),
             )
         })
@@ -902,16 +612,19 @@ pub(super) fn row_colours() -> Vec<Check> {
                 })
                 && plain_leader(&drawn.0)
         });
-        let lit_gold = inked(&edited, "DPadDown", true).is_some_and(|drawn| {
-            pieces(&drawn)
-                .iter()
-                .all(|(_, colour, chip)| *colour == palette.panel && !chip)
+        // The lit callout, changed or not, is washed and led in the
+        // presets' colour (not gold, a change not yet saved), its words in
+        // the colours they have unlit: its gold row stays gold.
+        let unlit = inked(&edited, "DPadDown", false).map(|drawn| pieces(&drawn));
+        let lit = inked(&edited, "DPadDown", true).is_some_and(|drawn| {
+            unlit.as_ref() == Some(&pieces(&drawn)) && rgb(drawn.0.leader) == preset
         });
         let one_preset = inked(&quick, "DPadDown", false).is_some_and(|drawn| {
             let pieces = pieces(&drawn);
             pieces.len() == 2
                 && pieces[0].1 == preset
-                && pieces[1].0.starts_with("With LB, hold:")
+                // The drawing says a chord's line without its "With".
+                && pieces[1].0.starts_with("LB hold:")
                 && pieces[1].1 == palette.base
                 && plain_leader(&drawn.0)
         });
@@ -922,7 +635,7 @@ pub(super) fn row_colours() -> Vec<Check> {
                 && rgb(drawn.0.leader) == preset
                 && drawn.0.button.map(rgb) == Some(preset)
         });
-        seen.push((one_gold, lit_gold, one_preset, whole_preset));
+        seen.push((one_gold, lit, one_preset, whole_preset));
     }
     vec![check(
         "pad_row_colours",
@@ -1008,18 +721,17 @@ pub(super) fn callout_sides() -> Vec<Check> {
     )]
 }
 
-/// The Apply button of the preset in use reads "Preset active", greyed
+/// The Apply button of the preset in use reads "Active", greyed
 /// (`Look::greyed`), the hints name no A on it, and a press of it sets
 /// nothing, in KOTOR and KOTOR 2:
 /// - Default in use: its page says Preset active, and a press sets nothing.
 /// - The next page says Apply, live, and its Apply sets `pad.preset`.
 /// - With that preset in use its page says Preset active, Default's Apply,
 ///   and back on it Preset active again.
-/// - An edit not yet saved on the page in use makes it Save to a custom
-///   preset, live.
-/// - Bindings that match no preset (a change on the Bindings list) make
-///   the preset's page the modified one, with Save to a custom preset,
-///   and the next page Apply, both live.
+/// - An edit on the page in use makes it the modified page, with Save as
+///   new preset, live.
+/// - So does a change on the Bindings list, and the next page says
+///   Apply, live.
 pub(super) fn preset_active() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -1078,7 +790,7 @@ pub(super) fn preset_active() -> Vec<Check> {
         let modified = apply(&stack, &changed);
         frame(&mut stack, &changed, &mut assets, &[Key::NextPage]);
         let other = apply(&stack, &changed);
-        let active = ("Preset active".to_string(), true);
+        let active = ("Active".to_string(), true);
         let live = |words: &str| (words.to_string(), false);
         let ok = opened == active
             && focused.as_deref() == Some("BTN_APPLY")
@@ -1092,7 +804,7 @@ pub(super) fn preset_active() -> Vec<Check> {
             && back == live("Apply")
             && again == active
             && pending_apply == live("Save as new preset")
-            && modified == live("Save to a custom preset")
+            && modified == live("Save as new preset")
             && other == live("Apply");
         seen.push((
             ok,
@@ -1117,186 +829,7 @@ pub(super) fn preset_active() -> Vec<Check> {
     )]
 }
 
-/// The Bindings tab's buttons with edits not yet saved, as the Layout
-/// tab's (`key_mapping::pad_saving`, `pad_undo`):
-/// - With none, Save reads Preset active, greyed; Cancel reads Back.
-/// - With edits to a custom preset, Save saves them into it
-///   (`pad.preset_pending_save`), and the line over the list says the
-///   preset is modified; Discard changes shows beside Default.
-/// - With edits to a built-in one, Save as new saves them into the first
-///   empty slot, and applies it.
-/// - Default asks first; Yes sets the preset's edits to Default's rows
-///   (`pad.preset_edit`), saving nothing.
-pub(super) fn bindings_save() -> Vec<Check> {
-    let mut assets = Fake::new();
-    if let Err(why) = layouts(&mut assets) {
-        return vec![check("pad_bindings_save", Err(why))];
-    }
-    let vm = saved();
-    let button = |stack: &Stack, vm: &ViewModel, tag: &str| {
-        let state = stack.state_of(tag, vm);
-        (
-            words(stack, tag, vm),
-            state
-                .as_ref()
-                .is_some_and(|state| state.disabled || state.look.greyed),
-            state.as_ref().is_some_and(|state| state.hidden),
-        )
-    };
-    let stack = open(pad_menu::BINDINGS, &vm, &mut assets);
-    let active = (
-        button(&stack, &vm, "BTN_Accept"),
-        button(&stack, &vm, "BTN_Cancel").0,
-        button(&stack, &vm, "BTN_Discard").2,
-    );
-    let two = vm.pad_customs[1].clone();
-    let with = pending(&vm, "custom_2", &two, &[("jump", "")]);
-    let mut stack = open(pad_menu::BINDINGS, &with, &mut assets);
-    let edited = (
-        button(&stack, &with, "BTN_Accept"),
-        button(&stack, &with, "BTN_Discard").0,
-        stack
-            .state_of("LST_MATCHES", &with)
-            .and_then(|state| state.list)
-            .and_then(|list| list.rows.first().cloned())
-            .map(|row| String::from_utf8_lossy(&row.text).into_owned()),
-    );
-    stack.press("BTN_Accept");
-    let saved_in = frame(&mut stack, &with, &mut assets, &[]);
-    let default = vm.pad_presets[0].1.clone();
-    let built = pending(&vm, "default", &default, &[("jump", "")]);
-    let mut stack = open(pad_menu::BINDINGS, &built, &mut assets);
-    let built_words = button(&stack, &built, "BTN_Accept").0;
-    stack.press("BTN_Accept");
-    let built_sets = frame(&mut stack, &built, &mut assets, &[]);
-    let built_box = top(&stack);
-    let mut stack = open(pad_menu::BINDINGS, &with, &mut assets);
-    stack.press("BTN_Default");
-    frame(&mut stack, &with, &mut assets, &[]);
-    let asked = (top(&stack), super::pad_presets::message(&stack, &with));
-    stack.press("BTN_OK");
-    let reset = frame(&mut stack, &with, &mut assets, &[]);
-    vec![check(
-        "pad_bindings_save",
-        expect(
-            &format!(
-                "with none: Save {:?}, Cancel {:?}, Discard hidden {}",
-                active.0, active.1, active.2
-            ),
-            active.0 == ("Preset active".to_string(), true, false)
-                && active.1 == "Back"
-                && active.2,
-        )
-        .and_then(|()| {
-            expect(
-                &format!("with edits to Custom #2 {edited:?}; Save sets {saved_in:?}"),
-                edited.0.0 == "Save"
-                    && !edited.0.1
-                    && edited.1 == "Discard changes"
-                    && edited.2.as_deref() == Some("Matches: Custom #2 (modified)")
-                    && saved_in == [(PAD_PENDING_SAVE.to_string(), "custom_2".to_string())],
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "with edits to Default: {built_words:?} sets {built_sets:?}, then {built_box:?}"
-                ),
-                built_words == "Save as new preset"
-                    && built_box == pad_menu::BINDINGS
-                    && built_sets
-                        == [
-                            (PAD_PENDING_SAVE.to_string(), "custom_3".to_string()),
-                            ("pad.preset".to_string(), "custom_3".to_string()),
-                        ],
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("Default asks {asked:?}; Yes sets {reset:?}"),
-                asked.0 == pad_presets::CONFIRM
-                    && asked.1.contains("Custom #2")
-                    && reset.len() == 1
-                    && reset[0].0 == PAD_PRESET_EDIT
-                    && reset[0].1.starts_with("custom_2\n"),
-            )
-        })
-        .map(|()| "the Bindings tab saves, discards and resets as the Layout tab does".into()),
-    )]
-}
-
-/// The hold of Y that discards edits not yet saved, on the Layout tab and
-/// the Bindings tab alike:
-/// - Held a second, its ring is half full (`Stack::held`), and let go
-///   then nothing opens and the ring is gone.
-/// - Held past two seconds the warning opens, "Discard your changes to
-///   Custom #2?", its focus on No; the ring is gone. No keeps the edits:
-///   nothing is set and the tab is on top again.
-pub(super) fn y_hold() -> Vec<Check> {
-    let mut assets = Fake::new();
-    if let Err(why) = layouts(&mut assets) {
-        return vec![check("pad_y_hold", Err(why))];
-    }
-    let vm = saved();
-    let two = vm.pad_customs[1].clone();
-    let with = pending(&vm, "custom_2", &two, &[("jump", "")]);
-    let up = |stack: &mut Stack, assets: &mut Fake| {
-        stack.step(
-            assets,
-            &with,
-            &UiInput {
-                raw: vec![pad_menu::Y_UP.to_string()],
-                ..keys(&[])
-            },
-        );
-        stack.step(assets, &with, &keys(&[]));
-    };
-    let mut checks = Vec::new();
-    for (name, screen) in [
-        ("pad_y_hold_layout", pad_presets::NAME),
-        ("pad_y_hold_bindings", pad_menu::BINDINGS),
-    ] {
-        let mut stack = open(screen, &with, &mut assets);
-        super::pad_sections::held_for(&mut stack, &with, &mut assets, 1.0, false);
-        let half = (stack.held(), top(&stack));
-        up(&mut stack, &mut assets);
-        let let_go = (stack.held(), top(&stack));
-        let mut stack = open(screen, &with, &mut assets);
-        super::pad_sections::held_for(&mut stack, &with, &mut assets, 2.1, false);
-        let warned = (
-            top(&stack),
-            super::pad_presets::message(&stack, &with),
-            stack.focused().map(str::to_string),
-            stack.held(),
-        );
-        stack.press("BTN_CANCEL");
-        let mut kept = frame(&mut stack, &with, &mut assets, &[]);
-        up(&mut stack, &mut assets);
-        kept.extend(frame(&mut stack, &with, &mut assets, &[]));
-        let after = top(&stack);
-        checks.push(check(
-            name,
-            expect(
-                &format!(
-                    "a second {half:?}, let go {let_go:?}; past two {warned:?}; No sets {kept:?}, then {after:?}"
-                ),
-                half.0.is_some_and(|ring| (0.4..=0.6).contains(&ring))
-                    && half.1 == screen
-                    && let_go == (None, screen)
-                    && warned.0 == pad_presets::CONFIRM
-                    && warned.1 == "Discard your changes to Custom #2?"
-                    && warned.2.as_deref() == Some("BTN_CANCEL")
-                    && warned.3.is_none()
-                    && kept.is_empty()
-                    && after == screen,
-            )
-            .map(|()| "a hold of Y discards after a warning, and letting go early does nothing".into()),
-        ));
-    }
-    checks
-}
-
-/// The power wheel's steps on LB and LT, buttons Default has beside Previous
+/// The power wheel's steps on X and B, buttons Default has beside Previous
 /// and Next power's own (the D-pad's up and down), are in the wheel's
 /// colour on every page that has them as Default does: on Default's own
 /// page they were in the presets' colour, as though they differed from
@@ -1310,18 +843,18 @@ pub(super) fn wheel_steps_match_default() -> Vec<Check> {
     }
     let steps = |rows: &mut Vec<KeyRow>, next: &str| {
         let mut previous = super::pad_presets::row("previous_power", "Previous power", "DPadUp");
-        previous.more = vec!["LeftTrigger".into()];
+        previous.more = vec!["West".into()];
         let mut stepping = super::pad_presets::row("next_power", "Next power", "DPadDown");
         stepping.more = vec![next.into()];
         rows.extend([previous, stepping]);
     };
     let mut vm = saved();
-    steps(&mut vm.pad_keys, "LeftTrigger2");
+    steps(&mut vm.pad_keys, "East");
     for (_, rows) in &mut vm.pad_presets {
-        steps(rows, "LeftTrigger2");
+        steps(rows, "East");
     }
-    steps(&mut vm.pad_customs[0], "LeftTrigger2");
-    // Custom #2 steps on with RB in place of LT.
+    steps(&mut vm.pad_customs[0], "East");
+    // Custom #2 steps on with RB in place of B.
     steps(&mut vm.pad_customs[1], "RightTrigger");
     // The buttons whose wheel lines are in the presets' colour.
     let wheel_marked = |shown: &Shown| -> Vec<String> {
@@ -1341,7 +874,7 @@ pub(super) fn wheel_steps_match_default() -> Vec<Check> {
         && quick.is_empty()
         && one.is_empty()
         && two.iter().any(|button| button == "RightTrigger")
-        && !two.iter().any(|button| button == "LeftTrigger");
+        && !two.iter().any(|button| button == "West");
     vec![check(
         "pad_wheel_steps_match_default",
         super::pad_sections::verdict(
@@ -1351,5 +884,42 @@ pub(super) fn wheel_steps_match_default() -> Vec<Check> {
                  Custom #1 {one:?}, Custom #2 {two:?}"
             ),
         ),
+    )]
+}
+
+/// None picked for the D-pad's left tapped, on Default's page, unbinds
+/// what the slot shows (Swap to previous interaction) alone: following
+/// while watching and the item step, on lines of their own there, keep
+/// the button.
+pub(super) fn none_keeps_aside() -> Vec<Check> {
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_none_keeps_aside", Err(why))];
+    }
+    let vm = view("default");
+    let mut stack = open(pad_presets::NAME, &vm, &mut assets);
+    stack.press("BTN_PAD_DPadLeft");
+    frame(&mut stack, &vm, &mut assets, &[]);
+    stack.click_row(pad_presets::SLOTS, 0);
+    frame(&mut stack, &vm, &mut assets, &[]);
+    let picked = (stack.state_of(pad_presets::PICKS, &vm))
+        .and_then(|state| state.list)
+        .and_then(|list| list.rows.first().cloned())
+        .map(|row| String::from_utf8_lossy(&row.text).into_owned());
+    stack.click_row(pad_presets::PICKS, 0);
+    let sets = frame(&mut stack, &vm, &mut assets, &[]);
+    let keys: Vec<&str> = sets.iter().map(|(key, _)| key.as_str()).collect();
+    vec![check(
+        "pad_none_keeps_aside",
+        expect(
+            &format!("{picked:?} sets {sets:?}"),
+            picked.as_deref() == Some("None")
+                && keys.contains(&"pad.previous_interaction")
+                && !keys.contains(&"pad.previous_item")
+                && !keys.contains(&"pad.follow_previous"),
+        )
+        .map(|()| {
+            "None on the D-pad's left tapped leaves Follow previous and Previous item there".into()
+        }),
     )]
 }

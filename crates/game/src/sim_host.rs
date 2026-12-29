@@ -2384,6 +2384,11 @@ pub fn player_command(
         // The alternate attack's own key is never the shared button's press.
         command.buttons |= buttons::ALT_ATTACK;
     }
+    // The two attacks at once are the kata, and end a block held on the chord
+    // modifier.
+    if held(Action::Kata) && hand.saber {
+        command.buttons |= buttons::ATTACK | buttons::ALT_ATTACK;
+    }
     command
 }
 
@@ -2397,6 +2402,8 @@ pub struct InHand {
     /// away (the block lights it), or a melee blade such as a sword, a
     /// vibroblade or a staff.
     pub blade: bool,
+    /// The blade is a lightsaber's, which alone makes a kata (`Action::Kata`).
+    pub saber: bool,
     /// What it holds is a blaster, which aims with the alternate attack's
     /// button (`pad::step`).
     pub blaster: bool,
@@ -2442,6 +2449,7 @@ impl InHand {
         InHand {
             rules: last.saber_rules,
             blade: matches!(delivery, Some(Delivery::Saber(_) | Delivery::Melee)),
+            saber: matches!(delivery, Some(Delivery::Saber(_))),
             blaster: matches!(delivery, Some(Delivery::Blaster(_))),
             off_blaster,
             bare: matches!(delivery, Some(Delivery::Unarmed)),
@@ -3699,7 +3707,7 @@ fn advance(
         mut replay,
         mut mod_logs,
         mut mod_floaties,
-        mut stealth_latch,
+        (mut stealth_latch, mut taps),
         last_cam,
         mod_cursor,
         preload_intent,
@@ -3709,7 +3717,10 @@ fn advance(
         Option<ResMut<crate::photo_mode::Replay>>,
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
-        Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        (
+            Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+            Option<ResMut<crate::pad::TapLatch>>,
+        ),
         Option<Res<crate::view_mods::LastSceneCamera>>,
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<crate::preload::PreloadIntent>>,
@@ -4407,6 +4418,10 @@ fn advance(
             mod_notices.push_batch(batch);
         }
     }
+    // A pad's taps wait for the first tick that runs (`pad::TapLatch`).
+    if let (Some(taps), Some(actions)) = (taps.as_deref_mut(), &actions) {
+        taps.note(actions);
+    }
     let mut orders = Vec::new();
     let due_len = due.len();
     let last_due = due.last().map(|(tick, _)| *tick);
@@ -4470,6 +4485,8 @@ fn advance(
             }
             (Source::Live { .. }, Driver::Player(None), Some(actions)) => {
                 let (last, level) = (&authority.last, authority.world.level());
+                let tapped = taps.as_deref_mut().and_then(|taps| taps.take(actions));
+                let actions = tapped.as_ref().unwrap_or(actions);
                 let mut cmd =
                     player_command(actions, authority.look, (&authority.controls, &bar), || {
                         InHand::of(last, level, own_seat)

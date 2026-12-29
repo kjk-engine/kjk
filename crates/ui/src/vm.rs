@@ -55,19 +55,22 @@ pub struct KeyRow {
     /// meet, or a screen takes one of them): a rebinding swaps with any
     /// other on it.
     pub shares: Vec<String>,
-    /// Its "With guns" bindings as the settings keep them: None where it
+    /// Its "Guns" bindings as the settings keep them: None where it
     /// has none, else the bindings it has besides `key` with a gun, joined
     /// with commas (`key_mapping::PAD_GUN_PREFIX`, `GUN_SEPARATOR`).
     pub gun: Option<String>,
     /// The bindings it acts on with a gun where those are others than
     /// `key`, joined with commas, its own first where it keeps it: empty
-    /// where another's "With guns" binding takes its binding (that wins).
+    /// where another's "Guns" binding takes its binding (that wins).
     /// None where it acts on `key` alone with a gun too.
     pub gun_key: Option<String>,
     /// A row `key_mapping::gun_rows` adds for an action's second or more
     /// binding with a gun, which the lists do not show.
     #[serde(skip)]
     pub also: bool,
+    /// Its label is the combat mode's own (`PadSet::names`), shown everywhere
+    /// as it is.
+    pub renamed: bool,
 }
 
 /// An item in an open container: a stack of what is alike (as KOTOR's
@@ -991,6 +994,9 @@ pub struct HudView {
     /// up to the last one its bindings reach (eight by default), those it
     /// does not reach among them marked so (`BarSlot::unreached`).
     pub bar: Vec<BarSlot>,
+    /// The slots stand in a row on a controller too: a remote droid's three,
+    /// on no face buttons, are no cross.
+    pub row: bool,
     /// How far a controller's two sets of slots are through swapping
     /// (`screens::hud::two_sets`), eased: 0 at rest, the main set (slots 1
     /// to 4) whole; 1 swapped, the second set (5 to 8) whole.
@@ -1112,6 +1118,9 @@ pub struct TargetView {
     pub poisoned: bool,
     pub actions: Vec<TargetAction>,
     pub selected: usize,
+    /// The keyboard picks among the actions, as a pad does, so the chosen one
+    /// stays lit in KOTOR's own HUD too.
+    pub by_keys: bool,
     pub busy: bool,
     pub progress: Option<f32>,
     /// Where the target's menu point is on the screen (`TargetPoint`), for
@@ -1132,6 +1141,9 @@ pub struct TargetView {
     /// plays and the target offers more than one action, and the block
     /// draws them beside its slots (`screens::hud::cycle_badges`).
     pub cycle: Option<[String; 2]>,
+    /// The pad's button that uses each action at once, as a texture, where
+    /// one does while a pad plays: drawn at the top of its slot.
+    pub direct: Vec<Option<String>>,
     /// True while Classic KOTOR's 3-column hostile-creature combat menu is
     /// active for this target (so hostile mines/placeables still route clicks
     /// through `Click::TargetAction` for Disable/Recover/Bash).
@@ -1923,6 +1935,125 @@ pub struct CombatModeView {
     pub title: String,
 }
 
+/// A set of controls the controller menu shows on a page of its own: the
+/// game's own controls but those it leaves out, and the controls of its
+/// own mods. Jedi Academy's (Advanced's too) leaves none out and has no
+/// mods of its own; Classic leaves out what it turns off; a mod's own
+/// (`[controls]`) what it names.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PadSet {
+    /// `ja`, or the mod's id.
+    pub id: String,
+    /// Its name on the menu's switch.
+    pub name: String,
+    /// The settings' names of the actions it leaves out: the game's own
+    /// (`pad.jump`) and mods' (`modpad.<mod>.<input>`).
+    pub off: Vec<String>,
+    /// It leaves out every one of the game's own actions.
+    pub all_off: bool,
+    /// Whether its buttons may differ with a gun, where it says so: with
+    /// `false` no "Guns" binding acts or shows
+    /// (`game::settings::Settings::pads`); with `true` their switch always
+    /// shows (`control_sets::guns`).
+    pub guns: Option<bool>,
+    /// The game's own actions, by their settings' names, that do nothing in play
+    /// while it is in use, with a button or a key: what a mod's combat mode
+    /// leaves out (`game::settings::Settings::played_pads`).
+    pub stops: Vec<String>,
+    /// Nor does the left stick walk.
+    pub still: bool,
+    /// What it calls the game's own actions, by their settings' names
+    /// (`game::settings::Settings::renamed`).
+    pub names: Vec<(String, String)>,
+    /// What it calls "Any weapon" and "Guns", each empty where it does not
+    /// (`control_sets::weapon_words`).
+    pub weapons: [String; 2],
+    /// The shorter wordings of any name it shows, by the name in full, the
+    /// longest first (`control_sets::forms`): each place shows the longest it
+    /// has room for.
+    pub shorter: Vec<(String, Vec<String>)>,
+    /// It has bindings, presets and Custom bindings of its own
+    /// (`game::settings::Settings::switch_pad_set`): Jedi Academy's and each
+    /// combat mode's, which can be in force. A mod's set that is no mode's
+    /// never is, so the game's own controls on its page are those in use.
+    pub binds: bool,
+    /// The mods whose controls are shown on its page alone.
+    pub mods: Vec<String>,
+    /// What it binds by default that Jedi Academy's does not, by the actions'
+    /// names, each with its chord: its Default preset has them, and it starts
+    /// with them (`game::settings::Settings::switch_pad_set`).
+    pub defaults: Vec<(String, String)>,
+    /// The actions among them that Old Controls has on that chord too, whatever
+    /// it had: what the mode needs, or whose button then it has now.
+    pub always: Vec<String>,
+    /// Its own controls' buttons that Old Controls has otherwise than by
+    /// default, by their settings' names: those they had before the update.
+    pub old: Vec<(String, String)>,
+    /// Its own controls with their default buttons, by their settings' names,
+    /// so that one put back on its default is as it was.
+    pub own: Vec<(String, String)>,
+    /// Its own controls whose button, held, lets those of `pick_steps` (up and
+    /// down) choose what they use, by their settings' names.
+    pub picks: Vec<String>,
+    pub pick_steps: [String; 2],
+    /// What its Default preset is for, the longest wording first; where empty,
+    /// the menu says it is the mode's default.
+    pub about: Vec<String>,
+    /// Its built-in presets besides Default, as Jedi Academy has LT Block.
+    pub presets: Vec<SetPreset>,
+    /// The sections its controls are listed in besides the game's own
+    /// (`key_mapping::grouped`): each heading with its controls, by their
+    /// settings' names or the set's own inputs' ids, in the order listed.
+    pub sections: Vec<(String, Vec<String>)>,
+    /// What the mode does with a button that is no action's binding, as lines
+    /// of the Layout tab's callouts.
+    pub notes: Vec<PadNote>,
+    /// What it makes of the keyboard's and the mouse's bindings.
+    pub keys: KeySet,
+}
+
+/// A built-in preset of a set of controls (`PadSet::presets`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SetPreset {
+    /// The name it is shown by.
+    pub title: String,
+    /// What it is for, the longest wording first.
+    pub about: Vec<String>,
+    /// What it binds otherwise than the set's Default: the game's actions by
+    /// their names, and the set's own controls by their settings' names.
+    pub binds: Vec<(String, String)>,
+}
+
+/// What a set of controls makes of the keyboard's and the mouse's bindings
+/// (`PadSet::keys`), as Mouse and Keyboard shows them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeySet {
+    /// The settings' names of the actions a key does nothing for.
+    pub off: Vec<String>,
+    /// The keys it has by default that Jedi Academy's does not, by the
+    /// actions' names.
+    pub defaults: Vec<(String, String)>,
+    /// The actions that do something else there, each with what it does
+    /// (Strafe left turns the camera).
+    pub named: Vec<(String, String)>,
+}
+
+/// A line of a callout for what a mode does with a button besides what is
+/// bound there (`PadSet::notes`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PadNote {
+    /// The button (`RightThumb`), or an action (`PAD_NOTE_ACTION` and its
+    /// name) for the button that action is on.
+    pub on: String,
+    /// The line, `{with}` the chord modifier's name.
+    pub words: String,
+    /// It is on the chord modifier: shown only while that is bound.
+    pub chorded: bool,
+}
+
+/// The start of a note's action (`PadNote::on`).
+pub const PAD_NOTE_ACTION: &str = "pad.";
+
 /// One mod's `[settings.<key>]` options.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModSettingsView {
@@ -1973,17 +2104,16 @@ impl Default for ModSettingKind {
 /// How a save on the controller menu went (`ViewModel::pad_saved`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PadSaved {
-    /// A custom preset's edits into it.
+    /// The bindings in use back into the custom preset they came from.
     To,
-    /// A built-in preset's edits, or bindings of no preset, into an empty
+    /// The bindings in use, from a built-in preset or none, into an empty
     /// slot.
     As,
-    /// A custom preset's edits into an empty slot (Save as new).
+    /// The bindings in use, from a custom preset, into an empty slot (Save
+    /// as new).
     New,
     /// Into a slot that held a preset, over it (the save box).
     Over,
-    /// Mouse and Keyboard's bindings and mouse settings, by its Save.
-    Keys,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2033,6 +2163,17 @@ pub struct ViewModel {
     /// The pad's bindings (`key` a chord's name, `LB+South`; empty unbound),
     /// on the key mapping's controller tab.
     pub pad_keys: Vec<KeyRow>,
+    /// The sets of controls the controller menu can show (`PadSet`): Jedi
+    /// Academy's first, then each combat mode's and each mod's own
+    /// (`[controls]`). Empty while the game knows none.
+    pub pad_sets: Vec<PadSet>,
+    /// The set in force (`PadSet::id`): the combat mode's on, else Jedi
+    /// Academy's.
+    pub pad_set: String,
+    /// The set the controller menu shows, picked on its switch
+    /// (`key_mapping::PAD_SET_VIEW`); empty for the one in force. The menu opening
+    /// forgets it.
+    pub pad_set_view: String,
     /// Each pad button's name as the pad played with last names it
     /// (`South` as `A` or `Cross`), and that pad's kind as its icons are
     /// named (`xbox`, `playstation`, `ps4`, `nintendo`, `deck`, `steam`;
@@ -2067,20 +2208,18 @@ pub struct ViewModel {
     /// The rows of each custom preset the player saved, in order: the
     /// first is Custom #1 (`key_mapping::custom_name`).
     pub pad_customs: Vec<Vec<KeyRow>>,
+    /// The Custom bindings kept aside, with the preset they come from: the
+    /// bindings that matched no preset when another was applied, which
+    /// the Layout tab lists first to apply again (`pad_presets::Page::Yours`).
+    pub pad_yours: Option<(String, Vec<KeyRow>)>,
     /// The name the player gave each custom preset's slot, in order, empty
-    /// where it has none and is shown by its slot's name ("Custom #2",
+    /// where it has none and is shown by its slot's name ("Preset #2",
     /// `key_mapping::custom_title`).
     pub pad_custom_names: Vec<String>,
     /// The controller's bindings match no preset and are not as they were
-    /// when the controller menu opened, or were last saved or applied: the
-    /// menu asks whether to save them before they are lost
-    /// (`screens::pad_unsaved`).
+    /// when the controller menu opened, or were last saved or applied: they
+    /// were changed in this visit and are saved in no preset.
     pub pad_unsaved: bool,
-    /// The Layout tab's edits not yet saved (`key_mapping::PAD_PRESET_EDIT`):
-    /// the preset edited, by its settings name, and the rows `pad_keys`
-    /// would hold with its bindings and the edits. Neither the preset nor
-    /// the bindings in use have them until they are saved.
-    pub pad_pending: Option<(String, Vec<KeyRow>)>,
     /// The preset whose page the Layout tab shows (`key_mapping::PAD_PAGE`),
     /// by its settings name, which the Bindings tab shows too: empty while
     /// the Layout tab has not been stepped this visit, or shows an empty
@@ -2090,18 +2229,13 @@ pub struct ViewModel {
     /// (each tab notes a new one, `pad_presets::SavedNote`), how it saved
     /// and the custom preset it saved into (`custom_1`).
     pub pad_saved: Option<(u32, PadSaved, String)>,
-    /// The custom presets the Layout tab's edits were saved into while the
-    /// controller menu is open that the bindings in use did not take, by
-    /// their settings names, the last saved last. One applied since is not
-    /// among them (`screens::pad_unsaved`).
-    pub pad_unapplied: Vec<String>,
-    /// The bindings screens show the "With guns" bindings (`key_mapping::
-    /// GUN_VIEW`): the switch `[ All weapons | With guns ]` on the Layout
+    /// The bindings screens show the "Guns" bindings (`key_mapping::
+    /// GUN_VIEW`): the switch `[ Any weapon | Guns ]` on the Layout
     /// tab's picker, the Bindings list and Mouse and Keyboard's list.
     pub gun_view: bool,
-    /// This is a copy of the view with every binding row's "With guns"
+    /// This is a copy of the view with every binding row's "Guns"
     /// binding in its place (`key_mapping::gun_vm`): the screens edit the
-    /// "With guns" settings through it. Never set by the game.
+    /// "Guns" settings through it. Never set by the game.
     #[serde(skip)]
     pub gun_layer: bool,
     /// The player plays with a pad (last touched it, not a key or the

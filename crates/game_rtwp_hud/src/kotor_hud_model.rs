@@ -32,7 +32,7 @@ use ui::draw::Textures;
 use ui::skin::Source;
 use ui::vm::{BarSlot, TargetAction};
 
-const MENU_USED: &str = "menu_used";
+pub const MENU_USED: &str = "menu_used";
 const TARGET_SLOT_KEYS: [&str; 3] = ["target_slot0", "target_slot1", "target_slot2"];
 const ACTION_SLOT_KEYS: [&str; 6] = [
     "action_slot0",
@@ -125,6 +125,16 @@ pub struct KotorHudModel {
     /// True while the gamepad modifier (`LB`) is held so the personal action
     /// bar shows which slot is highlighted for D-pad navigation and confirm.
     pub bar_nav_active: bool,
+    /// What the keyboard last chose on, so that its choice stays lit: a key
+    /// has no `LB` to hold while it does. None once a pad or the mouse chooses.
+    pub by_keys: Option<ByKeys>,
+}
+
+/// Where the keyboard chooses (`KotorHudModel::by_keys`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByKeys {
+    TargetMenu,
+    ActionBar,
 }
 
 impl KotorHudModel {
@@ -436,6 +446,21 @@ impl KotorHudModel {
             send(MENU_USED, Vec::new());
         }
         if confirm && let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity) {
+            send(name, payload);
+        }
+    }
+
+    /// The action bar's slot of the medpacs, where it has one.
+    pub fn medpac_slot(&self) -> Option<usize> {
+        (self.layout.iter()).position(|slot| *slot == HudSlotKind::Medpacs)
+    }
+
+    /// Uses the selected entry of action bar slot `slot` at once, as its number
+    /// key does in the original games.
+    pub fn use_bar_slot(&self, slot: usize, own_entity: u32, mut send: impl FnMut(&str, Vec<u8>)) {
+        if self.active
+            && let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity)
+        {
             send(name, payload);
         }
     }

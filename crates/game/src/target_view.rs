@@ -2984,7 +2984,7 @@ fn target(
     };
     // A pad's buttons for choosing among more than one action, shown beside
     // the slots (the mouse wheel has no hint), with a gun in hand its
-    // "With guns" bindings (`pad::map_now`).
+    // "Guns" bindings (`pad::map_now`).
     let cycle = (choices.len() > 1 && !kotor_controls)
         .then(|| {
             let gun = gun.as_ref().is_some_and(|gun| gun.0);
@@ -3130,6 +3130,8 @@ fn target(
             .collect()
     };
     ui.vm.target = Some(TargetView {
+        direct: Vec::new(),
+        by_keys: false,
         name: shown_name(&name, Fill::party(snapshot)),
         hostile,
         hp,
@@ -3258,8 +3260,8 @@ pub(crate) struct InteractionGates {
     /// or KOTOR's camera rig zooms with it.
     pub held_off: bool,
     /// The power wheel is open: the mouse wheel steps it (`wheel_view`),
-    /// and only the interaction swaps turn them. On a controller those are
-    /// the wheel's own two there (`pad::WHEEL_ONLY`).
+    /// and only the interaction swaps turn them. On a controller the
+    /// wheel's own two do so there as well (`pad::WHEEL_ONLY`).
     pub wheel_open: bool,
 }
 

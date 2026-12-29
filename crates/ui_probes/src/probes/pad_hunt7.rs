@@ -243,7 +243,7 @@ pub(super) fn extras_placed() -> Vec<Check> {
 
 /// A picture in the words beside a row of the Bindings list has as much
 /// room after it as before it: the words after it dropped their leading
-/// space when drawn, so "(With guns: [LT] is Aim)" read "[LT]is Aim" at
+/// space when drawn, so "(Guns: [LT] is Aim)" read "[LT]is Aim" at
 /// 800x600. And an opening bracket closes up to a picture after it, as a
 /// closing one does: "( [RS] is Pistol grip)".
 pub(super) fn aside_room_even() -> Vec<Check> {
@@ -264,7 +264,7 @@ pub(super) fn aside_room_even() -> Vec<Check> {
     let mark = crate::paint::BUTTON_MARK;
     let row = Row {
         text: b"Alt attack".to_vec(),
-        aside: vec![[b"(With guns: ".as_slice(), &[mark], b" is Aim)"].concat()],
+        aside: vec![[b"(Guns: ".as_slice(), &[mark], b" is Aim)"].concat()],
         aside_buttons: vec![picture.to_string()],
         commas: true,
         ..Row::default()
@@ -379,7 +379,7 @@ pub(super) fn set_none_words() -> Vec<Check> {
     )]
 }
 
-/// A click on a side of the "All weapons | With guns" switch chooses that
+/// A click on a side of the "Any weapon | Guns" switch chooses that
 /// side, and on the side chosen already does nothing: it flipped the
 /// switch to the other. On the Bindings list, in both views.
 pub(super) fn switch_side_clicks() -> Vec<Check> {
@@ -469,7 +469,7 @@ pub(super) fn switch_side_clicks() -> Vec<Check> {
             };
             ok &= set == want;
             seen.push(format!("gun {gun}, {side} at {x}: {set:?}"));
-            // "With guns" alone, no room for "All weapons |": no side to
+            // "Guns" alone, no room for "Any weapon |": no side to
             // choose, the click the row's (it switches, as X).
             if gun && side == "guns" {
                 let alone = crate::paint::Row {
@@ -488,61 +488,6 @@ pub(super) fn switch_side_clicks() -> Vec<Check> {
     }
     vec![check(
         "pad_switch_side_clicks",
-        verdict(ok, seen.join("; ")),
-    )]
-}
-
-/// A built-in preset's modified page said what the preset does as it
-/// ships ("Hold LB to block" with the chord modifier moved to the D-pad's
-/// right), with a dim line under it saying so, which took room on every
-/// page. The modified page now says it changed and how to keep it
-/// (`MODIFIED_DESC`) in place of the description, with no line; the
-/// preset's own page keeps its description, and the drawing stands at
-/// one height on both.
-pub(super) fn shipped_description_noted() -> Vec<Check> {
-    use super::pad_presets::rows;
-    let mut assets = Fake::new();
-    if let Err(why) = layouts(&mut assets) {
-        return vec![check("pad_modified_description", Err(why))];
-    }
-    let mut base = view("default");
-    base.pad_names
-        .push(("DPadRight".into(), "D-pad right".into()));
-    let mut moved = base.clone();
-    moved.pad_keys = rows(&[("modifier", "DPadRight")]);
-    moved.pad_preset = String::new();
-    moved.pad_matched = Vec::new();
-    moved.pad_base = "default".into();
-    let mut own = base.clone();
-    own.pad_matched = vec!["default".into()];
-    let mut seen = Vec::new();
-    let mut shown = Vec::new();
-    for vm in [&moved, &own] {
-        let mut stack = Stack::new(crate::screens::open);
-        stack.mark_controls();
-        stack.open(pad_presets::NAME, vm);
-        stack.step(&mut assets, vm, &keys(&[]));
-        stack.step(&mut assets, vm, &keys(&[]));
-        let described = super::pad_presets::words(&stack, "LBL_DESC", vm);
-        let line = stack.control_of("LBL_DESC_NOTE").is_some();
-        let drawing = stack
-            .control_of("PAD_DIAGRAM")
-            .map(|control| control.extent.top);
-        seen.push(format!(
-            "{described:?}, line {line}, drawing at {drawing:?}"
-        ));
-        shown.push((described, line, drawing));
-    }
-    let modified = crate::screens::pad_presets::MODIFIED_DESC;
-    let ok = shown.iter().all(|(_, line, _)| !line)
-        && shown[0].0 == modified
-        && shown[1].0.contains("Hold LB to block")
-        && shown[1]
-            .0
-            .contains("Hold LB + RB to use action bar slots 5-8")
-        && shown[0].2 == shown[1].2;
-    vec![check(
-        "pad_modified_description",
         verdict(ok, seen.join("; ")),
     )]
 }
@@ -591,7 +536,7 @@ pub(super) fn bound_apart_lit() -> Vec<Check> {
 /// alike (with Crouch alone on B): Swap "Jump moves to B. Crouch moves to
 /// A."; Replace, where B is Crouch's only button, "Crouch will have no
 /// button. Hold A to replace anyway."; Replace where Crouch keeps another
-/// button, on Jump's box "Jump's A becomes B. Crouch loses B." and on the
+/// button, on Jump's box "Jump moves from A to B. Crouch loses B." and on the
 /// `+` "Jump is added to B. Crouch loses B."; at the cap a box's Replace
 /// is had as any (it adds no button), and only one more is greyed ("Jump
 /// already has 3 buttons."). Both answers read "Swap" and "Replace".
@@ -676,7 +621,7 @@ pub(super) fn ask_result_lines() -> Vec<Check> {
             row.more = vec!["DPadUp".into(), "DPadLeft".into()];
         }
     });
-    let swap_full = "Jump's South becomes East. Crouch (hold) moves to South.";
+    let swap_full = "Jump moves from South to East. Crouch (hold) moves to South.";
     let cases = [
         ("bindings box", bindings(&plain, At::Box(0))),
         ("picker", picked(&plain)),
@@ -708,13 +653,13 @@ pub(super) fn ask_result_lines() -> Vec<Check> {
         && is(1, [asked, swap, hold])
         && is(2, [
             asked,
-            "Jump moves to East. Crouch (hold)'s East becomes South.",
-            "Jump's South becomes East. Crouch (hold) loses East.",
+            "Jump moves to East. Crouch (hold) moves from East to South.",
+            "Jump moves from South to East. Crouch (hold) loses East.",
         ])
         && is(3, [
             asked,
-            "Jump's South becomes East. Crouch (hold)'s East becomes South.",
-            "Jump's South becomes East. Crouch (hold) loses East.",
+            "Jump moves from South to East. Crouch (hold) moves from East to South.",
+            "Jump moves from South to East. Crouch (hold) loses East.",
         ])
         && is(4, [asked, swap_full, hold])
         && cases[5].1.as_ref().is_some_and(|(_, _, other, _)| {
@@ -728,4 +673,78 @@ pub(super) fn ask_result_lines() -> Vec<Check> {
         // flags, and still opens.
         && Ask::new("Crouch is already on B.\nJump already has 3 buttons.\n0N\n").is_some();
     vec![check("pad_ask_result_lines", verdict(ok, seen.join("; ")))]
+}
+
+/// The chord modifier moved to another button (LT here) renames it on
+/// every line of the Layout tab's drawing, for every controller type and
+/// at a small and a large size: no line still says LB (the chord's lines,
+/// its holds, the action bar's second set, a gun's chord line, the item
+/// step's "LT + face button"), no words are cut short ("..."), and the
+/// drawing has no fault (`pad_diagram::faults`).
+pub(super) fn chord_renamed_everywhere() -> Vec<Check> {
+    use super::pad_presets::set_rows;
+    use crate::screens::pad_presets::callouts;
+    let base = view("default");
+    let mut rows = set_rows(&base.pad_keys);
+    let Some(modifier) = rows.iter_mut().find(|row| row.action == "modifier") else {
+        return vec![check(
+            "pad_chord_renamed_everywhere",
+            Err("no chord modifier row".into()),
+        )];
+    };
+    modifier.key = "LeftTrigger2".into();
+    // The item steps, which the sample bindings leave out, on the D-pad as
+    // they ship.
+    rows.push(super::pad_presets::row(
+        "previous_item",
+        "Previous item",
+        "DPadLeft",
+    ));
+    rows.push(super::pad_presets::row(
+        "next_item",
+        "Next item",
+        "DPadRight",
+    ));
+    let vm = crate::vm::ViewModel {
+        pad_keys: rows.clone(),
+        ..base.clone()
+    };
+    let drawn = callouts(&rows, &rows, &vm);
+    let mut wrong = Vec::new();
+    let mut face_line = 0;
+    for kind in crate::icons::Kind::ALL {
+        for (width, height) in [(617.0, 242.0), (1480.0, 525.0)] {
+            let rect = [92.0, 186.0, width, height];
+            let plan = pad_diagram::plan_kind(rect, &drawn, kind, &mut Capitals);
+            if let Err(why) = pad_diagram::faults(&plan, rect) {
+                wrong.push(format!("{kind:?} {width}: {why}"));
+            }
+            for label in &plan.labels {
+                for (_, pieces) in &label.lines {
+                    let words: Vec<u8> = (pieces.iter())
+                        .flat_map(|piece| piece.words.iter().copied())
+                        .collect();
+                    let words = fmt_odyssey::code_page(&words);
+                    let stale = words
+                        .split(|letter: char| !letter.is_ascii_alphanumeric())
+                        .any(|word| word == "LB");
+                    if stale || words.contains("...") {
+                        wrong.push(format!("{kind:?} {width}: {words}"));
+                    }
+                    if words.starts_with("LT + face button: ") {
+                        face_line += 1;
+                    } else if words.contains("face button") {
+                        wrong.push(format!("{kind:?} {width}: {words}"));
+                    }
+                }
+            }
+        }
+    }
+    vec![check(
+        "pad_chord_renamed_everywhere",
+        verdict(
+            wrong.is_empty() && face_line > 0,
+            format!("{face_line} item step lines named LT; wrong: {wrong:?}"),
+        ),
+    )]
 }

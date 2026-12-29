@@ -187,6 +187,10 @@ impl Screen for Restore {
 }
 
 impl Screen for Message {
+    fn still(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> ScreenId {
         ScreenId("message")
     }

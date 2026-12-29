@@ -404,16 +404,26 @@ impl ClassicMode {
     }
 }
 
-/// The 12 simulation actions and 3 client-side view inputs of Classic KOTOR
-/// combat, with their default keyboard and gamepad bindings.
+/// The 12 simulation actions of Classic KOTOR combat and its client-side view
+/// inputs, with their default keyboard and gamepad bindings: the original
+/// games' keys, which are the keyboard's alone (`key_`), and the target menu
+/// and the action bar, on both.
 fn classic_inputs() -> Vec<ModeInputSpec> {
     use combat_rtwp_types::{tag, view_tag};
+    let key = |id: &str, name: &str, tag, key: &str| {
+        ModeInputSpec::view(id, name, tag).with_default_key(key)
+    };
+    let both = |id: &str, name: &str, tag, button: &str, key: &str| {
+        ModeInputSpec::view(id, name, tag)
+            .with_default_gamepad(button)
+            .with_default_key(key)
+    };
     vec![
         ModeInputSpec::action("queue_push", "Queue Action", tag::QUEUE_PUSH),
-        ModeInputSpec::action("queue_cancel", "Cancel Queued Action", tag::QUEUE_CANCEL)
-            .with_default_key("Backspace"),
-        ModeInputSpec::action("queue_clear", "Clear Action Queue", tag::QUEUE_CLEAR)
-            .with_default_key("Delete")
+        ModeInputSpec::action("queue_cancel", "Cancel Action", tag::QUEUE_CANCEL)
+            .with_default_key("KeyY"),
+        ModeInputSpec::action("queue_clear", "Clear Queue", tag::QUEUE_CLEAR)
+            .with_default_key("KeyF")
             .with_default_gamepad("LB+B"),
         ModeInputSpec::action("click_move", "Move to Point", tag::CLICK_MOVE),
         ModeInputSpec::action("set_target", "Select Target", tag::SET_TARGET),
@@ -435,20 +445,169 @@ fn classic_inputs() -> Vec<ModeInputSpec> {
             tag::TARGET_CHANGED,
         ),
         ModeInputSpec::action("menu_used", "Menu Used Autopause Signal", tag::MENU_USED),
-        ModeInputSpec::view(
-            "pad_target_prev",
-            "Previous Combat Target",
-            view_tag::TARGET_PREV,
-        )
-        .with_default_gamepad("LT"),
-        ModeInputSpec::view(
-            "pad_target_next",
-            "Next Combat Target",
-            view_tag::TARGET_NEXT,
-        )
-        .with_default_gamepad("RT"),
-        ModeInputSpec::view("pad_cancel", "Cancel Front Queued Action", view_tag::CANCEL)
+        ModeInputSpec::view("pad_target_prev", "Previous Target", view_tag::TARGET_PREV)
+            .with_default_gamepad("LT"),
+        ModeInputSpec::view("pad_target_next", "Next Target", view_tag::TARGET_NEXT)
+            .with_default_gamepad("RT"),
+        ModeInputSpec::view("pad_cancel", "Cancel Action", view_tag::CANCEL)
             .with_default_gamepad("B"),
+        ModeInputSpec::view("use_medpac", "Use Medpac", view_tag::USE_MEDPAC)
+            .with_default_gamepad("LB+RB"),
+        ModeInputSpec::view("target_use", "Act on Target", view_tag::TARGET_USE)
+            .with_default_gamepad("A"),
+        both(
+            "target_up",
+            "Target Action Up",
+            view_tag::TARGET_UP,
+            "DPadUp",
+            "ArrowUp",
+        ),
+        both(
+            "target_down",
+            "Target Action Down",
+            view_tag::TARGET_DOWN,
+            "DPadDown",
+            "ArrowDown",
+        ),
+        both(
+            "target_left",
+            "Target Menu Left",
+            view_tag::TARGET_LEFT,
+            "DPadLeft",
+            "ArrowLeft",
+        ),
+        both(
+            "target_right",
+            "Target Menu Right",
+            view_tag::TARGET_RIGHT,
+            "DPadRight",
+            "ArrowRight",
+        ),
+        both(
+            "bar_use",
+            "Use Bar Item",
+            view_tag::BAR_USE,
+            "LB+A",
+            "Ctrl+KeyR",
+        ),
+        both(
+            "bar_up",
+            "Bar Item Up",
+            view_tag::BAR_UP,
+            "LB+DPadUp",
+            "Ctrl+ArrowUp",
+        ),
+        both(
+            "bar_down",
+            "Bar Item Down",
+            view_tag::BAR_DOWN,
+            "LB+DPadDown",
+            "Ctrl+ArrowDown",
+        ),
+        both(
+            "bar_left",
+            "Bar Slot Left",
+            view_tag::BAR_LEFT,
+            "LB+DPadLeft",
+            "Ctrl+ArrowLeft",
+        ),
+        both(
+            "bar_right",
+            "Bar Slot Right",
+            view_tag::BAR_RIGHT,
+            "LB+DPadRight",
+            "Ctrl+ArrowRight",
+        ),
+        key("key_pause", "Pause", view_tag::KEY_PAUSE, "Space"),
+        key(
+            "key_target_use",
+            "Act on Target",
+            view_tag::KEY_TARGET_USE,
+            "KeyR",
+        ),
+        key(
+            "key_target_1",
+            "Left Target Action (Attack)",
+            view_tag::KEY_TARGET_1,
+            "Digit1",
+        ),
+        key(
+            "key_target_2",
+            "Middle Target Action (Force Power)",
+            view_tag::KEY_TARGET_2,
+            "Digit2",
+        ),
+        key(
+            "key_target_3",
+            "Right Target Action (Grenade)",
+            view_tag::KEY_TARGET_3,
+            "Digit3",
+        ),
+        key(
+            "key_bar_1",
+            "Bar Slot 1 (Self Power)",
+            view_tag::KEY_BAR_1,
+            "Digit4",
+        ),
+        key(
+            "key_bar_2",
+            "Bar Slot 2 (Medpac)",
+            view_tag::KEY_BAR_2,
+            "Digit5",
+        ),
+        key(
+            "key_bar_3",
+            "Bar Slot 3 (Stim or Shield)",
+            view_tag::KEY_BAR_3,
+            "Digit6",
+        )
+        .named_in_tsl("Bar Slot 3 (Stim)"),
+        key(
+            "key_bar_4",
+            "Bar Slot 4 (Mine)",
+            view_tag::KEY_BAR_4,
+            "Digit7",
+        )
+        .named_in_tsl("Bar Slot 4 (Shield)"),
+        // KOTOR 2's bar has two slots more.
+        key(
+            "key_bar_5",
+            "Bar Slot 5 (Mine)",
+            view_tag::KEY_BAR_5,
+            "Digit8",
+        )
+        .tsl_only_defaults(),
+        key(
+            "key_bar_6",
+            "Bar Slot 6 (Form)",
+            view_tag::KEY_BAR_6,
+            "Digit9",
+        )
+        .tsl_only_defaults(),
+        key(
+            "key_target_prev",
+            "Previous Target",
+            view_tag::KEY_TARGET_PREV,
+            "KeyQ",
+        ),
+        key(
+            "key_target_next",
+            "Next Target",
+            view_tag::KEY_TARGET_NEXT,
+            "KeyE",
+        ),
+        key(
+            "key_strafe_left",
+            "Strafe Left",
+            view_tag::KEY_STRAFE_LEFT,
+            "KeyZ",
+        ),
+        key(
+            "key_strafe_right",
+            "Strafe Right",
+            view_tag::KEY_STRAFE_RIGHT,
+            "KeyC",
+        ),
     ]
 }
 

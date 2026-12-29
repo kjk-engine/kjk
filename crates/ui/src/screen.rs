@@ -34,7 +34,9 @@
 //! - The controls sound as K1's (`GuiSound`): a click clicks, the focus
 //!   or a list's cursor coming to a control enters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ops::{Deref, DerefMut};
+use std::sync::Mutex;
 
 use fmt_odyssey::gui::{Control, Gui, Kind, Rect};
 
@@ -52,6 +54,7 @@ use crate::paint::{
     ControlState, Hint, ListView, Painter, Palette, arrow_at, flow_cell_at, proto_height, row_tall,
     rows_that_fit,
 };
+use crate::rest::Rest;
 use crate::skin::Source;
 use crate::strings;
 use crate::vm::ViewModel;
@@ -85,6 +88,25 @@ pub trait Screen: Send + Sync {
     fn state(&self, _control: &Control, _vm: &ViewModel) -> ControlState {
         ControlState::default()
     }
+    /// Whether the stack keeps what `state` gives for the rest of the frame,
+    /// until the screen is changed (`Remembering`): for a screen whose rows take long
+    /// to make, as the stack asks for a list's about ten times a frame.
+    /// Such a screen changes nothing `state` shows where it answers none or
+    /// false to `reshapes`, `lists_anew`, `cursor_to`, `jump_to`, `focus_to` or
+    /// `reset_lists`, nor in `pointer` and `stick` while both are at rest.
+    fn keeps_states(&self) -> bool {
+        false
+    }
+    /// The pad's button just pressed, whose picture beside a box lights.
+    fn pushed(&self) -> Option<&crate::screens::section_filter::Pressed<&'static str>> {
+        None
+    }
+    /// Whether nothing of the screen moves by itself now but the focus's pulse:
+    /// no note runs out, nothing eases. While nothing happens the stack then
+    /// shows what it drew last (`rest`), and calls nothing of the screen.
+    fn still(&self) -> bool {
+        false
+    }
     /// How the list box `list` responds to pointer hover and clicks.
     fn list_mode(&self, _list: &str) -> ListMode {
         ListMode::Select
@@ -105,7 +127,7 @@ pub trait Screen: Send + Sync {
         false
     }
     /// A click on row `index`'s value words at its right end, on a row with
-    /// no boxes (`paint::on_value`: "With guns" on the gun switch), in place
+    /// no boxes (`paint::on_value`: "Guns" on the gun switch), in place
     /// of `row`. True when the screen took it.
     fn value(
         &mut self,
@@ -182,13 +204,6 @@ pub trait Screen: Send + Sync {
     fn tabs(&self) -> Vec<&'static str> {
         Vec::new()
     }
-    /// A bumper's tab step `by` (1 for RB, -1 for LB) that carries what
-    /// the cursor is on to the tab that way (`pad_menu::SHOW_LINKS`): the
-    /// intents that show it there, and the bumper's hint. None steps the
-    /// tabs as ever, where the page has them.
-    fn tab_carry(&self, _by: i32, _vm: &ViewModel) -> Option<(Vec<Intent>, &'static str)> {
-        None
-    }
     /// Whether it is under the menu bar, whose tabs the bumpers step.
     fn tab_bar(&self, _vm: &ViewModel) -> bool {
         false
@@ -200,7 +215,10 @@ pub trait Screen: Send + Sync {
     fn select_hint(&self, _focus: &str, _vm: &ViewModel) -> Option<String> {
         None
     }
-    /// Hints of the screen's own, before the others: each a button (its
+    /// Hints of the screen's own, after its face buttons' (A, X, Y) and
+    /// before Back, so that the bar reads A, X, Y, then the others, then
+    /// Back and the tabs, as a screen's own hints do (`pad_hints`): each a
+    /// button (its
     /// name in the settings, `Select`), what it does, and shorter words
     /// for that (`Hint::shorter`).
     fn more_hints(&self, _vm: &ViewModel) -> Vec<Hint> {
@@ -422,6 +440,12 @@ pub trait Screen: Send + Sync {
     fn takes_focus(&self, _tag: &str, _vm: &ViewModel) -> bool {
         true
     }
+    /// Whether moving the focus passes the control `tag` by, though the pointer
+    /// takes it: one a pad has a button for (the controller menu's tabs, by the
+    /// bumpers).
+    fn passed_by(&self, _tag: &str, _vm: &ViewModel) -> bool {
+        false
+    }
     /// Whether Up and Down go round at the ends of the screen's controls.
     /// When nothing takes the focus that way, Up on the top control moves
     /// the focus to the bottom one, and Down on the bottom control moves it
@@ -615,8 +639,82 @@ struct Hover {
     row: Option<(usize, usize)>,
 }
 
-struct Entry {
+/// A screen with what its controls' `state` gave this frame, by tag and place
+/// (`Screen::keeps_states`). Any use of the screen that may change it forgets
+/// them, and so does the frame's end.
+struct Remembering {
     screen: Box<dyn Screen>,
+    /// None outside a step, whose view model may be another.
+    states: Mutex<Option<HashMap<String, (Rect, ControlState)>>>,
+}
+
+impl Remembering {
+    /// Starts (`on`) or ends keeping them, with none kept.
+    fn keep(&mut self, on: bool) {
+        let states = (on && self.screen.keeps_states()).then(HashMap::new);
+        self.states = Mutex::new(states);
+    }
+
+    /// What `ask` takes from the screen: nothing taken (none, or false) is
+    /// nothing changed in it, and the states stay kept.
+    fn polled<T: Default + PartialEq>(&mut self, ask: impl FnOnce(&mut dyn Screen) -> T) -> T {
+        let told = ask(&mut *self.screen);
+        if told != T::default() {
+            self.forget();
+        }
+        told
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        let kept = || self.states.lock().ok();
+        if let Some((place, state)) = kept()
+            .as_ref()
+            .and_then(|states| states.as_ref()?.get(&control.tag))
+            && *place == control.extent
+        {
+            return state.clone();
+        }
+        let mut state = self.screen.state(control, vm);
+        if let Some(pushed) = self.screen.pushed() {
+            pushed.light(&mut state, vm);
+        }
+        if let Some(states) = kept().as_mut().and_then(|states| states.as_mut()) {
+            states.insert(control.tag.clone(), (control.extent, state.clone()));
+        }
+        state
+    }
+
+    /// `Screen::edit`: a control with no text to type in changes nothing.
+    fn edit(&mut self, tag: &str) -> Option<&mut EditBox> {
+        self.screen.edit(tag)?;
+        self.forget();
+        self.screen.edit(tag)
+    }
+
+    /// Forgets them: the screen changed.
+    fn forget(&mut self) {
+        if let Ok(Some(states)) = self.states.get_mut() {
+            states.clear();
+        }
+    }
+}
+
+impl Deref for Remembering {
+    type Target = dyn Screen;
+    fn deref(&self) -> &Self::Target {
+        &*self.screen
+    }
+}
+
+impl DerefMut for Remembering {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.forget();
+        &mut *self.screen
+    }
+}
+
+struct Entry {
+    screen: Remembering,
     gui: Option<Gui>,
     /// Where `gui` was read.
     source: Source,
@@ -806,6 +904,8 @@ pub struct Stack {
     /// The page the top screen arrives from, as drawn the frame its move
     /// began (`Move::Arrive`'s `from_page`).
     before: Option<DrawList>,
+    /// What the screens drew, while they are at rest.
+    rest: Rest,
 }
 
 const PULSE: f32 = 1.6;
@@ -1445,6 +1545,7 @@ impl Stack {
             motion: None,
             held: Vec::new(),
             before: None,
+            rest: Rest::default(),
         }
     }
 
@@ -1459,8 +1560,12 @@ impl Stack {
     }
 
     pub fn push(&mut self, screen: Box<dyn Screen>) {
+        self.rest.end();
         self.entries.push(Entry {
-            screen,
+            screen: Remembering {
+                screen,
+                states: Mutex::new(None),
+            },
             gui: None,
             source: Source::Campaign,
             loaded: (String::new(), None),
@@ -1485,11 +1590,13 @@ impl Stack {
     }
 
     pub fn pop(&mut self) {
+        self.rest.end();
         self.entries.pop();
         self.forget_if_closed();
     }
 
     pub fn clear(&mut self) {
+        self.rest.end();
         self.entries.clear();
         self.forget_if_closed();
     }
@@ -1915,7 +2022,11 @@ impl Stack {
 
     /// The focus's alpha now.
     pub fn pulse(&self) -> f32 {
-        let phase = (self.clock % PULSE) / PULSE;
+        Stack::pulse_at(self.clock)
+    }
+
+    fn pulse_at(clock: f32) -> f32 {
+        let phase = (clock % PULSE) / PULSE;
         let rise = if phase < 0.5 {
             phase * 2.0
         } else {
@@ -1939,7 +2050,11 @@ impl Stack {
     /// A pulsing border's alpha now (`ControlState::pulsing`): KOTOR's, 1
     /// down to 0.4 and back up, 0.75 s each way.
     pub fn pulsing(&self) -> f32 {
-        let phase = (self.clock % (2.0 * PULSING_HALF)) / PULSING_HALF;
+        Stack::pulsing_at(self.clock)
+    }
+
+    fn pulsing_at(clock: f32) -> f32 {
+        let phase = (clock % (2.0 * PULSING_HALF)) / PULSING_HALF;
         let fall = if phase < 1.0 { phase } else { 2.0 - phase };
         1.0 - (1.0 - PULSING_LOW) * fall
     }
@@ -2023,7 +2138,7 @@ impl Stack {
                 entry.lists.clear();
                 entry.loaded = wanted;
             }
-            if entry.gui.is_some() && entry.screen.reshapes() {
+            if entry.gui.is_some() && entry.screen.polled(|screen| screen.reshapes()) {
                 // The controls are new, so the screen's first focus is
                 // taken again (it may not have been there before), unless
                 // the screen keeps it.
@@ -2102,7 +2217,7 @@ impl Stack {
                 None => (1.0, 1.0),
             };
             if let Some((gui, read)) = entry.take_shown() {
-                if entry.screen.lists_anew() {
+                if entry.screen.polled(|screen| screen.lists_anew()) {
                     entry.lists.clear();
                 }
                 entry.sync_lists(&gui, vm);
@@ -2131,6 +2246,7 @@ impl Stack {
                 entry.gui = None;
                 entry.stretched = None;
             }
+            self.rest.end();
         }
         let window = input.window;
         let small = vm
@@ -2141,11 +2257,71 @@ impl Stack {
         let text_scale = TextScale::of(&vm.settings);
         let sizing = Sizing::physical(window, input.scale_factor, scale, small, text_scale);
         let before = assets.sizing();
+        let from = self.quiet(input).then(|| crate::rest::From {
+            input: UiInput {
+                dt: 0.0,
+                ..input.clone()
+            },
+            sizing,
+            palette: self.palette,
+            veiled: self.veil_world,
+            generation: assets.generation(),
+            vm,
+        });
+        let pulses = |clock: f32| [Stack::pulse_at(clock), Stack::pulsing_at(clock)];
+        if let Some(layers) =
+            (from.as_ref()).and_then(|from| self.rest.layers(from, pulses(self.clock + input.dt)))
+        {
+            self.clock += input.dt;
+            assets.set_sizing(before.outside(sizing));
+            return Frame {
+                layers,
+                ..Frame::default()
+            };
+        }
+        for entry in &mut self.entries {
+            entry.screen.keep(true);
+        }
         let frame = sized(assets, sizing, |assets| self.step_at(assets, vm, input));
+        for entry in &mut self.entries {
+            entry.screen.keep(false);
+        }
+        // Nothing asked for, moved or refused, and no timer started meanwhile.
+        match from {
+            Some(from)
+                if self.quiet(input)
+                    && frame.over.is_none()
+                    && frame.intents.is_empty()
+                    && frame.sounds.is_empty()
+                    && frame.refusals.is_empty() =>
+            {
+                self.rest.note(&from, &frame.layers, pulses(self.clock));
+            }
+            _ => self.rest.end(),
+        }
         // The font letter and the text scale stay for what is drawn outside
         // the stack.
         assets.set_sizing(before.outside(sizing));
         frame
+    }
+
+    /// Whether the last frame shown was one drawn before (`rest`).
+    pub fn resting(&self) -> bool {
+        self.rest.found()
+    }
+
+    /// Whether nothing happens to the screens this frame: no input, nothing
+    /// asked for or due, no text typed, and nothing moving (`Screen::still`).
+    fn quiet(&mut self, input: &UiInput) -> bool {
+        !input.acts()
+            && self.presses.is_empty()
+            && self.row_clicks.is_empty()
+            && self.later.is_empty()
+            && self.held.is_empty()
+            && self.motion.is_none()
+            && !self.typing()
+            && (self.entries.last())
+                .is_some_and(|entry| entry.screen.still() && entry.screen.held().is_none())
     }
 
     fn step_at(&mut self, assets: &mut dyn Assets, vm: &ViewModel, input: &UiInput) -> Frame {
@@ -2186,14 +2362,23 @@ impl Stack {
             entry.clock = self.clock;
             entry.regrow();
             let moving = entry.screen.motion();
+            let before = intents.len();
             entry
                 .screen
                 .advance(input.dt.min(MOTION_STEP), &mut intents);
+            // A screen that opens another by itself (the box that names a preset
+            // just saved) takes none of the frame's input: it was not meant for
+            // the one opening, and must not open a second beside it.
+            let opens = intents[before..].iter().any(Intent::moves);
             // A screen that its move closes this frame takes none of its
             // input. Keys kept during the move back to the screen under it
             // are then that screen's.
             let closing = moving.filter(|motion| motion.kind.closes());
             match entry.screen.motion().or(closing) {
+                None if opens => {
+                    self.presses.clear();
+                    self.row_clicks.clear();
+                }
                 Some(motion) => {
                     if motion.kind != Move::ToPlay {
                         self.held.extend(input.keys.iter().cloned());
@@ -2403,7 +2588,7 @@ impl Stack {
             if at + 1 == count
                 && let (Some(gui), Some(size)) = (entry.shown(), size)
                 && let hints = entry.foot_hints(gui, vm, &painter)
-                && !hints.is_empty()
+                && (!hints.is_empty() || entry.screen.hint_note().is_some())
             {
                 let tint = hint_tint(gui);
                 let reach = if barred.is_some() || entry.dock.is_some() {
@@ -2616,12 +2801,14 @@ impl Entry {
     }
 
     /// Whether `tag` is one of the menu bar's tabs over an in-game page
-    /// (`tabs::TABS`). The pad and the keys never step to them, and the
+    /// (`tabs::TABS`), or one its screen has moving pass by
+    /// (`Screen::passed_by`). The pad and the keys never step to them, and the
     /// focus never starts on one: the bumpers turn the pages. The mouse
     /// still clicks them.
     fn bar_tab(&self, tag: &str, vm: &ViewModel) -> bool {
-        self.screen.tab_bar(vm)
-            && (crate::screens::tabs::TABS.iter()).any(|(button, _, _)| *button == tag)
+        self.screen.passed_by(tag, vm)
+            || (self.screen.tab_bar(vm)
+                && (crate::screens::tabs::TABS.iter()).any(|(button, _, _)| *button == tag))
     }
 
     fn active_tag(&self) -> Option<&str> {
@@ -2659,12 +2846,12 @@ impl Entry {
         let Some((gui, read)) = self.take_shown() else {
             return presses.len();
         };
-        if self.screen.lists_anew() {
+        if self.screen.polled(|screen| screen.lists_anew()) {
             self.lists.clear();
         }
         self.sync_lists(&gui, vm);
         self.normalize_list_cursors(&gui, vm);
-        if let Some((tag, row)) = self.screen.cursor_to(vm)
+        if let Some((tag, row)) = self.screen.polled(|screen| screen.cursor_to(vm))
             && let Some((count, shown)) = self.rows(&gui, vm, tag)
             && row < count
             && !self.is_section(&gui, vm, tag, row)
@@ -2681,7 +2868,7 @@ impl Entry {
                 self.screen.select(tag, row, vm);
             }
         }
-        if let Some((tag, first, row)) = self.screen.jump_to(vm)
+        if let Some((tag, first, row)) = self.screen.polled(|screen| screen.jump_to(vm))
             && let Some((count, shown)) = self.rows(&gui, vm, tag)
             && row < count
         {
@@ -2702,7 +2889,7 @@ impl Entry {
         let before = self.active_tag().map(str::to_string);
         let before_focus = self.focus.clone();
         let before_instant = self.instant_row(&gui);
-        if let Some(tag) = self.screen.focus_to(vm)
+        if let Some(tag) = self.screen.polled(|screen| screen.focus_to(vm))
             && gui.find(&tag).is_some()
         {
             self.touched = true;
@@ -2764,7 +2951,7 @@ impl Entry {
                 }
             }
         }
-        if self.screen.lists_anew() {
+        if self.screen.polled(|screen| screen.lists_anew()) {
             self.lists.clear();
         }
         self.sync_lists(&gui, vm);
@@ -2837,8 +3024,13 @@ impl Entry {
             held: input.held,
             notches,
         };
-        self.screen.pointer(pointer, vm, out);
-        self.screen.stick(input.turn, input.dt, vm);
+        // A pointer and a stick at rest change nothing.
+        let told = out.len();
+        self.screen.polled(|screen| {
+            screen.pointer(pointer, vm, out);
+            screen.stick(input.turn, input.dt, vm);
+            input.acts() || notches != 0.0 || out.len() != told
+        });
         // A right click, a middle click or a Ctrl+click on a list's row is
         // the row's own (a save bookmarked, renamed or picked), where the
         // screen takes it.
@@ -2928,7 +3120,7 @@ impl Entry {
         }
         for key in &input.keys {
             if self.screen.key(*key, vm, out) {
-                if self.screen.reset_lists() {
+                if self.screen.polled(|screen| screen.reset_lists()) {
                     self.lists.clear();
                 }
                 continue;
@@ -2999,16 +3191,9 @@ impl Entry {
                 }
                 // The bumpers step the page's own tabs where no menu bar
                 // took them (`Tab`), the triggers always.
-                // A bumper may carry the cursor's item across instead
-                // (`Screen::tab_carry`).
                 Key::NextTab | Key::PrevTab => {
                     let by = if *key == Key::NextTab { 1 } else { -1 };
-                    if let Some((intents, _)) = self.screen.tab_carry(by, vm) {
-                        self.sound_click(gui, out);
-                        out.extend(intents);
-                    } else {
-                        self.step_tab(gui, vm, by, out);
-                    }
+                    self.step_tab(gui, vm, by, out);
                 }
                 Key::NextPage => self.step_tab(gui, vm, 1, out),
                 Key::PrevPage => self.step_tab(gui, vm, -1, out),
@@ -3175,12 +3360,12 @@ impl Entry {
                 self.hovered = None;
                 self.sound_click(gui, out);
                 self.activate(gui, vm, out);
-                if self.screen.reset_lists() {
+                if self.screen.polled(|screen| screen.reset_lists()) {
                     self.lists.clear();
                 }
             }
         }
-        if self.screen.reset_lists() {
+        if self.screen.polled(|screen| screen.reset_lists()) {
             self.lists.clear();
         }
         presses.len()
@@ -3238,18 +3423,7 @@ impl Entry {
             // A click that opens or closes a screen leaves no row under a
             // second click. Without this, two clicks at once on a row that
             // opens a box (the pad's X on a binding) open the box twice.
-            let moved = out[before..].iter().any(|intent| {
-                matches!(
-                    intent,
-                    Intent::Open(_)
-                        | Intent::OpenFor(..)
-                        | Intent::Swap(_)
-                        | Intent::SwapFor(..)
-                        | Intent::Close
-                        | Intent::CloseAll
-                )
-            });
-            if moved {
+            if out[before..].iter().any(Intent::moves) {
                 break;
             }
         }
@@ -3947,7 +4121,6 @@ impl Entry {
         if self.screen.takes_every_button() {
             return hints;
         }
-        hints.extend(self.screen.more_hints(vm));
         // What A does to the focus, with the focused button's shorter
         // words where it names it by its words.
         let select = || {
@@ -3959,7 +4132,7 @@ impl Entry {
                 .filter(|(words, _)| *words == named)
                 .map_or_else(Vec::new, |(_, shorter)| shorter);
             // Else the screen's own shorter words for it, as for its other
-            // hints ("Set under All weapons.", `pad_hint_shorter`).
+            // hints ("Set under Any weapon.", `pad_hint_shorter`).
             let shorter = if shorter.is_empty() {
                 self.screen.pad_hint_shorter(&named)
             } else {
@@ -4008,6 +4181,7 @@ impl Entry {
                 };
                 (strings::bytes(back), Vec::new())
             });
+        hints.extend(self.screen.more_hints(vm));
         hints.push(hint(&["East"], back));
         if let Some(words) = self
             .button(gui, vm, self.screen.accept(), ACCEPTS)
@@ -4048,29 +4222,7 @@ impl Entry {
                 (strings::bytes(strings::MENU), Vec::new()),
             ));
         }
-        // A bumper that carries the cursor's item to the next tab says
-        // so on its own (`Screen::tab_carry`). The other, which still steps
-        // the tabs, goes unhinted: the bar has no room for both at 800x600
-        // ("With guns" view), and the tabs show above.
-        let carry = |by: i32| {
-            (!bar)
-                .then(|| self.screen.tab_carry(by, vm))
-                .flatten()
-                .map(|(_, words)| words)
-        };
-        let carried = [
-            (&["LeftTrigger"] as &'static [&'static str], carry(-1)),
-            (&["RightTrigger"], carry(1)),
-        ];
-        let mut carries = false;
-        for (button, words) in carried {
-            if let Some(words) = words {
-                carries = true;
-                let shorter = self.screen.pad_hint_shorter(words.as_bytes());
-                hints.push(hint(button, (strings::bytes(words), shorter)));
-            }
-        }
-        if !carries && !self.screen.tabs().is_empty() {
+        if !self.screen.tabs().is_empty() {
             let pair: &[&'static str] = if bar {
                 &["LeftTrigger2", "RightTrigger2"]
             } else {
@@ -4421,6 +4573,7 @@ impl Entry {
             let typing = top && self.typing_tag().as_deref() == Some(control.tag.as_str());
             if let Some(edit) = self.screen.edit(&control.tag) {
                 state.empty = edit.text.is_empty();
+                state.look.tail = typing;
                 let mut text = edit.text.clone();
                 if typing && blink {
                     text.push(b'_');

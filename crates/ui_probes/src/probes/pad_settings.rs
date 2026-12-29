@@ -668,7 +668,8 @@ fn unbound_notice() -> Result<String, String> {
                 .or_else(|| state.list.map(|list| list.rows[0].text.clone()))
         })
         .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let want = "After the update, Next feat attack and Map have no button. Bind them in the Bindings list.";
+    let want =
+        "After the update, Next feat attack and Map have no button. Bind them on the Bindings tab.";
     expect(
         &format!("opened {both:?}, with none {none:?}, with an unknown {unknown:?}; labels {:?}; words {words:?}", unbound_labels(&listed)),
         both == [Intent::Open(LAYOUT), Intent::Open(UNBOUND_BOX), cleared.clone()]

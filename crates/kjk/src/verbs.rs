@@ -454,12 +454,13 @@ pub(crate) fn run(
                 steps,
             } => match menu.as_str() {
                 "graphics" => gui_monkey::monkey(&discover(), &game, first, seeds, steps),
+                "sizes" => gui_pad_monkey::layout_sizes(&discover(), &game),
                 other => match gui_pad_monkey::Menu::named(other) {
                     Some(menu) => {
                         gui_pad_monkey::monkey(&discover(), &game, menu, first, seeds, steps)
                     }
                     None => {
-                        eprintln!("{other}: use graphics, controller or keys");
+                        eprintln!("{other}: use graphics, controller, modes, keys or sizes");
                         std::process::ExitCode::from(2)
                     }
                 },
@@ -934,7 +935,7 @@ pub(crate) enum GuiVerb {
     Monkey {
         /// k1 or tsl
         game: String,
-        /// The menu: graphics, controller (the controller menu) or keys
+        /// The menu: graphics, controller (the controller menu), modes (it with Classic's controls too) or keys
         /// (Mouse and Keyboard)
         #[arg(long, default_value = "graphics")]
         menu: String,

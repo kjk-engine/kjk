@@ -66,7 +66,7 @@ pub(super) fn second_set_no_face() -> Vec<Check> {
     }
     let mut vm = view("default");
     vm.pad_keys = set_rows(&vm.pad_keys);
-    let mut entry = entry_of("Second set", &vm, &mut assets);
+    let mut entry = entry_of("Action bar second set", &vm, &mut assets);
     let opened = top(&entry);
     let says = message(&entry, &vm);
     let face = pressed(
@@ -91,7 +91,7 @@ pub(super) fn second_set_no_face() -> Vec<Check> {
         &mut assets,
     );
     let ok = opened == "key_entry"
-        && says.contains("they use its slots")
+        && says.contains("because they are slots 5 to 8")
         && face.is_empty()
         && waiting == "key_entry"
         && other.iter().any(|(key, value)| {
@@ -211,8 +211,8 @@ pub(super) fn boxes_chord_pictures() -> Vec<Check> {
     )]
 }
 
-/// The "With guns" view asks as All weapons does: a button another action
-/// has with a gun, pressed for an action's "With guns" binding, opened the
+/// The "Guns" view asks as Any weapon does: a button another action
+/// has with a gun, pressed for an action's "Guns" binding, opened the
 /// Swap/Replace question nowhere. The Bindings list bound it at once and
 /// took it from the other in silence (Crouch's gun "+" then RS left
 /// Pistol grip without RS), and the Layout tab's picker added it the same
@@ -345,22 +345,27 @@ pub(super) fn quit_menu_cancels() -> Vec<Check> {
     )]
 }
 
-/// A modified page (the bindings in use changed from Default's, or from
-/// Custom #1's, or edits not yet saved on Default's page) says it changed
-/// in place of its preset's description, Custom #1's in its own words, and
-/// the preset's own description is back on the very next frame once the
-/// change is gone: discarded or restored (the bindings match the preset
-/// again), saved over Custom #1 (they match it), or saved as a new custom
-/// preset (Custom #2, its page shown unmodified).
+/// The Custom bindings' page (the bindings in use changed from Default's,
+/// or from Preset #1's) says what they are based on and how many actions
+/// they change, and the preset's own description is back on the very next
+/// frame once the change is gone: restored (the bindings match the preset
+/// again), saved over Preset #1 (they match it), or saved as a new custom
+/// preset (Preset #2, its page shown).
 pub(super) fn modified_description_returns() -> Vec<Check> {
     use super::pad_presets::{rows, words};
-    use crate::screens::pad_presets::{MODIFIED_CUSTOM_DESC, MODIFIED_DESC};
+    use crate::screens::pad_presets::MODIFIED_DESC;
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
         return vec![check("pad_modified_description_returns", Err(why))];
     }
     let base = view("default");
-    let changed = rows(&[("stealth", "none")]);
+    let changed = rows(&[("jump", "none")]);
+    let said = |based: &str| {
+        MODIFIED_DESC
+            .replace("{based}", &format!("Based on {based}"))
+            .replace("{count}", "1 change")
+    };
+    let (from_default, from_custom) = (said("Default"), said("Preset #1"));
     let modified = |vm: &ViewModel, base_name: &str| {
         let mut vm = vm.clone();
         vm.pad_keys.clone_from(&changed);
@@ -384,8 +389,6 @@ pub(super) fn modified_description_returns() -> Vec<Check> {
     overwritten.pad_customs = vec![changed.clone()];
     overwritten.pad_preset = "custom_1".into();
     overwritten.pad_matched = vec!["custom_1".into()];
-    let mut pending = base.clone();
-    pending.pad_pending = Some(("default".into(), changed.clone()));
     let mut own = base.clone();
     own.pad_matched = vec!["default".into()];
     let default_words = crate::screens::pad_presets::described_for_probe(&base);
@@ -395,35 +398,28 @@ pub(super) fn modified_description_returns() -> Vec<Check> {
         (
             "restored",
             modified(&base, "default"),
-            MODIFIED_DESC,
-            own.clone(),
-            default_words.as_str(),
-        ),
-        (
-            "discarded",
-            pending,
-            MODIFIED_DESC,
+            from_default.as_str(),
             own,
             default_words.as_str(),
         ),
         (
             "overwritten",
             modified(&customs, "custom_1"),
-            MODIFIED_CUSTOM_DESC,
+            from_custom.as_str(),
             overwritten,
             saved_words,
         ),
         (
             "saved as new",
             modified(&customs, "custom_1"),
-            MODIFIED_CUSTOM_DESC,
+            from_custom.as_str(),
             saved_new,
             saved_words,
         ),
         (
             "custom restored",
             modified(&customs, "custom_1"),
-            MODIFIED_CUSTOM_DESC,
+            from_custom.as_str(),
             custom_own,
             saved_words,
         ),
@@ -446,5 +442,121 @@ pub(super) fn modified_description_returns() -> Vec<Check> {
     vec![check(
         "pad_modified_description_returns",
         verdict(ok, seen.join("; ")),
+    )]
+}
+
+/// The Bindings tab's shortcuts never take a button the entry is waiting
+/// for: View (the presets' dropdown), the left stick's click (Show on
+/// Layout), the right stick's click (the switch of sets of controls) and
+/// Y (the sections) pressed to bind, each as the game sends
+/// it (its key and its raw press in one frame, then its release), bind
+/// that button or ask about it, and leave the screen as it was: the
+/// Bindings tab on top, or the entry's question, with neither dropdown
+/// open and the Layout tab not shown.
+pub(super) fn shortcuts_bind() -> Vec<Check> {
+    use crate::input::Key;
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_shortcuts_bind", Err(why))];
+    }
+    let mut vm = view("default");
+    // Two sets of controls, so that the right stick's click has a switch
+    // to work.
+    vm.pad_sets = ["ja", "kjk.kotor.classic_rtwp"]
+        .map(|id| crate::vm::PadSet {
+            id: id.into(),
+            name: id.into(),
+            ..Default::default()
+        })
+        .to_vec();
+    vm.pad_set = "ja".into();
+    let mut seen = Vec::new();
+    let mut good = true;
+    for (button, key) in [
+        ("Select", Some(Key::Third)),
+        ("LeftThumb", None),
+        ("RightThumb", None),
+        ("North", Some(Key::Second)),
+    ] {
+        let mut entry = entry_of("Jump", &vm, &mut assets);
+        let opened = top(&entry).to_string();
+        let press = crate::input::UiInput {
+            raw: vec![format!("Pad:{button}")],
+            ..keys(&key.into_iter().collect::<Vec<_>>())
+        };
+        let mut made = set(&entry.step(&mut assets, &vm, &press).intents);
+        made.extend(pressed(
+            &mut entry,
+            &[&format!("Released:Pad:{button}")],
+            &vm,
+            &mut assets,
+        ));
+        made.extend(set(&entry.step(&mut assets, &vm, &keys(&[])).intents));
+        let after = top(&entry).to_string();
+        let open = |tag: &str| entry.state_of(tag, &vm).is_some_and(|state| !state.hidden);
+        let dropdowns = after == pad_menu::BINDINGS
+            && (open("LST_BIND_PRESETS") || open("LST_SECTIONS") || open("LST_PAD_SETS"));
+        let switched =
+            (made.iter()).any(|(key, _)| key == crate::screens::key_mapping::PAD_SET_VIEW);
+        let bound = made.iter().any(|(_, value)| value.contains(button));
+        let asked = after != pad_menu::BINDINGS && after != "key_entry";
+        let ok = opened == "key_entry"
+            && after != crate::screens::pad_presets::NAME
+            && !dropdowns
+            && !switched
+            && (bound || asked);
+        good &= ok;
+        seen.push(format!(
+            "{button}: from {opened} to {after}, dropdowns {dropdowns}, sets {made:?}"
+        ));
+    }
+    vec![check("pad_shortcuts_bind", verdict(good, seen.join("; ")))]
+}
+
+/// The question before a quick load by a tap (`options_in_game::QuickLoad`):
+/// No is under the cursor, so A twice, Back and Menu load nothing, and Yes
+/// loads the save it was opened for.
+pub(super) fn quick_load_asks() -> Vec<Check> {
+    use crate::input::Key;
+    use crate::intent::{Intent, SessionIntent};
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("quick_load_asks", Err(why))];
+    }
+    let vm = view("default");
+    let name = format!("{}:quick", crate::screens::options_in_game::LOAD_ASK);
+    let mut by = |key: Option<Key>| {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(&name, &vm);
+        stack.step(&mut assets, &vm, &keys(&[]));
+        let focus = stack.focused().map(str::to_string);
+        let intents = match key {
+            Some(key) => stack.step(&mut assets, &vm, &keys(&[key])).intents,
+            None => {
+                stack.press("BTN_OK");
+                stack.step(&mut assets, &vm, &keys(&[])).intents
+            }
+        };
+        let loads: Vec<Option<String>> = (intents.into_iter())
+            .filter_map(|intent| match intent {
+                Intent::Session(SessionIntent::Solo { save, .. }) => Some(save),
+                _ => None,
+            })
+            .collect();
+        (focus, loads, stack.is_open())
+    };
+    let kept: Vec<_> = [Key::Activate, Key::Back, Key::Accept]
+        .into_iter()
+        .map(|key| by(Some(key)))
+        .collect();
+    let yes = by(None);
+    vec![check(
+        "quick_load_asks",
+        verdict(
+            kept.iter().all(|(focus, loads, open)| {
+                focus.as_deref() == Some("BTN_CANCEL") && loads.is_empty() && !open
+            }) && yes.1 == [Some("quick".to_string())],
+            format!("A, Back and Menu: {kept:?}; Yes: {yes:?}"),
+        ),
     )]
 }

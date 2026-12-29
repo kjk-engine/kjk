@@ -75,7 +75,7 @@ Rebind any key or mouse button under **Options → Gameplay → Mouse and Keyboa
 ### Action bar and power wheel
 
 - **Action bar (`1–9`, `0`):** Holds up to 10 slots for Force powers, feat attacks, mines, stealth, medpacs, stims, shields, and grenades. On a controller, hold **LB** + **A / B / X / Y** for slots 1–4, and **LB** + **RB** + **A / B / X / Y** for slots 5–8. Slots 9 and 10 have no buttons until you bind them.
-- **Power wheel (hold `F` / `RB`):** Opens a ring of your powers, items, and abilities. Point with the mouse or right stick and release to use. On a controller the D-pad (or LB / LT) steps through the entries, and **Y** moves to the next party member with their wheel open. Solo play slows to 25% speed while the wheel is open.
+- **Power wheel (hold `F` / `RB`):** Opens a ring of your powers, items, and abilities. Point with the mouse or right stick and release to use. On a controller the D-pad (or X / B) steps through the entries, and **Y** moves to the next party member with their wheel open. Solo play slows to 25% speed while the wheel is open.
 - **Item variants:** If you carry multiple items of the same type (such as different stims or grenades), hold the slot key and scroll the mouse wheel (or hold the slot chord + D-pad left/right on controller), or highlight the type on the power wheel and scroll its outer ring.
 - **Grenades:** Selecting a grenade puts it in your hand. Hold **Left click** (**RT**) to charge and release to throw, or press **Right click** (**LT**) to put it away.
 - **Editing the bar:** Open **Abilities (`K`) → Action bar** to drag icons onto slots, swap or clear slots, or right-click (**Y** on controller) powers to hide them from the wheel.

@@ -10,17 +10,21 @@ use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
 use vfs::Game;
 
-/// The newest engine API contract version (`engine_api = "0.4"`, the level
-/// files of kjk Studio).
-pub const SUPPORTED_ENGINE_API: &str = "0.4";
+/// The newest engine API contract version (`engine_api = "0.5"`, a mod's
+/// own set of controls, `[controls]`).
+pub const SUPPORTED_ENGINE_API: &str = "0.5";
 /// All accepted `engine_api` versions. The game still loads `"0.1"` mods
-/// (Phases 1 to 3), `"0.2"` mods (Phase 4) and `"0.3"` mods (Phase 5).
-pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4"];
+/// (Phases 1 to 3), `"0.2"` mods (Phase 4), `"0.3"` mods (Phase 5) and
+/// `"0.4"` mods (the level files of kjk Studio).
+pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4", "0.5"];
 /// The first engine API version that allows `[sim]` and `pause_policy`.
 pub const SIM_REPLACE_ENGINE_API: &str = "0.3";
 /// The first engine API version that allows the level folders (`areas/`,
 /// `maps/`, `lighting/`, `bakes/` and `ja/`) and their four capabilities.
 pub const LEVEL_DATA_ENGINE_API: &str = "0.4";
+/// The first engine API version that allows `[controls]`, a mod's own set
+/// of controls on the controller menu.
+pub const CONTROLS_ENGINE_API: &str = "0.5";
 
 /// An `engine_api` version as two numbers, so that versions compare as
 /// numbers and never as text. `0.10` is newer than `0.4`.
@@ -1146,6 +1150,190 @@ impl AnimDriver {
     }
 }
 
+/// The longest name a set of controls may have (`[controls].set`), in
+/// characters: it fits the controller menu's switch beside another's.
+pub const CONTROL_SET_LONGEST: usize = 24;
+
+/// A mod's `[controls]` section: its inputs (`[inputs.<id>]`) are a set of
+/// controls of their own, which the controller menu shows on a page of
+/// their own, picked by name beside Jedi Academy's and the combat modes',
+/// with the game's own controls the set does not use left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ControlsSection {
+    /// The set's name on the controller menu (`set = "Starship"`).
+    pub set: String,
+    /// What a combat mode's Default preset is for (`about`), as a
+    /// `ControlPreset`'s: none where empty.
+    pub about: Vec<String>,
+    /// The game's own controls the set does not use (`leaves_out`).
+    pub leaves_out: LeavesOut,
+    /// Whether a combat mode's buttons may differ with a gun in hand
+    /// (`guns`): not said where None (`ModManifest::guns_unsaid`).
+    pub guns: Option<bool>,
+    /// The buttons a combat mode's set gives the game's own controls by
+    /// default (`[controls.gamepad]`, `map = "LB+Y"`), by their settings
+    /// names.
+    pub gamepad: Vec<(String, String)>,
+    /// The buttons they have besides with a gun in hand
+    /// (`[controls.gamepad_guns]`), which take them from what is there with
+    /// other weapons.
+    pub gamepad_guns: Vec<(String, String)>,
+    /// The keys likewise (`[controls.keys]`, `map = "KeyM"`).
+    pub keys: Vec<(String, String)>,
+    /// What the set calls the game's own controls (`[controls.names]`,
+    /// `map = "Star chart"`).
+    pub names: Vec<(String, String)>,
+    /// Lines the controller menu adds to a button (`[[controls.notes]]`).
+    pub notes: Vec<ControlNote>,
+    /// A combat mode's built-in presets besides Default
+    /// (`[[controls.presets]]`).
+    pub presets: Vec<ControlPreset>,
+    /// The sections the controller menu and Mouse and Keyboard list its
+    /// controls in (`[[controls.sections]]`).
+    pub sections: Vec<ControlSection>,
+    /// The shorter wordings of any of its names (the set's, `names`, the
+    /// presets', the sections', the notes' and its `[inputs.<id>]`'s), each by
+    /// the name in full, longest first (`control_wordings`).
+    pub shorter: Vec<(String, Vec<String>)>,
+}
+
+/// A section of a set of controls (`[[controls.sections]]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ControlSection {
+    /// Its heading: one of the game's own (`"Movement"`), or a new one.
+    pub name: String,
+    /// The controls it has, in order, by the names of the game's own controls
+    /// and of the mod's `[inputs.<id>]`.
+    pub controls: Vec<String>,
+}
+
+/// The longest heading a `[[controls.sections]]` entry may have, in
+/// characters.
+pub const CONTROL_SECTION_LONGEST: usize = 24;
+
+/// A built-in preset of a combat mode's controls (`[[controls.presets]]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ControlPreset {
+    /// The name the controller menu shows.
+    pub name: String,
+    /// What it is for, in a line: the longest wording first, of which the menu
+    /// shows the first with room.
+    pub about: Vec<String>,
+    /// The buttons it has otherwise than the mode's Default, by the names of
+    /// the game's own controls and of the mod's `[inputs.<id>]`.
+    pub gamepad: Vec<(String, String)>,
+    /// The game's own controls' buttons with a gun, likewise.
+    pub gamepad_guns: Vec<(String, String)>,
+}
+
+/// The longest name of a `[[controls.presets]]` entry, and the longest its
+/// shortest `about` may be, in characters: that fits the smallest window.
+pub const CONTROL_PRESET_LONGEST: (usize, usize) = (24, 60);
+
+/// How long the name of a control of a set's own (`[inputs.<id>].name`) should
+/// be at most, in characters: a goal, not a limit. The Layout tab draws every
+/// name around the controller at one size, which the longest decides.
+pub const CONTROL_NAME_GOAL: usize = 20;
+
+impl ModManifest {
+    /// What `kjk mod check` asks the maker of a mod with controls of its own
+    /// (`[controls]`) that does not say: whether they build on the game's
+    /// (`LeavesOut`), and whether a combat mode's differ with a gun
+    /// (`ControlsSection::guns`), which only the game's own may.
+    pub fn controls_unsaid(&self) -> Vec<String> {
+        let Some(own) = &self.controls else {
+            return Vec::new();
+        };
+        let mode = self.sim.as_ref().is_some_and(|sim| sim.switchable);
+        let scratch = (own.leaves_out == LeavesOut::Unsaid).then_some(
+            "do your controls build on the game's, or start from scratch? Add `leaves_out = []` to `[controls]` to build on them (or list those you do not want, such as [\"jump\"]), or `leaves_out = \"all\"` to start from scratch",
+        );
+        let guns = (mode && own.guns.is_none() && own.leaves_out != LeavesOut::All).then_some(
+            "should buttons be able to do something else with a gun in hand? Add `guns = true` to `[controls]` for an \"Any weapon | Guns\" switch on the controller menu, or `guns = false` for the same buttons with every weapon",
+        );
+        (scratch.into_iter().chain(guns))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The names it draws on the Layout tab (its inputs' and `[controls.names]`')
+    /// whose shortest wording is longer than `CONTROL_NAME_GOAL`, each in words
+    /// for `kjk mod check`. Only a mod with `[controls]` has a page they are
+    /// drawn on.
+    pub fn long_control_names(&self) -> Vec<String> {
+        let Some(own) = &self.controls else {
+            return Vec::new();
+        };
+        let inputs = (self.inputs.iter())
+            .map(|input| (format!("`[inputs.{}].name`", input.id), &input.name));
+        let names =
+            (own.names.iter()).map(|(name, words)| (format!("`[controls.names].{name}`"), words));
+        (inputs.chain(names))
+            .filter_map(|(at, words)| {
+                let least = (own.shorter.iter().find(|(name, _)| name == words))
+                    .and_then(|(_, shorter)| shorter.last())
+                    .unwrap_or(words);
+                let long = least.chars().count();
+                (long > CONTROL_NAME_GOAL).then(|| {
+                    format!(
+                        "{at} {least:?} has {long} characters; the goal is text at 100% size on the controller menu's Layout tab in every window size, so keep a name to {CONTROL_NAME_GOAL}, or give shorter wordings for smaller windows: [\"Activate the shields\", \"Raise shields\", \"Shields\"]"
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+/// How many wordings a name of a set of controls may have
+/// (`control_wordings`).
+pub const CONTROL_WORDINGS_MOST: usize = 4;
+
+/// How many wordings an `about` may have, and how long each but the shortest.
+pub const CONTROL_ABOUT_MOST: (usize, usize) = (4, 120);
+
+/// A line the controller menu adds to a button, for what a mod does with it
+/// that no binding says (`[[controls.notes]]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ControlNote {
+    /// A button (`"RT"`, `"LB+RS"`), or a control's name (`"use"`, or one of
+    /// the mod's `[inputs.<id>]`) for the button it is on.
+    pub on: String,
+    /// The line (`"Hold: Charge"`).
+    pub text: String,
+}
+
+/// The names `[controls.names]` has for the bindings with any weapon and those
+/// with a gun, and the longest either may be renamed to, in characters: both
+/// stand on one switch.
+pub const CONTROL_WEAPON_NAMES: [&str; 2] = ["any_weapon", "guns"];
+pub const CONTROL_WEAPON_NAME_LONGEST: usize = 12;
+
+/// The longest `[controls.names]` may call `name`.
+fn names_longest(name: &str) -> usize {
+    if CONTROL_WEAPON_NAMES.contains(&name) {
+        CONTROL_WEAPON_NAME_LONGEST
+    } else {
+        CONTROL_NOTE_LONGEST
+    }
+}
+
+/// The longest line a `[[controls.notes]]` entry may add, in characters.
+pub const CONTROL_NOTE_LONGEST: usize = 32;
+
+/// The game's own controls a set of controls leaves out (`[controls]
+/// .leaves_out`): `"all"`, or a list of their settings names (`"jump"`,
+/// `"block"`). A name the game does not know is kept, and shows nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum LeavesOut {
+    /// Not said: none (`ModManifest::controls_unsaid`).
+    #[default]
+    Unsaid,
+    /// Every one of the game's own controls.
+    All,
+    /// These, by their settings names.
+    These(Vec<String>),
+}
+
 /// A mod's `[presentation]` section (PR 5.4).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct PresentationSection {
@@ -1190,9 +1378,15 @@ pub enum ModInputKind {
 pub struct ModInputSpec {
     pub id: String,
     pub name: String,
+    /// Its shorter wordings, longest first, which `ControlsSection::shorter`
+    /// takes: only a mod with `[controls]` may have any.
+    #[serde(skip)]
+    pub shorter: Vec<String>,
     pub default_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_gamepad: Option<String>,
+    /// The buttons it has besides with a gun in hand (`default_gamepad_guns`).
+    pub default_gamepad_guns: Option<String>,
     pub kind: ModInputKind,
 }
 
@@ -1361,6 +1555,8 @@ pub struct ModManifest {
     pub presentation: Option<PresentationSection>,
     /// Typed settings declared in `[settings.<key>]` in declaration order (PR 5.2).
     pub settings: Vec<ModSettingSpec>,
+    /// The mod's own set of controls (`[controls]`, engine API 0.5).
+    pub controls: Option<ControlsSection>,
 }
 
 /// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
@@ -1475,6 +1671,7 @@ impl ModManifest {
                     | "client"
                     | "presentation"
                     | "settings"
+                    | "controls"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1917,6 +2114,67 @@ impl ModManifest {
             Some(item) => settings_section(item)?,
         };
 
+        let controls = match doc.get("controls") {
+            None => None,
+            Some(item) => Some(controls_section(item)?),
+        };
+        if controls.is_some() && api < EngineApi::of(CONTROLS_ENGINE_API) {
+            return Err(format!(
+                "mod.toml has a `[controls]` section, which needs `[mod].engine_api = \"{CONTROLS_ENGINE_API}\"` or newer"
+            ));
+        }
+        let mut controls = controls;
+        match &mut controls {
+            Some(own) => own.shorter.extend(
+                (inputs.iter())
+                    .filter(|input| !input.shorter.is_empty())
+                    .map(|input| (input.name.clone(), input.shorter.clone())),
+            ),
+            None => {
+                if let Some(input) = inputs.iter().find(|input| !input.shorter.is_empty()) {
+                    return Err(format!(
+                        "mod.toml `[inputs.{}].name` has shorter wordings, which need a `[controls]` section",
+                        input.id
+                    ));
+                }
+            }
+        }
+        // Only a combat mode's controls have bindings of their own.
+        if let Some(own) = &controls
+            && !(own.gamepad.is_empty()
+                && own.keys.is_empty()
+                && own.presets.is_empty()
+                && own.about.is_empty()
+                && own.guns.is_none()
+                && own.gamepad_guns.is_empty()
+                && own.names.is_empty())
+            && !sim.as_ref().is_some_and(|sim| sim.switchable)
+        {
+            return Err(
+                "mod.toml has `[controls].about`, `[controls].guns`, `[controls.gamepad]`, `[controls.gamepad_guns]`, `[controls.keys]`, `[controls.names]` or `[[controls.presets]]`, which only a combat mode (`[sim]` with `switchable = true`) may have; a mod's own inputs have `default_gamepad` and `default_key`"
+                    .to_string(),
+            );
+        }
+        if let Some(own) = &controls
+            && own.guns != Some(true)
+            && !(own.gamepad_guns.is_empty()
+                && own
+                    .presets
+                    .iter()
+                    .all(|preset| preset.gamepad_guns.is_empty()))
+        {
+            return Err(
+                "mod.toml has buttons for guns (`gamepad_guns` or `default_gamepad_guns`), which need `guns = true` in `[controls]`"
+                    .to_string(),
+            );
+        }
+        if controls.is_some() && inputs.is_empty() {
+            return Err(
+                "mod.toml has a `[controls]` section but no `[inputs.<id>]` entries for it to show"
+                    .to_string(),
+            );
+        }
+
         Ok(ModManifest {
             id,
             name,
@@ -1950,6 +2208,7 @@ impl ModManifest {
             client_hud_slots,
             presentation,
             settings,
+            controls,
         })
     }
 
@@ -2486,6 +2745,325 @@ fn client_section(
 }
 
 /// The `[presentation]` section of a `mod.toml` (PR 5.4).
+fn controls_section(item: &Item) -> Result<ControlsSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[controls]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "set"
+                | "about"
+                | "leaves_out"
+                | "guns"
+                | "gamepad"
+                | "keys"
+                | "notes"
+                | "presets"
+                | "gamepad_guns"
+                | "names"
+                | "sections"
+        ) {
+            return Err(format!("unknown key `{key}` in `[controls]`"));
+        }
+    }
+    let mut shorter = Vec::new();
+    let set = control_named(tbl.get("set"), CONTROL_SET_LONGEST, &mut shorter).ok_or_else(|| {
+        format!(
+            "mod.toml `[controls].set` must be a name of 1 to {CONTROL_SET_LONGEST} characters, or {WORDINGS}"
+        )
+    })?;
+    let leaves_out = match tbl.get("leaves_out") {
+        None => LeavesOut::Unsaid,
+        Some(item) if item.as_str() == Some("all") => LeavesOut::All,
+        Some(item) => {
+            let names = item.as_array().and_then(|array| {
+                (array.iter())
+                    .map(|name| {
+                        name.as_str()
+                            .map(str::trim)
+                            .filter(|name| control_name(name))
+                            .map(str::to_string)
+                    })
+                    .collect::<Option<Vec<String>>>()
+            });
+            match names {
+                Some(names) => LeavesOut::These(names),
+                None => {
+                    return Err(
+                        "mod.toml `[controls].leaves_out` must be \"all\" or a list of control names such as \"jump\""
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    };
+    let guns = (tbl.get("guns"))
+        .map(|item| {
+            (item.as_bool())
+                .ok_or_else(|| "mod.toml `[controls].guns` must be a boolean".to_string())
+        })
+        .transpose()?;
+    let about = match tbl.get("about") {
+        None => Vec::new(),
+        Some(item) => control_about(item).ok_or_else(|| {
+            format!(
+                "mod.toml `[controls].about` must be 1 to {} characters, or a list of up to {}, longest first and each up to {}, the last of 1 to {}",
+                CONTROL_PRESET_LONGEST.1,
+                CONTROL_ABOUT_MOST.0,
+                CONTROL_ABOUT_MOST.1,
+                CONTROL_PRESET_LONGEST.1
+            )
+        })?,
+    };
+    Ok(ControlsSection {
+        set,
+        about,
+        leaves_out,
+        guns,
+        gamepad: control_defaults(tbl.get("gamepad"), "gamepad")?,
+        gamepad_guns: control_defaults(tbl.get("gamepad_guns"), "gamepad_guns")?,
+        keys: control_defaults(tbl.get("keys"), "keys")?,
+        names: control_names(tbl.get("names"), &mut shorter)?,
+        notes: control_notes(tbl.get("notes"), &mut shorter)?,
+        presets: control_presets(tbl.get("presets"), &mut shorter)?,
+        sections: control_sections(tbl.get("sections"), &mut shorter)?,
+        shorter,
+    })
+}
+
+/// Whether `name` may be a control's settings name (`jump`, `quick_save`).
+fn control_name(name: &str) -> bool {
+    !name.is_empty()
+        && (name.chars()).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// `[controls.gamepad]` or `[controls.keys]`: each control's name with the
+/// button or key it has by default.
+fn control_defaults(item: Option<&Item>, table: &str) -> Result<Vec<(String, String)>, String> {
+    let Some(item) = item else {
+        return Ok(Vec::new());
+    };
+    let tbl = (item.as_table_like())
+        .ok_or_else(|| format!("mod.toml `[controls.{table}]` must be a table"))?;
+    (tbl.iter())
+        .map(|(name, bound)| {
+            let bound = bound.as_str().map(str::trim).filter(|bound| !bound.is_empty());
+            match bound {
+                Some(bound) if control_name(name) => Ok((name.to_string(), bound.to_string())),
+                _ => Err(format!(
+                    "mod.toml `[controls.{table}].{name}` must be a control name such as `map` with a binding in quotes (\"none\" for none)"
+                )),
+            }
+        })
+        .collect()
+}
+
+/// `words` trimmed, where they are 1 to `most` characters on one line.
+fn control_words(words: Option<&str>, most: usize) -> Option<String> {
+    (words.map(str::trim))
+        .filter(|words| !words.is_empty() && words.chars().count() <= most)
+        .filter(|words| !words.chars().any(char::is_control))
+        .map(str::to_string)
+}
+
+/// What a name's list of wordings must be, in an error's words.
+const WORDINGS: &str = "a list of up to 4 wordings, each shorter than the one before";
+
+/// A name's wordings: one, or a list of up to `CONTROL_WORDINGS_MOST`, each of
+/// 1 to `most` characters and shorter than the one before; the first apart from
+/// the rest. The menu shows the longest there is room for. None where it is
+/// neither.
+fn control_wordings(item: Option<&Item>, most: usize) -> Option<(String, Vec<String>)> {
+    let item = item?;
+    let words: Vec<String> = match item.as_array() {
+        Some(list) => (list.iter())
+            .map(|words| control_words(words.as_str(), most))
+            .collect::<Option<_>>()?,
+        None => vec![control_words(item.as_str(), most)?],
+    };
+    let shrinks = (words.windows(2)).all(|pair| pair[1].chars().count() < pair[0].chars().count());
+    if words.len() > CONTROL_WORDINGS_MOST || !shrinks {
+        return None;
+    }
+    let mut words = words.into_iter();
+    Some((words.next()?, words.collect()))
+}
+
+/// The name `item` in full (`control_wordings`), its shorter wordings added to
+/// `shorter`, by it.
+fn control_named(
+    item: Option<&Item>,
+    most: usize,
+    shorter: &mut Vec<(String, Vec<String>)>,
+) -> Option<String> {
+    let (name, rest) = control_wordings(item, most)?;
+    if !rest.is_empty() {
+        shorter.push((name.clone(), rest));
+    }
+    Some(name)
+}
+
+/// `[controls.names]`: what the set calls the game's own controls.
+fn control_names(
+    item: Option<&Item>,
+    shorter: &mut Vec<(String, Vec<String>)>,
+) -> Result<Vec<(String, String)>, String> {
+    let Some(item) = item else {
+        return Ok(Vec::new());
+    };
+    let tbl = (item.as_table_like())
+        .ok_or_else(|| "mod.toml `[controls.names]` must be a table".to_string())?;
+    (tbl.iter())
+        .map(|(name, words)| {
+            let most = names_longest(name);
+            (control_named(Some(words), most, shorter).filter(|_| control_name(name)))
+                .map(|words| (name.to_string(), words))
+                .ok_or_else(|| {
+                    format!(
+                        "mod.toml `[controls.names].{name}` must be a control name such as `map` with 1 to {most} characters, or {WORDINGS}"
+                    )
+                })
+        })
+        .collect()
+}
+
+/// A preset's `about`: its words, or a list of wordings, the longest first
+/// (`CONTROL_ABOUT_MOST`), the last short enough for the smallest window
+/// (`CONTROL_PRESET_LONGEST`). None where it is neither.
+fn control_about(item: &Item) -> Option<Vec<String>> {
+    let (most, longest) = CONTROL_ABOUT_MOST;
+    let wordings: Vec<Option<&str>> = match item.as_array() {
+        Some(list) => list.iter().map(|words| words.as_str()).collect(),
+        None => vec![item.as_str()],
+    };
+    let last = wordings.len().checked_sub(1).filter(|last| *last < most)?;
+    (wordings.into_iter().enumerate())
+        .map(|(at, words)| {
+            let most = if at == last {
+                CONTROL_PRESET_LONGEST.1
+            } else {
+                longest
+            };
+            control_words(words, most)
+        })
+        .collect()
+}
+
+/// `[[controls.presets]]`: each with its `name`, what it is `about` and its
+/// `gamepad` table.
+fn control_presets(
+    item: Option<&Item>,
+    shorter: &mut Vec<(String, Vec<String>)>,
+) -> Result<Vec<ControlPreset>, String> {
+    let Some(item) = item else {
+        return Ok(Vec::new());
+    };
+    let (name_most, about_most) = CONTROL_PRESET_LONGEST;
+    let wrong = || {
+        format!(
+            "mod.toml each `[[controls.presets]]` must have a `name` of 1 to {name_most} characters (or {WORDINGS}), an `about` of 1 to {about_most} (or a list of up to {}, longest first and each up to {}, the last of 1 to {about_most}) and a `gamepad` table, may have a `gamepad_guns` table, and has nothing else",
+            CONTROL_ABOUT_MOST.0, CONTROL_ABOUT_MOST.1
+        )
+    };
+    let tables = item.as_array_of_tables().ok_or_else(wrong)?;
+    (tables.iter())
+        .map(|table| {
+            let about = (table.get("about").and_then(control_about)).ok_or_else(wrong)?;
+            if !(table.iter())
+                .all(|(key, _)| matches!(key, "name" | "about" | "gamepad" | "gamepad_guns"))
+            {
+                return Err(wrong());
+            }
+            Ok(ControlPreset {
+                name: control_named(table.get("name"), name_most, shorter).ok_or_else(wrong)?,
+                about,
+                gamepad: control_defaults(
+                    Some(table.get("gamepad").ok_or_else(wrong)?),
+                    "presets.gamepad",
+                )?,
+                gamepad_guns: control_defaults(table.get("gamepad_guns"), "presets.gamepad_guns")?,
+            })
+        })
+        .collect()
+}
+
+/// `[[controls.sections]]`: each with its `name` and its `controls`.
+fn control_sections(
+    item: Option<&Item>,
+    shorter: &mut Vec<(String, Vec<String>)>,
+) -> Result<Vec<ControlSection>, String> {
+    let Some(item) = item else {
+        return Ok(Vec::new());
+    };
+    let wrong = || {
+        format!(
+            "mod.toml each `[[controls.sections]]` must have a `name` of 1 to {CONTROL_SECTION_LONGEST} characters (or {WORDINGS}) and a list of `controls` such as [\"jump\"], and nothing else"
+        )
+    };
+    let tables = item.as_array_of_tables().ok_or_else(wrong)?;
+    (tables.iter())
+        .map(|table| {
+            if !(table.iter()).all(|(key, _)| matches!(key, "name" | "controls")) {
+                return Err(wrong());
+            }
+            let name = control_named(table.get("name"), CONTROL_SECTION_LONGEST, shorter);
+            let controls = table
+                .get("controls")
+                .and_then(Item::as_array)
+                .and_then(|array| {
+                    (array.iter())
+                        .map(|control| {
+                            control
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|name| control_name(name))
+                        })
+                        .map(|control| control.map(str::to_string))
+                        .collect::<Option<Vec<String>>>()
+                });
+            let (name, controls) = name.zip(controls).ok_or_else(wrong)?;
+            if controls.is_empty() {
+                return Err(wrong());
+            }
+            Ok(ControlSection { name, controls })
+        })
+        .collect()
+}
+
+/// `[[controls.notes]]`: each with what it is `on` and its `text`.
+fn control_notes(
+    item: Option<&Item>,
+    shorter: &mut Vec<(String, Vec<String>)>,
+) -> Result<Vec<ControlNote>, String> {
+    let Some(item) = item else {
+        return Ok(Vec::new());
+    };
+    let wrong = || {
+        format!(
+            "mod.toml each `[[controls.notes]]` must have `on`, a button or a control's name, and `text` of 1 to {CONTROL_NOTE_LONGEST} characters (or {WORDINGS}), and nothing else"
+        )
+    };
+    let tables: Vec<&dyn TableLike> = if let Some(tables) = item.as_array_of_tables() {
+        tables.iter().map(|table| table as &dyn TableLike).collect()
+    } else {
+        (item.as_array().ok_or_else(wrong)?.iter())
+            .map(|value| value.as_inline_table().map(|table| table as &dyn TableLike))
+            .collect::<Option<_>>()
+            .ok_or_else(wrong)?
+    };
+    (tables.into_iter())
+        .map(|table| {
+            let known = table.iter().all(|(key, _)| matches!(key, "on" | "text"));
+            let on = control_words(table.get("on").and_then(Item::as_str), usize::MAX);
+            let text = control_named(table.get("text"), CONTROL_NOTE_LONGEST, shorter);
+            (on.zip(text).filter(|_| known))
+                .map(|(on, text)| ControlNote { on, text })
+                .ok_or_else(wrong)
+        })
+        .collect()
+}
+
 fn presentation_section(item: &Item) -> Result<PresentationSection, String> {
     let tbl = item
         .as_table_like()
@@ -2528,6 +3106,7 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
                 "name"
                     | "default_key"
                     | "default_gamepad"
+                    | "default_gamepad_guns"
                     | "kind"
                     | "power"
                     | "tag"
@@ -2537,7 +3116,13 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
         }
-        let name = required_str(sub, "name", &section)?;
+        // One wording, or a list of them, the longest first.
+        let (name, shorter) = if sub.get("name").is_some_and(Item::is_array) {
+            control_wordings(sub.get("name"), usize::MAX)
+                .ok_or_else(|| format!("mod.toml `{section}.name` must be {WORDINGS}"))?
+        } else {
+            (required_str(sub, "name", &section)?, Vec::new())
+        };
         let default_key = match sub.get("default_key") {
             None => String::new(),
             Some(v) => v
@@ -2546,19 +3131,19 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
                 .trim()
                 .to_string(),
         };
-        let default_gamepad = match sub.get("default_gamepad") {
-            None => None,
+        let buttons = |key: &str| match sub.get(key) {
+            None => Ok(None),
             Some(v) => {
                 let s = v
                     .as_str()
-                    .ok_or_else(|| {
-                        format!("mod.toml `{section}.default_gamepad` must be a string")
-                    })?
+                    .ok_or_else(|| format!("mod.toml `{section}.{key}` must be a string"))?
                     .trim()
                     .to_string();
-                (!s.is_empty()).then_some(s)
+                Ok::<_, String>((!s.is_empty()).then_some(s))
             }
         };
+        let default_gamepad = buttons("default_gamepad")?;
+        let default_gamepad_guns = buttons("default_gamepad_guns")?;
         let kind_str = required_str(sub, "kind", &section)?;
         if kind_str != "action" && sub.get("pause_policy").is_some() {
             return Err(format!(
@@ -2658,8 +3243,10 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
         out.push(ModInputSpec {
             id,
             name,
+            shorter,
             default_key,
             default_gamepad,
+            default_gamepad_guns,
             kind,
         });
     }

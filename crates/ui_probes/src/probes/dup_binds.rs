@@ -193,7 +193,7 @@ pub(super) fn settings() -> Vec<Check> {
     vec![check("pad_dup_settings", verdict(ok, seen.join("; ")))]
 }
 
-/// The default view with Jump on A and the D-pad's up, in the "With guns"
+/// The default view with Jump on A and the D-pad's up, in the "Guns"
 /// view where `gun`.
 fn dup_view(gun: bool) -> ViewModel {
     let mut vm = view("default");
@@ -312,10 +312,13 @@ fn words_of(stack: &Stack, tag: &str, vm: &ViewModel) -> String {
 ///   (`Row::commas`, `Shown::badge`, no words), two of them while its row
 ///   is not selected;
 /// - selected, "+ Add" after them, the highlight on the first; Right moves
-///   it to the second, then onto "+ Add", where it stops;
+///   it to the second, then onto "+ Add";
+/// - Right from "+ Add" goes to the section box, and Left from there back
+///   to the row; Left from the first button goes to the presets' box
+///   ("Using:"), and Right from there back to the row;
 /// - A there opens the key entry for one more, headed "Jump: Add a button"
 ///   with no "Now:" line;
-/// - in the "With guns" view the buttons from All weapons are faded, and A
+/// - in the "Guns" view the buttons from Any weapon are faded, and A
 ///   on one binds nothing (its hint says where it is set).
 pub(super) fn commas_rows() -> Vec<Check> {
     let mut assets = Fake::new();
@@ -358,7 +361,7 @@ pub(super) fn commas_rows() -> Vec<Check> {
         });
         to_jump(&mut stack, &vm, &mut assets, jump);
         let mut steps = Vec::new();
-        for key in [None, Some(Key::Right), Some(Key::Right), Some(Key::Right)] {
+        for key in [None, Some(Key::Right), Some(Key::Right)] {
             if let Some(key) = key {
                 stack.step(&mut assets, &vm, &keys(&[key]));
                 stack.step(&mut assets, &vm, &keys(&[]));
@@ -375,7 +378,7 @@ pub(super) fn commas_rows() -> Vec<Check> {
         });
         if gun {
             // Back to the first button, faded: A binds nothing there.
-            for _ in 0..3 {
+            for _ in 0..2 {
                 stack.step(&mut assets, &vm, &keys(&[Key::Left]));
             }
             stack.step(&mut assets, &vm, &keys(&[]));
@@ -405,7 +408,7 @@ pub(super) fn commas_rows() -> Vec<Check> {
             .is_some_and(|(commas, shown, pictured)| {
                 *commas && shown.len() == 2 && shown.iter().all(String::is_empty) && *pictured
             })
-            && steps == [Some(0), Some(1), Some(2), Some(2)]
+            && steps == [Some(0), Some(1), Some(2)]
             && selected.as_ref().is_some_and(|(shown, open)| {
                 *open && shown.len() == 3 && shown[2] == key_mapping::ADD_WORDS
             });
@@ -434,12 +437,59 @@ pub(super) fn commas_rows() -> Vec<Check> {
         seen.push(format!(
             "A on + Add opens the entry {asked}; its words {prompt:?}"
         ));
+        // The ends of the row: Right from "+ Add" and Left from the first
+        // button stay on the row, at its end: neither dropdown's box takes
+        // the focus while a pad plays (Y opens them).
+        let mut ends = opened(pad_menu::BINDINGS, &vm, &mut assets);
+        to_jump(&mut ends, &vm, &mut assets, jump);
+        let mut walk = |stack: &mut Stack, key: Key| {
+            stack.step(&mut assets, &vm, &keys(&[key]));
+            stack.step(&mut assets, &vm, &keys(&[]));
+            (
+                stack.focused().unwrap_or("").to_string(),
+                stack.list_at("LST_EventList").map(|(_, row)| row),
+                jump.and_then(|jump| chosen(&list_rows(stack, &vm)[jump])),
+            )
+        };
+        let walked: Vec<_> = [
+            Key::Right,
+            Key::Right,
+            Key::Right,
+            Key::Left,
+            Key::Left,
+            Key::Left,
+            Key::Left,
+            Key::Right,
+        ]
+        .into_iter()
+        .map(|key| walk(&mut ends, key))
+        .collect();
+        let back_on = |at: usize| {
+            walked
+                .get(at)
+                .is_some_and(|(focus, row, _)| focus == "LST_EventList" && *row == jump)
+        };
+        let cells: Vec<Option<usize>> = walked.iter().map(|(.., cell)| *cell).collect();
+        let ends_good = (0..walked.len()).all(back_on)
+            && cells
+                == [
+                    Some(1),
+                    Some(2),
+                    Some(2),
+                    Some(1),
+                    Some(0),
+                    Some(0),
+                    Some(0),
+                    Some(1),
+                ];
+        ok &= ends_good;
+        seen.push(format!("ends of the row {walked:?}"));
     }
     vec![check("pad_comma_rows", verdict(ok, seen.join("; ")))]
 }
 
 /// A row's "+ Add" (`paint::comma_tint`, `key_mapping`), with all
-/// weapons and in the "With guns" view:
+/// weapons and in the "Guns" view:
 /// - on the row selected with the highlight on a button, "+ Add" is in the
 ///   dim colour (`Palette::disabled`); with the highlight on it, in the
 ///   focus colour;
@@ -536,7 +586,7 @@ pub(super) fn underline_focus_only() -> Vec<Check> {
         };
         let row = Row {
             text: b"Jump".to_vec(),
-            aside: vec![b"(With guns: also RS)".to_vec()],
+            aside: vec![b"(Guns: also RS)".to_vec()],
             aside_tint: Some(gun),
             aside_marked: true,
             commas: true,
@@ -591,8 +641,8 @@ pub(super) fn underline_focus_only() -> Vec<Check> {
 /// button across a switch of views:
 /// - the note's words, between the row's own and its first button, are the
 ///   note's; the row's words and its buttons are not;
-/// - on the All weapons view the click switches to "With guns", as X does;
-///   on the "With guns" view, and on Mouse and Keyboard's list, it does
+/// - on the Any weapon view the click switches to "Guns", as X does;
+///   on the "Guns" view, and on Mouse and Keyboard's list, it does
 ///   nothing;
 /// - the highlight on Jump's second button stays on its second button
 ///   after X switches views, and back, never past the row's last.
@@ -608,7 +658,7 @@ pub(super) fn gun_note_click() -> Vec<Check> {
     let proto = super::paint::button("PROTOITEM", [0, 0, 700, 24], b"");
     let row = Row {
         text: b"Jump".to_vec(),
-        aside: vec![b"(With guns: also Y (hold))".to_vec()],
+        aside: vec![b"(Guns: also Y (hold))".to_vec()],
         commas: true,
         boxes: vec![BindBox {
             words: Some(b"A".to_vec()),
@@ -881,13 +931,47 @@ pub(super) fn ask_hold() -> Vec<Check> {
             out.is_empty(),
         )
     });
+    // There with no Swap either, as Crouch has no other button: it has the focus,
+    // so that its line is read, and does nothing.
+    let mut bare = full.clone();
+    for row in bare
+        .pad_keys
+        .iter_mut()
+        .filter(|row| row.action == "crouch")
+    {
+        row.more.clear();
+    }
+    let last: Vec<_> = (bare.pad_keys.iter())
+        .filter(|row| row.action == "crouch")
+        .cloned()
+        .collect();
+    let asking = Asking {
+        rows: &bare.pad_keys,
+        ..asking
+    };
+    let word = ask_word_via(&asking, "Jump", "East", &last, &bare, LIVE);
+    let alone = Ask::new(&word).map(|mut ask| {
+        let mut out = Vec::new();
+        ask.focused("BTN_CANCEL", &bare);
+        ask.press("BTN_CANCEL", &bare, &mut out);
+        ask.raw("Pad:South", &bare, &mut out);
+        ask.advance(CONFIRM_HOLD_SECONDS * 2.0, &mut out);
+        (
+            ask.swaps(),
+            ask.adds(),
+            ask.takes_focus("BTN_CANCEL", &bare),
+            ask.first_focus() == Some("BTN_CANCEL"),
+            out.is_empty(),
+        )
+    });
     let ok = tap == (true, true)
         && crouch
         && closed
         && cancelled.is_empty()
-        && cap == Some((false, false, false, true));
+        && cap == Some((false, false, false, true))
+        && alone == Some((false, false, true, true, true));
     seen.push(format!(
-        "tap (nothing, flashed) {tap:?}; held: Crouch unbound {crouch}, closed {closed}, {unbound:?}; let go early: {cancelled:?}; cap (held, adds, focus, nothing) {cap:?}"
+        "tap (nothing, flashed) {tap:?}; held: Crouch unbound {crouch}, closed {closed}, {unbound:?}; let go early: {cancelled:?}; cap (held, adds, focus, nothing) {cap:?}, alone {alone:?}"
     ));
     vec![check("pad_ask_hold", verdict(ok, seen.join("; ")))]
 }

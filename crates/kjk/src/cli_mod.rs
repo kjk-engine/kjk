@@ -783,6 +783,8 @@ fn check_single_mod(
         Ok(check) => check,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    warnings.extend(manifest.long_control_names());
+    warnings.extend(manifest.controls_unsaid());
     let mut skipped_checks = Vec::new();
     if scripts.compiled.is_none() {
         skipped_checks.push(scripts.said(manifest.game));

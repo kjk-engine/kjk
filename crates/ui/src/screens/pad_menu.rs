@@ -68,19 +68,116 @@ pub const ORIGINAL_NAME: &str = "Old Controls";
 /// (`ORIGINAL_DESC`). Saving over the preset or deleting it drops it.
 pub const ORIGINAL_MARK: &str = "old";
 /// What the page of that saved preset says (`original_kept`).
-pub const ORIGINAL_DESC: &str = "Your controller controls from before the update to the new default layout, saved for you then. Apply this preset to go back to them. Delete or save over this as desired.";
-/// The box over the main menu that says so (`original_words`).
+pub const ORIGINAL_DESC: &str = "Your controller bindings from before the update.";
+/// The box over the main menu that says so (`Original`).
 pub const ORIGINAL_BOX: &str = "pad_original";
+/// `ORIGINAL_NOTICE`'s value for a player who had changed no controller
+/// binding: the box waits for a controller to play (`original_notice`), so
+/// a player who plays with keys alone is never told.
+pub const ORIGINAL_ON_PAD: &str = "pad";
+/// Its words and its two buttons: Keep my old controls applies Old
+/// Controls at once; Use new controls, or Back, keeps the new ones.
+pub const ORIGINAL_WORDS: &str = "Controller default controls have been updated. Your old ones are saved as the custom preset: \"Old Controls\".\n\nUse the new controller bindings menu to compare. You can freely switch at any later time.";
+pub const KEEP_OLD: &str = "Keep my old controls";
+/// The setting Keep my old controls sends: Old Controls in use in every
+/// combat mode's controls. It is never kept.
+pub const USE_OLD: &str = "pad_use_old";
+pub const USE_NEW: &str = "Use new controls";
 
-/// The words of `ORIGINAL_BOX`.
-pub fn original_words() -> String {
-    format!(
-        "Your controller controls have a new default layout, and it is now in \
-         use. Your previous controller controls are saved as the custom preset \
-         \"{ORIGINAL_NAME}\". To go back to them, apply that preset on the \
-         Layout tab of the Controller menu. Mouse and keyboard players can \
-         ignore this."
-    )
+/// `ORIGINAL_BOX`: the update's message, with Keep my old controls, which
+/// applies the preset the update saved (`ORIGINAL_MARK`), and Use new
+/// controls, which closes it. Back keeps the new controls too.
+pub struct Original(super::message::Message);
+
+impl Default for Original {
+    fn default() -> Original {
+        Original(super::message::Message::new(ORIGINAL_WORDS))
+    }
+}
+
+/// Whether the preset the update kept is there still (`original_kept`).
+fn original_preset(vm: &crate::vm::ViewModel) -> bool {
+    (1..=super::key_mapping::PAD_CUSTOM_MAX).any(|number| original_kept(vm, number))
+}
+
+impl crate::screen::Screen for Original {
+    fn id(&self) -> crate::screen::ScreenId {
+        crate::screen::ScreenId(ORIGINAL_BOX)
+    }
+
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+
+    fn state(&self, control: &Control, vm: &crate::vm::ViewModel) -> ControlState {
+        let words = |words: &str| ControlState {
+            text: Some(strings::bytes(words)),
+            ..ControlState::default()
+        };
+        match control.tag.as_str() {
+            "BTN_OK" => words(USE_NEW),
+            "BTN_CANCEL" if original_preset(vm) => words(KEEP_OLD),
+            "BTN_CANCEL" => ControlState {
+                hidden: true,
+                ..ControlState::default()
+            },
+            _ => self.0.state(control, vm),
+        }
+    }
+
+    fn press(&mut self, tag: &str, vm: &crate::vm::ViewModel, out: &mut Vec<Intent>) {
+        match tag {
+            "BTN_OK" => out.push(Intent::Close),
+            "BTN_CANCEL" => {
+                out.push(Intent::Close);
+                if original_preset(vm) {
+                    out.push(Intent::Setting(USE_OLD.into(), String::new()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Back keeps the new controls, as Use new controls does.
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        out.push(Intent::Close);
+    }
+
+    fn first_focus(&self) -> Option<&str> {
+        Some("BTN_OK")
+    }
+
+    fn fit_drawn(
+        &mut self,
+        gui: &mut Gui,
+        textures: &mut dyn crate::draw::Textures,
+        source: crate::skin::Source,
+    ) {
+        self.0.fit_drawn(gui, textures, source);
+        // Both buttons as wide as the longer of their words, with a
+        // fifth more and two buttons' heights of room about them, and no wider than the words
+        // over them: a standard confirm button cut "Keep my old controls"
+        // to "Keep my".
+        let room = gui
+            .find("LB_MESSAGE")
+            .map_or(gui.extent.width, |list| list.extent.width);
+        let wide = gui.find("BTN_OK").cloned().map_or(0.0, |button| {
+            [USE_NEW, KEEP_OLD]
+                .iter()
+                .filter_map(|words| {
+                    crate::paint::row_wide(textures, source, &button, &strings::bytes(words), &[])
+                })
+                .fold(0.0_f32, f32::max)
+        });
+        for control in &mut gui.controls {
+            if matches!(control.tag.as_str(), "BTN_OK" | "BTN_CANCEL") {
+                let wanted = ((wide * 1.2).ceil() as i32 + 2 * control.extent.height).min(room);
+                control.extent.width = control.extent.width.max(wanted);
+            }
+        }
+        // As much room under the last button as over the words.
+        self.0.even(gui, textures, source);
+    }
 }
 
 /// Whether the saved preset `number` (from 1) is the one an update kept
@@ -92,14 +189,12 @@ pub fn original_kept(vm: &crate::vm::ViewModel, number: usize) -> bool {
 }
 
 /// The intents that show `ORIGINAL_BOX` over the main menu, once: where
-/// the setting asks for it, the box, and the setting emptied so it never
-/// shows again. None otherwise.
+/// the setting asks for it (with `ORIGINAL_ON_PAD`, once a controller
+/// plays), the box, and the setting emptied so it never shows again. None
+/// otherwise.
 pub fn original_notice(vm: &crate::vm::ViewModel) -> Vec<Intent> {
-    if !vm
-        .settings
-        .get(ORIGINAL_NOTICE)
-        .is_some_and(|asked| !asked.is_empty())
-    {
+    let asked = vm.settings.get(ORIGINAL_NOTICE).map_or("", String::as_str);
+    if asked.is_empty() || (asked == ORIGINAL_ON_PAD && !vm.pad_playing) {
         return Vec::new();
     }
     vec![
@@ -126,7 +221,7 @@ pub fn unbound_labels(vm: &crate::vm::ViewModel) -> Vec<String> {
 
 /// The words of the box that says which actions an update left without a
 /// button (`UNBOUND_BOX`): "After the update, Next feat attack has no
-/// button. Bind it in the Bindings list." For more than one, their names
+/// button. Bind it on the Bindings tab." For more than one, their names
 /// joined ("A and B", "A, B and C") have none, and the list binds them.
 pub fn unbound_words(labels: &[String]) -> String {
     let names = match labels {
@@ -135,9 +230,9 @@ pub fn unbound_words(labels: &[String]) -> String {
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
     if labels.len() > 1 {
-        format!("After the update, {names} have no button. Bind them in the Bindings list.")
+        format!("After the update, {names} have no button. Bind them on the Bindings tab.")
     } else {
-        format!("After the update, {names} has no button. Bind it in the Bindings list.")
+        format!("After the update, {names} has no button. Bind it on the Bindings tab.")
     }
 }
 
@@ -160,21 +255,20 @@ pub fn open_with_notice(screen: &'static str, vm: &crate::vm::ViewModel) -> Vec<
 }
 
 /// A trial: the Layout and Bindings tabs link to each other, the same
-/// bindings by button and by action. The bumper that steps to the other
-/// tab carries the cursor's action there (`Screen::tab_carry`), and its
-/// hint says so: RB from the Layout tab's panel, picker or focused callout
-/// opens the Bindings list with its cursor on the action's row, and LB
-/// from a bound row of the Bindings list opens the Layout tab with the
-/// action's button's callout lit (`show`). A right click on the row does
-/// the same. Off, the bumpers only step the tabs.
+/// bindings by button and by action, by one button on both (the left
+/// stick's click, `SHOW_BUTTON`), and by a right click: on the Layout
+/// tab's panel, picker or focused callout it opens the Bindings list with
+/// its cursor on the action's row, and on a bound row of the Bindings list
+/// it opens the Layout tab with the action's button's callout lit
+/// (`show`). The bumpers only step the tabs. Off, nothing links them.
 pub const SHOW_LINKS: bool = true;
-/// The hint of the bumper that carries the action, on the Layout tab and
-/// on the Bindings tab.
+/// The hint of the left stick's click that shows the action on the other
+/// tab (`SHOW_BUTTON`), on the Layout tab and on the Bindings tab.
 pub const SHOW_IN_BINDINGS: &str = "Show in Bindings";
 pub const SHOW_ON_LAYOUT: &str = "Show on Layout";
 /// Shorter words for the hints above, in turn, where the bar has no room
-/// (`Screen::pad_hint_shorter`). Never the button alone, which would read as
-/// the other bumper's Tabs.
+/// (`Screen::pad_hint_shorter`). Never the button alone, which names
+/// nothing.
 pub const SHOW_SHORTER: [(&str, &[&str]); 2] = [
     (SHOW_IN_BINDINGS, &["In Bindings", "Bindings"]),
     (SHOW_ON_LAYOUT, &["On Layout", "Layout"]),
@@ -197,6 +291,16 @@ pub const TITLE: &str = strings::CONTROLLER;
 /// The tabs' tags, for `Screen::tabs`.
 pub fn tags() -> Vec<&'static str> {
     TABS.iter().map(|(tag, ..)| *tag).collect()
+}
+
+/// Whether moving passes the tab `tag`, the controller menu's or Mouse and
+/// Keyboard's, by: while a pad plays its bumpers step
+/// the tabs, so the cursor never stops on one. The keys reach them, and the
+/// mouse clicks them.
+pub fn passes(tag: &str, vm: &crate::vm::ViewModel) -> bool {
+    use super::key_mapping::{TAB_BINDINGS, TAB_SETTINGS};
+    vm.pad_playing
+        && (TABS.iter().any(|(tab, ..)| *tab == tag) || [TAB_BINDINGS, TAB_SETTINGS].contains(&tag))
 }
 
 /// The state of the tab `tag` on the screen `own`, if `tag` is a tab: its
@@ -308,13 +412,20 @@ pub fn link(gui: &mut Gui) {
     }
 }
 
-/// How long the pad's Y is held to discard the edits not yet saved, or to
-/// restore the preset the bindings came from (`Hold`).
+/// How long a hold of the pad's Y lasts (`Hold`). A press let go before
+/// then and after `TAP_SECONDS` is no tap, and does nothing.
 pub const HOLD_SECONDS: f32 = 2.0;
 /// A press of Y let go sooner than this is a tap: on the Bindings tab, and
 /// in the Layout tab's picker, it opens the section filter.
 pub const TAP_SECONDS: f32 = 0.3;
 /// Y as the game sends it pressed and let go (`key_mapping::PAD_RAW`).
+/// The pad's button that opens the presets' dropdown on the Layout tab
+/// and on the Bindings tab alike (View, `Key::Third`), and the one that
+/// shows a binding's row on the other tab (the left stick's click; the
+/// right stick's works the switch of sets of controls, `control_sets`).
+pub const PRESETS_BUTTON: &str = "Select";
+pub const SHOW_BUTTON: &str = "LeftThumb";
+pub const SHOW_DOWN: &str = "Pad:LeftThumb";
 pub const Y_DOWN: &str = "Pad:North";
 pub const Y_UP: &str = "Released:Pad:North";
 
@@ -338,9 +449,23 @@ pub struct Hold {
     held: Option<f32>,
     /// The hold reached its end and is waiting to be acted on.
     done: bool,
+    /// How long it lasts, where not `HOLD_SECONDS` (`lasting`).
+    length: Option<f32>,
 }
 
 impl Hold {
+    /// A hold that lasts `seconds`, in place of `HOLD_SECONDS`.
+    pub fn lasting(seconds: f32) -> Self {
+        Self {
+            length: Some(seconds),
+            ..Self::default()
+        }
+    }
+
+    fn length(&self) -> f32 {
+        self.length.unwrap_or(HOLD_SECONDS)
+    }
+
     /// A raw key (`Screen::raw`): Y down starts the hold, and Y up ends it.
     /// None for any other key.
     pub fn raw(&mut self, key: &str) -> Option<Held> {
@@ -364,9 +489,10 @@ impl Hold {
 
     /// Time passing: `dt` seconds more of the hold, while Y is held.
     pub fn tick(&mut self, dt: f32) {
+        let length = self.length();
         if let Some(held) = self.held.as_mut() {
             *held += dt.max(0.0);
-            if *held >= HOLD_SECONDS {
+            if *held >= length {
                 self.held = None;
                 self.done = true;
             }
@@ -386,7 +512,7 @@ impl Hold {
         if self.done {
             return Some(1.0);
         }
-        self.held.map(|held| (held / HOLD_SECONDS).clamp(0.0, 1.0))
+        self.held.map(|held| (held / self.length()).clamp(0.0, 1.0))
     }
 
     /// Stops a hold under way, as when the screen stops taking it.

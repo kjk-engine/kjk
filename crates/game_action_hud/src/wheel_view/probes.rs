@@ -38,6 +38,10 @@ pub fn probes() -> Checks {
         ),
         ("steps back and on, round the ends", steps_both_ways()),
         (
+            "Cancel shuts the wheel, nothing used",
+            cancel_uses_nothing(),
+        ),
+        (
             "next character keeps the wheel open on their powers",
             next_character_keeps_open(),
         ),
@@ -700,6 +704,7 @@ fn mine_stops_run() -> Result<String, String> {
         let hand = || kjk_game::hud_api::InHand {
             rules: sim::combat::saber::SaberRules::default(),
             blade: false,
+            saber: false,
             blaster: false,
             off_blaster: false,
             bare: true,
@@ -989,7 +994,7 @@ fn lightning_held_for_channel_run() -> Result<String, String> {
     )
 }
 
-/// Y in the open wheel (the wheel's Next character, `Wheel::led`) leads
+/// Y in the open wheel (Switch leader, `Wheel::led`) leads
 /// through the next party member, and the wheel stays open on their
 /// powers as the body played changes, on the entry they last used, with
 /// a tick (`Wheel::landed`) as a step makes. A change of body nothing in
@@ -1032,6 +1037,37 @@ fn next_character_keeps_open() -> Result<String, String> {
             && !late.0,
         format!(
             "(open, on the new body, highlighted, ticked, nothing used): led {led:?}; used nothing yet {fresh:?}; clicked {clicked:?}; after the wait {late:?}"
+        ),
+    )
+}
+
+/// Cancel in the open wheel (`Wheel::cancel`), an entry highlighted: the wheel
+/// shuts, letting go of its key uses nothing, however long after, and it stays
+/// shut while the key is held on. The next press of the key opens it again,
+/// with nothing highlighted.
+fn cancel_uses_nothing() -> Result<String, String> {
+    let mut wheel = Wheel::default();
+    opened_at(&mut wheel, 90.0, &PLAIN);
+    let lit = wheel.at.is_some();
+    wheel.cancel();
+    let shut = !wheel.open;
+    let mut used = Vec::new();
+    for _ in 0..3 {
+        used.push(wheel.frame(&frame(true, &PLAIN)).is_some());
+    }
+    let stays = !wheel.open;
+    used.push(wheel.frame(&frame(false, &PLAIN)).is_some());
+    wheel.frame(&frame(true, &PLAIN));
+    let again = (wheel.open, wheel.at.is_none());
+    used.push(wheel.frame(&frame(false, &PLAIN)).is_some());
+    // On the very frame the key is let go.
+    opened_at(&mut wheel, 90.0, &PLAIN);
+    wheel.cancel();
+    used.push(wheel.frame(&frame(false, &PLAIN)).is_some());
+    check(
+        lit && shut && stays && again == (true, true) && !used.contains(&true),
+        format!(
+            "highlighted {lit}; shut {shut}, stays so {stays}; opened again (open, nothing highlighted) {again:?}; used {used:?}"
         ),
     )
 }

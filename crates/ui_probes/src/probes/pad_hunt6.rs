@@ -7,7 +7,7 @@ use super::{Check, check};
 use crate::screens::section_filter;
 
 /// A section's name cut short in the section box (`section_filter::labels`)
-/// leaves no space before its stop: at 800x600 with the "With guns" switch
+/// leaves no space before its stop: at 800x600 with the "Guns" switch
 /// beside it, "Only in the power wheel" read "Only in the .".
 pub(super) fn section_cut_space() -> Vec<Check> {
     use fmt_odyssey::gui::Kind;
@@ -26,7 +26,7 @@ pub(super) fn section_cut_space() -> Vec<Check> {
         )));
         let mut gui = super::menus::root(400, 300, vec![list]);
         section_filter::add(&mut gui, "LST_X", [20, 40, width], 5);
-        let labels = section_filter::labels(&gui, &mut assets, source, &names);
+        let labels = section_filter::labels(&gui, &mut assets, source, &names, &[]);
         for label in labels {
             let words = String::from_utf8_lossy(&label).into_owned();
             if words.ends_with('.') {
@@ -47,9 +47,11 @@ pub(super) fn section_cut_space() -> Vec<Check> {
 }
 
 /// The pictures in the words beside a row of the controller's Bindings
-/// list (`paint::Row::aside_buttons`, "(With guns: [LT] is Aim)") are as
+/// list (`paint::Row::aside_buttons`, "(Guns: [LT] is Aim)") are as
 /// tall as the pictures of the row's own buttons: they were drawn as tall
-/// as the row, larger than the buttons beside them.
+/// as the row, larger than the buttons beside them. And a row with no button of
+/// its own (Aim's "(Guns: [LT])") has its picture in line with the other rows'
+/// buttons, the bracket past them: it stood a gap short of them.
 pub(super) fn aside_pictures_sized() -> Vec<Check> {
     use crate::paint::{BindBox, ListView, Painter, Palette, Row};
     use fmt_odyssey::gui::Kind;
@@ -67,7 +69,7 @@ pub(super) fn aside_pictures_sized() -> Vec<Check> {
     let mark = crate::paint::BUTTON_MARK;
     let row = Row {
         text: b"Alt attack".to_vec(),
-        aside: vec![[b"(With guns: ".as_slice(), &[mark], b" is Aim)"].concat()],
+        aside: vec![[b"(Guns: ".as_slice(), &[mark], b" is Aim)"].concat()],
         aside_buttons: vec!["kjkpad_xbox_lefttrigger2".to_string()],
         commas: true,
         boxes: vec![BindBox {
@@ -76,35 +78,325 @@ pub(super) fn aside_pictures_sized() -> Vec<Check> {
         }],
         ..Row::default()
     };
+    let alone = Row {
+        text: b"Aim".to_vec(),
+        aside: vec![[b"(Guns: ".as_slice(), &[mark], b")"].concat()],
+        aside_buttons: vec!["kjkpad_xbox_lefttrigger2".to_string()],
+        commas: true,
+        value: Some(Vec::new()),
+        ..Row::default()
+    };
     let state = crate::paint::ControlState {
         list: Some(ListView {
-            rows: vec![row],
+            rows: vec![row, alone],
             ..ListView::default()
         }),
         ..crate::paint::ControlState::default()
     };
     let mut out = crate::draw::DrawList::default();
     painter.control(&list, &state, &mut out);
-    let talls: Vec<f32> = (out.quads.iter())
+    let pictures: Vec<[f32; 4]> = (out.quads.iter())
         .filter(|quad| quad.texture != crate::draw::TextureId::WHITE && quad.rect[3] > 4.0)
-        .map(|quad| quad.rect[3])
+        .map(|quad| quad.rect)
         .collect();
-    let alike = talls.len() >= 2 && talls.iter().all(|tall| (tall - talls[0]).abs() < 0.5);
+    let talls: Vec<f32> = pictures.iter().map(|rect| rect[3]).collect();
+    let ends: Vec<f32> = pictures.iter().map(|rect| rect[0] + rect[2]).collect();
+    // The first row's own button and the second's: the furthest right of each.
+    let far = |second: bool| {
+        (pictures.iter())
+            .filter(|rect| (rect[1] >= 24.0) == second)
+            .map(|rect| rect[0] + rect[2])
+            .fold(0.0, f32::max)
+    };
+    let in_line = far(true) > 0.0 && (far(false) - far(true)).abs() < 1.0;
+    let alike =
+        in_line && talls.len() >= 3 && talls.iter().all(|tall| (tall - talls[0]).abs() < 0.5);
     vec![check(
         "pad_aside_pictures_sized",
-        verdict(alike, format!("the pictures' heights {talls:?}")),
+        verdict(
+            alike,
+            format!("the pictures' heights {talls:?}, right ends {ends:?}"),
+        ),
     )]
 }
 
-/// A's hint on a button the "With guns" view of the Bindings list inherits
-/// ("Set under All weapons. X switches to it.") has shorter words for a
+/// A button just pressed lights up (`press_light`), a pager's trigger and arrow and the
+/// follow line's while spectating alike: none is tinted in the highlight
+/// colour, which is the cursor's. Not pressed, there is no light.
+pub(super) fn press_lights() -> Vec<Check> {
+    use crate::draw::{DrawList, TextureId};
+    use crate::paint::{ControlState, PRESSED, Painter, Palette, press_light};
+    use crate::vm::{FollowPromptView, FollowSide};
+    let palette = Palette::k1();
+    let near = |colour: [f32; 4], to: [f32; 3]| (0..3).all(|at| (colour[at] - to[at]).abs() < 0.02);
+    // The light picture's opacity where it has the light's colour, and whether anything is in the highlight.
+    let light = |out: &DrawList, names: &std::collections::BTreeMap<String, TextureId>| {
+        let lit = (out.quads.iter())
+            .filter(|quad| {
+                (names.iter()).any(|(name, id)| *id == quad.texture && name.contains("kjklit_"))
+            })
+            .filter(|quad| near(quad.color, press_light(palette.base)))
+            .map(|quad| quad.color[3])
+            .fold(0.0, f32::max);
+        let gold = out
+            .quads
+            .iter()
+            .any(|quad| near(quad.color, palette.hilight));
+        (lit, gold)
+    };
+    let mut seen = Vec::new();
+    for pressed in [0.0, 1.0] {
+        let mut fake = Fake::new();
+        fake.fonts.insert("dialogfont16x16");
+        let mut painter = Painter::new(&mut fake, palette);
+        let mut pager = DrawList::default();
+        // In a frame, as the menu's own are, and without one.
+        let bare = super::paint::button("LBL_PROMPT_NEXT", [0, 0, 40, 24], b"");
+        let framed = fmt_odyssey::gui::Control {
+            border: Some(fmt_odyssey::gui::Border::default()),
+            ..bare.clone()
+        };
+        let state = ControlState {
+            fill: Some("kjkpad_xbox_righttrigger2".into()),
+            values: vec![(PRESSED, pressed)],
+            ..ControlState::default()
+        };
+        painter.control(&bare, &state, &mut pager);
+        let mut inside = DrawList::default();
+        painter.control(&framed, &state, &mut inside);
+        let side = |button: &str, pressed: f32| FollowSide {
+            buttons: vec![button.to_string()],
+            pressed,
+            ..FollowSide::default()
+        };
+        let view = FollowPromptView {
+            name: b"Carth".to_vec(),
+            sides: [side("DPadLeft", 0.0), side("DPadRight", pressed)],
+        };
+        let mut follow = DrawList::default();
+        painter.follow_prompt(("xbox", &view), ([320.0, 400.0], 1.0), &mut follow);
+        seen.push((
+            pressed,
+            light(&pager, &fake.names),
+            light(&inside, &fake.names),
+            light(&follow, &fake.names),
+        ));
+    }
+    let good = seen.iter().all(|(pressed, pager, inside, follow)| {
+        [pager, inside, follow]
+            .iter()
+            .all(|(glow, gold)| (*glow > 0.3) == (*pressed > 0.0) && !gold)
+    });
+    vec![check(
+        "pad_press_lights",
+        verdict(
+            good,
+            format!("pressed, the pager's light picture and any gold, the follow line's: {seen:?}"),
+        ),
+    )]
+}
+
+/// X, Y, View and the right stick's click light their own picture beside what
+/// they work, on both tabs, for a moment, and no other: the guns' switch, the
+/// sections, the presets and the modes. A button with none lights nothing.
+pub(super) fn pictures_light() -> Vec<Check> {
+    use super::menus::keys;
+    use super::pad_presets::{layouts, view};
+    use crate::screen::Stack;
+    const NAME: &str = "pad_pictures_light";
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check(NAME, Err(why))];
+    }
+    let mut vm = view("default");
+    vm.pad_sets = ["ja", "classic"]
+        .map(|id| crate::vm::PadSet {
+            id: id.into(),
+            name: id.into(),
+            binds: true,
+            ..Default::default()
+        })
+        .to_vec();
+    vm.pad_set = "ja".into();
+    let lit = |stack: &Stack| -> Vec<String> {
+        let controls = stack.layout_shown().map_or_else(Vec::new, |gui| {
+            gui.walk().map(|control| control.tag.clone()).collect()
+        });
+        (controls.iter())
+            .filter_map(|tag| stack.state_of(tag, &vm)?.list)
+            .flat_map(|list| list.rows)
+            .filter(|row| row.badge_lit > 0.5)
+            .filter_map(|row| row.badge)
+            .collect()
+    };
+    let mut wrong = Vec::new();
+    for (screen, buttons) in [
+        (
+            "pad_bindings",
+            &["West", "North", "Select", "RightThumb", "South"][..],
+        ),
+        ("pad_presets", &["Select", "RightThumb", "South"]),
+    ] {
+        for button in buttons {
+            let mut stack = Stack::new(crate::screens::open);
+            stack.open(screen, &vm);
+            for _ in 0..3 {
+                stack.step(&mut assets, &vm, &keys(&[]));
+            }
+            let press = crate::input::UiInput {
+                raw: vec![format!("Pad:{button}")],
+                dt: 0.016,
+                ..keys(&[])
+            };
+            stack.step(&mut assets, &vm, &press);
+            let now = lit(&stack);
+            for _ in 0..30 {
+                let rest = crate::input::UiInput {
+                    dt: 0.016,
+                    ..keys(&[])
+                };
+                stack.step(&mut assets, &vm, &rest);
+            }
+            let after = lit(&stack);
+            let own = format!("_{}", button.to_lowercase());
+            let good = if *button == "South" {
+                now.is_empty()
+            } else {
+                now.len() == 1 && now[0].ends_with(&own)
+            };
+            if !good || !after.is_empty() {
+                wrong.push(format!("{screen}, {button}: lit {now:?}, then {after:?}"));
+            }
+        }
+    }
+    vec![check(
+        NAME,
+        verdict(wrong.is_empty(), format!("wrong: {wrong:?}")),
+    )]
+}
+
+/// The Bindings list's buttons stand in one column: each row's last button has
+/// its middle at the same place, alone, after its chord's modifier, held
+/// ("(hold)" before it) or in the words of a row with none of its own; the
+/// widest, a bumper or a trigger, stays inside the row.
+pub(super) fn buttons_in_column() -> Vec<Check> {
+    use crate::draw::{TextureId, Textures};
+    use crate::paint::{BindBox, ListView, Painter, Palette, Row};
+    use crate::skin::Source;
+    use asset_odyssey::font::Font;
+    use fmt_odyssey::gui::Kind;
+    use std::sync::Arc;
+    /// Pictures as wide as a pad's: a face button square, a bumper or a trigger
+    /// wider, a chord as wide as its two and the plus.
+    struct Pads(Fake);
+    fn wide(button: &str) -> u32 {
+        match button {
+            "lefttrigger" | "righttrigger" | "lefttrigger2" | "righttrigger2" => 160,
+            _ => 100,
+        }
+    }
+    impl Textures for Pads {
+        fn texture(&mut self, source: Source, name: &str) -> Option<TextureId> {
+            self.0.texture(source, name)
+        }
+        fn size(&self, id: TextureId) -> (u32, u32) {
+            let name = (self.0.names.iter()).find(|(_, own)| **own == id);
+            let chord = name.and_then(|(name, _)| name.rsplit_once('_'));
+            chord.map_or((100, 100), |(_, chord)| {
+                let buttons: Vec<u32> = chord.split('+').map(wide).collect();
+                let plus = 40 * (buttons.len() as u32 - 1);
+                (buttons.iter().sum::<u32>() + plus, 100)
+            })
+        }
+        fn additive(&self, id: TextureId) -> bool {
+            self.0.additive(id)
+        }
+        fn font(&mut self, source: Source, name: &str) -> Option<(TextureId, Arc<Font>)> {
+            self.0.font(source, name)
+        }
+        fn text(&self, source: Source, strref: u32) -> Option<Vec<u8>> {
+            self.0.text(source, strref)
+        }
+    }
+    const PAD: &str = "kjkpad_xbox_";
+    let chords = [
+        "south",
+        "righttrigger2",
+        "lefttrigger+south",
+        "lefttrigger+righttrigger",
+    ];
+    let boxed = |chord: &str, words: Option<&str>| Row {
+        text: b"Jump".to_vec(),
+        commas: true,
+        boxes: vec![BindBox {
+            badge: Some(format!("{PAD}{chord}")),
+            words: words.map(|words| words.as_bytes().to_vec()),
+            ..BindBox::default()
+        }],
+        ..Row::default()
+    };
+    let mut rows: Vec<Row> = chords.iter().map(|chord| boxed(chord, None)).collect();
+    rows.push(boxed("west", Some("(hold)")));
+    for button in ["lefttrigger2", "west"] {
+        rows.push(Row {
+            text: b"Aim".to_vec(),
+            aside: vec![[b"(Guns: ".as_slice(), &[crate::paint::BUTTON_MARK], b")"].concat()],
+            aside_buttons: vec![format!("{PAD}{button}")],
+            commas: true,
+            ..Row::default()
+        });
+    }
+    let count = rows.len();
+    let list = fmt_odyssey::gui::Control {
+        kind: Kind::ListBox,
+        proto: Some(Box::new(super::paint::button(
+            "PROTOITEM",
+            [0, 0, 700, 24],
+            b"",
+        ))),
+        ..super::paint::button("LST_EventList", [0, 0, 700, 400], b"")
+    };
+    let state = crate::paint::ControlState {
+        list: Some(ListView {
+            rows,
+            ..ListView::default()
+        }),
+        ..crate::paint::ControlState::default()
+    };
+    let mut pads = Pads(Fake::new());
+    let mut out = crate::draw::DrawList::default();
+    Painter::new(&mut pads, Palette::k1()).control(&list, &state, &mut out);
+    // Each picture's last button: its middle, and where it ends.
+    let named: Vec<(String, TextureId)> = (pads.0.names.iter())
+        .map(|(name, id)| (name.clone(), *id))
+        .collect();
+    let ends: Vec<(String, f32, f32)> = (out.quads.iter())
+        .filter_map(|quad| {
+            let (name, _) = named.iter().find(|(_, id)| *id == quad.texture)?;
+            let chord = name.strip_prefix(PAD)?;
+            let last = wide(chord.rsplit('+').next()?) as f32 * quad.rect[3] / 100.0;
+            let right = quad.rect[0] + quad.rect[2];
+            Some((chord.to_string(), right - last / 2.0, right))
+        })
+        .collect();
+    let first = ends.first().map_or(0.0, |(_, middle, _)| *middle);
+    let good = ends.len() == count
+        && (ends.iter()).all(|(_, middle, right)| (middle - first).abs() < 1.1 && *right <= 700.0);
+    vec![check(
+        "pad_buttons_in_column",
+        verdict(good, format!("each last button's middle and end {ends:?}")),
+    )]
+}
+
+/// A's hint on a button the "Guns" view of the Bindings list inherits
+/// ("Set under Any weapon. X switches to it.") has shorter words for a
 /// narrow hint bar, as the switch's own hint has: at 800x600 the bar cut
 /// it off at its left edge ("weapons. X switches to it.").
 pub(super) fn inherited_hint_shorter() -> Vec<Check> {
     use super::menus::keys;
     use super::pad_presets::{layouts, view};
     use crate::input::Key;
-    use crate::screens::key_mapping::INHERITED_HINT;
+    use crate::screens::key_mapping::inherited_hint;
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
         return vec![check("pad_inherited_hint_shorter", Err(why))];
@@ -125,7 +417,7 @@ pub(super) fn inherited_hint_shorter() -> Vec<Check> {
                 .map(|hint| String::from_utf8_lossy(&hint.words).into_owned()),
         );
         if let Some(hint) = (stack.hints(&mut assets, &vm).into_iter())
-            .find(|hint| hint.buttons == ["South"] && hint.words == INHERITED_HINT.as_bytes())
+            .find(|hint| hint.buttons == ["South"] && hint.words == inherited_hint(&vm).as_bytes())
         {
             found = Some(hint);
             break;
@@ -238,10 +530,9 @@ pub(super) fn panel_long_hold() -> Vec<Check> {
     )]
 }
 
-/// The controller's key entry for Quick load, an action only on a long
-/// hold, says any button pressed binds its long hold, and names its button
-/// now as the list does, "(long hold)": it said "Click a button to bind a
-/// click" and "(hold)", though a click binds the long hold too.
+/// The controller's key entry for Quick load, whose hold is a long one, says
+/// that a tap binds a tap and a hold a long hold, and names its button now as
+/// the list does, "(long hold)".
 pub(super) fn long_hold_entry() -> Vec<Check> {
     use super::menus::keys;
     use super::pad_presets::{layouts, row, view};
@@ -270,7 +561,9 @@ pub(super) fn long_hold_entry() -> Vec<Check> {
     vec![check(
         "pad_long_hold_entry",
         verdict(
-            words.contains("long hold") && !words.contains("bind a click"),
+            words.contains("bind a long hold")
+                && words.contains("bind a tap")
+                && words.contains("(long hold)"),
             format!("{words:?}"),
         ),
     )]
@@ -517,7 +810,7 @@ pub(super) fn picker_second_set() -> Vec<Check> {
         .iter()
         .find(|row| row.action == "second_set")
         .cloned()
-        .unwrap_or_else(|| row("second_set", "Second set", ""));
+        .unwrap_or_else(|| row("second_set", "Action bar second set", ""));
     // On Free look's chord: the question, and Swap.
     let new = "LB+DPadUp:Hold";
     let asked = matches!(
@@ -752,7 +1045,7 @@ pub(super) fn set_moved_labels() -> Vec<Check> {
     }
     let (lines, short, slot5, _) = seen("", &[]);
     let none = set_lines(&lines).is_empty() && set_lines(&short).is_empty();
-    if !(none && slot5 == "With Second set:" && rb_kept(&lines)) {
+    if !(none && slot5 == "With Action bar second set:" && rb_kept(&lines)) {
         wrong.push("unbound");
     }
     report.push(format!(
@@ -770,7 +1063,7 @@ pub(super) fn set_moved_labels() -> Vec<Check> {
 
 /// A picture in the words beside a row of the controller's Bindings list
 /// closes up to a closing bracket after it, as a word does: Aim's row read
-/// "(With guns: [LT] )", a gap before the bracket (`paint::gap_after`). A
+/// "(Guns: [LT] )", a gap before the bracket (`paint::gap_after`). A
 /// word after a picture keeps its room.
 pub(super) fn aside_bracket_closes() -> Vec<Check> {
     use crate::paint::{ListView, Painter, Palette, Row};
@@ -792,7 +1085,7 @@ pub(super) fn aside_bracket_closes() -> Vec<Check> {
         let mark = crate::paint::BUTTON_MARK;
         let row = Row {
             text: b"Aim".to_vec(),
-            aside: vec![[b"(With guns: ".as_slice(), &[mark], after].concat()],
+            aside: vec![[b"(Guns: ".as_slice(), &[mark], after].concat()],
             aside_buttons: vec![picture.to_string()],
             commas: true,
             boxes: vec![crate::paint::BindBox {

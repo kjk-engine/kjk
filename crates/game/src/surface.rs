@@ -310,7 +310,7 @@ pub fn mesh_drawn(
 /// a texture with alpha that no TXI gives a meaning to (no env map, bump
 /// map, blending, decal or animation) is drawn solid. A kjk choice, not
 /// KOTOR's: its executable blends such a mesh by its alpha over what is
-/// behind it, and mods that leave out their TXIs (High Quality Blasters,
+/// behind it, and mods that leave out their TXIs (High Quality Guns,
 /// whose alpha is an env-map mask) showed the world through their guns
 /// (issue 171). Any other surface, and every surface of a model that is not
 /// a weapon (`weapon`), is `surface` unchanged.

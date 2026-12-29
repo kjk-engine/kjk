@@ -14,6 +14,7 @@ pub mod companion_places;
 pub mod computer;
 pub mod console;
 pub mod container;
+pub mod control_sets;
 pub mod credits;
 pub mod debug_character;
 pub mod dialog;
@@ -170,6 +171,9 @@ pub const SCREENS: &[Registered] = &[
     worded("quit_confirm", |then, _| {
         boxed(options_in_game::Quit::new(then?)?)
     }),
+    worded(options_in_game::LOAD_ASK, |then, _| {
+        boxed(options_in_game::QuickLoad::new(then?))
+    }),
     worded("save_overwrite", |then, _| {
         boxed(save_load::Overwrite::new(then?))
     }),
@@ -195,9 +199,6 @@ pub const SCREENS: &[Registered] = &[
     worded(bind_more::CHOOSE, |then, vm| {
         boxed(bind_more::Choose::new(then?, vm)?)
     }),
-    worded(key_mapping::DISCARD, |then, _| {
-        boxed(pad_unsaved::Ask::keys(then?))
-    }),
     screen(combat_options::NAME, |_| {
         boxed(combat_options::CombatOptions::default())
     }),
@@ -218,17 +219,15 @@ pub const SCREENS: &[Registered] = &[
     worded(pad_presets::CONFIRM, |then, vm| {
         boxed(pad_presets::Confirm::new(then?, vm)?)
     }),
+    // The box Save as new preset opens while every slot is full.
+    screen(pad_presets::FULL_BOX, |_| {
+        boxed(message::Message::new(pad_presets::FULL_WORDS))
+    }),
     worded(pad_presets::RENAME, |then, vm| {
         boxed(pad_presets::Rename::new(then?, vm)?)
     }),
-    worded(pad_unsaved::SAVE_AS, |then, vm| {
-        boxed(pad_unsaved::SaveAs::new(then.unwrap_or(""), vm))
-    }),
-    worded(pad_unsaved::PENDING, |then, vm| {
-        boxed(pad_unsaved::Ask::pending(then.unwrap_or(""), vm)?)
-    }),
-    worded(pad_unsaved::UNAPPLIED, |then, vm| {
-        boxed(pad_unsaved::Ask::unapplied(then?, vm)?)
+    worded(pad_unsaved::REPLACE_YOURS, |then, _| {
+        boxed(pad_unsaved::ReplaceYours::new(then.unwrap_or("")))
     }),
     screen(graphics::GRAPHICS, |vm| boxed(graphics::Graphics::new(vm)))
         .stands_in(graphics::stand_in),
@@ -295,7 +294,7 @@ pub const SCREENS: &[Registered] = &[
     // The box that says once, over the main menu, that an update made the
     // controller's bindings Default (`pad_menu::ORIGINAL_NOTICE`).
     screen(pad_menu::ORIGINAL_BOX, |_| {
-        boxed(message::Message::new(&pad_menu::original_words()))
+        boxed(pad_menu::Original::default())
     }),
     screen(pad_menu::UNBOUND_BOX, |vm| {
         boxed(message::Message::new(&pad_menu::unbound_words(

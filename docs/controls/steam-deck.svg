@@ -75,7 +75,7 @@
 <polyline class="lead" points="278,141 334,190"/>
 <circle class="dot" cx="334" cy="190" r="3"/>
 <text x="270" y="205" class="main" text-anchor="end"><tspan class="key">View</tspan>  Equipment · hold: map</text>
-<text x="270" y="223" class="sub" text-anchor="end">L1+View: ready · L1, hold: bar setup</text>
+<text x="270" y="223" class="sub" text-anchor="end">L1+View: co-op ready · L1, hold: bar setup</text>
 <polyline class="lead" points="278,201 466,216"/>
 <circle class="dot" cx="466" cy="216" r="3"/>
 <text x="245" y="260" class="glyph" style="font-size:15px">↑</text>
@@ -125,7 +125,7 @@
 <text x="1334" y="363" class="sub" text-anchor="start">L1: slot 3 · L1+R1: slot 7</text>
 <circle cx="1315" cy="380" r="10" fill="var(--y)" fill-opacity="0.22" stroke="var(--y)" stroke-width="1.6"/>
 <text x="1315" y="380" class="glyph">Y</text>
-<text x="1334" y="385" class="main" text-anchor="start">Switch party leader</text>
+<text x="1334" y="385" class="main" text-anchor="start">Switch leader (hold: party)</text>
 <text x="1334" y="403" class="sub" text-anchor="start">L1: slot 4 · L1+R1: slot 8</text>
 <polyline class="lead" points="1282,262 1194,262"/>
 <circle class="dot" cx="1194" cy="262" r="3"/>

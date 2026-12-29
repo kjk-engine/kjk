@@ -403,6 +403,7 @@ fn input() -> Result<String, String> {
         || crate::sim_host::InHand {
             rules: sim::combat::saber::SaberRules::default(),
             blade: true,
+            saber: true,
             blaster: false,
             off_blaster: false,
             bare: false,

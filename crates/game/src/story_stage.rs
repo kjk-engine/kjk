@@ -1113,7 +1113,7 @@ fn stand_in_level(
 /// What the bench draws (`workbench_view::of`): TSL's prologue's table
 /// (`tutitemcreate.2da`, what its garage workbench opens), or the lab
 /// station's (`lab`), 12 components (chemicals), a stand-in maker with 4
-/// ranks of each skill, carrying two blasters, a vibroblade and medpacs.
+/// ranks of each skill, carrying two guns, a vibroblade and medpacs.
 fn stand_in_bench(assets: &mut GuiAssets, lab: bool) -> ui::vm::WorkbenchView {
     let source = crate::viewer::ResolverSource(assets.resolver());
     let shop = session::workshop::workshop(&source);

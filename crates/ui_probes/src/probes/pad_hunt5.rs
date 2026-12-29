@@ -66,9 +66,9 @@ pub(super) fn look_speed_read() -> Vec<Check> {
 }
 
 /// The note after a built-in preset's edits are saved as a new preset
-/// names the rename's button as the player plays: Y on an Xbox pad,
-/// Triangle on a PlayStation pad, F2 while the keys play. It said "Press
-/// Y" to all.
+/// names the rename's button as the player plays: X on an Xbox pad,
+/// Square on a PlayStation pad, F2 while the keys play. It said the Xbox
+/// name to all.
 pub(super) fn save_note_button() -> Vec<Check> {
     use crate::vm::PadSaved;
     let mut assets = Fake::new();
@@ -77,9 +77,9 @@ pub(super) fn save_note_button() -> Vec<Check> {
     }
     let mut notes = Vec::new();
     for (names, playing) in [
-        (vec![("North", "Y")], true),
-        (vec![("North", "Triangle")], true),
-        (vec![("North", "Triangle")], false),
+        (vec![("West", "X")], true),
+        (vec![("West", "Square")], true),
+        (vec![("West", "Square")], false),
     ] {
         let mut before = view("custom_1");
         before.pad_customs = vec![before.pad_keys.clone()];
@@ -90,7 +90,10 @@ pub(super) fn save_note_button() -> Vec<Check> {
         let mut stack = open_screen(pad_presets::NAME, &before, &mut assets);
         let mut after = before.clone();
         after.pad_saved = Some((1, PadSaved::As, "custom_1".into()));
-        stack.step(&mut assets, &after, &keys(&[]));
+        // Under the box that names it, which Back closes.
+        for key in [&[][..], &[crate::input::Key::Back], &[]] {
+            stack.step(&mut assets, &after, &keys(key));
+        }
         notes.push(
             stack
                 .hint_note()
@@ -98,9 +101,9 @@ pub(super) fn save_note_button() -> Vec<Check> {
         );
     }
     let wanted = [
-        "Saved as Custom #1. Press Y to rename.",
-        "Saved as Custom #1. Press Triangle to rename.",
-        "Saved as Custom #1. Press F2 to rename.",
+        "Saved as Preset #1. Press X to rename.",
+        "Saved as Preset #1. Press Square to rename.",
+        "Saved as Preset #1. Press F2 to rename.",
     ];
     let ok = notes
         .iter()
@@ -193,10 +196,10 @@ pub(super) fn matches_room() -> Vec<Check> {
     )]
 }
 
-/// On the Bindings tab the modified page's buttons are one width, as on
-/// the Layout tab, inside the list's frame; Save to a custom preset and
-/// Restore keep one line, taking their shorter words where they need
-/// them.
+/// On the Bindings tab the Custom bindings' buttons (from Default: Save as
+/// new preset and Default, no Restore beside Default) are as wide as on
+/// the Layout tab, inside the list's frame; Save as new keeps one line,
+/// taking its shorter words where it needs them.
 pub(super) fn bindings_foot() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -244,30 +247,26 @@ pub(super) fn bindings_foot() -> Vec<Check> {
     .map(|tag| format!("{tag} {:?}", stack.extent_of(tag)))
     .collect();
     // One width with the row's equal widths; with its natural ones Save
-    // and Restore wider than Default.
+    // as new wider than Default.
     let widths_right = match pad_presets::FOOT_WIDTHS {
-        pad_presets::FootWidths::Equal => {
-            (save.width - default.width).abs() <= 1 && (undo.width - default.width).abs() <= 1
-        }
-        pad_presets::FootWidths::Natural => {
-            save.width > default.width && undo.width > default.width
-        }
-        pad_presets::FootWidths::Weighted => weighted(&[default.width, save.width, undo.width], 1),
+        pad_presets::FootWidths::Equal => (save.width - default.width).abs() <= 1,
+        pad_presets::FootWidths::Natural => save.width > default.width,
+        pad_presets::FootWidths::Weighted => weighted(&[default.width, save.width], 1),
     };
+    let no_restore = stack.hidden("BTN_Discard", &modified);
     let ok = widths_right
+        && no_restore
+        && list.left <= save.left
         && save.left + save.width <= default.left
-        && default.left + default.width <= undo.left
-        && undo.left + undo.width <= list.left + list.width
-        && one_line("BTN_Accept")
-        && one_line("BTN_Discard");
+        && default.left + default.width <= list.left + list.width
+        && one_line("BTN_Accept");
     vec![check(
         "pad_bindings_foot",
         verdict(
             ok,
             format!(
-                "save {save:?}, default {default:?}, restore {undo:?}, list {list:?}, one line {} {}; {ids:?}",
-                one_line("BTN_Accept"),
-                one_line("BTN_Discard")
+                "save {save:?}, default {default:?}, restore {undo:?} hidden {no_restore}, list {list:?}, one line {}; {ids:?}",
+                one_line("BTN_Accept")
             ),
         ),
     )]
@@ -516,9 +515,11 @@ pub(super) fn default_greyed() -> Vec<Check> {
         pad_matched: vec!["lt_block".into()],
         ..saved()
     };
-    // A custom preset holding Default's bindings greys it too.
+    // A custom preset holding Default's bindings, in use, greys it too.
     let copy = ViewModel {
         pad_page: "custom_2".into(),
+        pad_preset: "custom_2".into(),
+        pad_matched: vec!["default".into(), "custom_2".into()],
         pad_customs: vec![
             at_default.pad_presets[1].1.clone(),
             at_default.pad_presets[0].1.clone(),
@@ -588,9 +589,10 @@ pub(super) fn settings_back() -> Vec<Check> {
     )]
 }
 
-/// The open dropdown's fill reaches the right end of the rows under it,
-/// on the Bindings tab and in the picker, so no badge shows in halves
-/// beside it; its rows' words keep their column.
+/// The open dropdown's fill ends under its box's right end, on the
+/// Bindings tab and in the picker, and starts where its rows do; on the
+/// Bindings tab, no row shows its bindings' boxes or the words beside
+/// them while it is open, so none shows in halves beside it.
 pub(super) fn dropdown_fill() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -600,10 +602,11 @@ pub(super) fn dropdown_fill() -> Vec<Check> {
     let ends = |stack: &Stack, list: &str| {
         let fill = stack.extent_of(section_filter::FILL)?;
         let drop = stack.extent_of(section_filter::DROP)?;
-        let proto = stack.control_of(list)?.proto?;
+        let _ = list;
+        let boxed = stack.extent_of(section_filter::BOX)?;
         Some((
             fill.left + fill.width,
-            proto.extent.left + proto.extent.width,
+            boxed.left + boxed.width,
             drop.left,
             fill.left,
         ))
@@ -615,6 +618,15 @@ pub(super) fn dropdown_fill() -> Vec<Check> {
     stack.step(&mut assets, &vm, &keys(&[]));
     let bindings = ends(&stack, "LST_EventList");
     ok &= bindings.is_some_and(|(fill, rows, drop, left)| fill == rows && drop == left);
+    let boxed_rows = (stack.state_of("LST_EventList", &vm))
+        .and_then(|state| state.list)
+        .map_or(usize::MAX, |list| {
+            (list.rows.iter())
+                .filter(|row| !row.boxes.is_empty() || !row.aside.is_empty())
+                .count()
+        });
+    ok &= boxed_rows == 0;
+    seen.push(format!("rows with boxes while open {boxed_rows}"));
     seen.push(format!("bindings {bindings:?}"));
     let mut stack = open_screen(pad_presets::NAME, &vm, &mut assets);
     stack.press("BTN_PAD_South");
@@ -631,7 +643,7 @@ pub(super) fn dropdown_fill() -> Vec<Check> {
         verdict(
             ok,
             format!(
-                "(fill's right, rows' right, drop's left, fill's left): {}",
+                "(fill's right, box's right, drop's left, fill's left): {}",
                 seen.join("; ")
             ),
         ),
@@ -729,7 +741,7 @@ fn foot_states() -> Vec<(&'static str, ViewModel)> {
         (
             "custom with edits",
             ViewModel {
-                pad_page: "custom_2".into(),
+                pad_page: crate::screens::key_mapping::PAD_YOURS.into(),
                 ..pending(&base, "custom_2", &two, &[("jump", "")])
             },
         ),
@@ -801,7 +813,30 @@ fn foot_of(
 /// Whether a row stands inside its frame with even margins (within a
 /// pixel), its buttons one width and its gaps even (each within a
 /// pixel), and the margins.
-fn even((row, frame): &Row5) -> (bool, i32, i32) {
+fn even(row: &Row5) -> (bool, i32, i32) {
+    even_with(row, |row| match pad_presets::FOOT_WIDTHS {
+        pad_presets::FootWidths::Equal => equal_widths(row),
+        pad_presets::FootWidths::Natural => true,
+        pad_presets::FootWidths::Weighted => weighted(
+            &row.iter().map(|button| button.3).collect::<Vec<_>>(),
+            saves_in(row),
+        ),
+    })
+}
+
+/// Whether the buttons of `row` are as wide as each other, give or take a
+/// pixel.
+fn equal_widths(row: &[(String, bool, i32, i32)]) -> bool {
+    (row.iter().map(|button| button.3).max())
+        .zip(row.iter().map(|button| button.3).min())
+        .is_some_and(|(most, least)| most - least <= 1)
+}
+
+/// `even`, with the buttons' widths judged by `widths`.
+fn even_with(
+    (row, frame): &Row5,
+    widths: impl Fn(&[(String, bool, i32, i32)]) -> bool,
+) -> (bool, i32, i32) {
     let (Some(first), Some(last)) = (row.first(), row.last()) else {
         return (false, 0, 0);
     };
@@ -816,22 +851,12 @@ fn even((row, frame): &Row5) -> (bool, i32, i32) {
         .max()
         .zip(gaps.iter().min())
         .is_none_or(|(most, least)| most - least <= 1);
-    let widths_even = (row.iter().map(|button| button.3).max())
-        .zip(row.iter().map(|button| button.3).min())
-        .is_some_and(|(most, least)| most - least <= 1);
     (
         left >= 0
             && right >= 0
             && (left - right).abs() <= 1
             && gaps_even
-            && match pad_presets::FOOT_WIDTHS {
-                pad_presets::FootWidths::Equal => widths_even,
-                pad_presets::FootWidths::Natural => true,
-                pad_presets::FootWidths::Weighted => weighted(
-                    &row.iter().map(|button| button.3).collect::<Vec<_>>(),
-                    saves_in(row),
-                ),
-            }
+            && widths(row)
             && gaps.iter().all(|gap| *gap > 0),
         left,
         right,
@@ -949,8 +974,8 @@ pub(super) fn rows_even() -> Vec<Check> {
     vec![check("pad_rows_even", verdict(ok, seen.join("; ")))]
 }
 
-/// The question about edits not yet saved to a preset with a long name
-/// widens before it wraps (up to four fifths of the screen), so its
+/// The question before Update replaces a preset with a long name ("Replace
+/// ... with your current bindings?", a message box) widens before it wraps (up to four fifths of the screen), so its
 /// heading takes no more than two lines where it took five; and the
 /// heading's rule lies clear of its words.
 pub(super) fn question_wide() -> Vec<Check> {
@@ -978,12 +1003,11 @@ pub(super) fn question_wide() -> Vec<Check> {
         "Custom #2wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww".into(),
     ];
     let two = vm.pad_customs[1].clone();
-    let with = ViewModel {
-        pad_page: "custom_2".into(),
-        ..pending(&vm, "custom_2", &two, &[("jump", "")])
-    };
+    // The tab opens on the Custom bindings, whose Update asks.
+    let with = pending(&vm, "custom_2", &two, &[("jump", "")]);
     let mut stack = open_screen(pad_presets::NAME, &with, &mut assets);
-    stack.step(&mut assets, &with, &keys(&[Key::Back]));
+    stack.press("BTN_APPLY");
+    stack.step(&mut assets, &with, &keys(&[]));
     stack.step(&mut assets, &with, &keys(&[]));
     let on = top(&stack);
     let frame = stack.extent_of("LB_MESSAGE");
@@ -1011,7 +1035,7 @@ pub(super) fn question_wide() -> Vec<Check> {
         );
         Some(tall / one.max(1))
     });
-    let ok = on == crate::screens::pad_unsaved::PENDING
+    let ok = on == pad_presets::CONFIRM
         && lines.is_some_and(|lines| lines <= 2)
         && frame.is_some_and(|frame| frame.width > 40)
         && box_wide.is_some_and(|wide| wide <= 640);
@@ -1305,7 +1329,7 @@ fn kbm_assets(geometry: [i32; 4]) -> Result<Fake, String> {
 
 const KBM_LAYOUT: &str = "kjk:mouse_keyboard";
 /// Mouse and Keyboard's row, left to right.
-const KBM_ROW: [&str; 4] = ["BTN_Cancel", "BTN_Accept", "BTN_Default", "BTN_Discard"];
+const KBM_ROW: [&str; 3] = ["BTN_Cancel", "BTN_Default", "BTN_Discard"];
 
 /// Each of Mouse and Keyboard's buttons as it reads: its words and
 /// whether it is greyed (and does nothing).
@@ -1327,11 +1351,12 @@ fn kbm_buttons_of(stack: &Stack, vm: &ViewModel) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Mouse and Keyboard's row reads as the controller's: Back, Save,
-/// Default and Discard changes. With no edits Save and Discard changes
-/// are greyed; Default is greyed where the shown tab is at its defaults
-/// already (the keys on Bindings, the mouse's settings on Settings); B's
-/// hint says Back, and Y's is the hold that discards, with edits only.
+/// Mouse and Keyboard's row reads as the controller's: Back, Default and
+/// Discard changes; it has no Save, its edits being kept as they are
+/// made. With no edits Discard changes is greyed; Default is greyed where
+/// the shown tab is at its defaults already (the keys on Bindings, the
+/// mouse's settings on Settings); B's hint says Back, and no hint holds a
+/// button to discard.
 pub(super) fn kbm_buttons() -> Vec<Check> {
     use crate::screens::key_mapping::{MOUSE, NAME};
     let mut assets = match kbm_assets(SIZES[2].1) {
@@ -1354,6 +1379,11 @@ pub(super) fn kbm_buttons() -> Vec<Check> {
         };
     // Bindings, at the defaults, then with Jump moved.
     let mut stack = open_screen(NAME, &base, &mut assets);
+    let save_hidden = stack
+        .state_of("BTN_Accept", &base)
+        .is_none_or(|state| state.hidden);
+    ok &= save_hidden;
+    seen.push(format!("Save hidden {save_hidden}"));
     want(
         &mut ok,
         &mut seen,
@@ -1361,7 +1391,6 @@ pub(super) fn kbm_buttons() -> Vec<Check> {
         kbm_buttons_of(&stack, &base),
         vec![
             grey("Back", false),
-            grey("Save", true),
             grey("Default", true),
             grey("Discard changes", true),
         ],
@@ -1388,7 +1417,6 @@ pub(super) fn kbm_buttons() -> Vec<Check> {
         kbm_buttons_of(&stack, &changed),
         vec![
             grey("Back", false),
-            grey("Save", false),
             grey("Default", false),
             grey("Discard changes", false),
         ],
@@ -1398,13 +1426,11 @@ pub(super) fn kbm_buttons() -> Vec<Check> {
         && !calm
             .iter()
             .any(|hint| hint.contains("Cancel") || hint.contains("Discard"))
-        && edited
-            .iter()
-            .any(|hint| hint == "North=Hold: Discard changes");
+        && !edited.iter().any(|hint| hint.contains("Hold"));
     ok &= hints_good;
     seen.push(format!("hints {calm:?} then {edited:?}"));
     // Opened on an edit that is not the default, then put back by hand to
-    // the default: still an edit to save, with nothing for Default.
+    // the default: still a change to discard, with nothing for Default.
     let mut stack = open_screen(NAME, &changed, &mut assets);
     stack.step(&mut assets, &base, &keys(&[]));
     want(
@@ -1414,7 +1440,6 @@ pub(super) fn kbm_buttons() -> Vec<Check> {
         kbm_buttons_of(&stack, &base),
         vec![
             grey("Back", false),
-            grey("Save", false),
             grey("Default", true),
             grey("Discard changes", false),
         ],
@@ -1428,7 +1453,6 @@ pub(super) fn kbm_buttons() -> Vec<Check> {
         kbm_buttons_of(&stack, &changed),
         vec![
             grey("Back", false),
-            grey("Save", true),
             grey("Default", true),
             grey("Discard changes", true),
         ],
@@ -1446,7 +1470,6 @@ pub(super) fn kbm_buttons() -> Vec<Check> {
         kbm_buttons_of(&stack, &quick),
         vec![
             grey("Back", false),
-            grey("Save", false),
             grey("Default", false),
             grey("Discard changes", false),
         ],
@@ -1464,115 +1487,39 @@ pub(super) fn kbm_buttons() -> Vec<Check> {
     vec![check("kbm_buttons", verdict(ok, seen.join("; ")))]
 }
 
-/// Back on Mouse and Keyboard with edits not yet saved asks "You have
-/// unsaved changes. Save them?" with Save, Discard changes and Cancel, the
-/// focus on Cancel; Down from Cancel and Up from Save go nowhere. Save
-/// keeps the edits and leaves, Discard changes puts back what the page
-/// had and leaves, Cancel stays. With none Back leaves at once.
+/// Back on Mouse and Keyboard leaves at once, with edits or without: it
+/// asks nothing and sets nothing, the edits being kept as they were made.
 pub(super) fn kbm_leave() -> Vec<Check> {
-    use crate::screens::key_mapping::{DISCARD, KEYS_SAVED, NAME};
+    use crate::screens::key_mapping::NAME;
     let mut assets = match kbm_assets(SIZES[2].1) {
         Ok(assets) => assets,
-        Err(why) => return vec![check("kbm_leave_question", Err(why))],
+        Err(why) => return vec![check("kbm_back_leaves", Err(why))],
     };
     let (base, changed) = kbm_views();
     let mut seen = Vec::new();
     let mut ok = true;
-    // No edits: Back closes.
-    let mut stack = open_screen(NAME, &base, &mut assets);
-    stack.step(&mut assets, &base, &keys(&[Key::Back]));
-    let plain = stack.top().is_none();
-    ok &= plain;
-    seen.push(format!("no edits, Back leaves {plain}"));
-    let asked = |assets: &mut Fake| {
-        let mut stack = open_screen(NAME, &base, assets);
-        stack.step(assets, &changed, &keys(&[]));
-        stack.step(assets, &changed, &keys(&[Key::Back]));
-        stack.step(assets, &changed, &keys(&[]));
-        stack
-    };
-    let mut stack = asked(&mut assets);
-    let listing: Vec<String> = (stack.state_of("LB_MESSAGE", &changed))
-        .and_then(|state| state.list)
-        .map(|list| {
-            (list.rows.iter())
-                .map(|row| String::from_utf8_lossy(&row.text).into_owned())
-                .collect()
-        })
-        .unwrap_or_else(Vec::new);
-    let cancel = (stack.state_of("BTN_CANCEL", &changed))
-        .and_then(|state| state.text)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let focus = stack.focused().map(str::to_string);
-    stack.step(&mut assets, &changed, &keys(&[Key::Down]));
-    let after_down = stack.focused().map(str::to_string);
-    let question = top(&stack) == DISCARD
-        && listing
-            == [
-                "You have unsaved changes. Save them?",
-                "Save",
-                "Discard changes",
-            ]
-        && cancel.as_deref() == Some("Cancel")
-        && focus.as_deref() == Some("BTN_CANCEL")
-        && after_down.as_deref() == Some("BTN_CANCEL");
-    ok &= question;
-    seen.push(format!(
-        "asked {:?} {listing:?}, {cancel:?}, focus {focus:?}, after Down {after_down:?}",
-        top(&stack)
-    ));
-    // Up from Save, the first answer, stays on it.
-    let mut stack = asked(&mut assets);
-    let mut ups = Vec::new();
-    for _ in 0..4 {
-        stack.step(&mut assets, &changed, &keys(&[Key::Up]));
-        ups.push(stack.focused().map(str::to_string));
+    for (what, vm) in [("no edits", &base), ("an edit", &changed)] {
+        let mut stack = open_screen(NAME, &base, &mut assets);
+        stack.step(&mut assets, vm, &keys(&[]));
+        let set = sets(&stack.step(&mut assets, vm, &keys(&[Key::Back])).intents);
+        stack.step(&mut assets, vm, &keys(&[]));
+        let left = stack.top().is_none() && set.is_empty();
+        ok &= left;
+        seen.push(format!("{what}: Back sets {set:?}, then {:?}", stack.top()));
     }
-    let no_wrap = ups.last() == ups.get(ups.len() - 2)
-        && !ups.iter().any(|up| up.as_deref() == Some("BTN_CANCEL"));
-    ok &= no_wrap;
-    seen.push(format!("Up and Up: {ups:?}"));
-    // The answers.
-    let answer = |row: Option<usize>, assets: &mut Fake| {
-        let mut stack = asked(assets);
-        match row {
-            Some(row) => stack.click_row("LB_MESSAGE", row),
-            None => {
-                stack.press("BTN_CANCEL");
-            }
-        }
-        let sets = sets(&stack.step(assets, &changed, &keys(&[])).intents);
-        stack.step(assets, &changed, &keys(&[]));
-        (sets, stack.top().map(|id| id.0))
-    };
-    let save = answer(Some(1), &mut assets);
-    let discard = answer(Some(2), &mut assets);
-    let stay = answer(None, &mut assets);
-    let answers = save == (vec![(KEYS_SAVED.to_string(), String::new())], None)
-        && discard.1.is_none()
-        && discard
-            .0
-            .contains(&("key.jump".to_string(), "Space".to_string()))
-        && stay == (Vec::new(), Some(NAME));
-    ok &= answers;
-    seen.push(format!(
-        "Save {save:?}; Discard {discard:?}; Cancel {stay:?}"
-    ));
-    vec![check("kbm_leave_question", verdict(ok, seen.join("; ")))]
+    vec![check("kbm_back_leaves", verdict(ok, seen.join("; ")))]
 }
 
-/// Mouse and Keyboard's Save keeps the edits and stays: the save noted
-/// (`KEYS_SAVED`), Save and Discard changes greyed again and the row no
-/// longer gold, "Saved." at the hint bar's left and Save lit a moment.
-/// Discard changes, and a hold of the pad's Y, ask first; Yes puts back
-/// what the page had and stays. The rows changed and not yet saved are
-/// gold, those off the defaults in the presets' colour.
+/// Mouse and Keyboard's Discard changes puts back what the page had at
+/// once, with no question, and the page stays, Discard greyed again. The
+/// rows changed this visit are gold, those off the defaults in the
+/// presets' colour. A hold of the pad's Y asks nothing, and a tap of it
+/// does nothing.
 pub(super) fn kbm_save_discard() -> Vec<Check> {
-    use crate::screens::key_mapping::{KEYS_SAVED, NAME};
-    use crate::vm::PadSaved;
+    use crate::screens::key_mapping::NAME;
     let mut assets = match kbm_assets(SIZES[2].1) {
         Ok(assets) => assets,
-        Err(why) => return vec![check("kbm_save_discard", Err(why))],
+        Err(why) => return vec![check("kbm_discard", Err(why))],
     };
     let (base, changed) = kbm_views();
     let mut seen = Vec::new();
@@ -1584,7 +1531,6 @@ pub(super) fn kbm_save_discard() -> Vec<Check> {
             .unwrap_or_else(Vec::new)
     };
     let gold = Some(crate::paint::accent());
-    let mint = Some(pad_presets::preset_tint(&changed));
     // Edited: Jump's row gold.
     let mut stack = open_screen(NAME, &base, &mut assets);
     stack.step(&mut assets, &changed, &keys(&[]));
@@ -1593,88 +1539,26 @@ pub(super) fn kbm_save_discard() -> Vec<Check> {
         edited.contains(&gold) && edited.iter().filter(|tint| **tint == gold).count() == 1;
     ok &= edited_good;
     seen.push(format!("edited tints {edited:?}"));
-    // Save: noted, and the page stays.
-    stack.press("BTN_Accept");
-    let saved = stack.step(&mut assets, &changed, &keys(&[])).intents;
-    let mut noted = changed.clone();
-    noted.pad_saved = Some((1, PadSaved::Keys, String::new()));
-    stack.step(&mut assets, &noted, &keys(&[]));
-    let note = stack
-        .hint_note()
-        .map(|(words, _)| String::from_utf8_lossy(&words).into_owned());
-    let lit = stack
-        .state_of("BTN_Accept", &noted)
-        .is_some_and(|state| state.focused && !state.look.greyed);
-    let after = kbm_buttons_of(&stack, &noted);
-    let after_tints = tints(&stack, &noted);
-    let save_good = sets(&saved) == [(KEYS_SAVED.to_string(), String::new())]
-        && top(&stack) == NAME
-        && note.as_deref() == Some("Saved.")
-        && lit
-        && after[3].1
-        && !after_tints.contains(&gold)
-        && after_tints.contains(&mint);
-    ok &= save_good;
-    seen.push(format!(
-        "Save {:?}, note {note:?}, lit {lit}, then {after:?}, tints {after_tints:?}",
-        sets(&saved)
-    ));
-    // The light goes out; Save greyed.
-    for _ in 0..10 {
-        stack.step(
-            &mut assets,
-            &noted,
-            &crate::input::UiInput {
-                dt: 0.1,
-                ..keys(&[])
-            },
-        );
-    }
-    let out = kbm_buttons_of(&stack, &noted);
-    ok &= out[1].1;
-    seen.push(format!("later {out:?}"));
-    // Discard changes asks first; Yes puts Jump back and stays.
-    let mut stack = open_screen(NAME, &base, &mut assets);
-    stack.step(&mut assets, &changed, &keys(&[]));
+    // Discard changes: Jump put back at once, the page stays.
     stack.press("BTN_Discard");
-    stack.step(&mut assets, &changed, &keys(&[]));
-    stack.step(&mut assets, &changed, &keys(&[]));
-    let asked = top(&stack);
-    let question = (stack.state_of("LB_MESSAGE", &changed))
-        .and_then(|state| state.list)
-        .and_then(|list| list.rows.first().cloned())
-        .map(|row| String::from_utf8_lossy(&row.text).into_owned());
-    let focus = stack.focused().map(str::to_string);
-    stack.press("BTN_OK");
     let put_back = sets(&stack.step(&mut assets, &changed, &keys(&[])).intents);
     stack.step(&mut assets, &base, &keys(&[]));
-    let discard_good = asked == pad_presets::CONFIRM
-        && focus.as_deref() == Some("BTN_CANCEL")
-        && put_back.contains(&("key.jump".to_string(), "Space".to_string()))
+    let discard_good = put_back.contains(&("key.jump".to_string(), "Space".to_string()))
         && top(&stack) == NAME
-        && kbm_buttons_of(&stack, &base)[1].1;
+        && kbm_buttons_of(&stack, &base)[2].1;
     ok &= discard_good;
     seen.push(format!(
-        "Discard asks {asked} {question:?} (focus {focus:?}), Yes sets {put_back:?}, then {}",
-        top(&stack)
+        "Discard sets {put_back:?}, then {}, buttons {:?}",
+        top(&stack),
+        kbm_buttons_of(&stack, &base)
     ));
-    // A hold of Y two seconds asks the same.
+    // A hold of Y two seconds asks nothing.
     let mut stack = open_screen(NAME, &base, &mut assets);
     stack.step(&mut assets, &changed, &keys(&[]));
-    let ring = {
-        let frame = |names: &[&str], dt: f32| crate::input::UiInput {
-            dt,
-            ..super::pad_sections::raw(names)
-        };
-        stack.step(&mut assets, &changed, &frame(&[pad_menu::Y_DOWN], 0.016));
-        stack.step(&mut assets, &changed, &frame(&[], 0.5));
-        stack.held()
-    };
     held_for(&mut stack, &changed, &mut assets, 2.2, false);
     let held = top(&stack);
-    let hold_good = held == pad_presets::CONFIRM && ring.is_some_and(|ring| ring > 0.0);
-    ok &= hold_good;
-    seen.push(format!("hold rings {ring:?}, asks {held}"));
+    ok &= held == NAME;
+    seen.push(format!("Y held, on top {held}"));
     // Y on no edits does nothing (it pressed Default).
     let mut stack = open_screen(NAME, &changed, &mut assets);
     let tapped = stack
@@ -1682,13 +1566,13 @@ pub(super) fn kbm_save_discard() -> Vec<Check> {
         .intents;
     ok &= tapped.is_empty();
     seen.push(format!("Y tap {tapped:?}"));
-    vec![check("kbm_save_discard", verdict(ok, seen.join("; ")))]
+    vec![check("kbm_discard", verdict(ok, seen.join("; ")))]
 }
 
 /// Mouse and Keyboard's row stands as the controller tabs' do
-/// (`even`): inside the list's frame with even margins and gaps, Save the
-/// main action, at 800x600, 1024x768 and 1080p, on both tabs alike and
-/// with or without edits.
+/// (`even`): inside the list's frame with even margins and gaps, at
+/// 800x600, 1024x768 and 1080p, on both tabs alike and with or without
+/// edits. It has no save to lead it, so its three buttons are equal.
 pub(super) fn kbm_row_even() -> Vec<Check> {
     use crate::screens::key_mapping::{MOUSE, NAME};
     let (base, changed) = kbm_views();
@@ -1710,9 +1594,11 @@ pub(super) fn kbm_row_even() -> Vec<Check> {
                 &KBM_ROW,
                 crate::paint::Palette::k1(),
             );
-            let (good, left, right) = row.as_ref().map_or((false, 0, 0), even);
-            let four = row.as_ref().is_some_and(|(row, _)| row.len() == 4);
-            ok &= good && four;
+            // No save leads this row: its buttons are equal.
+            let (good, left, right) =
+                (row.as_ref()).map_or((false, 0, 0), |row| even_with(row, equal_widths));
+            let three = row.as_ref().is_some_and(|(row, _)| row.len() == 3);
+            ok &= good && three;
             places.push(row.as_ref().map(|(row, _)| {
                 row.iter()
                     .map(|button| (button.2, button.3))
@@ -1737,8 +1623,8 @@ pub(super) fn kbm_row_even() -> Vec<Check> {
 /// (`pad_presets::fit_foot`), and keep `MAIN_WEIGHT` elsewhere: with words
 /// as wide as the game's, at 1080p and 1024x768 the saves are one and a
 /// half times as wide as the rest, and at 800x600 the five-button row
-/// (Save and Save as new) has its saves equal and wider than the rest,
-/// with "Default" and "Discard" whole, not cut. Both tabs alike.
+/// (Update and Save as new) has its saves equal and wider than the rest,
+/// with "Default" and "Restore" whole, not cut. Both tabs alike.
 pub(super) fn foot_fits() -> Vec<Check> {
     let mut seen = Vec::new();
     let mut ok = true;
@@ -1819,7 +1705,7 @@ pub(super) fn foot_fits() -> Vec<Check> {
                     && spread(&others)
                     && saves.iter().all(|save| *save > others[0])
                     && words.contains(&"Default".to_string())
-                    && words.contains(&"Discard".to_string())
+                    && words.contains(&"Restore".to_string())
             } else if size == "800x600" {
                 // Less room: the saves lowered alike where they must be,
                 // never below the rest.
@@ -1841,7 +1727,7 @@ pub(super) fn foot_fits() -> Vec<Check> {
 
 /// "Save as new preset", the button that saves edits as a new preset, with
 /// its shorter words "Save as new", "Save new" and "As new" in turn: on
-/// both tabs, beside Save and as a built-in preset's one save, and A's
+/// both tabs, beside Update and as a built-in preset's one save, and A's
 /// hint on it names it whole ("Save as new preset") where the bar has
 /// room, as the unsaved question's answer does.
 pub(super) fn save_new_words() -> Vec<Check> {

@@ -2429,6 +2429,8 @@ pub(super) fn key_rebinding() -> Vec<Check> {
         .map(|(button, name)| (button.to_string(), name.to_string()))
         .to_vec(),
         pad_kind: "xbox".into(),
+        // As the game has it for bindings that match no preset.
+        pad_base: "default".into(),
         ..ViewModel::default()
     };
     let pad = |button: &str| UiInput {
@@ -2838,7 +2840,7 @@ pub(super) fn key_shared_button() -> Vec<Check> {
     // Use bound onto the shared button: all three take Use's key.
     let moved = swap("Use", "MouseRight");
     let moved_wanted = (
-        "Right mouse is Block (Advanced rules)'s, Alt attack's and Aim's. Press Right mouse again to swap them."
+        "Block (Advanced rules), Alt attack and Aim are already on Right mouse. Press Right mouse again to swap."
             .to_string(),
         settings(&[
             ("key.block", "KeyE"),
@@ -2851,7 +2853,8 @@ pub(super) fn key_shared_button() -> Vec<Check> {
     // mouse button and may not share it with Use, so Use is left unbound.
     let aimed = swap("Aim", "KeyE");
     let aimed_wanted = (
-        "E is Use's. Press E again to bind Aim to it. Use will be left without a key.".to_string(),
+        "Use is already on E. Press E again to bind Aim to it. Use will be left without a key."
+            .to_string(),
         settings(&[("key.use", "none"), ("key.aim", "KeyE")]),
     );
     let wanted_rows: Vec<(String, String)> = [
@@ -8815,8 +8818,8 @@ pub(super) fn key_holds() -> Vec<Check> {
             expect(
                 &format!("B held: {waiting:?} then {held:?}, {east:?}"),
                 waiting
-                    == "Let go now to bind [east]. Keep holding to bind [east] (hold)."
-                    && held == "Let go to bind [east] (hold)."
+                    == "Release now to bind [east]. Keep holding to bind [east] (hold)."
+                    && held == "Release to bind [east] (hold)."
                     && east == setting("East:Hold"),
             )
         })
@@ -8968,11 +8971,9 @@ pub(super) fn key_modifier_moved() -> Vec<Check> {
         .intents;
     let modifier_wanted = [
         "Chord modifier",
-        "- Press a button to make it the chord modifier.",
-        "- Hold it with another button for a chord.",
-        "- It can only be held.",
+        "- Press a button to set it as the chord modifier.",
+        "- Hold it with another button for chords.",
         "- It trades bindings with [lefttrigger2].",
-        "- Hold [leftthumb] and [rightthumb] clicks together to unbind.",
         "- [start] cancels.",
         "Now: [lefttrigger2]",
     ];
@@ -8982,9 +8983,9 @@ pub(super) fn key_modifier_moved() -> Vec<Check> {
             &format!("the instructions name LT: {told:?}"),
             told.iter()
                 .any(|line| line == "- Hold [lefttrigger2] with a button for a chord.")
-                && told.iter().any(|line| {
-                    line == "- Hold [leftthumb] and [rightthumb] clicks together to unbind."
-                })
+                && told
+                    .iter()
+                    .any(|line| line == "- Hold [leftthumb] + [rightthumb] to unbind.")
                 && !told.iter().any(|line| line.contains("[lefttrigger]")),
         )
         .and_then(|()| {
@@ -9142,7 +9143,9 @@ pub(super) fn key_modifier_unbound() -> Vec<Check> {
     vec![check("key_modifier_unbound", {
         expect(
             &format!("both sticks {unbind:?}, LS down {ls_down:?} then let go {ls:?}"),
-            unbind.starts_with(&modifier("none"))
+            // The chord modifier cannot be unbound (review F6): both sticks
+            // unbind nothing on its entry.
+            !unbind.contains(&Intent::Setting("pad.modifier".into(), "none".into()))
                 && ls_down.is_empty()
                 && ls.starts_with(&modifier("LeftThumb")),
         )
@@ -9174,19 +9177,13 @@ pub(super) fn key_modifier_unbound() -> Vec<Check> {
     })]
 }
 
-/// Leaving Mouse and Keyboard with a binding changed and not saved asks
-/// first ("You have unsaved changes. Save them?"):
-/// - With nothing changed, or a change put back by hand, Back closes the
-///   page at once and asks nothing.
-/// - With a change, Back (a pad's B, Escape) or the Back button opens the
-///   question, Cancel focused, and nothing is put back yet.
-/// - Cancel, Back on the question, or A on the Cancel it opens on, closes
-///   the question and stays on the page. So does a pad's Menu.
-/// - Discard changes (Up then A or Enter, or a click) puts every binding
-///   back, the chord modifier first, and closes both.
-/// - Save keeps the change, asks nothing and stays.
+/// Mouse and Keyboard keeps its changes as they are made, and asks nothing
+/// on leaving:
+/// - With nothing changed, or with a change, Back (a pad's B, Escape) or
+///   the Back button closes the page at once and sets nothing.
+/// - Discard changes puts every binding back at once, the chord modifier
+///   first, with no question, and the page stays.
 pub(super) fn key_discard() -> Vec<Check> {
-    use crate::screens::key_mapping::DISCARD;
     use crate::vm::KeyRow;
     let mut assets = Fake::new();
     keymap_layouts(&mut assets);
@@ -9225,149 +9222,41 @@ pub(super) fn key_discard() -> Vec<Check> {
     let mut page = opened("options_keymap", &mut assets, &vm);
     let unchanged = page.step(&mut assets, &vm, &keys(&[Key::Back])).intents;
     let unchanged_top = top(&page);
-    // Changed and changed back: still nothing asked.
+    // Changed: Back closes at once too, and so does the Back button.
     let mut page = opened("options_keymap", &mut assets, &vm);
     page.step(&mut assets, &changed, &keys(&[]));
-    let reverted = page.step(&mut assets, &vm, &keys(&[Key::Back])).intents;
-    let reverted_top = top(&page);
-    // Back with a change asks; Back on the question stays.
-    let mut page = opened("options_keymap", &mut assets, &vm);
-    let asked = page
+    let left = page
         .step(&mut assets, &changed, &keys(&[Key::Back]))
         .intents;
-    let asked_top = top(&page);
-    page.step(&mut assets, &changed, &keys(&[]));
-    let focus = page.focused().map(str::to_string);
-    let words = |tag: &str, page: &Stack| {
-        page.state_of(tag, &changed)
-            .and_then(|state| state.text)
-            .map(|text| String::from_utf8_lossy(&text).into_owned())
-    };
-    let cancel_words = words("BTN_CANCEL", &page);
-    let message: Vec<String> = page
-        .state_of("LB_MESSAGE", &changed)
-        .and_then(|state| state.list)
-        .map(|list| {
-            list.rows
-                .iter()
-                .map(|row| String::from_utf8_lossy(&row.text).into_owned())
-                .collect()
-        })
-        .unwrap_or_else(Vec::new);
-    let back_on_question = page
-        .step(&mut assets, &changed, &keys(&[Key::Back]))
-        .intents;
-    let back_on_question_top = top(&page);
-    // A on the Cancel it opens on stays too.
-    page.step(&mut assets, &changed, &keys(&[Key::Back]));
-    page.step(&mut assets, &changed, &keys(&[]));
-    let cancel_pressed = page
-        .step(&mut assets, &changed, &keys(&[Key::Activate]))
-        .intents;
-    let cancel_top = top(&page);
-    // Up to Discard changes, then A (Enter): every binding put back, both
-    // closed.
-    page.step(&mut assets, &changed, &keys(&[Key::Back]));
-    page.step(&mut assets, &changed, &keys(&[]));
-    page.step(&mut assets, &changed, &keys(&[Key::Up]));
-    let up_focus = page.focused().map(str::to_string);
-    let discarded = page
-        .step(&mut assets, &changed, &keys(&[Key::Activate]))
-        .intents;
-    page.step(&mut assets, &changed, &keys(&[]));
-    let discarded_top = top(&page);
-    // The Back button (a click) asks as Back does; Discard changes clicked
-    // puts back.
+    let left_top = top(&page);
     let mut page = opened("options_keymap", &mut assets, &vm);
     page.step(&mut assets, &changed, &keys(&[]));
     let back_button = press(&mut page, &mut assets, &changed, "BTN_Cancel");
     let back_top = top(&page);
-    page.step(&mut assets, &changed, &keys(&[]));
-    page.click_row("LB_MESSAGE", 2);
-    let clicked = page.step(&mut assets, &changed, &keys(&[])).intents;
-    page.step(&mut assets, &changed, &keys(&[]));
-    let clicked_top = top(&page);
-    // A pad's Menu on the question saves nothing and drops nothing.
-    let mut page = opened("options_keymap", &mut assets, &vm);
-    page.step(&mut assets, &changed, &keys(&[Key::Back]));
-    page.step(&mut assets, &changed, &keys(&[]));
-    let menu = page
-        .step(&mut assets, &changed, &keys(&[Key::Accept]))
-        .intents;
-    // Save keeps the change, asks nothing and stays.
+    // Discard changes puts back at once and stays.
     let mut page = opened("options_keymap", &mut assets, &vm);
     page.step(&mut assets, &changed, &keys(&[]));
-    let saved = press(&mut page, &mut assets, &changed, "BTN_Accept");
-    let saved_top = top(&page);
-    let saved_wanted = vec![Intent::Setting(
-        crate::screens::key_mapping::KEYS_SAVED.into(),
-        String::new(),
-    )];
+    let discarded = press(&mut page, &mut assets, &changed, "BTN_Discard");
+    let discarded_top = top(&page);
     vec![check("key_discard", {
         expect(
             &format!(
-                "unchanged {unchanged:?} {unchanged_top:?}, reverted {reverted:?} {reverted_top:?}"
+                "unchanged {unchanged:?} {unchanged_top:?}, changed {left:?} {left_top:?}, the Back button {back_button:?} {back_top:?}"
             ),
             unchanged.is_empty()
                 && unchanged_top.is_none()
-                && reverted.is_empty()
-                && reverted_top.is_none(),
+                && left.is_empty()
+                && left_top.is_none()
+                && back_button.is_empty()
+                && back_top.is_none(),
         )
         .and_then(|()| {
             expect(
-                &format!(
-                    "asked {asked:?} on {asked_top:?}, focus {focus:?}, {cancel_words:?}, {message:?}"
-                ),
-                asked.is_empty()
-                    && asked_top == Some(DISCARD)
-                    && focus.as_deref() == Some("BTN_CANCEL")
-                    && cancel_words.as_deref() == Some("Cancel")
-                    && message
-                        == [
-                            "You have unsaved changes. Save them?",
-                            "Save",
-                            "Discard changes",
-                        ],
+                &format!("Discard changes {discarded:?} {discarded_top:?}"),
+                discarded == put_back && discarded_top == Some("options_keymap"),
             )
         })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "Back on it {back_on_question:?} {back_on_question_top:?}, Cancel {cancel_pressed:?} {cancel_top:?}"
-                ),
-                back_on_question.is_empty()
-                    && back_on_question_top == Some("options_keymap")
-                    && cancel_pressed.is_empty()
-                    && cancel_top == Some("options_keymap"),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("Up then A: focus {up_focus:?}, {discarded:?} {discarded_top:?}"),
-                up_focus.as_deref() == Some("LB_MESSAGE")
-                    && discarded == put_back
-                    && discarded_top.is_none(),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "Back button {back_button:?} {back_top:?}, Discard clicked {clicked:?} {clicked_top:?}, Menu {menu:?}"
-                ),
-                back_button.is_empty()
-                    && back_top == Some(DISCARD)
-                    && clicked == put_back
-                    && clicked_top.is_none()
-                    && menu.is_empty(),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("Save {saved:?} {saved_top:?}"),
-                saved == saved_wanted && saved_top == Some("options_keymap"),
-            )
-        })
-        .map(|()| "asks only with a change; Cancel and Back stay, Discard changes puts back, Save keeps".into())
+        .map(|()| "Back leaves at once, Discard changes puts back at once and stays".into())
     })]
 }
 
@@ -10193,7 +10082,7 @@ fn mouse_keyboard_file() -> Result<Gui, String> {
 /// Mouse and Keyboard (`key_mapping`), the one screen for the mouse's
 /// settings and the keyboard's and mouse's bindings:
 /// - The gameplay page has one button for it, the layout's Mouse Settings
-///   button, worded "Mouse and Keyboard". The layout's Key Mapping button
+///   button, worded "Keyboard and Mouse". The layout's Key Mapping button
 ///   is hidden. The button to the controller menu says "Controller".
 /// - Its layout file has two tabs, Bindings and Settings, as far apart as
 ///   the controller menu's tabs are and centred on the tab row.
@@ -10206,10 +10095,10 @@ fn mouse_keyboard_file() -> Result<Gui, String> {
 ///   mouse's rows, which set what the Mouse Settings page's set.
 ///   `options_mouse` opens the screen on Settings.
 /// - Default resets the shown tab alone.
-/// - Cancel after one of the mouse's settings changed asks first, and Yes
-///   puts the setting back.
+/// - After one of the mouse's settings changed, Discard changes puts the
+///   setting back at once, and Back leaves with nothing asked.
 pub(super) fn mouse_keyboard() -> Vec<Check> {
-    use crate::screens::key_mapping::{DISCARD, SECTIONS, TAB_BINDINGS, TAB_SETTINGS};
+    use crate::screens::key_mapping::{SECTIONS, TAB_BINDINGS, TAB_SETTINGS};
     use crate::vm::KeyRow;
     let mut assets = Fake::new();
     keymap_layouts(&mut assets);
@@ -10404,20 +10293,17 @@ pub(super) fn mouse_keyboard() -> Vec<Check> {
         && page.hidden("CB_REVBUTTONS", &vm)
         && page.hidden("LB_DESC", &vm);
     let mouse_route = chosen(&opened("options_mouse", &mut assets, &vm));
-    // The sensitivity changed: Back asks, and Discard changes puts it back
-    // and leaves.
+    // The sensitivity changed: Discard changes puts it back at once, and
+    // Back leaves.
     let changed = ViewModel {
         settings: settings("0.8"),
         ..vm.clone()
     };
     let mut page = opened("options_keymap", &mut assets, &vm);
     page.step(&mut assets, &changed, &keys(&[]));
+    let put_back = press(&mut page, &mut assets, &changed, "BTN_Discard");
+    let stayed = page.top().map(|id| id.0);
     press(&mut page, &mut assets, &changed, "BTN_Cancel");
-    let asked = page.top().map(|id| id.0);
-    page.step(&mut assets, &changed, &keys(&[]));
-    page.click_row("LB_MESSAGE", 2);
-    let put_back = page.step(&mut assets, &changed, &keys(&[])).intents;
-    page.step(&mut assets, &changed, &keys(&[]));
     let closed = page.top().map(|id| id.0);
     let setting = |key: &str, value: &str| Intent::Setting(key.into(), value.into());
     vec![check("mouse_keyboard", {
@@ -10425,7 +10311,7 @@ pub(super) fn mouse_keyboard() -> Vec<Check> {
             &format!(
                 "the gameplay page's one button: {button_words:?} opens {button_opens:?}, Key Mapping hidden {keymap_hidden}, beside {controller_words:?}"
             ),
-            button_words.as_deref() == Some("Mouse and Keyboard")
+            button_words.as_deref() == Some("Keyboard and Mouse")
                 && controller_words.as_deref() == Some("Controller")
                 && button_opens == Some("options_keymap")
                 && keymap_hidden,
@@ -10484,8 +10370,8 @@ pub(super) fn mouse_keyboard() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("Back asks {asked:?}, and Discard changes puts back {put_back:?}, {closed:?}"),
-                asked == Some(DISCARD)
+                &format!("Discard changes puts back {put_back:?}, on {stayed:?}; Back then {closed:?}"),
+                stayed == Some("options_keymap")
                     && put_back.contains(&setting("mouse.sensitivity", "0.5"))
                     && put_back.contains(&setting("camera.invert", "false"))
                     && closed.is_none(),
@@ -10602,11 +10488,11 @@ pub(super) fn unbound_clash() -> Vec<Check> {
     let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
     let wanted = [
         (
-            "Space is Jump's. Press Space again to bind Report a bug to it. Jump will be left without a key.",
+            "Jump is already on Space. Press Space again to bind Report a bug to it. Jump will be left without a key.",
             vec![pair("key.jump", "none"), pair("key.report", "Space")],
         ),
         (
-            "E is Use's. Press E again to swap them.",
+            "Use is already on E. Press E again to swap.",
             vec![pair("key.use", "Space"), pair("key.jump", "KeyE")],
         ),
         (last_words, Vec::new()),

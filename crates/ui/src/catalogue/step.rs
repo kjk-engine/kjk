@@ -92,7 +92,7 @@ const HITS: [(&str, crate::screens::hud::HitMark); 5] = {
 };
 
 /// The screen moves of the step `key`, by their names.
-pub const MOVES: [(&str, crate::input::Key); 15] = {
+pub const MOVES: [(&str, crate::input::Key); 16] = {
     use crate::input::Key::*;
     [
         ("Up", Up),
@@ -103,6 +103,7 @@ pub const MOVES: [(&str, crate::input::Key); 15] = {
         ("Back", Back),
         ("Primary", Primary),
         ("Second", Second),
+        ("Third", Third),
         ("Accept", Accept),
         ("NextTab", NextTab),
         ("PrevTab", PrevTab),
@@ -114,7 +115,7 @@ pub const MOVES: [(&str, crate::input::Key); 15] = {
 };
 
 /// The form of the step `key`, a screen move of `MOVES`.
-const KEY: &str = "key Up|Down|Left|Right|Activate|Back|Primary|Second|Accept|NextTab|PrevTab|NextPage|PrevPage|ScrollUp|ScrollDown";
+const KEY: &str = "key Up|Down|Left|Right|Activate|Back|Primary|Second|Third|Accept|NextTab|PrevTab|NextPage|PrevPage|ScrollUp|ScrollDown";
 
 /// The form of the step `pad`.
 const PAD: &str = "pad xbox|playstation|ps4|nintendo|deck|steam";
@@ -174,6 +175,27 @@ pub const STEPS: &[Form] = &[
     }),
     Form::new("lobby checkpoint PATH", |step, stage| {
         lobby(stage, Lobby::Checkpoint(step.word(0).to_string()))
+    }),
+    // The line under a player who is down and watches another, its next side
+    // lit as N hundredths of a press (`FollowSide::pressed`).
+    Form::new("watching N", |step, stage| {
+        let lit = step.number::<u16>(0)? as f32 / 100.0;
+        let playing = stage.vm.pad_playing;
+        let side = |button: &str, key: &str, pressed: f32| crate::vm::FollowSide {
+            buttons: playing.then(|| button.to_string()).into_iter().collect(),
+            key: if playing {
+                Vec::new()
+            } else {
+                crate::strings::bytes(key)
+            },
+            pressed,
+            held: false,
+        };
+        stage.vm.follow_prompt = Some(crate::vm::FollowPromptView {
+            name: b"Carth Onasi".to_vec(),
+            sides: [side("DPadLeft", ",", 0.0), side("DPadRight", "N", lit)],
+        });
+        Ok(quiet(stage))
     }),
     // The party selection with every companion of KOTOR 2 available.
     Form::new("party all", |_, stage| {
@@ -344,7 +366,44 @@ pub const STEPS: &[Form] = &[
             }
         }
         stage.vm.pad_preset = String::new();
+        // From Default, which they change: "Based on Default (2 changes)".
+        stage.vm.pad_base = crate::screens::key_mapping::PAD_PRESETS[0].0.to_string();
         stage.vm.pad_unsaved = true;
+        Ok(None)
+    }),
+    // Two sets of controls to pick between, Jedi Academy's and one of a
+    // mode named NAME, which leaves out Jump and zooms with the right stick:
+    // the Mode box shows with two or more (`control_sets`).
+    Form::new("sets with NAME", |step, stage| {
+        let set = |id: &str, name: &str| crate::vm::PadSet {
+            id: id.to_string(),
+            name: name.to_string(),
+            binds: true,
+            ..crate::vm::PadSet::default()
+        };
+        let mut other = set("other", step.word(0));
+        other.off = vec!["jump".to_string()];
+        other.notes = vec![crate::vm::PadNote {
+            on: "RightThumb".to_string(),
+            words: "With {with}, stick up/down: Zoom".to_string(),
+            chorded: true,
+        }];
+        stage.vm.pad_sets = vec![set("ja", crate::strings::SABER_RULES_JA), other];
+        Ok(None)
+    }),
+    // The preset the bindings come from (`ViewModel::pad_base`), by its
+    // settings name: `default`, `lt_block`, `custom_1`.
+    Form::new("presets base NAME", |step, stage| {
+        stage.vm.pad_base = step.word(0).to_string();
+        Ok(None)
+    }),
+    // The bindings in use the preset NAME's (`custom_1`), as applying it
+    // makes them: in use, and the base of later changes.
+    Form::new("presets active NAME", |step, stage| {
+        let name = step.word(0).to_string();
+        stage.vm.pad_preset.clone_from(&name);
+        stage.vm.pad_matched = vec![name.clone()];
+        stage.vm.pad_base = name;
         Ok(None)
     }),
     // The chord modifier moved to this button (`LeftTrigger2`), as the

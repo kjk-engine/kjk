@@ -111,7 +111,7 @@ left = 580
 top = 144
 width = 126
 height = 22
-text = "In use"
+text = "Active"
 align = "right middle"
 
 [[control]]
@@ -119,9 +119,9 @@ tag = "LBL_DESC"
 part = "optkeymapping:BTN_Filter_Game"
 kind = "label"
 left = 98
-top = 172
+top = 170
 width = 605
-height = 26
+height = 24
 text = ""
 font = "font.sentences"
 align = "centre top"
@@ -129,10 +129,10 @@ align = "centre top"
 [[control]]
 tag = "PAD_DIAGRAM"
 kind = "panel"
-left = 92
-top = 200
-width = 617
-height = 292
+left = 84
+top = 194
+width = 632
+height = 300
 component = "pad_diagram"
 options = { font = "font.body" }
 
@@ -378,20 +378,3 @@ tag = "BTN_RENAME"
 part = "optkeymapping:BTN_Default"
 text = "Rename"
 move_to = { left = "BTN_DELETE", right = "none", up = "none", down = "none" }
-
-# The controller type, at the page's foot where the pad's hints stand, shown
-# while the keys play (the pad's hints name it while a pad plays). Its words
-# stand on the hint bar's band (the screen's `key_hints`), whose room it
-# covers: 14 in from each side, its 22 rows at the foot. A click steps it;
-# it never takes the focus.
-[[control]]
-tag = "BTN_PADTYPE"
-part = "optkeymapping:BTN_Filter_Game"
-kind = "button"
-left = 14
-top = 578
-width = 772
-height = 22
-text = ""
-align = "right middle"
-pulse = false

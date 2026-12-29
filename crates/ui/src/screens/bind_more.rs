@@ -32,12 +32,14 @@ pub const REPLACE: &str = "Replace";
 /// an answer changes alone.
 pub const ASK_WORDS: &str = "{others} {is} already on {button}.";
 /// How the question ends with guns ("Pistol grip is already on RS with
-/// guns."), in the "With guns" view of the Bindings list and the picker.
-pub const GUN_ASK_WORDS: &str = " with guns.";
+/// guns."), in the "Guns" view of the Bindings list and the picker.
+pub const GUN_ASK_WORDS: &str = " with {guns}.";
 /// The result line (`RESULT`) for the dimmed Replace, where the button is
 /// another action's last, and how it is had anyway: held
 /// (`CONFIRM_HOLD_SECONDS`).
 pub const HOLD_WORDS: &str = "{other} will have no button. Hold {confirm} to replace anyway.";
+/// A's hint on that answer.
+pub const HOLD_REPLACE: &str = "Hold: Replace";
 /// The result line for the greyed Replace: the action has as many buttons
 /// as it may.
 pub const FULL_WORDS: &str = "{action} already has {most} buttons.";
@@ -48,7 +50,7 @@ pub const FULL_WORDS: &str = "{action} already has {most} buttons.";
 /// or more.
 const ADDED_WORDS: &str = "{action} is added to {button}.";
 const MOVES_WORDS: &str = "{actions} {moves} to {button}.";
-const BECOMES_WORDS: &str = "{action}'s {old} becomes {button}.";
+const BECOMES_WORDS: &str = "{action} moves from {old} to {button}.";
 const LOSES_WORDS: &str = "{actions} {loses} {button}.";
 const NONE_WORDS: &str = "{actions} will have no button.";
 /// An action whose buttons change otherwise, by the buttons it ends on.
@@ -72,6 +74,16 @@ const NUDGE_SECONDS: f32 = 0.3;
 /// The key entry's heading for one more button, and the hint on "+ Add".
 pub const ADD_BUTTON: &str = "Add a button";
 pub const ADD_GUN_BUTTON: &str = "Add a gun button";
+/// `ADD_GUN_BUTTON`, or what adds one where a mode has a name of its own for
+/// guns (`control_sets::weapon_words`).
+pub fn add_gun_button(vm: &ViewModel) -> String {
+    let [_, guns] = super::control_sets::weapon_words(vm);
+    if guns == super::key_mapping::WITH_GUNS {
+        ADD_GUN_BUTTON.to_string()
+    } else {
+        ADD_BUTTON.to_string()
+    }
+}
 
 /// Where the question's answer goes: the Bindings list's edits
 /// (`pad_changes`), or the Layout tab's page (`pad_presets::commit`), by
@@ -208,11 +220,15 @@ fn question(
         .replace("{others}", &listed(&names))
         .replace("{is}", if names.len() > 1 { "are" } else { "is" })
         .replace("{button}", &chord_name(binding, vm));
-    // With guns the question says so: the button is theirs with a gun alone.
+    // Guns the question says so: the button is theirs with a gun alone.
     let question = if asking.gun {
         format!(
-            "{}{GUN_ASK_WORDS}",
-            question.strip_suffix('.').unwrap_or(&question)
+            "{}{}",
+            question.strip_suffix('.').unwrap_or(&question),
+            GUN_ASK_WORDS.replace(
+                "{guns}",
+                &super::control_sets::weapon_words(vm)[1].to_lowercase()
+            )
         )
     } else {
         question
@@ -480,7 +496,7 @@ enum Other {
 /// it beside the action's others, or in a box's place at its cap, and
 /// offers Swap only where the action has one button. Where one more
 /// would pass the action's cap, Replace is greyed, the focus
-/// never lands on it, and its line says so ("Jump already has 3
+/// lands on it only where there is no Swap, and its line says so ("Jump already has 3
 /// buttons."). Where the button is the other's only one, it is dimmed,
 /// and its line says "Crouch will have no button. Hold A to replace
 /// anyway.": a tap does nothing but flash that line, and A (Enter, or the
@@ -623,12 +639,17 @@ fn made_via(via: &str, changes: &[(String, String)], vm: &ViewModel, out: &mut V
             LIVE => {
                 out.extend((changes.into_iter()).map(|(key, value)| Intent::Setting(key, value)))
             }
+            // The Layout tab's page: in use at once, its preset applied
+            // first where it is another than the one in use.
             preset => {
-                let mut lines = vec![preset.to_string()];
-                lines.extend(changes.iter().map(|(key, value)| format!("{key}\t{value}")));
-                out.push(Intent::Setting(
-                    super::key_mapping::PAD_PRESET_EDIT.into(),
-                    lines.join("\n"),
+                let modified = vm.pad_preset.is_empty() && vm.pad_matched.is_empty();
+                let own = vm.pad_preset == preset
+                    || vm.pad_matched.iter().any(|name| name == preset)
+                    || (modified && vm.pad_base == preset);
+                out.extend(super::key_mapping::pad_changes_on(
+                    vm,
+                    (!own).then_some(preset),
+                    changes,
                 ));
             }
         }
@@ -670,6 +691,10 @@ impl Ask {
 }
 
 impl Screen for Ask {
+    fn still(&self) -> bool {
+        self.nudge <= 0.0
+    }
+
     fn id(&self) -> ScreenId {
         ScreenId(ASK)
     }
@@ -689,7 +714,7 @@ impl Screen for Ask {
                 let dim = !self.adds();
                 ControlState {
                     text: Some(strings::bytes(REPLACE)),
-                    disabled: self.other == Other::Greyed,
+                    disabled: self.other == Other::Greyed && self.swaps,
                     look: crate::paint::Look {
                         greyed: dim,
                         faded: dim,
@@ -817,11 +842,18 @@ impl Screen for Ask {
         "South"
     }
 
-    /// Greyed, the other answer takes no focus; dimmed for a hold, it does.
+    /// On the answer had only by a hold, A's hint says so, as the words
+    /// above do ("Hold A to replace anyway").
+    fn select_hint(&self, focus: &str, _: &ViewModel) -> Option<String> {
+        (focus == OTHER_BUTTON && self.other == Other::Held).then(|| HOLD_REPLACE.to_string())
+    }
+
+    /// Greyed, the other answer takes no focus beside Swap; alone it does, and its
+    /// line says why it cannot be had. Dimmed for a hold, it does too.
     fn takes_focus(&self, tag: &str, _: &ViewModel) -> bool {
         match tag {
             SWAP_BUTTON => self.swaps,
-            OTHER_BUTTON => self.other != Other::Greyed,
+            OTHER_BUTTON => self.other != Other::Greyed || !self.swaps,
             RESULT => false,
             _ => true,
         }
@@ -1048,6 +1080,10 @@ impl Choose {
 }
 
 impl Screen for Choose {
+    fn still(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> ScreenId {
         ScreenId(CHOOSE)
     }

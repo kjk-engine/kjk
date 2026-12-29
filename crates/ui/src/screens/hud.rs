@@ -1938,9 +1938,9 @@ fn target_state(
         return Some(hidden());
     };
     // A column is highlighted while the pointer is over it, as in KOTOR.
-    // With a mouse no column stays highlighted. A gamepad player chooses a
-    // column with the pad, so the chosen column stays highlighted.
-    let chosen = |n: usize| (pad || !classic) && n == target.selected;
+    // With a mouse no column stays highlighted. A player who chooses a column
+    // with a gamepad or the keyboard sees the chosen one stay highlighted.
+    let chosen = |n: usize| (pad || target.by_keys || !classic) && n == target.selected;
     // A revive under way: its bar in the vitality's, "Reviving" beneath.
     let words = match target.progress {
         Some(_) => Some(crate::strings::bytes(crate::strings::REVIVING)),
@@ -2818,8 +2818,8 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
         painter,
         out,
     );
-    // On a controller each set's chord in one tag (`HudBadges::SetTag`),
-    // and each of its slots its face button alone.
+    // On a controller each of a set's slots its face button alone, without the
+    // set's chord, which the action bar setup page says (`HudBadges::SetTag`).
     let heads = if HUD_BADGES == HudBadges::SetTag && vm.pad_playing {
         crate::screens::action_bar::heads_of(&hud.bar)
     } else {
@@ -2878,7 +2878,6 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
         (slot, *rect, look, shown)
     });
     slot_marks_looked(looked, painter, out);
-    set_tags(gui, (&heads, lit, &modifier), painter, out);
     // A tag of slot 9 or 10 lights with the chord modifier only where its
     // chord is on it: one on a button alone, or on another, stays at rest,
     // whatever the main set's slots are bound to.
@@ -2903,9 +2902,9 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
 pub(crate) enum HudBadges {
     /// Each slot its whole chord ("LB + Y").
     PerSlot,
-    /// Each slot its face button alone, and each set one tag of the
-    /// buttons its slots share (`set_tags`): LB by slots 1 to 4, LB + RB
-    /// by 5 to 8, as bound.
+    /// Each slot its face button alone. The buttons a set's slots share, LB
+    /// by slots 1 to 4 and LB + RB by 5 to 8 as bound, are over it on the
+    /// action bar setup page alone.
     SetTag,
 }
 
@@ -2913,78 +2912,20 @@ pub(crate) enum HudBadges {
 /// switch back to.
 pub(crate) const HUD_BADGES: HudBadges = HudBadges::SetTag;
 
-/// A set's tag (`set_tags`): `SET_TAG_TALL` on the main set, a little
-/// taller than a slot's buttons (`BADGE_TALL`), smaller with its set,
-/// but never under `SET_TAG_LEAST`
-/// (layout pixels), and `SET_TAG_GAP` over the set.
-const SET_TAG_TALL: f32 = 18.0;
+/// How tall slots 9 and 10's chords are over them (`extra_tags`), and the
+/// room under each (layout pixels).
 const SET_TAG_LEAST: f32 = 14.0;
 const SET_TAG_GAP: f32 = 2.0;
 
-/// Draws each set's tag (`HudBadges::SetTag`): the buttons `heads` names
-/// for it (`action_bar::heads_of`), centred over its cross as it stands
-/// now, so that it goes round with it and grows and shrinks with it as
-/// the two sets swap (`bar_cross`).
-fn set_tags(
-    gui: &Gui,
-    (heads, lit, modifier): (&[Option<String>; 2], Option<[f32; 2]>, &str),
-    painter: &mut Painter,
-    out: &mut DrawList,
-) {
-    let boxes = [0, 1].map(|group| {
-        let rects: Vec<[f32; 4]> = (group * CROSS_SLOTS..(group + 1) * CROSS_SLOTS)
-            .filter_map(|at| gui.find(&format!("BTN_ACTION{at}")))
-            .filter(|button| !button.extent.width.eq(&0))
-            .map(rect_of)
-            .collect();
-        let first = *rects.first()?;
-        let left = rects.iter().map(|[l, ..]| *l).fold(first[0], f32::min);
-        let right = (rects.iter())
-            .map(|[l, _, w, _]| l + w)
-            .fold(first[0] + first[2], f32::max);
-        let top = rects.iter().map(|[_, t, ..]| *t).fold(first[1], f32::min);
-        Some(([left, top, right - left], first[2]))
-    });
-    // A slot of the main set at rest: through a swap the two sets' sizes
-    // always add up to its and the small set's (`SMALL_SET`).
-    let sizes: Vec<f32> = boxes.iter().flatten().map(|(_, slot)| *slot).collect();
-    let widest = match sizes.as_slice() {
-        [one, other] => (one + other) / (1.0 + SMALL_SET),
-        _ => sizes.iter().copied().fold(0.0, f32::max),
-    };
-    // The main set's tag lights with the chord modifier only where it is
-    // the modifier's (`on_modifier`): slots 1 to 4 on another button
-    // ("LT + A") stay at rest, as their slots do (`slot_lit`).
-    let modifier_tag = heads[0].as_deref().is_some_and(|head| {
-        head.rsplit_once('_')
-            .is_some_and(|(_, chord)| chord == modifier)
-    });
-    let lit = lit.map(|[main, set]| [if modifier_tag { main } else { 0.0 }, set]);
-    for ((head, placed), amount) in heads
-        .iter()
-        .zip(boxes)
-        .zip(lit.map_or([None; 2], |lit| lit.map(Some)))
-    {
-        let (Some(head), Some(([left, top, wide], slot))) = (head, placed) else {
-            continue;
-        };
-        let scale = if widest > 0.0 { slot / widest } else { 1.0 };
-        let tall = (SET_TAG_TALL * scale).max(SET_TAG_LEAST);
-        let gap = SET_TAG_GAP * scale;
-        let area = [left, top - gap - tall, wide, tall];
-        badge_looked(painter, head, area, amount.map_or(UNLIT, lit_look), out);
-    }
-}
-
 /// Whether action slot `at` (from 0) has its whole chord over it rather
 /// than in it (`extra_tags`): slots 9 and 10 on a controller, which belong
-/// to no set and so have no set's tag.
+/// to no set.
 fn over_slot(at: Option<usize>, pad: bool) -> bool {
     HUD_BADGES == HudBadges::SetTag && pad && at.is_some_and(|at| at >= 2 * CROSS_SLOTS)
 }
 
 /// Draws each of slots 9 and 10's chords (`over_slot`) over its slot, as
-/// tall as the set tags at their least (`SET_TAG_LEAST`), so the two
+/// tall as `SET_TAG_LEAST`, so the two
 /// buttons can be read, with `look`. Each is centred over its slot and may
 /// reach past its sides. One that would cover a slot of the sets moves
 /// right of it (`shown`, by slot: a slot left out is none). One that would
@@ -3124,10 +3065,10 @@ const EXTRA_ROWS: usize = 2;
 
 /// A trial: the HUD marks the set whose buttons fire slots now, the main
 /// set while the chord modifier is held and the second set while Second
-/// set is (`HudView::set_lit`). At rest each set's tag and face buttons
+/// set is (`HudView::set_lit`). At rest each set's face buttons
 /// are drawn a little faint (`LIT_REST`); the set held rises to full and
-/// a little larger (`LIT_SCALE`), centred where they stand. The slots'
-/// own pictures and frames are never faded. False draws them all as
+/// a little larger (`LIT_SCALE`), centred where they stand, and the slots'
+/// own pictures and frames with them (`slot_opacity`). False draws them all as
 /// ever.
 pub(crate) const HUD_CHORD_LIT: bool = true;
 
@@ -3173,6 +3114,36 @@ pub(crate) fn small_set_rim(slot: usize, swap: f32, pad: bool) -> Option<f32> {
 pub(crate) const LIT_REST: f32 = 0.7;
 /// How much larger a lit set's tag and face buttons are drawn, fully lit.
 pub(crate) const LIT_SCALE: f32 = 1.08;
+
+/// How opaque slot `at`'s frame and its picture are (from 0): on a controller a
+/// set at rest is as faint as its buttons (`LIT_REST`), and comes up with them
+/// as its chord is held (`slot_lit`), so that a slot lights as one. One in use
+/// (`BarSlot::lit`: a readied grenade, the feat attack on) stays whole. The small
+/// set's frames are fainter already (`small_set_rim`) and are not made more so.
+/// `None` where both are whole: the keys', and a remote droid's row.
+pub fn slot_opacity(at: usize, hud: &HudView, vm: &ViewModel) -> [Option<f32>; 2] {
+    let pad = vm.pad_playing && !hud.row;
+    let rim = small_set_rim(at, hud.set_swap, pad);
+    let slot = hud
+        .bar
+        .get(at)
+        .filter(|slot| pad && HUD_CHORD_LIT && !slot.lit);
+    let rest = slot
+        .and_then(|slot| {
+            slot_lit(
+                at,
+                slot.key.badge.as_deref(),
+                hud.set_lit,
+                &modifier_name(vm),
+            )
+        })
+        .map(|amount| lit_look(amount)[0]);
+    let frame = match (rim, rest) {
+        (Some(rim), Some(rest)) => Some(rim.min(rest)),
+        (rim, rest) => rim.or(rest),
+    };
+    [frame, rest]
+}
 
 /// A button picture's look: its opacity and its scale round its middle.
 const UNLIT: [f32; 2] = [1.0, 1.0];
@@ -3238,6 +3209,9 @@ pub const SET_SWAP_MS: f32 = 220.0;
 
 /// The second set's size at rest, as a share of the main set's.
 pub const SMALL_SET: f32 = 0.55;
+/// How far past its place at rest a set swings to the right through the swap, as
+/// a share of the main set's width: room that what stands after them keeps.
+const SWAP_REACH: f32 = 0.02;
 
 /// How far the sets' orbit bends off the straight line between their
 /// places, as a share of half that line: the set going over it, and the
@@ -3325,7 +3299,7 @@ pub fn two_sets(
     let mut rects: Vec<[f32; 4]> = set(main_box, small_box, 1.0, small).to_vec();
     rects.extend(set(small_box, main_box, small, 1.0));
     let after = if second {
-        small_box[0] + small_box[2]
+        small_box[0] + small_box[2] + cross_wide * SWAP_REACH
     } else {
         main_box[2]
     };
@@ -3703,12 +3677,34 @@ pub fn cycle_badges(gui: &Gui, target: &TargetView) -> Vec<(String, [f32; 4])> {
     ]
 }
 
+/// The pad's buttons that use the target's actions at once
+/// (`TargetView::direct`), each at the top of its slot in `gui`, as an action
+/// slot has its own. None where the slot is empty, nor while the player walks
+/// to the target or revives it.
+pub fn direct_badges<'t>(gui: &Gui, target: &'t TargetView) -> Vec<(&'t str, [f32; 4])> {
+    (target.direct.iter().enumerate())
+        .filter(|_| !target.busy)
+        .filter_map(|(n, badge)| {
+            let badge = badge.as_deref()?;
+            target
+                .actions
+                .get(n)
+                .filter(|action| !action.icon.is_empty())?;
+            let [x, y, w, _] = rect_of(gui.find(&format!("BTN_TARGET{n}"))?);
+            Some((badge, [x + 2.0, y + 2.0, w - 4.0, BADGE_TALL]))
+        })
+        .collect()
+}
+
 /// Draws the target block's `cycle_badges`: the back button right-aligned
 /// against the first slot, the on button left-aligned against the last.
 pub fn target_cycle(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut DrawList) {
     let Some(target) = vm.target.as_ref() else {
         return;
     };
+    for (badge, area) in direct_badges(gui, target) {
+        painter.badge(badge, area, out);
+    }
     for (nth, (badge, area)) in cycle_badges(gui, target).into_iter().enumerate() {
         if nth == 0 {
             // Measured at its own shape first, then moved flush to the slot.
@@ -3742,7 +3738,7 @@ fn action_label(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut Draw
     if gui.find(&format!("BTN_ACTION{nth}")).is_none() {
         return;
     }
-    let over_slot = |size: [f32; 2]| label_spot(gui, (hud, vm.pad_playing), *nth, size);
+    let over_slot = |size: [f32; 2]| label_spot(gui, (hud, vm.pad_playing && !hud.row), *nth, size);
     let from = out.quads.len();
     label(gui, words, &over_slot, painter, out);
     for quad in &mut out.quads[from..] {
@@ -3755,7 +3751,7 @@ fn action_label(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut Draw
 /// kept inside the layout. On the keyboard's row it stands just over the
 /// slot. On a controller (`pad`, slots in crosses, `bar_cross`) the slots
 /// over the slot in its cross would hide under it, so it stands over every
-/// slot shown under it and their tags (`set_tags`, `extra_tags`): over
+/// slot shown under it and their tags (`extra_tags`): over
 /// the cross of whichever set the slot is in, as that set stands now,
 /// large or small.
 pub fn label_spot(
@@ -3773,19 +3769,13 @@ pub fn label_spot(
     if !pad {
         return [left, y - LABEL_GAP - tall];
     }
-    // The room each slot's tag takes over it: a set's tag, lit and so a
-    // little larger, or slots 9 and 10's own, in as many rows as they may
-    // stand in.
-    let set_tag = SET_TAG_TALL * LIT_SCALE + SET_TAG_GAP;
+    // The room each slot's tag takes over it: slots 9 and 10's own, in as
+    // many rows as they may stand in.
     let extra_tag = EXTRA_ROWS as f32 * (SET_TAG_LEAST + SET_TAG_GAP);
     let slots = (hud.bar.iter().enumerate())
         .filter(|(_, slot)| !slot.unreached)
         .filter_map(|(at, _)| {
-            let room = if at < 2 * CROSS_SLOTS {
-                set_tag
-            } else {
-                extra_tag
-            };
+            let room = if at < 2 * CROSS_SLOTS { 0.0 } else { extra_tag };
             Some((rect(&format!("BTN_ACTION{at}"))?, room))
         });
     let extras = (EXTRA.iter().zip(hud.extra()))
@@ -3998,7 +3988,14 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
         tag.strip_prefix(prefix)
             .and_then(|slot| slot.parse::<usize>().ok())
     };
-    if tag == BAR_FRAME && vm.pad_playing {
+    // Nor with no slot in it, as in a combat mode without the bar.
+    let bare = || {
+        !classic
+            && (vm.hud.as_ref()).is_some_and(|hud| {
+                hud.bar.is_empty() && hud.extra().iter().all(|slot| slot.is_none())
+            })
+    };
+    if tag == BAR_FRAME && (vm.pad_playing || bare()) {
         return hidden;
     }
     if classic && (tag.starts_with("BTN_ACTIONUP") || tag.starts_with("BTN_ACTIONDOWN")) {
@@ -4056,7 +4053,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
             Some(BarSlot { lit, .. }) => ControlState {
                 selected: *lit,
                 look: Look {
-                    rim: small_set_rim(slot, hud.set_swap, vm.pad_playing),
+                    opacity: slot_opacity(slot, &hud, vm)[0],
                     ..Look::default()
                 },
                 ..ControlState::default()
@@ -4100,6 +4097,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
                 text: Some(Vec::new()),
                 look: Look {
                     dimmed: *dim,
+                    opacity: slot_opacity(slot, &hud, vm)[1],
                     ..Look::default()
                 },
                 ..ControlState::default()

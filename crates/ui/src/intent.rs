@@ -432,3 +432,18 @@ pub enum Intent {
     /// Leave the program.
     Quit,
 }
+
+impl Intent {
+    /// Whether it opens a screen or closes one.
+    pub fn moves(&self) -> bool {
+        matches!(
+            self,
+            Intent::Open(_)
+                | Intent::OpenFor(..)
+                | Intent::Swap(_)
+                | Intent::SwapFor(..)
+                | Intent::Close
+                | Intent::CloseAll
+        )
+    }
+}

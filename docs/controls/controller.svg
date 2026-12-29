@@ -101,7 +101,7 @@
 <text x="1044" y="318" class="sub" text-anchor="start">LB: bar slot 3 · LB+RB: bar slot 7</text>
 <circle cx="1025" cy="335" r="10" fill="var(--y)" fill-opacity="0.22" stroke="var(--y)" stroke-width="1.6"/>
 <text x="1025" y="335" class="glyph">Y</text>
-<text x="1044" y="340" class="main" text-anchor="start">Switch party leader</text>
+<text x="1044" y="340" class="main" text-anchor="start">Switch party leader (hold: party)</text>
 <text x="1044" y="358" class="sub" text-anchor="start">LB: bar slot 4 · LB+RB: bar slot 8</text>
 <polyline class="lead" points="992,270 825,305"/>
 <circle class="dot" cx="825" cy="305" r="3"/>
@@ -113,7 +113,7 @@
 <polyline class="lead" points="645,302 645,560"/>
 <circle class="dot" cx="645" cy="560" r="3"/>
 <text x="635" y="580" class="main" text-anchor="end"><tspan class="key">View</tspan>  Equipment · hold: map</text>
-<text x="635" y="598" class="sub" text-anchor="end">LB+View: ready / accept a join · LB, hold: action bar setup</text>
+<text x="635" y="598" class="sub" text-anchor="end">LB+View: co-op ready / accept · LB, hold: action bar setup</text>
 <polyline class="lead" points="715,302 715,560"/>
 <circle class="dot" cx="715" cy="560" r="3"/>
 <text x="725" y="580" class="main" text-anchor="start"><tspan class="key">Menu</tspan>  Game menu</text>

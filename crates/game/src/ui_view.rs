@@ -990,6 +990,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
                     rest_scene,
                     shift_scene,
                     datapad_art,
+                    pad_art,
                 )
                     .chain()
                     .in_set(Stepped)
@@ -1769,6 +1770,7 @@ fn step(
                 "window": [size.x, size.y],
                 "scale_factor": scale_factor,
                 "hud_hidden": ui.hud_hidden,
+                "resting": ui.stack.resting(),
             }),
         );
     }
@@ -2922,6 +2924,28 @@ fn datapad_art(mut ui: ResMut<Ui>, mut open: Local<bool>) {
     } else {
         assets.release_datapad();
     }
+}
+
+/// The controller's drawing is made ahead on another thread as the page
+/// the controller menu opens from (or the menu itself) is open, so that the
+/// menu's first frame does not wait for it (`pad_diagram::prepare`). It is
+/// made again only for another kind of pad. Once they all close, its
+/// pictures are let go (`GuiAssets::release_pad_art`), as the datapad's are.
+fn pad_art(mut ui: ResMut<Ui>, mut was_open: Local<bool>) {
+    let pages = [
+        "options_gameplay",
+        ui::screens::pad_menu::LAYOUT,
+        ui::screens::pad_menu::BINDINGS,
+        ui::screens::pad_menu::SETTINGS,
+    ];
+    let open = pages.iter().any(|name| ui.stack.has(name));
+    if open {
+        let kind = ui::icons::Kind::named(&ui.vm.pad_kind).unwrap_or(ui::icons::Kind::Xbox);
+        ui::components::pad_diagram::prepare(kind);
+    } else if *was_open && let Some(assets) = ui.assets.as_mut() {
+        assets.release_pad_art();
+    }
+    *was_open = open;
 }
 
 /// The size of the window the screens were last laid out in, or of the

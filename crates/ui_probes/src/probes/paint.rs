@@ -16,7 +16,7 @@ use crate::skin::Source;
 /// Every name resolves except those starting `missing`; the font `grid`
 /// is the 2 × 2 test font. The layouts named in `mods` are a mod's.
 pub(super) struct Fake {
-    names: BTreeMap<String, TextureId>,
+    pub(super) names: BTreeMap<String, TextureId>,
     pub(super) font: Arc<Font>,
     pub(super) layouts: BTreeMap<&'static str, Gui>,
     pub(super) mods: BTreeSet<&'static str>,

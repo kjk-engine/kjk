@@ -14,7 +14,7 @@ like = "optkeymapping"
 [[control]]
 tag = "LBL_Title"
 part = "optkeymapping:LBL_Title"
-text = "Mouse and Keyboard"
+text = "Keyboard and Mouse"
 
 [[control]]
 tag = "LBL_BAR1"

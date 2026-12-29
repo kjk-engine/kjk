@@ -25,11 +25,14 @@ pub const RESUME: &str = "Resume";
 pub const INVERT_CAMERA: &str = "Invert camera";
 /// The main menu options' way into the combat sandbox.
 pub const DEBUG: &str = "Debug";
+/// The title of Mouse and Keyboard, as its layout has it
+/// (`data/ui/layouts/mouse_keyboard.toml`).
+pub const KEYBOARD_AND_MOUSE: &str = "Keyboard and Mouse";
+
 pub const CONTROLLER: &str = "Controller";
-pub const CONTROLLER_OPTIONS: &str = "Controller Options";
 pub const NOW_ON: &str = "Now:";
 pub const UNBOUND: &str = "-";
-pub const KEYS_TITLE: &str = "Mouse and Keyboard";
+pub const KEYS_TITLE: &str = "Keyboard and Mouse";
 pub const PAD_TITLE: &str = "Controller";
 pub const LOOK_SPEED: &str = "Look Speed";
 pub const INVERT_LOOK: &str = "Invert look";
@@ -299,7 +302,7 @@ pub const AIM_DEBUG: &str = "Show aim assist debug";
 pub const AIM_DEBUG_HELP: &str = "Draws what aim assist works with, for testing. The inner cone is yellow and the outer cone is blue. The line of sight to the enemy aim assist helps with is green, and the enemy's body is red.";
 pub const HOLD_TIME_HELP: &str = "How long a controller button must be held before its hold binding acts, such as RB held for the power wheel: 25 ms to 500 ms.
 
-A shorter time makes holds act sooner, but a slow click may count as a hold. A longer time leaves more room for a click, but holds take longer to act.
+A shorter time makes holds act sooner, but a slow tap may count as a hold. A longer time leaves more room for a tap, but holds take longer to act.
 
 Default: 200 ms.";
 pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers, as a share of its travel from its middle: 0% to 100%. At 100% the stick does not move the view or the character at all.\n\nA worn stick that drifts on its own needs a larger dead zone. 0% takes every movement of the stick, however small: the view may drift, or your character creep, if a stick does not rest exactly in its middle.\n\nDefault: 13%.";
