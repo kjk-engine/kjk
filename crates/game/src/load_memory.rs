@@ -203,22 +203,18 @@ fn late_uploads_probe() -> Result<String, String> {
         return Ok(why);
     }
     let all = (SQUARES * SQUARES) as usize;
-    let unguarded = drawn_squares(|app| {
-        app.insert_resource(RenderAssetBytesPerFrame::new(1));
+    let unguarded = drawn_squares(false, |world| {
+        world.insert_resource(RenderAssetBytesPerFrame::new(1));
     })?;
-    let in_play = drawn_squares(|app| {
-        app.add_plugins(LoadMemoryPlugin).insert_resource(Most(1));
-    })?;
-    let behind_a_screen = drawn_squares(|app| {
+    let in_play = drawn_squares(true, |_| {})?;
+    let behind_a_screen = drawn_squares(true, |world| {
         // The picture of an install that nobody has looked at yet.
-        app.add_plugins(LoadMemoryPlugin)
-            .insert_resource(Most(1))
-            .insert_resource(Picture::default())
-            .insert_resource(Loading {
-                active: true,
-                committed: Some(Instant::now()),
-                ..default()
-            });
+        world.insert_resource(Picture::default());
+        world.insert_resource(Loading {
+            active: true,
+            committed: Some(Instant::now()),
+            ..default()
+        });
     })?;
     sim::probe::check(
         unguarded < all && in_play == all && behind_a_screen == all,
@@ -229,10 +225,12 @@ fn late_uploads_probe() -> Result<String, String> {
 }
 
 /// How many of `SQUARES` by `SQUARES` squares a camera shows long after all of
-/// them were put up in one frame, each with a mesh of its own. `set_up` sets the
-/// uploads' limit.
+/// them were put up in one frame, each with a mesh of its own. `is_guarded` is
+/// whether the game's own limit runs, with one byte in place of its usual one.
+/// `before` runs in the frame that puts the squares up, because the renderer
+/// makes meshes of its own as it starts.
 #[cfg(feature = "probes")]
-fn drawn_squares(set_up: impl FnOnce(&mut App)) -> Result<usize, String> {
+fn drawn_squares(is_guarded: bool, before: impl FnOnce(&mut World)) -> Result<usize, String> {
     use bevy::camera::{RenderTarget, ScalingMode};
     use bevy::render::gpu_readback::{Readback, ReadbackComplete};
     use bevy::render::render_resource::{TextureFormat, TextureUsages};
@@ -255,7 +253,9 @@ fn drawn_squares(set_up: impl FnOnce(&mut App)) -> Result<usize, String> {
             .disable::<bevy::log::LogPlugin>()
             .disable::<bevy::winit::WinitPlugin>(),
     );
-    set_up(&mut app);
+    if is_guarded {
+        app.add_plugins(LoadMemoryPlugin).insert_resource(Most(1));
+    }
     let started = Instant::now();
     while app.plugins_state() == bevy::app::PluginsState::Adding {
         if started.elapsed() > Duration::from_secs(60) {
@@ -297,6 +297,7 @@ fn drawn_squares(set_up: impl FnOnce(&mut App)) -> Result<usize, String> {
     for _ in 0..10 {
         app.update();
     }
+    before(app.world_mut());
     let place = |at: u32| at as f32 + 0.5 - SQUARES as f32 / 2.0;
     for at in 0..SQUARES * SQUARES {
         let mesh = Mesh::from(Rectangle::new(0.8, 0.8));
