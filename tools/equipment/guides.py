@@ -251,17 +251,36 @@ def sheets(name: str) -> list:
 
 def entry(name: str, c: dict, rows: list, joints: dict, gear) -> dict:
     """One guide in the field `cloth` of the outfit's file. `rows` are the meshes of the full model, as `to_game.models` gives them, and
-    `joints` the numbers of the bones in the packed model."""
+    `joints` the numbers of the bones in the packed model.
+
+    A mesh gets its place in `meshes` when one of its points hangs on the guide or lies on the cloth. The belt is often in a mesh of its own.
+    Without the mark -1 the game takes it for the body and lays the cloth on top of it. The meshes with hanging points come first, because
+    the game takes the first of two points at the same place."""
     from to_game import four
 
     j, w = four(c["weight"].astype(float), [str(x) for x in c["bones"]], joints, name)
     meshes = []
-    for mesh, count, _, at in rows:
-        if (c["share"][at] > 0).any():
+    for mesh, count, _, at in sorted(rows, key=lambda row: not (c["share"][row[3]] > 0).any()):
+        if (c["share"][at] != 0).any():
             meshes.append({"mesh": mesh, "points": count, "links": gear.add(c["links"][at], "<u4"), "weights": gear.add(c["link_weights"][at], "<f4"), "share": gear.add(c["share"][at], "<f4")})
     return {"name": str(c["name"]), "kind": str(c["kind"]), "points": gear.add(c["points"], "<f4"), "triangles": gear.add(c["triangles"], "<u4"), "held": gear.add(c["held"], "<f4"),
             "bones": sorted(joints, key=joints.get), "joints": gear.add(j, "<u4"), "weights": gear.add(w, "<f4"), "channels": [str(x) for x in c["channels"]],
             "moves": gear.add(c["moves"], "<f4"), "thickness": float(c["thickness"]), **({"fold": float(c["fold"])} if "fold" in c else {}), **{k: True for k in RULES if k in c}, "meshes": meshes}
+
+
+def lost(head: dict, gear, sheets: list, rows: list) -> list:
+    """What each guide says about the points of the garment and the outfit's file does not, as a list of sentences. `head` and `gear` are what
+    goes into the file, and `sheets` are the guides."""
+    raw, out = b"".join(gear.raw), []
+    for c, one in zip(sheets, head["cloth"], strict=True):
+        there = {x["mesh"]: np.frombuffer(raw, "<f4", x["points"], x["share"]["at"]) for x in one["meshes"]}
+        for mesh, count, _, at in rows:
+            share = c["share"][at].astype("f4")
+            got = there.get(mesh, np.zeros(count, "f4"))
+            for what, on in (("lie on the cloth", share < 0), ("hang on the guide", share > 0)):
+                if gone := int((got[on] != share[on]).sum()):
+                    out.append(f"{one['name']}: {gone} of {int(on.sum())} points of {mesh} that {what} have no such mark in the file")
+    return out
 
 
 if __name__ == "__main__":

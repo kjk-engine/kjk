@@ -82,7 +82,7 @@ A list with one entry for each part that hangs loose. The simulation moves a sim
 | `arm` | `true` makes the arms obstacles like any other for a skirt that a flip or a fall has turned over the waist. An arm presses a skirt that hangs against the body. It would press a turned skirt into the wrong side of itself. |
 | `crease` | `true` moves the drawn cloth all the way out of the crease between two parts of the body that meet, such as the calf and the seat of a kneeling character. Without it the cloth ends in the middle between the two parts, and both can show in front of it. |
 | `hilt` | `true` lets a skirt that falls down over a hilt or a blade lie on it like a tent. Without it the solver pushes the cloth through the weapon to the body. |
-| `meshes` | The meshes of the full model that follow this guide. |
+| `meshes` | The meshes of the full model with a point that follows this guide or lies on top of its cloth. A mesh that only has points on top, such as one with nothing but the belt, stands after the others. `to_game.py` stops with an error when a point with a `share` other than 0 would be missing here. |
 
 Each entry of `meshes` has these keys.
 

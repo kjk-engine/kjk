@@ -314,7 +314,9 @@ def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
         import guides
         import shorter
 
-        m, cloth = shorter.fit(m, guides.sheets(name))
+        if not (sheets := guides.sheets(name)):
+            raise SystemExit(f"{name}: it has moving cloth, but no guide came for it. Write its files with the step `game` of rebuild.py.")
+        m, cloth = shorter.fit(m, sheets)
     rows = models(name, m, n, mod)
     channels = bank(name, m, rows[0], mod / "mpfb_gear" / f"{n.outfit}.mpfbm")
     gear = wardrobe.GearFile()
@@ -338,6 +340,8 @@ def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
     if cloth:
         joints = bare(GENDER[o["side"]], set())[2]
         head["cloth"] = [guides.entry(name, c, rows[0], joints, gear) for c in cloth]
+        if bad := guides.lost(head, gear, cloth, rows[0]):
+            raise SystemExit("\n".join([f"{name}: the file of the game would have fewer marks of the cloth than the build.", *bad]))
     gear.write(mod / "mpfb_gear" / f"{n.outfit}.kjkgear", head)
     if with_textures:
         textures(name, o["looks"], n, mod)
