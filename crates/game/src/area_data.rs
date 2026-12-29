@@ -317,6 +317,13 @@ impl AreaData {
             .map(|(root, file)| (root.as_path(), file.as_path()))
     }
 
+    /// The same area with a hanging rules file, which need not exist.
+    #[cfg(feature = "probes")]
+    pub fn with_hanging_file(mut self, root: PathBuf, file: PathBuf) -> AreaData {
+        self.flora.hanging = Some((root, file));
+        self
+    }
+
     /// Parses the area's hanging rules file (`hanging`), or none when no mod
     /// has one.
     pub fn hanging_rules(&self) -> Option<crate::hanging::HangingRules> {

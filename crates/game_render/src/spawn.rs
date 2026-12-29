@@ -9513,6 +9513,16 @@ pub fn verify_pruning_invariants() -> Result<String, String> {
         .insert("grass_blades".into(), rgba_tex(32, 180));
     scene.textures.insert("grass_lm".into(), rgba_tex(32, 120));
     scene.textures.insert("fx_spark".into(), rgba_tex(32, 255));
+    scene.textures.insert("vine_lm".into(), rgba_tex(32, 60));
+    // An area with hanging plants whose bake is stale, so it is not loaded.
+    let mut wall = batching_probe_mesh(0, 1.0);
+    wall.lightmap = Some("vine_lm".into());
+    let wall = batching_probe_model(Vec::new(), vec![wall], Vec::new());
+    scene.models.push(wall);
+    scene.area_data = Arc::new(
+        kjk_game::area_data::AreaData::default()
+            .with_hanging_file("mod".into(), "mod/flora/area.hanging.toml".into()),
+    );
     scene
         .stored_lightmaps
         .insert("room_lm".into(), rgba_tex(64, 90));
@@ -9571,6 +9581,7 @@ pub fn verify_pruning_invariants() -> Result<String, String> {
         || loaded.textures["grass_blades"].mips.is_empty()
         || loaded.textures["grass_lm"].mips.is_empty()
         || loaded.textures["fx_spark"].mips.is_empty()
+        || loaded.textures["vine_lm"].mips.is_empty()
     {
         return Err("forget_scene_textures retention/pruning mismatch".into());
     }

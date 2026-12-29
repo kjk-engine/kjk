@@ -624,6 +624,15 @@ impl LoadedScene {
         }
         if let Some(hanging) = &self.hanging {
             names.extend(hanging.bake.lightmaps.iter().cloned());
+        } else if self.area_data.hanging_file().is_some() {
+            // A stale bake is not loaded here, but the hanging plants still
+            // draw it from its file, on any of the rooms' lightmaps.
+            let meshes = self.models.iter().flat_map(|placed| &placed.ir.meshes);
+            for lightmap in meshes.filter_map(|mesh| mesh.lightmap.as_ref()) {
+                if !names.contains(lightmap) {
+                    names.insert(lightmap.clone());
+                }
+            }
         }
         names
     }
