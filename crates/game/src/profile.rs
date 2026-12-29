@@ -584,17 +584,37 @@ const MANAGED: [vfs::Game; 2] = [vfs::Game::Kotor1, vfs::Game::Kotor2];
 /// game has an active profile. A profile that loads only the game is left
 /// out, so a player who never touches mods plays exactly as before.
 pub fn active_profiles() -> Vec<(PathBuf, Arc<LoadedProfile>)> {
-    let here = std::cell::LazyCell::new(|| crate::jedi_academy_here(&crate::discover()));
     let Some(paths) = manager_paths() else {
         return Vec::new();
     };
     if let Err(error) = mod_manager::store::ensure_defaults(&paths, &MANAGED) {
         eprintln!("kjk could not make the Default profiles: {error}");
     }
+    active_profiles_in(&paths, &MANAGED)
+}
+
+/// The active profiles of the games that a run with the profile of `game`
+/// does not play (`installs::keep_beside`). Nothing is written to the mod
+/// manager's folder.
+pub fn active_beside(game: vfs::Game) -> Vec<Arc<LoadedProfile>> {
+    let Some(paths) = manager_paths() else {
+        return Vec::new();
+    };
+    let others: Vec<_> = MANAGED.into_iter().filter(|&other| other != game).collect();
+    let active = active_profiles_in(&paths, &others);
+    active.into_iter().map(|(_, loaded)| loaded).collect()
+}
+
+/// The active profile of each of `games` that loads more than the game
+/// alone, as the settings of `paths` name them.
+fn active_profiles_in(
+    paths: &mod_manager::Paths,
+    games: &[vfs::Game],
+) -> Vec<(PathBuf, Arc<LoadedProfile>)> {
+    let here = std::cell::LazyCell::new(|| crate::jedi_academy_here(&crate::discover()));
     let settings =
-        mod_manager::store::read_settings(&paths).unwrap_or_else(|_| serde_json::Map::new());
-    MANAGED
-        .into_iter()
+        mod_manager::store::read_settings(paths).unwrap_or_else(|_| serde_json::Map::new());
+    (games.iter().copied())
         .filter_map(|game| {
             let slug = mod_manager::store::active_in(&settings, game)?;
             let path = paths.profile(&slug);

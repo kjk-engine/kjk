@@ -66,13 +66,53 @@ pub struct Install {
     fingerprint: OnceLock<Fingerprint>,
     pre_base: Mutex<Option<Resolver>>,
     base: OnceLock<(Result<Resolver, String>, f64)>,
+    /// The game that lends this install data, for KOTOR 1.
+    lender: Option<Arc<Lender>>,
 }
 
 type Opening = Arc<Mutex<Option<Arc<Install>>>>;
 /// An opened install's key: its data folder, and with a profile the
 /// profile's digest (`Profile::digest`, its text), the stamp of what the
-/// profile's folders hold (`content_stamp`) and the store's folder.
-type OpenKey = (PathBuf, Option<([u8; 32], [u8; 32], PathBuf)>);
+/// profile's folders hold (`content_stamp`) and the store's folder. The
+/// last part is the key of the game that lends it data (`Lender::key`).
+type OpenKey = (
+    PathBuf,
+    Option<([u8; 32], [u8; 32], PathBuf)>,
+    Option<LenderKey>,
+);
+/// The lender's data folder, whether its Workshop items are read, and its
+/// profile's digest.
+type LenderKey = (PathBuf, bool, Option<[u8; 32]>);
+
+/// KOTOR 2 as it lends its Force powers and feats to KOTOR 1
+/// (`lend_kotor2_powers`): the installs that the KOTOR 1 install was opened
+/// from, and the profile that decides which mods of KOTOR 2 count
+/// ([`run_profile`]).
+struct Lender {
+    discovery: Discovery,
+    profile: Option<Arc<crate::profile::LoadedProfile>>,
+}
+
+impl Lender {
+    /// The game that lends data to `game`. Only KOTOR 1 borrows, and only
+    /// KOTOR 2 lends.
+    fn of(discovery: &Discovery, game: Game) -> Option<Lender> {
+        (game == Game::Kotor1).then(|| Lender {
+            discovery: discovery.clone(),
+            profile: run_profile(Game::Kotor2),
+        })
+    }
+
+    fn key(&self) -> Option<LenderKey> {
+        let install = self.discovery.get(Game::Kotor2)?;
+        let profile = self.profile.as_ref().map(|loaded| loaded.profile.digest());
+        Some((install.data_root.clone(), install.workshop, profile))
+    }
+
+    fn open(&self) -> Result<Arc<Install>, String> {
+        open_or_leave_out(&self.discovery, Game::Kotor2, self.profile.as_deref())
+    }
+}
 
 /// Every install opened (or being opened), by its key (`OpenKey`).
 static OPENED: Mutex<BTreeMap<OpenKey, Opening>> = Mutex::new(BTreeMap::new());
@@ -220,7 +260,8 @@ pub fn check_replay_mods(
 /// A game not found says why its folder was refused, when one was.
 pub fn open(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
     let found = find_install(discovery, game)?;
-    opened(found, None, discovery.get(Game::JediAcademy))
+    let lender = Lender::of(discovery, game);
+    opened(found, None, discovery.get(Game::JediAcademy), lender)
 }
 
 /// Opens `game`'s install with a validated staging profile without mutating
@@ -277,51 +318,122 @@ pub fn open_with_profile_in_store_with_ja(
         found,
         Some((loaded.profile.digest(), mount, loaded, store)),
         ja,
+        Lender::of(discovery, game),
     )
 }
 
-/// The profiles that the games play now, at most one for each game.
-static PLAYED: Mutex<Vec<Arc<crate::profile::LoadedProfile>>> = Mutex::new(Vec::new());
-
-/// Tells the readers that no session hands a profile to which profiles the
-/// games play now ([`open_played`]). A run starts with the profile of
-/// `--profile`, or with the active profile of each game. A session then
-/// plays its own profile alone. Back on the main menu, the games play the
-/// profiles of the start again (`session_flow::play_menu_profiles`).
-pub fn play_profiles(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
-    *PLAYED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = profiles;
+/// Which profile decides the mods of each game now. [`played`] and
+/// [`run_profile`] are the only readers.
+struct Playing {
+    /// The profiles that the run started with, at most one for each game.
+    run: Vec<Arc<crate::profile::LoadedProfile>>,
+    /// The active profiles of the games that the `--profile` file is not
+    /// for. They only decide which mods of a game count while the other
+    /// game borrows from it.
+    beside: Vec<Arc<crate::profile::LoadedProfile>>,
+    /// The game of the session that runs, and the profile it plays. The game
+    /// is `None` on a stage that belongs to no game.
+    session: Option<(Option<Game>, Option<Arc<crate::profile::LoadedProfile>>)>,
 }
 
-/// The profile that `game` plays now ([`play_profiles`]).
-pub fn played(game: Game) -> Option<Arc<crate::profile::LoadedProfile>> {
-    let profiles = PLAYED
+static PLAYING: Mutex<Playing> = Mutex::new(Playing {
+    run: Vec::new(),
+    beside: Vec::new(),
+    session: None,
+});
+
+fn playing() -> std::sync::MutexGuard<'static, Playing> {
+    PLAYING
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let loaded = profiles.iter().find(|loaded| loaded.profile.game == game);
-    loaded.cloned()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn profile_for(
+    profiles: &[Arc<crate::profile::LoadedProfile>],
+    game: Game,
+) -> Option<Arc<crate::profile::LoadedProfile>> {
+    (profiles.iter())
+        .find(|loaded| loaded.profile.game == game)
+        .cloned()
+}
+
+/// Sets the profiles that the games play outside a session. A run starts
+/// with the profile of `--profile`, or with the active profile of each game.
+/// Back on the main menu, the games play the profiles of the start again
+/// (`session_flow::play_menu_profiles`). This ends the session's own choice
+/// ([`play_session`]).
+pub fn play_profiles(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
+    let mut playing = playing();
+    playing.run = profiles;
+    playing.session = None;
+}
+
+/// Sets the active profiles of the games that the `--profile` file is not
+/// for ([`run_profile`]).
+pub fn keep_beside(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
+    playing().beside = profiles;
+}
+
+/// Tells the readers that no session hands a profile to that a session of
+/// `game` runs with `profile`, or without one. The other game keeps the
+/// profile that the run started with.
+pub fn play_session(game: Option<Game>, profile: Option<Arc<crate::profile::LoadedProfile>>) {
+    playing().session = Some((game, profile));
+}
+
+/// The profile that `game` plays now. It is the session's own profile when
+/// the session plays `game`, and the profile of the run otherwise.
+pub fn played(game: Game) -> Option<Arc<crate::profile::LoadedProfile>> {
+    let playing = playing();
+    if let Some((of, profile)) = &playing.session {
+        let own = (profile.as_ref()).filter(|loaded| loaded.profile.game == game);
+        if own.is_some() || *of == Some(game) {
+            return own.cloned();
+        }
+    }
+    profile_for(&playing.run, game)
+}
+
+/// The profile that decides which mods of `game` count while another game
+/// borrows from it. It is the same in every session of the run. A co-op host
+/// and its guests compare what KOTOR 2 lends, so it cannot depend on what
+/// was played before.
+fn run_profile(game: Game) -> Option<Arc<crate::profile::LoadedProfile>> {
+    let playing = playing();
+    profile_for(&playing.run, game).or_else(|| profile_for(&playing.beside, game))
 }
 
 /// `game`'s install with the profile that it plays now, for the readers that
 /// no session hands a profile to: the main menu, the character creation, the
-/// music and the movies. A profile that does not open leaves the game alone,
-/// so that the main menu still opens.
+/// music, the movies, and a session of the other game. A profile that does
+/// not open leaves the game alone, so that the main menu still opens.
 pub fn open_played(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
-    let Some(loaded) = played(game) else {
+    open_or_leave_out(discovery, game, played(game).as_deref())
+}
+
+/// `game`'s install with `profile`, or without it when it does not open.
+fn open_or_leave_out(
+    discovery: &Discovery,
+    game: Game,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Result<Arc<Install>, String> {
+    let Some(loaded) = profile else {
         return open(discovery, game);
     };
-    open_with_profile(discovery, game, &loaded, None).or_else(|why| {
+    open_with_profile(discovery, game, loaded, None).or_else(|why| {
         bevy::log::warn!(target: "installs", game = game.key(), %why, "the profile does not open, so its mods are left out");
         open(discovery, game)
     })
 }
 
 /// Opens the profile of each game that plays one, each on a thread of its
-/// own, so that the main menu changes between the games at once.
+/// own, so that the main menu changes between the games at once. KOTOR 1
+/// also opens again when only KOTOR 2 plays one, because that profile
+/// decides what KOTOR 2 lends (`Lender`).
 pub fn warm_played() {
     for game in [Game::Kotor1, Game::Kotor2] {
-        if played(game).is_some() {
+        let borrows = game == Game::Kotor1 && run_profile(Game::Kotor2).is_some();
+        if played(game).is_some() || borrows {
             std::thread::spawn(move || {
                 if let Ok(install) = open_played(&crate::discover(), game) {
                     let _ = install.base();
@@ -364,7 +476,7 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
 /// `None` when neither install has it, as for a module that a mod adds.
 pub fn base_game_of_module(discovery: &Discovery, module: &str) -> Option<Game> {
     let has = |game| {
-        open(discovery, game).is_ok_and(|install| {
+        open_played(discovery, game).is_ok_and(|install| {
             Resolver::modules_of_install(&install.index)
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(module))
@@ -397,7 +509,9 @@ fn opened(
         &store::Store,
     )>,
     ja: Option<&vfs::Install>,
+    lender: Option<Lender>,
 ) -> Result<Arc<Install>, String> {
+    let lender_key = lender.as_ref().and_then(Lender::key);
     let key_part = profile.as_ref().map(|(digest, mount, loaded, store)| {
         (
             *digest,
@@ -412,7 +526,7 @@ fn opened(
         // An install of the same profile whose folders held other files is
         // stale, and a later open never asks for it again.
         if let Some((digest, stamp, store)) = &key_part {
-            opened.retain(|(root, key), _| {
+            opened.retain(|(root, key, _), _| {
                 !(root == &found.data_root
                     && key
                         .as_ref()
@@ -420,7 +534,7 @@ fn opened(
             });
         }
         opened
-            .entry((found.data_root.clone(), key_part))
+            .entry((found.data_root.clone(), key_part, lender_key))
             .or_default()
             .clone()
     };
@@ -697,6 +811,7 @@ fn opened(
         fingerprint: OnceLock::new(),
         pre_base: Mutex::new(pre_base),
         base: OnceLock::new(),
+        lender: lender.map(Arc::new),
     });
     *opening = Some(install.clone());
     Ok(install)
@@ -1061,8 +1176,9 @@ pub fn warm(discovery: &Discovery) {
     for found in &discovery.installs {
         let found = found.clone();
         let ja = discovery.get(Game::JediAcademy).cloned();
+        let lender = Lender::of(discovery, found.game);
         std::thread::spawn(move || {
-            if let Ok(install) = opened(&found, None, ja.as_ref()) {
+            if let Ok(install) = opened(&found, None, ja.as_ref(), lender) {
                 if matches!(install.game, Game::Kotor1 | Game::Kotor2) {
                     let _ = install.base();
                 }
@@ -1317,10 +1433,11 @@ fn warn_wrong_game_appearance(
 }
 
 /// KOTOR 2's Force powers and feats lent to KOTOR 1's `base`
-/// (`Resolver::lend`), from KOTOR 2's install, which kjk requires. It logs
+/// (`Resolver::lend`), from KOTOR 2's install, which kjk requires. The
+/// profile of KOTOR 2 decides which of its mods count (`Lender`). It logs
 /// which rows were added, and why a table got none.
-fn lend_kotor2_powers(base: &mut Resolver) {
-    let tsl = open(&crate::discover(), Game::Kotor2).and_then(|install| install.resolver(None));
+fn lend_kotor2_powers(base: &mut Resolver, lender: &Lender) {
+    let tsl = lender.open().and_then(|install| install.resolver(None));
     let lent = tsl.and_then(|tsl| base.lend(&tsl));
     match lent {
         Ok(lent) => {
@@ -1786,6 +1903,7 @@ impl Install {
             fingerprint: OnceLock::new(),
             pre_base: Mutex::new(pre_base),
             base: OnceLock::new(),
+            lender: self.lender.clone(),
         })
     }
 
@@ -1835,8 +1953,8 @@ impl Install {
                 base.power_shapes = self.power_shapes.clone();
                 base.saber_styles = self.saber_styles.clone();
                 log_streams(self.game, &self.notes, base);
-                if self.game == Game::Kotor1 {
-                    lend_kotor2_powers(base);
+                if let Some(lender) = &self.lender {
+                    lend_kotor2_powers(base, lender);
                 }
             }
             (base, started.elapsed().as_secs_f64() * 1000.0)
