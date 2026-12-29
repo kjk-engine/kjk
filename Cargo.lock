@@ -4131,12 +4131,15 @@ name = "game_distance"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "blake3",
  "distance",
  "game",
  "game_render",
  "half",
  "image",
+ "lz4_flex",
  "meshopt",
+ "store",
  "vfs",
 ]
 

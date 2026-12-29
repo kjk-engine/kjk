@@ -10,7 +10,7 @@ use super::bake::{Baked, FloorTexture, Grid, Layers, Tri};
 
 /// The store's kind for one grid's layers. A change to what `Layers::bake`
 /// gives for the same area needs the next number here.
-const KIND: &str = "cache/water-layers-v1";
+const KIND: &str = "cache/water-layers-v2";
 
 /// The most bytes that the kept layers of all areas take.
 const MOST_BYTES: u64 = 512 << 20;
@@ -60,6 +60,7 @@ impl Layers<'_> {
             bodies,
             water,
             solids,
+            rivers,
             textures,
             texture_names,
             liquid_names,
@@ -109,7 +110,7 @@ impl Layers<'_> {
                     wet_zones
                 ),
                 (deep_m, shelf, swell_period, swell_m, break_ratio),
-                (paint, paint_range, corners),
+                (paint, paint_range, corners, rivers),
                 (min, cell, n, swell_dir),
             )
         );
@@ -226,6 +227,7 @@ mod tests {
             bodies: &bodies,
             water: &water,
             solids: &solids,
+            rivers: &[],
             textures: &textures,
             texture_names: &names,
             liquid_names: &liquids,
