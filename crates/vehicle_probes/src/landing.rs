@@ -5,12 +5,13 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use collision::UNIT;
 use sim::action::{Action, Goal, TravelOrder};
 use sim::hooks::{Hooks, ModHooks};
 use sim::probe::{Checks, check};
 use sim::{
-    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, TickInput, TravelStep,
-    Universe, UniverseRecording, WorldConfig,
+    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, SimWorld, StepReason,
+    TickInput, TravelStep, Universe, UniverseRecording, WorldConfig,
 };
 use sim_core::campaign::{Owner, Request};
 use sim_core::cold_cx::ColdCx;
@@ -24,8 +25,10 @@ use vehicle_api::apart;
 
 use crate::docks::{ABOARD, level_of};
 use crate::news::Heard;
-use crate::travel::{DANTOOINE, DANTOOINE_KM, FIELD, GUEST, PILOT, START_KM, Trip, id, level_for};
-use crate::{CELL as SPACE, COURIER, ahead, ground};
+use crate::travel::{
+    DANTOOINE, DANTOOINE_KM, FIELD, GUEST, PILOT, START_KM, Trip, catalogs_with, id, level_for,
+};
+use crate::{BIKE, CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, ground};
 
 /// The field, and an area where no ship can land.
 pub(crate) const SITES: &str = r#"
@@ -458,8 +461,121 @@ fn pilot_answers() -> Result<String, String> {
     )
 }
 
+/// The bottom of a sea and a moon without air. The bike moves under water too, and more slowly.
+const OTHER_WORLDS: &str = r#"
+schema = 1
+
+[[records]]
+record = "kjk.space:body/dantooine"
+[records.fields]
+sites = ["probe.far:site/sea", "probe.far:site/moon"]
+
+[[records]]
+record = "probe.far:site/sea"
+[records.fields]
+module = "sea"
+medium = "water"
+
+[[records]]
+record = "probe.far:site/moon"
+[records.fields]
+module = "moon"
+gravity = 0.166
+medium = "vacuum"
+
+[[records]]
+record = "kjk.vehicles:vehicle/speeder_bike"
+[records.fields.tuning]
+water = "kjk.vehicles:handling/droid_hover"
+"#;
+
+/// How high a character jumps, in metres. `step` makes one tick and returns the height of the
+/// character in units.
+fn jumps(mut step: impl FnMut(Command) -> Result<f32, String>) -> Result<f32, String> {
+    let mut floor = 0.0;
+    for _ in 0..TICKS_A_SECOND / 2 {
+        floor = step(Command::default())?;
+    }
+    let jump = Command {
+        up: 127,
+        ..Command::default()
+    };
+    step(jump)?;
+    let mut highest = floor;
+    for _ in 0..4 * TICKS_A_SECOND {
+        let now = step(Command::default())?;
+        if now > highest {
+            highest = now;
+        }
+    }
+    Ok((highest - floor) * UNIT)
+}
+
+/// The record of a site says how strong the gravity of its area is and what the area is filled
+/// with. The area is the same in a session with one cell and in one with several.
+fn other_worlds() -> Result<String, String> {
+    let (vehicles, universe) = catalogs_with("probe.far", &[("far.rec.toml", OTHER_WORLDS)])?;
+    let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
+    let area =
+        |name: &str| level_of(name, ground(), &vehicles).with_universe(Arc::clone(&universe));
+    let mut heights = Vec::new();
+    for name in ["meadow", "moon"] {
+        let mut drive = Drive::in_frame(area(name), CellFrame::root(SPACE), 1)?;
+        let several = jumps(|command| {
+            drive.step(command, None);
+            Ok(drive.character()?.origin[2])
+        })?;
+        let world = SimWorld::new(WorldConfig::one_seat(), area(name));
+        let mut world = world.map_err(|error| error.to_string())?;
+        let mut tick = 0;
+        let alone = jumps(|command| {
+            tick += 1;
+            let mut input = TickInput::default();
+            input.insert(PILOT, command);
+            sim::step(&mut world, tick, &input, TICK_MS, StepReason::Authority);
+            let body = world.snapshot().body(PILOT).and_then(|body| body.player);
+            Ok(body.ok_or("the player is gone")?.origin[2])
+        })?;
+        heights.push([several, alone]);
+    }
+    let [usual, moon] = [heights[0], heights[1]];
+    let is_higher = (0..2).all(|nth| usual[nth] > 0.2 && moon[nth] > 3.0 * usual[nth]);
+    let mut ways = Vec::new();
+    for name in ["meadow", "sea", "moon"] {
+        let frame = CellFrame::root(SPACE);
+        let mut drive =
+            Drive::in_frame(area(name), frame, 1)?.parked(BIKE, [0.0, 2.0, 0.9], false)?;
+        drive.enter(0);
+        let from = drive.body()?.body.pos;
+        drive.run(ahead(1.0), 2.0);
+        let bike = drive.body()?;
+        let way = bike.body.pos.minus(from);
+        ways.push((bike.tuning, way[0].hypot(way[1])));
+    }
+    let [air, water, vacuum] = [ways[0], ways[1], ways[2]];
+    let is_moved = air.0 == id("kjk.vehicles:handling/speeder_hover")
+        && water.0 == id("kjk.vehicles:handling/droid_hover")
+        && vacuum.0 == InternId::NONE
+        && (5.0..13.0).contains(&water.1)
+        && air.1 > 2.0 * water.1;
+    let none = OTHER_WORLDS.replace("gravity = 0.166", "gravity = 0.0");
+    let is_refused = catalogs_with("probe.far", &[("far.rec.toml", &none)])
+        .is_err_and(|error| error.contains("the gravity is between 0.1 and 3"));
+    check(
+        is_higher && is_moved && is_refused,
+        format!(
+            "a character jumps {usual:.2?} m high in a meadow and {moon:.2?} m on a moon, with several cells and with one. In two seconds a bike goes {:.0} m in a meadow, {:.0} m under water and {:.0} m on the moon, where it has no way to move. A site without gravity is refused: {is_refused}",
+            air.1, water.1, vacuum.1
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "an area has the gravity and the medium of its site",
+            other_worlds(),
+        ),
         (
             "a ship lands on Dantooine and takes off again",
             there_and_back(),

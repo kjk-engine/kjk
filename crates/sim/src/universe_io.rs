@@ -1222,6 +1222,7 @@ impl Universe {
 
         let mut universe = Universe::from_single_cell(primary_cell, head.universe_seed);
         universe.resume(head, camp_scripts.clone());
+        universe.fill_frame(head.primary_cell);
         if needs_downgrade {
             (universe.set_mode(UniverseMode::SingleCell))
                 .map_err(|e| UniverseLoadError::Install(e.to_string()))?;

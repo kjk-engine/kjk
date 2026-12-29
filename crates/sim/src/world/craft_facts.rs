@@ -14,7 +14,7 @@ use sim_core::craft::{
 use sim_core::events::topics;
 use sim_core::hooks::NO_ID;
 use sim_core::math::{Vec3, sub};
-use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
+use sim_core::{CellId, CraftPos, DetQuat, InternId, PartInstanceId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::{
@@ -180,7 +180,7 @@ impl ShipAt<'_> {
 pub(crate) struct Around<'a> {
     pub level: &'a Level,
     pub book: &'a RuleBook,
-    pub medium: Medium,
+    pub is_in_space: bool,
     pub cell: CellId,
     pub galaxy: Option<InGalaxy>,
     pub now_ms: u64,
@@ -193,7 +193,7 @@ impl<'a> Around<'a> {
         Self {
             level: &world.resource::<Static>().0,
             book: &world.resource::<RuleBookRes>().0,
-            medium: world.resource::<CellPhysics>().medium,
+            is_in_space: world.resource::<CellPhysics>().is_open_space(),
             cell: cell_of(world),
             galaxy: world.resource::<CellPlace>().0,
             now_ms: world.resource::<Clock>().time_ms,
@@ -217,7 +217,7 @@ impl<'a> Around<'a> {
             at,
             travel,
             level: self.level,
-            is_in_space: self.medium == Medium::Vacuum,
+            is_in_space: self.is_in_space,
             galaxy: self.galaxy,
             now_ms: self.now_ms,
         }
@@ -443,7 +443,7 @@ impl CraftsOfCell<'_, '_> {
         let around = Around {
             level,
             book,
-            medium: self.physics.medium,
+            is_in_space: self.physics.is_open_space(),
             cell,
             galaxy: self.place.0,
             now_ms,
@@ -738,7 +738,7 @@ impl<'r, 'a> Seen<'r, 'a> {
                 craft_state::DOCKED,
             ),
             (row.travel.is_some(), craft_state::TRAVELS),
-            (around.medium == Medium::Vacuum, craft_state::IN_SPACE),
+            (around.is_in_space, craft_state::IN_SPACE),
             (vehicle.object.is_some(), craft_state::OBJECT),
         ];
         Some(CraftFacts {

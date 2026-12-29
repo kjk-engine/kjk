@@ -78,10 +78,15 @@ impl Departure<'_> {
         (self.catalog.lanes_from(system)).find_map(|(lane, end)| (end == to).then_some(lane))
     }
 
+    /// The gate through which the ship goes, when the lane to its destination is one.
+    pub fn gate(&self) -> Option<&LaneDef> {
+        (self.lane()).filter(|lane| lane.record.kind == LaneKind::Gate)
+    }
+
     /// The body or the station at the other end, when the ship goes through a gate. There is none
     /// when the lane names only a system there.
     pub fn gate_end(&self) -> Option<InternId> {
-        let lane = (self.lane()).filter(|lane| lane.record.kind == LaneKind::Gate)?;
+        let lane = self.gate()?;
         let to = self.catalog.place(self.to)?.system;
         let end = match lane.systems[1] == to {
             true => &lane.record.to,

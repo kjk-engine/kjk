@@ -25,7 +25,7 @@ use sim_world::input::VehicleAxes;
 use sim_world::notice::Notice;
 use sim_world::object::Repute;
 use sim_world::travel::{Refusal, Travel};
-use space_api::{Arrival, GeneratedGalaxies, SpacePlugins, UniverseCatalog};
+use space_api::{Arrival, Departure, GeneratedGalaxies, SpacePlugins, Spot, UniverseCatalog};
 use vehicle_api::apart;
 
 use crate::boarding::stand_in;
@@ -95,8 +95,99 @@ facing_deg = 0.0
 after_s = 4.0
 "#;
 
+/// A gate from Dantooine to Tatooine whose pirates miss nobody, and four star systems whose ships
+/// jump at most 5 light years far. A lane and two routes begin at the first of them.
+const GATES: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.gate:station/dantooine_gate"
+[records.fields]
+name = "Dantooine Gate"
+parent = "kjk.space:body/dantooine"
+vehicle = "kjk.vehicles:vehicle/waystation"
+orbit = { radius_km = 40_000, period_days = 2 }
+
+[[records]]
+record = "probe.gate:station/tatooine_gate"
+[records.fields]
+name = "Tatooine Gate"
+parent = "kjk.space:body/tatooine"
+vehicle = "kjk.vehicles:vehicle/waystation"
+orbit = { radius_km = 40_000, period_days = 2 }
+
+[[records]]
+record = "probe.gate:lane/gate"
+[records.fields]
+kind = "gate"
+from = "probe.gate:station/dantooine_gate"
+to = "probe.gate:station/tatooine_gate"
+danger_thousandths = 1000
+
+[[records]]
+record = "probe.gate:galaxy/small"
+[records.fields]
+name = "Small"
+travel = "probe.gate:travel/short"
+
+[[records]]
+record = "probe.gate:travel/short"
+[records.fields]
+model = "hyperdrive"
+range_light_years = 5
+"#;
+
+const DANTOOINE_GATE: &str = "probe.gate:station/dantooine_gate";
+const TATOOINE_GATE: &str = "probe.gate:station/tatooine_gate";
+
+/// The star systems of the galaxy in `GATES`, and how many light years each is away from the first.
+const SMALL: [(&str, i64); 5] = [("a", 0), ("b", 10), ("c", 3), ("d", 11), ("e", 12)];
+
+/// The ways that begin at the first of them.
+const WAYS: [(&str, &str); 3] = [("lane", "b"), ("route", "c"), ("route", "d")];
+
 pub(crate) fn id(name: &str) -> InternId {
     InternId::of(name)
+}
+
+/// The records of `SMALL` and `WAYS`.
+fn small_galaxy() -> String {
+    let mut text = String::from("schema = 1\n");
+    for (name, light_years) in SMALL {
+        let x_km = light_years * space_api::LIGHT_YEAR_KM;
+        text += &format!(
+            r#"
+[[records]]
+record = "probe.gate:system/{name}"
+[records.fields]
+name = "{name}"
+galaxy = "probe.gate:galaxy/small"
+galaxy_km = [{x_km}, 0, 0]
+stars = ["probe.gate:body/{name}"]
+
+[[records]]
+record = "probe.gate:body/{name}"
+[records.fields]
+name = "{name}"
+kind = "star"
+radius_km = 500_000
+space_radius_km = 7_000_000
+"#
+        );
+    }
+    for (kind, to) in WAYS {
+        text += &format!(
+            r#"
+[[records]]
+record = "probe.gate:lane/a_{to}"
+[records.fields]
+kind = "{kind}"
+from = "probe.gate:system/a"
+to = "probe.gate:system/{to}"
+"#
+        );
+    }
+    text
 }
 
 /// The vehicles and the star systems of these checks. Those of the landings are among them
@@ -1057,9 +1148,77 @@ fn interrupted() -> Result<String, String> {
     )
 }
 
+/// A ship without a jump drive goes through a gate. Something pulls it out on the way, and it
+/// comes to its goal all the same.
+fn without_drive() -> Result<String, String> {
+    let catalogs = catalogs_with("probe.gate", &[("gates.rec.toml", GATES)])?;
+    let mut trip = Trip::in_traffic(catalogs, DANTOOINE_GATE, [3_000.0, 2_000.0, 500.0])?;
+    let drive = id("hyperdrive");
+    trip.change(|systems| systems.parts.retain(|part| part.hardpoint != drive))?;
+    trip.fly(Command::default(), 0.5)?;
+    // No gate leads there.
+    let manaan = TravelOrder::Go(Goal::Jump(id("kjk.space:system/manaan")));
+    let elsewhere = trip.order(manaan)?;
+    trip.goes(Goal::Jump(id(TATOO_SYSTEM)))?;
+    trip.until_told(15.0, TravelStep::Entered(id(TATOOINE_GATE)))?;
+    trip.until_told(
+        90.0,
+        TravelStep::Interdicted(Some(id("probe.gate:lane/gate"))),
+    )?;
+    trip.fly(Command::default(), 1.0)?;
+    trip.goes(Goal::Jump(id(TATOO_SYSTEM)))?;
+    trip.until_told(15.0, TravelStep::Entered(id(TATOOINE)))?;
+    trip.until_told(120.0, TravelStep::Exited(id(TATOOINE)))?;
+    check(
+        elsewhere == Some(Refusal::NoDrive),
+        format!(
+            "a ship without a drive was refused a jump to a system without a gate with {elsewhere:?}. It went through the gate, was pulled out and came to Tatooine"
+        ),
+    )
+}
+
+/// A lane leads farther than the drive of a ship reaches, and a route does not.
+fn lanes_and_routes() -> Result<String, String> {
+    let (_, universe) = catalogs_with(
+        "probe.gate",
+        &[
+            ("gates.rec.toml", GATES),
+            ("small.rec.toml", &small_galaxy()),
+        ],
+    )?;
+    let from = id("probe.gate:system/a");
+    let rules = universe.travel_in(from).ok_or("no travel rules")?;
+    let goes = |to: &str| {
+        let ask = Departure {
+            catalog: &universe,
+            ship: id(COURIER),
+            galaxy_ms: 0,
+            // Far enough from the star.
+            from: Spot::In {
+                system: from,
+                at_mm: [20_000_000_000_000, 0, 0],
+            },
+            to: id(&format!("probe.gate:body/{to}")),
+            drive: 1.0,
+        };
+        rules.plans(&ask).err()
+    };
+    let found = ["b", "c", "d", "e"].map(goes);
+    let far = Some(Refusal::NoWay);
+    check(
+        found == [None, None, far, far],
+        format!(
+            "ships that jump 5 light years far, along a lane of 10 light years: {:?}, along a route of 3: {:?}, along a route of 11: {:?}, without a way: {:?}",
+            found[0], found[1], found[2], found[3]
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("a ship is pulled out of its jump to Tatooine", proof()),
+        ("a gate takes a ship without a drive", without_drive()),
+        ("lanes and routes", lanes_and_routes()),
         (
             "a ship waits for room at the end of its jump",
             waits_for_room(),

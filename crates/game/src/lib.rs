@@ -150,6 +150,7 @@ pub mod holster_view;
 pub mod host_cells;
 mod hud;
 pub mod hud_api;
+pub mod hull_shake;
 pub mod import_verbs;
 pub mod input_devices;
 pub mod installs;

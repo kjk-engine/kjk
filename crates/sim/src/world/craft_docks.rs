@@ -843,11 +843,17 @@ const TAKES_NOBODY: u8 = 2;
 /// What a component of a mod says about the port `port` of the craft `craft`
 /// (`HardpointRecord::shut_by`). It is 0 when no mod says anything.
 fn state_of(world: &World, (craft, port): (SimId, &HardpointDef)) -> u8 {
-    let name = port.record.shut_by.as_deref();
+    let tables = world.get_resource::<ModComponentTables>();
+    said_of(tables, port.record.shut_by.as_deref(), craft)
+}
+
+/// The first byte that the craft `craft` has in the component `name` of a mod, such as
+/// `my_mod:hatch`. It is 0 when no mod says anything.
+pub(super) fn said_of(tables: Option<&ModComponentTables>, name: Option<&str>, craft: SimId) -> u8 {
     let Some((owner, own)) = name.and_then(vehicle_api::component) else {
         return 0;
     };
-    let Some(tables) = world.get_resource::<ModComponentTables>() else {
+    let Some(tables) = tables else {
         return 0;
     };
     let mut all = tables.descriptors().iter();

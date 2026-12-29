@@ -314,15 +314,21 @@ impl TravelRules for Hyperdrive {
             return Err(Refusal::NoSuchPlace);
         }
         let lane = ask.lane();
-        let is_gate = lane.is_some_and(|lane| lane.record.kind == LaneKind::Gate);
+        let kind = lane.map(|lane| lane.record.kind);
         let range = numbers.range(ask.drive);
         let is_far = range > 0.0 && light_years > f64::from(range);
         // A ship that was pulled out of a jump goes on where it is.
         let is_on_way = matches!(ask.from, Spot::Between(_));
-        if lane.is_none() && !is_on_way && (numbers.lanes_only() || is_far) {
+        let is_out_of_reach = match kind {
+            // A gate and a lane bring a ship farther than its drive does.
+            Some(LaneKind::Gate | LaneKind::Lane) => false,
+            Some(LaneKind::Route) => is_far,
+            None => !is_on_way && (numbers.lanes_only() || is_far),
+        };
+        if is_out_of_reach {
             return Err(Refusal::NoWay);
         }
-        if is_gate {
+        if kind == Some(LaneKind::Gate) {
             // The gate is a station. A ship flies up to it and not away from it.
             if !Self::is_at_gate(&numbers, ask) {
                 return Err(Refusal::NoWay);

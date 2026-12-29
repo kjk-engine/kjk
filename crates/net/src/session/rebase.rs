@@ -250,9 +250,10 @@ pub(super) fn run(mut job: Job) -> Option<Done> {
         }
         None => {
             let base = &job.base.snapshot;
-            // A session with one cell sends no frame. Things fall there as in every cell of
-            // its kind.
-            let frame = CellFrame::root(CellId::ROOT).of_kind(job.level.kind());
+            // A session with one cell sends no frame. Things fall there as its level says.
+            let frame = job
+                .level
+                .fill(CellFrame::root(CellId::ROOT).of_kind(job.level.kind()));
             world_of(base, (&job.level, &frame), &job.rules, &mut job.spares)?
         }
     };

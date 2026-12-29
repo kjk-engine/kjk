@@ -243,37 +243,67 @@ small program of its own out of the crate `kjk_server`:
 
 - `Ports::with_mods(settings, mods)` gives the world above the mods of the project. `Mods` has
   their hooks (`session::mod_hooks::opened`), their records, and the plugins of modules for
-  vehicles and star systems. The records in the settings come after those of the mods. The mods
+  vehicles and star systems. A project with native crates of its own puts them into the field
+  `engine` ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). The records in the
+  settings come after those of the mods. The mods
   also run in the areas of KOTOR, when the settings name the folders of the games.
 - `sim::set_trade_approver` gives the program the last word about each trade of a mod
   ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.
+- `Ports::with_program` adds a part that looks at the universe after each tick and changes
+  something in it. See "What your program can read and change".
 - `run::directory` and `run::universe` do everything else.
-- `run::universe_with` does the same as `run::universe`, and a part of the program hears of every
-  tick. That part implements the trait `Program`.
 
 The sample [`samples/projects/settlers`](../samples/projects/settlers/README.md) is such a
 program. The games of the players need the same mods.
 
-`Program::after` runs once after every tick. It gets two things:
+### What your program can read and change
 
-- The state of every cell that ran in the tick (`UniverseStep::snapshots`).
-- Everything that happened in the tick, before any limit of the mods. An event names at most two
-  characters or vehicles. `DeferredModEvent::permanent_ids` has their permanent numbers. A log needs
-  these, because another character can have the short number later.
+`Ports::with_program(make)` adds a part of your own to the universe. `make` gets the number of the
+universe and makes an object with the trait `Program`. The server calls its function `after` when
+ticks have ended, up to 125 times in a second. The function runs between two ticks, on the thread
+that talks to the players. It must not wait for a disk or a network. Let a thread of your own do
+such work, as the journal of the sample does (`host/src/journal.rs`). A world of your own returns the
+object from `World::program`.
 
-The server waits for this function. So it must not wait for a disk or for another computer. The
-sample Settlers has a thread of its own that writes the events into a file, the journal
-(`host/src/journal.rs`). After a crash the universe goes on from its last save, and the ticks since
-then come a second time.
+The process makes the object before it has the universe, and another process can have the universe
+until then. So the object must not write anything before the first call of `after`. When `make` returns
+an error, for example because it cannot reach a database, the process ends with this error.
 
-The answer of `Program::after` is a list of orders. The universe carries them out in one of the
-next ticks, and they wait while a player holds the game. A program with a loop of its own uses
-`UniverseHost::order` instead. These are the orders (`sim::action::HostOrder`):
+`after` gets the list of the ended ticks (`kjk_server::Landed`). Each tick has:
+
+- `events`: everything that happened, in the right order, with the topics and the facts that mods
+  get ([`modding-sdk/tier2-spec.md`](modding-sdk/tier2-spec.md)). No event is missing, so a program can
+  write all of them into a database. An event names at most two characters or vehicles. Somebody else
+  can have their short numbers later, so write down `DeferredModEvent::permanent_ids`.
+- `stepped.step.snapshots`: every cell that ran, as it was after the tick. Reading them does not
+  slow down the game.
+- `input`: what the players and the program did.
+
+After a crash the universe goes on from its last save, and the ticks since then come a second time.
+
+The second argument (`Running`) can do this:
+
+- `order(cell, order)` changes something in the world with the next tick. The orders wait while a
+  player holds the game. They are below.
+- `set_interest(added)` changes what each player is sent (`sim::interest::AddedInterest`). `always`
+  names characters and ships that a player is sent at the full rate at any distance, up to 16 in
+  each cell that the player has. `hidden` names those that a player may not know of. They are not
+  in the data for this player at all, so no changed game can show them. `windows` names more cells
+  that a player is sent.
+- `read(look)` lets a function look at the whole universe (`sim::Universe`), also at what no
+  snapshot has. The game waits for it, and the next recording begins after it. Use the snapshots
+  for everything that you read often.
+
+The server calls `end` once when it stops, with the ticks that ended since the last `after`. There
+can be none. The check is the approved test
+`kjk_server_program_of_a_project_changes_its_universe`.
+
+These are the orders (`sim::action::HostOrder`):
 
 - `Craft` puts a ship or a vehicle into a cell, in a state that the program has, for example out of
   a database. The state has the damage, the shields, the fitted parts and the cargo. Its seats have
-  to be free. The order names the cell. The event `vehicle.created` has the new number of
-  the ship and the `key` of the order.
+  to be free. `cell` in `order` names the cell. The event `vehicle.created` has the new number of
+  the ship and the `key` of the order. The other orders find their cell by themselves.
 - `Component` writes or removes the row that somebody has in a component of a mod.
 - `Seat` puts a character into a seat of a ship in the same cell.
 - `KeepActive` keeps the cell of open space around a ship running when no player is near. A stored
@@ -285,7 +315,7 @@ A recording has these orders, so a replay needs no database. No player can send 
 cannot be carried out, the event `change.refused` has the reason, and its `mod` is `Host`. The
 checks are `the program of a server changes the world` of the group `components of mods` of `kjk sim
 probes`, and `the host keeps a cell without players` of its group `space cells`. The approved test
-`kjk_server_program_changes_its_universe` runs a whole server with such a program.
+`kjk_server_program_of_a_project_changes_its_universe` runs a whole server with such a program.
 
 A project with another world implements the trait `World` and gives it to `run::universe`.
 `World::begin` makes a new universe. `World::level_of` finds the levels of a saved one, and the

@@ -18,7 +18,9 @@
 //! - [`hud_parts`] has the lines about the power and the parts of the own vehicle.
 //!
 //! What the keys do in a seat and where the camera stands is in
-//! `kjk_game::vehicle_use`. This crate only draws.
+//! `kjk_game::vehicle_use`. This crate only draws. The vehicles ([`VehicleDrawingPlugin`]) and
+//! the lines on the screen ([`VehicleHudPlugin`]) are two plugins, so a project can have the
+//! first one with a screen of its own.
 
 pub mod boxes;
 mod hud;
@@ -49,18 +51,18 @@ use kjk_game::model_spawn::RenderHub;
 use kjk_game::space_bodies::{FarCrafts, ShipsPlaced, SpaceSky};
 use kjk_game::teardown;
 
-/// The views of vehicles and ships, drawn by the rendering hub `H`.
-pub struct VehiclesPlugin<H>(std::marker::PhantomData<fn() -> H>);
+/// The vehicles and ships in the picture, drawn by the rendering hub `H`. It also writes the
+/// values `core.vehicle.*` for layouts and mods, also when there is no [`VehicleHudPlugin`].
+pub struct VehicleDrawingPlugin<H>(std::marker::PhantomData<fn() -> H>);
 
-impl<H> Default for VehiclesPlugin<H> {
+impl<H> Default for VehicleDrawingPlugin<H> {
     fn default() -> Self {
         Self(std::marker::PhantomData)
     }
 }
 
-impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
+impl<H: RenderHub> Plugin for VehicleDrawingPlugin<H> {
     fn build(&self, app: &mut App) {
-        teardown::add(app, teardown::Step::Fights, hud::uninstall);
         teardown::add(app, teardown::Step::PlayEffects, looks::uninstall);
         app.init_resource::<looks::Looks>()
             .init_resource::<shots::Shots>()
@@ -92,19 +94,25 @@ impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
             )
             .add_systems(
                 Update,
-                (
-                    hud::screen,
-                    hud::enter,
-                    hud::dock,
-                    hud::marks,
-                    hud::speed,
-                    hud::values,
-                )
-                    .run_if(resource_exists::<PresentedSnapshot>),
-            )
-            .add_systems(
-                Update,
-                hud::clear.run_if(not(resource_exists::<PresentedSnapshot>)),
+                hud::values.run_if(resource_exists::<PresentedSnapshot>),
             );
+    }
+}
+
+/// The lines and the marks about vehicles on the screen.
+pub struct VehicleHudPlugin;
+
+impl Plugin for VehicleHudPlugin {
+    fn build(&self, app: &mut App) {
+        teardown::add(app, teardown::Step::Fights, hud::uninstall);
+        app.add_systems(
+            Update,
+            (hud::screen, hud::enter, hud::dock, hud::marks, hud::speed)
+                .run_if(resource_exists::<PresentedSnapshot>),
+        )
+        .add_systems(
+            Update,
+            hud::clear.run_if(not(resource_exists::<PresentedSnapshot>)),
+        );
     }
 }

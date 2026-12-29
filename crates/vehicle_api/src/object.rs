@@ -104,6 +104,7 @@ pub(crate) fn object(
         hardpoints: record.ports,
         loadout: Default::default(),
         on_disconnect: DisconnectPolicy::Wait,
+        disconnect_by: None,
         autopilot: None,
         helmsman: None,
         despawn_after_s: 0,

@@ -316,7 +316,7 @@ forward, the second is to the left and the third is up.
 | `max_mass_kg` | The most that the vehicle and its parts can weigh together. Heavier parts are refused. Without this field there is no limit. |
 | `hull` | A list of boxes. `at` is the middle of a box, `half` is half its length, width and height, and `turn_deg` turns it. Shots and other vehicles meet these boxes. |
 | `collision` | The baked shape of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
-| `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. |
+| `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. The area around it says which medium there is ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md#landing-and-taking-off)). |
 | `hull_points` | How much damage the hull takes. |
 | `armour` | How strong the hull is: `light`, `medium`, `heavy` or `capital`. Each kind of damage says how much it does to each of them. The default is `medium`. |
 | `shield_sides` | `front_rear` gives the vehicle a shield at the front and one at the rear. `quadrants` gives it four, with one at the left and one at the right as well. |
@@ -328,7 +328,7 @@ forward, the second is to the left and the third is up.
 | `path` | The ID of the path that the vehicle follows. Only vehicles with the handling model `rail` have one. |
 | `hardpoints` | The places for parts, each under its own name. |
 | `loadout` | The part that a new vehicle has in each hardpoint. |
-| `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
+| `autopilot`, `on_disconnect`, `disconnect_by` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `inside` | The inside of a ship. It has rooms with windows and furniture, or it is an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
 | `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
@@ -576,6 +576,15 @@ These forces work on characters that move by the keys of a player, that stand, t
 that lie on the floor. They do not work on a character that a script or its own mind walks along
 a path, on objects, on shots, or on vehicles inside of the ship. A change of the ship's rate of
 turn alone is not felt either.
+
+#### Hits that people inside feel
+
+When a hit damages the hull of a ship, the view of everybody inside of it shakes for a third of a
+second. This is the same for a player who walks about in the room and for one who sits in a seat.
+It also happens in every other vehicle that has a hull. A hit that takes a tenth of the whole hull or
+more shakes the view the most, and a weak hit shakes it a quarter as much. A hit that a shield
+absorbs shakes nothing. The option "Combat camera shake" turns this
+off. The check is the group `hull shake` of `kjk sim probes`.
 
 ### An area as the inside of a ship
 
@@ -1684,6 +1693,18 @@ back. With `ai` the pilot in the field `autopilot` takes over. With `despawn` th
 is removed after `despawn_after_s` seconds. It stays in space, and a ship stays for as long as it
 has an inside, because nobody could get out of there without the ship.
 
+A mod can choose this for each vehicle, and it can change it at any time. The record names one of the
+mod's components in the field `disconnect_by`, such as `my_mod:away`. The mod writes the choice into the
+row of the vehicle, for example when it hears `vehicle.pilot_left` with the reason `disconnected`. The
+engine reads only the first byte.
+
+| First byte | What the vehicle does |
+|---|---|
+| 0, or no row | What `on_disconnect` in the record says. |
+| 1 | It waits for the player, as with `wait`. |
+| 2 | The pilot in the field `autopilot` takes over, as with `ai`. Without that field nothing happens. |
+| 3 | It is removed after `despawn_after_s` seconds, as with `despawn`. |
+
 A conversation during the flight keeps everybody in the seats. The pilot cannot steer while the
 pilot talks. The ship flies straight on with the throttle that it had when the conversation began,
 and a ship with an order goes on with the order. A vehicle that drives on the ground stops.
@@ -1864,9 +1885,9 @@ limits in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md) is
 refused.
 
 A mod can add handling models of its own. A native crate implements the trait
-`HandlingModel` and registers it with `EngineBuilder`. The file
-[`modding-sdk/native/clippy.toml`](modding-sdk/native/clippy.toml) helps such a crate to give the
-same result on every computer. A `.kjkmod` declares the model in
+`HandlingModel` and registers it with `EngineBuilder`.
+[`modding-sdk/native/README.md`](modding-sdk/native/README.md) explains how a project builds a
+program with such a crate. A `.kjkmod` declares the model in
 `[vehicle.handling.<name>]` of its `mod.toml`, and its WASM module works out the
 accelerations. A record then says `model = "<mod id>:<name>"`. The sample
 `samples/mods/podracer` is a racer with two engines, and
@@ -2294,7 +2315,7 @@ layout has a mistake, the log names it and the game shows its own lines.
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
-| `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
+| `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
 | `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages

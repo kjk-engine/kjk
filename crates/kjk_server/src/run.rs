@@ -22,7 +22,7 @@ use universe_host::keeper::{self, Keeper, Kept, Pace, Writer};
 use universe_host::storage::{Database, Files};
 use universe_host::{HostEvent, Landed, Recorder, UniverseHost};
 
-use crate::{Program, SavedLevels, Settings, World, replay};
+use crate::{Program, Running, SavedLevels, Settings, World, replay};
 
 /// The host waits at most so long for a packet.
 const WAIT: Duration = Duration::from_micros(500);
@@ -66,19 +66,11 @@ pub fn universe(
     stops: &AtomicBool,
     say: Say<'_>,
 ) -> Result<(), String> {
-    universe_with(settings, world, nth, &mut (), stops, say)
-}
-
-/// Does the same as [`universe`], and `program` hears of every tick and can change the universe.
-pub fn universe_with(
-    settings: &Settings,
-    world: &dyn World,
-    nth: u16,
-    program: &mut dyn Program,
-    stops: &AtomicBool,
-    say: Say<'_>,
-) -> Result<(), String> {
     let own = settings.universe(nth)?;
+    let mut listener = Listener {
+        program: world.program(nth)?,
+        by_sensors: settings.hide_unknown_ships,
+    };
     let _timer = FineTimer::start();
     let mut database = Files::open(settings.folder.join("database")).map_err(text)?;
     // The common clock goes on from the last tick of the whole server.
@@ -194,10 +186,13 @@ pub fn universe_with(
         while let Some(datagram) = Transport::recv(&mut udp) {
             server.receive(time, datagram.from, &datagram.bytes);
         }
-        let landed = host.turn(time, &mut server);
-        show(program, &landed, &mut host);
+        let mut landed = host.turn(time, &mut server);
+        let has_read = listener.hear(&mut landed, time, &mut host, &mut server);
         if let Some(recorder) = &mut recorder {
-            record(recorder, landed, time, &mut host, &mut server, program);
+            if has_read {
+                recorder.begin_again();
+            }
+            record(recorder, landed, time, (&mut host, &mut server), &mut listener);
             while let Some(why) = recorder.poll_trouble() {
                 say(&format!("a recording was not written: {why}"));
             }
@@ -229,23 +224,20 @@ pub fn universe_with(
         }
         udp.wait(WAIT);
     };
+    let mut last = Vec::new();
     if ended.is_ok() {
-        let landed = host.save_now(now(), &mut server);
-        show(program, &landed, &mut host);
-        if let Some(recorder) = &mut recorder {
-            recorder.note(landed);
-        }
+        last = host.save_now(now(), &mut server);
         for event in std::iter::from_fn(|| host.poll_event()) {
             say_host(&event, say);
         }
     }
     let (_, landed) = host.stop(now(), &mut server);
-    for tick in &landed {
-        // Nothing carries out the orders any more.
-        program.after(&tick.stepped.step, &tick.events);
+    last.extend(landed);
+    if let Some(program) = &mut listener.program {
+        program.end(&last);
     }
     if let Some(recorder) = &mut recorder {
-        recorder.note(landed);
+        recorder.note(last);
     }
     server.shutdown(now());
     send(&mut server, &mut udp, now());
@@ -253,35 +245,70 @@ pub fn universe_with(
     ended
 }
 
-/// Tells the program of the ticks that the host has finished. What the program orders happens in
-/// one of the next ticks.
-fn show(program: &mut dyn Program, landed: &[Landed], host: &mut UniverseHost) {
-    for tick in landed {
-        for (cell, order) in program.after(&tick.stepped.step, &tick.events) {
-            host.order(cell, order);
+/// The program of a project, if there is one.
+struct Listener {
+    program: Option<Box<dyn Program>>,
+    /// The setting `hide_unknown_ships`.
+    by_sensors: bool,
+}
+
+impl Listener {
+    /// Tells the program what the host has finished. While it reads the universe, more ticks can
+    /// end. They come behind the others in `landed`, and the program hears of them too. The
+    /// answer is whether it has read the universe.
+    fn hear(
+        &mut self,
+        landed: &mut Vec<Landed>,
+        now: NetTime,
+        host: &mut UniverseHost,
+        server: &mut Server,
+    ) -> bool {
+        let Some(program) = &mut self.program else {
+            return false;
+        };
+        let mut run = Running {
+            host,
+            server,
+            now,
+            by_sensors: self.by_sensors,
+            landed: Vec::new(),
+            has_read: false,
+        };
+        let mut heard = 0;
+        while heard < landed.len() {
+            program.after(&landed[heard..], &mut run);
+            heard = landed.len();
+            landed.append(&mut run.landed);
         }
+        run.has_read
     }
 }
 
 /// Gives the recorder the ticks that the host has finished, and a copy of the universe when
-/// the next recording begins. The host can finish more ticks before the copy, and the program
+/// the next recording begins. The host can finish more ticks before the copy, and `listener`
 /// hears of them.
 fn record(
     recorder: &mut Recorder,
     landed: Vec<Landed>,
     now: NetTime,
-    host: &mut UniverseHost,
-    server: &mut Server,
-    program: &mut dyn Program,
+    (host, server): (&mut UniverseHost, &mut Server),
+    listener: &mut Listener,
 ) {
     let tick = landed.last().map_or(host.tick(), |last| last.tick);
     recorder.note(landed);
     if recorder.wants(tick) {
-        let (copy, landed) = host.with_universe(now, server, Universe::checkpoint);
-        show(program, &landed, host);
+        let (copy, mut landed) = host.with_universe(now, server, Universe::checkpoint);
+        let before = landed.len();
+        let has_read = listener.hear(&mut landed, now, host, server);
+        // These ended after the copy was made.
+        let later = landed.split_off(before);
         recorder.note(landed);
         if let Some(copy) = copy {
             recorder.begin(copy);
+        }
+        recorder.note(later);
+        if has_read {
+            recorder.begin_again();
         }
     }
 }
@@ -378,7 +405,7 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
         credentials: Credentials {
             build: settings.build.clone(),
             rules_edition: rules::DEFAULTS.handshake_edition(),
-            combat_modes: combat_builtin::combat_modes().mode_versions(),
+            combat_modes: first.sim().level().combat_modes().mode_versions(),
             sync_capable: false,
             games: Vec::new(),
             name: "server".to_string(),

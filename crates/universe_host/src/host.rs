@@ -231,18 +231,19 @@ pub enum HostEvent {
     NoStore { error: String },
 }
 
-/// A finished tick, for a recording, for measurements and for the program around the host.
+/// A finished tick, for a recording, for measurements and for the program of a project.
 pub struct Landed {
     pub tick: u64,
     pub msec: u32,
     pub input: TickInput,
+    /// Its snapshots have every cell that ran, as the cell was after the tick.
     pub stepped: UniverseStepped,
+    /// Everything that happened in the tick, in the order in which it happened and before any limit
+    /// of the mods. There is nothing before [`UniverseHost::save_with`], because the universe keeps no events until then.
+    pub events: Vec<DeferredModEvent>,
     /// Where the cells that run are after the tick. The inside of a ship moves
     /// with the ship.
     pub frames: BTreeMap<CellId, CellFrame>,
-    /// Everything that happened in the tick, before any limit of the mods. The universe keeps it
-    /// from [`UniverseHost::save_with`] on (`Universe::keep_mod_events`).
-    pub events: Vec<DeferredModEvent>,
 }
 
 /// What a tick left, for the server.
@@ -284,7 +285,7 @@ pub struct UniverseHost {
     after_break: Vec<(Seat, Action)>,
     /// What the project says about trades of mods, for the next tick.
     approvals: Vec<Action>,
-    /// What the program changes in the universe with the next tick ([`Self::order`]).
+    /// What the program of a project changes ([`Self::order`]).
     orders: Vec<Action>,
     /// The connection of each player (`Server::connection_in`) when the actions
     /// were read last.
@@ -485,6 +486,18 @@ impl UniverseHost {
         self.asks_now = true;
     }
 
+    /// Changes something in the world with the next tick that begins. A recording has the order,
+    /// so a replay does the same. An order about a character or a ship finds the cell by itself,
+    /// and `cell` is for a new ship. When it cannot be carried out, the event `change.refused`
+    /// says why. The orders wait while a player holds the game.
+    pub fn order(&mut self, cell: Option<CellId>, order: HostOrder) {
+        let action = Action::Host(Box::new(order));
+        self.orders.push(match cell {
+            Some(cell) => action.in_cell(cell),
+            None => action,
+        });
+    }
+
     /// From now on `keeper` saves the universe while the game goes on.
     pub fn save_with(&mut self, now: NetTime, server: &mut Server, keeper: Keeper) -> Vec<Landed> {
         let (_, landed) =
@@ -542,19 +555,6 @@ impl UniverseHost {
             Kept::Failed { .. } => {}
         }
         self.events.push_back(HostEvent::Kept(kept));
-    }
-
-    /// The universe carries out `order` in the next tick that has not begun. It is a part of the
-    /// input of that tick, so a recording has it. `cell` is where a craft comes into the
-    /// universe. The other orders are about somebody, and the universe knows the cell of that one.
-    ///
-    /// While a player holds the game, the orders wait.
-    pub fn order(&mut self, cell: Option<CellId>, order: HostOrder) {
-        let order = Action::Host(Box::new(order));
-        self.orders.push(match cell {
-            Some(cell) => order.in_cell(cell),
-            None => order,
-        });
     }
 
     /// The next thing that the caller has to know.
@@ -826,8 +826,8 @@ impl UniverseHost {
                 msec,
                 input,
                 stepped,
-                frames,
                 events,
+                frames,
             });
         }
         for Failure { cell, tried, error } in self.stepper.take_errors() {

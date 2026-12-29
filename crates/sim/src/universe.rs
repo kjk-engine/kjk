@@ -548,9 +548,10 @@ impl Universe {
             streams.shared = shared;
             streams.authority = authority;
         }
+        let root_frame = cell.sim().level().fill(root_frame.checked()?);
         let mut u = Self::from_single_cell(cell, config.seed);
         u.set_mode(mode)?;
-        u.frames.insert(root_id, root_frame.checked()?);
+        u.frames.insert(root_id, root_frame);
         Ok(u)
     }
 
@@ -765,8 +766,18 @@ impl Universe {
             self.settle_portals(cell_id);
         }
         self.cells.insert(cell_id, cell);
+        self.fill_frame(cell_id);
         self.tell_leased_end();
         self.update_entity_index();
+    }
+
+    /// The frame of the active cell `cell_id` gets the gravity and the medium of its area. A mod
+    /// can have changed them since the cell was saved.
+    pub(crate) fn fill_frame(&mut self, cell_id: CellId) {
+        if let (Some(cell), Some(frame)) = (self.cells.get(&cell_id), self.frames.get_mut(&cell_id))
+        {
+            *frame = cell.sim().level().fill(*frame);
+        }
     }
 
     /// Puts `world` in the place of the one in the active cell `cell_id`. It is the same world out
@@ -1335,7 +1346,7 @@ impl Universe {
             sim.begins_later();
         }
         self.id_allocator = id_allocator;
-        self.frames.insert(cell_id, frame);
+        self.frames.insert(cell_id, sim.level().fill(frame));
         self.settle_portals(cell_id);
         self.cells
             .insert(cell_id, CellWorld::from_sim(cell_id, sim));

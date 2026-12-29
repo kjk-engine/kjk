@@ -55,7 +55,7 @@ pub use combat::{
     Weapon,
 };
 pub use components::ModComponentTables;
-pub use engine::{Engine, EngineBuilder, EngineError, NativePlugin};
+pub use engine::{Engine, EngineBuilder, EngineError, NativePlugin, Register};
 pub use ground_nav::{
     ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_CLOSE_THROW,
     EXCHANGE_FLAG_DEFLECTED, FacingGoalEntry, Goal, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS,

@@ -34,10 +34,9 @@ const ASKS_EVERY_US: u64 = 500_000;
 
 pub mod endurance;
 mod processes;
-mod program;
+pub mod programs;
 
 pub use processes::{Processes, Role};
-pub use program::a_program_changes_its_universe;
 
 /// The settings of a server on this computer with two universes, whose ships travel fast. The
 /// first one has Dantooine and the second one Tatooine.

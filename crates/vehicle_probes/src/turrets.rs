@@ -22,7 +22,7 @@ use sim_world::combat::sheet::factions;
 use sim_world::craft::{CraftPilot, CraftShot, Presence};
 use vehicle_api::{aimed, apart};
 
-use crate::docks::{ABOARD, FLOOR_M, frame_of, level_of};
+use crate::docks::{ABOARD, FLOOR_M, Locks, frame_of, level_of, shuts, void_with};
 use crate::guns::{Fight, WHOLE, put, put_as};
 use crate::orders::{self, Mods};
 use crate::parts::change_of;
@@ -450,6 +450,57 @@ fn goes_away() -> Result<String, String> {
     )
 }
 
+/// A mod chooses with this component what happens without the pilot.
+const ASKS: &str = r#"
+[fields]
+disconnect_by = "probe.locks:hatch"
+despawn_after_s = 1
+"#;
+
+/// A mod chooses for each vehicle what happens when the pilot loses the connection, and it can
+/// change this while the pilot is away. The record of the freighter says `ai`, and that of the
+/// bike says `wait`.
+fn chosen_by_a_mod() -> Result<String, String> {
+    let lost = TickInput::default();
+    let away = |drive: &mut Drive| {
+        for _ in 0..2 * TICKS_A_SECOND {
+            drive.tick(&lost);
+        }
+    };
+    let drive = Drive::in_level(void_with(FREIGHTER, ASKS)?, true)?;
+    let mut fight = aboard_of(drive, PILOT, 0.0)?;
+    let mut has_pilot = Vec::new();
+    for state in [0, 1, 2] {
+        shuts(&mut fight.drive, state)?;
+        away(&mut fight.drive);
+        has_pilot.push(fight.drive.state()?.pilot.is_some());
+    }
+    let text = format!("schema = 1\nrecord = \"{BIKE}\"\n{ASKS}");
+    let own = [(
+        "probe.stay".to_string(),
+        parse_record_toml(&text, "asks.rec.toml")?,
+    )];
+    let catalog = checked(&vehicle_builtin::records()?.with(&own)?)?;
+    let level = level_on(ground(), catalog)?.with_mods(Some(Arc::new(Locks)));
+    let mut drive = Drive::in_level(level, false)?;
+    drive.craft = put_as(&mut drive, BIKE, [0.0, 2.0, 0.9], (0.0, [0.0; 3]), |_| {})?;
+    drive.enter(0);
+    drive.seated(0)?;
+    let mut is_there = Vec::new();
+    for state in [0, 3] {
+        shuts(&mut drive, state)?;
+        away(&mut drive);
+        let bike = drive.universe.craft(drive.craft);
+        is_there.push(bike.is_some_and(|bike| bike.body.is_some()));
+    }
+    check(
+        has_pilot == [true, false, true] && is_there == [true, false],
+        format!(
+            "the freighter's own pilot flies with the values 0, 1 and 2: {has_pilot:?}. The bike is there with 0 and 3: {is_there:?}"
+        ),
+    )
+}
+
 /// A mod created the vehicle that is removed. The list of what the mods created forgets it, because
 /// a server would keep it in every saved game.
 fn is_forgotten() -> Result<String, String> {
@@ -697,6 +748,10 @@ pub fn probes() -> Checks {
         ),
         ("a vehicle leaves without its driver", goes_away()),
         ("a vehicle of a mod that leaves", is_forgotten()),
+        (
+            "a mod chooses what a vehicle does without its pilot",
+            chosen_by_a_mod(),
+        ),
         ("a saved fight with gunners goes on", goes_on()),
         ("a script chooses another gunner", another_gunner()),
     ]

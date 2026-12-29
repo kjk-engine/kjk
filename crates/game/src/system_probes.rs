@@ -41,6 +41,11 @@ fn text_of(why: &(dyn std::any::Any + Send)) -> String {
     text.unwrap_or("a panic without a text").to_string()
 }
 
+/// How many systems `add` has.
+pub fn systems_of(add: impl FnOnce(&mut App)) -> usize {
+    conflicts(add).0
+}
+
 /// Every system of `add` can start.
 pub fn can_start(add: impl FnOnce(&mut App)) -> Result<String, String> {
     let (count, wrong) = conflicts(add);

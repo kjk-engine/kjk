@@ -11,7 +11,6 @@ use sim_core::InternId;
 use sim_core::quat::{DVec3, cross, dot};
 
 use crate::catalog::{FastMap, UniverseCatalog};
-use crate::records::LaneKind;
 use crate::traffic::TrafficDef;
 use crate::travel::{Arrival, Cruising, Departure, Refusal, Spot, TravelDef};
 
@@ -363,16 +362,13 @@ impl Trip {
             drive: 1.0,
         };
         let here = ask(start);
-        let lane = here.lane();
-        let gate = lane
-            .filter(|lane| lane.record.kind == LaneKind::Gate)
-            .map(|lane| {
-                let end = match lane.systems[0] == systems[0] {
-                    true => &lane.record.from,
-                    false => &lane.record.to,
-                };
-                InternId::of(end)
-            });
+        let gate = here.gate().map(|lane| {
+            let end = match lane.systems[0] == systems[0] {
+                true => &lane.record.from,
+                false => &lane.record.to,
+            };
+            InternId::of(end)
+        });
         let drive = match gate {
             Some(_) => def.drive.unwrap_or(1.0),
             None => def.drive?,

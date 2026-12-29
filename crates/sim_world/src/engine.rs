@@ -70,6 +70,9 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// The function with which a crate adds what it has to an engine.
+pub type Register = fn(&mut EngineBuilder) -> Result<(), EngineError>;
+
 /// Puts an engine together.
 #[derive(Default)]
 pub struct EngineBuilder {
@@ -160,6 +163,15 @@ struct Parts {
 pub struct Engine(Arc<Parts>);
 
 impl Engine {
+    /// The engine that consists of `parts`, which are added in this order.
+    pub fn of(parts: impl IntoIterator<Item = Register>) -> Result<Self, EngineError> {
+        let mut engine = EngineBuilder::new();
+        for register in parts {
+            register(&mut engine)?;
+        }
+        Ok(engine.build())
+    }
+
     /// The crates that it consists of.
     pub fn plugins(&self) -> &[NativePlugin] {
         &self.0.plugins

@@ -20,9 +20,9 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
-    Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, Seated, Travel, VehicleUse, angles_of,
-    between, chase, look_view_angles, looking, nearby, next_aim, seated, side_turn, steer,
-    turn_rates, turned_on_way,
+    Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, SeatLook, Seated, Travel, VehicleCamera,
+    VehicleUse, angles_of, between, chase, look_view_angles, looking, nearby, next_aim, seat_camera,
+    seated, side_turn, steer, turn_rates, turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -616,15 +616,64 @@ fn screen() -> Result<String, String> {
 /// The camera of the player at `pilot`, who looks along `view` with the field of view of 60
 /// degrees, and the vehicle as it is drawn.
 fn camera(pilot: &mut Pilot, view: [f32; 3], first: bool) -> Result<(Chase, DrawnCraft), String> {
+    let (camera, craft) = camera_with(Some(VehicleCamera(seat_camera)), pilot, view, first)?;
+    Ok((camera.ok_or("the seat has no camera")?, craft))
+}
+
+/// The same with the camera that a program has, if it has one.
+fn camera_with(
+    has: Option<VehicleCamera>,
+    pilot: &mut Pilot,
+    view: [f32; 3],
+    is_first: bool,
+) -> Result<(Option<Chase>, DrawnCraft), String> {
     let snapshot = pilot.drive.snapshot()?;
     let seated = pilot.used.seated.ok_or("the player sits in no vehicle")?;
     let catalog = pilot.drive.catalog();
     let craft = between(catalog, (&snapshot, &snapshot, 1.0), seated.vehicle);
     let craft = craft.ok_or("the vehicle is not drawn")?;
     let crafts = [(seated.vehicle, craft.clone())].into();
-    let look = (view, 60.0, first);
-    let camera = chase(Some(&pilot.used), &crafts, pilot.drive.level(), look);
-    Ok((camera.ok_or("the seat has no camera")?, craft))
+    let look = SeatLook {
+        view,
+        fov: 60.0,
+        is_first,
+    };
+    let level = pilot.drive.level();
+    let camera = chase(has.as_ref(), Some(&pilot.used), &crafts, level, look);
+    Ok((camera, craft))
+}
+
+/// A program of a project has a camera of its own, or it has none and the player keeps the camera
+/// of a character on foot.
+fn own_cameras() -> Result<String, String> {
+    /// The camera looks down on the vehicle.
+    fn from_above(
+        used: &VehicleUse,
+        craft: &DrawnCraft,
+        _: &sim::Level,
+        look: SeatLook,
+    ) -> Option<Chase> {
+        used.seated?;
+        let over = (Vec3::ZERO, Vec3::Z * 30.0);
+        Some(Chase::from_pivot(craft, over, [90.0, 0.0, 0.0], look.fov))
+    }
+    let mut pilot = Pilot::new(Drive::riding()?);
+    pilot.command()?;
+    let ahead = [0.0; 3];
+    let (own, craft) = camera_with(Some(VehicleCamera(from_above)), &mut pilot, ahead, false)?;
+    let own = own.ok_or("the program has no camera")?;
+    let (none, _) = camera_with(None, &mut pilot, ahead, false)?;
+    let (usual, _) = camera(&mut pilot, ahead, false)?;
+    let above = own.at[2] - craft.at.z;
+    check(
+        (above - 30.0).abs() < 0.01
+            && own.angles == [90.0, 0.0, 0.0]
+            && none.is_none()
+            && usual != own,
+        format!(
+            "the camera of the project is {above:.1} m above the vehicle. Without a camera there is {none:?}"
+        ),
+    )
 }
 
 fn asked(kind: SeatCamera, side: Option<[f32; 2]>) -> Option<AskedCamera> {
@@ -1136,6 +1185,7 @@ pub fn probes() -> Checks {
         ),
         ("the camera around a vehicle does not steer it", around()),
         ("the camera on a path stays on it", on_rail()),
+        ("a program has a camera of its own", own_cameras()),
         ("the console finds a seat and a camera", seat_command()),
         ("the use key leaves on its second press", use_key()),
         ("a key goes through the parts of the target", aims()),

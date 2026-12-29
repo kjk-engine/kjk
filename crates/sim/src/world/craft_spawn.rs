@@ -147,7 +147,7 @@ pub(super) fn create(world: &mut World, new: &NewCraft) -> Result<SimId, Refusal
     if is_full(world, catalog) {
         return Err(refusals::FULL);
     }
-    let is_in_space = medium == Medium::Vacuum;
+    let is_in_space = world.resource::<CellPhysics>().is_open_space();
     let mut body = if let Some(exact) = new.exact {
         RigidState::at(exact.at, exact.turn)
     } else {
@@ -224,7 +224,7 @@ pub(super) fn create_object(world: &mut World, new: &NewObject) -> Result<SimId,
     let catalog = level.vehicles();
     let object = (catalog.vehicle(new.object)).filter(|vehicle| vehicle.object.is_some());
     let object = object.ok_or(refusals::NAME)?;
-    if medium != Medium::Vacuum {
+    if !world.resource::<CellPhysics>().is_open_space() {
         return Err(refusals::NOT_NOW);
     }
     let most = world.resource::<RuleBookRes>().0.vehicles.orders.objects;
@@ -311,6 +311,7 @@ fn clear(
     let level = world.resource::<Static>().0.clone();
     let tuning = level.vehicles().tuning(vehicle.tuning(medium));
     let flies = vehicle.is_fixed() || tuning.is_some_and(|tuning| tuning.model.flies());
+    let is_in_space = world.resource::<CellPhysics>().is_open_space();
     let hulls = hulls(world, &level);
     let people = on_foot(world);
     let mut objects = world.query::<&Object>();
@@ -324,7 +325,7 @@ fn clear(
                 && !people.iter().any(|(low, high)| hull.is_in(*low, *high));
             free.then_some(body)
         };
-        if medium == Medium::Vacuum {
+        if is_in_space {
             return is_free(body);
         }
         let at = body.pos.metres_f32();
@@ -416,7 +417,7 @@ fn formed_up(
     let formation = level.vehicles().formation(wing.formation)?;
     let to = formation.place(wing.slot, &leader.body)?;
     let hulls = hulls(world, &level);
-    let is_in_space = world.resource::<CellPhysics>().medium == Medium::Vacuum;
+    let is_in_space = world.resource::<CellPhysics>().is_open_space();
     let mut objects = world.query::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
     level.with(states.as_deref(), |collision| {

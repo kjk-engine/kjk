@@ -494,6 +494,15 @@ impl VehicleCatalog {
             .map(|times| times * self.times(systems, Some(&supply), Stat::JumpTime, rules))
     }
 
+    /// Whether a craft with these parts has a jump drive, also when the drive does not work.
+    pub fn has_jump_drive(&self, systems: &CraftSystems) -> bool {
+        (systems
+            .parts
+            .iter()
+            .filter_map(|fitted| self.part(fitted.part)))
+        .any(|part| part.record.jump_drive.is_some())
+    }
+
     /// Whether `effect` lasts on a craft with these parts.
     pub fn has_effect(&self, systems: &CraftSystems, effect: Effect) -> bool {
         self.lasting(systems).any(|active| active.effect == effect)

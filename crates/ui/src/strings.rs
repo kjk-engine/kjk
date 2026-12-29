@@ -349,8 +349,7 @@ pub const DUEL_SLOW_MOTION_HELP: &str =
     "Slows time briefly after your perfect block. Advanced rules only, and not in co-op.";
 pub const DISMEMBERMENT_HELP: &str = "Controls how often killing slashes slice enemies along the blade's swing plane. Off disables dismemberment; Classic cuts on heavy kills and about one in three ordinary kills; Full cuts on every fast slashing kill.";
 pub const DISMEMBER_HITSTOP_HELP: &str = "Adds a brief impact freeze on heavy dismemberments, decapitations, multi-kills and the final kill of a fight. Solo play only.";
-pub const CAMERA_SHAKE_HELP: &str =
-    "Adds brief camera impact shakes on perfect blocks and lightsaber dismemberments.";
+pub const CAMERA_SHAKE_HELP: &str = "Adds brief camera impact shakes on perfect blocks, on lightsaber dismemberments, and when a hit damages the hull of the ship or vehicle that your character is in.";
 pub const AIM_SIGHTS_HELP: &str = "This option applies to the first-person view. When it is ticked, holding Aim raises a rifle, a repeating blaster or a pistol to your character's eye, and you look along its sights. A heavy repeating blaster is never raised to the eye. When it is not ticked, holding Aim pulls the gun a little closer to the middle of the screen instead.\n\nAim always slows your character to a walk and steadies the shot, whatever this option says.";
 /// What the sabers' page says of the saber rules while a game runs.
 pub const SABER_RULES_FIXED: &str =

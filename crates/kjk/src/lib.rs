@@ -1541,14 +1541,67 @@ fn linux_environment() {
 /// hands to `run` (`crates/launcher/build.rs`).
 pub use kjk_game::BuildStamp;
 
+/// Which views of the vehicles of kjk a program has. Each of them is a plugin of its own, so a
+/// project can leave one out and put its own in its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VehicleViews {
+    /// The vehicles, the ships, their shots and their effects
+    /// (`game_vehicles::VehicleDrawingPlugin`).
+    pub drawing: bool,
+    /// The lines and marks on the screen (`game_vehicles::VehicleHudPlugin`).
+    pub hud: bool,
+    /// The cameras of the seats (`kjk_game::hud_api::VehicleCameraPlugin`).
+    pub cameras: bool,
+}
+
+impl Default for VehicleViews {
+    fn default() -> Self {
+        Self {
+            drawing: true,
+            hud: true,
+            cameras: true,
+        }
+    }
+}
+
+/// What a program is made of that uses this library
+/// (`docs/modding-sdk/native/README.md`).
+pub struct Program {
+    pub stamp: BuildStamp,
+    /// The rendering systems in crates of their own (`kjk_game::systems`).
+    pub systems: &'static [kjk_game::systems::SystemCrate],
+    /// The crates of a project that take part in the simulation. They come after those of kjk.
+    pub parts: &'static [sim::Register],
+    pub vehicle_views: VehicleViews,
+}
+
 /// Parses the command line and runs what it asks for, with the program's
 /// commit stamp and the rendering systems in crates of their own that the
 /// program `kjk` hands in (`kjk_game::systems`). The program stamps itself,
 /// because only its build sees every crate it is built from, the rendering
 /// systems among them.
 pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
-    kjk_game::set_build_stamp(stamp);
-    game_render::runtime::install(systems);
+    run_program(Program {
+        stamp,
+        systems,
+        parts: &[],
+        vehicle_views: VehicleViews::default(),
+    })
+}
+
+/// The same for the program of a project, which can have more than `kjk`.
+pub fn run_program(program: Program) -> ExitCode {
+    kjk_game::set_build_stamp(program.stamp);
+    game_render::runtime::install(program.systems);
+    match engine_with(program.parts) {
+        // This is the first call, so nobody has asked for the engine yet.
+        Ok(engine) => drop(ENGINE.set(engine)),
+        Err(why) => {
+            eprintln!("this program cannot start: {why}");
+            return ExitCode::from(2);
+        }
+    }
+    let _ = VEHICLE_VIEWS.set(program.vehicle_views);
     set_engine();
     launch_times::start();
     sim::combat::choose::log_choices(
@@ -2324,35 +2377,48 @@ fn launch(
     })
 }
 
-/// What this build of `kjk` consists of: its combat, its vehicles (the feature `vehicles`)
-/// and its star systems (the feature `space`).
+static ENGINE: std::sync::OnceLock<sim::Engine> = std::sync::OnceLock::new();
+static VEHICLE_VIEWS: std::sync::OnceLock<VehicleViews> = std::sync::OnceLock::new();
+
+/// What this program consists of: its combat, its vehicles (the feature `vehicles`), its star
+/// systems (the feature `space`) and the crates of a project ([`Program::parts`]).
 ///
 /// # Panics
 ///
-/// Panics when two of these crates have the same name or a record of kjk is
+/// Panics when two of the crates of kjk have the same name or a record of kjk is
 /// wrong. Every start of the program would do this, so no such build is released.
 pub fn engine() -> &'static sim::Engine {
-    type Register = fn(&mut sim::EngineBuilder) -> Result<(), sim::EngineError>;
-    static ENGINE: std::sync::OnceLock<sim::Engine> = std::sync::OnceLock::new();
-    ENGINE.get_or_init(|| {
-        let parts: &[Register] = &[
-            combat_builtin::register,
-            faction_builtin::register,
-            #[cfg(feature = "vehicles")]
-            vehicle_builtin::register,
-            #[cfg(feature = "space")]
-            space_builtin::register,
-            #[cfg(feature = "space")]
-            space_kotor::register,
-        ];
-        let mut engine = sim::EngineBuilder::new();
-        for register in parts {
-            if let Err(error) = register(&mut engine) {
-                panic!("{error}");
-            }
-        }
-        engine.build()
-    })
+    ENGINE.get_or_init(|| engine_with(&[]).unwrap_or_else(|error| panic!("{error}")))
+}
+
+/// The crates of kjk and then `parts`.
+pub fn engine_with(parts: &[sim::Register]) -> Result<sim::Engine, sim::EngineError> {
+    let own: &[sim::Register] = &[
+        combat_builtin::register,
+        faction_builtin::register,
+        #[cfg(feature = "vehicles")]
+        vehicle_builtin::register,
+        #[cfg(feature = "space")]
+        space_builtin::register,
+        #[cfg(feature = "space")]
+        space_kotor::register,
+    ];
+    sim::Engine::of(own.iter().chain(parts).copied())
+}
+
+/// Adds the views of vehicles that `views` names.
+fn add_vehicle_views(app: &mut bevy::prelude::App, views: VehicleViews) {
+    if views.drawing {
+        app.add_plugins(game_vehicles::VehicleDrawingPlugin::<
+            game_render::render_hub::Hub,
+        >::default());
+    }
+    if views.hud {
+        app.add_plugins(game_vehicles::VehicleHudPlugin);
+    }
+    if views.cameras {
+        app.add_plugins(kjk_game::hud_api::VehicleCameraPlugin);
+    }
 }
 
 /// Gives the simulation and the game what this build consists of.
@@ -2405,9 +2471,7 @@ fn play_with_context(
                 app.add_plugins(game_action_hud::ActionHudPlugin);
                 #[cfg(feature = "combat-rtwp")]
                 app.add_plugins(game_rtwp_hud::RtwpPlugin);
-                app.add_plugins(
-                    game_vehicles::VehiclesPlugin::<game_render::render_hub::Hub>::default(),
-                );
+                add_vehicle_views(app, VEHICLE_VIEWS.get().copied().unwrap_or_default());
             }))
         }
         runtime::Scene::Sim(_) => {

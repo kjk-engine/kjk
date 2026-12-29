@@ -195,8 +195,8 @@ A ship has two ways to travel far.
   moves along with the planet or the station that is nearest to it, because these go
   around their star at many kilometres per second.
 - A **jump** goes to another star system. The ship needs a part with `jump_drive`, such as
-  `kjk.vehicles:part/hyperdrive`. It cannot begin a jump close to a planet, a moon, a star
-  or a station. Streaks of light fly past the ship during the jump. The crew also sees them
+  `kjk.vehicles:part/hyperdrive`. Only a jump through a gate needs no such part. A ship cannot
+  begin a jump close to a planet, a moon, a star or a station. Streaks of light fly past the ship during the jump. The crew also sees them
   through the windows of the ship's room.
 
 Both begin with a charge of a few seconds. During that time the ship flies as usual, and
@@ -305,8 +305,32 @@ landings = [
 | `least_ms` | How long the way down or up takes at least, in milliseconds. |
 | `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
 | `copy` | A short name of small letters and digits. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
+| `gravity` | How strong the gravity of the area is, from 0.1 to 3. The default is 1, which is the gravity of the KOTOR games. |
+| `medium` | What the area is filled with. It is `air` (the default), `vacuum` for a moon without air, or `water` for the bottom of a sea. |
 
 A site without `landings` cannot be reached with a ship.
+
+The gravity counts for everything that falls. Characters jump higher when it is weaker, and
+vehicles fall more slowly. A vehicle uses the handling record that it has for the medium in its
+field `tuning`. It cannot move in a medium for which it has no record. Characters walk under
+water and in a vacuum as they do in air, and they need nothing to breathe. A mod can add rules for
+that.
+
+This site is on a moon without air.
+
+```toml
+[[records]]
+record = "my_planet_mod:site/moon_base"
+[records.fields]
+module = "my_moon"
+gravity = 0.166
+medium = "vacuum"
+landings = [{ at = [0, 0, 0] }]
+```
+
+`gravity` and `medium` also count when nobody flies to the area. They count for every area of the
+game that a site names, in every campaign with the mod. When several sites name the same area,
+all of them need the same `gravity` and the same `medium`.
 
 With `transition = "masked"` the crew sees the planet come closer, and then the air of the
 planet covers the view. The area loads during this time. The way takes as long as `least_ms`
@@ -460,7 +484,7 @@ lanes_only = 1
 | `range_by_drive` | 0 | With 1 the range is `range_light_years` divided by the `jump_drive` of the ship's drive. A ship with a drive of 0.5 then jumps twice as far. A damaged drive jumps less far, because its number is higher. |
 | `well_radii` | 0.5 | How far from the surface of a body a jump can begin, in radii of the body. |
 | `well_km` | 5 | How far from every body and every station a jump can begin at least, in kilometres. |
-| `lanes_only` | 0 | With 1 a ship can jump only along lanes. |
+| `lanes_only` | 0 | With 1 a ship can jump only along lanes, routes and gates (see the field `kind` of a lane). |
 | `gate_km` | 50 | How close a ship has to be to a gate to jump through it, in kilometres. |
 | `stages` | 3 | How often something can pull a ship out of its jump. |
 | `danger_thousandths` | 0 | How likely that is each time, in thousandths. The danger of the lane is added to it. |
@@ -519,13 +543,25 @@ count = 2
 |---|---|
 | `from`, `to` | A system, or a body or a station in it. |
 | `one_way` | With `true` the lane leads only from `from` to `to`. |
-| `kind` | A lane of the kind `gate` begins at the body or the station that `from` names. A ship has to fly there first. It comes out at the body or the station that `to` names, also when the pilot chose another place in that system. |
+| `kind` | `lane`, `route` or `gate`. The usual value is `lane`. See below. |
 | `time_s` | How long the jump takes. Without this field the travel rules say it. |
 | `danger_thousandths` | How likely it is at each stage that something pulls the ship out, in thousandths. |
 | `ambush` | The fight that waits then: a record of the kind `encounter` without `ship` and without `replaces`. Its groups come around the ship ([`VEHICLES.md`](VEHICLES.md)). |
 
+The kind of a lane says what a ship needs for it.
+
+- A ship can follow a `lane` even if the other system is farther away than
+  `range_light_years`.
+- A `route` has to be within `range_light_years`. It is of use in a galaxy with
+  `lanes_only = 1`, where a ship can jump only along lanes, routes and gates.
+- A `gate` begins at the body or the station that `from` names. A ship has to fly there first. It
+  comes out at the body or the station that `to` names, also when the pilot chose another place in
+  that system. A ship needs no jump drive for a gate, and the range of a drive does not count.
+
 A ship that was pulled out is between the two systems. It can fight there, and it can
 charge its drive again and jump on.
+A ship that came through a gate without any jump drive can jump on as well. A ship whose
+drive is broken has to repair it first.
 
 ## Trade and traffic
 
@@ -669,7 +705,7 @@ away when the player's sensors reach farther, as for ships that fly on their own
 |---|---|
 | `parent`, `orbit`, `at_km` | Where the place is, as for a station. |
 | `radius_km` | A ship within this distance is at the place and moves along with it. It is 50 without this field. |
-| `what` | A word for what the place is. A crate or a script can look for it. |
+| `what` | A word for what the place is. A crate that decides who comes to the place can look for it (`space_api::EncounterProvider`). |
 | `encounter` | The ships: a record of the kind `encounter` without `ship` and without `replaces`. [`VEHICLES.md`](VEHICLES.md) has all of its fields. |
 | `objects` | The objects, in groups that each have a name of their own. The next table has the fields of a group. |
 | `again_h` | After so many hours without a player at the place, everything is there again as at first. Without this field it happens only once. |
@@ -890,8 +926,10 @@ group `space stage` compares the places of the bodies with a sky that is painted
   of Dantooine, and it moves along with the planet. So two cells are close to each other
   only when they are close to each other in the galaxy. The code that lets cells meet and
   part knows nothing of planets.
-- A host puts its first cells into a zone with `Universe::space_zone`. It says with
-  `Universe::set_home_in_space` where the root of the universe is.
+- A host says with `Universe::set_home_in_space` where the root of the universe is. Its first
+  cells are then in the zone of that place. A host that makes more cells in open space asks
+  `Universe::space_zone` where their origins have to be. The game and `kjk_server` do not need
+  it.
 - A ship on its way has the component `Travel`. It has a cell for itself, its crew and its
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as

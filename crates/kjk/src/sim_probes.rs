@@ -369,6 +369,7 @@ const GROUPS: &[Group] = &[
     ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
     ("day and night at ports", day_and_night),
     ("ship sounds", kjk_game::ship_sounds::probes::probes),
+    ("hull shake", kjk_game::hull_shake::probes::probes),
     ("space pictures", crate::space_pictures::probes::probes),
     ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
     ("joystick", kjk_game::joystick::probes),
@@ -509,17 +510,73 @@ fn vehicle_systems() -> sim::probe::Checks {
         ("the systems of vehicles and space start", can_start(vehicles)),
         (
             "the systems that draw vehicles start",
-            can_start(|app| {
-                app.add_plugins(
-                    game_vehicles::VehiclesPlugin::<game_render::render_hub::Hub>::default(),
-                );
-            }),
+            can_start(|app| crate::add_vehicle_views(app, crate::VehicleViews::default())),
         ),
+        (
+            "a project leaves out one of the views of vehicles",
+            own_views(),
+        ),
+        ("a project adds a crate of its own", own_crate()),
         (
             "a system that asks for the same twice is found",
             finds_a_conflict(),
         ),
     ]
+}
+
+/// The drawing, the lines on the screen and the cameras are three plugins. Without one of them the
+/// others are still there.
+fn own_views() -> Result<String, String> {
+    use crate::VehicleViews;
+    let none = VehicleViews {
+        drawing: false,
+        hud: false,
+        cameras: false,
+    };
+    let count = |views| {
+        kjk_game::system_probes::systems_of(|app| {
+            crate::add_vehicle_views(app, views);
+        })
+    };
+    let all = count(VehicleViews::default());
+    let drawing = count(VehicleViews {
+        drawing: true,
+        ..none
+    });
+    let hud = count(VehicleViews { hud: true, ..none });
+    let has_camera = |cameras| {
+        let mut app = bevy::prelude::App::new();
+        crate::add_vehicle_views(&mut app, VehicleViews { cameras, ..none });
+        let world = app.world();
+        world.contains_resource::<kjk_game::hud_api::VehicleCamera>()
+    };
+    let cameras = [true, false].map(has_camera);
+    // The schedules of an empty app have systems of their own.
+    let empty = count(none);
+    let parts = [drawing, hud].map(|part| part.saturating_sub(empty));
+    sim::probe::check(
+        parts.iter().all(|part| *part > 0)
+            && all == empty + parts[0] + parts[1]
+            && cameras == [true, false],
+        format!(
+            "the drawing has {} systems and the lines on the screen {}. All together are {}. With and without the cameras: {cameras:?}",
+            parts[0],
+            parts[1],
+            all - empty
+        ),
+    )
+}
+
+/// The game of a project has the crates of kjk and the ones of the project.
+fn own_crate() -> Result<String, String> {
+    use vehicle_probes::engine_parts::{dunes, has_dunes};
+    let engine = crate::engine_with(&[dunes]).map_err(|why| why.to_string())?;
+    let ids: Vec<&str> = engine.plugins().iter().map(|plugin| plugin.id).collect();
+    let usual = has_dunes(crate::engine())?;
+    sim::probe::check(
+        has_dunes(&engine)? && !usual && ids.len() == crate::engine().plugins().len() + 1,
+        format!("the crates are {ids:?}"),
+    )
 }
 
 /// The sky and the light of the ports on planets, whose records need no files of a game.

@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use sim_core::math::Vec3;
 use sim_core::universe::CrossingEntry;
-use sim_core::{CellId, InternId, Medium, SimId};
-use sim_world::craft::RigidState;
+use sim_core::{CellId, InternId, SimId};
+use sim_world::craft::{CellPhysics, RigidState};
 
 use crate::action::Action;
 use crate::input::{Seat, TickInput, buttons};
@@ -143,7 +143,7 @@ impl Universe {
         let home = self.entity_cell(craft).filter(|home| *home != inside);
         let home = home.ok_or(Notice::CannotUse)?;
         let is_in_space =
-            (self.frames().get(&home)).is_some_and(|frame| frame.medium == Medium::Vacuum);
+            (self.frames().get(&home)).is_some_and(|frame| CellPhysics::of(frame).is_open_space());
         if !is_in_space || !person.is_free() || self.is_held_back(person.seat, home) {
             return Err(Notice::CannotUse);
         }

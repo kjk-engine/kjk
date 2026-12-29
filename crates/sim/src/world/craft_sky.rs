@@ -23,12 +23,14 @@ use vehicle_api::{
     GunnerDef, HELMSMAN, SeenCraft, Supply, VehicleCatalog, VehicleDef, records::DisconnectPolicy,
 };
 
+use super::craft_docks::said_of;
 use super::craft_fittings::{Barrel, Fitting, Fittings};
 use super::craft_missiles::Mark;
 use super::craft_systems::part_rules;
 use super::scripts::Scripts;
 use super::{Avatar, Level, Object, PlayerSheet, RuleBookRes, Static};
 use crate::combat::sheet::{Ability, Sheet, factions, skills};
+use crate::components::ModComponentTables;
 use crate::input::Seat;
 
 /// Everything that a craft is for an AI pilot.
@@ -67,6 +69,7 @@ pub(super) struct Sky<'w, 's> {
     pub rulebook: Res<'w, RuleBookRes>,
     people: Query<'w, 's, Person, With<Attached>>,
     missiles: Query<'w, 's, (&'static CraftBody, &'static CraftMissile)>,
+    components: Option<Res<'w, ModComponentTables>>,
 }
 
 /// A character in a seat.
@@ -472,7 +475,10 @@ impl Sky<'_, '_> {
                     Some(own) if !fitting.barrels.is_empty() => {
                         let hands: Vec<Hands> = states.iter().map(hands).collect();
                         let own = (own, &fitting.barrels[..]);
-                        gunners(catalog, vehicle, (states, &hands), own, &self.rulebook.0)
+                        let named = vehicle.record.disconnect_by.as_deref();
+                        let said = said_of(self.components.as_deref(), named, id.0);
+                        let policy = (vehicle, vehicle.on_disconnect(said));
+                        gunners(catalog, policy, (states, &hands), own, &self.rulebook.0)
                     }
                     _ => Vec::new(),
                 };
@@ -651,7 +657,7 @@ pub(super) fn steadier(points: i32, book: &RuleBook) -> f32 {
 /// takes over as well. A player in another seat with the same guns keeps them.
 fn gunners<'c>(
     catalog: &'c VehicleCatalog,
-    vehicle: &'c VehicleDef,
+    (vehicle, on_disconnect): (&'c VehicleDef, DisconnectPolicy),
     (states, hands): (&[SeatState], &[Hands]),
     (own, barrels): ((&CraftSystems, &Supply), &'c [Vec<Barrel>]),
     book: &RuleBook,
@@ -664,7 +670,7 @@ fn gunners<'c>(
         .filter(|(nth, ((seat, state), hands))| {
             let is_manned = match hands {
                 Hands::Player => false,
-                Hands::Lost => vehicle.record.on_disconnect == DisconnectPolicy::Ai,
+                Hands::Lost => on_disconnect == DisconnectPolicy::Ai,
                 Hands::Companion(_) => true,
                 Hands::Empty => seat.crew(state).is_some(),
             };

@@ -46,8 +46,10 @@ fn main() -> ExitCode {
             let ledger = Ledger::open(&settings.folder.join(LEDGERS), nth)?;
             sim::set_trade_approver(Arc::new(ledger));
             // It hears of everything that happens in the universe.
-            let mut journal = Journal::open(&settings.folder.join(JOURNALS), nth)?;
-            run::universe_with(&settings, &world, nth, &mut journal, stops, &say)
+            let journals = settings.folder.join(JOURNALS);
+            let world =
+                world.with_program(move |nth| Ok(Box::new(Journal::open(&journals, nth)?)));
+            run::universe(&settings, &world, nth, stops, &say)
         }),
         ["check", file, mod_folder] => Settings::read(Path::new(file)).and_then(|settings| {
             world(&settings, Path::new(mod_folder))?;

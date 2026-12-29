@@ -1,8 +1,8 @@
 //! The journal: a file with one line for everything that happened in a universe. Somebody who runs
 //! the server can look up in it who did what.
 //!
-//! The simulation never waits for the disk. [`Journal::after`] hands the lines of a tick to a
-//! thread, and the thread writes them.
+//! The simulation never waits for the disk. The journal hands the lines of a tick to a thread, and
+//! the thread writes them.
 
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
@@ -11,9 +11,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
-use kjk_server::Program;
-use sim::action::HostOrder;
-use sim::{CellId, DeferredModEvent, UniverseStep};
+use kjk_server::{Landed, Program, Running};
 
 /// The line before the first event after each start of the server. After a crash the universe goes on from its last
 /// save, so the ticks since then come a second time. The later lines are the right ones.
@@ -78,17 +76,13 @@ fn begins(file: &mut File) -> std::io::Result<()> {
     file.write_all(format!("{end}{STARTED}\n").as_bytes())
 }
 
-impl Program for Journal {
+impl Journal {
     /// Each event is a line with its tick, its cell, its topic, who it is about and its facts, with
     /// a tab between two of them. Characters and vehicles have their permanent numbers, which
     /// nobody else ever gets.
-    fn after(
-        &mut self,
-        _: &UniverseStep,
-        events: &[DeferredModEvent],
-    ) -> Vec<(Option<CellId>, HostOrder)> {
+    fn note(&self, landed: &[Landed]) {
         let mut lines = String::new();
-        for event in events {
+        for event in landed.iter().flat_map(|tick| &tick.events) {
             let who = event.permanent_ids().into_iter().flatten();
             let who: Vec<String> = who.map(|id| id.0.to_string()).collect();
             let facts = String::from_utf8_lossy(&event.payload);
@@ -107,7 +101,16 @@ impl Program for Journal {
             // The thread only ends when it panics, and then nothing is written any more.
             let _ = journal.send(lines);
         }
-        Vec::new()
+    }
+}
+
+impl Program for Journal {
+    fn after(&mut self, landed: &[Landed], _: &mut Running<'_>) {
+        self.note(landed);
+    }
+
+    fn end(&mut self, landed: &[Landed]) {
+        self.note(landed);
     }
 }
 

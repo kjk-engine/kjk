@@ -387,10 +387,6 @@ impl<S: Store> Handoffs<S> {
         &self.store
     }
 
-    pub const fn store_mut(&mut self) -> &mut S {
-        &mut self.store
-    }
-
     /// The ship or the character `lead` leaves `old` for the universe `to`, with everybody
     /// and everything aboard. It is on the disk when this comes back.
     pub fn send(
