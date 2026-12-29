@@ -506,7 +506,7 @@ impl Solver {
                             return point.thickness * RELIEF_FLAT;
                         }
                         let place = rest[relief.node].then(relief.place);
-                        let resting = relief.out_of(place.inverse().point(at));
+                        let resting = relief.beside(place.inverse().point(at));
                         let start = resting.map_or(f32::MAX, |(out, _)| out - RELIEF_MARGIN);
                         point.thickness.min(start)
                     })

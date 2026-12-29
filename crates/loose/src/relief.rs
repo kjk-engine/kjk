@@ -33,9 +33,12 @@ pub struct Relief {
     /// rows start at the origin.
     pub(crate) place: Frame,
     rows: usize,
-    /// The radius at each cell's middle, row by row. It is 0 where nothing
-    /// was drawn.
+    /// The radius at each cell's middle, row by row. Above and below the
+    /// part that was drawn, a column keeps the radius of its last cell there.
+    /// A column in which nothing was drawn is 0.
     radii: Vec<f32>,
+    /// The heights of the lowest and the highest drawn cell of each column.
+    ends: Vec<[f32; 2]>,
 }
 
 impl Relief {
@@ -48,7 +51,7 @@ impl Relief {
         high: f32,
         triangles: impl Iterator<Item = [Vec3; 3]>,
     ) -> Option<Relief> {
-        let rows = ((high / ROW).ceil() as usize + 1).min(MOST_ROWS);
+        let rows = ((high / ROW).ceil() as usize + 1).clamp(2, MOST_ROWS);
         let mut radii = vec![0.0f32; rows * COLUMNS];
         for corners in triangles {
             let (low, top) =
@@ -89,40 +92,63 @@ impl Relief {
                 }
             }
         }
+        // The edge of a neck or a collar is not level, so each column ends at
+        // its own height.
+        let ends = (0..COLUMNS)
+            .map(|column| {
+                let drawn = |&row: &usize| radii[row * COLUMNS + column] > 0.0;
+                let (Some(low), Some(high)) = ((0..rows).find(drawn), (0..rows).rfind(drawn))
+                else {
+                    return [0.0; 2];
+                };
+                for row in (0..low).chain(high + 1..rows) {
+                    radii[row * COLUMNS + column] = radii[row.clamp(low, high) * COLUMNS + column];
+                }
+                [low as f32 * ROW, high as f32 * ROW]
+            })
+            .collect();
         Some(Relief {
             node,
             place,
             rows,
             radii,
+            ends,
         })
     }
 
     /// How deep `at`, in the relief's own space, lies inside the surface with
     /// `keep` around it (metres), and the way out. `None` outside it. Near the
-    /// relief's upper and lower end the depth is at most the distance to that
-    /// end, so a point that slips past the end is not thrown out.
+    /// surface's upper and lower edge the depth is at most the distance to that
+    /// edge, so a point that slips past the edge is not thrown out.
     #[inline]
     pub(crate) fn within(&self, at: Vec3, keep: f32) -> Option<(f32, Vec3)> {
-        let end = at.z.min((self.rows - 1) as f32 * ROW - at.z);
-        let (out, way) = self.out_of(at)?;
-        (out < keep).then(|| ((keep - out).min(end), way))
+        if !(0.0..(self.rows - 1) as f32 * ROW).contains(&at.z) {
+            return None;
+        }
+        let (first, along) = column(at.truncate());
+        let [a, b] = [self.ends[first], self.ends[(first + 1) % COLUMNS]];
+        let [low, high] = [0, 1].map(|k| a[k] + (b[k] - a[k]) * along);
+        let edge = (at.z - low).min(high - at.z);
+        if edge <= 0.0 {
+            return None;
+        }
+        let (out, way) = self.beside(at)?;
+        (out < keep).then(|| ((keep - out).min(edge), way))
     }
 
     /// How far `at`, in the relief's own space, lies outside the surface
-    /// (metres, below 0 inside it), and the way out. `None` above, below and
-    /// where nothing was drawn.
+    /// (metres, below 0 inside it), and the way out. A point above or below
+    /// the surface is measured from the surface's edge. `None` where nothing
+    /// was drawn at any height.
     #[inline]
-    pub(crate) fn out_of(&self, at: Vec3) -> Option<(f32, Vec3)> {
-        let row = at.z / ROW;
-        if !(0.0..(self.rows - 1) as f32).contains(&row) {
-            return None;
-        }
+    pub(crate) fn beside(&self, at: Vec3) -> Option<(f32, Vec3)> {
         let from_axis = at.truncate();
         let radius = from_axis.length().max(1e-4);
         let out = from_axis / radius;
-        let column = out.y.atan2(out.x).rem_euclid(TAU) / TAU * COLUMNS as f32;
-        let (low, first) = (row as usize, column as usize % COLUMNS);
-        let (down, along) = (row - low as f32, (column - column.floor()).clamp(0.0, 1.0));
+        let (first, along) = column(from_axis);
+        let row = (at.z / ROW).clamp(0.0, (self.rows - 1) as f32);
+        let low = (row as usize).min(self.rows - 2);
+        let down = row - low as f32;
         let cell = |row: usize, column: usize| self.radii[row * COLUMNS + column % COLUMNS];
         let [a, b, c, d] = [
             cell(low, first),
@@ -142,6 +168,13 @@ impl Relief {
         let steep = way.length();
         Some(((radius - surface) / steep, way / steep))
     }
+}
+
+/// The column whose middle lies next before the angle of `from_axis`, and how
+/// far the angle is from there to the next column, from 0 to 1.
+fn column(from_axis: Vec2) -> (usize, f32) {
+    let at = from_axis.y.atan2(from_axis.x).rem_euclid(TAU) / TAU * COLUMNS as f32;
+    (at as usize % COLUMNS, (at - at.floor()).clamp(0.0, 1.0))
 }
 
 /// Where the triangle meets the level at height `z`: the two ends of that
