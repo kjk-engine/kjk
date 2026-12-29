@@ -35,9 +35,12 @@ import originals
 from common import BUILD, core, say
 
 LIMBS = ("trunk", "upperarm", "forearm", "thigh", "shin", "foot")
-# The original bones that carry each part. A chart reaches a little over its ends, so that a plate can cover a joint.
-BONES = {"trunk": ("pelvis", "torso", "torsoupr", "collar", "neck", "head", "breast", "rootdummy", "cutscenedummy"), "upperarm": ("bicep",), "forearm": ("forearm",),
-         "thigh": ("thigh",), "shin": ("shin",), "foot": ("foot",)}
+# The bones that carry each part. A chart reaches a little over its ends, so that a plate can cover a joint. The names with `hlp_` are helper
+# bones of the newer bodies, which carry most of the skin of an arm. The originals have none, so only an outfit without an original needs them.
+BONES = {"trunk": ("pelvis", "torso", "torsoupr", "collar", "neck", "head", "breast", "rootdummy", "cutscenedummy"),
+         "upperarm": ("bicep", "hlp_shoulder", "hlp_upper", "hlp_meshu"), "forearm": ("forearm", "hlp_elbow", "hlp_fore", "hlp_meshf"),
+         "thigh": ("thigh", "hlp_hip"), "shin": ("shin", "hlp_knee"), "foot": ("foot",)}
+HAND = "hand", "fngr", "thumb", "hlp_wrist", "hlp_finger", "hlp_meshh"
 REACH = {"boot": (-1, 14), "trunk": (-12, 165), "upperarm": (-55, 118), "forearm": (-22, 116), "thigh": (-35, 115), "shin": (-22, 112), "foot": (-12, 108)}
 
 
@@ -73,7 +76,7 @@ def parts_of(s: fine.Surface, side: str) -> np.ndarray:
     hand = np.zeros(len(s.v))
     for k, name in enumerate(s.bones):
         b = name.lower()
-        if "hand" in b or "fngr" in b or "thumb" in b:
+        if any(x in b for x in HAND):
             hand += s.w[:, k]
             continue
         for i, limb in enumerate(LIMBS):
