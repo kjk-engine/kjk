@@ -98,8 +98,8 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// (`Action::OrderHelm`, tag 94), one for where it travels
 /// (`Action::OrderTravel`, tag 95), the wish of a player to skip time
 /// (`Action::SkipTime`, tag 97), what a player does on a screen of a mod
-/// (`Action::UseScreen`, tag 98), and an order for the crew, the squad or the
-/// parts of a ship (`Action::OrderCraft`, tag 99). A player answers a duel or a war
+/// (`Action::UseScreen`, tag 98), and an order for the crew, the squad, the
+/// parts or the missiles of a ship (`Action::OrderCraft`, tag 99). A player answers a duel or a war
 /// (`Action::AnswerAgreement`, tag 120) and gives one up (`Action::GiveUp`, tag 121).
 /// The tags 96 (`Action::AnswerTrade`) and 101 (`Action::Host`) are only for
 /// recordings, because no client may send them. The host tells each player what

@@ -59,6 +59,8 @@ max_rows = 4_096
 [scripts]
 entry = "scripts/settlers.rhai"
 priority = 0
+# The remote control for the speeder. Only this item calls `on_item_use`.
+items = ["settlers_remote"]
 
 [events.subscribe]
 "screen.*" = true

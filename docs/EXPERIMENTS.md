@@ -32,7 +32,7 @@ E22 has no entry here.
 | [E11](#e11-real-fuel-speed) | How long may all mods work in a tick? | passed on x86-64 Windows, not run on ARM or on a weak PC |
 | [E12](#e12-rendering-across-an-origin-change) | Does a player see that the origin moves? | passed with MSAA, TAA and ray-traced light, not run with FSR and DLSS |
 | [E13](#e13-light-in-a-moving-cabin) | Does the light in a cabin follow the ship? | passed |
-| [E14](#e14-depth-and-distance) | Can a cockpit and a planet be in one picture? | has a command, not run |
+| [E14](#e14-depth-and-distance) | Can a cockpit and a planet be in one picture? | passed with MSAA and TAA |
 | [E15](#e15-quick-fights) | Do quick fights end like full ones? | passed |
 | [E16](#e16-server-crash) | Is something lost when a server stops at a bad moment? | passed |
 | [E17](#e17-old-generator) | Does an old save keep its generated systems? | passed |
@@ -167,6 +167,9 @@ taskset -c 0 cargo run --release -p vehicle_probes --example battle -- 300 60 ru
   Without the word `rule` the command only prints the times.
 - On a Ryzen 5 3600 with other programs running it took 5.08 ms on average and 6.98 ms for the
   slowest 1%.
+- 64 of the ships have full detail, as the rule `vehicles.detail.crafts` says. With the word `full` in
+  front of `rule` all 300 have it. The design wants this for a game for one player and for a server. The
+  rule stays at 64 until this command keeps to the pass rule with `full` too.
 
 ## E10 Snapshot time
 
@@ -394,7 +397,8 @@ cargo run --release -p vehicle_probes --example targets -- 10
 | The memory of one fitted part | 32 bytes |
 | The memory of a catalogue with 1,000 systems that somebody wrote by hand | 8 MB |
 | A tick of a battle of 64 ships, without its snapshot | 0.3 ms |
-| A tick of a battle of 300 ships, without its snapshot | 1.5 ms |
+| A tick of a battle of 300 ships at full detail, without its snapshot | 1.5 ms |
+| A tick of a battle of 300 ships with 64 at full detail, without its snapshot | 1.5 ms |
 | A tick of a battle of 500 ships, without its snapshot | 2.4 ms |
 
 A battle has the AI pilots, the sensors, the guns and everything else that a tick does. The design

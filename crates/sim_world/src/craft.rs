@@ -522,6 +522,8 @@ pub struct SeatState {
     /// For how long that has been going on. The record of the missile says how
     /// long it takes.
     pub lock_ms: u16,
+    /// The hardpoint of that craft that the player aims at. Without one it is the whole craft.
+    pub part: Option<InternId>,
     /// How long the animation of entering or leaving still takes. The seat controls nothing
     /// until then.
     pub busy_ms: u16,
@@ -547,6 +549,9 @@ pub struct SeatState {
 /// The bit beside the lock of a seat that says that the record of a gunner follows. Seats from
 /// before there was one do not have it.
 const HAS_GUNNER: u8 = 1 << 2;
+
+/// The bit in the same place that says that the hardpoint follows that the player aims at.
+const HAS_PART: u8 = 1 << 3;
 
 impl SeatState {
     /// Whether the character in the seat gets in or out, so that the seat controls nothing.
@@ -597,9 +602,13 @@ impl Seats {
             out.u16(seat.crew_skill.map_or(0, |skill| u16::from(skill) + 1));
             let shut = seat.shut.map_or(0, |is_shut| 1 + u8::from(is_shut));
             let gunner = seat.gunner.map_or(0, |_| HAS_GUNNER);
-            out.u8(shut | gunner);
+            let part = seat.part.map_or(0, |_| HAS_PART);
+            out.u8(shut | gunner | part);
             if let Some(gunner) = seat.gunner {
                 gunner.encode(out);
+            }
+            if let Some(part) = seat.part {
+                part.encode(out);
             }
         }
     }
@@ -618,6 +627,7 @@ impl Seats {
                 fires: input.u8()?,
                 lock: decode_id(input)?,
                 lock_ms: input.u16()?,
+                part: None,
                 busy_ms: input.u16()?,
                 leaving: byte_or_none(input, "exit of a seat")?,
                 prey: decode_id(input)?,
@@ -629,7 +639,7 @@ impl Seats {
             };
             let at = input.at();
             let more = input.u8()?;
-            seat.shut = match more & !HAS_GUNNER {
+            seat.shut = match more & !(HAS_GUNNER | HAS_PART) {
                 0 => None,
                 1 => Some(false),
                 2 => Some(true),
@@ -637,6 +647,9 @@ impl Seats {
             };
             if more & HAS_GUNNER != 0 {
                 seat.gunner = Some(InternId::decode(input)?);
+            }
+            if more & HAS_PART != 0 {
+                seat.part = Some(InternId::decode(input)?);
             }
             seats.push(seat);
         }
@@ -1517,6 +1530,8 @@ pub struct CraftMissile {
     pub gunner: Option<SimId>,
     /// The craft that it follows. Without one it flies straight on.
     pub target: Option<SimId>,
+    /// The hardpoint of that craft that it flies to. Without one it is the middle of the craft.
+    pub part: Option<InternId>,
     /// The time of the cell at which it was fired.
     pub start_ms: u64,
 }
@@ -1527,6 +1542,7 @@ impl CraftMissile {
         out.u8(self.gun);
         encode_id(self.gunner, out);
         encode_id(self.target, out);
+        self.part.unwrap_or(InternId::NONE).encode(out);
         out.u64(self.start_ms);
     }
 
@@ -1536,6 +1552,7 @@ impl CraftMissile {
             gun: input.u8()?,
             gunner: decode_id(input)?,
             target: decode_id(input)?,
+            part: Some(InternId::decode(input)?).filter(|part| *part != InternId::NONE),
             start_ms: input.u64()?,
         })
     }

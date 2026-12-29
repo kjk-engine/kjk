@@ -11,9 +11,9 @@
 
 use bevy_ecs::prelude::{Commands, Entity, Query, Res, ResMut, Without};
 use bevy_ecs::system::{ParamSet, SystemParam};
-use sim_core::SimId;
 use sim_core::math::{dot, fclamp, short_to_degrees};
-use sim_world::contacts::Contacts;
+use sim_core::{InternId, SimId};
+use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::CellPhysics;
 use sim_world::craft::{
     Attached, ControlFrame, Course, CraftBody, CraftMissile, CraftPilot, Helm, SeatState, Seats,
@@ -161,7 +161,12 @@ pub(super) fn vehicle_pilots(
         .collect();
     let has_helm = !orders.is_empty() || crafts.p3().iter().any(|(.., helm)| helm.is_some());
     let has_pilots = !crafts.p1().is_empty() || has_guns(catalog, &crafts.p0());
-    if !has_sensors && !has_helm && !has_pilots {
+    let aim = |(seat, action): &(Seat, Action)| match action {
+        Action::OrderCraft(CraftOrder::Aim { hardpoint }) => Some((*seat, *hardpoint)),
+        _ => None,
+    };
+    let aims: Vec<(Seat, Option<InternId>)> = inputs.0.actions().iter().filter_map(aim).collect();
+    if !has_sensors && !has_helm && !has_pilots && aims.is_empty() {
         onlookers.clear();
         return;
     }
@@ -335,6 +340,12 @@ pub(super) fn vehicle_pilots(
             only: Some(pilot?.target?),
         })
     };
+    let aimed = new_aims(
+        (&sky, catalog, &contacts),
+        &aims,
+        &crafts.p0(),
+        &mut notices,
+    );
     let marks =
         |craft: SimId, only: Option<SimId>| flight.marks(&contacts, (craft, only), fresh_ms);
     let book = &sky.rulebook.0;
@@ -349,6 +360,9 @@ pub(super) fn vehicle_pilots(
                 (seats.0[nth].prey, seats.0[nth].error) = (prey, error);
             }
         }
+        for (_, nth, part) in aimed.iter().filter(|(craft, ..)| *craft == id.0) {
+            seats.0[*nth].part = *part;
+        }
     }
     let supply = |craft: SimId| flight.find(craft)?.fitting.supply.as_ref();
     lock(
@@ -358,6 +372,51 @@ pub(super) fn vehicle_pilots(
         gunner,
         marks,
     );
+}
+
+/// The seats that aim at another part of their target from now on, each with its craft, its place
+/// in the craft and the hardpoint.
+///
+/// `asked` are the orders of players. A player can aim at a part when the missiles of the seat have
+/// a lock on the craft, when the sensors know what kind of craft it is, and when shots can hit the
+/// part on its own. The aim ends when the part is destroyed or gone.
+fn new_aims(
+    (sky, catalog, contacts): (&Sky<'_, '_>, &VehicleCatalog, &Contacts),
+    asked: &[(Seat, Option<InternId>)],
+    crafts: &Crafts<'_, '_>,
+    notices: &mut Notices,
+) -> Vec<(SimId, usize, Option<InternId>)> {
+    let has_part = |target: SimId, part: InternId| {
+        let (_, craft, _, systems, ..) = crafts.iter().find(|(id, ..)| id.0 == target)?;
+        let mut aims = catalog.vehicle(craft.class)?.aims(systems.as_deref()?);
+        Some(aims.any(|place| place.id == part))
+    };
+    let mut aimed = Vec::new();
+    for (id, _, seats, ..) in crafts {
+        for (nth, seat) in seats.iter().flat_map(|seats| seats.0.iter().enumerate()) {
+            let (Some(target), Some(part)) = (seat.lock, seat.part) else {
+                continue;
+            };
+            if has_part(target, part) != Some(true) {
+                aimed.push((id.0, nth, None));
+            }
+        }
+    }
+    for (seat, part) in asked {
+        let own = sky.ship_of(*seat, crafts).and_then(|(ship, nth)| {
+            let (_, _, seats, ..) = crafts.iter().find(|(id, ..)| id.0 == ship)?;
+            let nth = usize::from(nth);
+            let target = seats?.0.get(nth)?.lock?;
+            let is_known = contacts.between(ship, target)?.level > ContactLevel::Detected;
+            let has_part = || part.is_none_or(|part| has_part(target, part) == Some(true));
+            (is_known && has_part()).then_some((ship, nth, *part))
+        });
+        match own {
+            Some(own) => aimed.push(own),
+            None => notices.0.push((*seat, Notice::CannotUse)),
+        }
+    }
+    aimed
 }
 
 /// What the ship `ship` does when somebody in its seat `nth` who looks at `view` gives the

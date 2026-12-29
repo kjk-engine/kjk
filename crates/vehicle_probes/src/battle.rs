@@ -157,9 +157,13 @@ pub fn drift(crafts: Vec<LevelCraft>, seconds: u32) -> Result<(usize, f32), Stri
 }
 
 /// `ships` couriers fight for `seconds` around the player. A ship that is out of action gets
-/// all its points back within a second, so the battle stays as large as it is.
-pub fn run(ships: usize, seconds: u32) -> Result<Battle, String> {
+/// all its points back within a second, so the battle stays as large as it is. With `full` so many
+/// of them have full detail, and without it as many as the rule `vehicles.detail.crafts` says.
+pub fn run(ships: usize, seconds: u32, full: Option<i32>) -> Result<Battle, String> {
     let mut fight = Fight::new()?;
+    if let Some(full) = full {
+        (fight.drive).change_rules(|rules| rules.vehicles.detail.crafts = full)?;
+    }
     let catalog = std::sync::Arc::clone(fight.drive.level.vehicles());
     let courier = InternId::of(COURIER);
     let vehicle = catalog.vehicle(courier).ok_or("there is no courier")?;

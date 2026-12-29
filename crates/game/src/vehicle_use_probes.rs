@@ -21,8 +21,8 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
     Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, Seated, Travel, VehicleUse, angles_of,
-    between, chase, look_view_angles, looking, nearby, seated, side_turn, steer, turn_rates,
-    turned_on_way,
+    between, chase, look_view_angles, looking, nearby, next_aim, seated, side_turn, steer,
+    turn_rates, turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -158,6 +158,88 @@ fn ship_follows_view() -> Result<String, String> {
         left < NEAR_DEG && up < NEAR_DEG && lean < NEAR_DEG,
         format!(
             "8 s after each of four looks the nose is at most {left:.2} degrees to the side and {up:.2} degrees up or down of the view, and the ship leans by at most {lean:.2} degrees"
+        ),
+    )
+}
+
+/// The key goes through the parts of the ship that the missiles are locked on, and then back to the
+/// whole ship. An enemy with a jammer keeps the missiles from getting locked.
+fn aims() -> Result<String, String> {
+    let mut pilot = Pilot::new(Drive::flying()?);
+    pilot.command()?;
+    let seated = pilot.used.seated.ok_or("the player sits in no vehicle")?;
+    let mut snapshot = pilot.drive.snapshot()?;
+    let catalog = pilot.drive.catalog();
+    let own = (snapshot.crafts.iter())
+        .find(|(id, _)| *id == seated.vehicle)
+        .map(|(_, craft)| craft.clone())
+        .ok_or("the ship is not in the snapshot")?;
+    // Another ship of the same kind, which an enemy flies.
+    let other = sim::SimId(seated.vehicle.0 + 1_000);
+    let mut enemy = sim::craft::CraftState {
+        pilot: Some(sim::craft::CraftPilot::new(
+            sim::InternId::NONE,
+            sim::combat::sheet::factions::HOSTILE_1,
+        )),
+        seats: None,
+        ..own
+    };
+    let vehicle = catalog.vehicle(seated.class).ok_or("no such vehicle")?;
+    let systems = enemy.systems.as_mut().ok_or("the ship has no parts")?;
+    let mut whole: Vec<_> = vehicle.aims(systems).map(|place| place.id).collect();
+    // One part is destroyed, and another one is a jammer that works.
+    let gone = whole.remove(0);
+    let jammer = sim::InternId::of("kjk.vehicles:part/jammer");
+    let rest = (catalog.part(jammer).and_then(|part| part.active)).ok_or("no jammer")?;
+    for part in &mut systems.parts {
+        if part.hardpoint == gone {
+            part.integrity = 0;
+        } else if part.hardpoint == whole[0] {
+            (part.part, part.wait_ms) = (jammer, rest.cooldown_ms + 1);
+        }
+    }
+    snapshot.crafts.push((other, enemy));
+    let seat = usize::from(seated.seat);
+    fn seat_of(
+        snapshot: &mut sim::Snapshot,
+        own: sim::SimId,
+        nth: usize,
+    ) -> &mut sim::craft::SeatState {
+        let craft = snapshot.crafts.iter_mut().find(|(id, _)| *id == own);
+        let seats = craft.and_then(|(_, craft)| craft.seats.as_mut());
+        &mut seats.expect("the player's ship has seats").0[nth]
+    }
+    let without = next_aim(&snapshot, catalog, &seated);
+    seat_of(&mut snapshot, seated.vehicle, seat).lock = Some(other);
+    let mut steps = Vec::new();
+    for _ in 0..=whole.len() {
+        let next = next_aim(&snapshot, catalog, &seated).ok_or("the key does nothing")?;
+        seat_of(&mut snapshot, seated.vehicle, seat).part = next;
+        steps.push(next);
+    }
+    let level = pilot.drive.level();
+    let jammed = |snapshot: &sim::Snapshot| {
+        session::view_vehicles::is_jammed((snapshot, level), seated.vehicle, None)
+    };
+    let works = jammed(&snapshot);
+    for part in snapshot
+        .crafts
+        .iter_mut()
+        .flat_map(|(_, craft)| &mut craft.systems)
+    {
+        part.parts
+            .iter_mut()
+            .for_each(|part| part.wait_ms = part.wait_ms.saturating_sub(1));
+    }
+    let rests = jammed(&snapshot);
+    let wanted: Vec<_> = whole.iter().copied().map(Some).chain([None]).collect();
+    check(
+        without.is_none() && steps == wanted && works && !rests,
+        format!(
+            "without a lock the key does nothing: {}. With one it goes through {} parts and back to the whole ship: {}. The missiles are jammed while the jammer works: {works}, and after that: {rests}",
+            without.is_none(),
+            whole.len(),
+            steps == wanted
         ),
     )
 }
@@ -1056,6 +1138,7 @@ pub fn probes() -> Checks {
         ("the camera on a path stays on it", on_rail()),
         ("the console finds a seat and a camera", seat_command()),
         ("the use key leaves on its second press", use_key()),
+        ("a key goes through the parts of the target", aims()),
         (
             "the screen shows the crew, the squad and the parts",
             screen(),

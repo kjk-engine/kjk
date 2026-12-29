@@ -144,14 +144,14 @@ impl GuidanceRecord {
                 ));
             }
         }
-        if record.decoyed_thousandths > 1_000 {
-            return Err(FieldError::new(
-                "decoyed_thousandths",
-                format!(
-                    "it is {}, and it goes from 0 to 1000",
-                    record.decoyed_thousandths
-                ),
-            ));
+        for (field, chance) in [
+            ("decoyed_thousandths", record.decoyed_thousandths),
+            ("jammed_thousandths", record.jammed_thousandths),
+        ] {
+            if chance > 1_000 {
+                let says = format!("it is {chance}, and it goes from 0 to 1000");
+                return Err(FieldError::new(field, says));
+            }
         }
         Ok(record)
     }

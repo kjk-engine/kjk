@@ -61,6 +61,8 @@ fn values(parts: &[VehiclePart]) -> VehicleValues<'_> {
         lock: None,
         target: None,
         target_m: None,
+        target_part: None,
+        jammed: false,
         missiles: 0,
         missile_m: None,
         power: None,

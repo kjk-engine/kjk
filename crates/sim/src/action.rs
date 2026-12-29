@@ -410,8 +410,9 @@ pub enum Action {
     OrderWing(WingOrder),
     /// What the player's ship does by itself, without anybody who steers it.
     OrderHelm(HelmOrder),
-    /// What the player wants of one ship of the squad, of a companion, or of the workshop that
-    /// the vehicle is at. The screen for the vehicle sends it.
+    /// What the player wants of one ship of the squad, of a companion, of the workshop that
+    /// the vehicle is at, or of the missiles of the own seat. The screen for the vehicle and the
+    /// keys of a seat send it.
     OrderCraft(CraftOrder),
     /// Where the player's ship travels. Only a universe whose cells of open space live
     /// can carry it out.
@@ -803,6 +804,11 @@ pub enum CraftOrder {
         hardpoint: sim_core::InternId,
         part: Option<sim_core::InternId>,
     },
+    /// The missiles of the player's seat fly to the part in this hardpoint of the craft that they
+    /// are locked on. Without a hardpoint they fly to the whole craft.
+    Aim {
+        hardpoint: Option<sim_core::InternId>,
+    },
 }
 
 impl CraftOrder {
@@ -826,6 +832,10 @@ impl CraftOrder {
                 hardpoint.encode(out);
                 maybe(out, part);
             }
+            CraftOrder::Aim { hardpoint } => {
+                out.u8(3);
+                maybe(out, hardpoint);
+            }
         }
     }
 
@@ -846,6 +856,9 @@ impl CraftOrder {
             2 => CraftOrder::Part {
                 hardpoint: InternId::decode(input)?,
                 part: maybe(InternId::decode(input)?),
+            },
+            3 => CraftOrder::Aim {
+                hardpoint: maybe(InternId::decode(input)?),
             },
             _ => return Err(input.invalid("order for a vehicle", at)),
         })

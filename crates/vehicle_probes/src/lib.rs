@@ -98,7 +98,7 @@ use std::sync::Arc;
 
 use collision::{BoxWorld, CollisionWorld, Solid, UNIT};
 use record::{ContentRecords, parse_record_toml};
-use sim::action::{Action, Call, CheatOrder};
+use sim::action::{Action, Call, CheatOrder, HelmOrder};
 use sim::cheats::{Outcome, Rule};
 use sim::combat::Sheath;
 use sim::motion::{Anim, AnimTable};
@@ -777,6 +777,69 @@ fn assist_off() -> Result<String, String> {
     )
 }
 
+/// The pilot talks for 2 seconds. The ship flies on with the throttle that it had, or with its
+/// order. No key moves it in the meantime, and the use key does not get the pilot out of the seat.
+fn talks() -> Result<String, String> {
+    use script_ncs::vm::ObjectId;
+    use sim::script::dialogue::Conversation;
+    let mut said = Vec::new();
+    for order in [None, Some(HelmOrder::Course { speed: 128 })] {
+        let mut drive = Drive::flying()?;
+        // The ship does not reach the wall of this level until the end.
+        drive.run(ahead(1.0), 1.5);
+        if let Some(order) = order {
+            drive.step(Command::default(), Some(Action::OrderHelm(order)));
+            drive.run(Command::default(), 0.5);
+        }
+        let before = drive.body()?.body;
+        let (mut snapshot, pilot) = (drive.snapshot()?, ObjectId(drive.player.0));
+        // Space never stops for a conversation.
+        snapshot.talk.conversations.push(Conversation {
+            id: 1,
+            dialog: "call".into(),
+            owner: pilot,
+            pc: pilot,
+            asker: pilot,
+            speaker: pilot,
+            listener: pilot,
+            listener_now: pilot,
+            until_ms: u64::MAX,
+            paused: true,
+            party: true,
+            runs_on: true,
+            ..Conversation::default()
+        });
+        let world = SimWorld::from_snapshot(&snapshot, drive.level.clone())
+            .map_err(|error| error.to_string())?;
+        drive.universe.put_world(CELL, world)?;
+        drive.run(Command::default(), 1.0);
+        let pressed = Command {
+            buttons: buttons::USE,
+            ..turning(Command::default(), [0.0, 1.0, 0.0])
+        };
+        drive.run(pressed, 1.0);
+        let still_talks = drive.snapshot()?.talk.conversations.len() == 1;
+        let (after, seat) = (drive.body()?.body, drive.seat()?);
+        let has_order = drive.state()?.helm.is_some();
+        let (speed, flown) = (length(before.vel), length(after.pos.minus(before.pos)));
+        let [was, is] = [before, after].map(|body| body.rot.turn_f32([1.0, 0.0, 0.0]));
+        let turned = vehicle_api::apart(was, is);
+        let goes_on = match order {
+            // The ship still gets faster.
+            None => flown > 2.0 * speed && turned < 1.0,
+            Some(_) => flown > speed,
+        };
+        said.push(format!(
+            "with the order {order:?} the ship had {speed:.0} m/s, flew {flown:.0} m in 2 s and turned by {turned:.1} degrees. The conversation went on: {still_talks}, the seat is {seat:?}, and the ship has an order: {has_order}"
+        ));
+        let is_right = goes_on && still_talks && seat == Some(0) && has_order == order.is_some();
+        if !is_right || speed < 10.0 {
+            return Err(said.join(". "));
+        }
+    }
+    Ok(said.join(". "))
+}
+
 /// A saved game goes on in the same way as the game that was not saved, and so
 /// does a client that predicts its own vehicle.
 fn goes_on() -> Result<String, String> {
@@ -1073,6 +1136,7 @@ pub fn ships() -> Checks {
     vec![
         ("a ship flies along its nose", flies()),
         ("a ship drifts without its assist", assist_off()),
+        ("a conversation during flight", talks()),
         (
             "a ship handles the same with long ticks",
             any_tick(COURIER, Medium::Vacuum),

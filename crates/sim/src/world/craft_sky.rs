@@ -131,8 +131,20 @@ pub(super) struct Flown<'c> {
     pub locked: Option<(SimId, u8)>,
     /// The craft that the missiles of the seat that steers are being locked on.
     pub lock: Option<SimId>,
+    /// The hardpoint of that craft that the seat that steers aims at.
+    pub part: Option<InternId>,
     /// How far away the nearest missile is that follows it.
     pub missile_m: Option<f32>,
+}
+
+impl Flown<'_> {
+    /// Whether its jammer reaches the craft `other`.
+    fn reaches(&self, other: &Flown<'_>) -> bool {
+        self.fitting.jam_m.is_some_and(|jam_m| {
+            let way = other.seen.body.pos.minus(self.seen.body.pos);
+            dot(way, way) <= f32::from(jam_m) * f32::from(jam_m)
+        })
+    }
 }
 
 /// The side of a craft.
@@ -169,6 +181,8 @@ pub(super) struct Flight<'c> {
     /// Whether one side attacks another one. Each side has a row with a place for each
     /// side.
     attacks: Vec<bool>,
+    /// The places in the list of the crafts whose jammer works now.
+    jammers: Vec<usize>,
 }
 
 /// The crafts that the sensors of one craft have found.
@@ -321,17 +335,41 @@ impl<'c> Flight<'c> {
             || (one.party, one.faction) == (other.party, other.faction) && !self.is_against(a, b)
     }
 
+    /// Whether the jammer of an enemy reaches `own`. Nobody can lock a missile then.
+    fn is_jammed(&self, own: &Flown<'_>) -> bool {
+        (self.jammers.iter().map(|at| &self.list[*at]))
+            .any(|jammer| jammer.reaches(own) && self.is_against(jammer, own))
+    }
+
+    /// The crafts that the jammers of the crafts `ids` protect, by rising number. These are all
+    /// crafts of the same side in reach, and the craft with the jammer itself.
+    pub fn protected(&self, ids: &[SimId]) -> Vec<SimId> {
+        let jammers: Vec<&Flown<'_>> = (self.jammers.iter().map(|at| &self.list[*at]))
+            .filter(|jammer| ids.contains(&jammer.seen.id))
+            .collect();
+        let is_protected = |craft: &&Flown<'_>| {
+            jammers.iter().any(|jammer| {
+                jammer.seen.id == craft.seen.id
+                    || jammer.reaches(craft) && self.is_with(jammer, craft)
+            })
+        };
+        (self.list.iter().filter(is_protected))
+            .map(|craft| craft.seen.id)
+            .collect()
+    }
+
     /// The crafts that the craft `own` can lock a missile on, or only the craft `only`
     /// when it is among them. The sensors have to see them now, which they did when the
     /// last look was not before `fresh_ms`. Nobody locks a missile on the own side, on a
-    /// craft at the other end of a dock port or on one that dropped chaff a moment ago.
+    /// craft at the other end of a dock port or on one that dropped chaff a moment ago. A
+    /// craft in the reach of an enemy's jammer cannot lock any.
     pub fn marks(
         &self,
         contacts: &Contacts,
         (own, only): (SimId, Option<SimId>),
         fresh_ms: u64,
     ) -> Vec<Mark> {
-        let Some(own) = self.find(own) else {
+        let Some(own) = self.find(own).filter(|own| !self.is_jammed(own)) else {
             return Vec::new();
         };
         let mut known = contacts.of(own.seen.id);
@@ -466,6 +504,7 @@ impl Sky<'_, '_> {
                     helm: helm.copied(),
                     gunners,
                     lock: steering.and_then(|nth| states[nth].lock),
+                    part: steering.and_then(|nth| states[nth].part),
                     crew: states.iter().filter_map(|seat| seat.occupant).collect(),
                     holder: craft.contact.craft(),
                     by_force: on.is_some_and(|on| matches!(on.slot, AttachSlot::Held(_))),
@@ -478,7 +517,9 @@ impl Sky<'_, '_> {
             .flat_map(|a| (camps.iter().enumerate()).map(move |b| (a, b)))
             .map(|(a, b)| self.attacks(side(a), side(b)))
             .collect();
+        let jams = |(at, craft): (usize, &Flown<'_>)| craft.fitting.jam_m.map(|_| at);
         Flight {
+            jammers: list.iter().enumerate().filter_map(jams).collect(),
             ids: list.iter().map(|craft| craft.seen.id).collect(),
             list,
             camps,

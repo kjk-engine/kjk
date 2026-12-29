@@ -179,9 +179,11 @@ pub(super) fn shoot(
     }
     let (vehicle, body) = (own.seen.vehicle, &own.seen.body);
     let turned = |aim: [i16; 2], wanted: Vec3| turn(vehicle, gunning.seat, aim, wanted, msec);
+    // The gunners aim at the same part of the target as the seat that steers.
+    let part = own.part.filter(|_| own.lock == state.prey);
     let target = (state.prey.and_then(|prey| flight.find(prey)))
         .filter(|target| !target.seen.is_disabled)
-        .map(|target| &target.seen.body);
+        .map(|target| (target.seen.vehicle).aimed_at(&target.seen.body, part));
     let Some(target) = target else {
         state.aim = turned(state.aim, aimed(vehicle.first_aim(gunning.seat)));
         return state;
@@ -190,7 +192,7 @@ pub(super) fn shoot(
     // target is.
     let ahead = |gun: &Barrel| {
         let hardpoint = &vehicle.hardpoints[gun.hardpoint];
-        let (way, far) = way_to(body, hardpoint, target)?;
+        let (way, far) = way_to(body, hardpoint, &target)?;
         let own = body.velocity_at(hardpoint.record.at);
         let away = sim_core::math::sub(target.vel, own);
         let meets = mad(way, meeting(way, away, gun.reach.speed_m_s), away);

@@ -2,7 +2,8 @@
 //! `cargo run --release -p vehicle_probes --example battle -- 300 60`
 //!
 //! The first number is how many ships fight, and the second one is for how many seconds. With the
-//! word `rule` after them the program fails when a tick takes 4 ms or more on average, or when the
+//! word `full` after them all ships have full detail, and not only as many as the rules allow. With
+//! the word `rule` the program fails when a tick takes 4 ms or more on average, or when the
 //! slowest 1% of the ticks take 7 ms or more. That is the rule for 300 ships on one core of an ARM
 //! server.
 
@@ -20,11 +21,14 @@ fn main() -> ExitCode {
         given.map_or(Some(default), |text| text.parse().ok())
     };
     let (Some(ships), Some(seconds)) = (number(1, 300), number(2, 60)) else {
-        eprintln!("usage: battle [SHIPS] [SECONDS] [rule]");
+        eprintln!("usage: battle [SHIPS] [SECONDS] [full] [rule]");
         return ExitCode::FAILURE;
     };
-    let is_judged = std::env::args().nth(3).is_some_and(|word| word == "rule");
-    let battle = match run(ships as usize, seconds) {
+    let has_word = |wanted: &str| std::env::args().skip(3).any(|word| word == wanted);
+    let is_judged = has_word("rule");
+    // The player's own ship is in the battle too.
+    let full = i32::try_from(ships).ok().filter(|_| has_word("full"));
+    let battle = match run(ships as usize, seconds, full.map(|ships| ships + 1)) {
         Ok(battle) => battle,
         Err(error) => {
             eprintln!("{error}");

@@ -33,6 +33,7 @@ handling record for air, as the courier does.
 | Attack, Alternate Attack | Fire the guns | Fire the guns. On the courier, Attack fires the lasers and Alternate Attack fires a missile. |
 | Aim | Aim a pistol in an open seat | Lock the missiles on the ship that is closest to the crosshair |
 | Lock On | | Pick another target for the missiles |
+| Swap camera shoulder | | Let the missiles fly to the next part of the target. After the last part they fly to the whole ship again. |
 | Stealth | | Switch the flight assist off while the key is held |
 | Holster | Take the pistol out or put it away, in an open seat | Dock, and leave the dock port again |
 | Block | | Put the landing gear out while the key is held, in space |
@@ -1105,12 +1106,13 @@ The players get only the result (`CraftStats`).
 
 | Field of `active` | Meaning |
 |---|---|
-| `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". `tow_line` takes a wreck, an empty ship or an object in tow. See "Tow lines". `hook` leaves the effect to the function of a mod, which the part names with `hook`. It needs a `cooldown_ms` of at least 100. |
+| `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `ecm` jams the missiles of the enemies in reach. See "Jammers". `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". `tow_line` takes a wreck, an empty ship or an object in tow. See "Tow lines". `hook` leaves the effect to the function of a mod, which the part names with `hook`. It needs a `cooldown_ms` of at least 100. |
 | `slot` | The key: `special`, `countermeasures`, `boost` or `jump`. All parts with the same key start together. |
 | `duration_ms`, `cooldown_ms` | How long the effect lasts, and how long the part rests after that. |
 | `heat_cost` | How hot one use makes the part, in percent. |
 | `power_draw` | How much more power the part needs while the effect lasts. |
-| `reach_m`, `pull_m_s` | Only for `tractor_beam` and `tow_line`, which need both. How far it reaches, and how fast it pulls. A beam counts from the dock port, and a line counts from the hull. |
+| `reach_m` | Only for `tractor_beam`, `tow_line` and `ecm`, which need it. How far it reaches. A beam counts from the dock port, a line from the hull, and a jammer from the middle of the vehicle. |
+| `pull_m_s` | Only for `tractor_beam` and `tow_line`, which need it. How fast it pulls. |
 | `length_m` | Only for `tow_line`, which needs it. How many metres of room the line leaves between the two ships. |
 | `strength_kn` | Only for `tow_line`, which needs it. The most force that the line can do, in kilonewtons. With 1,000 it speeds up 100 tonnes by 10 m/s in a second. |
 
@@ -1118,6 +1120,22 @@ How strong each effect is stands in the chapter "Vehicles and Ships" of
 [`RULEBOOK.md`](RULEBOOK.md). How likely it is that chaff leads a missile astray is a
 field of the missile's `guidance` record, `decoyed_thousandths`. A missile with 0 cannot
 be led astray, and with 1,000 it always is.
+
+#### Jammers
+
+A jammer is a part with the effect `ecm`. It protects all ships of its side, and not only its own
+ship.
+
+- When the jammer starts, each missile that follows a ship of its side within `reach_m` can lose that
+  ship. How likely this is stands in the field `jammed_thousandths` of the missile's `guidance` record.
+- While the jammer works, no enemy within `reach_m` can lock a missile. A lock that an enemy has already
+  fades, as if the target was no longer in front of the launcher. The enemy reads "An enemy jams your
+  missile locks".
+
+The part `kjk.vehicles:part/jammer` reaches 2,000 m, works for 5 seconds and rests for 20 seconds after
+that. It fits into the places of a ship for equipment, and the workshops sell it. The frigate of kjk
+has one on its hull behind the bridge. An AI pilot starts it with the key for the countermeasures, when
+a missile that follows the ship is close.
 
 #### Power and heat
 
@@ -1219,6 +1237,7 @@ launcher, and it works like any other gun.
 | `lock_ms` | How long a target has to be in front of the launcher until the lock is complete. |
 | `lock_deg`, `lock_m` | How far to the side and how far away the target can be for that. |
 | `decoyed_thousandths` | How likely it is that chaff leads the missile astray, in thousandths. |
+| `jammed_thousandths` | How likely it is that a jammer leads the missile astray when it starts, in thousandths. It is 400 when the record does not have it. |
 | `guide` | The function of a mod that says where the missile turns, for example `my_mod:climb`. Then `pursuit` and `gain` count only when that function fails. |
 
 The seat of a launcher locks on an enemy before anybody else, and then on the ship that
@@ -1226,6 +1245,23 @@ is closest to the direction of the launcher. The key "Aim" locks on the ship tha
 direction, also when it is no enemy. The key "Lock On" picks the next one. A
 missile that is fired before the lock is complete flies straight on. An AI pilot locks
 only on the ship that it attacks, and it waits for the lock.
+
+A player can aim at a part of the target, such as an engine or a turret. The key "Swap camera shoulder"
+picks one part after another. The console command `seat part engine_left` picks the part in the hardpoint
+of this name, and `seat part` picks the whole ship again. These rules apply.
+
+- The missiles of the seat need a lock on the ship, and the sensors need to know what kind of ship it is
+  (the level "Identified").
+- Only a part whose hardpoint has the field `half` can be picked, because a shot has to be able to hit
+  it. A destroyed part cannot be picked.
+- The missiles that the seat fires from then on fly to that part. The hull still stops a missile that
+  comes from the wrong side.
+- While the pilot aims at a part, the AI gunners of the own ship who attack the same target aim at it too.
+- The choice ends when the part is destroyed or when the seat locks on another ship.
+
+The words above the target name the part, and `[ ]` marks its place. When the sensors have scanned the
+ship, the words also say how much of the part is left. A seat without a missile launcher has no lock, so
+its player cannot pick a part and aims by hand.
 
 ```toml
 schema = 1
@@ -1647,6 +1683,10 @@ connection. With `wait` the vehicle goes on under its flight assist until the pl
 back. With `ai` the pilot in the field `autopilot` takes over. With `despawn` the vehicle
 is removed after `despawn_after_s` seconds. It stays in space, and a ship stays for as long as it
 has an inside, because nobody could get out of there without the ship.
+
+A conversation during the flight keeps everybody in the seats. The pilot cannot steer while the
+pilot talks. The ship flies straight on with the throttle that it had when the conversation began,
+and a ship with an order goes on with the order. A vehicle that drives on the ground stops.
 
 When the pilot of a ship gets up, the next person in a seat with the channel `flight` steers,
 such as the copilot. A ship in space without such a person flies by itself when its record has
@@ -2180,6 +2220,8 @@ The game writes these values for layouts and view mods. On foot only
 | `core.vehicle.stamina` | What is left of a mount's stamina, from 0 to 1. A vehicle has none. |
 | `core.vehicle.lock` | How much of the lock of the seat's missiles is done, from 0 to 1. It is there only with a target. |
 | `core.vehicle.target`, `core.vehicle.target_m` | The name of that target and how far away it is in metres. |
+| `core.vehicle.target_part` | The part of the target that the missiles fly to. It is missing when they fly to the whole ship. |
+| `core.vehicle.jammed` | Whether the jammer of an enemy keeps the missiles of the seat from getting locked. |
 | `core.vehicle.missiles` | How many missiles follow the vehicle. |
 | `core.vehicle.missile_m` | How far away the nearest of these missiles is, in metres. |
 | `core.vehicle.power_engines`, `core.vehicle.power_shields`, `core.vehicle.power_weapons`, `core.vehicle.power_systems` | The points of power that each of the four has, out of the 8 that it can have. A vehicle without parts has none of them. |
@@ -2473,7 +2515,10 @@ A ship with simple detail differs from the others in three ways.
   shield and the hull, but no parts.
 
 The simulation chooses these ships anew in every tick, and no saved game contains the
-choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A Rust
+choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A project can raise
+the 64 in its own rules, for example to 300 for a game for one player.
+[`EXPERIMENTS.md`](EXPERIMENTS.md#e9-300-ships-on-a-small-server) has a command that measures how long
+a tick takes then. A Rust
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.
 

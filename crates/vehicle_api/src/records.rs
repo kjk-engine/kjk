@@ -1261,7 +1261,7 @@ record! {
     pub struct ActiveRecord {
         /// The effect: `afterburner_burst` makes the vehicle faster,
         /// `shield_overcharge` charges its shields faster, `chaff` makes missiles
-        /// lose it, `sensor_cloak` hides it from sensors, `tractor_beam` pulls
+        /// lose it, `ecm` jams the missiles of the enemies in reach, `sensor_cloak` hides it from sensors, `tractor_beam` pulls
         /// another vehicle to a dock port of this one, and `tow_line` takes a wreck, an
         /// empty ship or an object in tow or lets it go. `hook` leaves the work to the
         /// function of a mod that the part names in `hook`.
@@ -1278,9 +1278,9 @@ record! {
         heat_cost: i32 = 0,
         /// How much power the part uses while the effect lasts.
         power_draw: i32 = 0,
-        /// Only for `tractor_beam` and `tow_line`, which need it. How far away it takes hold
-        /// of a vehicle, in metres. A beam counts from the dock port, and a line from
-        /// the hull.
+        /// Only for `tractor_beam`, `tow_line` and `ecm`, which need it. How far away it takes
+        /// hold of a vehicle or jams one, in metres. A beam counts from the dock port, a line
+        /// from the hull, and a jammer from the middle of the vehicle.
         reach_m: Option<u16> = None,
         /// Only for `tractor_beam` and `tow_line`, which need it. How fast it pulls, in
         /// metres per second.
@@ -1396,6 +1396,9 @@ record! {
         /// How likely the missile loses a target that uses chaff, in thousandths. It
         /// flies straight on after that.
         decoyed_thousandths: u16 = 700,
+        /// How likely the missile loses its target when a jammer of the target's side starts
+        /// close to the target, in thousandths.
+        jammed_thousandths: u16 = 400,
         /// The function of a mod that says where the missile turns, such as `my_mod:swarm`. The
         /// mod names it in the list `guides` in its `mod.toml`. Then `pursuit` and `gain` count
         /// only when the function goes wrong.

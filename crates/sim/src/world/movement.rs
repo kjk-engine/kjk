@@ -1,7 +1,7 @@
 //! The step's moves: players held in conversations, then every actor
 //! moved (`move_actors`).
 
-use sim_world::craft::CellPhysics;
+use sim_world::craft::{Attached, CellPhysics, CraftBody, Helm};
 
 use super::*;
 use crate::walk::WalkerExt as _;
@@ -17,10 +17,15 @@ use crate::walk::WalkerExt as _;
 /// player, the match paused or
 /// not: its table stays up with Leave (R39), and a fight that reaches it
 /// ends its watching. A watching seat has no body, and keeps its command.
+///
+/// The pilot of a ship or a plane who talks lets go of the controls, and the
+/// throttle stays where it was. The craft flies on under its flight assist. One
+/// that follows an order goes on with the order.
 pub(super) fn hold_talkers(
-    (talking, tabled): (Res<Talking>, Res<Tabled>),
+    (talking, tabled, level): (Res<Talking>, Res<Tabled>, Res<Static>),
     (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
-    avatars: Query<(&Id, &Avatar, &Player)>,
+    avatars: Query<(&Id, &Avatar, &Player, Option<&Attached>)>,
+    crafts: Query<(&Id, &CraftBody), Without<Helm>>,
     others: Query<(&Id, Option<&Player>, Option<&Placed>)>,
     scripts: Res<scripts::Scripts>,
 ) {
@@ -29,9 +34,12 @@ pub(super) fn hold_talkers(
         return;
     }
     let lent = lent(&scripts.state.party);
-    let seats = scene::seat_bodies(avatars.iter().map(|(id, avatar, _)| (avatar.0, id.0)), lent);
+    let seats = scene::seat_bodies(
+        avatars.iter().map(|(id, avatar, ..)| (avatar.0, id.0)),
+        lent,
+    );
     let stopping = talking.0.stopping(&seats);
-    for (id, avatar, player) in &avatars {
+    for (id, avatar, player, on) in &avatars {
         let acting = acting_body(avatar.0, id.0, lent);
         // A conversation with the companion it moves holds it too.
         let id = &match lent.filter(|_| avatar.0 == LEADER_SEAT) {
@@ -73,8 +81,13 @@ pub(super) fn hold_talkers(
             });
         let mut angles = command.angles;
         angles[1] = mind::looking(&player.0, 0.0, yaw).angles[1];
+        let flown = on.filter(|on| on.slot.seat().is_some()).and_then(|on| {
+            let (_, craft) = crafts.iter().find(|(id, _)| id.0 == on.parent)?;
+            (level.0.vehicles().flies(craft)).then_some(craft.control.translate[0])
+        });
         let held = Command {
             angles,
+            forward: flown.unwrap_or(0),
             reply: command.reply,
             weapon: command.weapon,
             force: command.force,

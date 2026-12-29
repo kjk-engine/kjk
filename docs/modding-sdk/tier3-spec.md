@@ -706,8 +706,8 @@ the ID of the mod. The field `galaxy` of each star system has to name the galaxy
 to be a place inside of the sector. kjk refuses the whole sector when one of its records is wrong.
 
 `kjk mod check` lets each generator write 27 sectors around the middle of its galaxies and names
-everything that is wrong with them. No player can visit a generated star system in the game itself
-yet (`docs/STAR-SYSTEMS.md`).
+everything that is wrong with them. `docs/STAR-SYSTEMS.md` explains how a player gets to a generated
+star system.
 
 `docs/WASM.md`, section "Decisions about space", has the inputs, the answers and the limits.
 

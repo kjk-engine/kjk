@@ -414,7 +414,8 @@ fn fire(
                         Some(guidance) => {
                             let seat = &seats.0[trigger.seat];
                             let target = seat.lock.filter(|_| seat.lock_ms >= guidance.lock_ms);
-                            fired.missiles.push(launched(&shot, target));
+                            let part = aims_at(vehicle, seats, trigger.seat);
+                            fired.missiles.push(launched(&shot, target, part));
                         }
                         None => fired.shots.push(shot),
                     }
@@ -430,6 +431,17 @@ fn fire(
         }
     }
     fired
+}
+
+/// The hardpoint that the seat `nth` aims at on the craft that its missiles are locked on. An AI
+/// gunner aims at what the seat that steers aims at, while both have the same target.
+fn aims_at(vehicle: &VehicleDef, seats: &Seats, nth: usize) -> Option<InternId> {
+    let seat = &seats.0[nth];
+    if seat.prey.is_none() {
+        return seat.part;
+    }
+    let pilot = &seats.0[vehicle.steering(seats)?];
+    pilot.part.filter(|_| pilot.lock == seat.lock)
 }
 
 /// The groups of guns whose button is held now by somebody whose guns `is_ours`

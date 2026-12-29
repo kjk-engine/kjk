@@ -857,6 +857,8 @@ kjk play --stage end_m01ab --arrive end_explode04 --skill computer=8 \
   system; clients predict it from the snapshot, so what the host's
   scripts decide is corrected: its start and end, and the turns a line's
   start gives a held player's yaw (a guest sees its body turn then).
+  The pilot of a ship stays in the seat, and the ship flies on with the
+  throttle or the order that it had (`docs/VEHICLES.md`).
 - **Co-op**. Two players can be in two conversations at once,
   and a player can leave one until it has locked them into the story.
   The scripts still see one PC, the host's character. One player

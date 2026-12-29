@@ -1540,6 +1540,7 @@ crates/sim_world/src/craft.rs EJECT  # a bit flag of a control frame
 crates/sim_world/src/craft.rs FIRST  # a bit flag of the buttons that fire the guns of a seat
 crates/sim_world/src/craft.rs GROUPS  # how many of the bits of a trigger are for guns
 crates/sim_world/src/craft.rs HAS_GUNNER  # a bit flag of the saved form of a seat
+crates/sim_world/src/craft.rs HAS_PART  # a bit flag of the saved form of a seat
 crates/sim_world/src/craft.rs JUMP  # a bit flag of a control frame
 crates/sim_world/src/craft.rs LANDING_GEAR  # a bit flag of a control frame
 crates/sim_world/src/craft.rs LOCK  # a bit flag of the buttons of a seat

@@ -29,6 +29,8 @@ outside = [
     { at = [-41.0, 0.0, 12.0], half = [9.0, 4.5, 3.5], color = [0.3, 0.33, 0.38] },
     { at = [-39.5, 0.0, 15.7], half = [9.5, 6.0, 4.3], front = [0.85, 0.55], color = [0.42, 0.46, 0.52] },
     { at = [-29.8, 0.0, 15.2], half = [0.3, 4.2, 0.4], glows = true, color = [1.0, 0.86, 0.58] },
+    # The jammer behind the bridge.
+    { at = [-58.0, 0.0, 10.0], half = [1.5, 1.5, 1.0], front = [0.6, 0.6], color = [0.6, 0.36, 0.18] },
     # The engines.
     { at = [-80.0, 0.0, 0.0], half = [14.0, 16.0, 6.0], color = [0.42, 0.46, 0.52] },
     { at = [-80.0, 0.0, 0.0], half = [13.6, 11.0, 11.0], color = [0.3, 0.33, 0.38] },
@@ -327,6 +329,17 @@ size = 1
 at = [-54.0, -12.2, 0.0]
 turn_deg = [-90.0, 0.0, 0.0]
 enter_at = [-54.0, -10.5, -1.0]
+
+# The jammer against missiles stands on the hull behind the bridge. It protects the ships around the
+# frigate too, so it is worth a shot of its own.
+[fields.hardpoints.jammer]
+name = "Jammer"
+order = 23
+kinds = ["utility"]
+size = 2
+at = [-58.0, 0.0, 10.0]
+half = [1.5, 1.5, 1.0]
+repair_at = [-58.0, -3.0, -1.0]
 
 # The rooms inside. A corridor of 100 m leads along the main deck. At its front are the hall of the
 # airlock and a store for cargo. Behind them are the quarters of the crew and the mess, then the two
@@ -835,6 +848,7 @@ turret_top = "kjk.vehicles:part/twin_laser_turret"
 turret_bottom = "kjk.vehicles:part/twin_laser_turret"
 shield = "kjk.vehicles:part/heavy_shield"
 tractor = "kjk.vehicles:part/tractor_beam"
+jammer = "kjk.vehicles:part/jammer"
 reactor = "kjk.vehicles:part/large_reactor"
 hyperdrive = "kjk.vehicles:part/large_hyperdrive"
 engine_left = "kjk.vehicles:part/heavy_engine"

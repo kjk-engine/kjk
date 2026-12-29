@@ -197,6 +197,7 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 fires: 1,
                 lock: Some(crate::SimId(41)),
                 lock_ms: 700,
+                part: Some(InternId::of("engine_left")),
                 busy_ms: 30,
                 leaving: Some(1),
                 prey: Some(crate::SimId(41)),
@@ -247,6 +248,7 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 gun: 2,
                 gunner: Some(crate::SimId(3)),
                 target: Some(crate::SimId(41)),
+                part: Some(InternId::of("engine_left")),
                 start_ms: 640,
             }),
             helm: Some(sim_world::craft::Helm {

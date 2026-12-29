@@ -116,6 +116,11 @@ pub struct VehicleValues<'a> {
     pub target: Option<&'a str>,
     /// How far away that craft is, in metres.
     pub target_m: Option<f32>,
+    /// The part of that craft that the missiles fly to. There is none when they fly to the whole
+    /// craft.
+    pub target_part: Option<&'a str>,
+    /// Whether the jammer of an enemy keeps the missiles from getting locked.
+    pub jammed: bool,
     /// How many missiles follow the vehicle.
     pub missiles: usize,
     /// How far away the nearest of these is, in metres.
@@ -150,7 +155,7 @@ pub struct VehiclePart {
 
 impl VehicleValues<'_> {
     /// The keys that are there only in a seat.
-    const KEYS: [&'static str; 28] = [
+    const KEYS: [&'static str; 30] = [
         "core.vehicle.name",
         "core.vehicle.seat",
         "core.vehicle.steering",
@@ -166,6 +171,8 @@ impl VehicleValues<'_> {
         "core.vehicle.lock",
         "core.vehicle.target",
         "core.vehicle.target_m",
+        "core.vehicle.target_part",
+        "core.vehicle.jammed",
         "core.vehicle.missiles",
         "core.vehicle.missile_m",
         Self::POWER[0],
@@ -526,6 +533,12 @@ impl UiDataBus {
         } else {
             self.remove_internal("core.vehicle.target");
         }
+        if let Some(part) = now.target_part {
+            self.set_core_str("core.vehicle.target_part", part);
+        } else {
+            self.remove_internal("core.vehicle.target_part");
+        }
+        self.set_core_ref("core.vehicle.jammed", BusValue::Bool(now.jammed));
         let missiles = i64::try_from(now.missiles).unwrap_or(i64::MAX);
         self.set_core_ref("core.vehicle.missiles", BusValue::Int(missiles));
         for (key, metres) in [
