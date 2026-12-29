@@ -396,6 +396,7 @@ pub fn compose(
         Vec::new(),
         body.notes.clone(),
     );
+    let mut acoustics = Vec::new();
     let (mut fog, mut cameras, mut cutscene_models, mut stunt_placeables) =
         (None, Vec::new(), BTreeMap::new(), Default::default());
     let mut instance_models = BTreeMap::new();
@@ -435,6 +436,7 @@ pub fn compose(
         stunt_placeables = module.stunt_placeables;
         lit = module.lit;
         rooms = module.rooms;
+        acoustics = module.acoustics;
         own_fx = module.own_fx;
         grass = module.grass;
         weather = module.weather;
@@ -542,6 +544,7 @@ pub fn compose(
         entry: None,
         missing_models,
         rooms,
+        acoustics,
         own_fx,
         instances: 0,
         creatures: 1,

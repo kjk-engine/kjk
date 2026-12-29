@@ -160,6 +160,16 @@ walker going round a body it overlapped stopped and started step by step). `moti
   (`world::movement::tucked`), not unburied by move_body: TSL's Jedi
   Council, put at their chairs to sit, had been lifted a step and out
   onto the seats (#277). `kjk sim probes tucked`.
+- A body that is stuck in the level walks out on the walkmesh alone
+  (`world::ground_nav::step_stuck_actor`). A body is stuck when its box is
+  all in solid and move_body finds no free spot for it (`motion::stuck`).
+  KOTOR's walker must also have room and a floor there (`tucked`). The keys
+  move it at KOTOR's walk and run speeds. Shut doors and placeables still
+  stop it. As soon as its box is free, move_body moves it again. In KOTOR a
+  party can walk away from every place it arrives at, because its walker
+  meets only the walkmesh. This rule makes sure of the same here, whatever
+  is drawn round the place. It also frees a character in a save that was
+  made while they were stuck. `kjk sim probes --only arrivals`.
 - Units: JA's inches and seconds, JA's numbers. `Move::trace` converts at
   the collision boundary (× `collision::UNIT`, the fraction back, the stop
   recomputed in units); snapshots show metres. Velocity snaps to whole

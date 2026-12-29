@@ -494,8 +494,26 @@ fn run(cli: &Cli) -> Result<(), String> {
                 String::new()
             } + &if report.seen.worst > 100.0 * seen::LIMIT {
                 format!(
-                    "  {} at {:.2} s, {:.2} without the skin below the floor",
-                    report.seen.what, report.seen.time, report.seen.worst_above_floor
+                    "  {} at {:.2} s, {:.2} without the skin below the floor, {:.2} when the body \
+                     above a skirt counts like an arm",
+                    report.seen.what,
+                    report.seen.time,
+                    report.seen.worst_above_floor,
+                    report.seen.second
+                )
+            } else {
+                String::new()
+            } + &if report.seen.belt > 100.0 * seen::LIMIT {
+                format!(
+                    "  not counted: {:.2} of cloth over a belt at {:.2} s",
+                    report.seen.belt, report.seen.belt_time
+                )
+            } else {
+                String::new()
+            } + &if report.seen.folds > 100.0 * seen::LIMIT {
+                format!(
+                    "  not counted: {:.2} of holes in the cloth at {:.2} s, for {:.2} s",
+                    report.seen.folds, report.seen.folds_time, report.seen.folds_longest_s
                 )
             } else {
                 String::new()

@@ -5935,33 +5935,26 @@ impl Cast {
         self.talking_pinned = true;
     }
 
-    /// Notes each conversation's speaker in `snapshot` (but an animated
-    /// cut's or a staged one's, its bodies on their stunt clips): since its
-    /// first line of those it says running, so its talk loops on through
+    /// Notes each conversation's speaker in `snapshot` (`speakers`): since
+    /// its first line of those it says running, so its talk loops on through
     /// them; forgets those of a conversation that has ended.
     fn note_talking(&mut self, snapshot: Option<&Snapshot>, level: &sim::Level) {
         #[cfg(feature = "probes")]
         if self.talking_pinned {
             return;
         }
-        let talks = snapshot.map_or(&[][..], |snapshot| &snapshot.talk.conversations[..]);
-        let scripts = level.scripts();
-        let talking = talks.iter().filter_map(|talk| {
-            let dlg = scripts?.dialogue(&talk.dialog)?;
-            let who = SimId(talk.speaker.0);
-            if dlg.staged() || talk.speaker == ObjectId::INVALID {
-                return None;
-            }
+        let speakers = snapshot.map_or_else(Vec::new, |snapshot| speakers(snapshot, level));
+        let talking = speakers.into_iter().map(|(talk, who)| {
             let since = self
                 .talking
                 .iter()
                 .find(|kept| kept.id == talk.id && kept.who == who)
                 .map_or(talk.shown_ms, |kept| kept.since);
-            Some(Talking {
+            Talking {
                 id: talk.id,
                 who,
                 since,
-            })
+            }
         });
         self.talking = talking.collect();
     }
@@ -6022,6 +6015,14 @@ impl Cast {
         let odyssey_native = rig_mode == crate::odyssey_anim::AnimationRigMode::OdysseyNative;
         self.note_unequipped(newest, level);
         self.note_talking(newest, level);
+        let on_stunt = newest
+            .filter(|newest| !newest.talk.conversations.is_empty())
+            .map_or_else(Vec::new, |newest| {
+                let objects = Instances::in_snapshot(level, newest);
+                (newest.talk.conversations.iter())
+                    .flat_map(|talk| on_stunts(newest, level, &objects, talk))
+                    .collect()
+            });
         let head_look = head_look::enabled();
         let looks = if head_look {
             history
@@ -6322,7 +6323,8 @@ impl Cast {
                     crate::aim_pose::sighted((level, states.as_deref()), newest, id, &player)
                 });
             let staged = newest.is_some_and(|newest| {
-                entity(newest, id).is_some_and(|e| staged_cut_for(newest, level, e))
+                on_stunt.contains(&id)
+                    || entity(newest, id).is_some_and(|e| in_animated_cut(newest, level, e))
             });
             let odyssey = newest
                 .filter(|_| odyssey_native)
@@ -7161,19 +7163,65 @@ pub fn line_pair(snapshot: &Snapshot, talk: &Conversation) -> LinePair {
     }
 }
 
-/// Whether `entity` participates in a staged conversation or animated cut under
-/// way in `snapshot` (its body on stunt clips' marks), leaving other co-op
-/// characters in the level unaffected.
-fn staged_cut_for(snapshot: &Snapshot, level: &sim::Level, entity: &EntityState) -> bool {
+/// Whom the shown line of `talk` poses on a stunt clip (`stage_stunts`): the
+/// participants on its DLG's `StuntList` that the line has a clip for. The
+/// conversation's other lines leave them standing in the level.
+pub(crate) fn on_stunts(
+    snapshot: &Snapshot,
+    level: &sim::Level,
+    objects: &Instances,
+    talk: &Conversation,
+) -> Vec<SimId> {
+    let dlg = (level.scripts()).and_then(|scripts| scripts.dialogue(&talk.dialog));
+    let Some((dlg, line)) = dlg.and_then(|dlg| Some((dlg, dlg.entries.get(talk.entry as usize)?)))
+    else {
+        return Vec::new();
+    };
+    dlg.stunts
+        .iter()
+        .filter(|(tag, _)| sim::script::dialogue::stunt_clip(line, tag).is_some())
+        .filter_map(|(tag, _)| {
+            sim::script::dialogue::participant(
+                tag,
+                (SimId(talk.owner.0), SimId(talk.pc.0)),
+                |tag| tagged(snapshot, objects, tag),
+            )
+        })
+        .collect()
+}
+
+/// Each conversation under way in `snapshot` with its speaker, who plays the
+/// talking animation (`talking`): not in an animated cut, and not on a line
+/// that poses the speaker on a stunt clip (`on_stunts`).
+pub(crate) fn speakers<'a>(
+    snapshot: &'a Snapshot,
+    level: &sim::Level,
+) -> Vec<(&'a Conversation, SimId)> {
+    let talks = &snapshot.talk.conversations;
+    let Some(scripts) = level.scripts().filter(|_| !talks.is_empty()) else {
+        return Vec::new();
+    };
+    let objects = Instances::in_snapshot(level, snapshot);
+    talks
+        .iter()
+        .filter(|talk| talk.speaker != ObjectId::INVALID)
+        .filter(|talk| (scripts.dialogue(&talk.dialog)).is_some_and(|dlg| !dlg.animated_cut))
+        .map(|talk| (talk, SimId(talk.speaker.0)))
+        .filter(|(talk, who)| !on_stunts(snapshot, level, &objects, talk).contains(who))
+        .collect()
+}
+
+/// Whether `entity` participates in an animated cut under way in `snapshot`,
+/// leaving other co-op characters in the level unaffected.
+fn in_animated_cut(snapshot: &Snapshot, level: &sim::Level, entity: &EntityState) -> bool {
     let Some(scripts) = level.scripts() else {
         return false;
     };
     let who = ObjectId(entity.id.0);
     (snapshot.talk.conversations.iter()).any(|talk| {
-        let staged = scripts
+        scripts
             .dialogue(&talk.dialog)
-            .is_some_and(|dlg| dlg.animated_cut || dlg.staged());
-        staged
+            .is_some_and(|dlg| dlg.animated_cut)
             && (talk.holds(who)
                 || talk.speaker == who
                 || talk.owner == who

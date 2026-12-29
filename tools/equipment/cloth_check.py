@@ -70,6 +70,10 @@ def judge(rows: list, times: list) -> dict:
     over = {r["clip"] for r in rows if r["seen"]["worst"] > SEEN}
     out["through the cloth"] = {"worst frame in percent": round(worst["seen"]["worst"], 2), "without the skin below the floor": round(max(r["seen"]["worst_above_floor"] for r in rows), 2),
                                 "clip": f"{worst['clip']} at {worst['fps']}", "what": worst["seen"]["what"], "limit": SEEN, "clips over the limit": len(over), "of": len({r["clip"] for r in rows})}
+    holes = max(rows, key=lambda r: r["seen"]["folds"])
+    out["only for information"] = {"through the cloth, when the body above a skirt counts like an arm": round(max(r["seen"]["second"] for r in rows), 2), "cloth over a belt in percent": round(max(r["seen"]["belt"] for r in rows), 2),
+                                   "holes where the cloth comes through itself in percent": round(holes["seen"]["folds"], 2), "clip with the holes": f"{holes['clip']} at {holes['fps']}",
+                                   "longest time with holes in seconds": round(max(r["seen"]["folds_longest_s"] for r in rows), 2)}
     slow = max(times, key=lambda r: r["cpu_median"])
     out["time"] = {"ms for a picture in the slowest clip": round(slow["cpu_median"], 2), "clip": slow["clip"], "ms in walk": next((round(r["cpu_median"], 2) for r in times if r["clip"] == "walk"), None),
                    "limit": MS, "clips over the limit": sum(r["cpu_median"] > MS for r in times), "way": WAY}

@@ -10,7 +10,7 @@ They go to `<mod>/mpfb_skins`, so that a mod with the creator's heads needs no o
 The colour of a finished skin is stored for the pale body: it is divided by the skin's natural tone. One tone then colours the
 face and the body, and every skin works with every tone. Where the light parts of a dark skin would not fit into the picture, the
 whole picture is stored darker, and `gain` in `skin.json` says by how much. The lowest part of each neck runs into the body's skin
-(`neck_band.py`).
+(`neck_band.py`). The nostrils, the ears and the inside of the mouth have the same shade as on a finished character (`stage.shaded`).
 """
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ from PIL import Image
 
 import common as c
 
-NAMES = ("color", "normal", "cavity", "rough")
 # This share of the texels may be cut off at the top of the picture.
 CUT = 0.0005
 
@@ -64,13 +63,15 @@ def neutral(picture: np.ndarray, tone: np.ndarray) -> tuple[np.ndarray, np.ndarr
 def skin(face: Path, out: Path, gender: str, facts: dict | None) -> str:
     """Writes one skin. A finished skin has `facts`, and the plain one has none."""
     import neck_band
+    from stage import grey, shaded
 
     k = np.ones(3) if facts is None else natural_tone(face, gender)
     kept = c.HERO / "textures/neck" / f"bank_{face.name}"
     neck_band.clean(face, kept, gender, factor=k)
     out.mkdir(parents=True, exist_ok=True)
-    for n in NAMES[1:]:
+    for n in ("normal", "rough"):
         link(kept / f"face_{n}.png", out / f"face_{n}.png")
+    c.save_picture(out / "face_cavity.png", (shaded(grey(kept / "face_cavity.png"), face, gender) * 255 + 0.5).astype(np.uint8))
     thin = face / "face_thin.png"
     link(thin if thin.is_file() else c.HERO / "textures" / c.PREFIX[gender] / "face_thin.png", out / "face_thin.png")
     gain = np.ones(3)

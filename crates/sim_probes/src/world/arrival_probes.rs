@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use collision::{Contents, LevelBuilder, Tag, UNIT};
 
+use crate::StepReason;
 use crate::determinism::{ground_point, proving_ground};
+use crate::input::{Command, Seat, TickInput};
 use crate::install::APART;
 use crate::math::Vec3;
 use crate::motion::AnimTable;
@@ -20,6 +22,8 @@ use crate::world::{Guests, Level, SimWorld, WorldConfig};
 
 /// Where the entry is moved: 40 m out past the proving ground's walls.
 const VOID: (f32, f32) = (-40.0, 0.0);
+/// How long a step of the world is here, in milliseconds.
+const STEP_MS: u32 = 8;
 /// The half width (metres) of `ledge`'s floor and walkmesh: room for one.
 const LEDGE_HALF_M: f32 = 0.1;
 
@@ -534,6 +538,67 @@ fn seats(after: &Snapshot) -> Vec<Vec3> {
     avatars.into_iter().map(|(_, origin)| origin).collect()
 }
 
+/// A party arrives inside a solid block 10 m across, drawn over the middle
+/// of a wide floor. No free spot is near, so only the walkmesh leads out.
+/// The player runs `yaw` degrees round for four seconds, and has to get out
+/// of the block and stand on the floor beside it. The rooms of a damaged
+/// copy of the Taris sewers were such a block to the party that came in.
+fn walks_out_of_a_solid(yaw: f32) -> Result<String, String> {
+    const FLOOR_HALF_M: f32 = 12.0;
+    const BLOCK_HALF_M: f32 = 5.0;
+    let ground = proving_ground();
+    let mut data = (**ground.module().expect("the proving ground is a module")).clone();
+    let middle = ground_point(0.0, 0.0, 0.0);
+    data.name = "probe_solid".into();
+    data.entry.position = middle;
+    let floor = square(FLOOR_HALF_M, 0.0);
+    let mut builder = LevelBuilder::new();
+    for triangle in floor {
+        builder.triangle(triangle, Tag::level(Contents::SOLID, 1));
+    }
+    builder.aabb(
+        ground_point(-BLOCK_HALF_M, -BLOCK_HALF_M, -1.0),
+        ground_point(BLOCK_HALF_M, BLOCK_HALF_M, 5.0),
+        Tag::level(Contents::SOLID, 0),
+    );
+    let level = level_of("solid", builder, &floor)
+        .with_module(data)
+        .without_scripts()
+        .without_creatures();
+    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena())
+        .map_err(|error| error.to_string())?;
+    let mut last = world
+        .install(level.clone(), None)
+        .map_err(|error| error.to_string())?;
+    let start = *seats(&last).first().ok_or("no seat")?;
+    let command = Command {
+        angles: [0, crate::math::degrees_to_short(yaw), 0],
+        forward: 127,
+        ..Command::default()
+    };
+    for _ in 0..4_000 / STEP_MS {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), command);
+        last = crate::step(
+            &mut world,
+            last.tick + 1,
+            &input,
+            STEP_MS,
+            StepReason::Authority,
+        );
+    }
+    let end = *seats(&last).first().ok_or("no seat")?;
+    told(
+        !level.fits(start) && level.fits(end) && flat_m(end, middle) > BLOCK_HALF_M,
+        format!(
+            "from {:.2} m to {:.2} m from the block's middle; its box fits there: {}",
+            flat_m(start, middle),
+            flat_m(end, middle),
+            level.fits(end)
+        ),
+    )
+}
+
 /// How far (metres, seen from above) `origin` (units) is from `at`.
 fn flat_m(origin: Vec3, at: Vec3) -> f32 {
     let (dx, dy) = (origin[0] * UNIT - at[0], origin[1] * UNIT - at[1]);
@@ -591,7 +656,7 @@ pub fn probes() -> Checks {
     let stacked =
         super::drivers::probes::party_world(Guests::Avatars, 1).and_then(|(world, _, ids)| {
             let (after, said) = install(world, &ledge)?;
-            let seat = after.body(crate::input::Seat(0)).ok_or("no seat")?.id;
+            let seat = after.body(Seat(0)).ok_or("no seat")?.id;
             let passing: Vec<[u32; 2]> = ids
                 .iter()
                 .filter_map(|id| after.entities.iter().find(|entity| entity.id == *id))
@@ -616,6 +681,14 @@ pub fn probes() -> Checks {
         told(ok, format!("{origins:?}; {said}"))
     });
     vec![
+        (
+            "a party inside a drawn solid walks out of it",
+            walks_out_of_a_solid(0.0),
+        ),
+        (
+            "a party inside a drawn solid walks out the other way too",
+            walks_out_of_a_solid(135.0),
+        ),
         (
             "an entry over no floor stands on the walkmesh's closest face",
             on_the_mesh,

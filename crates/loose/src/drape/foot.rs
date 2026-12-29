@@ -31,6 +31,10 @@ const LOST: f32 = 0.03;
 /// it, and such a corner first seems to be a few millimetres outside.
 const OUTSIDE: f32 = 0.010;
 
+/// A foot is fast when it moves farther than this in one step, as a share of the distance between
+/// two places of the cloth.
+const LEAPS: f32 = 0.5;
+
 /// The corners of a foot come and go while the hem swings beside it. For this many ticks, the
 /// foot stays on the side of the cloth where its last corner was.
 const KEEPS: u32 = 24;
@@ -89,6 +93,40 @@ impl Drape {
         }
         let mut feet = std::mem::take(&mut self.feet[guide]);
         let gentle = self.wool.out * self.haste;
+        // A foot can be past a place of the cloth one step after a search. When it is slow, the
+        // places next to it hold the hem already, and the old push would lift it. A fast foot
+        // leaps over several places, and only this push keeps the hem out of the way of the
+        // shin that follows. But it ends where the hem meets the other leg.
+        let ends = |&(k, contact): &(u16, Contact)| {
+            let s = contact.sample as usize;
+            let place = self.offsets[s] + pattern.sample_rest[s].sum(|k| self.place[k]);
+            let way = self.skin.place[usize::from(k)] - place;
+            let up = way.dot(contact.normal);
+            let apart = cut.samples[s].apart;
+            if way.length_squared() - up * up <= apart * apart {
+                return Some(contact);
+            }
+            let slid = self.slid[usize::from(k)];
+            if slid.reject_from_normalized(contact.normal).length() < LEAPS * apart {
+                return None;
+            }
+            let own = usize::from(cut.skin.limb[usize::from(k)]);
+            let push = |contact: &Contact| contact.plane - place.dot(contact.normal);
+            let over = (self.contacts.iter())
+                .filter(|other| {
+                    let limb = usize::from(other.limb);
+                    other.sample == contact.sample
+                        && limb < LIMBS
+                        && limb != own
+                        && other.normal.dot(contact.normal) < -0.3
+                })
+                .map(|other| push(&contact) + push(other))
+                .fold(0.0, f32::max);
+            Some(Contact {
+                plane: contact.plane - over,
+                ..contact
+            })
+        };
         if self.is_quick() {
             // The step between two searches goes on with what the last one found.
             for (k, contact) in &mut feet.kept {
@@ -96,7 +134,10 @@ impl Drape {
                 contact.plane += slid.dot(contact.normal);
                 contact.from = self.cloth.place[contact.sample as usize] + slid;
             }
-            (self.contacts).extend(feet.kept.iter().map(|(_, contact)| contact.gently(gentle)));
+            let meets: Vec<Contact> = (feet.kept.iter())
+                .filter_map(|kept| Some(ends(kept)?.gently(gentle)))
+                .collect();
+            self.contacts.extend(meets);
             self.feet[guide] = feet;
             return;
         }

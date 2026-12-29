@@ -257,6 +257,27 @@ def textures(gender: str, prefix: str, out: Path, look: dict | None = None, body
     c.once(key, made, lambda: _textures(gender, prefix, out, look, body))
 
 
+def shaded(cavity: np.ndarray, face: Path, gender: str) -> np.ndarray:
+    """The cavity of a head's skin with the shade of the places that hardly see any light: the nostrils, the bowl of the ear and the inside of the mouth."""
+    import neck_band
+
+    # Every head has these places at the same spots of the picture, so a skin without its own uses those of its gender.
+    own = next((f for f in (face / "face_open.png", c.HERO / "textures" / c.PREFIX[gender] / "face_open.png") if f.is_file()), None)
+    if own is None:
+        return cavity
+    fit = lambda a: np.asarray(Image.fromarray(a).resize(cavity.shape[::-1], Image.BILINEAR))  # noqa: E731
+    seen = fit(grey(own))
+    # The cavity of the lowest part of the neck comes from the body and already contains the shade there. A second shade would end in a line at the ring.
+    high = fit(np.minimum(neck_band.places(gender)[0], neck_band.FULL))
+    seen = 1 - (1 - seen) * c.smoothstep(0.0, neck_band.FULL, high)
+    out = cavity * seen * (0.25 + 0.75 * c.smoothstep(0.1, 0.6, seen))
+    # The wet lining of the mouth takes a little light through the cheeks. Without any, only its grey shine would show.
+    size = np.array(out.shape)
+    (top, left), (bottom, right) = ((1 - 0.990, 0.868) * size).astype(int), ((1 - 0.916, 0.991) * size).astype(int)
+    out[top:bottom, left:right] = np.maximum(out[top:bottom, left:right], 0.35)
+    return out
+
+
 def _textures(gender: str, prefix: str, out: Path, look: dict, body: str) -> None:
     base = c.HERO / "textures" / c.PREFIX[gender]
     face = look.get("face", base)
@@ -282,18 +303,7 @@ def _textures(gender: str, prefix: str, out: Path, look: dict, body: str) -> Non
         rough, cav = grey(clean / "face_rough.png"), grey(clean / "face_cavity.png")
         if cav.shape != rough.shape:
             cav = np.asarray(Image.fromarray(cav).resize(rough.shape[::-1], Image.BILINEAR))
-        if (face / "face_open.png").is_file():
-            # Nostrils, the bowl of the ear and the inside of the mouth hardly see any light.
-            seen = np.asarray(Image.fromarray(grey(face / "face_open.png")).resize(rough.shape[::-1], Image.BILINEAR))
-            # The cavity of the lowest part of the neck comes from the body and already contains the shade there. A second shade would end in a line at the ring.
-            high = np.asarray(Image.fromarray(np.minimum(neck_band.places(gender)[0], neck_band.FULL)).resize(rough.shape[::-1], Image.BILINEAR))
-            seen = 1 - (1 - seen) * c.smoothstep(0.0, neck_band.FULL, high)
-            cav = cav * seen * (0.25 + 0.75 * c.smoothstep(0.1, 0.6, seen))
-            # The wet lining of the mouth takes a little light through the cheeks. Without any, only its grey shine would show.
-            size = np.array(cav.shape)
-            (top, left), (bottom, right) = ((1 - 0.990, 0.868) * size).astype(int), ((1 - 0.916, 0.991) * size).astype(int)
-            cav = cav.copy()
-            cav[top:bottom, left:right] = np.maximum(cav[top:bottom, left:right], 0.35)
+        cav = shaded(cav, face, gender)
         thin = np.asarray(Image.fromarray(grey(face / "face_thin.png")).resize(rough.shape[::-1], Image.BILINEAR))
         add(rm_picture(rough, c.smoothstep(0.45, 1.0, thin), cav, 1.0), out / f"{prefix}_face_rm.tpc", "rgba8", skin_keys)
         if (base / "face_wrinkles.png").is_file():

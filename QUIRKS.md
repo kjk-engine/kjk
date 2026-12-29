@@ -3178,3 +3178,27 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Ours:       `sim::script::dialogue::lines` (`may_turn`),
   `sim::script::Character::lying`
 - Evidence:   `kjk sim probes --only scene`, `still_bodies_no_turn`
+
+### Q-0870 — Force Enlightenment beside the powers it casts
+
+- Reference:  TSL (`k_sp1_generic` and the executable). Force Enlightenment
+  casts the best Speed, Valor and protection power that the caster knows, and
+  skips a kind that the caster does not know. Its effects have its own spell
+  row. The script ends them when Force Enlightenment is cast again, but not
+  when Speed, Valor or Force Armor is cast by itself afterwards.
+- Behaviour:  In that order the original adds the Defense, saving throw and
+  attribute bonuses of both casts. A round never has more than 2 extra attacks
+  from effects, and movement never exceeds 1.5 times the normal speed, so a
+  second Speed adds neither.
+- Expected:   the bonuses would be the same in either order of casting.
+- Status:     kept. The Defense, saving throw and attribute bonuses of both
+  casts add up, as in the original, within the caps of the sheet. Effects add
+  at most 2 extra attacks (`lasting.attacks_most`). In a fight outside Classic
+  combat, the Speed of Force Enlightenment moves a character as Force Speed
+  does (`force.speed.scale`) and does not add to it.
+- Ours:       `sim::combat::effects::extra_attacks`,
+  `sim_world::combat::effects::Effects::scripted_speed`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `enlightenment_and_speed` check. `kjk sim probes --only "kotor2 powers"`,
+  the `force enlightenment` check, casts the powers through the game's own
+  script in 8 orders.

@@ -381,6 +381,8 @@ pub struct Drape {
     found_below: Vec<Found>,
     /// For each guide, what the samples below it found of it above them.
     found_above: Vec<Found>,
+    /// Whether each of these samples was below the other cloth.
+    beneath: Vec<bool>,
     contacts: Vec<solve::Contact>,
     /// Where cloth lay on other cloth in the last step.
     layers: Vec<fine::Layer>,
@@ -442,6 +444,9 @@ impl Drape {
             below.extend(guides.iter().map(|_| NONE));
         }
         let shown = fine::Shown::new(&pattern);
+        let above = (0..pattern.cut.hangs.len())
+            .map(|g| pattern.cut.under(g))
+            .sum();
         Drape {
             wool,
             air: Air::default(),
@@ -502,12 +507,8 @@ impl Drape {
             ahead: Field::default(),
             behind: Vec::new(),
             found_below: vec![Found::NOTHING; below.len()],
-            found_above: vec![
-                Found::NOTHING;
-                (0..pattern.cut.hangs.len())
-                    .map(|g| pattern.cut.under(g))
-                    .sum()
-            ],
+            found_above: vec![Found::NOTHING; above],
+            beneath: vec![false; above],
             gone: vec![Vec3A::ZERO; count],
             ride: solve::Ride::default(),
             strayed: vec![Vec3A::ZERO; count],
@@ -1025,6 +1026,7 @@ impl Drape {
         self.kept_arms.iter_mut().for_each(Vec::clear);
         self.found_below.fill(Found::NOTHING);
         self.found_above.fill(Found::NOTHING);
+        self.beneath.fill(false);
         self.layers.clear();
         self.shown.forget();
     }

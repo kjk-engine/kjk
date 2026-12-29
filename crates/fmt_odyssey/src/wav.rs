@@ -102,11 +102,15 @@ impl<'a> Wav<'a> {
                         data,
                         riff: bytes,
                     };
+                    let mp3 = match pcm {
+                        // The header declares samples and their length, so
+                        // one MP3 frame header is not enough to overrule it.
+                        Some((1 | 0x11, _)) if len > 0 => is_mp3_stream(rest),
+                        _ => is_mp3(rest) || (len == 0 && mp3_duration_ms(rest).is_some()),
+                    };
                     return Ok(match pcm {
                         Some((0x55, _)) => wav(Coding::Mp3, data),
-                        _ if is_mp3(rest) || (len == 0 && mp3_duration_ms(rest).is_some()) => {
-                            wav(Coding::Mp3, rest)
-                        }
+                        _ if mp3 => wav(Coding::Mp3, rest),
                         Some((1 | 0x11, coding)) => wav(coding, data),
                         _ => {
                             return Err(FormatError::Unsupported {
@@ -266,6 +270,25 @@ mod ima {
 
 fn is_mp3(bytes: &[u8]) -> bool {
     bytes.starts_with(b"ID3") || frame(bytes).is_some()
+}
+
+/// A stricter `is_mp3`, for bytes that may be samples. The first samples of
+/// a sound can look like a frame header by chance. TSL's `pl_cagesm_open`
+/// starts with `FF F2 28 ED` and is 16-bit PCM. So the first frame must end
+/// where another frame of the same sample rate starts, or at the end of
+/// `bytes`.
+fn is_mp3_stream(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"ID3") {
+        return true;
+    }
+    let Some((len, _, rate)) = frame(bytes) else {
+        return false;
+    };
+    match bytes.get(len..) {
+        Some([]) => true,
+        Some(next) => frame(next).is_some_and(|(_, _, next_rate)| next_rate == rate),
+        None => false,
+    }
 }
 
 /// An MPEG audio layer III frame header at the start of `bytes`: its

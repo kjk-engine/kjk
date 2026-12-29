@@ -132,6 +132,22 @@ pub struct Seen {
     pub worst_above_floor: f32,
     pub frames_above_floor: f32,
     pub longest_above_floor_s: f32,
+    /// The largest share and the frames over the limit in percent when the body beyond the upper
+    /// edge of a skirt counts as an arm does (`Look::second`). They do not decide anything.
+    pub second: f32,
+    pub second_frames: f32,
+    /// The largest share of cloth over a belt in percent, its time, and the frames over the limit
+    /// in percent (`Look::over_belt`). They do not decide anything.
+    pub belt: f32,
+    pub belt_time: f32,
+    pub belt_frames: f32,
+    /// The largest share of cloth that comes through itself in percent, its time, the frames over
+    /// the limit in percent and the longest time over it in seconds (`Look::folds`). They do not
+    /// decide anything.
+    pub folds: f32,
+    pub folds_time: f32,
+    pub folds_frames: f32,
+    pub folds_longest_s: f32,
 }
 
 /// The layers of the garment that come through each other (`sheets`), in percent of the
@@ -542,6 +558,7 @@ impl<'a> Stage<'a> {
         let mut pierced = 0usize;
         let mut raised = (0usize, 0.0f32, 0usize);
         let mut paper = Paper::new(self.names.len());
+        let mut folds_run = 0.0f32;
         let (mut seen_sum, mut over, mut over_since) = (0.0f64, 0usize, None::<f64>);
         let (mut over_above, mut above_since) = (0usize, None::<f64>);
         for frame in 0..=frames {
@@ -720,6 +737,25 @@ impl<'a> Stage<'a> {
                 report.seen.longest_s = report.seen.longest_s.max(long);
             } else {
                 over_since = None;
+            }
+            let second = look.second();
+            report.seen.second = report.seen.second.max(second * 100.0);
+            report.seen.second_frames += f32::from(second > LIMIT);
+            let belt = look.over_belt();
+            if belt * 100.0 > report.seen.belt {
+                (report.seen.belt, report.seen.belt_time) = (belt * 100.0, time as f32);
+            }
+            report.seen.belt_frames += f32::from(belt > LIMIT);
+            let folds = look.folds();
+            if folds * 100.0 > report.seen.folds {
+                (report.seen.folds, report.seen.folds_time) = (folds * 100.0, time as f32);
+            }
+            if folds > LIMIT {
+                report.seen.folds_frames += 1.0;
+                folds_run += 1.0 / fps as f32;
+                report.seen.folds_longest_s = report.seen.folds_longest_s.max(folds_run);
+            } else {
+                folds_run = 0.0;
             }
             let above = look.share_above_floor();
             report.seen.worst_above_floor = report.seen.worst_above_floor.max(above * 100.0);
@@ -918,6 +954,9 @@ impl<'a> Stage<'a> {
         report.seen.mean = (seen_sum / (frames + 1) as f64) as f32 * 100.0;
         report.seen.frames = over as f32 / (frames + 1) as f32 * 100.0;
         report.seen.frames_above_floor = over_above as f32 / (frames + 1) as f32 * 100.0;
+        report.seen.second_frames *= 100.0 / (frames + 1) as f32;
+        report.seen.belt_frames *= 100.0 / (frames + 1) as f32;
+        report.seen.folds_frames *= 100.0 / (frames + 1) as f32;
         for all in report.seen.sorts.iter_mut().flatten() {
             *all /= (frames + 1) as f32;
         }

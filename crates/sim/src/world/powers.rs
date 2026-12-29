@@ -2883,7 +2883,9 @@ impl Cast<'_, '_> {
         let force = fighter.force;
         let two_hands = two_handed_lightning(&sheet) || fighter.weapon_away(now);
         let slowed = fighter.effects.slowed_down(now);
-        let speeding = force.speed_until > now;
+        // KOTOR 2's Force Enlightenment casts Speed with its own row, so it
+        // moves the caster as Speed does and adds nothing beside it.
+        let speeding = force.speed_until > now || fighter.effects.scripted_speed(now);
         let mut speed = if speeding {
             self.book.force.speed.scale
         } else {
