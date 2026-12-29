@@ -323,6 +323,11 @@ impl Surroundings for Around<'_> {
         self.hulls.of(SimId(entity)).is_some()
     }
 
+    fn reaches(&self, entity: u32, at: Vec3, radius: f32) -> bool {
+        (self.hulls.of(SimId(entity)))
+            .is_some_and(|hull| hull.vehicle.holds(hull.inside(at), radius))
+    }
+
     fn moves(&self, entity: u32, at: Vec3) -> Vec3 {
         (self.hulls.of(SimId(entity))).map_or([0.0; 3], |hull| hull.moves(at))
     }
