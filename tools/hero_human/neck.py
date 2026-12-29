@@ -238,6 +238,28 @@ class NeckJoin:
         return self.blend(head_move, body_move)
 
 
+def spread_evenly(v: np.ndarray, f: np.ndarray, known: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Fills in the values of the points between the known ones, so that they change as evenly as possible over the skin."""
+    n = len(v)
+    f = f.astype(np.int64)
+    at, to, w = [], [], []
+    for a, b, o in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
+        p, q = v[f[:, a]] - v[f[:, o]], v[f[:, b]] - v[f[:, o]]
+        # The cotangent of the corner across from an edge. The limits keep very thin triangles harmless.
+        k = np.clip((p * q).sum(1) / np.maximum(np.linalg.norm(np.cross(p, q), axis=1), 1e-12), 0.02, 20.0)
+        at += [f[:, a], f[:, b]]
+        to += [f[:, b], f[:, a]]
+        w += [k, k]
+    adj = sp.coo_matrix((np.concatenate(w), (np.concatenate(at), np.concatenate(to))), (n, n)).tocsr()
+    lap = (sp.diags(np.asarray(adj.sum(1)).ravel()) - adj).tocsr()
+    used = np.zeros(n, bool)
+    used[f] = True
+    free, held = np.nonzero(used & ~known)[0], np.nonzero(used & known)[0]
+    out = values.astype(np.float64).copy()
+    out[free] = sla.spsolve(lap[free][:, free].tocsc(), -(lap[free][:, held] @ out[held]))
+    return out
+
+
 def check(join: NeckJoin, full: np.ndarray, ring: np.ndarray) -> dict:
     """Counts strip and neck triangles that face inward or are nearly flat lines."""
     p = np.concatenate([full, ring])

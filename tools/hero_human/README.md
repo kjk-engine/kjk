@@ -150,7 +150,7 @@ Run these after you change the head, the rig or the sliders.
 | `check_smile.py` | The size of the teeth and of the open smile, compared with photographs of six smiling women. |
 | `check_emotions.py female male --count 200` | Every expression with open, half closed and closed eyes, on 200 random faces of each gender. It prints how many triangles show their back and how large they are, how far teeth come through a lip, how far the lids cross, and how many faces have such a fault. |
 | `check_mouth.py --shapes` | The lining of the mouth and the teeth stay behind the lips in 141 expressions. |
-| `neck.py` | The head meets the body's ring at the neck without a gap. |
+| `neck.py` | The head meets the body's ring at the neck without a gap. The turn of the head spreads evenly over the skin of the neck, so that the skin under the chin does not fold into itself. |
 
 ## Files
 

@@ -65,18 +65,25 @@ class Head:
         return (p - self.move) @ self.turn / self.scale
 
     def neck_shares(self) -> np.ndarray:
-        """How much of each head point follows the lower neck bone, the neck bone and the head bone."""
+        """How much of each head point follows the lower neck bone, the neck bone and the head bone.
+
+        The turn of the head spreads evenly over the skin between the still neck and the head. With a narrower or an uneven
+        change, the skin under the chin folds into itself when the head turns far, as it does in many of the game's fights.
+        """
         g = c.gnm()
         rows = self.join.rows
         head = np.clip(g.weights[1:].sum(0), 0, 1).astype(np.float64)
         height = self.placed[:, 1] - self.join.ring_height(np.arctan2(self.placed[:, 0] - self.join.centre[0], self.placed[:, 2] - self.join.centre[2]))
         low = 1.0 - c.smoothstep(0.016, 0.050, height)
-        from neck import LOWEST
+        from neck import LOWEST, spread_evenly
 
         low[rows[: LOWEST[self.gender] + 3]] = 1.0
         low[head > 0.97] = 0.0
         head = c.smoothstep(0.02, 0.98, head) * (1 - low)
-        return np.stack([low, 1 - low - head, head], 1)
+        known = (low > 0.999) | (head > 0.999)
+        q = self.join.quads
+        head = np.clip(spread_evenly(self.placed, np.concatenate([q[:, [0, 1, 2]], q[:, [0, 2, 3]]]), known, np.where(head > 0.999, 1.0, 0.0)), 0, 1)
+        return np.stack([1 - head, np.zeros(len(head)), head], 1)
 
 
 def model_axes(p: np.ndarray) -> np.ndarray:
@@ -252,12 +259,22 @@ def write_sidecar(ref_path: Path, out: Path, ref: str, stem: str, meshes: list[d
 
 
 def four(w: np.ndarray):
-    """The four strongest bones of each point."""
-    j = np.argsort(-w, axis=1)[:, :4]
+    """The four most important bones of each point.
+
+    The two neck bones come first, because the turn of the head moves the skin much further than the face does. They keep
+    their exact share. A point that loses it jumps out of the skin around it when the head turns.
+    """
+    w = np.where(w < 1e-4, 0, w)
+    w = w / w.sum(1, keepdims=True)
+    rank = w.copy()
+    rank[:, :2] *= 8
+    j = np.argsort(-rank, axis=1)[:, :4]
     x = np.take_along_axis(w, j, 1)
-    x[x < 1e-4] = 0
+    neck = j < 2
+    still, rest = (x * neck).sum(1, keepdims=True), (x * ~neck).sum(1, keepdims=True)
+    x = np.where(neck & (rest > 0), x, x * (1 - still * (rest > 0)) / np.where(rest > 0, rest, still))
     j[x == 0] = 0
-    return j.astype(np.int32), (x / x.sum(1, keepdims=True)).astype(np.float32)
+    return j.astype(np.int32), x.astype(np.float32)
 
 
 def bone_rows(h: Head, m: np.ndarray, head_world: np.ndarray, scale: float | None = None) -> np.ndarray:
