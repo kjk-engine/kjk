@@ -176,6 +176,12 @@ pub fn of_both_games() -> Result<[VehicleCatalog; 2], String> {
     Ok([with(vfs::Game::Kotor1)?, with(vfs::Game::Kotor2)?])
 }
 
+/// The vehicles of kjk with the `records` of the mod `owner`, which are in the form of a file.
+pub fn with_a_mod(owner: &str, records: &str) -> Result<VehicleCatalog, String> {
+    let ours = record::parse_record_toml(records, "mod.rec.toml")?;
+    checked(&vehicle_builtin::records()?.with(&[(owner.into(), ours)])?)
+}
+
 fn checked(records: &ContentRecords) -> Result<VehicleCatalog, String> {
     vehicle_builtin::catalog(records, &vehicle_builtin::models())
         .map_err(|problems| record::list_problems(&problems))

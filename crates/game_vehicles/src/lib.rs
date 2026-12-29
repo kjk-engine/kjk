@@ -39,6 +39,8 @@ pub use hud::probes as hint_probes;
 pub use pieces::probes as piece_probes;
 #[cfg(feature = "probes")]
 pub use riders::probes as rider_probes;
+#[cfg(feature = "probes")]
+pub use trails::probes as trail_probes;
 
 use bevy::prelude::*;
 use kjk_game::exterior_sun::{SunShines, SunlitRooms};

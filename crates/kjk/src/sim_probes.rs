@@ -353,6 +353,7 @@ const GROUPS: &[Group] = &[
     ("riders", game_vehicles::rider_probes::probes),
     ("keys of vehicles nearby", game_vehicles::hint_probes::probes),
     ("pieces of ships", game_vehicles::piece_probes::probes),
+    ("effects of parts", game_vehicles::trail_probes::probes),
     ("outside of ships", game_vehicles::outside::probes::probes),
     ("light in rooms", kjk_game::ship_rooms::probes),
     ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
