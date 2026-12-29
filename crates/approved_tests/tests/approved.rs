@@ -1270,6 +1270,22 @@ fn undrawn_creature_named() {
     );
 }
 
+/// The order see-through surfaces are drawn in (`kjk::probes::draw_order`),
+/// on materials made in the test. A room's see-through surfaces, such as
+/// water and glass, come after everything solid and before every other
+/// see-through surface, such as a lightsaber's blade and smoke, however near
+/// the middle of the room's mesh is. Before the fix a pool was drawn over the
+/// blades in front of it. Needs `--features rig`; no installs.
+/// (proposed 2026-12-28, approved 2026-12-29)
+#[test]
+fn rooms_drawn_before_blades() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("rooms_drawn_before_blades skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("draw order", &kjk::probes::draw_order(), 3);
+}
+
 /// The rooms a fight's light reaches (`kjk::probes::fight_rooms`), on rooms
 /// made in the test. A VIS link one way counts both ways, and a room that
 /// is only seen is linked with every room. In an area with no VIS file

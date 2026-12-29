@@ -166,11 +166,7 @@ fn every_soft_switch_becomes_a_run_time_test() {
     let mut failed = Vec::new();
     for (index, (name, add, take)) in SETS.iter().enumerate() {
         let take: Vec<&str> = take.split_whitespace().collect();
-        let specialised: Vec<&str> = ROOM
-            .split_whitespace()
-            .chain(add.split_whitespace())
-            .filter(|switch| !take.contains(switch))
-            .collect();
+        let specialised = switches(add, &take);
         if let Err(why) = shaders.link(&mut players, index, &specialised, &[]) {
             panic!(
                 "the players' variant \"{name}\" does not validate, so the test's setup is wrong:\n{why}"
@@ -199,6 +195,153 @@ fn every_soft_switch_becomes_a_run_time_test() {
         );
     }
     assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}
+
+/// `ROOM`'s switches with those of `add` and without those of `take`.
+fn switches(add: &'static str, take: &[&str]) -> Vec<&'static str> {
+    ROOM.split_whitespace()
+        .chain(add.split_whitespace())
+        .filter(|switch| !take.contains(switch))
+        .collect()
+}
+
+/// The functions of `odyssey_fight_lights.wesl` that add up a fight's lights,
+/// and the variables they add them up in.
+const FIGHT_SUMS: [&str; 3] = [
+    "combat_lights_fused",
+    "fight_highlights_pbr",
+    "fight_highlights",
+];
+const FIGHT_VARIABLES: [&str; 5] = ["sum", "lit_sum", "spec_sum", "lit_raw", "spec_add"];
+
+/// The light of a blade, a bolt, a Force power or a grenade has no edge. It
+/// fades to nothing at the light's radius. A shader that leaves such a light
+/// out where it is fainter than some small number draws a ring there instead,
+/// because the highlights are linear light and a very small amount of it shows
+/// on dark ground. This happened round lightsabers on Dxun at night.
+///
+/// The test links the main shader for each set of switches in `SETS`, without
+/// `PLAIN_UNLIT_SURFACE`, under which no light falls on a surface. It then
+/// reads the functions that add up a fight's lights. No test against a number
+/// between 0.0003 and 0.1 may decide whether a light is added. Such a test may
+/// still decide whether a light's shadow is traced.
+///
+/// Proposed 2026-12-28, approved 2026-12-29.
+#[test]
+fn a_fights_light_is_never_left_out_where_it_is_faint() {
+    let shaders = Shaders::read();
+    let mut cache = shaders.cache(None);
+    let mut read = std::collections::BTreeSet::new();
+    let mut edges = Vec::new();
+    for (index, (name, add, take)) in SETS.iter().enumerate() {
+        let take: Vec<&str> = take
+            .split_whitespace()
+            .chain(["PLAIN_UNLIT_SURFACE"])
+            .collect();
+        let linked = shaders
+            .linked(&mut cache, index, &switches(add, &take))
+            .expect("a variant that links");
+        let module = naga::front::wgsl::parse_str(&linked).expect("a variant that parses");
+        for (_, function) in module.functions.iter() {
+            let Some(sums) = function.name.as_deref().and_then(|called| {
+                FIGHT_SUMS
+                    .iter()
+                    .find(|sums| is_fight_function(called, sums))
+            }) else {
+                continue;
+            };
+            read.insert(*sums);
+            if leaves_out(&module, function, &function.body) {
+                edges.push(format!("{name}: {sums}"));
+            }
+        }
+    }
+    assert_eq!(read.len(), FIGHT_SUMS.len(), "only {read:?} were read");
+    assert!(edges.is_empty(), "a faint light is left out in {edges:#?}");
+}
+
+/// Whether the linker's name `linked` is the function `name` of
+/// `odyssey_fight_lights.wesl`. The linker writes a module's path before a
+/// name, and the number of underscores in the name between the two.
+fn is_fight_function(linked: &str, name: &str) -> bool {
+    let underscores = name.matches('_').count();
+    linked.ends_with(&format!("odyssey_fight_lights__{underscores}{name}"))
+}
+
+/// Whether a comparison with a small number decides in `block` if a light is
+/// added, either round the sum or by going on to the next light.
+fn leaves_out(module: &naga::Module, function: &naga::Function, block: &naga::Block) -> bool {
+    use naga::Statement::*;
+    block.iter().any(|statement| match statement {
+        If {
+            condition,
+            accept,
+            reject,
+        } => {
+            (against_faint(module, function, *condition)
+                && (adds(function, accept) || adds(function, reject)))
+                || leaves_out(module, function, accept)
+                || leaves_out(module, function, reject)
+        }
+        Block(inner) => leaves_out(module, function, inner),
+        Loop {
+            body, continuing, ..
+        } => leaves_out(module, function, body) || leaves_out(module, function, continuing),
+        _ => false,
+    })
+}
+
+/// Whether `block` writes one of `FIGHT_VARIABLES` or skips the light.
+fn adds(function: &naga::Function, block: &naga::Block) -> bool {
+    use naga::Statement::*;
+    block.iter().any(|statement| match statement {
+        Store { pointer, .. } => match function.expressions[*pointer] {
+            naga::Expression::LocalVariable(variable) => function.local_variables[variable]
+                .name
+                .as_deref()
+                .is_some_and(|name| FIGHT_VARIABLES.contains(&name)),
+            _ => false,
+        },
+        Continue => true,
+        If { accept, reject, .. } => adds(function, accept) || adds(function, reject),
+        Block(inner) => adds(function, inner),
+        _ => false,
+    })
+}
+
+/// Whether `condition` compares something with a number between 0.0003 and
+/// 0.1.
+fn against_faint(
+    module: &naga::Module,
+    function: &naga::Function,
+    condition: naga::Handle<naga::Expression>,
+) -> bool {
+    use naga::{BinaryOperator as Is, Expression, Literal};
+    let faint = |side: naga::Handle<Expression>| {
+        let literal = match &function.expressions[side] {
+            Expression::Literal(literal) => literal,
+            Expression::Constant(constant) => {
+                match &module.global_expressions[module.constants[*constant].init] {
+                    Expression::Literal(literal) => literal,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        matches!(literal, Literal::F32(value) if (0.0003..0.1).contains(value))
+    };
+    match &function.expressions[condition] {
+        Expression::Binary {
+            op: Is::Less | Is::LessEqual | Is::Greater | Is::GreaterEqual,
+            left,
+            right,
+        } => faint(*left) || faint(*right),
+        Expression::Binary { left, right, .. } => [left, right]
+            .into_iter()
+            .any(|side| against_faint(module, function, *side)),
+        Expression::Unary { expr, .. } => against_faint(module, function, *expr),
+        _ => false,
+    }
 }
 
 /// The switches `names` gives (`NAME` or `NAME=value`).
@@ -327,6 +470,24 @@ impl Shaders {
         cache
     }
 
+    /// The text of the main shader linked with the switches `on` as the
+    /// pipeline `pipeline`.
+    fn linked(
+        &self,
+        cache: &mut ShaderCache<String, ()>,
+        pipeline: usize,
+        on: &[&str],
+    ) -> Result<Arc<String>, String> {
+        let root = self
+            .files
+            .iter()
+            .position(|(path, _)| path == "embedded://kjk/odyssey.wesl")
+            .expect("odyssey.wesl");
+        cache
+            .get(pipeline, id(root), &defs(on.iter().copied()))
+            .map_err(|error| format!("{error}"))
+    }
+
     /// Links the main shader with the switches `on` as the pipeline
     /// `pipeline`, checks that the linked text holds each of `reads`, and
     /// validates it with naga.
@@ -337,14 +498,7 @@ impl Shaders {
         on: &[&str],
         reads: &[String],
     ) -> Result<(), String> {
-        let root = self
-            .files
-            .iter()
-            .position(|(path, _)| path == "embedded://kjk/odyssey.wesl")
-            .expect("odyssey.wesl");
-        let linked = cache
-            .get(pipeline, id(root), &defs(on.iter().copied()))
-            .map_err(|error| format!("{error}"))?;
+        let linked = self.linked(cache, pipeline, on)?;
         for read in reads {
             if !linked.contains(read.as_str()) {
                 return Err(format!("the linked text never reads `{read}`"));
