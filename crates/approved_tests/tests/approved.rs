@@ -11471,10 +11471,9 @@ const PREPASS_READS: [&str; 6] = [
     "ViewPrepassTextures",
 ];
 
-/// Proposed 2026-11-18, awaiting approval.
-#[test]
-fn prepass_readers_declared() {
-    approved_tests::init_stage_plugins();
+/// The `src` folders of the game's rendering crates (`game` and `game_*`),
+/// and every Rust and WESL file in them.
+fn game_sources() -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("the game's sources") {
             let path = entry.expect("an entry").path();
@@ -11505,6 +11504,15 @@ fn prepass_readers_declared() {
     for root in &roots {
         walk(root, &mut files);
     }
+    assert!(files.len() > 100, "the game's sources found at {roots:?}");
+    (roots, files)
+}
+
+/// Proposed 2026-11-18, awaiting approval.
+#[test]
+fn prepass_readers_declared() {
+    approved_tests::init_stage_plugins();
+    let (roots, files) = game_sources();
     let mut readers: Vec<String> = files
         .iter()
         .filter(|path| {
@@ -11527,12 +11535,39 @@ fn prepass_readers_declared() {
         .map(|(file, _)| file.to_string())
         .collect();
     listed.sort();
-    assert!(files.len() > 100, "the game's sources found at {roots:?}");
     assert_eq!(
         readers, listed,
         "the files reading a prepass's texture, against PREPASS_READERS"
     );
     println!("{} prepass readers, each declared", readers.len());
+}
+
+/// Proposed 2026-12-29, awaiting approval. No pass of the game attaches a
+/// depth texture read only. wgpu 30 stores such a depth on Vulkan, which is a
+/// write, and its next barrier waits only for reads.
+#[test]
+fn depth_attachments_are_not_read_only() {
+    approved_tests::init_stage_plugins();
+    let (_, files) = game_sources();
+    let mut found = 0;
+    for path in &files {
+        let text = std::fs::read_to_string(path).expect("a source file");
+        for (at, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let Some((_, ops)) = code.split_once("depth_ops:") else {
+                continue;
+            };
+            found += 1;
+            assert!(
+                ops.trim_start().starts_with("Some("),
+                "{}:{} attaches its depth read only",
+                path.display(),
+                at + 1
+            );
+        }
+    }
+    assert!(found > 3, "the game's depth attachments, found {found}");
+    println!("{found} depth attachments, none read only");
 }
 
 /// GH #823: TSL's `dialogfont10x10` (used by `mipc28x6_p`'s `LBL_NAME`
