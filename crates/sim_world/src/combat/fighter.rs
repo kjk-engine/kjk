@@ -503,13 +503,17 @@ impl Fighter {
         match self.sheath {
             Sheath::Holstered | Sheath::Holstering => true,
             Sheath::Lit | Sheath::Drawn => false,
-            Sheath::Fight => {
-                self.target.is_none()
-                    && self.combat_until <= now
-                    && self.saber.out_until <= now
-                    && !self.faking(now)
-            }
+            Sheath::Fight => self.target.is_none() && !self.fighting(now),
         }
+    }
+
+    /// Whether it fights at `now` (sim ms): it hit, was hit or attacked
+    /// within the last `COMBAT_MS`. A weapon in the hand alone is no fight.
+    /// The hand keeps the weapon after a surrender, for as long as somebody
+    /// still targets the character.
+    #[inline]
+    pub fn fighting(&self, now: u64) -> bool {
+        self.in_combat(now) || self.saber.out_until > now
     }
 
     #[inline]

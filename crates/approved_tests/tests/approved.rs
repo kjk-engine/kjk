@@ -411,8 +411,8 @@ fn head_looking() {
     probed("head look", &kjk_game::head_look_probes::probes(), 15);
 }
 
-/// Gait catch-up, scripted fade-in/out blending, and conversation root turns
-/// (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
+/// Gait catch-up, scripted fade-in/out blending, still poses, and conversation
+/// root turns (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
 /// checks run without game files.
 #[test]
 fn transition_blends() {
@@ -423,7 +423,7 @@ fn transition_blends() {
     probed(
         "transition snaps",
         &kjk_game::transition_probes::probes(),
-        12,
+        13,
     );
 }
 
@@ -7072,11 +7072,13 @@ fn dialogue_coop() {
 /// script of that conversation hands the lead back from the companion who
 /// started it, and that the screen the script blacked out clears again
 /// (`lead_handed_back_in_talk`, Canderous in the Taris cantina, issue
-/// 1210), awaits approval.
+/// 1210), awaits approval. The check that a body that slides without walking
+/// plays a script's animation on (`loop_survives_a_slide`) was approved
+/// 2026-12-29.
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim_probes::scene_probes::all(), 167);
+    probed("scene", &sim_probes::scene_probes::all(), 168);
 }
 
 /// The party's calls (I31): `sim_probes::party::probes`, among them in combat,

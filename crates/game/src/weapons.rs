@@ -275,12 +275,11 @@ impl Power {
             (Some(clip), _) => (change, clip, seconds),
             // Settled: a pose (length 0, the staff's `powered` and `off`)
             // or a loop.
-            (None, Some(clip)) if clip.length() <= 0.0 => (after, clip, 0.0),
             (None, Some(clip)) => {
                 let past = self.clips[change]
                     .as_ref()
                     .map_or(0.0, |clip| clip.length());
-                (after, clip, (seconds - past) % clip.length())
+                (after, clip, clip.looped(seconds - past))
             }
             // No clip to settle in: the change's last pose.
             (None, None) => match &self.clips[change] {
