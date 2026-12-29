@@ -463,9 +463,16 @@ fn follow(
             made.weights.push(weights);
             made.share.push(share);
         }
+        // The file names each mesh of the full model that has marks. Another one only has points
+        // next to a belt, and the cloth lies over them.
+        let unnamed = same.is_none()
+            && full.meshes.iter().any(|own| {
+                own.positions.len() == mesh.positions.len()
+                    && full.nodes[own.node].name.eq_ignore_ascii_case(&name)
+            });
         if made.share.iter().any(|s| *s > 0.0) {
             out.push(made);
-        } else if made.share.contains(&ABOVE) {
+        } else if !unnamed && made.share.contains(&ABOVE) {
             marked.push(MarkedMesh {
                 mesh: index,
                 share: made.share,
