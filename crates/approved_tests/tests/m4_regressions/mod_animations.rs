@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use kjk_anim::AnimCatalog;
 use record::{ContentRecords, parse_record_toml};
-use sim::mod_probes::Game;
+use sim::probe::mod_game::Game;
 use sim::{SimId, WorldConfig};
 use sim_core::campaign::{Request, SessionRules};
 use sim_core::interact::{InteractRequest, PairFacing, PairedMove};

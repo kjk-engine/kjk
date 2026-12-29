@@ -173,7 +173,7 @@ pub(super) fn time(ms: u64) -> String {
 }
 
 /// What is left to read of a block. Every reading is `None` at its end.
-struct Reader<'a>(&'a [u8]);
+pub struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
     fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {

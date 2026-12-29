@@ -23,8 +23,6 @@ use crate::combat::items::{self, Carried};
 use crate::combat::sheet::{DAMAGE_TYPES, Guards, Weapon};
 use crate::wire::{DecodeError, Reader, Writer};
 
-#[cfg(feature = "probes")]
-pub mod probes;
 pub mod properties;
 pub mod workshop;
 
@@ -955,7 +953,7 @@ impl Goods {
         offer.map(|offer| offer.price)
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         let has_more = !self.purses.is_empty() || !self.offers.is_empty() || !self.packs.is_empty();
         out.u32(self.gold as u32 | if has_more { HAS_MORE } else { 0 });
         out.u32(self.items.len() as u32);
@@ -1003,7 +1001,7 @@ impl Goods {
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
         let gold = input.u32()?;
         let has_more =
             gold & HAS_MORE != 0 && input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS);

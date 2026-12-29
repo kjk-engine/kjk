@@ -4,7 +4,7 @@
 use net::probes::Probes;
 use sim::action::Action;
 use sim::creation::Creation;
-use sim::player_probes::{character, classes};
+use sim::probe::character::{character, classes};
 use sim::{Level, Seat, Snapshot, persona};
 
 use super::Session;

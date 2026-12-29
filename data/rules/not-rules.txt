@@ -577,9 +577,23 @@ crates/sim/src/hooks.rs MOD_MODIFIES  # a list: the kinds of lasting effect a mo
 crates/sim/src/hooks.rs MOST_TEMPORARY_POINTS  # a bound on what a mod hook may change
 crates/sim_core/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
 crates/sim_core/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
+crates/sim/src/probe/character.rs APPEARANCE  # a probe's fixture
+crates/sim/src/probe/character.rs GRANTED  # a probe's fixture
+crates/sim/src/probe/character.rs NEEDS_PICKED  # a probe's fixture
+crates/sim/src/probe/character.rs PC_GRANTED  # a probe's fixture
+crates/sim/src/probe/character.rs PICKED  # a probe's fixture
+crates/sim/src/probe/character.rs PORTRAIT  # a probe's fixture
+crates/sim/src/probe/character.rs RECOMMENDED  # a probe's fixture
+crates/sim/src/probe/guards.rs NEUTRAL  # a probe's fixture: the faction of its guards
+crates/sim/src/probe/guards.rs SOLES  # a measure of the body, for a probe that puts it somewhere
+crates/sim/src/probe/mod_game.rs BLADE  # a probe's fixture
+crates/sim/src/probe/mod_game.rs TICK_MS  # a probe's step
+crates/sim/src/probe/star_map.rs DANTOOINE  # the check's planets.2da row
+crates/sim/src/probe/star_map.rs LIVE  # the check's live packages and their planetary.2da rows
+crates/sim/src/probe/star_map.rs STEPS  # the check's step count
+crates/sim/src/probe/star_map.rs TARIS  # the check's planets.2da row
 crates/sim/src/save.rs PACK_BEFORE_RECORDED  # a format version
 crates/sim/src/save.rs VERSION  # format version
-crates/sim/src/scaling.rs COUNTS  # a probe's cases
 crates/sim/src/script/actions.rs ACTIONS_PER_STEP  # engine guard: a queue's actions a step
 crates/sim/src/script/dialogue.rs COUNT  # wire: the answer byte's count bits
 crates/sim/src/script/dialogue.rs LEAVE  # wire: the answer byte's code
@@ -770,7 +784,6 @@ crates/sim/src/target.rs EXIT_STEP_M  # how finely a walk's look ahead is sample
 crates/sim/src/traps.rs DISARM  # KOTOR's animation id
 crates/sim/src/traps.rs RECOVER  # KOTOR's animation id
 crates/sim/src/traps.rs SET  # KOTOR's animation id
-crates/sim/src/timing.rs WARM_UP_SECONDS  # a measure: the sim time a step-time run steps untimed before its timed steps
 crates/sim/src/visuals/mod.rs SEEN_MS  # transport: how long a fleeting visual waits for every view
 crates/sim/src/walk.rs CONTACT  # derived: two bodies' widths
 crates/sim_world/src/object.rs NOMOVE  # creaturespeed.2da row: NOMOVE
@@ -783,28 +796,8 @@ crates/sim/src/world.rs SPAWN_EVERY_MS  # the placeholder world's wanderers (no 
 crates/sim/src/world.rs WALKED  # a measure: how far a step must carry a body to count as walked
 crates/sim/src/world.rs WANDER_SPEED  # the placeholder world's wanderers (no module), a test bed
 crates/sim/src/world/cheats.rs ALL  # every cheat rule, a list
-crates/sim/src/world/coop_items.rs COMPANIONS  # a probe's fixture
-crates/sim/src/world/coop_items.rs COST  # a probe's fixture
-crates/sim/src/world/coop_items.rs DROPPED  # a probe's fixture
-crates/sim/src/world/coop_items.rs START  # a probe's fixture
-crates/sim/src/world/coop_items.rs STORE  # a probe's fixture
-crates/sim/src/world/coop_items.rs TAKEN  # a probe's fixture
-crates/sim/src/world/coop_items.rs XP  # a probe's fixture
 crates/sim/src/world/falls.rs ARENA_REVIVE_MS  # the arena's playtest order's wait, no game rule
-crates/sim/src/world/feats.rs CON  # a probe's fixture
-crates/sim/src/world/feats.rs GRANTED  # a probe's fixture
-crates/sim/src/world/feats.rs HP  # a probe's fixture
-crates/sim/src/world/feats.rs HURT  # a probe's stage: the companion's hit points
-crates/sim/src/world/feats.rs MASTER_TOUGHNESS  # a probe's fixture
-crates/sim/src/world/feats.rs START  # a probe's fixture
-crates/sim/src/world/feats.rs XP  # a probe's fixture
 crates/sim_world/src/muzzle.rs SIGHTS_REACH  # a clamp on the line the own-eyes view sends, no rule a playtest tunes
-crates/sim/src/world/galaxy.rs DANTOOINE  # the check's planets.2da row
-crates/sim/src/world/galaxy.rs ENDING  # the check's movie names (a_playgoodmovie's)
-crates/sim/src/world/galaxy.rs LIVE  # the check's live packages and their planetary.2da rows
-crates/sim/src/world/galaxy.rs STEPS  # the check's step count
-crates/sim/src/world/galaxy.rs TARIS  # the check's planets.2da row
-crates/sim/src/world/galaxy.rs YAVIN  # the check's planetary.2da row
 crates/sim/src/world/harm.rs FEEDBACK_IMMUNE  # a feedbacktext.2da row
 crates/sim/src/world/harm.rs FEEDBACK_SAVED  # a feedbacktext.2da row
 crates/sim_world/src/history.rs HISTORY  # a buffer size: the ticks of poses kept (bounds the rewind)

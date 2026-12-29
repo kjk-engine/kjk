@@ -19,8 +19,8 @@ use sim::hooks::{
     CombatStepCtx, CombatTickHook, HookKey, Hooks, ModHooks, ModeCaps, SimCmdStartCastPower,
     SimModeSpec, SimV7Host, ValidatedSimCmd, cast_flags, sim_cmd,
 };
-use sim::mod_probes::Game;
 use sim::module::{ObjectData, ObjectKind, Placement, Side, Standing, relation};
+use sim::probe::mod_game::Game;
 use sim::script::factions::{FactionLedger, Running};
 use sim::script::{Library, Talent, Talents};
 use sim::{Command, Level, SimId, Snapshot, WorldConfig};
@@ -134,7 +134,7 @@ fn guard_scripts() -> Library {
 /// factions of the game are against nobody.
 fn street(level: Level, files: &[(&str, &str)]) -> Level {
     let mut data = (**level.module().expect("the ground has a module")).clone();
-    let floor = sim::party_fights_probes::ground_nav(&level);
+    let floor = sim::probe::ground_nav(&level);
     for nth in 0..3_u8 {
         let sheet = Sheet {
             faction: factions::NEUTRAL,

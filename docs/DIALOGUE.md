@@ -7,7 +7,7 @@ through the snapshot and answer with a field of their command.
 
 ## The contract with the scripts
 
-Agreed before either side builds on it (AGENT.md, "contract first").
+Agreed before either side builds on it (AGENTS.md, "contract first").
 Additions are fine; a change to anything below is reported to the other
 side.
 

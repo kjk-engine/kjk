@@ -41,9 +41,5 @@ workspace = true
 
 # `kjk trace`'s driver alone, for coverage (`docs/EQUIVALENCE.md`).
 [[example]]
-name = "airlock"
-required-features = ["probes"]
-
-[[example]]
 name = "trace"
 required-features = ["probes"]

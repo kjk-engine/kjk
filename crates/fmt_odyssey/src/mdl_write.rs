@@ -847,6 +847,22 @@ impl<'a> Writer<'a> {
         node_name: &str,
         mesh: &Mesh,
     ) -> Result<(), FormatError> {
+        // A lightsaber blade's vertices have a place of their own in the
+        // file, which is not written. They are no ordinary mesh's vertices.
+        let bare;
+        let mesh = if mesh.saber && !mesh.positions.is_empty() {
+            bare = Mesh {
+                positions: Vec::new(),
+                normals: Vec::new(),
+                uv1: Vec::new(),
+                faces: Vec::new(),
+                indices: Vec::new(),
+                ..mesh.clone()
+            };
+            &bare
+        } else {
+            mesh
+        };
         let vcount = mesh.positions.len();
         if vcount > usize::from(u16::MAX) {
             return Err(unsupported(format!(

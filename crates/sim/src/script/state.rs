@@ -394,7 +394,7 @@ pub struct State {
     pub seen_templates: BTreeSet<String>,
     /// True after decoding an older save before `seen_templates` existed so
     /// the next step with an item catalog seeds carried datapads (not saved).
-    pub(crate) seed_seen_datapads: bool,
+    pub seed_seen_datapads: bool,
     /// Whether the world is a story restore of a module the party was
     /// already in (`saves::Story::restore`) whose first step has not run
     /// yet. `GetLoadFromSaveGame` returns 1 while it is set, as both games
@@ -1224,7 +1224,7 @@ impl State {
 
     /// The locals of object `of`, each as its kind (0 for a boolean, 1 for
     /// a number), its index and its value.
-    pub(crate) fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+    pub fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
         self.locals_of_owner(crate::LocalOwnerKey::Entity(of))
     }
 
@@ -1248,7 +1248,7 @@ impl State {
         self.locals.extend(copied);
     }
 
-    pub(super) fn defer(
+    pub fn defer(
         &mut self,
         due_ms: u64,
         caller: ObjectId,
@@ -1592,7 +1592,7 @@ impl State {
         self.spell_events.get(n).copied()
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         out.u32(self.numbers.len() as u32);
         for (name, value) in &self.numbers {
             out.string(name);
@@ -1938,7 +1938,7 @@ impl State {
     }
 
     /// What `since::save::M5_SPACE_VEHICLES_SHIPS` added at the end.
-    pub(crate) fn encode_newest(&self, out: &mut Writer) {
+    pub fn encode_newest(&self, out: &mut Writer) {
         self.galaxy.generated.encode(out);
         out.u8(u8::from(self.ship_fight.is_some()));
         if let Some(fight) = &self.ship_fight {
@@ -1974,7 +1974,7 @@ impl State {
     /// `known` for a module whose catalog is `next`, leaving one whose
     /// catalog was `last`: the facts of every item in play `next` lacks,
     /// and of every upgrade fitted to one (TSL's `Item::fitted`).
-    pub(crate) fn carry_known(
+    pub fn carry_known(
         &mut self,
         last: &crate::inventory::Catalog,
         next: &crate::inventory::Catalog,
@@ -1991,7 +1991,7 @@ impl State {
         self.items.touch();
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<State, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<State, DecodeError> {
         let mut state = State::default();
         for _ in 0..input.u32()? {
             state.numbers.insert(input.string()?, input.u32()? as i32);
@@ -3363,7 +3363,7 @@ impl State {
 
     /// `amount` more gold for `holder` (less for a negative one, never
     /// under none); how much it moved.
-    pub(crate) fn add_gold(&mut self, holder: u32, amount: i32) -> i32 {
+    pub fn add_gold(&mut self, holder: u32, amount: i32) -> i32 {
         if self.has_own_purse(holder) {
             let was = self.gold_of(holder);
             let amount = was.saturating_add(amount).max(0) - was;

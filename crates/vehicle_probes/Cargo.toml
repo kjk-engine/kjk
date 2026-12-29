@@ -36,6 +36,10 @@ vehicle_builtin.workspace = true
 vehicle_handling.workspace = true
 vfs.workspace = true
 
+# The example `targets` measures the airlock of `sim_probes` too.
+[dev-dependencies]
+sim_probes.workspace = true
+
 [features]
 # The checks of vehicles that the WASM modules of mods drive (`mods`).
 mods = ["dep:mod_abi", "dep:session"]

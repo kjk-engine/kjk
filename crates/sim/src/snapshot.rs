@@ -1788,10 +1788,10 @@ pub struct Snapshot {
     /// The shots from the guns of crafts, in the order in which they were fired.
     /// It is left out of [`Snapshot::first_party_hash`] like the crafts.
     pub shots: Vec<sim_world::craft::CraftShot>,
-    pub(crate) shared: SimRng,
-    pub(crate) authority: SimRng,
+    pub shared: SimRng,
+    pub authority: SimRng,
     /// Numbers the entities the world makes.
-    pub(crate) ids: sim_world::NextId,
+    pub ids: sim_world::NextId,
     /// The next `CellId` to hand out when the party enters an unvisited
     /// module (Phase 2B.1).
     pub next_cell: u32,
@@ -4857,7 +4857,7 @@ fn encode_place_first_party(place: Option<&Place>, out: &mut Writer) {
 /// Whether the session plays with targeted blocks
 /// (`Snapshot::targeted_blocks`). A snapshot from before the flag reads it as
 /// off.
-pub(crate) fn decode_targeted(input: &mut Reader) -> Result<bool, DecodeError> {
+pub fn decode_targeted(input: &mut Reader) -> Result<bool, DecodeError> {
     if !input.since(crate::since::snapshot::FEAT_TARGETED_BLOCKS) {
         return Ok(false);
     }
@@ -5040,12 +5040,12 @@ fn decode_entities(input: &mut Reader, ids_end: u32) -> Result<Vec<EntityState>,
 }
 
 /// An entity's sheet, then its picks, action bar, and Weapon Master level.
-pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
+pub fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
     encode_sheet_as(sheet, out, crate::wire::Versions::THIS_BUILD);
 }
 
 /// `encode_sheet` as `versions` of the stored formats wrote it.
-pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
+pub fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
     sheet.encode_as(out, versions);
     let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
     let launcher =
@@ -5074,7 +5074,7 @@ const NO_MINE: u8 = u8::MAX;
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
 /// that part as empty.
-pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
+pub fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     let mut sheet = Sheet::decode(input)?;
     let with_launcher = input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05);
     if input.since(crate::since::snapshot::FEAT_CYCLE) {

@@ -44,13 +44,13 @@ pub const HOLD_MS: u64 = rules::targeting::pick::HOLD_MS;
 /// near rule's sight.
 pub const EYES: f32 = rules::targeting::pick::EYES;
 /// A creature's pick volume: a standing cylinder (metres).
-const CREATURE_RADIUS: f32 = rules::targeting::volumes::CREATURE_RADIUS;
-const CREATURE_HEIGHT: f32 = rules::targeting::volumes::CREATURE_HEIGHT;
+pub const CREATURE_RADIUS: f32 = rules::targeting::volumes::CREATURE_RADIUS;
+pub const CREATURE_HEIGHT: f32 = rules::targeting::volumes::CREATURE_HEIGHT;
 /// A placeable's, or a door's when the trace misses its brushes.
-pub(crate) const PLACEABLE_RADIUS: f32 = rules::targeting::volumes::PLACEABLE_RADIUS;
-pub(crate) const PLACEABLE_HEIGHT: f32 = rules::targeting::volumes::PLACEABLE_HEIGHT;
-pub(crate) const DOOR_RADIUS: f32 = rules::targeting::volumes::DOOR_RADIUS;
-pub(crate) const DOOR_HEIGHT: f32 = rules::targeting::volumes::DOOR_HEIGHT;
+pub const PLACEABLE_RADIUS: f32 = rules::targeting::volumes::PLACEABLE_RADIUS;
+pub const PLACEABLE_HEIGHT: f32 = rules::targeting::volumes::PLACEABLE_HEIGHT;
+pub const DOOR_RADIUS: f32 = rules::targeting::volumes::DOOR_RADIUS;
+pub const DOOR_HEIGHT: f32 = rules::targeting::volumes::DOOR_HEIGHT;
 /// A downed body's: lying on the floor.
 const BODY_RADIUS: f32 = rules::targeting::volumes::BODY_RADIUS;
 const BODY_HEIGHT: f32 = rules::targeting::volumes::BODY_HEIGHT;
@@ -220,7 +220,7 @@ impl Candidate {
             .map_or(own, |drawn| own.fmin(drawn.flat_distance(feet)))
     }
 
-    fn middle(&self) -> Vec3 {
+    pub fn middle(&self) -> Vec3 {
         self.up(0.5)
     }
 
@@ -426,7 +426,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
 /// their consoles, 1.1 to 1.7 m up) from the floor up past it; one over
 /// no floor (in a wall's alcove) about where it hangs. Its height and
 /// the volume's as they are with no navigation mesh to tell.
-fn hung(level: &Level, at: Vec3, height: f32) -> (f32, f32) {
+pub fn hung(level: &Level, at: Vec3, height: f32) -> (f32, f32) {
     let Some(nav) = level.nav() else {
         return (at[2], height);
     };
@@ -1922,8 +1922,3 @@ impl Hold {
         self.target
     }
 }
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::{action_point_probes, cage_probes, drawn_probes, probes};

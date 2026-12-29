@@ -594,7 +594,7 @@ pub(crate) fn immune_effect(c: &Character, immunity: u8, now: u64) -> bool {
 /// and item spells it knows by row, and a row its kind of power can be read
 /// for (`choose::kind_of`) that casts by its impact script alone
 /// (`force::scripted`) or that a mod gave a shape (`force::Shapes`).
-pub(crate) fn chooser_casts(library: &Library, row: u16) -> bool {
+pub fn chooser_casts(library: &Library, row: u16) -> bool {
     use crate::combat::{choose, force, items, spells};
     let shaped = library.shapes().of_row(row).is_some();
     spells::kind_of_row(row).is_some()
@@ -836,7 +836,7 @@ pub const CONVERSATION_RANGE: f32 = rules::scripts::talk::CONVERSATION_RANGE;
 /// How near `ActionMoveToLocation` comes to its place (metres): it takes
 /// no range; `ActionMoveToObject`'s default `fRange`.
 #[allow(dead_code)]
-pub(crate) const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
+pub const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
 /// The looping `ANIMATION_…` constants (the low range) a negative duration
 /// plays at once, outside the queue, until something else plays: each
 /// executable's own range, TSL's the longer (its chair sits, meditations
@@ -6280,7 +6280,7 @@ impl Engine<'_> {
 }
 
 /// The distance between two points (metres).
-pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
@@ -6309,7 +6309,7 @@ fn attack_feat(feat: u16, tsl: bool) -> bool {
         || (tsl && feat == feats::SHIELD_BREAKER)
 }
 
-pub(crate) fn inserted(destination: &str, string: &str, position: i32) -> String {
+pub fn inserted(destination: &str, string: &str, position: i32) -> String {
     let chars: Vec<char> = destination.chars().collect();
     match usize::try_from(position) {
         Ok(at) if at < chars.len() && !string.is_empty() => {
@@ -6330,7 +6330,7 @@ pub(crate) fn inserted(destination: &str, string: &str, position: i32) -> String
 /// and an exponent, or `inf`/`infinity`/`nan` (any case); 0 when nothing
 /// reads. [Hexadecimal floats, which `atof` reads too, read as their
 /// leading 0.]
-pub(crate) fn leading_float(text: &str) -> f32 {
+pub fn leading_float(text: &str) -> f32 {
     let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let (negative, body) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),

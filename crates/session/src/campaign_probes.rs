@@ -1,6 +1,6 @@
 //! Checks of what the mods of a profile do with a campaign, in a running world without an
 //! installed game: campaign tables, trades, the clock, encounters, systems, prices, and the
-//! rules of a session. The native half of the same parts has its checks in `sim::mod_probes`.
+//! rules of a session. The native half of the same parts has its checks in `sim_probes::mod_probes`.
 //!
 //! The mods are folders that the checks write, and the sample Dynamic Economy.
 
@@ -12,7 +12,7 @@ use mod_abi::campaign::FUEL_ROW;
 use mod_abi::interop::FUEL_CALL;
 use sim::action::Action;
 use sim::inventory::PARTY;
-use sim::mod_probes::Game;
+use sim::probe::mod_game::Game;
 use sim::probe::{Checks, check};
 use sim_core::SimId;
 use sim_core::campaign::Owner;

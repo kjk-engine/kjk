@@ -104,7 +104,7 @@ const RESTRICTED_BUTTONS: u16 = buttons::ATTACK
 
 /// "You cannot equip or use any items while wearing an enviro-suit.": both
 /// games' line for an action the player restrict mode refuses.
-pub(crate) const SUITED: u32 = 42346;
+pub const SUITED: u32 = 42346;
 
 /// The player restrict mode: what the games' envirosuit and space suit
 /// sections set on entering (K1's Manaan sea floor and Leviathan space walk,
@@ -2053,8 +2053,12 @@ pub(super) fn move_actors(
         // A body its walk carries on plays its walk or run: KOTOR's movement
         // replaces what a script or a line played on it, as reone's creature
         // takes its move clip and plays no other while it moves. A death's
-        // clip and a scene's blow play on.
+        // clip and a scene's blow play on. A body that only slides to a stop,
+        // or that something pushes, does not walk: Darth Malak kneels while
+        // his last run still carries him on.
+        let walks = routed || command.forward != 0 || command.right != 0;
         if fighting.0.alive()
+            && walks
             && math::flat_distance(before, player.0.origin) > WALKED
             && fighting.0.acting.is_some_and(|acting| {
                 acting.playing(clock.time_ms)
@@ -2360,7 +2364,7 @@ pub(super) fn move_actors(
 /// The bodies a move meets (`clear_of`): those given less the living ones
 /// the mover already stands inside, and those ones' centres (units, seen
 /// from above) with their entities.
-pub(crate) struct Inside<'b> {
+pub struct Inside<'b> {
     pub bodies: std::borrow::Cow<'b, [Body]>,
     centres: Vec<([f32; 2], u32)>,
 }
@@ -2376,7 +2380,7 @@ pub(super) use sim_world::round_of;
 /// walk not yet cleared, opened it, and its scene, kept for a party
 /// member's opening (`k_pend_room5_02`: IsObjectPartyMember of
 /// GetLastOpenedBy), never played.
-pub(crate) fn opens_doors(fighter: &crate::combat::Fighter) -> bool {
+pub fn opens_doors(fighter: &crate::combat::Fighter) -> bool {
     fighter.mind.walker.is_some() && fighter.alive()
 }
 
@@ -2387,7 +2391,7 @@ pub(crate) fn opens_doors(fighter: &crate::combat::Fighter) -> bool {
 /// from walking further in. Whichever of two overlapping bodies moves, it
 /// meets the other alike. Bodies overlap as they meet, round across, as
 /// KOTOR's creatures keep their personal space round them.
-pub(crate) fn clear_of<'b>(mine: &Body, bodies: &'b [Body]) -> Inside<'b> {
+pub fn clear_of<'b>(mine: &Body, bodies: &'b [Body]) -> Inside<'b> {
     let (centre, reach) = round_of(mine);
     let overlap_centre = |other: &Body| -> Option<[f32; 2]> {
         if other.contents != Contents::BODY
@@ -2439,7 +2443,7 @@ const TOUCH: f32 = 2.0 * collision::CONTACT_GAP;
 /// The box `clear_of` weighs a body by: a seat's player's grown across by
 /// `TOUCH`, so a body it touches counts as one it stands inside; a
 /// creature's as it is.
-pub(crate) fn met_as(mine: &Body, seated: bool) -> Body {
+pub fn met_as(mine: &Body, seated: bool) -> Body {
     let mut grown = *mine;
     if seated {
         for axis in 0..2 {
@@ -2475,7 +2479,7 @@ impl Inside<'_> {
     /// spaces leave a body's width. Taken back whole, a player pressed
     /// between a wall and a body it overlapped (Freyyr, come up to talk
     /// there) never got out: every way its walk tried led nearer him.
-    pub(crate) fn hold_off(
+    pub fn hold_off(
         &self,
         before: [f32; 3],
         ps: &mut MotionState,
@@ -2549,7 +2553,7 @@ impl Inside<'_> {
 /// step must still keep the body's waist out of the level's walls
 /// (`ground_nav::waist_passes`), as KOTOR's walker never leaves its
 /// walkmesh.
-pub(crate) fn slides_clear(
+pub fn slides_clear(
     world: &dyn CollisionWorld,
     bodies: &[Body],
     own: u32,
@@ -2573,7 +2577,7 @@ pub(crate) fn slides_clear(
 /// wall; buried there, every move out was taken back (Kashyyyk's Upper
 /// Shadowlands, the player between two tach in the pass to the repulsor
 /// field).
-pub(crate) fn standing_clear(
+pub fn standing_clear(
     world: &dyn CollisionWorld,
     from: [f32; 3],
     to: [f32; 3],
@@ -2602,7 +2606,7 @@ pub(crate) fn standing_clear(
 /// walkmesh's height on every update and test no drawn geometry. Without
 /// one, a point a body high is free over a walkable floor within a step
 /// below.
-pub(crate) fn tucked(
+pub fn tucked(
     world: &dyn CollisionWorld,
     nav: Option<&collision::nav::NavMesh>,
     origin: [f32; 3],

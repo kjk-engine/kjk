@@ -1733,7 +1733,7 @@ pub(crate) fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState 
 /// How far down from a spot the floor is looked for (units), and how far
 /// apart the players stand.
 const FLOOR_BELOW: f32 = 64.0;
-pub(crate) const APART: f32 = 36.0;
+pub const APART: f32 = 36.0;
 /// Rings of candidate spots around the arrival: this many, this far apart
 /// (metres).
 pub(crate) const RINGS: usize = 8;
@@ -1846,7 +1846,7 @@ fn at_spot(spot: &Spot, count: usize) -> Vec<[f32; 3]> {
 /// its rings' reach (metres), whether a ring's place needs a straight
 /// walk on the walkmesh back to the mark, and what must fit there.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Reach {
+pub struct Reach {
     metres: f32,
     walks_back: bool,
     fit: Fit,
@@ -1866,7 +1866,7 @@ enum Fit {
 
 /// A script's jump, a GIT creature's or a script-made one's place, with
 /// the walk back.
-pub(crate) const JUMP: Reach = Reach {
+pub const JUMP: Reach = Reach {
     metres: rules::scripts::jumps::SEARCH_M,
     walks_back: true,
     fit: Fit::Column,
@@ -1882,7 +1882,7 @@ pub(crate) const ARENA: Reach = Reach {
 /// (the elevator into Gadon's room in Taris's hidden Bek base) put a
 /// companion's box half inside the shut door, and the push out of it sent
 /// the companion back into the elevator.
-pub(crate) const PARTY: Reach = Reach {
+pub const PARTY: Reach = Reach {
     metres: rules::scripts::jumps::PARTY_M,
     walks_back: false,
     fit: Fit::WholeBodyOverSteps,
@@ -2053,7 +2053,7 @@ pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
 /// step over the floor, so the drawn ground's bumps do not keep a body from
 /// the open ground it stands on. When no place is
 /// free, there is no jump, and the jumper stays where it is.
-pub(crate) fn jump_place(
+pub fn jump_place(
     level: &Level,
     world: &dyn CollisionWorld,
     to: [f32; 3],
@@ -2518,7 +2518,7 @@ impl fmt::Display for Mismatch {
 /// `Mismatch::Voices` and `Mismatch::Text` identify voice length and
 /// `dialog.tlk` differences.
 #[cfg(feature = "probes")]
-pub(crate) fn same_scripts(
+pub fn same_scripts(
     module: &str,
     host: Option<LibraryDigests>,
     here: Option<LibraryDigests>,

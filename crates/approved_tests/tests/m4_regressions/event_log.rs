@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sim::event_log::{LogActor, LogEntry, LogFilter, LogPayload};
 use sim::hooks::{Hooks, ModHooks};
-use sim::mod_probes::Game;
+use sim::probe::mod_game::Game;
 use sim::{
     CellId, Command, Level, Recorder, Recording, Seat, SimId, SnapshotHash, StepReason, TickInput,
     Universe, UniverseRecording, WorldConfig,

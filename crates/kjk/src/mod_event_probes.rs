@@ -9,8 +9,8 @@
 //!
 //! The checks are `session::interop_probes`, `session::campaign_probes`,
 //! `session::faction_probes`, `session::interact_probes`, `session::screen_probes`,
-//! `session::takedown_probes`, `session::throng_probes`, `sim::mod_probes`,
-//! `sim::interact_probes`, `sim::screen_probes` and `vehicle_probes::mods`. They need the WASM
+//! `session::takedown_probes`, `session::throng_probes`, `sim_probes::mod_probes`,
+//! `sim_probes::interact_probes`, `sim_probes::screen_probes` and `vehicle_probes::mods`. They need the WASM
 //! modules of the samples `bounty-prices`, `dynamic-economy`, `faction-ledger`,
 //! `stealth-takedown`, `podracer`, `cloak` and `customs` and the test guests `relay`, `broker`, `arbiter`, `warden`, `usher`,
 //! `throng`, `painter`, `mechanic`, `spotter` and `crowd` (`crates/wasm_host/guests`). This file builds
@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use session::interop_probes::Modules;
 use sim::action::Action;
-use sim::mod_probes::Game;
+use sim::probe::mod_game::Game;
 use sim::probe::{Checks, check};
 
 use crate::cli_mod::{ModTemplate, OutputFormat, exec_check, exec_new};
@@ -162,8 +162,8 @@ pub fn vehicles() -> Checks {
 
 /// The checks with mods of native code come first.
 pub fn campaigns() -> Checks {
-    let mut checks = sim::mod_probes::probes();
-    checks.extend(sim::guest_probes::probes());
+    let mut checks = ::sim_probes::mod_probes::probes();
+    checks.extend(::sim_probes::guest_probes::probes());
     checks.extend(with_modules(session::campaign_probes::probes));
     checks.push(("the template of a script", script_template()));
     checks.push(("the template of a system", system_template()));
@@ -180,14 +180,14 @@ pub fn fifty() -> Checks {
 
 /// The checks with a mod of native code come first.
 pub fn screens() -> Checks {
-    let mut checks = sim::screen_probes::probes();
+    let mut checks = ::sim_probes::screen_probes::probes();
     checks.extend(with_modules(session::screen_probes::probes));
     checks
 }
 
 /// The checks with a mod of native code come first.
 pub fn interactions() -> Checks {
-    let mut checks = sim::interact_probes::probes();
+    let mut checks = ::sim_probes::interact_probes::probes();
     checks.extend(with_modules(session::interact_probes::probes));
     checks.extend(takedowns());
     checks

@@ -3191,7 +3191,7 @@ pub fn exec_bench(
         mod_id = Some(manifest.id);
     }
 
-    let (level, start) = sim::timing::crowd(actors, false, 0);
+    let (level, start) = ::sim_probes::timing::crowd(actors, false, 0);
     let rules_arc = std::sync::Arc::new(rules);
     let make_world = || {
         sim::SimWorld::from_snapshot_with_rules(
@@ -3202,12 +3202,12 @@ pub fn exec_bench(
         .expect("bench world")
     };
     let no_input = |_tick: u64| sim::TickInput::default();
-    let scene = sim::timing::Scene {
+    let scene = ::sim_probes::timing::Scene {
         level: &level,
         start: &start,
         world: &make_world,
         rate: sim::TickRate::default(),
-        input: sim::timing::Input::ByTick(&no_input),
+        input: ::sim_probes::timing::Input::ByTick(&no_input),
         ticks,
         rewind,
     };
@@ -3219,18 +3219,18 @@ pub fn exec_bench(
             .map(sim::hooks::ModHooks::hooks)
             .unwrap_or_else(sim::hooks::Hooks::default)
     };
-    let mut cases = vec![sim::timing::Case {
+    let mut cases = vec![::sim_probes::timing::Case {
         name: "baseline",
         hooks: &baseline_hooks,
     }];
     let mod_case_label = mod_id.clone().unwrap_or_else(|| "mod".to_string());
     if mod_hooks.is_some() {
-        cases.push(sim::timing::Case {
+        cases.push(::sim_probes::timing::Case {
             name: &mod_case_label,
             hooks: &modded_hooks,
         });
     }
-    let timed = sim::timing::time(&scene, &cases, runs);
+    let timed = ::sim_probes::timing::time(&scene, &cases, runs);
 
     let mut sections = serde_json::Map::new();
     let sim_cases: Vec<serde_json::Value> = timed
@@ -3276,8 +3276,8 @@ pub fn exec_bench(
         .to_string(),
         OutputFormat::Text => {
             let mut text = String::new();
-            text.push_str(&sim::timing::header(rewind));
-            text.push_str(&sim::timing::rows(actors as usize, &timed));
+            text.push_str(&::sim_probes::timing::header(rewind));
+            text.push_str(&::sim_probes::timing::rows(actors as usize, &timed));
             if let Some(vs) = &view_stats {
                 text.push_str(&format!(
                     "\nview_wasm ({} frames): p50={:.1} us  p95={:.1} us  avg_fuel={:.0}\n",
@@ -3290,7 +3290,7 @@ pub fn exec_bench(
     (ExitCode::SUCCESS, out)
 }
 
-/// Fallback when built without the `probes` feature (`sim::timing` is absent).
+/// Fallback when built without the `probes` feature (`::sim_probes::timing` is absent).
 #[cfg(not(feature = "probes"))]
 pub fn exec_bench(
     _path: Option<&Path>,

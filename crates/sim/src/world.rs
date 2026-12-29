@@ -43,25 +43,11 @@ use crate::motion::{self, AnimTable, MotionState};
 use crate::rng::SimRng;
 use crate::walk;
 pub mod arena;
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod arena_probes;
 mod bars;
 pub mod charting;
 pub mod cheats;
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod cheats_probes;
 mod component_kinds;
 pub mod containers;
-#[cfg(feature = "probes")]
-pub mod coop_items;
 pub mod coop_talk;
 mod craft_around;
 pub(crate) mod craft_charts;
@@ -104,13 +90,7 @@ pub mod drivers;
 pub mod event_log;
 use crate::script::dialogue::Told;
 use crate::script::effects::Hold;
-#[cfg(feature = "probes")]
-pub mod destroy_probes;
 pub mod falls;
-#[cfg(feature = "probes")]
-pub mod feats;
-#[cfg(feature = "probes")]
-pub mod galaxy;
 mod history;
 pub mod item_uses;
 pub mod locks;
@@ -119,173 +99,57 @@ mod paces;
 pub mod remote;
 pub mod uses;
 pub use history::REWIND_MS;
-pub(crate) mod covert;
-mod minds;
-#[cfg(feature = "probes")]
-pub use minds::{battle_ring_probes, probes as minds_probes, tactic_probes};
-#[cfg(feature = "probes")]
-pub mod academy_surrender_probes;
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod aim_probes;
-#[cfg(feature = "probes")]
-pub mod armour_force_probes;
-#[cfg(feature = "probes")]
-pub mod arrival_probes;
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod bloom_shot_probes;
-#[cfg(feature = "probes")]
-pub mod bulk_probes;
-#[cfg(feature = "probes")]
-pub mod choice_probes;
-#[cfg(feature = "probes")]
-pub mod companion_talent_probes;
-#[cfg(feature = "probes")]
-pub mod effects_probes;
-#[cfg(feature = "probes")]
-pub mod enemy_choice_probes;
-#[cfg(feature = "probes")]
-pub mod feat_choice_probes;
-#[cfg(feature = "probes")]
-pub mod floor_probes;
-#[cfg(feature = "probes")]
-pub mod force_points_probes;
-#[cfg(feature = "probes")]
-pub mod force_probes;
-#[cfg(feature = "probes")]
-pub mod held_probes;
-#[cfg(feature = "probes")]
-pub mod hold_probes;
+pub mod covert;
 mod host_orders;
-#[cfg(feature = "probes")]
-pub mod medpac_hit_probes;
+pub mod minds;
 mod minigame;
 mod mod_actors;
 mod mod_calls;
 pub(crate) mod mod_campaign;
 pub use mod_campaign::MOST_SKIP_S;
-#[cfg(feature = "probes")]
-pub mod guest_probes;
-#[cfg(feature = "probes")]
-pub mod interact_probes;
 pub(crate) mod mod_factions;
-pub(crate) mod mod_interact;
+pub mod mod_interact;
 mod mod_prices;
-#[cfg(feature = "probes")]
-pub mod mod_probes;
 mod mod_screens;
 mod mod_sync;
 pub(crate) mod mod_systems;
-#[cfg(feature = "probes")]
-pub mod own_item_probes;
-#[cfg(feature = "probes")]
-pub mod pace_probes;
-#[cfg(feature = "probes")]
-pub mod pair_probes;
 pub mod party;
-#[cfg(feature = "probes")]
-pub mod party_fights_probes;
-#[cfg(feature = "probes")]
-pub mod persuade_roll_probes;
-#[cfg(feature = "probes")]
-pub mod picks_probes;
-#[cfg(feature = "probes")]
-pub mod player_probes;
-#[cfg(feature = "probes")]
-pub mod power_cycle_probes;
-#[cfg(feature = "probes")]
-pub mod power_rows_probes;
 mod powers;
-#[cfg(feature = "probes")]
-pub mod presentation_probes;
-#[cfg(feature = "probes")]
-pub mod regen_probes;
 pub mod remains;
-#[cfg(feature = "probes")]
-pub mod reputation_probes;
-#[cfg(feature = "probes")]
-pub mod routine_probes;
-#[cfg(feature = "probes")]
-pub mod rows_by_label_probes;
-mod scene;
-#[cfg(feature = "probes")]
-pub mod scream_probes;
-#[cfg(feature = "probes")]
-pub mod screen_probes;
+pub mod scene;
 pub(crate) mod ship_fight;
-#[cfg(feature = "probes")]
-pub mod speaker_probes;
-#[cfg(feature = "probes")]
-pub mod special_choice_probes;
-pub(crate) mod stances;
-#[cfg(feature = "probes")]
-pub mod talk_end_probes;
-#[cfg(feature = "probes")]
-pub mod tsl_probes;
-#[cfg(feature = "probes")]
-pub mod weapon_set_probes;
-#[cfg(feature = "probes")]
-pub mod workshop_probes;
+pub mod stances;
 use scene::HeldExt as _;
-#[cfg(feature = "probes")]
-pub use scene::probes as scene_probes;
 pub(crate) use scene::seat_bodies;
-pub(crate) mod scripts;
+pub mod scripts;
 pub use scripts::HEARTBEAT_MS;
-#[cfg(feature = "probes")]
-pub mod spawner_probes;
 mod spawners;
 pub mod strikes;
 pub mod switch;
-pub(crate) mod traps;
+pub mod traps;
 
 // The world's own parts, each a file of its own so parallel changes meet
 // less, their names taken here as they were before the split.
-#[cfg(feature = "probes")]
-pub mod cantina_probes;
-#[cfg(feature = "probes")]
-pub mod doorway_probes;
-#[cfg(feature = "probes")]
-pub mod facing_probes;
 pub mod grapples;
 pub mod ground_nav;
-mod harm;
+pub mod harm;
 mod interaction;
-#[cfg(feature = "probes")]
-pub mod jam_probes;
-mod jams;
-#[cfg(feature = "probes")]
-pub mod made_waypoint_probes;
+pub mod jams;
 use jams::Jams;
-mod level;
+pub mod level;
 pub(crate) mod modes;
-mod movement;
+pub mod movement;
 mod rewind;
 pub use rewind::RewindPoint;
 
-#[cfg(feature = "probes")]
-pub mod push_probes;
 mod shut_in;
 pub(crate) mod sim_v7;
-mod slide;
+pub mod slide;
 mod stages;
-pub(crate) mod state;
-#[cfg(feature = "probes")]
-pub mod step_down_probes;
-#[cfg(feature = "probes")]
-pub mod tucked_probes;
+pub mod state;
 pub use ground_nav::{CombatExchange, CombatExchangeKind, WeaponGripStyle};
 pub use modes::{ActiveSimModes, LocomotionMode, PendingModeSwitch};
-pub(crate) use movement::*;
-#[cfg(feature = "probes")]
-pub(crate) use sim_world::saber::parries_held;
+pub use movement::*;
 
 /// Computes predicted client-side blade sweep cuts against `bodies` for contact sparks.
 pub fn seen_cuts(
@@ -463,13 +327,13 @@ use sim_world::mod_state::{DamageTaken, InCombat, SeatsHeld};
 pub(crate) struct CheatState(pub(crate) cheats::Cheats);
 
 #[derive(Resource, Default, Clone)]
-struct Inputs(TickInput);
+pub struct Inputs(pub TickInput);
 
 /// The conversations as everyone sees them (`Snapshot::talk`): the
 /// authority's scripts write it, a snapshot restores it, and a player held
 /// in one stands still (`hold_talkers`) wherever the step runs.
 #[derive(Resource, Default)]
-struct Talking(Told);
+pub struct Talking(pub Told);
 
 /// What players see of the items in play (`Snapshot::goods`): the
 /// authority's scripts gather it, a snapshot restores it.
@@ -492,20 +356,20 @@ struct Tabled(Vec<crate::pazaak::Match>);
 pub(crate) struct Personas(pub std::sync::Arc<Vec<crate::persona::Persona>>);
 
 #[derive(Resource)]
-struct Static(Level);
+pub struct Static(pub Level);
 
 /// The module the world is in, the transition asked for, the modules left.
 #[derive(Resource)]
-pub(crate) struct Module {
+pub struct Module {
     pub(crate) place: Option<Place>,
     pub(crate) pending: Option<Transition>,
     pub(crate) stash: Stash,
     /// The area's sound as scripts set it (`snapshot::AreaSound`).
     pub(crate) sound: crate::snapshot::AreaSound,
     /// The screen's fade as scripts set it (`snapshot::Fade`).
-    pub(crate) fade: Option<crate::snapshot::Fade>,
+    pub fade: Option<crate::snapshot::Fade>,
     /// The engine's fade in at the module's beginning.
-    pub(crate) world_fade_in: crate::snapshot::WorldFadeIn,
+    pub world_fade_in: crate::snapshot::WorldFadeIn,
     /// The video effect scripts enabled (`Snapshot::video_effect`).
     pub(crate) video_effect: Option<u16>,
     /// Every object of the area, by number: its placements and what play
@@ -761,7 +625,7 @@ fn sides_of<'a>(
 }
 
 #[cfg(feature = "probes")]
-pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
+pub fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
     let level = world.resource::<Static>().0.clone();
     let mut actors = world.query::<(
         &Id,
@@ -1002,7 +866,7 @@ type RestoreRow = (
 
 pub struct SimWorld {
     pub(crate) cell_id: crate::CellId,
-    pub(crate) world: World,
+    pub world: World,
     schedule: Schedule,
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
@@ -1897,10 +1761,7 @@ pub fn lent(party: &crate::script::party::Party) -> Option<SimId> {
 /// body holding the first seat's avatar (`seat_0`: its character, or the
 /// one it is switched to): that one and the body it acts through
 /// (`acting_body`).
-pub(crate) fn host_bodies(
-    seat_0: Option<SimId>,
-    lent: Option<SimId>,
-) -> [script_ncs::vm::ObjectId; 2] {
+pub fn host_bodies(seat_0: Option<SimId>, lent: Option<SimId>) -> [script_ncs::vm::ObjectId; 2] {
     use script_ncs::vm::ObjectId;
     seat_0.map_or([ObjectId::INVALID; 2], |pc| {
         let acting = acting_body(LEADER_SEAT, pc, lent);
@@ -1914,7 +1775,7 @@ pub(crate) fn host_bodies(
 /// party member a guest drives its mind's while that is steered
 /// (`Mind::steered`, carried by the snapshot: predicting, its last, as a
 /// creature's); the dead and the stunned press nothing.
-fn command_for(
+pub fn command_for(
     inputs: &TickInput,
     avatar: Option<&Avatar>,
     player: &MotionState,
@@ -1940,7 +1801,12 @@ fn command_for(
 /// ground. `sheet` is the body's sheet, as `firing::aims` reads it, or none
 /// for a creature, which never aims.
 #[cfg(feature = "probes")]
-fn slowed_to_aim(command: Command, fighter: &Fighter, sheet: Option<&Sheet>, now: u64) -> Command {
+pub fn slowed_to_aim(
+    command: Command,
+    fighter: &Fighter,
+    sheet: Option<&Sheet>,
+    now: u64,
+) -> Command {
     slowed_to_aim_with_rules(command, fighter, sheet, now, &rules::DEFAULTS)
 }
 

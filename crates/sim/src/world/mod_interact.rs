@@ -705,7 +705,7 @@ pub(super) fn actor_state(world: &World, who: SimId) -> Option<ActorState> {
 }
 
 /// What holds a character, and whether it is unconscious.
-pub(super) fn hold_of(world: &World, who: SimId) -> Option<Hold> {
+pub fn hold_of(world: &World, who: SimId) -> Option<Hold> {
     let entity = entity_of(world, who)?;
     let fighter = &world.get::<Fighting>(entity)?.0;
     let now = world.resource::<Clock>().time_ms;

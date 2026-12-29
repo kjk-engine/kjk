@@ -155,13 +155,13 @@ fn note_replan() {}
 
 /// Clears the thread's `NavMesh` search counter before stepping a mover.
 #[cfg(feature = "probes")]
-pub(crate) fn reset_replans() {
+pub fn reset_replans() {
     REPLAN_COUNT.with(|count| count.set(0));
 }
 
 /// Reads and clears the `NavMesh` searches executed since `reset_replans`.
 #[cfg(feature = "probes")]
-pub(crate) fn take_replans() -> u16 {
+pub fn take_replans() -> u16 {
     REPLAN_COUNT.with(|count| count.replace(0))
 }
 
@@ -1669,7 +1669,7 @@ pub fn frontier(
 /// docks, and a corner there, stepped off the mesh's edge, held the walk
 /// west against a lamp post on the wall's foot.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-pub(crate) fn clear(level: &Level, corner: Vec3) -> Vec3 {
+pub fn clear(level: &Level, corner: Vec3) -> Vec3 {
     clear_with_rules(level, corner, &rules::DEFAULTS)
 }
 

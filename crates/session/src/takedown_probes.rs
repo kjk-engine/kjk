@@ -9,7 +9,7 @@ use mod_abi::view::{ViewEntity, entity_flags};
 use sim::action::Action;
 use sim::combat::Sheet;
 use sim::combat::sheet::{flags, skills};
-use sim::interact_probes::{Post, Stage};
+use sim::probe::guards::{Post, Stage};
 use sim::probe::{Checks, check};
 use sim::{Command, Level, WorldConfig, buttons};
 use sim_core::SimId;

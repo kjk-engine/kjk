@@ -669,7 +669,7 @@ fn the_reticle_point_follows_kotors_nodes() {
 #[test]
 fn a_container_opens_in_combat() {
     approved_tests::init_stage_plugins();
-    let checks = sim::containers::probes();
+    let checks = sim_probes::containers::probes();
     let (_, result) = (checks.iter())
         .find(|(name, _)| *name == "opens_in_combat")
         .expect("the container probes have the case opens_in_combat");

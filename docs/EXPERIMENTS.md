@@ -61,7 +61,7 @@ A character walks through an airlock 1,000 times while the ship turns at 110 deg
 and flies at 10, 300 and 3,000 m/s.
 
 ```sh
-cargo run --release -p sim --features probes --example airlock
+cargo run --release -p sim_probes --example airlock
 cargo run --release -p space_lab
 ```
 

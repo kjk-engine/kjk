@@ -1033,7 +1033,7 @@ that changes any of them therefore runs the WASM tests there. The same
 workflow also runs the checks of events, values and services
 (`session::interop_probes`) with the two bounty samples and the guest
 `relay`, and the checks of tables, systems, trades and prices
-(`session::campaign_probes`, `sim::mod_probes`) with the sample Dynamic Economy
+(`session::campaign_probes`, `sim_probes::mod_probes`) with the sample Dynamic Economy
 and the guest `broker`. It compares what they say and the hashes of the runs. The `ci`
 workflow runs the non-WASM tests (`phase2a3_mod_abi_layout`,
 `phase3_handshake`, `phase3_net_notices`, `phase3_ui_data_bus`, and

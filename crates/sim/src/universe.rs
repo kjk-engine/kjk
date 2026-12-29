@@ -631,11 +631,7 @@ impl Universe {
 
     /// Puts `wanted` in the place of all portals that `replaces` names. A portal
     /// that is wanted again stays as it is.
-    pub(crate) fn replace_portals(
-        &mut self,
-        mut wanted: Vec<Portal>,
-        replaces: impl Fn(&Portal) -> bool,
-    ) {
+    pub fn replace_portals(&mut self, mut wanted: Vec<Portal>, replaces: impl Fn(&Portal) -> bool) {
         wanted.sort_by_key(|portal| portal.spec.id);
         let same = |(old, new): (&Portal, &Portal)| old.spec == new.spec && old.rest == new.rest;
         let had = || self.portals.iter().filter(|portal| replaces(portal));
@@ -1272,7 +1268,7 @@ impl Universe {
 
     /// Activates the cell, whatever the most active cells are. Only a cell that is gone
     /// before the next tick can be one too many.
-    pub(crate) fn bring_up(
+    pub fn bring_up(
         &mut self,
         cell_id: CellId,
         frame: CellFrame,
@@ -2674,7 +2670,7 @@ impl Universe {
     /// What a tick of `seconds` does with the frames of the cells, and the search for those
     /// who go through a doorway. A measurement calls it without the rest of the tick.
     #[cfg(feature = "probes")]
-    pub(crate) fn frame_work(&mut self, seconds: f32) {
+    pub fn frame_work(&mut self, seconds: f32) {
         let movements = anchor::movements(&self.frames, &mut self.cells);
         self.follow_anchors();
         anchor::note_forces(&mut self.frames, &mut self.cells, &movements, seconds);

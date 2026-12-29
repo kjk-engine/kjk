@@ -6684,8 +6684,8 @@ fn actor_catalog(member: &Member) -> crate::odyssey_anim::OdysseyClipCatalog {
         Look::Ja => return crate::odyssey_anim::OdysseyClipCatalog::default(),
     };
     let mut catalog = crate::odyssey_anim::OdysseyClipCatalog::default();
-    for &(row, ref clip) in acted {
-        catalog.insert_row(row, clip.clip().name.as_str());
+    for &(animation, ref clip) in acted {
+        catalog.insert_animation(animation, clip.clip().name.as_str());
     }
     catalog
 }
@@ -9983,9 +9983,6 @@ fn place<T: Transforms>(
     // Guns in hand or on their way to or from the holsters (`draw_anim`)
     // keep the arms the pose's.
     let readying = drawn.is_some_and(|drawn| drawn.in_hand || drawn.stow > 0.0);
-    // An item's use (`sim::combat::items::clips`) plays over a drawn
-    // weapon too: a shield's band is switched on in the middle of a fight.
-    let using = at.fighter.as_ref().is_some_and(|f| f.pack.using.is_some());
     // The vehicle moves a character in a seat, not its own legs.
     let moving = riding.is_none() && (x * x + y * y).sqrt() >= STILL_SPEED;
     let acting = at
@@ -9998,14 +9995,12 @@ fn place<T: Transforms>(
     };
     // A speaker talks standing (`acting::or_talk`); a character has none.
     let talk = talking.filter(|_| !moving && at.alive && at.fighter.is_some());
-    // One that hides the equipped items (Security, a mine's) puts the gun
-    // away as it begins: the gun going does not break it off.
-    let hiding = acting.is_some_and(|acting| acting::hides_items(&acting, ms));
     let still = held.is_some()
         || riding.is_some() && at.alive
-        || (x * x + y * y).sqrt() < STILL_SPEED
-            && at.alive
-            && (hiding || using || !armed && !readying);
+        || at
+            .fighter
+            .as_ref()
+            .is_none_or(|f| acting::undisturbed(f, acting.as_ref(), moving, ms));
     if let Some(playing) = &mut body.playing {
         playing.clear();
     }

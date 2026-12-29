@@ -37,6 +37,8 @@ kjk_anim = { workspace = true, optional = true }
 [dev-dependencies]
 # The combat of the checks in `examples/interop.rs`.
 combat_builtin = { workspace = true, features = ["combat-action", "combat-rtwp"] }
+# The checks of the same parts with mods of native code.
+sim_probes.workspace = true
 
 [features]
 # WASM mods (`wasm_host`, docs/WASM.md). Without it `mod_hooks` refuses a
