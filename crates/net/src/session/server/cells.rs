@@ -106,6 +106,9 @@ pub struct CellsStep<'a> {
     pub gates: &'a BTreeMap<Seat, Vec<u32>>,
     /// Where the cells are in the galaxy. A cell without star systems is not in it.
     pub places: &'a BTreeMap<CellId, sim::InGalaxy>,
+    /// The crafts at the ports of stations that lead into an area, for the players in each cell
+    /// (`Universe::crafts_at_ports`). They are read in the ticks in which the server tells them.
+    pub ports: &'a BTreeMap<CellId, Vec<sim::CraftAtPort>>,
 }
 
 /// Why the host does not move some of the players to another module.
@@ -899,6 +902,7 @@ impl Server {
         });
         self.tell_contacts_of_cells(now, step.tick);
         self.tell_places(now, step.tick, step.places);
+        self.tell_ports(now, step.tick, step.ports);
     }
 
     /// Forgets the snapshots of the classic form, when no player uses it.
@@ -1022,6 +1026,8 @@ impl Server {
         self.cells = None;
         self.abouts.clear();
         for slot in self.connections.iter_mut().flatten() {
+            // The epochs of the cells begin again, so an old one says nothing about a new cell.
+            (slot.conn.place, slot.conn.ports) = (None, None);
             if let Some(cells) = slot.conn.cells.take() {
                 slot.conn.stash_unknown |= cells.switched;
             }

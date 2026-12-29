@@ -39,7 +39,7 @@ use bevy::prelude::*;
 use net::session::ClientEvent;
 use net::session::cells_msg::CellPlace;
 use net::session::client::cells::{CellView, Stage};
-use sim::{CellId, InGalaxy, Level};
+use sim::{CellId, CraftAtPort, InGalaxy, Level};
 use vfs::resolver::Resolver;
 
 use crate::active_scenes::{ActiveScenes, RenderCell, RenderOrigin, TurnedAway};
@@ -148,6 +148,8 @@ struct Cell {
     place: CellPlace,
     /// Where it is in the galaxy, if the host has told it.
     in_galaxy: Option<InGalaxy>,
+    /// The crafts at the ports that lead into it, as the host told them last.
+    ports: Arc<[CraftAtPort]>,
     /// A character waits for the cell.
     urgent: bool,
     need: Need,
@@ -173,6 +175,7 @@ impl Cell {
         Cell {
             place,
             in_galaxy: None,
+            ports: Arc::default(),
             urgent: false,
             need: Need::Later,
             level: None,
@@ -194,6 +197,7 @@ impl Cell {
     fn leave(&mut self) {
         self.has_left = true;
         (self.told_level, self.told_scene) = (false, false);
+        self.ports = Arc::default();
     }
 
     /// The name of its module. None for a place of another kind.
@@ -469,25 +473,22 @@ impl NetCells {
                 urgent,
             } => self.need(*cell, place.clone(), *urgent),
             // It is of the cell that is shown.
-            ClientEvent::Place(place) => {
-                if let Some(cell) = self.shown.and_then(|shown| self.cells.get_mut(&shown)) {
-                    cell.in_galaxy = Some(*place);
+            ClientEvent::Place(_) | ClientEvent::Ports(_) => {
+                if let Some(shown) = self.shown {
+                    self.hear_of(shown, event);
                 }
             }
-            ClientEvent::InCell { cell, event } => {
-                if let (ClientEvent::Place(place), Some(cell)) =
-                    (&**event, self.cells.get_mut(cell))
-                {
-                    cell.in_galaxy = Some(*place);
-                }
-            }
+            ClientEvent::InCell { cell, event } => self.hear_of(*cell, event),
             ClientEvent::CellLeft { cell } => {
                 if let Some(cell) = self.cells.get_mut(cell) {
                     cell.leave();
                 }
             }
             // The client joined its host again, which names the cells again.
-            ClientEvent::Welcome(_) => self.cells.values_mut().for_each(Cell::leave),
+            ClientEvent::Welcome(_) => {
+                self.cells.values_mut().for_each(Cell::leave);
+                self.forget_ports();
+            }
             // The session goes on in the classic form.
             ClientEvent::Installing(_) | ClientEvent::NeedLevel(_) => {
                 self.shown = None;
@@ -496,6 +497,28 @@ impl NetCells {
                 self.forget_left();
             }
             _ => {}
+        }
+    }
+
+    /// Takes what the host told of `cell`.
+    fn hear_of(&mut self, cell: CellId, event: &ClientEvent) {
+        if matches!(event, ClientEvent::Ports(_)) {
+            // The host remembers only the last list that it told.
+            self.forget_ports();
+        }
+        let Some(cell) = self.cells.get_mut(&cell) else {
+            return;
+        };
+        match event {
+            ClientEvent::Place(place) => cell.in_galaxy = Some(*place),
+            ClientEvent::Ports(crafts) => cell.ports = crafts.as_slice().into(),
+            _ => {}
+        }
+    }
+
+    fn forget_ports(&mut self) {
+        for cell in self.cells.values_mut() {
+            cell.ports = Arc::default();
         }
     }
 
@@ -622,6 +645,12 @@ impl NetCells {
     /// Where the cell that is shown is in the galaxy, if the host has told it.
     pub fn in_galaxy(&self) -> Option<InGalaxy> {
         self.cells.get(&self.shown?)?.in_galaxy
+    }
+
+    /// The crafts at the ports that lead into the cell that is shown.
+    pub fn ports(&self) -> Arc<[CraftAtPort]> {
+        let shown = self.shown.and_then(|shown| self.cells.get(&shown));
+        shown.map_or_else(Arc::default, |cell| Arc::clone(&cell.ports))
     }
 
     /// The level of `cell`, when it is here.
@@ -1024,6 +1053,10 @@ pub(crate) fn follow(
     if own.place.map(|place| place.told) != told {
         let since_ms = own.presented.current().time_ms;
         own.place = told.map(|told| PlaceTold { told, since_ms });
+    }
+    let ports = joined.cells.ports();
+    if own.ports != ports {
+        own.ports = ports;
     }
     let Some(entered) = entered else {
         return;

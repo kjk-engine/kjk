@@ -62,6 +62,7 @@ pub mod pilots;
 pub mod places;
 pub mod plans;
 pub mod pods;
+pub mod port_crews;
 pub mod ports;
 #[cfg(feature = "mods")]
 pub mod projects;

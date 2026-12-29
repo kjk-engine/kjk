@@ -438,8 +438,9 @@ impl UniverseHead {
             placed.ok_or_else(|| r.invalid("portal (it is too far away)", at))?;
             portals.push(portal);
         }
-        let waits = PortalWaits::decode(r)?;
-        let space = SpaceLife::decode(r)?;
+        let has_ports = versions.save >= crate::since::save::STATION_DOCKING_PORTS.1;
+        let waits = PortalWaits::decode(r, has_ports)?;
+        let space = SpaceLife::decode(r, has_ports)?;
         if !id_allocator.keep_to(space.handoffs.share) {
             return Err(r.invalid("ids (they are not in the share of the universe)", ids_at));
         }

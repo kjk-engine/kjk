@@ -1,0 +1,8 @@
+# The way back into a craft at a port of a station that leads into an area.
+
+[formats]
+save = "a universe keeps which players want to sit down in a craft at a port while their computers still load the cell of the craft (`PortalWaits::sitting`), and a stored cell of open space keeps the names of the areas at whose ports its ships are (`universe_space::Asleep::areas`)."
+replay = "a recording of several cells begins with these two lists of a save."
+
+[migrations]
+save = "nobody waits for a seat in an older save, and its stored cells of open space know no area. A ship that was docked at an area in such a cell comes back when another ship flies close to it, as before."

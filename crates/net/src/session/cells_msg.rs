@@ -444,7 +444,7 @@ impl CellAction {
 pub struct CellNotice<'a> {
     pub cell: CellId,
     pub epoch: u16,
-    /// Message 11, 12, 15, 24 or 33. No other one can be here.
+    /// Message 11, 12, 15, 24, 33, 34 or 35. No other one can be here.
     pub message: Box<Message<'a>>,
 }
 

@@ -171,31 +171,63 @@ pub fn around(own: &OwnView, level: &Level) -> Option<(SimId, CraftState)> {
     Some((ship, craft))
 }
 
-/// A craft without an inside at a dock port of the ship around a room, such as a boarding pod.
-/// Somebody in the room gets into it through the port.
-pub struct AtPort<'a> {
+/// A craft without an inside at a dock port of the ship around a room, such as a boarding pod, or
+/// at a port that leads into an area. Somebody in the room or in the area gets into it through the
+/// port.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtPort {
     pub id: SimId,
-    pub craft: &'a CraftState,
-    /// Where the port is, in metres of the room.
+    /// The record of the craft.
+    pub class: InternId,
+    /// The first free seat of the craft. There is none when all of them are taken or locked.
+    pub free: Option<u8>,
+    /// Where the port is, in metres of the room or of the area.
     pub port: Vec3,
 }
 
-/// The crafts without an inside that are at the ports of the ship around `level`. There are none
-/// when `level` is no inside of a ship.
-pub fn at_ports<'a>(own: &'a OwnView, level: &Level) -> Vec<AtPort<'a>> {
+/// The crafts without an inside that somebody in `level` gets into through a port. In a room they
+/// are at the ports of the ship around it. In an area they are at the ports of a station that lead
+/// into this area.
+pub fn at_ports(own: &OwnView, level: &Level) -> Vec<AtPort> {
+    let mut all = at_ports_of_ship(own, level);
+    // Nobody gets from a room into a craft whose port leads into an area.
+    all.retain(|at| {
+        let mut told = own.ports.iter();
+        !told.any(|told| told.craft == at.id && told.entry.is_none())
+    });
+    all.extend(own.ports.iter().filter_map(|told| {
+        let entry = told.entry?;
+        let port = sim::port_in_area(level, entry.port)?;
+        Some(AtPort {
+            id: told.craft,
+            class: entry.class,
+            free: Some(entry.seat),
+            port: Vec3::from_array(port.pos.metres_f32()),
+        })
+    }));
+    all
+}
+
+/// The crafts without an inside at the ports of the ship around `level`, as the snapshot of the
+/// cell with the ship has them.
+fn at_ports_of_ship(own: &OwnView, level: &Level) -> Vec<AtPort> {
     let found = || {
         let (picture, ship) = own_ship(own, level)?;
         let outside = picture.shown.current();
         let around = own_craft(outside, ship)?;
         let catalog = level.vehicles();
         let vehicle = catalog.vehicle(around.body?.class)?;
-        let at_port = |(id, craft): &'a (SimId, CraftState)| {
-            let has_inside = catalog.vehicle(craft.body?.class)?.inside.is_some();
+        let at_port = |(id, craft): &(SimId, CraftState)| {
+            let own = catalog.vehicle(craft.body?.class)?;
+            let has_inside = own.inside.is_some();
             let number = port_between((ship, around), (*id, craft)).filter(|_| !has_inside)?;
+            let seats = craft.seats.as_ref()?;
+            let free = own.first_free(seats, |_| true);
             let port = sim::port_inside(level, vehicle, &vehicle.dock(number)?)?;
             Some(AtPort {
                 id: *id,
-                craft,
+                class: own.id,
+                free: free.and_then(|nth| u8::try_from(nth).ok()),
                 port: Vec3::from_array(port.pos.metres_f32()),
             })
         };
@@ -210,20 +242,31 @@ pub fn at_ports<'a>(own: &'a OwnView, level: &Level) -> Vec<AtPort<'a>> {
 pub fn view_from_room(outside: Arc<Snapshot>, room: Arc<Snapshot>, ship: SimId) -> Option<OwnView> {
     let middle = own_craft(&outside, ship)?.body?.body.pos.to_mm();
     Some(OwnView {
-        presented: Presented::shared(room),
-        fresh: Vec::new(),
-        correction: [0.0; 3],
-        followed: None,
-        contacts: None,
-        place: None,
         others: vec![CellPicture {
             cell: CellId(1),
             shown: Presented::shared(outside),
             way: RigidXform::by_mm(middle.map(|mm| -mm)),
         }],
+        ..view_in_area(room, Vec::new())
+    })
+}
+
+/// What the game of a player in an area has of the world, for checks. `area` is the snapshot of the
+/// area, and `ports` are the crafts at its ports.
+#[cfg(feature = "probes")]
+pub fn view_in_area(area: Arc<Snapshot>, ports: Vec<sim::CraftAtPort>) -> OwnView {
+    OwnView {
+        presented: Presented::shared(area),
+        fresh: Vec::new(),
+        correction: [0.0; 3],
+        followed: None,
+        contacts: None,
+        place: None,
+        ports: ports.into(),
+        others: Vec::new(),
         moved: None,
         walkers: None,
-    })
+    }
 }
 
 /// The number of the dock port of `ship` that the craft `other` is at. Each of the two can be

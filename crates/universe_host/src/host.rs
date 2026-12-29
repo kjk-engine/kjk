@@ -854,6 +854,7 @@ impl UniverseHost {
             crossings: moment.crossings,
             gates: &view.gates,
             places: &view.places,
+            ports: &view.ports,
         };
         server.stepped_universe(now, input, told);
         if let Some(interest) = &view.interest {

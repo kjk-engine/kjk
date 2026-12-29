@@ -105,7 +105,8 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// recordings, because no client may send them. The host tells each player what
 /// the sensors of that player's craft have found (`Message::SeatContacts`,
 /// message 33). It tells the players of a session with several cells where their
-/// cell is in the galaxy (`Message::SeatPlace`, message 34). A cell can be the room inside of
+/// cell is in the galaxy (`Message::SeatPlace`, message 34), and which crafts are at the ports
+/// of a station that lead into it (`Message::SeatPorts`, message 35). A cell can be the room inside of
 /// a ship (`CellPlace::Inside`, kind 3). A host sends a player on to another server with
 /// `Refusal::Moved` (code 19).
 pub const PROTOCOL_VERSION: u16 = 26;

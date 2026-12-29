@@ -4,7 +4,8 @@
 //! ship flies in open space and a player is aboard, the universe keeps a cell for this room,
 //! so that the player can stand up and walk about. The cell follows the ship like every other
 //! inside (`crate::anchor`). A ship or a station at which such a ship is docked has one too,
-//! so that people can walk from one into the other.
+//! so that people can walk from one into the other. A ship at a port that leads into an area has
+//! one while a player is in this area, so that the player can go back aboard.
 //!
 //! The room stays while the ship lands, because people leave the ship over its ramp. When no
 //! player is aboard any more, the cell ends. If somebody or something is still in it, it is
@@ -259,7 +260,8 @@ impl Universe {
     }
 
     /// The ships with a room in their record that a player is aboard of, and those that such
-    /// a ship is docked to or that are docked to it.
+    /// a ship is docked to or that are docked to it. The ships at a port that leads into an area
+    /// with a player are among them too.
     fn ships_with_players(&mut self) -> BTreeMap<SimId, Needs> {
         let homes = self.seat_cells();
         let mut crewed: BTreeSet<SimId> = BTreeSet::new();
@@ -285,7 +287,12 @@ impl Universe {
             }
         }
         crewed.extend(self.story_ships_with(&homes));
-        if crewed.is_empty() {
+        // Nobody goes aboard of a ship that an AI pilot flies.
+        let docked: Vec<SimId> = (self.ships_before_players().into_iter())
+            .map(|(ship, _)| ship)
+            .filter(|ship| self.craft(*ship).is_some_and(|craft| craft.pilot.is_none()))
+            .collect();
+        if crewed.is_empty() && docked.is_empty() {
             return BTreeMap::new();
         }
         for (_, pair) in self.joined_crafts() {
@@ -295,6 +302,8 @@ impl Universe {
                 }
             }
         }
+        // The rooms of the station are not on the way from the area to the ship.
+        crewed.extend(docked);
         let needs = |ship: SimId| {
             let home = self.entity_cell(ship)?;
             let cell = self.cell_mut(home)?;

@@ -3,7 +3,8 @@
 //! A cell in open space is a bubble around a group of ships, and not a fixed box.
 //! Two groups that meet come into one cell. A group that flies away from another
 //! gets a cell of its own. A cell that no player needs is stored, and it comes
-//! back when a ship comes close to where its ships are. The host can keep the cell of a ship
+//! back when a ship comes close to where its ships are. It also comes back when a player is in an
+//! area that one of its ships is docked at (`crate::universe_ports`). The host can keep the cell of a ship
 //! active ([`crate::action::HostOrder::KeepActive`]). The numbers are in
 //! `data/rules/space.toml`.
 //!
@@ -35,6 +36,7 @@ use crate::handoff::HandoffMarks;
 use crate::input::Seat;
 use crate::universe::Universe;
 use crate::universe_encounters::Scenes;
+use crate::universe_ports::AtGate;
 use crate::universe_riders::Riders;
 use crate::universe_story_ships::StoryShip;
 use crate::universe_traffic::Skyways;
@@ -99,9 +101,9 @@ pub struct SpaceLife {
     pub(crate) areas: BTreeSet<String>,
     /// The modules inside of ships that the host could not load.
     pub(crate) missing: BTreeSet<String>,
-    /// The ships at a port of a station that leads into an area, each with the cell of the area.
-    /// It follows from the crafts, so it is not saved.
-    pub(crate) at_ports: BTreeMap<SimId, CellId>,
+    /// The ships at a port of a station that leads into an area. It follows from the crafts, so
+    /// it is not saved.
+    pub(crate) at_ports: BTreeMap<SimId, AtGate>,
     /// The ships that the story of the game has, each under its record
     /// (`crate::universe_story_ships`).
     pub(crate) story_ships: BTreeMap<InternId, StoryShip>,
@@ -130,6 +132,9 @@ struct Asleep {
     /// The cells whose origin followed one of its ships, such as the inside of a
     /// ship. They follow it again when the cell is back.
     followers: Vec<(CellId, SimId)>,
+    /// The names of the areas behind the ports of its stations where a ship is. A player who
+    /// comes into one of them wakes the cell.
+    areas: BTreeSet<String>,
 }
 
 impl SpaceLife {
@@ -174,6 +179,10 @@ impl SpaceLife {
             for (follower, ship) in &asleep.followers {
                 out.u32(follower.0);
                 out.u32(ship.0);
+            }
+            out.u32(asleep.areas.len() as u32);
+            for area in &asleep.areas {
+                out.string(area);
             }
         }
         out.u32(self.kept.len() as u32);
@@ -222,7 +231,9 @@ impl SpaceLife {
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`Self::encode`] wrote. A universe from before stored cells knew the areas
+    /// behind their ports has none, and then `has_areas` is false.
+    pub(crate) fn decode(input: &mut Reader<'_>, has_areas: bool) -> Result<Self, DecodeError> {
         let (on, made) = (input.u8()? != 0, input.u32()?);
         let like = (0..input.u32()?)
             .map(|_| Ok((CellId(input.u32()?), CellId(input.u32()?))))
@@ -242,6 +253,10 @@ impl SpaceLife {
             }
             for _ in 0..input.u32()? {
                 (one.followers).push((CellId(input.u32()?), SimId(input.u32()?)));
+            }
+            let areas = if has_areas { input.u32()? } else { 0 };
+            for _ in 0..areas {
+                one.areas.insert(input.string()?);
             }
             asleep.insert(cell, one);
         }
@@ -522,7 +537,8 @@ impl Universe {
     }
 
     /// The cells that the character of `seat` will be in soon, or the ship that
-    /// carries it. One of them can be the area that the player goes to.
+    /// carries it. One of them can be the area that the player goes to, or the cell of a craft
+    /// that the player wants to sit down in.
     pub fn coming_cells(&self, seat: Seat) -> impl Iterator<Item = CellId> {
         let coming = self.space.coming.iter();
         let berths = self.space.journeys.berths();
@@ -532,6 +548,7 @@ impl Universe {
             .filter(move |(_, seats)| seats.contains(&seat))
             .map(|(to, _)| to)
             .chain(self.goes_to(seat))
+            .chain(self.cell_of_wish(seat))
     }
 
     /// Whether the cell takes part when cells meet and part.
@@ -582,6 +599,8 @@ impl Universe {
         let now = clock.time_ms;
         let known: Vec<CellId> = self.bubbles().iter().map(|bubble| bubble.cell).collect();
         if known.is_empty() {
+            // Only a player in an area can wake a cell now.
+            self.wake_cells();
             self.live_in_ships(now);
             return Vec::new();
         }
@@ -1091,13 +1110,19 @@ impl Universe {
     }
 
     /// Stores every cell in open space that nobody needs. A player needs the
-    /// cell that the player is in, and the one that carries the ship around it. The host needs
+    /// cell that the player is in, and the one that carries the ship around it. A player in an
+    /// area needs the cells of the ships that are docked there. The host needs
     /// the cells of the ships that it keeps active. A cell with nothing in it ends for good.
     fn store_unused(&mut self, now: u64) {
         let after = self.rules().space.cells.empty_after_ms;
         let mut needed: BTreeSet<CellId> = BTreeSet::new();
-        let kept: Vec<CellId> = (self.space.kept.iter())
-            .filter_map(|ship| self.entity_cell(*ship))
+        let docked = self
+            .ships_before_players()
+            .into_iter()
+            .map(|(ship, _)| ship);
+        let kept: Vec<CellId> = (self.space.kept.iter().copied())
+            .chain(docked)
+            .filter_map(|ship| self.entity_cell(ship))
             .collect();
         for home in self.seat_cells().values().chain(&kept) {
             let above = sim_core::universe::frame_and_parents(self.frames(), *home);
@@ -1130,6 +1155,7 @@ impl Universe {
                 })
                 .collect();
             let ships = self.cell_mut(cell).map(ships_in).unwrap_or_else(Vec::new);
+            let areas = self.areas_at_ports(cell);
             if self.demote_cell(cell).is_err() {
                 continue;
             }
@@ -1137,12 +1163,18 @@ impl Universe {
             let ships = (ships.into_iter())
                 .map(|(_, at, is_big)| (at, is_big))
                 .collect();
-            (self.space.asleep).insert(cell, Asleep { ships, followers });
+            let asleep = Asleep {
+                ships,
+                followers,
+                areas,
+            };
+            self.space.asleep.insert(cell, asleep);
         }
     }
 
     /// Brings back every stored cell whose ships are close to a ship of an active
-    /// one. The two cells meet right after that.
+    /// one. The two cells meet right after that. A cell with a ship that is docked at an area
+    /// comes back when a player is in this area.
     fn wake_cells(&mut self) {
         if self.space.asleep.is_empty() {
             return;
@@ -1153,6 +1185,7 @@ impl Universe {
             big: rules.space.cells.big_merge_m,
         };
         let active = self.bubbles();
+        let homes: BTreeSet<CellId> = self.seat_cells().into_values().collect();
         let asleep: Vec<CellId> = self.space.asleep.keys().copied().collect();
         for cell in asleep {
             let Some(frame) = self.frames().get(&cell).copied() else {
@@ -1171,10 +1204,15 @@ impl Universe {
                         ships.iter().any(is_near)
                     })
             });
+            let area = || {
+                let mut areas = self.space.asleep[&cell].areas.iter();
+                let area = |name: &String| self.area_of(name).filter(|area| homes.contains(area));
+                areas.find_map(area)
+            };
             let like = self.space.like(cell);
-            let level = waker.and_then(|bubble| {
-                (self.open_level(like)).or_else(|| self.open_level(bubble.cell))
-            });
+            let waker = waker.map(|bubble| bubble.cell).or_else(area);
+            let level =
+                waker.and_then(|near| (self.open_level(like)).or_else(|| self.open_level(near)));
             let Some(level) = level else { continue };
             self.wake_cell(cell, frame, level);
         }

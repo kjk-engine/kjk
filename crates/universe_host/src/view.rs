@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use net::session::cells_msg::MAX_GATES;
-use net::session::places;
+use net::session::{places, ports};
 use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CellKind, CellWorld, Checkpoint, DeferredModEvent, FrameMotion, InGalaxy,
-    InternId, Portal, Seat, SimId, Snapshot, Universe, frame_and_parents,
+    CellFrame, CellId, CellKind, CellWorld, Checkpoint, CraftAtPort, DeferredModEvent, FrameMotion,
+    InGalaxy, InternId, Portal, Seat, SimId, Snapshot, Universe, frame_and_parents,
 };
 
 /// Whom a host asks about.
@@ -70,6 +70,10 @@ pub struct UniverseView {
     /// room inside of a ship has the place of the cell in which the ship flies.
     /// They are read as often as the server tells them (`net::session::places::EVERY`).
     pub places: BTreeMap<CellId, InGalaxy>,
+    /// The crafts at the ports of stations that lead into an area, for the players in each cell
+    /// (`Universe::crafts_at_ports`). They are read as often as the server tells them
+    /// (`net::session::ports::EVERY`).
+    pub ports: BTreeMap<CellId, Vec<CraftAtPort>>,
     /// The cells of each player, when they were wanted.
     pub interest: Option<Vec<SeatInterest>>,
     /// The cells with the character of a seat, also of a seat without a player
@@ -195,6 +199,11 @@ impl Viewer {
             true => universe.cells_with_characters(),
             false => BTreeSet::new(),
         };
+        let tells = |snapshot: &Arc<Snapshot>| snapshot.tick.is_multiple_of(ports::EVERY);
+        let ports = match snapshots.values().next().is_some_and(tells) {
+            true => universe.crafts_at_ports(),
+            false => BTreeMap::new(),
+        };
         let events = universe.take_mod_events();
         let copy = asks.copy.then(|| Box::new(universe.checkpoint()));
         let universe = &*universe;
@@ -226,6 +235,7 @@ impl Viewer {
                 .map(|seat| (*seat, self.told(doors.gates(*seat, snapshots))))
                 .collect(),
             places: places(universe, snapshots, &asks.seats),
+            ports,
             interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
             inhabited,
             without,

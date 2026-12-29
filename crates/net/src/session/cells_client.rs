@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
 
 use sim::action::Action;
-use sim::{CellFrame, CellId, Command, Kind, Portal, Seat, SimId, Snapshot, TickInput};
+use sim::{
+    CellFrame, CellId, Command, CraftAtPort, Kind, Portal, Seat, SimId, Snapshot, TickInput,
+};
 
 use super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellJoin, CellLoaded,
@@ -424,6 +426,15 @@ enum Way {
     Over,
 }
 
+/// What the host told once about the crafts at the ports that lead into a cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortNews {
+    pub cell: CellId,
+    pub crafts: Vec<CraftAtPort>,
+    /// The length of the whole message in bytes.
+    pub bytes: usize,
+}
+
 /// A player's client.
 pub struct CellClient {
     way: Way,
@@ -452,6 +463,10 @@ pub struct CellClient {
     pub gone: Vec<CellDeactivate>,
     /// The notices, each with its cell.
     pub notices: Vec<(NetTime, Option<CellId>, String)>,
+    /// Everything that the host told about crafts at ports.
+    pub port_news: Vec<PortNews>,
+    /// The place in `port_news` of what still counts.
+    ports: Option<usize>,
     /// The tick at which the host holds its world.
     pub held: Option<u64>,
     pub ended: Option<Refusal>,
@@ -501,6 +516,8 @@ impl CellClient {
             prepared: Vec::new(),
             gone: Vec::new(),
             notices: Vec::new(),
+            port_news: Vec::new(),
+            ports: None,
             held: None,
             ended: None,
             made: Vec::new(),
@@ -652,13 +669,28 @@ impl CellClient {
             }
             Message::CellDeactivate(gone) => {
                 self.cells.cells.remove(&gone.cell);
+                self.ports = self
+                    .ports
+                    .filter(|at| self.port_news[*at].cell != gone.cell);
                 self.gone.push(gone);
             }
             Message::CellNotice(notice) => {
                 let here = self.cells.cells.get(&notice.cell);
                 let (epoch, cell) = (here.map(|cell| cell.ring.epoch()), notice.cell);
-                if let Some(message) = notice.admit(epoch) {
-                    self.notices.push((now, Some(cell), words(&message)));
+                let mut whole = Vec::new();
+                notice.put(&mut whole);
+                match notice.admit(epoch) {
+                    Some(Message::SeatPorts(crafts)) => {
+                        self.ports = Some(self.port_news.len());
+                        self.port_news.push(PortNews {
+                            cell,
+                            crafts,
+                            // The number of the message is in front of it.
+                            bytes: 1 + whole.len(),
+                        });
+                    }
+                    Some(message) => self.notices.push((now, Some(cell), words(&message))),
+                    None => {}
                 }
             }
             Message::Hold { payload } => match read_cells_hold(payload) {
@@ -678,6 +710,7 @@ impl CellClient {
                     ..ClientCells::default()
                 };
                 self.switched = false;
+                self.ports = None;
                 self.history.clear();
                 self.classic = Some(Classic::new(epoch, self.rings.classic));
             }
@@ -828,6 +861,14 @@ impl CellClient {
     /// The cell with the player's character.
     pub fn home(&self) -> Option<CellId> {
         self.body()?.0
+    }
+
+    /// The crafts at the ports that lead into the cell with the player's character, as the host
+    /// told them.
+    pub fn ports(&self) -> &[CraftAtPort] {
+        let news = self.ports.map(|at| &self.port_news[at]);
+        let here = news.filter(|news| Some(news.cell) == self.home());
+        here.map_or(&[], |news| &news.crafts)
     }
 
     /// One frame of the client's game. `command` is for `tick`, unless the

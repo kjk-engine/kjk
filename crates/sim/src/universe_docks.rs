@@ -49,17 +49,19 @@ impl Universe {
     /// those of crafts that have parted and those that a mod has shut. A port of a station can
     /// lead into an area.
     pub(crate) fn dock_doors(&mut self, joined: &[(CellId, Joined)]) {
-        let open = joined.iter().filter(|(_, pair)| !pair.is_shut);
-        let joined: &[(CellId, Joined)] = &open.copied().collect::<Vec<_>>();
         let insides = self.insides();
         let had_none = !self.portals().iter().any(is_doorway);
         let gates = self.gates(joined);
-        let gate_doors = self.gate_doors(&gates, &insides);
+        let is_shut = |held| {
+            let mut all = joined.iter();
+            all.any(|(_, pair)| pair.craft == held && pair.is_shut)
+        };
+        let gate_doors = self.gate_doors(&gates, &insides, is_shut);
         if insides.len() < 2 && had_none && gate_doors.is_empty() {
             return;
         }
         let mut wanted = gate_doors;
-        for (home, pair) in joined {
+        for (home, pair) in joined.iter().filter(|(_, pair)| !pair.is_shut) {
             if gates.iter().any(|gate| gate.held == pair.craft) {
                 continue;
             }

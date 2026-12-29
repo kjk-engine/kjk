@@ -1252,6 +1252,10 @@ a ship should therefore be one of the outermost places of that side. The wings o
 ship with a flat side. The check "every ship docks at every other one" in the group `docks` flies
 every pair of kjk's ships together, and the hulls have to let the ports come within 2 m.
 
+A port of a station can also lead straight into an area of the game. [`STAR-SYSTEMS.md`](STAR-SYSTEMS.md),
+"Ports that lead into an area", describes this. Whoever leaves an escape pod or a boarding pod at
+such a port stands in the area, and gets back into the pod from there with the key for seats.
+
 While two ships are docked, people walk through the doorway between their insides. A mod can shut
 this doorway. Its record names one of its components in the field `shut_by` of the port.
 
@@ -1407,7 +1411,8 @@ A ship without hull points is out of action, and it stays in space as a wreck. W
 leave in its pods before that, and those without a pod drift in space. A ship with an inside, one
 that holds another ship and one that is held by another ship stay. The ships of kjk do not have
 this field, so their wrecks stay. Only the escape pod has it. It breaks up ten seconds after nobody
-is in it any more, so that it does not block a dock port.
+is in it any more, so that it does not block a dock port. This is also so at a port that leads into an
+area. A player who left the pod there has ten seconds to get back into it.
 
 When a ship breaks up, everybody sees some flashes and the pieces of its hull. The game cuts the
 model of the ship into 5 to 18 pieces, and a large ship has more of them than a small one. The pieces

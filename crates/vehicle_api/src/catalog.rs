@@ -502,6 +502,17 @@ impl VehicleDef {
         })
     }
 
+    /// The first seat that is free and not locked, and that a character `reaches`. `seats` are
+    /// the seats of a vehicle with this record in the game.
+    pub fn first_free(&self, seats: &Seats, reaches: impl Fn(usize) -> bool) -> Option<usize> {
+        (self.seats.iter().zip(&seats.0))
+            .enumerate()
+            .find(|(nth, (seat, taken))| {
+                taken.occupant.is_none() && !seat.is_locked(taken) && reaches(*nth)
+            })
+            .map(|(nth, _)| nth)
+    }
+
     /// Whether a character at `from` is close enough to get into the seat `nth`: to
     /// the hull, to the seat or to one of its exits. `body` is where the vehicle is,
     /// and `reach` is in metres. A seat that is used from a distance has its own reach.

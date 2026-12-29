@@ -15,7 +15,7 @@ use sim::travel::Cruise;
 use sim::{Command, RigidXform, UniverseStep, buttons};
 use vehicle_probes::{Drive, TICK_MS};
 
-use crate::ship_inside::view_from_room;
+use crate::ship_inside::{AtPort, view_from_room};
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
@@ -670,6 +670,7 @@ fn seat_command() -> Result<String, String> {
     let player = drive.player();
     let place = Place {
         crafts: nearby(&snapshot, None).collect(),
+        ports: Vec::new(),
         catalog: drive.catalog(),
         at: Vec3::ZERO,
     };
@@ -687,6 +688,20 @@ fn seat_command() -> Result<String, String> {
         matches!(done, Ok(Some(Action::EnterSeat { seat: 1, .. })))
     };
     let wrong = [run("cellar").0.is_err(), run("camera moon").0.is_err()];
+    // The pod is not among the vehicles of this place, because it is behind a port.
+    let pod = sim::SimId(70);
+    let at_port = Place {
+        crafts: Vec::new(),
+        ports: vec![AtPort {
+            id: pod,
+            class: sim::InternId::of("kjk.vehicles:vehicle/boarding_pod"),
+            free: Some(0),
+            port: Vec3::X,
+        }],
+        catalog: drive.catalog(),
+        at: Vec3::ZERO,
+    };
+    let behind = ["pilot", "3"].map(|name| at_port.seat(None, name));
     let (_, camera) = run("camera orbit 90 10 2");
     let (_, none) = run("camera off");
     let is_camera = camera.is_some_and(|camera| {
@@ -696,10 +711,11 @@ fn seat_command() -> Result<String, String> {
         to_seat(&by_name)
             && to_seat(&by_number)
             && wrong == [true; 2]
+            && behind == [Some((pod, 0)), Some((pod, 2))]
             && is_camera
             && none.is_none(),
         format!(
-            "the name gives {by_name:?} and the number gives {by_number:?}. The camera that was asked for is {camera:?}"
+            "the name gives {by_name:?} and the number gives {by_number:?}. The seats of a pod at a port are {behind:?}. The camera that was asked for is {camera:?}"
         ),
     )
 }
@@ -763,6 +779,7 @@ fn stars_of_a_room() -> Result<String, String> {
         followed: None,
         contacts: None,
         place: None,
+        ports: Arc::default(),
         others: vec![CellPicture {
             cell: sim::CellId(1),
             shown: sim::Presented::shared(snapshot),

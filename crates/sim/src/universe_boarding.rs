@@ -169,7 +169,9 @@ impl Universe {
     }
 
     /// The way of the player `seat` to the seat `nth` of `craft`, which has no inside and is at
-    /// a port of the craft that the player is in. The answer is none when it is not.
+    /// a port of the craft that the player is in, or at a port that leads into the area with the
+    /// player. The answer is none when it is not. The player's client may not have the cell of the
+    /// craft yet ([`Self::is_held_back`]).
     pub(crate) fn way_through_port(
         &mut self,
         seat: Seat,
@@ -186,9 +188,6 @@ impl Universe {
         let person = (self.cell_mut(inside))
             .and_then(|cell| craft_seats::person(cell.peek(), seat))
             .ok_or(Notice::CannotUse)?;
-        if self.is_held_back(Some(seat), beside.home) {
-            return Err(Notice::CannotUse);
-        }
         let cell = self.cell_mut(beside.home).ok_or(Notice::CannotUse)?;
         let port = beside.end.port.at.pos.metres_f32();
         Ok(WayToSeat {

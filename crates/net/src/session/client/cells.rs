@@ -1405,6 +1405,7 @@ impl Client {
                 return;
             }
             Some(Message::SeatPlace(place)) => ClientEvent::Place(place),
+            Some(Message::SeatPorts(crafts)) => ClientEvent::Ports(crafts),
             Some(Message::SeatContacts(contacts)) if Some(contacts.epoch) == epoch => {
                 ClientEvent::Contacts(contacts)
             }

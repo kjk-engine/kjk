@@ -424,6 +424,19 @@ The game loads the area when a ship with a player on board is at the port. The w
 the ship begins 60 cm behind the place where people come out, and it is open as long as the ship
 is there. Whoever is in the area when the ship leaves stays there.
 
+An escape pod or a boarding pod has no inside, so there is no way to walk back into it. A player
+who stands close to the place where people come out can take a seat of the pod with the key for
+seats. The game shows the name of the pod and the key there, as beside every other vehicle. The
+player gets the first free seat. The player's computer then loads the space around the station, and
+the player sits down when it has done so. This takes at most 30 seconds, or else nothing happens.
+In an area with two ports each pod is at the door of its own port.
+
+The ship or the pod stays as it is while a player is in the area. When all players go on to another
+area, the game stores the space around the station. It brings that space back when one of them comes
+back into the area. An escape pod breaks up 10 seconds after nobody is in it any more
+([`VEHICLES.md`](VEHICLES.md), "Escape pods and wrecks"), so a player has to be quick to use it
+again. A boarding pod stays.
+
 A port works only at a station that the game itself puts into space. It does this in a campaign
 with flights and in the space stage.
 
@@ -905,8 +918,16 @@ The checks are the groups `travel` and `landing` of `kjk sim probes`.
 
 `crates/sim/src/universe_ports.rs` makes the way from a docked ship into the area behind a port.
 It is a portal between the cell inside of the ship and the cell of the area. The area is not where
-the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names the areas behind ports. The checks are the
-group `ports into areas`.
+the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names
+the areas behind ports. The cell with the station keeps running while a player is in such an area,
+also when nobody is on board of a ship there. A stored cell keeps the names of these areas
+(`universe_space::Asleep`), and it comes back when a player is in one of them.
+
+A craft without an inside gets no portal. `Universe::crafts_at_ports` lists these crafts for the
+players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at ports"). A player who
+takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
+of the craft, for at most `cells.area_wait_ms`. The checks are the group `ports into areas` of `kjk
+sim probes`.
 
 `crates/sim/src/universe_story_ships.rs` has the ships of the story. A docked one rests in a cell of
 its own with the state `Travel::Moored`, like a ship that waits above an area. The universe looks

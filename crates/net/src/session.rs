@@ -60,6 +60,7 @@ pub mod lobby_probes;
 pub mod msg;
 pub mod parts;
 pub mod places;
+pub mod ports;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod rebase;
