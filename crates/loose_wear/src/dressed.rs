@@ -290,9 +290,19 @@ impl BodySurface {
                 pattern.stiffen(at, fold);
             }
             let &character_gen::cloth::Guide {
-                arm, crease, hilt, ..
+                arm,
+                crease,
+                hilt,
+                spread,
+                ..
             } = &*worn.guide;
-            pattern.follow(at, Rules { arm, crease, hilt });
+            let rules = Rules {
+                arm,
+                crease,
+                hilt,
+                spread,
+            };
+            pattern.follow(at, rules);
         }
         let pattern = Arc::new(pattern);
         let meshes: Vec<ClothMesh> = (self.fine.iter().enumerate())

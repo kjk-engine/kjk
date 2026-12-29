@@ -70,6 +70,8 @@ pub(crate) struct GuideHead {
     crease: bool,
     #[serde(default)]
     hilt: bool,
+    #[serde(default)]
+    spread: bool,
     meshes: Vec<FollowHead>,
 }
 
@@ -119,6 +121,7 @@ pub struct Guide {
     pub arm: bool,
     pub crease: bool,
     pub hilt: bool,
+    pub spread: bool,
     pub meshes: Vec<Follower>,
 }
 
@@ -252,6 +255,7 @@ impl Guide {
             arm: head.arm,
             crease: head.crease,
             hilt: head.hilt,
+            spread: head.spread,
             meshes,
         })
     }

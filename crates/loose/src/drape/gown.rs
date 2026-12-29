@@ -1,4 +1,4 @@
-//! Long skirts: their pleats open, and they do not slide up a leg.
+//! Skirts do not slide up a leg, and the pleats of long ones open.
 //!
 //! The hem of a long skirt is narrower than a stride. The hem of robe J is 1.4 m around, and
 //! a running leg needs about 1.8 m. Real pleats open there. So the edges around the body may
@@ -6,12 +6,14 @@
 //! outline at rest stays the same.
 //!
 //! Wool of this weight also does not fold up along its length. Without a rule for that, a
-//! running leg gathers the whole skirt above the knee. So a free point keeps a part of its
-//! distance from the held point that it hangs from.
+//! running leg gathers a long skirt above the knee, and a kneeling one gathers a short skirt
+//! below the belt. So a free point keeps a part of its distance from the held point that it
+//! hangs from.
 
 use glam::{Vec3, Vec3A};
 
-use super::cut::{Cut, Hangs};
+use super::Drape;
+use super::cut::{Cut, Hangs, LIMBS};
 use super::limb::smooth;
 
 /// The hem of a long skirt lies lower than this at rest, in metres above the soles.
@@ -36,16 +38,31 @@ const UNFOLDED: [f32; 2] = [0.45, 0.75];
 /// and it spreads fully below this share of that height.
 const LOW: f32 = 0.6;
 
+/// The same for a skirt that is not long. A thigh that comes up would gather it below the belt.
+/// Such a skirt hardly folds up along its length. The first share is for points up to
+/// `SEAM` below the belt, and the second one from `FREE` below it on, both in metres.
+const SPREAD: [f32; 2] = [0.8, 0.7];
+const SEAM: f32 = 0.06;
+const FREE: f32 = 0.35;
+
+/// When a thigh comes up to the trunk, as in a flip, the skirt goes down into the lap and up
+/// again along the thigh. Its end is then close to the belt, so the struts of a skirt that is
+/// not long give way. These are the cosines of the angle between the thigh and the way up along
+/// the belt where they begin to do so and where they are gone.
+const TUCK: [f32; 2] = [-0.2, 0.1];
+
 /// How much of what is missing to this distance one pass gives back.
 const STIFF: f32 = 0.5;
 
-/// A free point of a long skirt and the held point that it hangs from.
+/// A free point of a skirt and the held point that it hangs from.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Strut {
     free: u16,
     held: u16,
     /// The length of the cloth between the two, in metres.
     long: f32,
+    /// The least distance in a skirt that is not long, as a share of `long`.
+    spread: Option<f32>,
 }
 
 /// Whether a guide with these points at rest is a long skirt.
@@ -81,17 +98,24 @@ pub(super) fn open(cut: &Cut, guide: &[Vec3A], hang: &[f32], edges: &mut [f32]) 
     closed
 }
 
-/// The struts of each guide. Only long skirts have some.
+/// The struts of each guide. Only skirts have some.
 pub(super) fn struts(cut: &Cut, guide: &[Vec3A], hang: &[f32]) -> Vec<Vec<Strut>> {
     (0..cut.hangs.len())
         .map(|g| {
-            let points = own(cut, g).filter(|_| long(cut, guide, g));
-            points
-                .filter(|&k| hang[k] > SHORT)
+            if !(cut.skirt[g] && cut.hangs[g] == Hangs::Skirt) {
+                return Vec::new();
+            }
+            let long = long(cut, guide, g);
+            let shortest = if long { SHORT } else { 0.01 };
+            (own(cut, g).filter(|&k| cut.held[k] < 1.0 && hang[k] > shortest))
                 .map(|k| Strut {
                     free: k as u16,
                     held: cut.root[k],
                     long: hang[k],
+                    spread: (!long).then(|| {
+                        let [seam, free] = SPREAD;
+                        seam + (free - seam) * smooth((hang[k] - SEAM) / (FREE - SEAM))
+                    }),
                 })
                 .collect()
         })
@@ -100,19 +124,37 @@ pub(super) fn struts(cut: &Cut, guide: &[Vec3A], hang: &[f32]) -> Vec<Vec<Strut>
 
 /// Moves the points that came too close to their held points away from them. `floor` is the
 /// height of the floor.
-pub(super) fn hold_out(struts: &[Strut], place: &mut [Vec3A], floor: f32) {
+/// `lap` is the result of `Drape::lap`.
+pub(super) fn hold_out(struts: &[Strut], place: &mut [Vec3A], floor: f32, lap: f32) {
     let [hung, laid] = UNFOLDED;
     for strut in struts {
         let (free, held) = (usize::from(strut.free), place[usize::from(strut.held)]);
         let way = place[free] - held;
         let far = way.length();
-        if far >= laid * strut.long {
+        let share = if let Some(spread) = strut.spread {
+            spread * (1.0 - lap)
+        } else if far >= laid * strut.long {
             continue;
-        }
-        let low = smooth((1.0 - (held.z - floor) / strut.long) / (1.0 - LOW));
-        let least = strut.long * (hung + (laid - hung) * low);
+        } else {
+            let low = smooth((1.0 - (held.z - floor) / strut.long) / (1.0 - LOW));
+            hung + (laid - hung) * low
+        };
+        let least = strut.long * share;
         if far < least {
             place[free] += way.normalize_or(Vec3A::NEG_Z) * ((least - far) * STIFF);
         }
+    }
+}
+
+impl Drape {
+    /// How far a thigh has come up to the trunk, from 0 to 1. `guide` is the skirt.
+    pub(super) fn lap(&self, cut: &Cut, guide: usize) -> f32 {
+        let belt = own(cut, guide).find(|&k| cut.held[k] >= 1.0);
+        let up = belt.map_or(Vec3A::Z, |k| self.borne[k] * Vec3A::Z);
+        let [begins, ends] = TUCK;
+        (self.lines[2..LIMBS - 1].iter())
+            .filter_map(|leg| leg.first())
+            .map(|thigh| smooth((thigh.along.dot(up) - begins) / (ends - begins)))
+            .fold(0.0, f32::max)
     }
 }

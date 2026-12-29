@@ -216,6 +216,7 @@ pub(super) struct Part {
     /// The same edges and folds in `Cut::fours` and `Cut::flats`.
     pub fours: Range<usize>,
     pub flats: Range<usize>,
+    pub hinges: Range<usize>,
     pub tethers: Range<usize>,
     pub samples: Range<usize>,
     /// The first entry of the guide's samples in `Drape::below`.
@@ -272,6 +273,9 @@ pub struct Cut {
     pub(super) fours: Vec<Four>,
     pub(super) fours_down: Vec<[f32x4; 2]>,
     pub(super) flats: Vec<Four>,
+    /// The two ends of each edge between two triangles of a skirt, and the far corners of the
+    /// two.
+    pub(super) hinges: Vec<[u16; 4]>,
     pub(super) tethers: Vec<Tether>,
     /// The held point closest to each point along the edges. A point without one, and a held
     /// point, has itself here.
@@ -505,11 +509,17 @@ impl Cut {
             if let &[c, d] = tops.as_slice()
                 && c != d
             {
+                let ends = [a, b, c, d];
+                let free = ends.iter().any(|&k| self.held[usize::from(k)] < 1.0);
+                if free && self.hangs[usize::from(self.of[usize::from(a)])] == Hangs::Skirt {
+                    self.hinges.push(ends);
+                }
                 self.folds.push([c.min(d), c.max(d)]);
             }
         }
         self.folds.sort_unstable();
         self.folds.dedup();
+        self.hinges.sort_unstable();
         for near in ring {
             let start = self.ring.len() as u32;
             self.ring.extend(near);
@@ -1331,6 +1341,7 @@ impl Cut {
                 folds: range(&mut self.folds.iter().map(|f| of(f[0])), guide),
                 fours: 0..0,
                 flats: 0..0,
+                hinges: range(&mut self.hinges.iter().map(|h| of(h[0])), guide),
                 tethers: range(&mut self.tethers.iter().map(|t| of(t.free)), guide),
                 below,
                 above,

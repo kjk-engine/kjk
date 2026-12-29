@@ -283,6 +283,10 @@ impl Drape {
     pub(super) fn relax(&mut self, pattern: &Pattern, part: &Part, passes: u32, floor: f32) {
         let cut = &pattern.cut;
         let wool = self.wool;
+        let guide = usize::from(part.guide);
+        let spread = pattern.rules[guide].spread;
+        // Without this rule, the struts of a short skirt give way everywhere, as in the lap.
+        let lap = if spread { self.lap(cut, guide) } else { 1.0 };
         let mut place = std::mem::take(&mut self.work);
         place.clear();
         place.extend_from_slice(&self.place);
@@ -308,10 +312,15 @@ impl Drape {
         };
         let folds = part.flats.clone();
         let folds = (&cut.flats[folds.clone()], &pattern.flats[folds]);
+        let hinges = if spread {
+            &pattern.hinges[part.hinges.clone()]
+        } else {
+            &[]
+        };
         let most = 1.0 + wool.stretch;
         for pass in 0..passes {
             if pass % 2 == 1 {
-                hold_out(struts, &mut place, floor);
+                hold_out(struts, &mut place, floor, lap);
             }
             // The tethers carry the weight up to the held points at once. They
             // change little after that.
@@ -338,6 +347,9 @@ impl Drape {
                 (&[][..], &[][..])
             };
             straighten(&mut place, (edges, short, closed), folds, &wool);
+            if pass % 2 == 1 {
+                hinges.iter().for_each(|hinge| hinge.open(&mut place));
+            }
             // The passes at the start only bring the sheet together.
             if pass > 0 || passes < 3 {
                 if pass <= 1 {

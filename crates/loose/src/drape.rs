@@ -40,6 +40,7 @@ mod cut;
 mod fine;
 mod foot;
 mod gown;
+mod hinge;
 mod lead;
 mod limb;
 mod nearby;
