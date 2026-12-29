@@ -91,7 +91,7 @@ def tail(hair, sign, rng):
         layers.ribbon(hair, p, np.cross(np.gradient(p, axis=0), n), n, rng.uniform(4, 7), f'fly{rng.integers(4)}', part=0, strand=(t0, t[-1]), swing=loose(t))
 
 
-def band(hair, sign, rings=5, around_=22):
+def band(hair, sign, rings=5, around_=16):
     """The band: rings of grey steel, one over the other, and a ring of gold at the lower end."""
     m = np.array([sign, 1., 1.])
     axis = AXIS*m
@@ -102,7 +102,7 @@ def band(hair, sign, rings=5, around_=22):
     for k in range(rings):
         last = k == rings-1
         high, wide = (1.9, pitch*1.5) if last else (1.35, pitch)
-        for u in ((0, .12, .34, .66, .88) if not last else (0, .1, .3, .7, .9, 1)):
+        for u in ((0, .1, .5, .9) if not last else (0, .12, .5, .88, 1)):
             y.append(top+k*pitch+u*wide)
             r.append(-.1+high*np.sqrt(max(1-(2*u-1)**2, 0)))
             gold.append(int(last))

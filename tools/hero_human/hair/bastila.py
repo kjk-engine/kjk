@@ -618,31 +618,43 @@ def build(refresh=False):
     parting.gathered(hair, halves, parting.crest(hair, s), rng[0])
     # The strands over the ears end at the two ties.
     ends = {sign: (parting.TIE-[25,-81,-65])*[sign,1,1] for sign in (-1, 1)}
+    hair.care = 4.
     over_ears(hair, rng[7], ends, before=[(48,58,94),(60,45,82)], most=4.)
+    hair.care = 7.
     drape(hair, s, np.random.default_rng(79), 26, ends, calm=True)
+    hair.care = 4.
     on_ears(hair, np.random.default_rng(77), 13)
+    hair.care = 1.
     back = [layers.Hairline(hair, nape, np.linspace(nape.first+1, 18, 90)) for _, _, nape in halves.values()]
     middle = [layers.Hairline(hair, half, np.linspace(-1, parting.LAST, 120)) for _, half, _ in halves.values()]
     front = layers.Hairline(hair, s, np.linspace(-11.2, 11.2, 200))
+    hair.care = 1.5
     tied.front_edge(hair, s, rng[1])
     layers.hairline(hair, front, rng[2], slant=18, thin=1.8, keep=bare)
+    hair.care = 1.
     for edge in back:
         layers.fringe(hair, edge, rng[3], gap=2.2, width=8, before=(.5,8), reach=(12,22), height=1.4, slant=0, turn=14)
     for edge in middle:
         layers.fringe(hair, edge, rng[3], gap=2.4, width=7, before=(-.6,.6), reach=(12,24), height=1.2, slant=0, turn=12, points=5)
+    hair.care = 2.
     temple(hair, s, rng[4])
+    hair.care = 3.
     sweep(hair, s, np.random.default_rng(86))
-    across(hair, s, np.random.default_rng(84))
     beside_eye(hair, s, np.random.default_rng(85))
+    hair.care = 8.
+    across(hair, s, np.random.default_rng(84))
+    hair.care = 1.6
     behind_ear(hair, np.random.default_rng(83))
     sideburns(hair, np.random.default_rng(78))
+    hair.care = 2.6
     tails.tails(hair, rng[5])
+    hair.care = 1.
     clasp(hair, s)
     parting.clear_ears(hair)
     scalp.grow(hair, [front, *back, *middle], [s.part(-9, 9), *(sheet for half in halves.values() for sheet in half)], rng[6], dense=(1,9), before=3, strength=(.2,.65),
                fine=[(layers.Hairline(hair, s, np.linspace(lo, hi, 80)),13,number,.55,16) for lo, hi, number in ((COVERED[1]+.8,11.2,600),(-11.2,COVERED[0]-.4,130))])
     hair.export([obj.source], 'Bastila', 'bastila',
-                'The cap follows Bastila\u2019s head in front of the crown. The parting, the two ponytails, the hairline, the strands, the loose pieces, the colours, the UVs and the metal bands are new.')
+                'The cap follows Bastila\u2019s head in front of the crown. The parting, the two ponytails, the hairline, the strands, the loose pieces, the colours, the UVs and the metal bands are new.', count=15000)
     tails.metal_picture().save(mesh.ROOT/'bastila/metal.png')
     # The picture already has the colour of her target, so the tint only sets the brightness.
     # With more light through the hair, the crown is far brighter than the original's when the sun stands behind her.

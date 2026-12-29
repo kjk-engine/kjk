@@ -51,8 +51,9 @@ def validate(name, base):
             assert len(f)<=45000 and len(loose)<=12000
         else:
             assert len(f)<12000
-            original = {tuple(p) for p in near['uv']}
-            # The far version of the buzz cut is planted anew, and the others are the near version with fewer triangles.
+            full = folder/'hair_full.npz'
+            original = {tuple(p) for p in (np.load(full) if full.exists() else near)['uv']}
+            # The far version of the buzz cut is planted anew, and the others are the full version with fewer triangles.
             assert name.startswith('buzz') or all(tuple(p) in original for p in d['uv'])
         a,b,d0 = v[f].transpose(1,0,2)
         assert np.linalg.norm(np.cross(a-b,a-d0),axis=1).min()>1e-6
