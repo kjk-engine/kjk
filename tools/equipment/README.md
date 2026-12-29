@@ -176,6 +176,9 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
 - A jacket or a vest hangs away from the body, and the long triangles of its light meshes cut into the shirt below when the back bends.
   `"bends": 3` on the part keeps about three times as many triangles where it bends, in the two smaller meshes. `"bends": [3, 1]` does so only
   in the first of them. `"below": 5` lets the suit lie 5 mm deeper below the part in the smallest mesh, where nobody sees it.
+- A back plate with `bends` and the vest below it came through each other in the middle mesh, although the plate had enough triangles. The weights change evenly between the pelvis and the chest, so
+  `bends` in the outfit file sees no bend there. When a part with `bends` lies on a soft part that has none of its own, both now follow the bend that they make in the clips, as soles do.
+  One of the two alone does not help. A `"bends": 1` on the lower part turns this off.
 - A layer of a robe folds over itself at a joint because its points take the weights of different places of the skin. `"loose": [4, 60]` on
   the layer evens out its weights over 4 times the distance from the skin, and over 60 mm at most.
 - A camera that looks up between the belt and the belly sees the skin behind the hem of a tunic. `"hem_inner": 30` on the tunic makes 30 mm

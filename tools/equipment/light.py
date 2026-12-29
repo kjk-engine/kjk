@@ -301,6 +301,23 @@ def make(name: str) -> dict:
         own = bends(name[-1], v[i], weight[i], bones)
         for x in closed:
             x[i, -own.shape[1] :] = own
+    # So do a part with "bends" and the soft part that it lies on, in the middle mesh. From the pelvis to the chest the weights change evenly, so long triangles
+    # cost nothing there. A back plate and the vest below it then had triangles of 11 cm that lay differently, and they cut through each other when
+    # the back bent. One of the two alone does not help. A lower part with "bends" of its own keeps what its file says.
+    import bind
+
+    bent = {}
+    for k, x in enumerate(names):
+        low = bind.under_part(m, names, k)
+        if (x in more or x[:-2] in more) and low >= 0 and not m["hard"][low] and names[low] not in more and names[low][:-2] not in more:
+            bent.setdefault(low, []).append(k)
+    for k in sorted({*bent, *sum(bent.values(), [])}):
+        i = np.nonzero(point_part(m) == k)[0]
+        if len(i):
+            own = bends(name[-1], v[i], weight[i], bones)
+            closed[0][i, -own.shape[1] :] = own
+    if bent:
+        say(f"  follow the bend in the middle mesh: {', '.join(f'{names[k]} below ' + ', '.join(names[q] for q in on) for k, on in bent.items())}")
     # The suit of an armor can ask for the same with "suit_bends". When an arm goes up, the long triangles below the armpit of a coarse suit fold
     # over, and one looks into the suit. "suit_bends": [2.5, 1] took these holes of the armor `h_f` from 0.114 % to 0.027 % in the middle mesh.
     if "suit_bends" in outfit:
