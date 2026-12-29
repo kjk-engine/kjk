@@ -112,10 +112,21 @@ fn crossings(probes: &mut Probes) {
 }
 
 fn on_threads(probes: &mut Probes) {
+    /// Where the players walk to behind the doorway. `cross` alone would stop
+    /// them 40 units behind it. A creature can stand 162 units from there, and
+    /// an enemy within 200 units keeps a character in the first cell
+    /// (`Band::keeps`), so the players could wait there forever. An attack
+    /// keeps a character up to 160 units from the doorway. At this place
+    /// nothing keeps them, and they still go through (`Portal::passed`).
+    const FAR: f32 = DOOR + 220.0;
     let mut rig = gather(conditions(125, 30, 8, 3), &Player::on_threads());
     fight(&mut rig, 10);
     let begun = rig.crossings;
-    cross(&mut rig, begun + 20, |_| {});
+    cross(&mut rig, begun + 20, |players| {
+        for player in players {
+            player.goal = player.goal.map(|goal| if goal > DOOR { FAR } else { goal });
+        }
+    });
     let crossings = rig.crossings - begun;
     let stays = rig.players.iter().all(|player| player.ended.is_none());
     let lost = rig
