@@ -731,6 +731,51 @@ fn drawn_extent(
     (full, bounds)
 }
 
+/// How the legacy runs are drawn. `KJK_LEGACY_BLEND` chooses it, so that
+/// players whose graphics card draws broken squares can find the step that
+/// breaks (`xtask/src/amd_graphics_test.bat`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawing {
+    /// A run that covers less than half of the view clears and composites
+    /// only its own rectangle.
+    Normal,
+    /// `full`: every run clears its targets whole and composites the whole
+    /// view into the other main texture, as a run that covers half of the
+    /// view does. No texture keeps what an earlier pass drew.
+    Full,
+    /// `clear`: a small run clears its two targets whole, but composites
+    /// only its own rectangle.
+    Clear,
+    /// `off`: the runs are not drawn on their own. Their items blend
+    /// straight into the linear frame, so their colours are wrong.
+    Off,
+}
+
+fn drawing() -> Drawing {
+    static DRAWING: std::sync::OnceLock<Drawing> = std::sync::OnceLock::new();
+    *DRAWING.get_or_init(|| {
+        let asked = std::env::var("KJK_LEGACY_BLEND").ok();
+        let drawing = match asked.as_deref().map(str::trim) {
+            Some("full") => Drawing::Full,
+            Some("clear") => Drawing::Clear,
+            Some("off") => Drawing::Off,
+            _ => Drawing::Normal,
+        };
+        info!(target: "display", "legacy blend: {drawing:?}, KJK_LEGACY_BLEND is {asked:?}");
+        drawing
+    })
+}
+
+/// Whether a run is composited over the whole view into the other main
+/// texture, instead of in place inside its rectangle. `unbounded` is the
+/// answer for a run without a rectangle.
+fn ping_pongs(scissor: Option<[u32; 4]>, vp_area: u64, unbounded: bool) -> bool {
+    drawing() == Drawing::Full
+        || scissor.map_or(unbounded, |rect| {
+            rect_is_fullscreen(RunRect::Scissor(rect), vp_area)
+        })
+}
+
 fn legacy_blend_merge_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -759,7 +804,7 @@ fn hold_back(
     let (extracted, camera, target, resolution, metered_enabled, half_view) = view.into_inner();
     held.frame = None;
     masks.clear_view(extracted.retained_view_entity);
-    if kjk_game::render_options::overdraw_debug() != 0 {
+    if kjk_game::render_options::overdraw_debug() != 0 || drawing() == Drawing::Off {
         return;
     }
     let Some(phase) = phases.get_mut(&extracted.retained_view_entity) else {
@@ -1487,13 +1532,7 @@ fn draw_legacy_blend(
                 error!("drawing half-size legacy particles: {err:?}");
             }
             drop(pass);
-            let use_full_ping_pong = match scissor {
-                Some([x0, y0, x1, y1]) => {
-                    let area = (x1 - x0) as u64 * (y1 - y0) as u64;
-                    area * 2 >= vp_area
-                }
-                None => true,
-            };
+            let use_full_ping_pong = ping_pongs(scissor, vp_area, true);
             composite_half_run(
                 &mut ctx,
                 (&cache, &device),
@@ -1549,14 +1588,9 @@ fn draw_legacy_blend(
         // clear triangle (`LoadOp::Load`) + in-place `copy_touched` /
         // `composite_inplace`, avoiding both the 133 MB 4K clear and full-screen
         // `ViewTarget` copies.
-        let use_full_ping_pong = match scissor {
-            Some([x0, y0, x1, y1]) => {
-                let area = (x1 - x0) as u64 * (y1 - y0) as u64;
-                area * 2 >= vp_area
-            }
-            None => run.has_particles,
-        };
-        let scissored_clear = if !use_full_ping_pong { scissor } else { None };
+        let use_full_ping_pong = ping_pongs(scissor, vp_area, run.has_particles);
+        let scissored_clear =
+            scissor.filter(|_| !use_full_ping_pong && drawing() != Drawing::Clear);
 
         {
             let (accum_load, trans_load) = if scissored_clear.is_some() {

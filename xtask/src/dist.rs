@@ -48,6 +48,10 @@ use std::process::Command;
 
 use crate::{git, repo_root};
 
+/// The Windows package's menu of graphics tests (`KJK_LEGACY_BLEND`), which
+/// a player starts with a double-click and can read in Notepad.
+const AMD_GRAPHICS_TEST: &str = include_str!("amd_graphics_test.bat");
+
 /// What the player reads first, beside the program.
 const PLAYERS_README: &str = "\
 kjk
@@ -485,6 +489,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             None => format!("{PLAYERS_README}{LEGAL_README}"),
         };
         write(&stage.join("README.txt"), &readme)?;
+        if os == "windows" {
+            // Windows finds a batch file's labels reliably only when its
+            // lines end in CR LF.
+            let menu = AMD_GRAPHICS_TEST.replace('\n', "\r\n");
+            write(&stage.join("AMD graphics test.bat"), &menu)?;
+        }
         copy(&root.join("LICENSE"), &stage.join("LICENSE.txt"))?;
         copy(&root.join("NOTICE"), &stage.join("NOTICE.txt"))?;
         copy_folder(&root.join(MOD_SKILL), &stage.join(MOD_SKILL))?;
