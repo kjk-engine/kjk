@@ -7,6 +7,11 @@
 //!   active-budget accounting
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bevy_ecs::prelude::Schedule;
+use sim::{EngineBuilder, EngineError, SimPlugin};
 
 #[test]
 fn box_tree_zero_radius_sweep_hits_flat_faces_without_tunneling() {
@@ -167,6 +172,52 @@ fn kjk_server_crew_flies_to_another_universe() {
     let done = kjk_server::probes::a_crew_flies_to_another_server(&folder);
     let _ = std::fs::remove_dir_all(&folder);
     println!("{}", done.expect("the crew flies"));
+}
+
+/// The program of a project puts a ship into the universe that it runs, hears of it, hides it from
+/// the player and reads the universe. The recordings replay without the program.
+#[test]
+fn kjk_server_program_of_a_project_changes_its_universe() {
+    let folder = std::env::temp_dir().join(format!("kjk-program-test-{}", std::process::id()));
+    let done = kjk_server::probes::programs::a_program_changes_its_universe(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the program changes its universe"));
+}
+
+/// How many ticks the crate of the project below has seen.
+static SEEN: AtomicU32 = AtomicU32::new(0);
+
+struct Dunes;
+
+impl SimPlugin for Dunes {
+    fn register_systems(&self, schedule: &mut Schedule) {
+        schedule.add_systems(|| {
+            SEEN.fetch_add(1, Ordering::Relaxed);
+        });
+    }
+}
+
+/// The crate of a project outside of kjk. It has a version, a star system and a system that runs
+/// in each tick.
+fn dunes(engine: &mut EngineBuilder) -> Result<(), EngineError> {
+    vehicle_probes::engine_parts::dunes(engine)?;
+    engine.stages(Arc::new(Dunes));
+    Ok(())
+}
+
+/// The server of a project runs the systems of the project's own crate, has its records, and
+/// refuses a game without the crate.
+#[test]
+fn kjk_server_has_the_crate_of_a_project() {
+    use vehicle_probes::engine_parts::{DUNES, LONE};
+    let folder = std::env::temp_dir().join(format!("kjk-crate-test-{}", std::process::id()));
+    let done = kjk_server::probes::programs::a_server_has_the_crate_of_a_project(
+        &folder, dunes, DUNES, LONE,
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the server has the crate"));
+    let seen = SEEN.load(Ordering::Relaxed);
+    assert!(seen > 0, "the system of the crate did not run");
 }
 
 /// A player with the game's own network client flies to the other universe of a server. A game

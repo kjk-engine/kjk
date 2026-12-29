@@ -92,6 +92,12 @@ impl Recorder {
         self.send(Job::Begin(Box::new(copy)));
     }
 
+    /// The next part begins as soon as possible, because somebody took the universe out of its
+    /// thread ([`crate::UniverseHost::with_universe`]).
+    pub fn begin_again(&mut self) {
+        self.ends = None;
+    }
+
     /// The next ticks of the universe, in their order.
     pub fn note(&mut self, landed: Vec<Landed>) {
         for tick in landed {

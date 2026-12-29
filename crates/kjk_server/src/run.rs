@@ -22,7 +22,7 @@ use universe_host::keeper::{self, Keeper, Kept, Pace, Writer};
 use universe_host::storage::{Database, Files};
 use universe_host::{HostEvent, Landed, Recorder, UniverseHost};
 
-use crate::{SavedLevels, Settings, World, replay};
+use crate::{Program, Running, SavedLevels, Settings, World, replay};
 
 /// The host waits at most so long for a packet.
 const WAIT: Duration = Duration::from_micros(500);
@@ -175,6 +175,7 @@ pub fn universe(
             Some(Recorder::start(folder, ticks, keeps.into()).map_err(text)?)
         }
     };
+    let mut program = world.program(nth);
     let mut next_look = NetTime(0);
     let mut refusals = Refusals::default();
     let ended = loop {
@@ -182,7 +183,21 @@ pub fn universe(
         while let Some(datagram) = Transport::recv(&mut udp) {
             server.receive(time, datagram.from, &datagram.bytes);
         }
-        let landed = host.turn(time, &mut server);
+        let mut landed = host.turn(time, &mut server);
+        if let Some(program) = &mut program {
+            let run = Running {
+                host: &mut host,
+                server: &mut server,
+                now: time,
+                by_sensors: settings.hide_unknown_ships,
+                landed: Vec::new(),
+                has_read: false,
+            };
+            let has_read = tell(program.as_mut(), &mut landed, run);
+            if let Some(recorder) = recorder.as_mut().filter(|_| has_read) {
+                recorder.begin_again();
+            }
+        }
         if let Some(recorder) = &mut recorder {
             record(recorder, landed, time, &mut host, &mut server);
             while let Some(why) = recorder.poll_trouble() {
@@ -216,23 +231,38 @@ pub fn universe(
         }
         udp.wait(WAIT);
     };
+    let mut last = Vec::new();
     if ended.is_ok() {
-        let landed = host.save_now(now(), &mut server);
-        if let Some(recorder) = &mut recorder {
-            recorder.note(landed);
-        }
+        last = host.save_now(now(), &mut server);
         for event in std::iter::from_fn(|| host.poll_event()) {
             say_host(&event, say);
         }
     }
     let (_, landed) = host.stop(now(), &mut server);
+    last.extend(landed);
+    if let Some(program) = &mut program {
+        program.end(&last);
+    }
     if let Some(recorder) = &mut recorder {
-        recorder.note(landed);
+        recorder.note(last);
     }
     server.shutdown(now());
     send(&mut server, &mut udp, now());
     say(&format!("the universe {nth} has stopped"));
     ended
+}
+
+/// Tells the program of a project what the host has finished. While it reads the universe, more
+/// ticks can end. They come behind the others, and the program hears of them too. The answer is
+/// whether it has read the universe.
+fn tell(program: &mut dyn Program, landed: &mut Vec<Landed>, mut run: Running<'_>) -> bool {
+    let mut heard = 0;
+    while heard < landed.len() {
+        program.after(&landed[heard..], &mut run);
+        heard = landed.len();
+        landed.append(&mut run.landed);
+    }
+    run.has_read
 }
 
 /// Gives the recorder the ticks that the host has finished, and a copy of the universe when

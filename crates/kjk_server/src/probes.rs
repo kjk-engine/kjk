@@ -34,6 +34,7 @@ const ASKS_EVERY_US: u64 = 500_000;
 
 pub mod endurance;
 mod processes;
+pub mod programs;
 
 pub use processes::{Processes, Role};
 

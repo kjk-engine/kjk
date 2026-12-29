@@ -13,11 +13,13 @@ pub mod game_probes;
 mod ports;
 #[cfg(feature = "probes")]
 pub mod probes;
+mod program;
 pub mod replay;
 pub mod run;
 mod settings;
 
 pub use ports::{Mods, Ports, engine};
+pub use program::{Program, Running};
 pub use settings::{Settings, UniverseSettings};
 
 use std::cell::RefCell;
@@ -73,4 +75,10 @@ pub trait World {
 
     /// Says what the save of a universe does not have, because it comes from the settings.
     fn settle(&self, _nth: u16, _universe: &mut Universe) {}
+
+    /// What looks at the universe `nth` after each tick and changes something in it. The world
+    /// of kjk has nothing like that.
+    fn program(&self, _nth: u16) -> Option<Box<dyn Program>> {
+        None
+    }
 }

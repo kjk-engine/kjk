@@ -249,19 +249,53 @@ small program of its own out of the crate `kjk_server`:
   also run in the areas of KOTOR, when the settings name the folders of the games.
 - `sim::set_trade_approver` gives the program the last word about each trade of a mod
   ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.
+- `Ports::with_program` adds a part that looks at the universe after each tick and changes
+  something in it. See "What your program can read and change".
 - `run::directory` and `run::universe` do everything else.
 
 The sample [`samples/projects/settlers`](../samples/projects/settlers/README.md) is such a
 program. The games of the players need the same mods.
 
-A program can read every cell of its universe between two ticks (`Universe::cell`). It can also
-change something with the next tick. It puts an `Action::Host` into the input of the tick, for any
-seat. These are the orders (`sim::action::HostOrder`):
+### What your program can read and change
+
+`Ports::with_program(make)` adds a part of your own to the universe. `make` gets the number of the
+universe and makes an object with the trait `Program`. The server calls its function `after` when
+ticks have ended, up to 125 times in a second. The function runs between two ticks, on the thread
+that talks to the players. It must not wait for a disk or a network. Let a thread of your own do
+such work, as the ledger of the sample does. A world of your own returns the object from
+`World::program`.
+
+`after` gets the list of the ended ticks (`universe_host::Landed`). Each tick has:
+
+- `events`: everything that happened, in the right order, with the topics and the facts that mods
+  get ([`modding-sdk/tier2-spec.md`](modding-sdk/tier2-spec.md)). No event is missing, so a program can
+  write all of them into a database.
+- `stepped.step.snapshots`: every cell that ran, as it was after the tick. Reading them does not
+  slow down the game.
+- `input`: what the players and the program did.
+
+The second argument (`Running`) can do this:
+
+- `order(cell, order)` changes something in the world with the next tick. The orders are below.
+- `set_interest(added)` changes what each player is sent (`sim::interest::AddedInterest`). `always`
+  names characters and ships that a player is sent at the full rate at any distance, up to 16 in
+  each cell that the player has. `hidden` names those that a player may not know of. They are not
+  in the data for this player at all, so no changed game can show them. `windows` names more cells
+  that a player is sent.
+- `read(look)` lets a function look at the whole universe (`sim::Universe`), also at what no
+  snapshot has. The game waits for it, and the next recording begins after it. Use the snapshots
+  for everything that you read often.
+
+The server calls `end` once when it stops, with the ticks that ended since the last `after`. There
+can be none. The check is the approved test
+`kjk_server_program_of_a_project_changes_its_universe`.
+
+These are the orders (`sim::action::HostOrder`):
 
 - `Craft` puts a ship or a vehicle into a cell, in a state that the program has, for example out of
   a database. The state has the damage, the shields, the fitted parts and the cargo. Its seats have
-  to be free. `Action::in_cell` names the cell. The event `vehicle.created` has the new number of
-  the ship and the `key` of the order.
+  to be free. `cell` in `order` names the cell. The event `vehicle.created` has the new number of
+  the ship and the `key` of the order. The other orders find their cell by themselves.
 - `Component` writes or removes the row that somebody has in a component of a mod.
 - `Seat` puts a character into a seat of a ship in the same cell.
 - `KeepActive` keeps the cell of open space around a ship running when no player is near. A stored

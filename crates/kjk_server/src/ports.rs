@@ -25,7 +25,7 @@ use space_api::SpacePlugins;
 use universe_host::host::Cells;
 use vehicle_api::VehicleModels;
 
-use crate::{Settings, World};
+use crate::{Program, Settings, World};
 
 /// The owner of the records in the files that the settings name.
 const OWNER: &str = "kjk.settings";
@@ -81,7 +81,11 @@ pub struct Ports {
     ports: Vec<Level>,
     /// The ports of all planets.
     others: Vec<(InternId, Level)>,
+    program: Option<Box<MakesProgram>>,
 }
+
+/// Makes what looks at the universe with the number that it gets.
+type MakesProgram = dyn Fn(u16) -> Box<dyn Program> + Send + Sync;
 
 /// Opens the files of a game for a world with these ports.
 type Opens<'a> = &'a dyn Fn(&server_port::Ports) -> Result<Arc<dyn AreaFiles>, String>;
@@ -201,7 +205,19 @@ impl Ports {
             others: made.planets().iter().map(other).collect(),
             areas,
             files,
+            program: None,
         })
+    }
+
+    /// The same world with a program of a project, which `make` makes for each universe that
+    /// runs.
+    #[must_use]
+    pub fn with_program(
+        mut self,
+        make: impl Fn(u16) -> Box<dyn Program> + Send + Sync + 'static,
+    ) -> Self {
+        self.program = Some(Box::new(make));
+        self
     }
 
     /// Loads every area of KOTOR 1 where ships can land, and says why one does not load. The
@@ -260,7 +276,8 @@ impl Ports {
     }
 }
 
-fn ship_at(nth: u8) -> [f32; 3] {
+/// Where the ship `nth` stands in the first port.
+pub(crate) fn ship_at(nth: u8) -> [f32; 3] {
     [f32::from(nth) * SHIPS_APART_M, TO_SHIPS_M, SHIP_HIGH_M]
 }
 
@@ -361,5 +378,9 @@ impl World for Ports {
     fn settle(&self, nth: u16, universe: &mut Universe) {
         universe.set_elsewhere(self.elsewhere(nth));
         universe.set_space_traffic(self.settings.traffic);
+    }
+
+    fn program(&self, nth: u16) -> Option<Box<dyn Program>> {
+        self.program.as_ref().map(|make| make(nth))
     }
 }
