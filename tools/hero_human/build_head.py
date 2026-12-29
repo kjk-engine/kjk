@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -107,7 +108,47 @@ def point_weights(h: Head) -> np.ndarray:
         k = np.nonzero(eye & g.group(s))[0]
         w[k] = 0
         w[k, col] = 1.0
+    fit_four(h, w)
     return w
+
+
+def fit_four(h: Head, w: np.ndarray) -> None:
+    """Leaves at most four bones for each point where the neck and the face meet, because the game allows no more.
+
+    The share of the neck stays exact. The other three bones get the shares with which the point moves most like before in
+    all controls of the face. Leaving out the weakest bone would put small dents along the jaw when the mouth opens.
+    """
+    rest, eyes = h.unplace(h.placed), h.unplace(h.eyes)
+    pivots = h.rig.pivots(rest, eyes)
+    m = np.moveaxis(h.matrices, 2, 0)
+    turns = np.stack([ex.rotation(x[:, 3:]) for x in m])
+    for i in np.nonzero((w[:-1] > 1e-4).sum(1) > 4)[0]:
+        bones = 2 + np.nonzero(w[i, 2:] > 1e-4)[0]
+        # How far each bone alone would move this point in each control. The head bone and the eyes stand still.
+        move = np.zeros((len(bones), len(m), 3))
+        for k, b in enumerate(bones):
+            if b >= 5:
+                arm = rest[i] - pivots[b - 4]
+                move[k] = turns[:, b - 4] @ arm - arm + m[:, b - 4, :3]
+        move = move.reshape(len(bones), -1)
+        share, whole = w[i, bones], w[i, bones].sum()
+        gram, best = move @ move.T, None
+        for size in (3, 2, 1):
+            for pick in map(list, combinations(range(len(bones)), size)):
+                # The least squares with a fixed sum. Its last unknown is the multiplier of that sum.
+                a = np.zeros((size + 1, size + 1))
+                a[:size, :size] = gram[np.ix_(pick, pick)] + 1e-12 * np.eye(size)
+                a[size, :size] = a[:size, size] = 1.0
+                x = np.linalg.lstsq(a, np.r_[gram[pick] @ share, whole], rcond=None)[0][:size]
+                if x.min() < 0:
+                    continue
+                off = -share
+                off[pick] += x
+                error = off @ gram @ off
+                if best is None or error < best[0]:
+                    best = error, bones[pick], x
+        w[i, bones] = 0.0
+        w[i, best[1]] = best[2]
 
 
 def hair_parts(h: Head, style: Path, texture: str, level: int = 0, weights: np.ndarray | None = None) -> list[tuple[Part, np.ndarray]]:
