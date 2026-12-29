@@ -237,8 +237,8 @@ kjk space-pictures --only cabin
 
 ## E14 Depth and distance
 
-One picture has a cockpit, a station 5 km away and a planet 20,000 km away. The ship turns by a tenth of
-a degree at a time, twelve times.
+One picture has a cockpit, a station 5 km away and a planet 20,000 km away. The ship turns by a hundredth
+of a degree in each frame for three seconds. The names of the ships are hidden.
 
 ```sh
 kjk space-pictures --only depth
