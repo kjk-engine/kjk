@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use record_types::{FromRecord, Shape, ShownText, Value, choice, record};
+use sim_core::{GravityField, Medium};
 use vehicle_api::records::ModelRecord;
 
 /// The kind in the id of a galaxy's record (`kjk.space:galaxy/frontier`).
@@ -265,6 +266,28 @@ choice! {
 }
 
 choice! {
+    /// What the area of a site is filled with.
+    pub enum SiteMedium {
+        /// Air, as in every area of the KOTOR games.
+        Air = "air",
+        /// Nothing, as on a moon without air.
+        Vacuum = "vacuum",
+        /// Water, as at the bottom of a sea.
+        Water = "water",
+    }
+}
+
+impl From<SiteMedium> for Medium {
+    fn from(medium: SiteMedium) -> Self {
+        match medium {
+            SiteMedium::Air => Self::Air,
+            SiteMedium::Vacuum => Self::Vacuum,
+            SiteMedium::Water => Self::Water,
+        }
+    }
+}
+
+choice! {
     /// How a ship comes down to a site.
     pub enum TransitionKind {
         /// The loading screen shows until the area is there.
@@ -311,6 +334,19 @@ record! {
         /// How the galaxy map of KOTOR offers the site. The map does not show a
         /// site without it.
         galaxy_map: Option<MapEntryRecord> = None,
+        /// How strong the gravity of the area is. 1 is that of the KOTOR games.
+        gravity: f32 = 1.0,
+        /// What the area is filled with. A vehicle there uses its handling record for it.
+        medium: SiteMedium = SiteMedium::Air,
+    }
+}
+
+impl SiteRecord {
+    /// How things fall in the area.
+    pub fn gravity_field(&self) -> GravityField {
+        GravityField::Uniform {
+            thousandths: (self.gravity * 1_000.0).round() as u16,
+        }
     }
 }
 

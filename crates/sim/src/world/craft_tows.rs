@@ -20,7 +20,7 @@ use bevy_ecs::prelude::{Entity, Without, World};
 use sim_core::events::topics;
 use sim_core::math::{fmax_f64, fmin_f64};
 use sim_core::quat::{DVec3, cross, dot};
-use sim_core::{DetQuat, Medium, SimId};
+use sim_core::{DetQuat, SimId};
 use sim_world::craft::{
     Attached, CellPhysics, Contact, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems,
     RigidState, Seats, Tow,
@@ -181,7 +181,7 @@ fn find(things: &[Thing<'_>], id: SimId) -> Option<usize> {
 
 /// Lines end, and pilots who press the key take hold of something or let it go.
 fn change(world: &mut World, things: &mut [Thing<'_>]) {
-    let is_in_space = world.resource::<CellPhysics>().medium == Medium::Vacuum;
+    let is_in_space = world.resource::<CellPhysics>().is_open_space();
     let rules = world.resource::<RuleBookRes>().0.vehicles.tow.clone();
     for at in 0..things.len() {
         if let Some(tow) = things[at].tow {

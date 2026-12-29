@@ -315,7 +315,7 @@ forward, the second is to the left and the third is up.
 | `max_mass_kg` | The most that the vehicle and its parts can weigh together. Heavier parts are refused. Without this field there is no limit. |
 | `hull` | A list of boxes. `at` is the middle of a box, `half` is half its length, width and height, and `turn_deg` turns it. Shots and other vehicles meet these boxes. |
 | `collision` | The baked shape of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
-| `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. |
+| `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. The area around it says which medium there is ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md#landing-and-taking-off)). |
 | `hull_points` | How much damage the hull takes. |
 | `armour` | How strong the hull is: `light`, `medium`, `heavy` or `capital`. Each kind of damage says how much it does to each of them. The default is `medium`. |
 | `shield_sides` | `front_rear` gives the vehicle a shield at the front and one at the rear. `quadrants` gives it four, with one at the left and one at the right as well. |

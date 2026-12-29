@@ -7,7 +7,7 @@ use std::ops::Index;
 use record_types::{CatalogError, FieldError, FromRecord, ShownText, Value, join};
 use sim_core::quat::{DVec3, dot};
 use sim_core::rng::{GOLDEN_64, mix64};
-use sim_core::{DetQuat, InternId, MAX_ORIGIN_MM};
+use sim_core::{DetQuat, GravityField, InternId, MAX_ORIGIN_MM, Medium};
 use vehicle_api::records::{ENCOUNTER, OBJECT, VEHICLE};
 use vehicle_api::{HardpointDef, VehicleCatalog};
 
@@ -1303,6 +1303,18 @@ impl UniverseCatalog {
             .find(|site| site.area.eq_ignore_ascii_case(area))
     }
 
+    /// How things fall in the area `area`, and what it is filled with, when the record of a site
+    /// says that it is not as in the KOTOR games.
+    pub fn physics_in(&self, area: &str) -> Option<(GravityField, Medium)> {
+        (self.sites.values())
+            .filter(|site| site.area.eq_ignore_ascii_case(area))
+            .map(|site| {
+                let medium = Medium::from(site.record.medium);
+                (site.record.gravity_field(), medium)
+            })
+            .find(|physics| *physics != (GravityField::NORMAL, Medium::Air))
+    }
+
     /// The sites that the galaxy map of KOTOR can offer, each with what its
     /// record says about the map. A site that no place lists is not among them.
     pub fn on_galaxy_map(&self) -> impl Iterator<Item = (&SiteDef, &MapEntryRecord)> {
@@ -1620,6 +1632,10 @@ fn body(id: InternId, name: &str, record: BodyRecord) -> Result<BodyDef, FieldEr
 /// How many places for ships an area has at most.
 const MOST_LANDINGS: usize = 256;
 
+/// How weak and how strong the gravity of an area can be. 1 is that of the KOTOR games. Who jumps
+/// without any gravity would never come down again.
+const AREA_GRAVITY: [f32; 2] = [0.1, 3.0];
+
 /// How far from the middle of an area a ship can land, in metres.
 const FARTHEST_LANDING_M: f32 = 100_000.0;
 
@@ -1669,6 +1685,13 @@ fn site(id: InternId, name: &str, record: SiteRecord) -> Result<SiteDef, FieldEr
                 format!("a ship lands at most {FARTHEST_LANDING_M} m from the middle of the area"),
             ));
         }
+    }
+    let [least, most] = AREA_GRAVITY;
+    if !(least..=most).contains(&record.gravity) {
+        return Err(FieldError::new(
+            "gravity",
+            format!("the gravity is between {least} and {most}. 1 is that of the KOTOR games"),
+        ));
     }
     if let Some(entry) = &record.galaxy_map {
         if !entry.at.iter().all(|part| (0.0..=1.0).contains(part)) {

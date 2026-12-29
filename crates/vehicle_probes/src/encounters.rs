@@ -9,13 +9,13 @@ use sim::fight_trial;
 use sim::minigame::{Follower, Kind, Rules, ShipFight};
 use sim::motion::AnimTable;
 use sim::probe::{Checks, check};
-use sim::{Command, Level, SimWorld, Snapshot, StepReason, TickInput, WorldConfig};
+use sim::{Command, Level, SimWorld, Snapshot, StepReason, TickInput, Universe, WorldConfig};
 use sim_core::math::sub;
-use sim_core::{InternId, Medium, SimId};
+use sim_core::{CellFrame, GravityField, InternId, Medium, SimId};
 use sim_world::craft::{AttachSlot, Contact, CraftState, vehicle_buttons};
 use vehicle_api::VehicleCatalog;
 
-use crate::{PLAYER, TICK_MS, checked, empty_module, length};
+use crate::{CELL, PLAYER, TICK_MS, checked, empty_module, length};
 
 /// The module with the turret fight.
 const TURRET: &str = "m12ab";
@@ -122,6 +122,27 @@ fn turret_fight() -> Rules {
     }
 }
 
+/// The module `name` with the vehicles and the fights of `catalog`.
+fn module(
+    name: &str,
+    minigame: Option<Rules>,
+    catalog: &Arc<VehicleCatalog>,
+) -> Result<Level, String> {
+    let mut module = empty_module()?;
+    module.name = name.into();
+    let library = sim::probe::library_of([], sim::inventory::Catalog::default());
+    let ground = BoxWorld::floor(50.0, 0.0, 1.0);
+    let level = Level::new(name, Arc::new(ground), Arc::new(AnimTable::stand_in()))
+        .with_stage_plugins(Vec::new())
+        .with_module(module)
+        .with_scripts(library)
+        .with_vehicles(Arc::clone(catalog));
+    Ok(match minigame {
+        Some(rules) => level.with_minigame(rules),
+        None => level,
+    })
+}
+
 /// A world whose player goes from area to area.
 struct Story {
     world: SimWorld,
@@ -142,19 +163,7 @@ impl Story {
 
     /// The player goes to the module `name`.
     fn go(&mut self, name: &str, minigame: Option<Rules>) -> Result<Snapshot, String> {
-        let mut module = empty_module()?;
-        module.name = name.into();
-        let library = sim::probe::library_of([], sim::inventory::Catalog::default());
-        let ground = BoxWorld::floor(50.0, 0.0, 1.0);
-        let level = Level::new(name, Arc::new(ground), Arc::new(AnimTable::stand_in()))
-            .with_stage_plugins(Vec::new())
-            .with_module(module)
-            .with_scripts(library)
-            .with_vehicles(Arc::clone(&self.catalog));
-        let level = match minigame {
-            Some(rules) => level.with_minigame(rules),
-            None => level,
-        };
+        let level = module(name, minigame, &self.catalog)?;
         (self.world.install(level, None)).map_err(|error| error.to_string())
     }
 
@@ -511,6 +520,31 @@ fn mistakes() -> Result<String, String> {
     )
 }
 
+/// In a campaign with flights each area is a cell, and the host says only where its frame is.
+/// The ships of a fight are in space there too.
+fn in_a_campaign() -> Result<String, String> {
+    let catalog = Arc::new(with(FIGHT)?);
+    let physics = |minigame: Option<Rules>| -> Result<(GravityField, Medium), String> {
+        let level = module(TURRET, minigame, &catalog)?;
+        let universe = Universe::new_multi_cell(
+            3,
+            CELL,
+            CellFrame::root(CELL),
+            WorldConfig::one_seat(),
+            level,
+        )
+        .map_err(|error| error.to_string())?;
+        let frame = universe.frames().get(&CELL).ok_or("the cell is gone")?;
+        Ok((frame.gravity, frame.medium))
+    };
+    let (fight, usual) = (physics(Some(turret_fight()))?, physics(None)?);
+    check(
+        fight == (GravityField::ZeroG, Medium::Vacuum)
+            && usual == (GravityField::NORMAL, Medium::Air),
+        format!("the cell of the fight has {fight:?}, and the same area without a fight {usual:?}"),
+    )
+}
+
 /// `kjk mod fight` plays a fight without a player. The same number gives the same fight,
 /// and the ship flies, fires and is hit.
 fn tried() -> Result<String, String> {
@@ -531,6 +565,10 @@ fn tried() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("the fight begins on board of the ship", begins_on_board()),
+        (
+            "a fight in a campaign with flights is in space",
+            in_a_campaign(),
+        ),
         (
             "enemies of the turret fight die with the ships",
             enemies_die_in_proportion(),

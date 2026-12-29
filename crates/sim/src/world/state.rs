@@ -1653,9 +1653,10 @@ fn populate_resources(
     world.insert_resource(crate::notice::Notices::default());
     world.insert_resource(sim_world::UniversePartyView::default());
     world.insert_resource(sim_world::PortalNeighborView::default());
+    let (gravity, medium) = level.physics();
     world.insert_resource(sim_world::craft::CellPhysics {
-        gravity: level.kind().gravity(),
-        medium: level.kind().medium(),
+        gravity,
+        medium,
         forces: None,
         slows_people: false,
     });

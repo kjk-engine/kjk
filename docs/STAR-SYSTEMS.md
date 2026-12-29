@@ -305,8 +305,32 @@ landings = [
 | `least_ms` | How long the way down or up takes at least, in milliseconds. |
 | `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
 | `copy` | A short name of small letters and digits. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
+| `gravity` | How strong the gravity of the area is, from 0.1 to 3. The default is 1, which is the gravity of the KOTOR games. |
+| `medium` | What the area is filled with. It is `air` (the default), `vacuum` for a moon without air, or `water` for the bottom of a sea. |
 
 A site without `landings` cannot be reached with a ship.
+
+The gravity counts for everything that falls. Characters jump higher when it is weaker, and
+vehicles fall more slowly. A vehicle uses the handling record that it has for the medium in its
+field `tuning`. It cannot move in a medium for which it has no record. Characters walk under
+water and in a vacuum as they do in air, and they need nothing to breathe. A mod can add rules for
+that.
+
+This site is on a moon without air.
+
+```toml
+[[records]]
+record = "my_planet_mod:site/moon_base"
+[records.fields]
+module = "my_moon"
+gravity = 0.166
+medium = "vacuum"
+landings = [{ at = [0, 0, 0] }]
+```
+
+`gravity` and `medium` also count when nobody flies to the area. They count for every area of the
+game that a site names, in every campaign with the mod. When several sites name the same area,
+all of them need the same `gravity` and the same `medium`.
 
 With `transition = "masked"` the crew sees the planet come closer, and then the air of the
 planet covers the view. The area loads during this time. The way takes as long as `least_ms`

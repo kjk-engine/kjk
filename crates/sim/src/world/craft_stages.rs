@@ -10,7 +10,7 @@
 
 use bevy_ecs::prelude::{Commands, Entity, Or, Query, Res, ResMut, With, Without, World};
 use collision::Body;
-use sim_core::{InternId, Medium, SimId};
+use sim_core::{InternId, SimId};
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, ControlFrame, CraftBody, CraftMissile, CraftPilot,
     CraftShots, CraftStats, CraftSystems, Helm, Load, Presence, RigidState, Seats, Tow, triggers,
@@ -168,7 +168,7 @@ enum Takeover {
 fn takeover(
     vehicle: &VehicleDef,
     (seats, crew): (&Seats, &[Option<&Seated>]),
-    (body, medium): (&CraftBody, Medium),
+    (body, floats): (&CraftBody, bool),
     (pilot, helm): (Option<&CraftPilot>, Option<&Helm>),
     (has_inside, is_walked): (bool, bool),
 ) -> Option<Takeover> {
@@ -179,10 +179,8 @@ fn takeover(
     match record.on_disconnect {
         DisconnectPolicy::Wait => {}
         DisconnectPolicy::Ai => {
-            let is_adrift = steering.is_none()
-                && medium == Medium::Vacuum
-                && body.contact.craft().is_none()
-                && helm.is_none();
+            let is_adrift =
+                steering.is_none() && floats && body.contact.craft().is_none() && helm.is_none();
             let first = (crew.iter().flatten().next())
                 .map(|first| (first.party, first.faction))
                 .or_else(|| is_walked.then_some((true, None)));
@@ -205,7 +203,7 @@ fn takeover(
                 _ => false,
             });
             let has_player = seats.0.iter().any(|seat| seat.player == Presence::Here);
-            if is_over && !has_player && !has_inside && medium != Medium::Vacuum {
+            if is_over && !has_player && !has_inside && !floats {
                 return Some(Takeover::Remove);
             }
         }
@@ -427,7 +425,7 @@ pub(super) fn vehicle_controls(
         let crew: Vec<Option<&Seated>> = (seats.0.iter())
             .map(|seat| seat.occupant.and_then(of))
             .collect();
-        let own = (&*craft, physics.medium);
+        let own = (&*craft, physics.is_open_space());
         let inside = (insides.has(id.0), insides.is_walked(id.0));
         match takeover(vehicle, (&*seats, &crew), own, (pilot, helm), inside) {
             Some(Takeover::Pilot(pilot)) => {
@@ -555,7 +553,7 @@ pub(super) fn vehicles(
             };
             // Nothing slows a ship down whose engines are dead, and a towed one does not use them.
             let is_towed = towed.contains(&id.0);
-            if physics.medium == Medium::Vacuum && (is_towed || vehicle.is_disabled(*systems)) {
+            if physics.is_open_space() && (is_towed || vehicle.is_disabled(*systems)) {
                 go_on(craft, clock.msec);
                 continue;
             }

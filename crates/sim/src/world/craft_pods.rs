@@ -67,7 +67,7 @@ pub(super) fn from_seats(world: &mut World) {
     if asking.is_empty() {
         return;
     }
-    let is_in_space = world.resource::<CellPhysics>().medium == Medium::Vacuum;
+    let is_in_space = world.resource::<CellPhysics>().is_open_space();
     for person in leaving(world, &asking) {
         let on = person
             .on
@@ -298,7 +298,7 @@ struct Abandoned {
 
 /// The crews of ships that are out of action leave them (`craft_stages::vehicle_systems`).
 pub(super) fn crews_leave(world: &mut World) {
-    if world.resource::<CellPhysics>().medium != Medium::Vacuum {
+    if !world.resource::<CellPhysics>().is_open_space() {
         return;
     }
     let every_ms = (world
@@ -448,7 +448,7 @@ fn steer_away(
 
 /// Crafts that nobody needs any more are removed (`craft_stages::vehicle_systems`).
 pub(super) fn break_up(world: &mut World) {
-    if world.resource::<CellPhysics>().medium != Medium::Vacuum {
+    if !world.resource::<CellPhysics>().is_open_space() {
         return;
     }
     let msec = world.resource::<Clock>().msec;

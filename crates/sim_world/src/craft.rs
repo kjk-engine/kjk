@@ -64,6 +64,12 @@ impl CellPhysics {
         }
     }
 
+    /// Whether a thing floats here on its own. On a moon without air there is a vacuum too, but
+    /// everything falls there.
+    pub fn is_open_space(&self) -> bool {
+        self.medium == Medium::Vacuum && self.gravity == GravityField::ZeroG
+    }
+
     /// What pulls at a character besides `full`, the gravity of the KOTOR games, in metres
     /// per second squared. The character is at `place`, in metres of the cell, and it moves
     /// with `velocity` there. The pull that comes from the movement of the cell is at most

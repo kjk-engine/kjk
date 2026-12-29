@@ -565,7 +565,7 @@ fn seat_again(world: &mut World, who: SimId, (craft, old): (SimId, u8)) {
         sit(world, who, (craft, nth), true);
         return;
     }
-    let is_in_space = world.resource::<CellPhysics>().medium == Medium::Vacuum;
+    let is_in_space = world.resource::<CellPhysics>().is_open_space();
     if is_aboard && is_in_space && super::craft_pods::set_adrift(world, who, craft).is_some() {
         return;
     }
@@ -1191,10 +1191,7 @@ fn way_out(
     );
     let half = motion::HALF_WIDTH * UNIT;
     // In space nobody steps out where there is nothing to stand on.
-    let mediums = [
-        level.kind().medium(),
-        world.resource::<CellPhysics>().medium,
-    ];
+    let mediums = [level.physics().1, world.resource::<CellPhysics>().medium];
     let floats = mediums.contains(&Medium::Vacuum);
     level.with(states.as_deref(), |collision| {
         exits.iter().enumerate().find_map(|(nth, &exit)| {

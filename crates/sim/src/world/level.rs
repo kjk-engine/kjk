@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use sim_core::{CellFrame, CellId, CellKind, InternId};
+use sim_core::{CellFrame, CellId, CellKind, GravityField, InternId, Medium};
 use sim_world::object::Repute;
 
 use super::*;
@@ -325,7 +325,33 @@ impl Level {
     /// The frame of the cell `id` that has this level, at the origin of the
     /// universe.
     pub fn frame(&self, id: CellId) -> CellFrame {
-        CellFrame::root(id).of_kind(self.kind)
+        self.fill(CellFrame::root(id).of_kind(self.kind))
+    }
+
+    /// How things fall in the level, and what it is filled with. The record of the site says
+    /// it where the area is on a planet ([`space_api::records::SiteRecord`]).
+    pub fn physics(&self) -> (GravityField, Medium) {
+        let kind = self.kind();
+        let site = match kind {
+            CellKind::Module => self.universe.physics_in(&self.name),
+            _ => None,
+        };
+        site.unwrap_or((kind.gravity(), kind.medium()))
+    }
+
+    /// `frame` as the frame of a cell with this level. The frame of an area gets the gravity
+    /// and the medium of the level when they are not those of the KOTOR games.
+    pub fn fill(&self, frame: CellFrame) -> CellFrame {
+        let (gravity, medium) = self.physics();
+        let usual = (CellKind::Module.gravity(), CellKind::Module.medium());
+        if frame.kind != CellKind::Module || (gravity, medium) == usual {
+            return frame;
+        }
+        CellFrame {
+            gravity,
+            medium,
+            ..frame
+        }
     }
 
     /// The vehicles that worlds built in this level know.

@@ -88,7 +88,7 @@ pub(super) type CraftRows = QueryState<CraftRow, HasCraft>;
 /// The crafts that a new cell of `level` starts with. A vehicle that the level's
 /// catalogue does not have is left out.
 fn starts(level: &Level) -> impl Iterator<Item = CraftState> {
-    let (catalog, medium) = (level.vehicles(), level.kind().medium());
+    let (catalog, (_, medium)) = (level.vehicles(), level.physics());
     level.crafts().iter().filter_map(move |start| {
         let vehicle = catalog.vehicle(start.vehicle)?;
         let at = CraftPos::from_metres(start.at)?;

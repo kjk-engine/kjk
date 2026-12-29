@@ -1939,6 +1939,7 @@ crates/sim_world/src/craft.rs MOST  # a bound of the arithmetic, the largest mas
 crates/sim_world/src/craft.rs MOST_PIPS  # the most pips of power that the engines, the shields, the weapons or the systems of a craft can have
 crates/sim_world/src/craft.rs USE_OBJECT  # uses the nearest object in space, such as a cargo capsule, or the one that the missiles are being locked on
 crates/sim_world/src/travel.rs MOST_CHARTED  # a damaged or forged ship cannot make the computer fill more sectors of a galaxy than this
+crates/space_api/src/catalog.rs AREA_GRAVITY  # record validation bounds: how weak and how strong the gravity of an area can be
 crates/space_api/src/catalog.rs FARTHEST_LANDING_M  # How far from the middle of an area a ship can land, in metres
 crates/space_api/src/catalog.rs MM_PER_KM  # unit conversion: millimetres in a kilometre
 crates/space_api/src/catalog.rs MOST_COPY_NAME  # The most letters in the name of a copy of an area
