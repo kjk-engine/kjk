@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `9c4d6190827c1e76`.
+Edition `808a6c756e2483b5`.
 
 ## Contents
 
@@ -9821,6 +9821,12 @@ A party member stays reserved for its player for 60 seconds after the game last 
 
 <sub>Source: ours. Code: `sim::world::drivers::assign`.</sub>
 
+<a id="party-seats-own-characters"></a>**Players with Their Own Characters** = **6 count** · `party.seats.own_characters`
+
+A project in which each guest plays a character of their own has room for 6 count players when it does not name another number.
+
+<sub>Source: ours. Code: `game::lobby_host::seats_of`.</sub>
+
 ### <a id="party-exits"></a>Leaving an Area
 
 When a player walks into an exit, the party is asked to leave the area. A
@@ -13828,6 +13834,10 @@ docks where the other ship has a place for boarders to break in.
 When two ships are joined by force, everybody aboard one of them is an enemy of
 everybody aboard the other one until the ships part.
 
+A ship with an AI pilot that is docked at a carrier waits there until an enemy is within
+the range of the carrier's sensors. The carrier then lets its ships go one after the other.
+There are 3 seconds between two of them.
+
 A ship with an inside can have a ramp. People walk over it between the inside and
 the ground. The ramp is down while the ship stands on the ground and is not faster
 than 0.5 m/s. It goes up when the ship gets ready to take off.
@@ -13877,6 +13887,12 @@ A tractor beam takes hold only of a ship that is not faster than 60 m/s relative
 <a id="vehicles-dock-beam-turn-deg-s"></a>**Tractor Beam Turn Rate** = **30 deg/s** · `vehicles.dock.beam_turn_deg_s`
 
 A tractor beam turns a ship towards the port with 30 deg/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-launch-every-ms"></a>**Time between Launches of a Carrier** = **3 seconds** (`3000 ms`) · `vehicles.dock.launch_every_ms`
+
+A carrier lets one docked ship with an AI pilot go every 3 seconds while an enemy is within the range of its sensors.
 
 <sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
 

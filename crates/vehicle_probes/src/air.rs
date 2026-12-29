@@ -63,9 +63,12 @@ fn boarded(vehicle: &str, at: [f64; 3]) -> Result<Drive, String> {
     Ok(drive)
 }
 
+/// The middle of a courier whose wing ends 1 m beside the player, in metres from the player's soles.
+const BESIDE_WING: [f64; 3] = [-6.5, -5.6, 2.1];
+
 /// The courier with the player in it. It hovers just over the ground.
 pub(crate) fn courier() -> Result<Drive, String> {
-    boarded(COURIER, [-6.5, -9.0, 2.1])
+    boarded(COURIER, BESIDE_WING)
 }
 
 fn plane() -> Result<Drive, String> {
@@ -282,7 +285,7 @@ fn passes_edge() -> Result<String, String> {
     bike.seated(0)?;
     bike.run(ahead(1.0), 8.0);
     let stops = bike.body()?.body.pos.metres_f32()[0];
-    let mut ship = Drive::with(COURIER, [-6.5, -9.0, 2.1], false, (level(), catalog()?))?;
+    let mut ship = Drive::with(COURIER, BESIDE_WING, false, (level(), catalog()?))?;
     ship.enter(0);
     ship.seated(0)?;
     ship.run(rising(1), 1.0);

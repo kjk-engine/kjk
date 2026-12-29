@@ -401,8 +401,8 @@ fn picks_up() -> Result<String, String> {
     let (told, heard) = uses(&mut fight);
     notes.same("a capsule out of reach", told, vec![Notice::OutOfReach]);
     notes.same("what is told then", news(&heard), Vec::new());
-    // Its middle is 40 m from the wing.
-    moved(&mut fight, capsule, [0.0, 45.0, 0.0])?;
+    // Its middle is 37 m from the wing.
+    moved(&mut fight, capsule, [0.0, 41.6, 0.0])?;
     let (told, heard) = uses(&mut fight);
     notes.same("a capsule in reach", told, Vec::new());
     let wanted = [

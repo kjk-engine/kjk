@@ -34,6 +34,8 @@ pub fn markdown() -> String {
            `Host only` [default], or `All players`). `warp` and `load` are\n\
            always host-only. Players can only edit their own character and\n\
            unclaimed companions.\n\
+         - **Servers:** nobody can cheat on a server that runs with the program\n\
+           `kjk-server` (`docs/SERVER.md`).\n\
          - Using any cheat outside test maps permanently marks the game and\n\
            its saves **Cheats used**.\n\
          \n\
