@@ -408,8 +408,8 @@ fn river_foam_sample(
 fn river_lace_at(q: vec2<f32>, fwd: vec2<f32>, amount: f32, pixel_m: f32) -> f32 {
     // The means along the current draw the pattern out along it.
     let wide = 0.25 * (
-        riv_vnoise((q - fwd * 0.18) * 6.0) + riv_vnoise((q - fwd * 0.06) * 6.0)
-        + riv_vnoise((q + fwd * 0.06) * 6.0) + riv_vnoise((q + fwd * 0.18) * 6.0)
+        riv_vnoise((q - fwd * 0.18) * 5.0) + riv_vnoise((q - fwd * 0.06) * 5.0)
+        + riv_vnoise((q + fwd * 0.06) * 5.0) + riv_vnoise((q + fwd * 0.18) * 5.0)
     );
     let fine = 0.3333 * (
         riv_vnoise((q - fwd * 0.09) * 11.0 + vec2<f32>(3.7, 9.1)) + riv_vnoise(q * 11.0 + vec2<f32>(3.7, 9.1))
@@ -417,9 +417,9 @@ fn river_lace_at(q: vec2<f32>, fwd: vec2<f32>, amount: f32, pixel_m: f32) -> f32
     );
     // A thread is where a noise crosses its middle. A thread thinner than a
     // pixel is drawn a pixel wide and fainter, so it does not sparkle.
-    let w_wide = mix(0.018, 0.055, amount);
+    let w_wide = mix(0.022, 0.062, amount);
     let w_fine = mix(0.020, 0.070, amount);
-    let px_wide = max(w_wide, pixel_m * 6.0 * 0.7);
+    let px_wide = max(w_wide, pixel_m * 5.0 * 0.7);
     let px_fine = max(w_fine, pixel_m * 11.0 * 0.7);
     let threads = (1.0 - smoothstep(0.35 * px_wide, px_wide, abs(wide - 0.5))) * (w_wide / px_wide);
     let small = (1.0 - smoothstep(0.35 * px_fine, px_fine, abs(fine - 0.5))) * (w_fine / px_fine);
@@ -682,11 +682,19 @@ fn water_river(
         let rim_a = smoothstep(0.12, 1.0, wash.rim * wake_str);
         // The water piles up on a stone's upstream side in a thin rim that is
         // always there.
-        let rim_line = smoothstep(0.55, 1.05, wash.rim * wake_str) * 0.42;
-        let trail_f = river_lace_at(ride.q0, fwd, trail_a, pixel_m) * ride.w0
-            + river_lace_at(ride.q1, fwd, trail_a, pixel_m) * ride.w1;
-        let rim_f = river_lace_at(ride.q0, fwd, rim_a, pixel_m) * ride.w0
-            + river_lace_at(ride.q1, fwd, rim_a, pixel_m) * ride.w1;
+        let rim_line = smoothstep(0.42, 0.95, wash.rim * wake_str) * 0.62;
+        // Threads do not lie on each other, so each ride is at full strength
+        // for the most of its time.
+        let on0 = min(ride.w0 * 1.7, 1.0);
+        let on1 = min(ride.w1 * 1.7, 1.0);
+        let trail_f = max(
+            river_lace_at(ride.q0, fwd, trail_a, pixel_m) * on0,
+            river_lace_at(ride.q1, fwd, trail_a, pixel_m) * on1,
+        );
+        let rim_f = max(
+            river_lace_at(ride.q0, fwd, rim_a, pixel_m) * on0,
+            river_lace_at(ride.q1, fwd, rim_a, pixel_m) * on1,
+        );
         // No foam lies on a bed that the water only wets. A stone's face
         // stands close behind the surface too, so there the level's own bed
         // decides for the rim.
@@ -694,7 +702,7 @@ fn water_river(
         let deep = smoothstep(RIVER_FOAM_DEPTH.x, RIVER_FOAM_DEPTH.y, seen_m);
         let deep_rim = max(deep, smoothstep(0.18, 0.40, p.depth));
         // Foam is bubbles: their pattern breaks the threads up.
-        let bubbles = mix(0.28, 1.0, smoothstep(0.30, 0.62, cf.x * 0.6 + cf.y * 0.5));
+        let bubbles = mix(0.62, 1.0, smoothstep(0.30, 0.62, cf.x * 0.6 + cf.y * 0.5));
         let contact_f = bubbles * max(
             trail_f * smoothstep(0.0, 0.25, trail_a) * deep,
             max(rim_f * smoothstep(0.0, 0.25, rim_a), rim_line) * deep_rim,
