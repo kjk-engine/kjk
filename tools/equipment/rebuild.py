@@ -213,7 +213,17 @@ def without_arms(o: dict) -> dict:
     return {k: v for k, v in o.items() if k not in (ARMS, CUT)}
 
 
-KINDS = {"outfit": lambda x: without_arms(outfit_file.load(x, more=True)), "form": lambda x: without_arms(outfit_file.form(x)),
+BARE = "unpainted_in"                   # the places that stay free of paint, which only the step `maps` reads
+
+
+def without_bare(o):
+    """An outfit file as the step `paint` reads it."""
+    if isinstance(o, dict):
+        return {k: without_bare(v) for k, v in o.items() if k != BARE}
+    return [without_bare(x) for x in o] if isinstance(o, list) else o
+
+
+KINDS = {"painted": lambda x: without_bare(without_arms(outfit_file.load(x, more=True))), "outfit": lambda x: without_arms(outfit_file.load(x, more=True)), "form": lambda x: without_arms(outfit_file.form(x)),
          "written": lambda x: without_arms(outfit_file.load(x)), "arms": lambda x: outfit_file.load(x).get(ARMS, 0),
          "cut": lambda x: outfit_file.load(x).get(CUT, {}),
          "found": lambda x: json.loads((HERE / "outfits/looks" / f"{x}.json").read_text(encoding="utf-8")), "rows": own_rows}
@@ -262,7 +272,7 @@ def remember() -> None:
 def number(path: str) -> str:
     """The contents of a file as a short number. A Python file counts without its comments and its texts for people.
 
-    `outfit:h_m` stands for everything in this outfit file, `form:h_m` for everything but its looks, `written:h_m` for everything but the
+    `outfit:h_m` stands for everything in this outfit file, `painted:h_m` for everything but the places without paint, `form:h_m` for everything but its looks, `written:h_m` for everything but the
     looks that `looks.py` has found, and `found:h_m` for these. `arms:h_m` is the turn of the arms alone, and `cut:h_m` is the cut of the panels alone. `rows:heavy_repeater/areas.json` stands for the rows of this weapon in areas.json."""
     kind, _, name = path.partition(":")
     if kind in KINDS:
@@ -369,7 +379,7 @@ class Watch:
                 files[place(p)] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else number(p)
         if (HERE / "outfits" / f"{stamp.parent.name}.json").is_file():
             name = stamp.parent.name
-            for p in [f"written:{name}", *([f"found:{name[:-1]}m"] if name[-1] == "f" else [])] if stamp.stem == "looks" else [f"{'outfit' if stamp.stem in PAINT else 'form'}:{name}", *([f"arms:{name}"] if stamp.stem in POSED else []), *([f"cut:{name}"] if stamp.stem in SEWN else [])]:
+            for p in [f"written:{name}", *([f"found:{name[:-1]}m"] if name[-1] == "f" else [])] if stamp.stem == "looks" else [f"{'painted' if stamp.stem == 'paint' else 'outfit' if stamp.stem in PAINT else 'form'}:{name}", *([f"arms:{name}"] if stamp.stem in POSED else []), *([f"cut:{name}"] if stamp.stem in SEWN else [])]:
                 files[p] = number(p)
         remember()
         stamp.parent.mkdir(parents=True, exist_ok=True)
