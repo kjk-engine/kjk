@@ -342,13 +342,16 @@ def spots(c, i, p):
             ring = ramp(d[near], 0.55, 0.92) * ramp(d[near], 1.12, 0.98)
             c.tint(i[near], 1 - much * float(rng.uniform(0.10, 0.26)) * (0.55 * ramp(d[near], 1.1, 0.9) + 0.45 * ring))
     low = float(x[:, 1].min())
+    # Wet earth darkens cloth. In its own colour it would lie on a dark dye as a pale round spot.
+    earth, light = np.array(SOIL), np.array([0.21, 0.72, 0.07])
+    earth = earth * min(1.0, 0.60 * float(lin(p["colour"]) @ light) / float(earth @ light))
     drops = [q for q in some if q[1] < low + 0.22 and q[1] < 0.8][: int(14 * used(p, "hem"))]
     for q in drops:
         r = float(rng.uniform(0.0025, 0.0075))
         d = (x - T(q)).norm(dim=1) / r + 0.8 * (torn - 0.5)
         near = torch.nonzero(d < 1.2)[:, 0]
         if len(near):
-            c.mix(i[near], 0.6 * ramp(d[near], 1.1, 0.8), SOIL, 0.92, None)
+            c.mix(i[near], 0.6 * ramp(d[near], 1.1, 0.8), earth, 0.92, None)
 
 
 def hem(c, i, e, run, d) -> dict:
