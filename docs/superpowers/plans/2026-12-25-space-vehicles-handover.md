@@ -109,6 +109,8 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | 4.11 | A doorway has a component that a mod can set. | The component `shut_by` is on the ship and names the port, because a doorway is no entity. |
 | 4.11, 5.8 | Rules of mods answer a request to dock or to scan. | Both are events, and a mod answers with a component or an order. |
 | 5.1, 5.9 | TSL's remote droid gets an operator seat. | A new droid has one. TSL's own remote stays as it is, so that TSL plays as before. |
+| 6, 7 | A game for one player and a server simulate 300 crafts of a cell at full detail. | The rule `vehicles.detail.crafts` is 64 in every session. A battle of 300 ships with 64 at full detail already took 5.08 ms in a tick on a Ryzen 5 3600, and E9 has not run on a server yet. A project can set the rule to 300. `--example battle -- 300 60 full` measures it. |
+| 6 | A player picks a part of the target in every seat. | The seat needs a missile launcher, because only a launcher has a lock. The missiles of that seat and the AI gunners of the same ship use the choice. |
 | 5.6, 7 | A fitted part has at most 16 bytes. | It has about 32, because its permanent number alone has 8. |
 | 5.7 | Interiors are detached when the frame test fails. | They are attached, as decision 7 says. |
 | 5.8 | Shots and sensors use grids. | Ships are in a list that is sorted along one axis. |

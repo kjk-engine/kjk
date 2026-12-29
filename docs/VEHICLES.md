@@ -2473,7 +2473,10 @@ A ship with simple detail differs from the others in three ways.
   shield and the hull, but no parts.
 
 The simulation chooses these ships anew in every tick, and no saved game contains the
-choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A Rust
+choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A project can raise
+the 64 in its own rules, for example to 300 for a game for one player.
+[`EXPERIMENTS.md`](EXPERIMENTS.md#e9-300-ships-on-a-small-server) has a command that measures how long
+a tick takes then. A Rust
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.
 

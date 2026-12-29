@@ -167,6 +167,9 @@ taskset -c 0 cargo run --release -p vehicle_probes --example battle -- 300 60 ru
   Without the word `rule` the command only prints the times.
 - On a Ryzen 5 3600 with other programs running it took 5.08 ms on average and 6.98 ms for the
   slowest 1%.
+- 64 of the ships have full detail, as the rule `vehicles.detail.crafts` says. With the word `full` in
+  front of `rule` all 300 have it. The design wants this for a game for one player and for a server. The
+  rule stays at 64 until this command keeps to the pass rule with `full` too.
 
 ## E10 Snapshot time
 
@@ -394,7 +397,8 @@ cargo run --release -p vehicle_probes --example targets -- 10
 | The memory of one fitted part | 32 bytes |
 | The memory of a catalogue with 1,000 systems that somebody wrote by hand | 8 MB |
 | A tick of a battle of 64 ships, without its snapshot | 0.3 ms |
-| A tick of a battle of 300 ships, without its snapshot | 1.5 ms |
+| A tick of a battle of 300 ships at full detail, without its snapshot | 1.5 ms |
+| A tick of a battle of 300 ships with 64 at full detail, without its snapshot | 1.5 ms |
 | A tick of a battle of 500 ships, without its snapshot | 2.4 ms |
 
 A battle has the AI pilots, the sensors, the guns and everything else that a tick does. The design
