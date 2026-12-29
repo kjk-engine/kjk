@@ -85,6 +85,20 @@ impl<'a> View<'a> {
 /// A small module of KOTOR 2, for a stage with the ships of that game.
 const TSL_MODULE: &str = "001ebo";
 
+/// The game that a stage in space takes its scripts, creatures and ships from. It is the game of
+/// the profile. Without a profile it is KOTOR, or KOTOR 2 on a computer that has only KOTOR 2.
+pub(crate) fn space_game(
+    discovery: &Discovery,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> vfs::Game {
+    let has = |game| discovery.get(game).is_some();
+    match profile {
+        Some(loaded) => loaded.profile.game,
+        None if has(vfs::Game::Kotor2) && !has(vfs::Game::Kotor1) => vfs::Game::Kotor2,
+        None => vfs::Game::Kotor1,
+    }
+}
+
 /// The id of the record of a ship. `name` is this id, or the name of one of kjk's ships.
 fn ship_id(name: &str) -> String {
     match name.contains(':') {
@@ -456,7 +470,10 @@ impl Stage {
         profile: Option<&crate::profile::LoadedProfile>,
         combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
-        let module = crate::arena::BASE_MODULE;
+        let module = match space_game(discovery, profile) {
+            vfs::Game::Kotor2 => TSL_MODULE,
+            _ => crate::arena::BASE_MODULE,
+        };
         Self::space_of(discovery, module, anims, seats, profile, combat_modes)
     }
 

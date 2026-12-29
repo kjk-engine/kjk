@@ -28,7 +28,8 @@ signature = 0.5
 [records.fields.seats.pilot]
 kind = "pilot"
 at = [-3.4, 0.0, 0.3]
-pose = "sit"
+# Sits as on a chair. In KOTOR 2 the row `sit` is the movement of sitting down to meditate.
+pose = "animloop01"
 channels = ["flight"]
 camera = "chase_low"
 exits = [[-3.4, 1.7, -0.8], [-3.4, -1.7, -0.8]]

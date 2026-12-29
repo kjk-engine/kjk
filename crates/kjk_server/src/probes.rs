@@ -12,7 +12,8 @@ use net::io::{Clock, Udp};
 use net::session::cells_client::{CellClient, Rings};
 use net::{NetTime, Peer, Transport};
 use server_port::cells::FIRST;
-use sim::action::{Action, Goal, ScreenUse, TableRow, TravelOrder};
+use sim::action::{Action, Call, CheatOrder, Goal, ScreenUse, TableRow, TravelOrder};
+use sim::cheats::Rule;
 use sim::moves::view_angles;
 use sim::{CellId, Command, Kind, SimId, SimWorld, Snapshot, WorldConfig, buttons};
 use sim_core::campaign::DefeatRule;
@@ -299,6 +300,24 @@ impl Player {
         self.client.act(Action::UseScreen(Box::new(used)));
     }
 
+    /// Does what nobody can do on a server: allows cheats, makes a ship with one, and pauses the
+    /// game for everybody.
+    fn plays_the_host(&mut self) {
+        let ship = Call {
+            vehicle: InternId::of("kjk.vehicles:vehicle/courier"),
+            pilot: None,
+            count: 1,
+            is_ally: true,
+        };
+        for action in [
+            Action::Cheat(CheatOrder::Policy(Rule::All)),
+            Action::Cheat(CheatOrder::Vehicle(ship)),
+            Action::Break,
+        ] {
+            self.client.act(action);
+        }
+    }
+
     /// Orders a journey, unless the ship is on one or charges for it. A new order begins the
     /// charge again.
     pub fn travels(&mut self, now: NetTime, goal: Goal) {
@@ -467,7 +486,8 @@ impl Players {
 }
 
 /// The processes of a server as threads. Two players fly from one universe to the other, where
-/// a third one is. Then all processes stop and start again, and everybody is where they were.
+/// a third one is. That one tries what only a host could do. Then all processes stop and start
+/// again, and everybody is where they were.
 pub fn a_crew_flies_to_another_server(folder: &Path) -> Result<String, String> {
     let settings = settings(folder, 4)?;
     let world = Ports::new(&settings)?;
@@ -546,6 +566,9 @@ fn fly_and_land(players: &mut Players, settings: &Settings) -> Result<String, St
         |_, _| {},
         |players| players.iter().all(|one| one.character().is_some()),
     )?;
+    // The third player is the first one in the other universe. The game goes on all the same,
+    // and there is no other ship later.
+    players.all[2].plays_the_host();
     let told = players.cross(settings)?;
     let sees = players.all[2].sees();
     // The four ships of the port, the one that came, and three players.

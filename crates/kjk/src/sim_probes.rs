@@ -42,6 +42,7 @@ const GROUPS: &[Group] = &[
     ("stim effect", kjk_game::stim_fx::probes),
     ("camera sizes", kjk_game::display::probes),
     ("sharpening", kjk_game::sharpen::probes),
+    ("smoothing", kjk_game::temporal::probes),
     ("scene hold", kjk_game::scene_hold_probes),
     ("legacy blend", game_render::legacy_blend_probes),
     ("entity culling", game_render::entity_cull_probes),
@@ -348,6 +349,7 @@ const GROUPS: &[Group] = &[
     ("ship fights", vehicle_probes::encounters::probes),
     ("vehicle keys", kjk_game::vehicle_use::probes),
     ("hands and feet", kjk_game::limbs::probes::probes),
+    ("vehicle systems", vehicle_systems),
     ("riders", game_vehicles::rider_probes::probes),
     ("pieces of ships", game_vehicles::piece_probes::probes),
     ("outside of ships", game_vehicles::outside::probes::probes),
@@ -363,6 +365,7 @@ const GROUPS: &[Group] = &[
     ("star systems", vehicle_probes::systems::probes),
     ("generated systems", vehicle_probes::charts::probes),
     ("planets of the games", crate::space_probes::probes),
+    ("stage in space", crate::space_probes::stages),
     ("landing places of the games", crate::space_probes::landings),
     ("ships of the games", crate::space_probes::insides),
     ("free landing places", crate::space_probes::searches),
@@ -486,6 +489,26 @@ const GROUPS: &[Group] = &[
     ("power registry", crate::power_registry_probes::probes),
     ("saber styles", crate::saber_styles_probes::probes),
 ];
+
+/// Every system that draws vehicles, ships and space can start with the renderer of the game.
+fn vehicle_systems() -> sim::probe::Checks {
+    use kjk_game::system_probes::{can_start, finds_a_conflict, vehicles};
+    vec![
+        ("the systems of vehicles and space start", can_start(vehicles)),
+        (
+            "the systems that draw vehicles start",
+            can_start(|app| {
+                app.add_plugins(
+                    game_vehicles::VehiclesPlugin::<game_render::render_hub::Hub>::default(),
+                );
+            }),
+        ),
+        (
+            "a system that asks for the same twice is found",
+            finds_a_conflict(),
+        ),
+    ]
+}
 
 /// The sky and the light of the ports on planets, whose records need no files of a game.
 fn day_and_night() -> sim::probe::Checks {

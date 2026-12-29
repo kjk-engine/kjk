@@ -26,6 +26,7 @@ pub const SESSIONS: &[Session] = &[
     ),
     ("a script starts a module for everybody", new_module),
     ("a script starts a module for a group", group_move),
+    ("a script starts a module where nobody can go", stays),
     ("a session with one cell", one_cell),
     ("a hidden player in a session with one cell", hidden_in_one),
 ];
@@ -220,6 +221,34 @@ fn group_move(probes: &mut Probes) {
         once && (498..=502).contains(&went_on) && longest < 200.0 && forgotten && again && still && goes,
         &format!("{went_on} ticks in 4 s; the longest wait for a snapshot {longest:.0} ms; once: {once}, forgotten: {forgotten}, again: {again}, nothing when the other player left: {still}, a new module after that: {goes}; {events:?}"),
     );
+}
+
+/// The host of a server lets nobody go (`UniverseHost::stay`), whomever the script would move.
+fn stays(probes: &mut Probes) {
+    for (rule, whom) in [
+        (TransitionRule::Everybody, "everybody"),
+        (TransitionRule::CallersGroup, "the caller's group"),
+    ] {
+        let mut rig = Rig::new(two_and_one(1, [6, 6, 0], AddedInterest::default()), |_| {});
+        rig.host = rig.host.stay();
+        rig.gather(1);
+        let begun = rig.host.tick();
+        rig.change(|universe| starts_module(universe, rule));
+        rig.run(2.0);
+        let went_on = rig.host.tick() - begun;
+        let waits = rig.change(|universe| universe.module_transitions().len());
+        let is_over = rig.host.is_over();
+        let events = std::mem::take(&mut rig.host_events);
+        let is_refused =
+            matches!(&events[..], [HostEvent::Refused { module, .. }] if module == "m_next");
+        rig.end(
+            probes,
+            &format!("a script starts a module for {whom} where nobody can go"),
+            "the only player stays, the universe goes on at its usual speed, the host refuses the module once, and nobody waits for it any longer",
+            went_on > 240 && waits == 0 && is_refused && !is_over,
+            &format!("{went_on} ticks in 2 s; {waits} requests wait; the host has ended: {is_over}; {events:?}"),
+        );
+    }
 }
 
 fn one_cell(probes: &mut Probes) {

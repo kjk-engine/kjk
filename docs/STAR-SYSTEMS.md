@@ -821,8 +821,9 @@ the crate `game_space` draws them. `crates/game/src/port_sky.rs` works out the s
 port on a planet.
 
 The checks are the groups `star systems`, `mods and space`, `planets of the games`, `landing places
-of the games` and `ships of the games` of `kjk sim probes`. The last three need the installed games,
-because they compare the records with `planetary.2da` and with the areas. The galaxy map has the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
+of the games`, `ships of the games` and `stage in space` of `kjk sim probes`. The last four need the
+installed games. The first three of these compare the records with `planetary.2da` and with the areas,
+and the last one opens the space stage with each of the two games. The galaxy map has the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
 
 ### Numbers
 

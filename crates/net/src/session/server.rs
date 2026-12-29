@@ -266,6 +266,8 @@ pub const MAX_WAITING_ACTIONS: usize = 320;
 const NO_PAUSES: &str = "This game cannot be paused.";
 /// What a player reads who wants to rest or wait where nobody can.
 const NO_WAITS: &str = "Nobody can move the clock of this world forward.";
+/// What a player reads who wants to do what only the host can, on a server without a host.
+const NO_HOST: &str = "Only a host can do this, and nobody hosts this server.";
 /// What a guest reads when only the host can pause the game.
 const NOT_THE_HOST: &str = "Only the host can pause this game or end the pause.";
 
@@ -937,6 +939,8 @@ pub struct Server {
     pause: PauseRule,
     /// No player can move the campaign's clock forward (`refuse_waits`).
     no_waits: bool,
+    /// No player is the host (`without_host`).
+    no_host: bool,
     /// Consecutive unchanged ticks with default commands and no actions.
     idle_ticks: u32,
     /// Last tick checked for per-mod component frame byte warnings.
@@ -1011,6 +1015,7 @@ impl Server {
             host_seat: 0,
             pause: PauseRule::Anyone,
             no_waits: false,
+            no_host: false,
             last_comp_warn_tick: 0,
             comp_warn_counts: std::collections::BTreeMap::new(),
             mod_traffic: ModTraffic::default(),
@@ -1069,11 +1074,22 @@ impl Server {
         self.no_waits = true;
     }
 
-    /// Why the player in `seat` cannot do `action`, which begins or ends a pause or moves the
-    /// clock. There is no answer for every other action, and for a player who can do it.
+    /// From now on no player can do what only the host can: cheat, say who can cheat, and turn
+    /// mods on or off while the game runs. The simulation takes the player in the first seat for
+    /// the host. On a server without a host that is only the player who joined first.
+    pub fn without_host(&mut self) {
+        self.no_host = true;
+    }
+
+    /// Why the player in `seat` cannot do `action`. It begins or ends a pause, moves the clock,
+    /// or needs the host. There is no answer for every other action, and for a player who can do
+    /// it.
     fn refused_action(&self, seat: Seat, action: &Action) -> Option<&'static str> {
         if self.no_waits && matches!(action, Action::SkipTime { .. }) {
             return Some(NO_WAITS);
+        }
+        if self.no_host && matches!(action, Action::Cheat(_) | Action::SetModMode { .. }) {
+            return Some(NO_HOST);
         }
         let begins = *action == Action::Break;
         if !begins && *action != Action::Resume {

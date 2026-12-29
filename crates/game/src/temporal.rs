@@ -36,7 +36,8 @@
 //! more than its speed allows, or `CUT_DEGREES`, in one frame, or a change
 //! of field of view) or coming back
 //! from not drawing (a movie, a loading screen), and whenever a view says so
-//! (`TemporalCut`).
+//! (`TemporalCut`). It stays when only the origin moves from which the drawn places
+//! count (`keep_history`).
 //!
 //! `KJK_AA` overrides the setting for a run (`taa`, `taa_performance`,
 //! `dlss_quality`, …);
@@ -67,6 +68,7 @@ use crate::display::Display;
 use crate::fsr_pass::{Fsr, FsrNow, FsrStarting, FsrStatus};
 use crate::lifecycle_view::OverlayCamera;
 use crate::prepasses::{DerivedPrepasses, Need, PrepassNeeds};
+use crate::scene::RenderOrigin;
 use crate::sharpen::Sharpen;
 use crate::upscale::Upscale;
 
@@ -307,6 +309,7 @@ impl Plugin for TemporalPlugin {
                     .in_set(Applied)
                     .in_set(crate::prepasses::DeclarePrepassNeeds),
                 ApplyDeferred.in_set(Applied),
+                keep_history,
                 cut,
             )
                 .chain(),
@@ -864,6 +867,40 @@ fn remove_dlss(camera: &mut EntityCommands) {
     camera.remove::<DlssOn>();
 }
 
+/// The epoch and the place of the render origin in the last frame.
+type LastOrigin = Option<(u64, [i64; 3])>;
+
+/// Keeps the resolve's history when the render origin moves (`RenderOrigin`). Nothing moves in
+/// the picture then, and [`cut`] must not take the move for a jump of the camera. So the place of
+/// the camera in the last frame moves along with the origin.
+///
+/// The motion vectors need nothing. Bevy has the last frame's places of the camera and of all
+/// meshes, and both count from the origin of the last frame.
+fn keep_history(
+    origin: Option<Res<RenderOrigin>>,
+    mut last: Local<LastOrigin>,
+    mut poses: Query<(&GlobalTransform, &mut LastPose)>,
+) {
+    let had = *last;
+    *last = origin
+        .as_ref()
+        .map(|origin| (origin.epoch, origin.origin_mm));
+    let (Some(origin), Some((epoch, at_mm))) = (origin, had) else {
+        return;
+    };
+    if epoch != origin.epoch || at_mm == origin.origin_mm {
+        return;
+    }
+    let shift = origin.delta_bevy_from(at_mm);
+    for (now, mut pose) in &mut poses {
+        let (now, moved) = (now.translation(), pose.at - shift);
+        // The camera of a model that has a place of its own does not move with the origin.
+        if now.distance_squared(moved) < now.distance_squared(pose.at) {
+            pose.at = moved;
+        }
+    }
+}
+
 /// Drops the resolve's history on a cut (`TemporalCut`, a jump, a lens
 /// changed, the camera drawing again), and keeps this frame's pose.
 #[allow(clippy::type_complexity)]
@@ -1020,4 +1057,55 @@ fn motion_debug(
             NoFrustumCulling,
         ));
     }
+}
+
+/// The origin moves by 72 m while the camera moves by 2 m in the frame. Only these 2 m count as a
+/// movement. A camera that has its own place beside the area does not move with the origin.
+#[cfg(feature = "probes")]
+fn history_stays() -> Result<String, String> {
+    let mut world = World::new();
+    world.init_resource::<RenderOrigin>();
+    let mut camera = |at: Vec3, now: Vec3| {
+        let last = LastPose {
+            at,
+            step: 2.0,
+            facing: Quat::IDENTITY,
+            fov: 0.0,
+            drew: true,
+        };
+        world
+            .spawn((GlobalTransform::from_translation(now), last))
+            .id()
+    };
+    let was = Vec3::new(3_900.0, 20.0, -7.0);
+    let eye = was + Vec3::X * 2.0;
+    let (own, beside) = (camera(was, eye), camera(Vec3::ZERO, Vec3::ONE));
+    let follow = world.register_system(keep_history);
+    let run = |world: &mut World| world.run_system(follow).map_err(|error| error.to_string());
+    run(&mut world)?;
+    let mut origin = world.resource_mut::<RenderOrigin>();
+    let shift = (origin.rebase_by_mm([72_000, 0, 0])).ok_or("the origin does not move")?;
+    world
+        .entity_mut(own)
+        .insert(GlobalTransform::from_translation(eye - shift));
+    run(&mut world)?;
+    let last = |camera: Entity| world.get::<LastPose>(camera).ok_or("a camera is gone");
+    let step = last(own)?.at.distance(eye - shift);
+    let stays = last(beside)?.at == Vec3::ZERO;
+    sim::probe::check(
+        (step - 2.0).abs() < 0.01 && stays,
+        format!(
+            "in a frame with a move of the origin by {:.0} m the camera moved {step:.2} m, and a camera beside the area stays: {stays}",
+            shift.length()
+        ),
+    )
+}
+
+/// The probe group `smoothing`.
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    vec![(
+        "the smoothing goes on when the origin moves",
+        history_stays(),
+    )]
 }

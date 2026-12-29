@@ -9,7 +9,9 @@ use sim::combat::sheet::{Ability, Sheet, factions, skills};
 use sim::module::{ObjectData, Placement};
 use sim::motion::AnimTable;
 use sim::probe::{Checks, check};
-use sim::{Command, Level, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy};
+use sim::{
+    Command, Level, LevelCraft, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy,
+};
 use sim_core::{InternId, SimId};
 use sim_world::craft::{AttachSlot, Attached, CraftState, CraftSystems, RigidState};
 use sim_world::input::buttons;
@@ -18,9 +20,12 @@ use vehicle_api::VehicleCatalog;
 
 use crate::docks::{ABOARD, GAP_M, Voyage};
 use crate::guns::Fight;
+use crate::helm::FRIGATE;
 use crate::parts::change_of;
 use crate::turrets::{FREIGHTER, aboard_of, enemy};
-use crate::{BIKE, CELL, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, ahead, checked, ground, vehicles};
+use crate::{
+    BIKE, CELL, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, ahead, checked, ground, level_on, vehicles,
+};
 
 /// The seats of the freighter.
 const PILOT: u8 = 0;
@@ -458,6 +463,47 @@ fn goes_on() -> Result<String, String> {
 }
 
 /// The probe group `crews and repairs`.
+/// The engineer of the frigate, who has no body, does not repair the ship when it is out of
+/// action. A player in the same seat does, and the ship works again.
+fn gives_up() -> Result<String, String> {
+    // Without its rooms the player gets into the seat from outside.
+    let catalog = changed(&format!(
+        "schema = 1\n[[records]]\nrecord = {FRIGATE:?}\n[records.fields]\ninside = {{ clear = true }}\n"
+    ))?;
+    let wreck = LevelCraft {
+        vehicle: InternId::of(FRIGATE),
+        at: [0.0; 3],
+        yaw_deg: 0.0,
+        pilot: None,
+        is_wreck: true,
+    };
+    let level = level_on(BoxWorld::new(), catalog.clone())?.with_crafts(vec![wreck]);
+    let ship = catalog.vehicle(InternId::of(FRIGATE)).ok_or("no frigate")?;
+    let engineer = (ship.seats.iter().position(|seat| seat.name == "engineer"))
+        .and_then(|nth| u8::try_from(nth).ok())
+        .ok_or("no engineer")?;
+    // Whether the ship is still out of action after 3 s, without a player and with one.
+    let is_out = |with_player: bool| -> Result<bool, String> {
+        let mut drive = Drive::in_level(level.clone(), true)?;
+        drive.step(Command::default(), None);
+        let crafts = drive.snapshot()?.crafts;
+        drive.craft = crafts.first().ok_or("the level has no ship")?.0;
+        if with_player {
+            drive.enter(engineer);
+            drive.seated(engineer)?;
+        }
+        drive.run(Command::default(), 3.0);
+        Ok(ship.is_disabled(drive.state()?.systems.as_ref()))
+    };
+    let (stays_out, is_back) = (is_out(false)?, !is_out(true)?);
+    check(
+        stays_out && is_back,
+        format!(
+            "3 s later the frigate is still out of action: {stays_out}. It works again after a player was its engineer for 3 s: {is_back}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("a good gunner aims better", aims_better()),
@@ -468,6 +514,10 @@ pub fn probes() -> Checks {
         (
             "a crew member without a body repairs",
             works_without_a_body(),
+        ),
+        (
+            "a crew without bodies gives up a ship that is out of action",
+            gives_up(),
         ),
         (
             "somebody next to a vehicle repairs it",

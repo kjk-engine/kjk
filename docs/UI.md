@@ -750,7 +750,7 @@ Running and checking:
   the action bar, the party portraits, the minimap, the crosshair and its
   hit marks, the target block, the words floating over creatures (names,
   health bars and combat text), the area transition panel, the arena's
-  panels and barks. The power wheel still shows while its key is held.
+  panels and barks. It also hides the lines and marks of a vehicle. The power wheel still shows while its key is held.
   Conversations, the status summary and a break's banner keep their own
   rules, and the key does nothing during a conversation. Opening any
   screen, such as the menu that Escape opens, shows the HUD again, so a

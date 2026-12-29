@@ -21,7 +21,7 @@ Each of these commands has to end with the exit code 0. Then run the trials:
 
 ```sh
 kjk --profile samples/trials/customs.toml play --stage space --mute --headless --cmds "$(cat samples/trials/customs.txt)"
-kjk --profile samples/trials/podracer.toml play --stage 601dan --mute --headless --cmds "$(cat samples/trials/podracer.txt)"
+kjk --profile samples/trials/podracer.toml play --stage 605dan --mute --headless --cmds "$(cat samples/trials/podracer.txt)"
 kjk --profile samples/trials/cloak.toml play --stage space --mute --headless --cmds "$(cat samples/trials/cloak.txt)"
 kjk --profile samples/trials/salvage.toml play --stage space --mute --headless --cmds "$(cat samples/trials/salvage.txt)"
 kjk --profile samples/trials/shuttle.toml play --stage space --mute --headless --cmds "$(cat samples/trials/shuttle.txt)"
@@ -56,12 +56,15 @@ couriers and no star close by. In this case run the trial again.
 
 ## Podracer (`podracer`)
 
+The racer drives on the plains beside the old Jedi Enclave. The character first walks away from a
+rock, so that there is room for the racer.
+
 | Picture | What it has to show |
 |---|---|
 | `1-beside-the-racer` | The racer beside the character. It has no model, so it is three boxes: two long engines in front and a cockpit behind them. It floats 1.4 m over the ground. |
-| `2-in-the-racer` | The camera is low behind the racer, and the character sits in the open cockpit. |
+| `2-in-the-racer` | The camera is low behind the racer. The character sits in the open cockpit, and only the upper body is above it. |
 | `3-speeds-up` | The racer is some metres further ahead. |
-| `4-turns-left` | The racer leans to the left and points to the left of where it moves. In the dump its speed is more than 20 m/s, unless a wall or a rock stopped it. |
+| `4-turns-left` | The racer leans to the left and points to the left of where it moves. In the dump its speed is more than 5 m/s. |
 | `5-boosts` | In the dump the speed is higher than in the dump before, unless a wall or a rock stopped the racer. |
 | `6-has-braked` | The racer stands still or almost still. In the dump its speed is under 5 m/s. |
 

@@ -107,6 +107,12 @@ pub trait Surroundings {
         false
     }
 
+    /// Whether a sphere of `radius` metres at `at` is partly inside of the craft `entity`.
+    fn reaches(&self, entity: u32, at: [f32; 3], radius: f32) -> bool {
+        let _ = (entity, at, radius);
+        false
+    }
+
     /// How fast the surface of the craft `entity` moves at the place `at`, in metres per
     /// second. What is not a craft stands still.
     fn moves(&self, entity: u32, at: [f32; 3]) -> [f32; 3] {

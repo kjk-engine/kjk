@@ -14,7 +14,7 @@ use net::session::server::{RECONNECT_US, Server, ServerConfig, ServerEvent};
 use net::wire::{ClientModsSummary, PeerTarget};
 use net::{NetTime, Transport};
 use sim::interest::AddedInterest;
-use sim::{PauseRule, Seat, TickRate, Universe, UniverseLoadPolicy};
+use sim::{PauseRule, Seat, TickRate, TransitionRule, Universe, UniverseLoadPolicy};
 use universe_host::directory::{Ask, Member, Secret, Service};
 use universe_host::ferry::Ferry;
 use universe_host::handoff::{Folder, Handoffs};
@@ -127,6 +127,9 @@ pub fn universe(
         }
     };
     world.settle(nth, &mut universe);
+    // Nobody can leave the universe through a door or a script. A script that tries it ends what
+    // the caller's group does, and everybody else plays on.
+    universe.set_transition_rule(TransitionRule::CallersGroup);
     universe.set_portals_wait(true);
 
     let mut server = server_of(settings, &universe)?;
@@ -143,7 +146,8 @@ pub fn universe(
         by_sensors: settings.hide_unknown_ships,
         ..AddedInterest::default()
     };
-    let mut host = UniverseHost::start(now(), &mut server, universe, world.cells(nth), added);
+    let host = UniverseHost::start(now(), &mut server, universe, world.cells(nth), added);
+    let mut host = host.stay();
     let writer = Writer::new(Box::new(database), nth, &claim, written);
     let pace = Pace {
         most: u64::from(settings.save_every_s) * u64::from(rate.hz()),
@@ -364,12 +368,15 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
             server.set_highest_rate(Seat(seat), Some(most));
         }
     }
-    // The world runs on nobody's computer, so nobody is the host who could pause it.
+    // The world runs on nobody's computer, so nobody is the host who could pause it. Without a
+    // project the players do not know each other, and one of them could stop the game for all.
+    let has_project = first.sim().level().mods().is_some();
     server.set_pause_rule(match rules.pause {
-        PauseRule::Host => PauseRule::Nobody,
-        rule => rule,
+        PauseRule::Anyone if has_project => PauseRule::Anyone,
+        _ => PauseRule::Nobody,
     });
     server.refuse_waits();
+    server.without_host();
     Ok(server)
 }
 

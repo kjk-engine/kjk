@@ -208,7 +208,9 @@ pub(super) fn docks(world: &mut World) {
             continue;
         };
         let limits = (f64::from(beam.reach_m), f64::from(rules.beam_speed_m_s));
-        if let Some((taken, now)) = pulled(catalog, &crafts, (at, &flight), limits) {
+        let takes = |port: Port<'_>| state_of(world, port) < TAKES_NOBODY;
+        let pulled = pulled(catalog, &crafts, (at, &flight), limits, &takes);
+        if let Some((taken, now)) = pulled {
             crafts[taken] = now;
             put(world, &now);
         }
@@ -697,12 +699,14 @@ fn caught(
 /// `crafts`. It is the one that the missiles of the pilot are being locked on, or else the
 /// nearest enemy, craft out of action or object that nobody flies. It flies in front of a port that takes one of its
 /// own ports, not farther than `reach_m` away and not faster than `most_m_s` seen from the
-/// craft with the beam.
+/// craft with the beam. `takes` says whether a port of the craft with the beam joins with any
+/// other at all.
 fn pulled(
     catalog: &VehicleCatalog,
     crafts: &[Craft],
     (at, flight): (usize, &Flight<'_>),
     (reach_m, most_m_s): (f64, f64),
+    takes: AsksPort<'_>,
 ) -> Option<(usize, Craft)> {
     let captor = &crafts[at];
     let own = &captor.craft.body;
@@ -710,6 +714,7 @@ fn pulled(
     let vehicle = captor.vehicle(catalog)?;
     let ports: Vec<DockPort> = (vehicle.docks())
         .filter(|port| !port.is_breach && !is_taken(crafts, captor.id, port.number))
+        .filter(|port| takes((captor.id, &vehicle.hardpoints[usize::from(port.number)])))
         .collect();
     let mut nearest: Option<(f64, usize, DockPort, DockPort)> = None;
     for (nth, other) in crafts.iter().enumerate() {

@@ -18,6 +18,7 @@ pub mod decks;
 pub mod detail;
 #[cfg(feature = "mods")]
 mod display;
+mod dock_pairs;
 pub mod docks;
 pub mod dunes;
 pub mod editor;

@@ -111,19 +111,15 @@ fn sky_changes(ports: &[Port]) -> Result<String, String> {
     )
 }
 
-/// The port is brighter by day than at night. It is never lit from another side at once, because
-/// the star and the lamp take turns in the dark.
+/// The port is brighter by day than at night, and no hour is much darker than midnight. The light
+/// changes slowly while the star and the lamp take turns.
 fn light_changes(ports: &[Port]) -> Result<String, String> {
     let mut wrong = Vec::new();
     let mut largest = 0.0_f32;
     for (name, level) in ports {
         let lit = |hour: f64| light(&sky_at(level, hour)?);
         // How much of the light falls on the ground.
-        let ground = |light: &Light| {
-            let way = Vec3::from_array(light.sun.at).normalize();
-            let sun = Vec3::from_array(light.sun.colour) * light.sun.multiplier;
-            sun * way.z.max(0.0) + light.air
-        };
+        let ground = |light: &Light| on_ground(&light.sun) + light.air;
         let (Some(noon), Some(midnight)) = (lit(12.0), lit(0.0)) else {
             wrong.push(format!("{name} has no light"));
             continue;
@@ -134,6 +130,12 @@ fn light_changes(ports: &[Port]) -> Result<String, String> {
         }
         let hours = (0..=MOMENTS).map(|nth| f64::from(nth) * HOURS / f64::from(MOMENTS));
         let lights: Vec<Light> = hours.filter_map(lit).collect();
+        let darkest = (lights.iter().map(|light| ground(light).max_element())).fold(day, f32::min);
+        if darkest < night * 0.75 {
+            wrong.push(format!(
+                "{name}: {darkest:.2} at the darkest hour and {night:.2} at midnight"
+            ));
+        }
         for pair in lights.windows(2) {
             let step = (ground(&pair[0]) - ground(&pair[1])).abs().max_element();
             largest = largest.max(step);

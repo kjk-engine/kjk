@@ -117,6 +117,9 @@ Ships can leave the space stage. There are four ways to start it:
 - `kjk host --stage space` does the same from the command line. `--seats` sets the number of
   players.
 
+The stage has the ships, the scripts and the creatures of one game. It is the game of the profile
+that `--profile` names, and otherwise KOTOR, or KOTOR 2 when only KOTOR 2 is installed.
+
 A host runs inside of the player's program for this (`kjk_game::own_host`), and the player's
 own game joins it. The stage cannot be saved. The options of `kjk play` for scripts, such as
 `--moves`, `--aim`, `--at`, `--hostile`, `--ally` and `--replay`, start the stage without such a
@@ -223,7 +226,8 @@ to repair a part.
   engine room of a ship that characters can walk in.
 - A crew member in an engineer's seat repairs the part that is damaged the most. This
   needs no key. The freighter and the frigate have such a seat. In the frigate a member of
-  the ship's own crew works there while the seat is empty.
+  the ship's own crew works there while the seat is empty. This member stops when the ship is out
+  of action. A character can still repair the engines or the reactor then, and the ship works again.
 - A station with a workshop repairs everything of a docked ship. The waystation is one.
 - A workshop on the ground repairs everything of a vehicle or a ship that stands beside it and that
   is not faster than 0.5 m/s. It does not work in open space.
@@ -513,6 +517,10 @@ kjk has these pieces, all under `kjk.vehicles:furniture/`: `chair`, `console`, `
 `holotable`, `table`, `bench`, `locker`, `crate`, `barrel`, `shelf`, `column`, `pipes`, `machine`,
 `reactor`, `engine`, `lamp`, `medical_bed`, `pod_hatch`, `airlock_hatch` and `ladder`.
 
+Leave at least 1.2 m between two pieces of furniture, or between a piece and a wall, where people
+walk through. A character is 0.76 m wide. In a narrower gap near a doorway, a character that walks
+fast can get stuck at the edge of the doorway.
+
 The game works out the light of the lamps once when it loads the room. The light of the lamps falls
 on the walls and the furniture, and they throw shadows.
 
@@ -635,7 +643,7 @@ These rules apply to such a ship.
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. |
 | `remote_m` | Only for an `operator`. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
-| `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. A character whose model lacks it sits as on a chair. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
+| `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. `animloop01` sits as on a chair, and so does a character whose model lacks the animation or whose seat names none. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
 | `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. See "Entering and leaving". |
 | `leave`, `leave_ms` | The animation of leaving the seat and how long it takes. |
 | `ik` | What the hands and the feet hold on to. See "Hands and feet". |
@@ -645,7 +653,7 @@ These rules apply to such a ship.
 | `camera` | Where the camera is. It is `chase`, `chase_low`, `turret`, `cockpit`, `orbit` or `rail`. See "The cameras of a seat". |
 | `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
 | `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. A mod or a script can choose another gunner for one vehicle (`set_craft_gunner`, `SetVehicleGunner`). |
-| `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
+| `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. This crew member repairs nothing while the vehicle is out of action. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
 | `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
 | `locked` | With `true`, nobody can enter the seat until a mod or a script unlocks it. See "Locked seats and checks". |
 | `check` | The name of a script that decides whether a character can enter the seat. See "Locked seats and checks". |
@@ -1236,6 +1244,12 @@ ports is close to a free port of another vehicle, faces it and is slow enough. T
 limits are in the chapter "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
 not fit a port that is smaller than itself. The other vehicle then draws the ship to
 its port. An enemy ship does not open its ports until it is out of action.
+
+The hulls of the two ships must let their ports come within 3 m of each other. A port on the side of
+a ship should therefore be one of the outermost places of that side. The wings of the courier reach
+1.6 m past its airlock. A ship whose wings reach 3 m or more past its port cannot dock at another
+ship with a flat side. The check "every ship docks at every other one" in the group `docks` flies
+every pair of kjk's ships together, and the hulls have to let the ports come within 2 m.
 
 While two ships are docked, people walk through the doorway between their insides. A mod can shut
 this doorway. Its record names one of its components in the field `shut_by` of the port.
@@ -2300,6 +2314,11 @@ seat for that time. `crates/game_vehicles/src/riders.rs` draws the way between t
 seat, and holds the hands and the feet to their places. The check `riders` of `kjk sim probes` lets a
 player get on a bike and off it, and it measures each step of the drawn way. The check `hands and
 feet` measures how close a hand and a foot come to a place (`crates/game/src/limbs.rs`).
+
+The group `vehicle systems` of `kjk sim probes` builds every system that draws vehicles, ships and
+space, with the renderer of the game and without a window. A system that asks for the same data twice
+compiles, but the game stops with the error B0002 when it starts. This group finds such a system. The
+code is in `crates/game/src/system_probes.rs`.
 
 A shot is not an entity. `Snapshot::shots` has where it started, its speed and the
 time, and every computer works out where it is from these three. Only the host takes

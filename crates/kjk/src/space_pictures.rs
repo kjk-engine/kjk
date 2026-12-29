@@ -6,7 +6,7 @@
 //! - `cabin` (E13): a ship with ray-traced light turns near a star, and the camera is in its
 //!   cockpit. The frames after the turn are compared with the last ones.
 //! - `depth` (E14): one picture has a cockpit, a station 5 km away and a planet 20,000 km away.
-//!   The ship turns by a tenth of a degree at a time, and pixels that blink are counted.
+//!   The ship turns slowly without a break, and pixels that blink are counted.
 //!
 //! A film takes 1.5 MB for each frame at 960x540. It is deleted when it is measured, and the
 //! pictures that show the most are kept.
@@ -309,6 +309,16 @@ impl Shoot<'_> {
         Some(json!({ "left_out": why }))
     }
 
+    /// Every film has a sun or a planet in its sky.
+    fn has_sky(report: &mut Report, dump: &Value) {
+        let bodies = dump["facts"]["vehicles"]["sky_bodies"].as_u64();
+        let bodies = bodies.unwrap_or_default();
+        report.check(
+            bodies > 0,
+            format!("{bodies} suns and planets are in the sky"),
+        );
+    }
+
     fn picture(&self, name: &str) -> PathBuf {
         self.out.join(format!("{name}-{}.png", self.look.name))
     }
@@ -348,9 +358,11 @@ impl Shoot<'_> {
         let [still, _, moved] = runs else {
             return Err("a film is missing".to_string());
         };
-        if let Some(why) = self.is_left_out(&still.dump("end")?) {
+        let end = still.dump("end")?;
+        if let Some(why) = self.is_left_out(&end) {
             return Ok(why);
         }
+        Self::has_sky(report, &end);
         let moves = |run: &Run, name: &str| -> Result<u64, String> {
             let dump = run.dump(name)?;
             let moves = dump["facts"]["render_origin"]["moves"].as_u64();
@@ -431,9 +443,11 @@ impl Shoot<'_> {
 
     fn settles(&self, report: &mut Report, run: &Run) -> Result<Value, String> {
         const LAST: usize = 30;
-        if let Some(why) = self.is_left_out(&run.dump("still")?) {
+        let dump = run.dump("still")?;
+        if let Some(why) = self.is_left_out(&dump) {
             return Ok(why);
         }
+        Self::has_sky(report, &dump);
         let still = run.between("begin", "still")?;
         let mut film = Film::open(&run.folder, "cabin")?;
         if film.frames < still + 2 * LAST {
@@ -488,11 +502,12 @@ impl Shoot<'_> {
 
     /// E14. Halvane Prime has a radius of 6,100 km, so its middle is 20,000 km away.
     fn depth(&self, report: &mut Report) -> Result<Value, String> {
-        let turns: String = (1..=12)
-            .map(|nth| format!("ui look to {:.1} 0; wait 15f; ", f64::from(nth) * 0.1))
-            .collect();
+        // A hundredth of a degree is an eighth of a pixel. No edge is in a pixel for one frame only
+        // then. The names of the ships move by whole pixels, so they are hidden.
+        let turns = "ui look 0.01 0; wait 1f; ".repeat(180);
         let commands = format!(
-            "wait world; seat pilot; wait 1s; seat camera cockpit; ui look to 0 0; wait 5s; \
+            "wait world; seat pilot; wait 1s; seat camera cockpit; ui hotkey hide_interface; \
+             ui look to 0 0; wait 5s; \
              roll depth {FPS}fps; {turns}cut; dump end; quit"
         );
         let run = self.run("fleet:halvane_prime@3.28", &commands, None)?;
@@ -502,9 +517,11 @@ impl Shoot<'_> {
     }
 
     fn flickers(&self, report: &mut Report, run: &Run) -> Result<Value, String> {
-        if let Some(why) = self.is_left_out(&run.dump("end")?) {
+        let end = run.dump("end")?;
+        if let Some(why) = self.is_left_out(&end) {
             return Ok(why);
         }
+        Self::has_sky(report, &end);
         let mut film = Film::open(&run.folder, "depth")?;
         let (share, frame) = self.blinking(&mut film, 0, "depth")?;
         report.check(
