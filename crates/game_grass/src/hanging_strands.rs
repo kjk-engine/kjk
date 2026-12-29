@@ -737,6 +737,10 @@ fn hash_f32(seed: u32, salt: u32) -> f32 {
     (hash_u32(seed ^ salt.wrapping_mul(0x9e37_79b9)) & 0x00ff_ffff) as f32 / 16_777_215.0
 }
 
+/// The leaves of each room, lightmap and kind, chunk after chunk, and each chunk's
+/// number of them.
+type JoinedLeaves = BTreeMap<(usize, u16, u16), (Vec<GpuLeafInstance>, Vec<u32>)>;
+
 /// The mesh file of a kind's leaves, or of the whole plant, when it has any.
 fn mesh_of(kind: &HangingKind) -> Option<&str> {
     let leafy = kind.leaf_spacing_m > 0.005 || kind.shape != hanging::KindShape::Strand;
@@ -1490,9 +1494,7 @@ fn spawn_strands_and_leaves(
     // 402dxn), then the size classes of whole chunks still kept 2.9 GB.
     let mut blank_leaf_meshes: HashMap<usize, Handle<Mesh>> = HashMap::new();
     let mut leaf_pieces = Vec::with_capacity(leaf_chunks.len());
-    // The leaves of a room, lightmap and kind, chunk after chunk, and each
-    // chunk's number of them.
-    let mut joined: BTreeMap<(usize, u16, u16), (Vec<GpuLeafInstance>, Vec<u32>)> = BTreeMap::new();
+    let mut joined = JoinedLeaves::new();
     for (key, instances) in leaf_chunks {
         let max_corners = leaf_assets_by_kind
             .get(usize::from(key.2))

@@ -1152,11 +1152,18 @@ fn mesh_objects(path: &std::path::Path, height: f32, lie: bool) -> Option<MeshOb
 /// size.
 #[derive(Default)]
 struct MeshFiles {
-    read: Mutex<HashMap<(std::path::PathBuf, u32, bool), Arc<OnceLock<Option<MeshObjects>>>>>,
+    read: Mutex<HashMap<MeshKey, MeshFile>>,
     simplified: crate::leaf_sheets::Meshes,
 }
 
 type MeshObjects = Vec<(Vec<ShapeVertex>, Vec<usize>)>;
+
+/// A file's path, the bits of the height its places are shares of, and whether it
+/// lies on the ground.
+type MeshKey = (PathBuf, u32, bool);
+
+/// What a file holds once it is read, and nothing when it does not read.
+type MeshFile = Arc<OnceLock<Option<MeshObjects>>>;
 
 /// The variants of a real mesh: each object (`o`) of an OBJ file, Z up, in
 /// metres, standing on its origin, as triangles with their own normals.

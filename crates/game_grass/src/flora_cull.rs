@@ -1163,6 +1163,7 @@ fn band_of(
 /// metre wide is when its plant starts to change to its simple form. `leaf`
 /// is how far a hanging leaf one metre wide is when its cluster turns to its
 /// simple form, and when clusters start to be left out (0: never).
+#[allow(clippy::too_many_arguments)]
 fn view_bytes(
     frustum: &Frustum,
     eye: Vec3,

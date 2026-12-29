@@ -2051,7 +2051,7 @@ fn twins(
 /// The sway's clock, written to `CLOCK` each frame it moves on, with its
 /// reading the frame before. Nothing is written in an area without grass,
 /// nor while the clock stands still.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn blow(
     patches: Query<(), Or<(With<GrassOf>, With<flora_cull::FloraCull>)>>,
     shaped: Query<&GlobalTransform, (With<flora_cull::FloraCull>, Without<DormantCell>)>,
