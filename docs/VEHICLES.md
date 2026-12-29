@@ -1683,6 +1683,10 @@ command makes such a mod.
 
 ```sh
 kjk mod new my_fight --template encounter --game k1
+A conversation during the flight keeps everybody in the seats. The pilot cannot steer while the
+pilot talks. The ship flies straight on with the throttle that it had when the conversation began,
+and a ship with an order goes on with the order. A vehicle that drives on the ground stops.
+
 ```
 
 The fight is a record of the kind `encounter`.
