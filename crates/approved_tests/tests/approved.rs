@@ -11542,7 +11542,7 @@ fn prepass_readers_declared() {
     println!("{} prepass readers, each declared", readers.len());
 }
 
-/// Proposed 2026-12-29, awaiting approval. No pass of the game attaches a
+/// Proposed 2026-12-29, approved 2026-12-29. No pass of the game attaches a
 /// depth texture read only. wgpu 30 stores such a depth on Vulkan, which is a
 /// write, and its next barrier waits only for reads.
 #[test]
