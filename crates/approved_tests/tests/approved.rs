@@ -404,7 +404,7 @@ fn foot_planting() {
 /// install-free checks run without game files. The check that a conversation
 /// with a `StuntList` stops the talking animation and the head's look only
 /// for a body that the shown line poses on a stunt clip
-/// (`stunt_lines`, Kreia in the Peragus morgue) awaits approval.
+/// (`stunt_lines`, Kreia in the Peragus morgue) was approved 2026-12-29.
 #[test]
 fn head_looking() {
     approved_tests::init_stage_plugins();
