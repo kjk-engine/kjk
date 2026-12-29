@@ -254,13 +254,14 @@ class Hairline:
         return unit(self.p[k] - self.p[k - 1]) * np.sign(a or 1)
 
 
-def hairline(hair, line: Hairline, rng, *, slant=15.0, over=True, thin=1.0) -> None:
-    """The fading edge of the hair in three rows: a few thin hairs far in front, short fine hairs, and longer ones that run into the hair."""
-    fringe(hair, line, rng, gap=2.0, width=7, before=(1, 10), reach=(3, 9), height=0.7, slant=1.6 * slant, turn=22, points=5, cards=("baby",), thin=thin)
-    fringe(hair, line, rng, gap=1.5, width=5, before=(-3, 4), reach=(5, 13), height=0.8 if over else 0.45, slant=slant, turn=17, points=5, thin=thin)
+def hairline(hair, line: Hairline, rng, *, slant=15.0, over=True, thin=1.0, keep=None) -> None:
+    """The fading edge of the hair in three rows: a few thin hairs far in front, short fine hairs, and longer ones that run into the hair.
+    `keep` gives the share of hairs to keep for each row."""
+    fringe(hair, line, rng, gap=2.0, width=7, before=(1, 10), reach=(3, 9), height=0.7, slant=1.6 * slant, turn=22, points=5, cards=("baby",), thin=thin, keep=keep)
+    fringe(hair, line, rng, gap=1.5, width=5, before=(-3, 4), reach=(5, 13), height=0.8 if over else 0.45, slant=slant, turn=17, points=5, thin=thin, keep=keep)
     if over:
         fringe(hair, line, rng, gap=2.6, width=9, before=(-4, 3), reach=(28, 50), height=2.6, slant=0.4 * slant, turn=6, points=8, over=True,
-               cards=("lock1",), span=(0.0, 0.5))
+               cards=("lock1",), span=(0.0, 0.5), keep=keep)
 
 
 def rim(hair, line: Hairline, rng, *, gap=2.0, inside=(5.0, 11.0), beyond=(2.0, 8.0), lift=(0.4, 1.4), width=8.0, points=5, turn=12.0) -> None:
