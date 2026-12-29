@@ -1959,6 +1959,7 @@ pub fn sheath_probes() -> Vec<(&'static str, Result<String, String>)> {
         ),
     ];
     rows.extend(draw_probes());
+    rows.push(("draws_never_slide", draws_never_slide()));
     rows
 }
 
@@ -1981,6 +1982,7 @@ struct Drawing {
     /// `Fighter::weapon_away`.
     away: bool,
     stealth: bool,
+    legs: crate::motion::Anim,
     torso: crate::motion::Anim,
 }
 
@@ -2011,13 +2013,26 @@ fn draw_key() -> crate::TickInput {
 /// at each of `presses` (sim ms) and standing still until `until`.
 fn draw_run(
     armed: Armed,
-    (stealth, restricted): (bool, bool),
+    flags: (bool, bool),
     presses: &[u64],
     until: u64,
 ) -> Result<DrawRun, String> {
+    let still = |_| crate::Command::default();
+    draw_run_with([armed.weapon(), None], flags, presses, until, still)
+}
+
+/// `draw_run` with `weapons` in the player's hands and `keys` pressed at each
+/// moment (sim ms).
+fn draw_run_with(
+    weapons: [Option<Weapon>; 2],
+    (stealth, restricted): (bool, bool),
+    presses: &[u64],
+    until: u64,
+    keys: impl Fn(u64) -> crate::Command,
+) -> Result<DrawRun, String> {
     use crate::combat::sheet::factions::{HOSTILE_1, PLAYER};
     let mut sheet = super::super::covert::probes::sneak(8, true);
-    sheet.weapons = [armed.weapon(), None];
+    sheet.weapons = weapons;
     let (mut world, _) = world_with(Vec::new(), [PLAYER, HOSTILE_1], false, sheet)?;
     let player_id = world
         .snapshot()
@@ -2037,13 +2052,12 @@ fn draw_run(
         last: world.snapshot(),
     };
     for tick in 1..=until / STEP_MS {
-        let input = if presses.contains(&run.last.time_ms) {
-            draw_key()
-        } else {
-            let mut input = crate::TickInput::default();
-            input.insert(crate::Seat(0), crate::Command::default());
-            input
-        };
+        let now = run.last.time_ms;
+        let mut input = crate::TickInput::default();
+        input.insert(crate::Seat(0), keys(now));
+        if presses.contains(&now) {
+            input.act(crate::Seat(0), crate::action::Action::Holster);
+        }
         run.last = crate::step(
             &mut world,
             tick,
@@ -2060,6 +2074,7 @@ fn draw_run(
             on: fighter.saber.on,
             away: fighter.weapon_away(run.last.time_ms),
             stealth: fighter.covert.stealth,
+            legs: ps.legs.anim,
             torso: ps.torso.anim,
         });
     }
@@ -2414,4 +2429,75 @@ pub fn dual_wield_baton_probes() -> Vec<(&'static str, Result<String, String>)> 
             run_pair([Some(main_blade), Some(strong_off_baton)]),
         ),
     ]
+}
+
+/// Whether the legs carry the body over the floor in `anim`: a walk or a
+/// run, forwards or backwards.
+fn steps(anim: Anim) -> bool {
+    motion::anim::is_run(anim) || anim.name().starts_with("BOTH_WALK")
+}
+
+/// A character who starts to run while a weapon is drawn or put
+/// away moves its legs. Every kind of weapon is drawn and put away with the
+/// draw or holster key by a character standing still, who then moves a step,
+/// 0.1 s or 0.3 s later, forwards or backwards. Once the run has begun, no
+/// step may show legs that stand.
+fn draws_never_slide() -> Result<String, String> {
+    use crate::combat::sheet::SaberShape;
+    /// How long a run may take to move the legs (ms), and how long each run
+    /// is watched after the key.
+    const START_MS: u64 = 3 * STEP_MS;
+    const WATCHED_MS: u64 = 900;
+    const PUT_AWAY_MS: u64 = DRAW_MS + SETTLE_MS;
+    let [vibroblade, saber, pistol] =
+        [Armed::Vibroblade, Armed::Saber, Armed::Blaster].map(Armed::weapon);
+    let staff = saber.map(|saber| Weapon {
+        delivery: Delivery::Saber(SaberShape::Staff),
+        ..saber
+    });
+    let arms = [
+        ("vibroblade", [vibroblade, None]),
+        ("two vibroblades", [vibroblade; 2]),
+        ("lightsaber", [saber, None]),
+        ("two lightsabers", [saber; 2]),
+        ("double-bladed lightsaber", [staff, None]),
+        ("pistol", [pistol, None]),
+        ("two pistols", [pistol; 2]),
+    ];
+    let mut slid = Vec::new();
+    let mut runs = 0;
+    for (name, weapons) in arms {
+        for (way, forward) in [("forwards", 127), ("backwards", -127)] {
+            for (press, key) in [(DRAW_MS, "draw"), (PUT_AWAY_MS, "put away")] {
+                for wait in [STEP_MS, 100, 300] {
+                    runs += 1;
+                    let from = (press + wait).next_multiple_of(STEP_MS);
+                    let keys = |now: u64| crate::Command {
+                        forward: if now >= from { forward } else { 0 },
+                        ..crate::Command::default()
+                    };
+                    let presses = &[DRAW_MS, PUT_AWAY_MS][..if key == "draw" { 1 } else { 2 }];
+                    let until = press + WATCHED_MS;
+                    let run = draw_run_with(weapons, (false, false), presses, until, keys)?;
+                    let still = run
+                        .steps
+                        .iter()
+                        .find(|step| step.ms > from + START_MS && !steps(step.legs));
+                    if let Some(step) = still {
+                        slid.push(format!(
+                            "{name}, {key}, moving {way} {wait} ms later: {step:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    crate::probe::check(
+        slid.is_empty(),
+        if slid.is_empty() {
+            format!("{runs} runs, the legs step in each")
+        } else {
+            slid.join("; ")
+        },
+    )
 }

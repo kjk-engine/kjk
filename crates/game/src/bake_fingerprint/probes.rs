@@ -226,6 +226,7 @@ fn room(name: &str, at: [f32; 3]) -> RoomIr {
         has_walkmesh: true,
         disable_weather: false,
         force_rating: 0,
+        acoustics: 0,
     }
 }
 

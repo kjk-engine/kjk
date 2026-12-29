@@ -1194,6 +1194,7 @@ fn tactic_view_rows() -> Result<String, String> {
             id: 0,
             at: 0,
             third: 0,
+            subtype: Default::default(),
         });
     }
     fighter.effects.valor = (1, now + 5_000);

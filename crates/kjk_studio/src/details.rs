@@ -200,6 +200,13 @@ pub(crate) fn details(
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.heading("Details");
+                    if state.show_echo {
+                        crate::viewport::echo_legend(ui, state);
+                    }
+                    if crate::hearing::carry_wanted(state).is_some() {
+                        crate::viewport::carry_legend(ui, state);
+                    }
+                    crate::hearing::panel(ui, state);
                     let Some(target) = state.editor.selected else {
                         ui.label("Nothing selected. Click an object in the viewport or Outliner.");
                         area_settings(ui, state, ui_state);
@@ -1570,6 +1577,68 @@ fn weather_settings(
     }
 }
 
+/// How the level's rooms echo: the kind of room each is, or all of them at
+/// once. `rooms` has their numbers, which may be ones no kind has. Those are
+/// heard as no special kind, as is a room without one.
+fn echo_settings(
+    ui: &mut egui::Ui,
+    rooms: Vec<(String, Option<u32>)>,
+    asked: &mut Vec<studio_core::settings::AreaChange>,
+) {
+    use asset_odyssey::module::{ROOM_KINDS, room_acoustics};
+    use kjk_game::sound::room;
+    use studio_core::settings::AreaChange;
+    let unset = room::name(room_acoustics(None));
+    let not_set = format!("Not set ({unset})");
+    let kinds = || (0..ROOM_KINDS as u8).map(|kind| (kind, room::name(kind)));
+    let shown = |now: Option<u32>| match now {
+        Some(kind) if kind >= ROOM_KINDS => format!("{kind}, invalid ({unset})"),
+        Some(kind) => room::name(kind as u8).to_string(),
+        None => not_set.clone(),
+    };
+    let combo = |ui: &mut egui::Ui, id: &str, now: Option<Option<u32>>| {
+        let mut picked = None;
+        egui::ComboBox::from_id_salt(("echo", id))
+            .selected_text(now.map_or("Different types".to_string(), shown))
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(now == Some(None), &not_set).clicked() {
+                    picked = Some(None);
+                }
+                for (kind, name) in kinds() {
+                    let on = now == Some(Some(u32::from(kind)));
+                    if ui.selectable_label(on, name).clicked() {
+                        picked = Some(Some(kind));
+                    }
+                }
+            });
+        picked.filter(|kind| Some(kind.map(u32::from)) != now)
+    };
+    egui::CollapsingHeader::new("Room echo")
+        .id_salt("room echo")
+        .show(ui, |ui| {
+            egui::Grid::new("room echo rows")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    let first = rooms.first().map(|(_, kind)| *kind);
+                    let same = first.filter(|first| rooms.iter().all(|(_, kind)| kind == first));
+                    ui.label("All rooms");
+                    if let Some(kind) = combo(ui, "", same) {
+                        let every = rooms.iter().map(|(name, _)| name.clone());
+                        asked.extend(every.map(|name| AreaChange::RoomAcoustics(name, kind)));
+                    }
+                    ui.end_row();
+                    for (name, now) in rooms {
+                        ui.label(&name);
+                        if let Some(kind) = combo(ui, &name, Some(now)) {
+                            asked.push(AreaChange::RoomAcoustics(name, kind));
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
 /// This level's own settings: music and ambient sound, fog and ambient
 /// light, its weather, its scripts, and a new map's module scripts.
 fn area_settings(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
@@ -1697,6 +1766,7 @@ fn area_settings(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiSt
             None => studio_core::settings::dry_rooms(&are),
         };
         weather_settings(ui, &are, rooms, &mut asked);
+        echo_settings(ui, state::echoing_rooms(state, &are), &mut asked);
         ui.label(egui::RichText::new("Area scripts").small());
         egui::Grid::new("area scripts")
             .num_columns(2)
@@ -1877,6 +1947,22 @@ fn listen_object(ui: &mut egui::Ui, state: &mut EditorState, template: &str) {
             && let Err(why) = state::listen_template(state, template)
         {
             state.say(why);
+        }
+        let mut echoes = !state.listening.dry;
+        if ui
+            .checkbox(&mut echoes, "Room echo")
+            .on_hover_text("Hear it with the echo of the room it stands in.")
+            .changed()
+        {
+            state.listening.dry = !echoes;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.show_carry, "Sound map")
+            .on_hover_text("Color the floor by how loud this sound is there.");
+        // The listener's part of the panel has this box, too.
+        if state.show_carry && state.hearing.ear.is_none() {
+            crate::hearing::doors_box(ui, state);
         }
     });
 }

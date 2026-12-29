@@ -7,7 +7,8 @@
 //! of lightning, each from 0 to 100, and a wind of 0, 1 or 2
 //! (`WEATHER_CHANCES`, `WIND`). An area marked as indoors (`Flags`' first
 //! bit, `INDOORS`) has none. A room of the area's `Rooms` list keeps the
-//! weather out with `DisableWeather` (`set_dry_room`).
+//! weather out with `DisableWeather` (`set_dry_room`), and echoes as its
+//! `EnvAudio` says (`set_room_acoustics`).
 //!
 //! An installed area's ARE is changed in a copy the project keeps
 //! (`Project::are`), made from the install's at the first change. Its
@@ -52,7 +53,14 @@ pub enum AreaChange {
     /// Whether the room of the ARE's `Rooms` list named so keeps the
     /// weather out (`DisableWeather`).
     DryRoom(String, bool),
+    /// How the room of that name echoes: a row of `soundeax.2da`
+    /// (`asset_odyssey::module::ROOM_KINDS`), or none, which is row 0.
+    RoomAcoustics(String, Option<u8>),
 }
+
+/// The number of the kind of room a room is, a field of each room of the ARE.
+/// The area's GIT has one as well, which the games do not use.
+const ACOUSTICS: &str = "EnvAudio";
 
 /// The ARE's chances of weather, each from 0 to 100, with how the editor
 /// names each.
@@ -221,6 +229,118 @@ pub fn set_dry_room(are: &mut Gff, room: &str, dry: bool) -> Result<(), String> 
         }),
     }
     Ok(())
+}
+
+/// The names of the rooms of the ARE's `Rooms` list, in its order, each with
+/// its number of the kind of room it is, which may be one no table has.
+pub fn room_acoustics(are: &Gff) -> Vec<(String, Option<u32>)> {
+    (are.root.list("Rooms").iter())
+        .map(|room| {
+            let name = room.resref("RoomName").unwrap_or_else(String::new);
+            (name, room.uint(ACOUSTICS))
+        })
+        .collect()
+}
+
+/// Checks a kind of room before it is set.
+fn check_acoustics(kind: u32) -> Result<(), String> {
+    let kinds = asset_odyssey::module::ROOM_KINDS;
+    if kind < kinds {
+        Ok(())
+    } else {
+        Err(format!("a room's echo takes 0 to {}", kinds - 1))
+    }
+}
+
+/// Sets the kind of room that the room named `room` (any case) of the ARE's
+/// `Rooms` list is; `None` takes its number away, so that it is of no special
+/// kind. A room the list does not have is put into it when `new` says that
+/// the area has one so named: a new map's list starts as its base's.
+pub fn set_room_acoustics(
+    are: &mut Gff,
+    room: &str,
+    kind: Option<u8>,
+    new: bool,
+) -> Result<(), String> {
+    if let Some(kind) = kind {
+        check_acoustics(u32::from(kind))?;
+    }
+    let listed = (room_acoustics(are).iter()).any(|(name, _)| name.eq_ignore_ascii_case(room));
+    if !listed && !new {
+        return Err(format!("the area has no room {room}"));
+    }
+    let rooms = rooms_of(are);
+    if !listed {
+        rooms.push(GffStruct {
+            id: rooms.len() as u32,
+            fields: vec![GffField {
+                label: b"RoomName".to_vec(),
+                value: GffValue::String(room.to_ascii_lowercase().into_bytes()),
+            }],
+        });
+    }
+    for entry in rooms.iter_mut().filter(|entry| named(entry, room)) {
+        match kind {
+            Some(kind) => set_keeping_type(entry, ACOUSTICS, u32::from(kind)),
+            None => (entry.fields).retain(|field| field.label != ACOUSTICS.as_bytes()),
+        }
+    }
+    Ok(())
+}
+
+/// The ARE's `Rooms` list, made when it has none.
+fn rooms_of(are: &mut Gff) -> &mut Vec<GffStruct> {
+    let fields = &mut are.root.fields;
+    let list =
+        |field: &GffField| field.label == b"Rooms" && matches!(field.value, GffValue::List(_));
+    let at = fields.iter().rposition(list).unwrap_or_else(|| {
+        fields.push(GffField {
+            label: b"Rooms".to_vec(),
+            value: GffValue::List(Vec::new()),
+        });
+        fields.len() - 1
+    });
+    match &mut fields[at].value {
+        GffValue::List(rooms) => rooms,
+        _ => unreachable!("the field found or made is a list"),
+    }
+}
+
+fn named(entry: &GffStruct, room: &str) -> bool {
+    (entry.resref("RoomName")).is_some_and(|name| name.eq_ignore_ascii_case(room))
+}
+
+/// The new map `module` lost its room `at`. The rooms after it move up one,
+/// and are named after their places, so their entries in the ARE's `Rooms`
+/// list take their new names, and the lost room's goes.
+pub fn drop_map_room(are: &mut Gff, module: &str, at: usize) {
+    let place = |entry: &GffStruct| map_room_place(module, &entry.resref("RoomName")?);
+    let rooms = rooms_of(are);
+    rooms.retain(|entry| place(entry) != Some(at));
+    for entry in rooms {
+        let Some(was) = place(entry).filter(|was| *was > at) else {
+            continue;
+        };
+        let name = GffValue::String(map_room_name(module, was - 1).into_bytes());
+        for field in (entry.fields.iter_mut()).filter(|field| field.label == b"RoomName") {
+            field.value = name.clone();
+        }
+    }
+}
+
+/// The name of the room `at` of the new map `module`
+/// (`map_build::kotor::room_name`).
+pub(crate) fn map_room_name(module: &str, at: usize) -> String {
+    format!("{}_{:02}", module.to_ascii_lowercase(), at + 1)
+}
+
+/// Which room of the new map `module` is named `name` (any case).
+pub(crate) fn map_room_place(module: &str, name: &str) -> Option<usize> {
+    let name = name.to_ascii_lowercase();
+    let number = name
+        .strip_prefix(&module.to_ascii_lowercase())?
+        .strip_prefix('_')?;
+    number.parse::<usize>().ok()?.checked_sub(1)
 }
 
 /// A colour as the games keep it (`0x00BBGGRR`), as red, green and blue

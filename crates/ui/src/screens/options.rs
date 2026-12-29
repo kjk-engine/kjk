@@ -1,8 +1,7 @@
 //! The options pages (`optionsmain`, `optgameplay`, `optmouse`,
-//! `optsound`, `optfeedback`), each a
+//! `optsound`, `optsoundadv`, `optfeedback`), each a
 //! table of what its controls do: a check box, slider or stepped button
-//! bound to a setting, a button that opens another page, or greyed where
-//! the game has nothing behind it yet. A page can also be a
+//! bound to a setting, or a button that opens another page. A page can also be a
 //! list of option rows (`Line`). The feedback page is such a list. The
 //! graphics menu is a screen of its own (`screens::graphics`). The
 //! controller's page is ours, on KOTOR 2's graphics page's layout, opened
@@ -701,6 +700,30 @@ const ADS_SPEEDS: &[(&str, &str)] = &[
     ("1.5", "ADS Look Speed: 150%"),
 ];
 
+/// The setting of how loud a room's echo is (`game::sound::RoomEcho`): `off`,
+/// `low` (the default), `medium` or `high`.
+pub const ROOM_ECHO: &str = "sound.room_echo";
+
+/// The echoes the Advanced Sound page offers (`ROOM_ECHO`).
+const ROOM_ECHOES: &[(&str, &str)] = &[
+    ("off", strings::ROOM_ECHO_OFF),
+    ("low", strings::ROOM_ECHO_LOW),
+    ("medium", strings::ROOM_ECHO_MEDIUM),
+    ("high", strings::ROOM_ECHO_HIGH),
+];
+
+/// The setting of whether sounds are placed for headphones
+/// (`game::sound::Headphones`): `off` (the default), `on`, or `auto` for
+/// while the sound device says that it is headphones.
+pub const HEADPHONES: &str = "sound.headphones";
+
+/// What the Advanced Sound page offers for `HEADPHONES`.
+const HEADPHONE_MODES: &[(&str, &str)] = &[
+    ("off", strings::HEADPHONES_OFF),
+    ("on", strings::HEADPHONES_ON),
+    ("auto", strings::HEADPHONES_AUTO),
+];
+
 /// The setting of the controller's look curve (`game::pad::LookCurve`):
 /// `linear`, `nonlinear` (the default) or `exponential`.
 pub const LOOK_CURVE: &str = "pad.curve";
@@ -839,7 +862,10 @@ const CAMERA_PRESETS: &[(&str, &str)] = &[
     ("custom", strings::CAMERA_CUSTOM),
 ];
 
-/// What is heard of ships in space (`kjk_game::ship_sounds::SpaceSound`).
+/// The setting of what is heard of ships in space (`kjk_game::ship_sounds::SpaceSound`).
+pub const SPACE_SOUND: &str = "sound.space";
+
+/// What the Advanced Sound page offers for `SPACE_SOUND`.
 const SPACE_SOUNDS: &[(&str, &str)] = &[
     ("cinematic", strings::SPACE_SOUND_CINEMATIC),
     ("cockpit", strings::SPACE_SOUND_COCKPIT),
@@ -1034,9 +1060,18 @@ enum Reshape {
 /// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
 /// and its Controller Settings button stands outside the box, under Mouse
 /// Settings.
-const RESHAPED: [(&str, Reshape); 43] = [
+const RESHAPED: [(&str, Reshape); 46] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     ("options", Reshape::Below("BTN_AUTOPAUSE", SPACE_BUTTON)),
+    (
+        "options_sound_advanced",
+        Reshape::Like("CB_FORCESOFTWARE", "BTN_EAX"),
+    ),
+    (
+        "options_sound_advanced",
+        Reshape::Below("BTN_EAX", SPACE_SOUND_BUTTON),
+    ),
+    ("options_sound_advanced", Reshape::Unlinked),
     (
         "options_camera",
         Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), CAMERA_BUTTONS),
@@ -1217,10 +1252,14 @@ pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 /// The main options page's button that starts the space stage, which kjk adds under Debug.
 pub const SPACE_BUTTON: &str = "BTN_SPACE";
 
+/// The Advanced Sound page's button for what is heard of ships in space, which kjk adds under
+/// Room Echo.
+pub const SPACE_SOUND_BUTTON: &str = "BTN_SPACE_SOUND";
+
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 17] = [
+const PAGES: [Spec; 18] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -1451,7 +1490,7 @@ const PAGES: [Spec; 17] = [
             ("SLI_VO", Slider("sound.voice")),
             ("SLI_FX", Slider("sound.effects")),
             ("SLI_MOVIE", Slider("sound.movie")),
-            ("BTN_ADVANCED", Cycle("sound.space", SPACE_SOUNDS)),
+            ("BTN_ADVANCED", Open("options_sound_advanced")),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -1461,7 +1500,33 @@ const PAGES: [Spec; 17] = [
             ("SLI_VO", Told(42312)),
             ("SLI_FX", Told(42313)),
             ("SLI_MOVIE", Told(47921)),
-            ("BTN_ADVANCED", Ours(strings::SPACE_SOUND_HELP)),
+        ],
+    },
+    // The games' own page. Its echo was the sound card's (EAX), and ours
+    // takes the same row. Its check box chose software mixing, which kjk
+    // always does, and the headphones' row stands in its place. The third row, for the sound in
+    // space, is ours.
+    Spec {
+        name: "options_sound_advanced",
+        layout: "optsoundadv",
+        roles: &[
+            ("CB_FORCESOFTWARE", Dial(HEADPHONES, HEADPHONE_MODES, "off")),
+            ("BTN_EAX", Dial(ROOM_ECHO, ROOM_ECHOES, "low")),
+            (
+                SPACE_SOUND_BUTTON,
+                Dial(SPACE_SOUND, SPACE_SOUNDS, "cinematic"),
+            ),
+            ("BTN_EAXLEFT", Hidden),
+            ("BTN_EAXRIGHT", Hidden),
+            ("BTN_CANCEL", Hidden),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "BTN_EAX",
+        help: &[
+            ("BTN_EAX", Ours(strings::ROOM_ECHO_HELP)),
+            ("CB_FORCESOFTWARE", Ours(strings::HEADPHONES_HELP)),
+            (SPACE_SOUND_BUTTON, Ours(strings::SPACE_SOUND_HELP)),
         ],
     },
     // Ours, on the sound page's layout: the ways to the default, melee and

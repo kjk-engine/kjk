@@ -1,13 +1,13 @@
 //! Checks of the sounds of vehicles and ships (`kjk sim probes`, group "ship sounds").
 
-use audio::{Channel, Clip, Emitter, Falloff, Listener, Mixer, Output, Passage, Sound, Way};
+use audio::{Channel, Clip, Emitter, Falloff, HullWay, Listener, Mixer, Output, Passage, Sound};
 use bevy::math::Vec3;
 use bevy::transform::components::GlobalTransform;
 use sim::probe::{Checks, check};
 
 use super::{
     Ear, FAR_IN_SPACE_M, SILENT, SOUND_IN_SPACE_M_S, SpaceSound, THROUGH_THE_HULL,
-    THROUGH_THE_SHIP, UNIT, engines, passages, shift,
+    THROUGH_THE_SHIP, UNIT, engines, passages, room_of, shift,
 };
 
 const RATE: u32 = 44_100;
@@ -25,14 +25,9 @@ fn loudness(samples: &[f32]) -> f32 {
     (sum / samples.len().max(1) as f32).sqrt()
 }
 
-/// How loud `clip` is after it came `way`, of which `passage` is left.
-fn heard(clip: Clip, way: Way, passage: Passage) -> Result<f32, String> {
-    let mut mixer = Mixer::new(Output::Capture)?;
-    mixer.advance(0.0);
-    mixer.set_passage(way, passage);
-    // The way changes slowly, so that nobody hears a click.
-    mixer.advance(400.0);
-    let sound = Sound {
+/// `clip`, which comes `way` and is heard alike everywhere.
+fn sound(clip: Clip, way: HullWay) -> Sound {
+    Sound {
         clip,
         emitter: Emitter {
             at: Vec3::ZERO,
@@ -43,29 +38,128 @@ fn heard(clip: Clip, way: Way, passage: Passage) -> Result<f32, String> {
         follows: false,
         gain: 1.0,
         rate: 1.0,
-        way,
-    };
-    mixer.play_at(400.0, sound);
-    mixer.advance(500.0);
-    Ok(loudness(&mixer.advance(900.0)))
+        wall: 0.0,
+        heard_at: None,
+        core: Vec3::ZERO,
+        hull: way,
+    }
+}
+
+/// How loud `clip` is after it came `way`, of which `passage` is left.
+fn heard(clip: Clip, way: HullWay, passage: Passage) -> Result<f32, String> {
+    let mut mixer = Mixer::new(Output::Capture)?;
+    mixer.advance(0.0);
+    mixer.set_passage(way, passage);
+    mixer.play_at(0.0, sound(clip, way));
+    mixer.advance(100.0);
+    Ok(loudness(&mixer.advance(500.0)))
 }
 
 /// The walls of a cabin take more from the high notes than from the low ones, and they do not
 /// change the sounds that come directly.
 fn through_the_hull() -> Result<String, String> {
-    let left = |hertz: f32, way: Way| -> Result<f32, String> {
+    let left = |hertz: f32, way: HullWay| -> Result<f32, String> {
         let [plain, through] = [Passage::OPEN, THROUGH_THE_HULL].map(|passage| {
             let clip = tone(hertz);
             heard(clip, way, passage)
         });
         Ok(through? / plain?)
     };
-    let (low, high) = (left(150.0, Way::Outside)?, left(4_000.0, Way::Outside)?);
-    let direct = left(4_000.0, Way::Direct)?;
+    let (low, high) = (
+        left(150.0, HullWay::Outside)?,
+        left(4_000.0, HullWay::Outside)?,
+    );
+    let direct = left(4_000.0, HullWay::Direct)?;
     check(
         (low - THROUGH_THE_HULL.gain).abs() < 0.08 && high < 0.05 && (direct - 1.0).abs() < 0.01,
         format!(
             "{low:.2} of a tone with 150 Hz, {high:.3} of one with 4,000 Hz and {direct:.2} of a sound that comes directly are left"
+        ),
+    )
+}
+
+/// The most that two mixes differ.
+fn difference(one: &[f32], other: &[f32]) -> f32 {
+    let steps = one
+        .iter()
+        .zip(other)
+        .map(|(one, other)| (one - other).abs());
+    let is_longer = u8::from(one.len() != other.len());
+    steps.fold(is_longer.into(), f32::max)
+}
+
+/// The room answers what the listener hears of a sound. A sound that the hull keeps out has no
+/// echo, and one that comes through it has a softer one than a sound in the room.
+fn echoes() -> Result<String, String> {
+    const HANGAR: u8 = 10;
+    let tail = |way: HullWay, passage: Passage| -> Result<f32, String> {
+        let mut mixer = Mixer::new(Output::Capture)?;
+        mixer.set_echo(1.0);
+        mixer.set_room(HANGAR);
+        mixer.set_passage(way, passage);
+        // The room grows to its size.
+        mixer.advance(0.0);
+        mixer.advance(1_000.0);
+        mixer.play_at(1_000.0, sound(tone(440.0), way));
+        // The tone lasts for a second.
+        mixer.advance(2_050.0);
+        Ok(loudness(&mixer.advance(2_600.0)))
+    };
+    let direct = tail(HullWay::Direct, Passage::OPEN)?;
+    let through = tail(HullWay::Outside, THROUGH_THE_HULL)?;
+    let kept_out = tail(HullWay::Outside, SILENT)?;
+    let rooms = [
+        (room_of(true, false), Some(0)),
+        (room_of(false, true), Some(audio::room::DRY)),
+        (room_of(false, false), None),
+    ];
+    check(
+        direct > 0.001
+            && through > 0.0
+            && through < direct * 0.6
+            && kept_out < 1e-6
+            && rooms.iter().all(|(is, wanted)| is == wanted),
+        format!(
+            "the echo of a tone in a hangar is {direct:.4}, that of one through the hull {through:.4}, and that of one kept out {kept_out:.7}. The rooms: {rooms:?}"
+        ),
+    )
+}
+
+/// A hull that is open changes no sound. While it closes and opens again, nothing clicks.
+fn open_hull() -> Result<String, String> {
+    let play = |way: HullWay, changes: bool| -> Result<Vec<f32>, String> {
+        let mut mixer = Mixer::new(Output::Capture)?;
+        mixer.advance(0.0);
+        mixer.play_at(0.0, sound(tone(220.0), way));
+        let mut mix = Vec::new();
+        for frame in 1..=60 {
+            let now = f64::from(frame) * 16.0;
+            if changes && frame == 10 {
+                mixer.set_passage(way, THROUGH_THE_HULL);
+            }
+            if changes && frame == 30 {
+                mixer.set_passage(way, Passage::OPEN);
+            }
+            mix.extend(mixer.advance(now));
+        }
+        Ok(mix)
+    };
+    let steepest = |mix: &[f32]| {
+        let steps = mix.iter().zip(mix.iter().skip(2));
+        steps.fold(0.0_f32, |most, (one, next)| most.max((next - one).abs()))
+    };
+    let direct = play(HullWay::Direct, false)?;
+    let (own, outside) = (play(HullWay::Own, false)?, play(HullWay::Outside, false)?);
+    let differ = difference(&direct, &own).max(difference(&direct, &outside));
+    let changing = play(HullWay::Outside, true)?;
+    let (steady, step) = (steepest(&direct), steepest(&changing));
+    // The hull has opened again half a second before the end of the tone.
+    let end = direct.len() * 9 / 10;
+    let back = difference(&direct[end..], &changing[end..]);
+    check(
+        differ == 0.0 && step < steady * 1.2 && back == 0.0,
+        format!(
+            "an open hull changes the mix by {differ}. The steepest step is {step:.4} while the hull closes and opens, and {steady:.4} without a hull. After it has opened the mix differs by {back}"
         ),
     )
 }
@@ -94,7 +188,7 @@ fn styles() -> Result<String, String> {
         .filter(|(style, is_space, in_cabin, left)| passages(*style, *is_space, *in_cabin) != *left)
         .map(|case| format!("{case:?}"))
         .collect();
-    let silent = heard(tone(440.0), Way::Outside, SILENT)?;
+    let silent = heard(tone(440.0), HullWay::Outside, SILENT)?;
     let names = [
         ("cinematic", Cinematic),
         ("cockpit", Cockpit),
@@ -160,7 +254,7 @@ fn far_away() -> Result<String, String> {
             falloff: ear.range(near_m),
         };
         let (left, right) = audio::spatial::gains(&listener, &emitter);
-        let guess = ear.loudness(at, near_m, Way::Outside);
+        let guess = ear.loudness(at, near_m, HullWay::Outside);
         if (left.max(right) * 2.0 - guess).abs() > 0.02 || guess > last {
             return Err(format!(
                 "at {km} km the mixer has {left:.4} and {right:.4}, and the guess is {guess:.4}"
@@ -234,6 +328,8 @@ fn origin_moves() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("sounds through the hull of a ship", through_the_hull()),
+        ("a hull and the echo of a room", echoes()),
+        ("a hull that is open", open_hull()),
         ("the styles of sound in space", styles()),
         ("ships that come closer sound higher", doppler()),
         ("engines that are far away", far_away()),

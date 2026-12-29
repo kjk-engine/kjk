@@ -360,7 +360,8 @@ pub fn attacks(
     cap: u8,
 ) -> (usize, usize) {
     let off = usize::from(dual(sheet));
-    let speed_fury = usize::from(sheet.extra_attacks.min(2));
+    let speed_fury =
+        usize::from(sheet.extra_attacks).min(rules::force_effects::lasting::ATTACKS_MOST as usize);
     let juyo = forms_tsl::extra_attacks(sheet, game);
     let main = 1 + speed_fury + juyo + mods.extra_attacks.max(0) as usize;
     let game_max_main = if game == K1 { 4 } else { 5 };
