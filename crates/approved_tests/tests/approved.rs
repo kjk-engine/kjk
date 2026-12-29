@@ -5518,7 +5518,7 @@ fn blows_on_a_bystander() {
 /// in; a gun away is raised before it fires; the action reads back; two runs end the same. The sim alone.
 /// With every kind of weapon, the legs step as soon as the character moves
 /// off, also when the weapon was still being drawn or put away (added
-/// 2026-12-29, awaiting approval).
+/// 2026-12-29, approved 2026-12-29).
 /// (approved 2026-10-11)
 #[test]
 fn holster_weapon() {
@@ -5539,7 +5539,7 @@ fn holster_weapon() {
 /// snapshot mid-burst; two runs end the same. The sim alone.
 /// With one pistol, two pistols, and one left of two, a character who has
 /// used a Force power stands ready with the gun again (added 2026-12-29,
-/// awaiting approval).
+/// approved 2026-12-29).
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
