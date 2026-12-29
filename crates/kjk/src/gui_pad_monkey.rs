@@ -1175,6 +1175,10 @@ fn add_modded(inputs: &mut session::mod_hooks::ModInputs) {
     });
 }
 
+/// The least room (pixels) between a line and another callout's words
+/// (`layout_sizes`).
+const WORDS_NEAR: f32 = 3.0;
+
 /// The mod of `add_modded`.
 const MODDED: &str = "test.starship";
 
@@ -1220,7 +1224,8 @@ fn open_gameplay(staged: &mut Staged) {
 /// each of `SIZES_MEASURED`, with the game's own font. A
 /// line a preset and a window, a number a controller, with `*` where the
 /// controller does not stand in the middle and how many lines there are.
-/// It fails where any is under their own size at 1280x720.
+/// It fails where any is under their own size at 1280x720, or where a line runs
+/// closer than `WORDS_NEAR` by another callout's words there or larger (`!`).
 pub fn layout_sizes(discovery: &Discovery, game: &str) -> std::process::ExitCode {
     use ui::components::pad_diagram;
     const SIZES_MEASURED: [(u32, u32); 4] = [(1280, 720), (1280, 800), (1920, 1080), (800, 600)];
@@ -1234,7 +1239,7 @@ pub fn layout_sizes(discovery: &Discovery, game: &str) -> std::process::ExitCode
     let sets = kjk_game::combat_modes::builtin_pad_sets(&inputs, &titles());
     let path = std::env::temp_dir().join(format!("kjk-pad-sizes-{}.json", std::process::id()));
     let kinds = ui::icons::Kind::ALL;
-    let mut small = 0;
+    let (mut small, mut touching) = (0, 0);
     outln!(
         "{:44} {}",
         "",
@@ -1310,12 +1315,18 @@ pub fn layout_sizes(discovery: &Discovery, game: &str) -> std::process::ExitCode
                             if height == 720 && plan.size < 0.999 {
                                 small += 1;
                             }
+                            // The columns' leaders beside the top callouts' words.
+                            let close = pad_diagram::words_clear(&plan) < WORDS_NEAR;
+                            if height >= 720 && close {
+                                touching += 1;
+                            }
                             let lines: usize =
                                 plan.labels.iter().map(|label| label.lines.len()).sum();
                             format!(
-                                "{:.0}%{}/{lines}",
+                                "{:.0}%{}{}/{lines}",
                                 plan.size * 100.0,
-                                if aside { "*" } else { "" }
+                                if aside { "*" } else { "" },
+                                if close { "!" } else { "" }
                             )
                         },
                     );
@@ -1330,7 +1341,8 @@ pub fn layout_sizes(discovery: &Discovery, game: &str) -> std::process::ExitCode
     }
     let _ = std::fs::remove_file(&path);
     outln!("{small} drawings under 100% at 1280x720");
-    if small == 0 {
+    outln!("{touching} drawings with a line by its words at 1280x720 and up");
+    if small + touching == 0 {
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE

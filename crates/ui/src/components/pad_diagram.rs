@@ -783,6 +783,11 @@ const NARROWEST: f32 = 120.0;
 /// two callouts of a column, and around the whole drawing.
 const FAN: f32 = 18.0;
 const SHELF: f32 = 10.0;
+/// The room a trigger's leader keeps from the top callouts' words beside it,
+/// and how the columns step out to give it (`planned`).
+const WORDS_CLEAR: f32 = 4.0;
+const CLEAR_STEP: f32 = 2.0;
+const CLEAR_STEPS: usize = 8;
 /// Between a shelf and its words, and between words side by side
 /// (`faults`).
 pub const GAP: f32 = 5.0;
@@ -2192,16 +2197,157 @@ fn plan_sized(
     }
 }
 
-/// The plan at one size of words: the controller as wide as the words'
-/// columns and the control's height leave it. With it, whether everything
-/// fits the control, and whether the controller is as wide as the height
-/// or the drawing's widest lets it be. None when the controller would be
-/// too narrow to read.
+/// `planned_at`, its columns further out where a column's leader would run by a
+/// top callout's words with no room between (`WORDS_CLEAR`): both alike, as
+/// little as gives it. Where the control has not that room, the triggers' leaders
+/// pass the words straight under their pictures too (`plumb`); and where that gives
+/// less as well, whichever gives the most.
 fn planned(
     rect: [f32; 4],
     callouts: &[Callout],
     drawing: &Drawing,
     (size, stand): (f32, Stand),
+    measure: &mut dyn Measure,
+) -> Option<(Plan, bool, bool)> {
+    let first = planned_at(
+        rect,
+        callouts,
+        drawing,
+        (size, stand, (FAN, false)),
+        measure,
+    )?;
+    if !first.1 || words_clear(&first.0) >= WORDS_CLEAR {
+        return Some(first);
+    }
+    let steps = |from: usize, plumb: bool| {
+        (from..=CLEAR_STEPS).map(move |step| (FAN + step as f32 * CLEAR_STEP, plumb))
+    };
+    let mut best = (words_clear(&first.0), first);
+    for way in steps(1, false).chain(steps(0, true)) {
+        let Some(tried) = planned_at(rect, callouts, drawing, (size, stand, way), measure) else {
+            continue;
+        };
+        let room = words_clear(&tried.0);
+        if !tried.1 || room <= best.0 {
+            continue;
+        }
+        best = (room, tried);
+        if room >= WORDS_CLEAR {
+            break;
+        }
+    }
+    Some(best.1)
+}
+
+/// Each trigger's leader straight down from its picture past the top callouts'
+/// words, then slanting to its bend, which moves toward the drawing as far as the
+/// slant needs to clear the bumper's picture: the least of that, the lowest turn,
+/// and both sides alike. As they were where there is no such place.
+fn plumbed(labels: &mut [Label]) {
+    let ways = [
+        ("LeftTrigger2", "LeftTrigger", 1.0),
+        ("RightTrigger2", "RightTrigger", -1.0),
+    ];
+    let rows: Vec<[f32; 4]> = (labels.iter())
+        .filter(|label| label.side == Side::Top)
+        .flat_map(|label| label.rows.iter().copied())
+        .collect();
+    let grown = |[l, t, w, h]: [f32; 4], by: f32| [l - by, t - by, l + w + by, t + h + by];
+    // The two sides' leaders, their bends and tips, and the bumpers' pictures.
+    let sides: Vec<_> = (ways.iter())
+        .filter_map(|(trigger, bumper, toward)| {
+            let at = labels.iter().position(|label| label.button == *trigger)?;
+            let icon = (labels.iter().find(|label| label.button == *bumper)?).icon;
+            let [.., knee, tip] = labels[at].leader[..] else {
+                return None;
+            };
+            Some((at, *toward, knee, tip, grown(icon, ICON_CLEAR / 2.0)))
+        })
+        .collect();
+    if sides.len() != ways.len() {
+        return;
+    }
+    let bent = |(_, toward, knee, tip, _): &(usize, f32, [f32; 2], [f32; 2], [f32; 4]),
+                inward: usize,
+                down: usize| {
+        [
+            [knee[0] + toward * inward as f32, knee[1]],
+            [tip[0], tip[1] + down as f32],
+        ]
+    };
+    let clear = |inward: usize, down: usize| {
+        sides.iter().all(|side| {
+            let [knee, turn] = bent(side, inward, down);
+            let (tip, icon) = (side.3, side.4);
+            turn[1] < knee[1]
+                && !through_box(knee, turn, icon)
+                && !through_box(turn, tip, icon)
+                && !rows.iter().any(|row| {
+                    let words = grown(*row, WORDS_CLEAR);
+                    through_box(knee, turn, words) || through_box(turn, tip, words)
+                })
+        })
+    };
+    let deepest = (sides.iter())
+        .map(|(_, _, knee, tip, _)| (knee[1] - tip[1]).max(0.0) as usize)
+        .min()
+        .unwrap_or(0);
+    let found = (0..=PLUMB_INWARD)
+        .flat_map(|inward| (1..=deepest).rev().map(move |down| (inward, down)))
+        .find(|(inward, down)| clear(*inward, *down));
+    let Some((inward, down)) = found else {
+        return;
+    };
+    let made: Vec<_> = (sides.iter())
+        .map(|side| (side.0, bent(side, inward, down)))
+        .collect();
+    for (at, [knee, turn]) in made {
+        let leader = &mut labels[at].leader;
+        let last = leader.len() - 1;
+        leader[last - 1] = knee;
+        leader.insert(last, turn);
+    }
+}
+
+/// How far a trigger's bend moves toward the drawing at most (`plumbed`).
+const PLUMB_INWARD: usize = 24;
+
+/// How near the columns' leaders come to the top callouts' words.
+pub fn words_clear(plan: &Plan) -> f32 {
+    let mut least = f32::MAX;
+    let rows = (plan.labels.iter())
+        .filter(|label| label.side == Side::Top)
+        .flat_map(|label| label.rows.iter().copied());
+    for [l, t, w, h] in rows {
+        let corners = [[l, t], [l + w, t], [l + w, t + h], [l, t + h]];
+        for label in plan.labels.iter().filter(|label| label.side != Side::Top) {
+            for part in label.leader.windows(2) {
+                for corner in corners {
+                    least = least.min(point_to_segment(corner, part[0], part[1]));
+                }
+                for [x, y] in [part[0], part[1]] {
+                    let dx = (l - x).max(x - l - w).max(0.0);
+                    let dy = (t - y).max(y - t - h).max(0.0);
+                    least = least.min(dx.hypot(dy));
+                }
+            }
+        }
+    }
+    least
+}
+
+/// The plan at one size of words: the controller as wide as the words'
+/// columns and the control's height leave it. With it, whether everything
+/// fits the control, and whether the controller is as wide as the height
+/// or the drawing's widest lets it be. None when the controller would be
+/// too narrow to read. `fan` is how far the columns' leaders fan out (`FAN`),
+/// and with `plumb` a trigger's leader falls straight from its picture past the
+/// top callouts' words before its slant.
+fn planned_at(
+    rect: [f32; 4],
+    callouts: &[Callout],
+    drawing: &Drawing,
+    (size, stand, (fan, plumb)): (f32, Stand, (f32, bool)),
     measure: &mut dyn Measure,
 ) -> Option<(Plan, bool, bool)> {
     let [x, y, w, h] = rect;
@@ -2261,7 +2407,7 @@ fn planned(
     let (left_words, right_words) = (columns[0].4, columns[1].4);
     // What stands between a column's words and the controller, and at
     // the control's edge.
-    let beside = FAN + SHELF + GAP + EDGE;
+    let beside = fan + SHELF + GAP + EDGE;
     // In the middle, the wider column's room is on both sides.
     let (left_room, right_room) = if stand.centred {
         let wider = left_words.max(right_words);
@@ -2403,7 +2549,7 @@ fn planned(
         let clear = (column.first())
             .zip(ends.first())
             .is_some_and(|((_, _, lines), end)| {
-                let turn = if leftward { end[0] - FAN } else { end[0] + FAN };
+                let turn = if leftward { end[0] - fan } else { end[0] + fan };
                 let shelf_end = if leftward { turn - SHELF } else { turn + SHELF };
                 let widest = widest_of(lines);
                 let left = if leftward {
@@ -2522,7 +2668,7 @@ fn planned(
         let leftward = side == Side::Left;
         for (((spot, callout, lines), end), top) in column.into_iter().zip(ends).zip(tops) {
             let shelf = top + line / 2.0;
-            let turn = if leftward { end[0] - FAN } else { end[0] + FAN };
+            let turn = if leftward { end[0] - fan } else { end[0] + fan };
             let shelf_end = if leftward { turn - SHELF } else { turn + SHELF };
             let widest = widest_of(&lines);
             let icon_w = icon_wide(spot.button, line);
@@ -2948,6 +3094,9 @@ fn planned(
         if let Some(last) = label.leader.last() {
             label.icon[1] = last[1] - label.icon[3] / 2.0;
         }
+    }
+    if plumb {
+        plumbed(&mut labels);
     }
     let plan = Plan {
         pad: [left, pad_top, wide, wide * drawing.high],
