@@ -22,6 +22,7 @@
 //! A client that runs ahead of the host docks the craft that its own player
 //! steers in the same way. Only the host takes hold of a craft with a beam.
 
+use std::cell::LazyCell;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::{Entity, Has, With, World};
@@ -718,18 +719,21 @@ fn pulled(
         .collect();
     let mut nearest: Option<(f64, usize, DockPort, DockPort)> = None;
     for (nth, other) in crafts.iter().enumerate() {
-        let is_object = || (other.vehicle(catalog)).is_some_and(|kind| kind.object.is_some());
-        let is_wanted = match lock {
-            Some(lock) => lock == other.id,
-            None => other.is_disabled || are_enemies(flight, captor.id, other.id) || is_object(),
-        };
         let is_free = other.on.is_none() && other.craft.contact == Contact::Free;
-        if nth == at || !is_wanted || !is_free || !may_hold(crafts, at, other.id) {
+        if nth == at || !is_free || lock.is_some_and(|lock| lock != other.id) {
             continue;
         }
         let Some(kind) = other.vehicle(catalog) else {
             continue;
         };
+        // This goes through all crafts, so it is only asked for one that is close enough.
+        let may_take = LazyCell::new(|| {
+            let is_wanted = lock.is_some()
+                || other.is_disabled
+                || kind.object.is_some()
+                || are_enemies(flight, captor.id, other.id);
+            is_wanted && may_hold(crafts, at, other.id)
+        });
         let speed: DVec3 = std::array::from_fn(|axis| {
             f64::from(other.craft.body.vel[axis]) - f64::from(own.vel[axis])
         });
@@ -745,7 +749,8 @@ fn pulled(
                 let far = dot(way, way);
                 let closer = nearest.as_ref().is_none_or(|(least, ..)| far < *least);
                 let is_in_reach = far <= reach_m * reach_m && dot(way, out) > 0.0;
-                if closer && is_in_reach && !is_taken(crafts, other.id, theirs.number) {
+                if closer && is_in_reach && *may_take && !is_taken(crafts, other.id, theirs.number)
+                {
                     nearest = Some((far, nth, *port, theirs));
                 }
             }
