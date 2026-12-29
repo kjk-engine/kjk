@@ -114,6 +114,11 @@ kjk join 203.0.113.5:7401
 - The game has to have the same vehicles, parts and star systems as the server. Without mods it
   has them. When the server has files in `records`, the player needs a mod with the same
   records. A player whose records differ cannot join, and the game says why.
+- Nobody is the host. So nobody can cheat, turn a mod on or off while the game runs, or move the
+  clock forward by resting. A player who tries it is told so.
+- Nobody can pause the game on `kjk-server`. A project with a server of its own can allow it with
+  `pause = "anyone"`, which is also what counts when the project says nothing
+  (`docs/modding-sdk/campaign.md`).
 
 ## When a process stops
 
@@ -218,7 +223,9 @@ whose operator has no games works as before.
   then, and the universe goes on meanwhile. The area ends 10 seconds after everybody has left,
   and its state is saved with the universe.
 - The people, the shops, the doors inside of the area and the scripts work as in the game. The
-  players stay in the area. A door or a script that leads to another area does nothing.
+  players stay in the area. A door or a script that leads to another area moves nobody. A script
+  that tries it ends the conversations and trades of the player who called it and of that
+  player's group. Everybody else plays on.
 - `kjk-server check server.toml` loads every one of these areas once and says why one does not
   load.
 - The files in the folder `Override` of KOTOR 1 count on the server. The game of a player loads
