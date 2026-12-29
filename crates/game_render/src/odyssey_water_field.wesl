@@ -412,10 +412,14 @@ fn contact_wash_current(
     var out = ContactWash(vec2<f32>(0.0), 0.0, 0.0, 0.0, 0.0);
     let reach = max(reach_in, 0.35);
     let fwd = select(vec2<f32>(0.0, -1.0), flow / speed, speed > 1e-4);
+    // Right in front of a stone the current stands almost still and turns
+    // aside. How hard the water runs against it is the current round it.
+    let push = max(speed, length(drift));
+    let push_way = select(fwd, normalize(drift), length(drift) > 1e-3);
 
     // Amount follows flow speed: a slow pool stays quiet while a narrow fast
     // run builds richer contact foam.
-    let base_energy = smoothstep(0.16, 1.35, speed);
+    let base_energy = smoothstep(0.16, 1.35, push);
     let energy = base_energy * (1.0 + 0.35 * smoothstep(1.35, 2.75, speed));
     let fast_run = smoothstep(0.55, 1.75, speed);
 
@@ -426,8 +430,8 @@ fn contact_wash_current(
     let away_e = water_edge_away(xz);
 
     // 1. Upstream bow cushion and flank wash on rocks, piers, islands, and roots.
-    let up_face = clamp(dot(-fwd, away_c), 0.0, 1.0);
-    let side_face = clamp(1.0 - abs(dot(fwd, away_c)), 0.0, 1.0);
+    let up_face = clamp(dot(-push_way, away_c), 0.0, 1.0);
+    let side_face = clamp(1.0 - abs(dot(push_way, away_c)), 0.0, 1.0);
     let bow_pulse = 0.82 + 0.18 * sin(t * (2.6 + pace * 1.5) + wobble * 5.0);
     var bow_rim = 0.0;
     var obj_churn = 0.0;

@@ -28,7 +28,7 @@ import kjk::odyssey_water_field::{WaterBody, WaterLiquid, WaterPoint, water_body
 @if(RIVER_SURFACE) import kjk::odyssey_light_list::mesh_room;
 @if(RIVER_SURFACE) import kjk::odyssey_shadows::no_casters;
 @if(RIVER_SURFACE) import kjk::odyssey_water_field::{
-    contact_foam_cover, contact_wash_current, water_foam_amount, water_clock, water_field_on, water_params
+    carried_spectrum, contact_foam_cover, contact_wash_current, water_foam_amount, water_clock, water_field_on, water_params
 };
 @if(RIVER_SURFACE && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !MULTISAMPLED) import kjk::odyssey_water_reflect::{
     water_mirror, water_mirror_on
@@ -646,13 +646,13 @@ fn water_river(
     if (wash.rim + wash.ring + wash.churn) * max(wake_str, bank_foam_str) > 0.004 || rapid_foam > 0.004 {
         let cf = river_foam_sample(river_advect(wxz, around, cycle_s, t), fwd, speed, cam_dist);
         let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
+        // The current tears the foam into pieces of about half a metre, which
+        // it takes along.
+        let torn = smoothstep(0.30, 0.70, carried_spectrum(xz, around, 1.3, vec2<f32>(0.11, 0.47), 0.0, t).b);
         let contact_amt = clamp(
             max(
-                wash.rim * wake_str,
-                max(
-                    wash.ring * wake_str * (0.45 + 0.55 * clumps),
-                    wash.churn * (0.45 + 0.55 * clumps) * max(wake_str, bank_foam_str),
-                ),
+                wash.ring * wake_str * (0.45 + 0.55 * clumps) * (0.35 + 0.75 * torn),
+                wash.churn * (0.45 + 0.55 * clumps) * max(wake_str, bank_foam_str) * (0.20 + 0.65 * torn),
             ),
             0.0,
             1.0,
@@ -660,10 +660,10 @@ fn water_river(
         let contact_m = water_foam_amount(contact_amt);
         // A stream's foam stays a lace with water between its threads. It
         // never closes to a white sheet, as a sea's does on a rock.
-        let trail_f = contact_foam_cover(RIVER_FOAM_MOST * contact_m, cf.x, cf.y) * smoothstep(0.0, 0.15, contact_m);
+        let trail_f = contact_foam_cover(RIVER_FOAM_MOST * contact_m, cf.x, cf.y) * smoothstep(0.0, 0.35, contact_m) * (0.5 + 0.45 * torn);
         // The water piles up on a stone's upstream side in a narrow bright rim.
         let rim_m = water_foam_amount(wash.rim * wake_str);
-        let rim_f = contact_foam_cover(rim_m, cf.x, cf.y) * smoothstep(0.0, 0.3, rim_m);
+        let rim_f = contact_foam_cover(RIVER_FOAM_MOST * rim_m, cf.x, cf.y) * smoothstep(0.0, 0.3, rim_m) * (0.62 + 0.33 * torn);
         let contact_f = max(trail_f, rim_f);
         let rapid_f = contact_foam_cover(rapid_foam, cf.x, cf.y);
         foam = clamp(max(foam, max(contact_f, rapid_f)), 0.0, 0.96);
