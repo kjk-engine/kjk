@@ -155,6 +155,43 @@ impl Rod {
     }
 }
 
+/// Four rods side by side, to find the ones that are close to a sample.
+struct Rods {
+    from: [f32x4; 3],
+    way: [f32x4; 3],
+    /// The square of the length, which is above 0.
+    long: f32x4,
+    radius: f32x4,
+}
+
+impl Rods {
+    fn of(rods: &[Rod]) -> Rods {
+        let all = |get: &dyn Fn(&Rod) -> f32, none: f32| {
+            f32x4::new(std::array::from_fn(|k| rods.get(k).map_or(none, get)))
+        };
+        let way = |rod: &Rod| rod.ends[1] - rod.ends[0];
+        Rods {
+            from: std::array::from_fn(|axis| all(&|rod| rod.ends[0][axis], AWAY)),
+            way: std::array::from_fn(|axis| all(&|rod| way(rod)[axis], 0.0)),
+            long: all(&|rod| way(rod).length_squared().max(1e-12), 1.0),
+            radius: all(&|rod| rod.radius, 0.0),
+        }
+    }
+
+    /// The rods that are closer to a place than `room`. Each has one bit in the answer.
+    #[inline]
+    fn near(&self, p: Vec3A, room: f32) -> u32 {
+        let p = p.to_array().map(f32x4::splat);
+        let from: [f32x4; 3] = std::array::from_fn(|k| p[k] - self.from[k]);
+        let at = (dot(from, self.way) / self.long)
+            .fast_max(f32x4::ZERO)
+            .fast_min(f32x4::ONE);
+        let gap: [f32x4; 3] = std::array::from_fn(|k| from[k] - self.way[k] * at);
+        let far = self.radius + f32x4::splat(room);
+        dot(gap, gap).simd_lt(far * far).to_bitmask()
+    }
+}
+
 /// A place next to a rod.
 #[derive(Clone, Copy)]
 struct Seat {
@@ -527,6 +564,7 @@ impl Drape {
         let mut grounds: Vec<Option<Below>> = vec![None; middles.len()];
         let mut seats: Vec<(&Rod, Seat)> = Vec::with_capacity(rods.len());
         let mut close: Vec<&Rod> = Vec::with_capacity(rods.len());
+        let fours: Vec<Rods> = rods.chunks(4).map(Rods::of).collect();
         // The points that a rod may take down, with the plane of the body below each of them.
         let mut low: Vec<(usize, Vec4, f32)> = Vec::new();
         for (s, &(start, end)) in cut.leads.iter().enumerate() {
@@ -537,11 +575,13 @@ impl Drape {
             let (below_it, clear) = (cut.below(guide, SHEET), CLEAR + cut.above(guide, SHEET));
             let (middle, size) = (middles[s], pattern.flock_size[s]);
             close.clear();
-            close.extend(rods.iter().filter(|rod| {
-                let far = size + rod.radius + WIDE;
-                (rod.limb == 0 || self.presses(pattern, guide, rod.limb))
-                    && on_line(middle, rod.ends).distance_squared(middle) < far * far
-            }));
+            for (own, four) in rods.chunks(4).zip(&fours) {
+                let near = four.near(middle, size + WIDE);
+                close.extend((own.iter().enumerate()).filter_map(|(k, rod)| {
+                    let presses = || rod.limb == 0 || self.presses(pattern, guide, rod.limb);
+                    (near & (1 << k) != 0 && presses()).then_some(rod)
+                }));
+            }
             if close.is_empty() {
                 continue;
             }
