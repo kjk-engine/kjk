@@ -402,30 +402,54 @@ fn river_foam_sample(
     return fa * adv.w0 + fb * adv.w1;
 }
 
+/// `riv_vnoise` in x, and its slope along both axes in y and z.
+fn riv_vnoise_slope(p: vec2<f32>) -> vec3<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = riv_hash21(i);
+    let b = riv_hash21(i + vec2<f32>(1.0, 0.0));
+    let c = riv_hash21(i + vec2<f32>(0.0, 1.0));
+    let d = riv_hash21(i + vec2<f32>(1.0, 1.0));
+    let k = a - b - c + d;
+    return vec3<f32>(
+        a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y,
+        du.x * (b - a + k * u.y),
+        du.y * (c - a + k * u.x),
+    );
+}
+
+/// How much of the pixel a thread covers. It lies where the noise `n`, with
+/// `per_m` cells a metre, crosses its middle, and reaches `half_m` metres to
+/// both sides. The slope turns the noise into metres, so that no knot forms
+/// where the noise is flat. A thread thinner than a pixel is drawn a pixel
+/// wide and fainter.
+fn river_thread(n: vec3<f32>, per_m: f32, half_m: f32, pixel_m: f32) -> f32 {
+    let off_m = abs(n.x - 0.5) / (per_m * max(length(n.yz), 0.12));
+    let drawn_m = max(half_m, pixel_m * 0.7);
+    return (1.0 - smoothstep(0.6 * drawn_m, drawn_m, off_m)) * sqrt(half_m / drawn_m);
+}
+
 /// One ride of a stream's foam at `q`: thin threads along the current with
-/// water between them, for an `amount` of 0 to 1. More foam gives more and
-/// wider threads, but never a closed sheet.
+/// water between them, for an `amount` of 0 to 1. More foam gives more
+/// threads of at most 4 cm, but never a closed sheet.
 fn river_lace_at(q: vec2<f32>, fwd: vec2<f32>, amount: f32, pixel_m: f32) -> f32 {
     // The means along the current draw the pattern out along it.
     let wide = 0.25 * (
-        riv_vnoise((q - fwd * 0.18) * 5.0) + riv_vnoise((q - fwd * 0.06) * 5.0)
-        + riv_vnoise((q + fwd * 0.06) * 5.0) + riv_vnoise((q + fwd * 0.18) * 5.0)
+        riv_vnoise_slope((q - fwd * 0.18) * 5.0) + riv_vnoise_slope((q - fwd * 0.06) * 5.0)
+        + riv_vnoise_slope((q + fwd * 0.06) * 5.0) + riv_vnoise_slope((q + fwd * 0.18) * 5.0)
     );
+    let shift = vec2<f32>(3.7, 9.1);
     let fine = 0.3333 * (
-        riv_vnoise((q - fwd * 0.09) * 11.0 + vec2<f32>(3.7, 9.1)) + riv_vnoise(q * 11.0 + vec2<f32>(3.7, 9.1))
-        + riv_vnoise((q + fwd * 0.09) * 11.0 + vec2<f32>(3.7, 9.1))
+        riv_vnoise_slope((q - fwd * 0.09) * 11.0 + shift) + riv_vnoise_slope(q * 11.0 + shift)
+        + riv_vnoise_slope((q + fwd * 0.09) * 11.0 + shift)
     );
-    // A thread is where a noise crosses its middle. A thread thinner than a
-    // pixel is drawn a pixel wide and fainter, so it does not sparkle.
-    let w_wide = mix(0.022, 0.062, amount);
-    let w_fine = mix(0.020, 0.070, amount);
-    let px_wide = max(w_wide, pixel_m * 5.0 * 0.7);
-    let px_fine = max(w_fine, pixel_m * 11.0 * 0.7);
-    let threads = (1.0 - smoothstep(0.35 * px_wide, px_wide, abs(wide - 0.5))) * (w_wide / px_wide);
-    let small = (1.0 - smoothstep(0.35 * px_fine, px_fine, abs(fine - 0.5))) * (w_fine / px_fine);
-    // The threads are broken, and small bubbles hang on them.
+    let threads = river_thread(wide, 5.0, mix(0.015, 0.020, amount), pixel_m);
+    let small = river_thread(fine, 11.0, mix(0.007, 0.011, amount), pixel_m);
+    // The threads are broken, and smaller ones hang on them.
     let whole = smoothstep(0.62 - 0.42 * amount, 0.86 - 0.36 * amount, riv_vnoise(q * 2.6 + vec2<f32>(17.3, 5.9)));
-    return max(threads, small * 0.62) * whole;
+    return max(threads, small * 0.7) * whole;
 }
 
 
@@ -701,11 +725,14 @@ fn water_river(
         let seen_m = select(p.depth, v_depth * min(v_dir.y / 0.28, 1.0), has_depth);
         let deep = smoothstep(RIVER_FOAM_DEPTH.x, RIVER_FOAM_DEPTH.y, seen_m);
         let deep_rim = max(deep, smoothstep(0.18, 0.40, p.depth));
-        // Foam is bubbles: their pattern breaks the threads up.
-        let bubbles = mix(0.62, 1.0, smoothstep(0.30, 0.62, cf.x * 0.6 + cf.y * 0.5));
-        let contact_f = bubbles * max(
-            trail_f * smoothstep(0.0, 0.25, trail_a) * deep,
-            max(rim_f * smoothstep(0.0, 0.25, rim_a), rim_line) * deep_rim,
+        // Foam is bubbles. A thread is a row of them with gaps, and the rim
+        // is a looser heap that lets more water through.
+        let grain = cf.x * 0.6 + cf.y * 0.5;
+        let row = mix(0.10, 1.0, smoothstep(0.19, 0.33, grain));
+        let heap = smoothstep(0.30, 0.42, grain);
+        let contact_f = 0.70 * max(
+            row * trail_f * smoothstep(0.0, 0.25, trail_a) * deep,
+            max(row * rim_f * smoothstep(0.0, 0.25, rim_a), heap * rim_line) * deep_rim,
         );
         let rapid_f = contact_foam_cover(rapid_foam, cf.x, cf.y);
         foam = clamp(max(foam, max(contact_f, rapid_f)), 0.0, 0.96);
