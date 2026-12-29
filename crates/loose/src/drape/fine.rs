@@ -14,7 +14,7 @@ use wide::f32x4;
 use super::cut::{Hangs, LIMBS, NONE};
 use super::limb::smooth;
 use super::pattern::{Carried, Pattern, Rest, SOFT, walk};
-use super::relax::{LAST, LONGEST, strain};
+use super::relax::{LAST, LONGEST, UNDER, strain};
 use super::skin::{
     Field, Found, Patch, Seen, Wide, at_least, bend, dot, measure, out, spread, unit, widen,
 };
@@ -832,13 +832,20 @@ impl Drape {
             for pass in 0..PASSES {
                 let down = (pass % 2 == 0).then_some(&cut.fours_down[..]);
                 let apart = self.lift_layers(pattern, &mut shown.guide);
-                let long = strain(&mut shown.guide, &cut.fours, down, &shown.lengths, most);
+                let long = strain(
+                    &mut shown.guide,
+                    &cut.fours,
+                    down,
+                    &shown.lengths,
+                    [most, 0.0],
+                );
                 if apart && long == 0.0 {
                     break;
                 }
             }
             for pass in 0..LAST {
                 let down = (pass % 2 == 0).then_some(&cut.fours_down[..]);
+                let most = [most, UNDER];
                 if strain(&mut shown.guide, &cut.fours, down, &shown.lengths, most) == 0.0 {
                     break;
                 }
