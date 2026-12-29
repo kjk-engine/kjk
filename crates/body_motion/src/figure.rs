@@ -121,6 +121,19 @@ struct Carried {
     weights: [f32; 4],
 }
 
+/// The name that a mesh had before the packer split it for its bones, which
+/// adds `_p1`, `_p2` and so on.
+fn unsplit(name: &str) -> &str {
+    match name.rsplit_once("_p") {
+        Some((whole, number))
+            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            whole
+        }
+        _ => name,
+    }
+}
+
 /// A model ready to be posed.
 #[derive(Debug, Clone)]
 pub struct Figure {
@@ -206,6 +219,7 @@ impl Figure {
                 figure.add(index, name);
             }
         }
+        figure.join();
         let nodes = figure.rest_nodes();
         let mut rest = Vec::new();
         figure.skin(&nodes, &mut rest);
@@ -237,6 +251,13 @@ impl Figure {
                 }
                 None => ([first_slot; 4], [1.0, 0.0, 0.0, 0.0]),
             };
+            // The packer lists a point's bones in any order.
+            let mut listed = [0, 1, 2, 3].map(|i| (slots[i], weights[i]));
+            listed.sort_by(|a, b| {
+                let node = |slot: u16| self.slots[usize::from(slot)].0;
+                (b.1.total_cmp(&a.1)).then_with(|| node(a.0).cmp(&node(b.0)))
+            });
+            let (slots, weights) = (listed.map(|l| l.0), listed.map(|l| l.1));
             let normal = mesh.normals.get(v).map_or(Vec3A::Z, |n| (*n).into());
             // Several helper bones may share a carrier's part, so the part
             // is the one with the most weight, not the strongest bone's.
@@ -274,6 +295,63 @@ impl Figure {
             points: first..self.points.len(),
             triangles,
         });
+    }
+
+    /// Makes one mesh again of what the packer split for its bones. The order
+    /// of its points and triangles then depends on their places alone, so a
+    /// body moves the same way however it was packed.
+    fn join(&mut self) {
+        if self.layers.iter().all(|l| unsplit(&l.name) == l.name) {
+            return;
+        }
+        let layers = std::mem::take(&mut self.layers);
+        let points = std::mem::take(&mut self.points);
+        let parts = std::mem::take(&mut self.parts);
+        let carrier = std::mem::take(&mut self.carrier);
+        let mut names: Vec<&str> = layers.iter().map(|l| unsplit(&l.name)).collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let own = || layers.iter().filter(|l| unsplit(&l.name) == name);
+            let order = |&a: &usize, &b: &usize| {
+                let [a, b] = [a, b].map(|i| points[i].at.to_array());
+                (a[2].total_cmp(&b[2]))
+                    .then_with(|| a[1].total_cmp(&b[1]))
+                    .then_with(|| a[0].total_cmp(&b[0]))
+            };
+            let mut sorted: Vec<usize> = own().flat_map(|l| l.points.clone()).collect();
+            sorted.sort_by(order);
+            // Split meshes share the points along their border.
+            let first = self.points.len();
+            let mut new = std::collections::HashMap::new();
+            let mut last: Option<usize> = None;
+            for i in sorted {
+                if last.is_none_or(|last| order(&last, &i).is_ne()) {
+                    self.points.push(points[i]);
+                    self.parts.push(parts[i]);
+                    self.carrier.push(carrier[i]);
+                    last = Some(i);
+                }
+                new.insert(i as u32, self.points.len() as u32 - 1);
+            }
+            let mut triangles: Vec<[u32; 3]> = own()
+                .flat_map(|l| &l.triangles)
+                .map(|t| {
+                    let [a, b, c] = t.map(|i| new[&i]);
+                    match a.min(b).min(c) {
+                        low if low == a => [a, b, c],
+                        low if low == b => [b, c, a],
+                        _ => [c, a, b],
+                    }
+                })
+                .collect();
+            triangles.sort_unstable();
+            self.layers.push(Layer {
+                name: name.to_string(),
+                points: first..self.points.len(),
+                triangles,
+            });
+        }
     }
 
     /// Hangs the mesh `name` of `other` on the node `hook`, so that it moves

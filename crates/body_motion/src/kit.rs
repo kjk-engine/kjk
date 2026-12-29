@@ -40,7 +40,7 @@ impl Weapon {
         };
         let near: Vec<[Vec3; 3]> = triangles.iter().filter(near).copied().collect();
         Weapon {
-            field: Field::new(&near, 0.004, (0.06, REACHED)),
+            field: Field::new(&near, 0.003, (0.06, REACHED)),
             gun,
         }
     }

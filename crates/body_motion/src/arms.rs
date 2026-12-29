@@ -77,6 +77,12 @@ const INSIDE: f32 = 3.0;
 /// the arm may get by that (metres).
 const SHORTER: usize = 10;
 const DEEPER: f32 = 0.002;
+/// A way out this far from the last one is another one (metres). For so long
+/// after such a change, an arm that the clip moves would rather stay on its way
+/// (seconds). The first change is free: the arm may need it. Only an arm that
+/// goes to and fro is held back.
+const CHANGED: f32 = 0.09;
+const RECENT_S: f32 = 0.4;
 
 /// What one arm is moved by, from pose to pose.
 #[derive(Debug, Clone, Copy, Default)]
@@ -147,6 +153,10 @@ pub struct Arms {
     begun: [bool; 2],
     /// The wrist is on its way round the hips (`goes_round`).
     round: [bool; 2],
+    /// The last way out that was found, and how long ago it became another one
+    /// (seconds).
+    wanted: [Pushed; 2],
+    since: [f32; 2],
 }
 
 /// `was` turned towards `wanted`, by `most` (radians) at most.
@@ -299,7 +309,14 @@ impl Arms {
         let joints = [arm.upper, arm.fore];
         let clip = joints.map(|j| pose.local[j].turn);
         let hand = pose.global[arm.hand].turn;
-        let last = (self.pushed[side], speed.quiet());
+        // An arm that the clip moves takes the best way out, until it has just
+        // changed to another one.
+        let free = speed.quiet() <= 0.0 && self.since[side] > RECENT_S;
+        let last = if free {
+            (Pushed::default(), 0.0)
+        } else {
+            (self.pushed[side], speed.quiet())
+        };
         let mut wanted = kept(physique, arm, pose, (held, bears), last);
         if let Some(soon) = &soon {
             // The floor is left out: a body that rolls on it seems to go
@@ -309,6 +326,14 @@ impl Arms {
                 wanted = then;
             }
         }
+        self.since[side] = if !begun {
+            f32::INFINITY
+        } else if wanted.from(self.wanted[side]) > CHANGED {
+            0.0
+        } else {
+            self.since[side] + step
+        };
+        self.wanted[side] = wanted;
         let now = &mut self.pushed[side];
         let (share, most) = if begun {
             (eased(step, EASE_S), speed.most(step))
@@ -741,18 +766,30 @@ type Deep = (Vec3, f32, Vec3, f32);
 
 /// The deepest point of the upper arm, and the one of the rest.
 fn deepest(arm: &Arm, trunk: &Trunk, pose: &Pose, bears: f32) -> [Option<Deep>; 2] {
+    felt(arm, trunk, pose, bears).0
+}
+
+/// The same, and how deep all points of the upper arm are in the body on
+/// average (metres).
+fn felt(arm: &Arm, trunk: &Trunk, pose: &Pose, bears: f32) -> ([Option<Deep>; 2], f32) {
     let mut deepest: [Option<Deep>; 2] = [None; 2];
+    let (mut sum, mut points) = (0.0f32, 0.0f32);
     for reach in &arm.reach {
         let p = Physique::spot(&pose.global, reach.spot);
+        let body = trunk.depth(arm.side, p);
+        if reach.along <= 1.0 {
+            sum += body.map_or(0.0, |(depth, _)| (depth - TOUCH).max(0.0));
+            points += 1.0;
+        }
         let floor = (bears > 0.5).then_some((TOUCH - p.z, Vec3::Z));
-        for (depth, out) in trunk.depth(arm.side, p).into_iter().chain(floor) {
+        for (depth, out) in body.into_iter().chain(floor) {
             let deepest = &mut deepest[usize::from(reach.along > 1.0)];
             if depth > TOUCH && deepest.is_none_or(|d| d.1 < depth) {
                 *deepest = Some((p, depth, out, reach.along));
             }
         }
     }
-    deepest
+    (deepest, sum / points.max(1.0))
 }
 
 /// How deep both parts of the arm are.
@@ -766,6 +803,17 @@ fn together(deepest: &[Option<Deep>; 2]) -> f32 {
 /// upper arm lies against the muscles of the back, and no hand that is far off
 /// takes it out of them.
 const IN_VAIN: (f32, f32) = (0.04, 0.35);
+/// How much the average depth of the upper arm counts besides its deepest point.
+/// That one is often in the muscles of the shoulder and stays there, whether the
+/// rest of the arm is in the head or not.
+const EVERY: f32 = 0.3;
+/// How much more it counts where it is larger than the second value (metres).
+/// The arm is then gone from sight, and the hand may go far to bring it back.
+const BURIED: (f32, f32) = (3.0, 0.012);
+/// Neither counts for a body that lies on the floor, where the arm has few
+/// ways to go: when the shoulder is lower than this share of its height in the
+/// rest pose (none and all of it).
+const LYING: (f32, f32) = (0.35, 0.6);
 
 /// The same from a way that the arm already has, and how deep it still is there.
 fn way_out(
@@ -783,6 +831,9 @@ fn way_out(
         bend(arm, &mut trial, from);
     }
     let trunk = physique.solid.posed(pose);
+    let high = pose.at(arm.upper).z / physique.skeleton.rest_global[arm.upper].at.z;
+    let lies = bears * (1.0 - smooth(LYING.0, LYING.1, high));
+    let every = EVERY * (1.0 - lies);
     // The nearest way out of the middle of the chest may lead through the
     // back. An arm that the clip has in front of the shoulder comes out in
     // front.
@@ -846,14 +897,15 @@ fn way_out(
     // away. Then the tries are for the forearm and the hand.
     let (mut pressed, mut stuck) = (f32::MAX, false);
     for time in 0..=TIMES {
-        let deepest = deepest(arm, &trunk, &trial, bears);
+        let (deepest, average) = felt(arm, &trunk, &trial, bears);
         let deep = deepest.map(|d| d.map_or(TOUCH, |d| d.1));
         let [upper, rest] = deepest;
         let first = if deep[0] > deep[1] { upper } else { rest };
         let Some(mut push) = first else {
             return (TOUCH, pushed);
         };
-        let all = together(&deepest);
+        let buried = BURIED.0 * (1.0 - lies) * (average - BURIED.1).max(0.0);
+        let all = together(&deepest) + every * average + buried;
         let cost = all + IN_VAIN.1 * (pushed.wrist.length() - IN_VAIN.0).max(0.0);
         if cost < best.0 - BETTER {
             best = (cost, all, pushed);

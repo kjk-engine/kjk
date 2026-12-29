@@ -39,7 +39,7 @@ const WRIST_SPEED: f32 = 9.0;
 const TETHER: (f32, f32) = (0.015, 0.02);
 /// How deep a finger may stay in the weapon before the palm gives way, and
 /// how far it gives way at most (metres).
-const DEEP: f32 = 0.0023;
+const DEEP: f32 = 0.002;
 pub(crate) const GIVE: f32 = 0.007;
 /// The same for a hand that is fitted to its weapon. It leaves room for the
 /// small turns that a clip gives the weapon in the hand.

@@ -1455,10 +1455,11 @@ def export_gender(
         uN_mhr /= np.maximum(np.linalg.norm(uN_mhr, axis=1, keepdims=True), 1e-12)
         uV_mhr = tight
     else:
-        uV_mhr = cloth_skin.raise_strap(uV_mhr)
+        uV_mhr = cloth_skin.raise_strap(uV_mhr, V_clothed_mhr, faces1)
     u_prov_a = undw["lod1_prov_a"].astype(np.int32)
     u_prov_b = undw["lod1_prov_b"].astype(np.int32)
     u_prov_t = undw["lod1_prov_t"].astype(np.float64)
+    uV_mhr = cloth_skin.tuck(V_clothed_mhr, faces1, uV_mhr, undw["lod1_V"].astype(np.float64), uT, (u_prov_a, u_prov_b, u_prov_t))
     uJ_mdl, uW_mdl = fit_clothes(
         gender, V_clothed_mhr, faces1, (mdl_idx1, mdl_w1), body_face_mask_clothed, uV_mhr, uT, (u_prov_a, u_prov_b, u_prov_t), glb_bones, kotor_pos_mhr, mdl_bones
     )

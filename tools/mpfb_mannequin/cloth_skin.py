@@ -35,9 +35,13 @@ TAUT = 0.006
 # How far the skin under the cloth moves inward: this share of its distance from the hem, less the first value, and no
 # more than the last one (metres).
 SINK = 0.001, 0.6, 0.010
-# How much higher a strap lies on top of the shoulder, and between which heights that begins (metres). A raised arm folds
-# the skin beside the strap over its edge.
-STRAP = 0.003, 1.36, 1.41
+# How much higher a strap lies on top of the shoulder on the side of the arm, between which heights that begins, and
+# between which distances from the middle of the body (metres). A raised arm folds the skin beside the strap over its
+# edge. On the side of the neck the skin does not fold, and a raised edge would show a gap there.
+STRAP = 0.003, (1.36, 1.41), (0.080, 0.100)
+# How deep the inner edge of a hem lies in the skin, and how much farther under the cloth than it was made (metres). The
+# cloth is a shell without an inner side, so a gap under a hem would show the background.
+TUCK = 0.003, 0.003
 
 
 def pose(V: np.ndarray, W: np.ndarray, turn: np.ndarray, shift: np.ndarray) -> np.ndarray:
@@ -231,7 +235,14 @@ def fit(
         smooth = 0.5 * smooth + 0.5 * (near @ smooth)
     most = joint_skin.shared(want, near, 3, 4.0)
     turns, shifts = poser.at(poser.choose(spread, usual))
-    x = solve(cloth[one], pose(cloth[one], want, turns, shifts), smooth, most, near, turns, shifts)[layers.same]
+    x = solve(cloth[one], pose(cloth[one], want, turns, shifts), smooth, most, near, turns, shifts)
+    # The inner edge of a hem goes with the skin that it lies in, wherever the cloth goes.
+    tri, bary = nearest(cloth[one], V, faces, 60)
+    held = np.einsum("nk,nkb->nb", bary, W[faces[tri]])
+    held[held < -np.sort(-held, axis=1)[:, 3:4]] = 0.0
+    edge = inner_edge(cloth, cloth_faces)[one]
+    x[edge] = (held / held.sum(1, keepdims=True))[edge]
+    x = x[layers.same]
     hangs, comes = (f[:, 0] for f in layers.faults(x, poser))
     tell(f"  {len(poser)} moments: cloth hangs over 15 mm in {(hangs > 0.015).sum()} (worst {hangs.max() * 1000:.1f} mm), "
          f"skin is out over 2 mm in {(comes > 0.002).sum()} (worst {comes.max() * 1000:.1f} mm) before it is sunk")
@@ -253,10 +264,49 @@ def weights_under(layers: Layers) -> np.ndarray:
     return (1.0 - part) * right[layers.one] + part * round_[layers.one]
 
 
-def raise_strap(cloth: np.ndarray) -> np.ndarray:
-    """The bra with its straps a little higher where they go over the shoulders."""
-    top = np.clip((cloth[:, 1] - STRAP[1]) / (STRAP[2] - STRAP[1]), 0.0, 1.0)
-    return cloth + np.array([0.0, STRAP[0], 0.0]) * (top * top * (3.0 - 2.0 * top))[:, None]
+def raise_strap(cloth: np.ndarray, V: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """The bra with its straps a little higher beside the arm where they go over the shoulders."""
+
+    def begins(at: np.ndarray, span: tuple[float, float]) -> np.ndarray:
+        part = np.clip((at - span[0]) / (span[1] - span[0]), 0.0, 1.0)
+        return part * part * (3.0 - 2.0 * part)
+
+    tri, bary = nearest(cloth, V, faces, 60)
+    up = unit(between(normals(V[None], faces)[0], tri, bary, faces))
+    return cloth + (STRAP[0] * begins(cloth[:, 1], STRAP[1]) * begins(np.abs(cloth[:, 0]), STRAP[2]))[:, None] * up
+
+
+def inner_edge(cloth: np.ndarray, cloth_faces: np.ndarray) -> np.ndarray:
+    """Which cloth points lie on the inner edge of a rolled hem: the open edges of the cloth."""
+    _, same = np.unique(np.round(cloth * 20000).astype(int), axis=0, return_inverse=True)
+    f = same.ravel()[cloth_faces]
+    sides, count = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0, return_counts=True)
+    return np.isin(same.ravel(), sides[(count == 1) & (sides[:, 0] != sides[:, 1])])
+
+
+def tuck(
+    V: np.ndarray, faces: np.ndarray, cloth: np.ndarray, made: np.ndarray, cloth_faces: np.ndarray,
+    under: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> np.ndarray:
+    """The cloth with the inner edges of its hems in the skin.
+
+    `made` is the cloth as it was made, before any strap was raised. Its inner edges lie on the skin in a smooth line.
+    """
+    layers = Layers(V, faces, np.zeros((len(V), 1)), made, cloth_faces, np.ones(len(V), bool), under)
+    P, edge, near = made[layers.one], inner_edge(made, cloth_faces)[layers.one], layers.beside
+    tri, bary = nearest(P, V, faces, 60)
+    up = unit(between(layers.normal, tri, bary, faces))
+    # The cloth begins two rows of points behind the edge. The row between them is the hem's outer edge.
+    behind = sparse.diags((~edge & (near @ edge.astype(float) == 0)).astype(float))
+    reach = near @ near @ near @ behind
+    inward = reach @ P / np.maximum(np.asarray(reach.sum(1)), 1e-9) - P
+    along = sparse.diags(edge.astype(float)) @ near @ sparse.diags(edge.astype(float))
+    for _ in range(5):
+        inward = unit(inward - (inward * up).sum(1, keepdims=True) * up)
+        inward = inward + along @ inward
+    inward = unit(inward - (inward * up).sum(1, keepdims=True) * up)
+    place = (between(V, tri, bary, faces) + TUCK[1] * inward - TUCK[0] * up)[layers.same]
+    return np.where(inner_edge(made, cloth_faces)[:, None], place, cloth)
 
 
 def sink(

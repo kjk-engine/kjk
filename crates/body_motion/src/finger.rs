@@ -531,10 +531,11 @@ impl Finger {
     }
 }
 
-/// At most `most` of `all`, each the farthest from those before it.
-fn apart(mut all: Vec<Touch>, most: usize, at: impl Fn(&Touch) -> Vec3) -> Vec<Touch> {
+/// At most `most` of `all`, each the farthest from those before it. They lie
+/// evenly over the skin, however close the points of its mesh are.
+pub fn apart<T>(mut all: Vec<T>, most: usize, at: impl Fn(&T) -> Vec3) -> Vec<T> {
     let mut far = vec![f32::MAX; all.len()];
-    let mut kept: Vec<Touch> = Vec::new();
+    let mut kept: Vec<T> = Vec::new();
     while kept.len() < most && !all.is_empty() {
         let next = (0..all.len())
             .max_by(|&a, &b| far[a].total_cmp(&far[b]))

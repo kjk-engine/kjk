@@ -9,7 +9,7 @@ use glam::{Quat, Vec3};
 use crate::apart::{Rod, rods};
 use crate::drive::{Drive, Elbow};
 use crate::figure::{Figure, Part, Side};
-use crate::finger::Finger;
+use crate::finger::{Finger, apart};
 use crate::marks;
 use crate::original::Original;
 use crate::pose::{Joint, Pose, Skeleton};
@@ -184,12 +184,6 @@ pub fn drawn(mesh: &str) -> bool {
 /// clips say.
 pub fn is_new(ir: &ModelIr) -> bool {
     ir.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(SKIN))
-}
-
-/// At most `most` of `items`, spread evenly.
-fn some<T: Copy>(items: &[T], most: usize) -> Vec<T> {
-    let step = items.len().div_ceil(most.max(1)).max(1);
-    items.iter().copied().step_by(step).collect()
 }
 
 /// `count` directions, spread evenly.
@@ -483,6 +477,7 @@ impl Physique {
             Finger::nestle(&mut fingers, &skeleton, skeleton.rest_global[hand]);
             // The skin over the knuckles hardly moves, so it lies on a grip as
             // the palm does.
+            let some = |from: &[usize], most: usize| apart(from.to_vec(), most, |&i| rest[i]);
             let mut palm = some(&palm, 240);
             let flat = palm.len();
             for finger in fingers.iter().skip(1) {

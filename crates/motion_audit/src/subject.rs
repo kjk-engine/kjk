@@ -1,6 +1,7 @@
 //! A body as the checks see it: which of its points are soles, palms,
 //! fingers and arms, and what one posed moment of it measures.
 
+use body_motion::finger::apart;
 use glam::{Affine3A, Quat, Vec3};
 
 use crate::checks::Check;
@@ -230,11 +231,6 @@ fn round(points: &[u32], posed: &[Vec3]) -> (Vec3, f32) {
     (sum / points.len().max(1) as f32, low)
 }
 
-fn thin(points: Vec<u32>, most: usize) -> Vec<u32> {
-    let step = points.len().div_ceil(most).max(1);
-    points.into_iter().step_by(step).collect()
-}
-
 impl Subject {
     pub fn new(figure: Figure, axes: Affine3A, joint_at: Vec<Vec3>) -> Subject {
         let nodes: Vec<Affine3A> = figure.rest_nodes().into_iter().map(|n| axes * n).collect();
@@ -261,6 +257,8 @@ impl Subject {
                 .map(|i| i as u32)
                 .collect()
         };
+        // The fingers have most of the points of an arm.
+        let thin = |points: Vec<u32>, most: usize| apart(points, most, |&i| rest[i as usize]);
         let feet = Side::BOTH.map(|s| of(&|p| p == Part::Foot(s)));
         let soles = Side::BOTH.map(|s| {
             let foot = &feet[s.index()];
@@ -308,7 +306,7 @@ impl Subject {
                 })
                 .map(|i| i as u32)
                 .collect();
-            thin(points, 220)
+            thin(points, 500)
         });
         let weapon_nodes = [figure.node("lhand"), figure.node("rhand")];
         let palms = Side::BOTH.map(|s| {

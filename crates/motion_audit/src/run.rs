@@ -1188,8 +1188,9 @@ fn measured(stage: &Stage, task: &Task, posed: &mut Vec<Vec3>) -> Option<Record>
 }
 
 /// The moments round the worst one of `check` in each clip: how high the
-/// lowest points are, and how far each limb swings and rolls in every
-/// sixtieth of a second, on the body and on the original.
+/// lowest points are, how deep the arms and the weapon are in the body, and how
+/// far each limb swings and rolls in every sixtieth of a second, on the body
+/// and on the original.
 pub fn trace(
     discovery: &Discovery,
     order: &Order,
@@ -1238,6 +1239,18 @@ pub fn trace(
                 if i == at { "*" } else { " " },
                 now[i].low * 100.0,
                 played.original[i].low * 100.0
+            );
+            for (s, name) in ["l", "r"].into_iter().enumerate() {
+                text += &format!(
+                    " | {name} arm in the body {:4.1} ({:4.1})",
+                    now[i].arm_in[s] * 100.0,
+                    played.original[i].arm_in[s] * 100.0
+                );
+            }
+            text += &format!(
+                " | weapon in the body {:4.1} ({:4.1})",
+                now[i].weapon_in * 100.0,
+                played.original[i].weapon_in * 100.0
             );
             for (name, joint, next) in LIMBS {
                 if !worst.what.is_empty() && !name.starts_with(&worst.what[..1]) {
