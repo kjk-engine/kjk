@@ -104,6 +104,30 @@ def patterns_of_parts(weight, part, count: int = 27) -> np.ndarray:
     return out
 
 
+def bends(side: str, v, weight, bones: list, count: int = 7, full: float = 0.013) -> np.ndarray:
+    """How far the points of one part leave a plane when it bends in the clips, as `count` numbers for each point.
+
+    The patterns of the weights say where the weights stop to change evenly. Under the ball of the foot they go evenly from the foot to the toes, so
+    a triangle over the whole ball costs nothing there. In a pose it cuts straight through the ball. The underside of a sole of the robe `j_f` lay
+    22 mm too high while running, and the foot and the inside of the sole came out below it.
+    Here the best movement that keeps planes flat is taken away in each frame. What is left is the bend. `full` metres of it count as much as a
+    bone that takes over completely."""
+    import clips
+    import joints
+    import motion as mo
+    from common import GENDER
+
+    on = np.nonzero(weight.max(0) > 0)[0]
+    move = joints.place(clips.moves(side, 6), mo.motion(GENDER[side]).names, [bones[i] for i in on])
+    x = np.c_[v, np.ones(len(v))]
+    y = np.einsum("pb,fbij,pj->pfi", weight[:, on], move, x, optimize=True).reshape(len(v), -1)
+    y -= x @ np.linalg.lstsq(x, y, rcond=None)[0]
+    far = np.sqrt((y.reshape(len(v), -1, 3) ** 2).sum(2)).max(0)
+    # The frames with a strong bend say how large the numbers are. The others would only make them smaller.
+    y /= full * np.sqrt(max((far > 0.5 * far.max()).sum(), 1))
+    return y @ np.linalg.eigh(y.T @ y)[1][:, ::-1][:, :count]
+
+
 def library():
     """The simplifier, told what kinds of numbers it takes. The Python package forgets to say so for this function."""
     import ctypes as c
@@ -269,6 +293,12 @@ def make(name: str) -> dict:
     for k, x in enumerate(names):
         for i, times in enumerate(more.get(x, more.get(x[:-2], ()))):
             closed[i][point_part(m) == k] *= times
+    # A sole is thin and flat, and the middle mesh has to follow its bend. A part hangs on far less than 20 bones, so the last numbers of its patterns are free.
+    closed = [closed[0].copy(), closed[1]]
+    for k in [k for k, x in enumerate(names) if x.startswith("sole")]:
+        i = np.nonzero(point_part(m) == k)[0]
+        own = bends(name[-1], v[i], weight[i], bones)
+        closed[0][i, -own.shape[1] :] = own
     # The suit of an armor can ask for the same with "suit_bends". When an arm goes up, the long triangles below the armpit of a coarse suit fold
     # over, and one looks into the suit. "suit_bends": [2.5, 1] took these holes of the armor `h_f` from 0.114 % to 0.027 % in the middle mesh.
     if "suit_bends" in outfit:

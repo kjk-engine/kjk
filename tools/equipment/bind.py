@@ -524,6 +524,8 @@ def make(name: str) -> dict:
             w = loosen(side, v[on], outward[on], h, w, much=far[0], most=far[1] / 1000)
         move[:, on] = d
         weight[on] = w
+    # What each bone does in the clips, and the points of the stiff plates, for the cut to four bones.
+    ways, firm = moves(side, 4), np.isin(point, list(low))
     if "cloth" not in m:
         sewn = {k: under_part(m, names, k) for k in range(len(names)) if k not in low and (point == k).any()}
         sewn = {k: b for k, b in sewn.items() if b >= 0 and b not in low}
@@ -537,6 +539,10 @@ def make(name: str) -> dict:
         # The pad hangs further down than the suit, so it may go along up to 3.5 cm, like the cloth below a plate that is mounted on it.
         if pads and mix:
             stay_below(side, m, point, pads, weight, low, mix, whole, straps, clear, most=0.035, moves=moves)
+        # So does a boot that goes up below a greave. Its upper end came out at the back of the greave when the foot points down.
+        boots = [k for k in range(len(names)) if names[k].rsplit("_", 1)[0] == "boot" and k not in low and k not in sewn and k not in soft and k not in tied and (point == k).any()]
+        if boots and mix:
+            stay_below(side, m, point, boots, weight, low, mix, whole, straps, clear, moves=moves)
         # ---- layers that lie on each other
         lie_together(m, names, point, sorted(k for k in low if (point == k).any()), move, root=low)
         lie_together(m, names, point, [k for k in range(-1, len(names)) if k not in low and k not in sewn and (point == k).any()], move, weight, loose=airy, tied=tied)
@@ -545,6 +551,9 @@ def make(name: str) -> dict:
             for k in [k for k, x in enumerate(names) if p.get("held") and p["name"] in (x, x[:-2]) and (point == k).any()]:
                 strapped(names, v, point, weight, k, *p["held"])
         # ---- soft things that are sewn on other soft parts, such as pockets. They come last, because what they are sewn on moves with the parts above it.
+        # The parts below them get their four bones first, so that the sewn things go with what the game shows.
+        under = np.nonzero(~firm & ~np.isin(point, list(sewn)))[0]
+        weight[under] = four_bones(v[under], weight[under], ways)
         for k, base in sewn.items():
             on, below_ = np.nonzero(point == k)[0], np.nonzero((point == base) & (m["deep"] >= 0))[0]
             d, i = core.B.cKDTree(m["source"][below_]).query(m["source"][on], k=4)
@@ -585,6 +594,11 @@ def make(name: str) -> dict:
         kinds = "shirt", "trousers", "tunic", "boot"
         ends = [k for k in np.nonzero(m["cloth"])[0].tolist() if names[k].rsplit("_", 1)[0] in kinds and (point == k).any()]
         lie_together(m, names, point, ends, move, weight, tied=tied)
+    from weights import strongest
+
+    # A stiff plate has the same bones in all of its points, so it stays stiff with a simple cut.
+    weight[~firm] = four_bones(v[~firm], weight[~firm], ways)
+    weight[firm] = strongest(weight[firm])
     if "pair" in m:
         # The inner side of a cloth goes with its outer side. The two are only 2 to 3 mm apart. With weights of its own the inner side came out
         # through the outer one when the body turns far.
@@ -593,9 +607,6 @@ def make(name: str) -> dict:
         twin = budget.Pairs(m).twin
         up = np.nonzero((twin >= 0) & (twin != np.arange(len(v))))[0]
         move[:, twin[up]], weight[twin[up]] = move[:, up], weight[up]
-    from weights import strongest
-
-    weight = strongest(weight)
     used = np.nonzero(weight.sum(0))[0]
     out = {"channels": np.array(field.names), "move": move, "bones": np.array(bones)[used], "weight": weight[:, used].astype(np.float32), "plate": np.array([low.get(k, -1) for k in range(len(names))]),
            "growth": np.array([plates[low[k]][3] if k in low else 0 for k in range(len(names))])}
@@ -899,6 +910,48 @@ def under_part(m: dict, names: list, k: int) -> int:
     """The number of the part that part `k` is mounted or sewn on, or -1."""
     on = str(m["on"][k]) if "on" in m else ""
     return next((names.index(x) for x in (on, on.rsplit("_", 1)[0], on + "_l") if x in names), -1) if on else -1
+
+
+def four_bones(v, weight, moves, most: int = 4, least: float = 0.004, calm: float = 0.002) -> np.ndarray:
+    """The weights with at most four bones for each point, as the game needs them, so that each point moves as it did with all of its bones.
+
+    `strongest` takes the share of the fifth bone away from all others. A point near the armpit hangs on up to nine bones since the bodies have
+    helper bones. It then lost the chest completely while its neighbour kept it, and in a raised arm the suit folded over there.
+    Here a bone goes when the others can do its work best. They get the shares with which the point stays closest to its way in the
+    clips, and `calm` metres of that way count as much as a changed share does. `moves` holds what each bone does: frames x bones x 3 x 4."""
+    w = np.where(weight < least, 0, weight).astype(float)
+    w /= w.sum(1, keepdims=True)
+    count = (w > 0).sum(1)
+    for many in range(int(count.max()), most, -1):
+        for on in np.array_split(np.nonzero(count == many)[0], max(1, (count == many).sum() // 4000)):
+            if not len(on):
+                continue
+            b = np.sort(np.argsort(-w[on], axis=1)[:, :many], axis=1)
+            old = np.take_along_axis(w[on], b, 1)
+            # The way of the point with each bone alone, seen from its place with all of them.
+            x = np.c_[v[on], np.ones(len(on))]
+            way = np.stack([np.einsum("pfij,pj->pfi", moves[:, b[:, k]].transpose(1, 0, 2, 3), x) for k in range(many)], 1)
+            way -= np.einsum("pk,pkfi->pfi", old, way)[:, None]
+            far = np.einsum("pkfi,plfi->pkl", way, way, optimize=True) / len(moves)
+            chosen, shares = b, old
+            while chosen.shape[1] > most:
+                n, tries = chosen.shape[1], []
+                for out in range(n):
+                    keep = np.delete(np.arange(n), out)
+                    a = far[:, keep][:, :, keep] + calm**2 * np.eye(n - 1)
+                    one, own = np.linalg.solve(a, np.ones((len(on), n - 1, 1)))[..., 0], np.linalg.solve(a, calm**2 * shares[:, keep, None])[..., 0]
+                    new = (own + one * ((1 - own.sum(1)) / one.sum(1))[:, None]).clip(0)
+                    new /= new.sum(1, keepdims=True)
+                    tries.append((np.einsum("pk,pkl,pl->p", new, far[:, keep][:, :, keep], new), new))
+                best = np.argmin([t[0] for t in tries], 0)
+                keep = np.array([np.delete(np.arange(n), k) for k in range(n)])[best]
+                shares = np.stack([t[1] for t in tries])[best, np.arange(len(on))]
+                chosen = np.take_along_axis(chosen, keep, 1)
+                far = np.take_along_axis(np.take_along_axis(far, keep[:, :, None], 1), keep[:, None, :], 2)
+            full = np.zeros((len(on), w.shape[1]))
+            np.put_along_axis(full, chosen, shares, 1)
+            w[on] = full
+    return w
 
 
 def asked(name: str, part: str, bones: list, other) -> np.ndarray:
