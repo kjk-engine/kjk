@@ -48,10 +48,8 @@ impl Universe {
     /// cell lets the character sit down in the same tick. Whoever stands at an escape
     /// pod and presses its key leaves in it.
     pub(crate) fn seats_with_insides(&mut self, input: &TickInput) -> Vec<CrossingEntry> {
+        // A pod at a port that leads into an area works without the inside of any ship.
         let insides = self.insides();
-        if insides.is_empty() {
-            return Vec::new();
-        }
         let pressed: Vec<Seat> = (input.iter())
             .filter(|(_, command)| command.buttons & buttons::USE != 0)
             .map(|(seat, _)| seat)
@@ -228,12 +226,13 @@ impl Universe {
         went.map(Some).ok_or(Notice::CannotUse)
     }
 
-    /// Step 4 of a tick: everybody inside of a ship whom the check of a seat lets in sits down
-    /// there. The players hear of the others.
+    /// Step 4 of a tick: everybody in another cell than the seat whom the check of the seat lets
+    /// in sits down there. They are inside of a ship or in an area behind a port. The players hear
+    /// of the others.
     pub(crate) fn sit_after_checks(&mut self) -> Vec<CrossingEntry> {
         let insides = self.insides();
         let mut went = Vec::new();
-        for &inside in insides.values() {
+        for inside in self.active_cell_ids() {
             let asks = (self.cell_mut(inside))
                 .map_or_else(Vec::new, |cell| craft_seats::asked_across(cell.peek()));
             for ask in asks {

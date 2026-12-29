@@ -23,11 +23,12 @@ use sim_core::universe::{CrossingEntry, Portal, PortalSpec};
 use sim_core::{CellId, CraftPos, InternId, SimId};
 use sim_world::craft::RigidState;
 use vehicle_api::records::AreaDoor;
-use vehicle_api::{DockPort, turned};
+use vehicle_api::{DockPort, VehicleDef, turned};
 
 use crate::universe::Universe;
 use crate::universe_boarding::BEHIND_M;
 use crate::universe_docks::{BAND_M, BOX_M, DOORWAY, is_doorway, way_in};
+use crate::world::Level;
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
 
@@ -95,6 +96,31 @@ impl End {
         };
         [[near, -side, -low], [far, side, high]]
     }
+}
+
+/// Where people come into the area `level` at the door or the waypoint with the tag `tag`, or else
+/// where the area begins.
+fn door_in(level: &Level, tag: Option<&str>) -> Option<RigidState> {
+    let (place, _) = level.module()?.entry_for(tag);
+    let at = CraftPos::from_metres(place.position.map(f64::from))?;
+    Some(RigidState::at(at, turned([place.yaw + 180.0, 0.0, 0.0])))
+}
+
+/// Where somebody in `inside` sees the dock port `port` of the ship around them, which has the
+/// record `vehicle`. In a room this is the port itself. In an area of the game it is the place
+/// where people come in through this port. The answer is none when that is in another area.
+pub fn port_inside(inside: &Level, vehicle: &VehicleDef, port: &DockPort) -> Option<RigidState> {
+    if vehicle.inside_area().is_none() {
+        return Some(port.at);
+    }
+    let name = &vehicle.hardpoints.get(usize::from(port.number))?.name;
+    let door = vehicle.door_inside(name);
+    let module = door.and_then(|door| door.module.as_deref());
+    if module.is_some_and(|module| !module.eq_ignore_ascii_case(inside.name())) {
+        return None;
+    }
+    let own = door.and_then(AreaDoor::place);
+    own.or_else(|| door_in(inside, door.and_then(|door| door.tag.as_deref())))
 }
 
 /// The way between `ends`. `held` is the craft that the other one holds. The rooms of two ships
@@ -188,10 +214,7 @@ impl Universe {
 
     /// The same at the door or the waypoint with the tag `tag`.
     fn door_of_area(&self, area: CellId, tag: Option<&str>) -> Option<RigidState> {
-        let level = self.cell(area)?.sim().level();
-        let (place, _) = level.module()?.entry_for(tag);
-        let at = CraftPos::from_metres(place.position.map(f64::from))?;
-        Some(RigidState::at(at, turned([place.yaw + 180.0, 0.0, 0.0])))
+        door_in(self.cell(area)?.sim().level(), tag)
     }
 
     /// The end of the way through `port` in the cell `inside` of `craft`, which is in the cell

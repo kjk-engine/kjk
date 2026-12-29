@@ -103,7 +103,7 @@ void Thing(string sName, object oThing) { SetGlobalString(sName, ObjectToString(
 
 /// A library of `scripts`, each with its name and the text of its `main`. A script that decides
 /// something has the whole function `StartingConditional` instead.
-fn library(scripts: &[(&str, &str)]) -> Result<Library, String> {
+pub(crate) fn library(scripts: &[(&str, &str)]) -> Result<Library, String> {
     let catalog = Catalog::parse(GAME).map_err(|error| error.to_string())?;
     let mut compiled = BTreeMap::new();
     for (name, body) in scripts {

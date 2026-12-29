@@ -727,7 +727,8 @@ These are the rules for a check.
 - The script is asked for a character with the action `ActionEnterSeat` when the character arrives
   at the seat.
 - The script runs in the area where the character is. For somebody in the rooms of a ship this is
-  the inside of the ship.
+  the inside of the ship. For somebody who wants to get into a pod at a port of a station it can be
+  the area behind the port.
 - Creatures who look for a free seat on their own leave out a seat with a check. So do the crews of
   encounters, and everybody who asks for the first free seat.
 - `EnterVehicleSeat`, `seat_character` and `seat` put a character into the seat without asking the
@@ -1335,6 +1336,8 @@ others as the factions do.
 
 A pod has no inside. Who gets up from a seat in it comes out behind the port of the other
 ship, when that ship has an inside. From there the way back is to take a seat of the pod.
+The use key does that while the character is within `vehicles.seats.reach_m` of the port, and the
+screen names the key there.
 
 ### Tow lines
 
@@ -2058,6 +2061,10 @@ tuning_deltas = { top_speed_mul = 1.25 }
 - A creature cannot have a place for a weapon, a dock port, a ramp or an escape pod.
 - A dead creature keeps its parts. They come along when the creature goes to another area, and they
   are in saved games.
+- A creature of a saved game keeps its parts when a mod changes the hardpoints of the record. A part
+  whose hardpoint is gone is not drawn. It still changes the numbers of the creature, until somebody
+  puts other parts on the creature. A new hardpoint is empty in a saved game. Vehicles work in the
+  same way.
 - `refit <loadout>` puts the parts of a `loadout` record on the creature that the player rides. The
   field `vehicle` of this record names the mount.
 

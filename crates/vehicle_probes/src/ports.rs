@@ -6,19 +6,25 @@
 use std::sync::Arc;
 
 use collision::BoxWorld;
+use sim::action::Action;
 use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::probe::{Checks, check};
-use sim::{Command, Level, RecordedCellLifecycle, TickInput, UniverseRecording, WorldConfig};
+use sim::{
+    Command, Level, RecordedCellLifecycle, TickInput, UniverseRecording, WorldConfig, buttons,
+};
 use sim_core::universe::CellFrame;
 use sim_core::{CellId, CraftPos, SimId};
 use sim_world::craft::{Contact, RigidState, vehicle_buttons};
+use sim_world::notice::Notice;
 use vehicle_api::turned;
 
 use crate::docks::{ABOARD, AIRLOCK, DOCK_FRONT, FLOOR_M, level_of, port_of};
+use crate::guns::put_as;
+use crate::pods::POD;
 use crate::ramps::{AT_DOOR, Place, THROUGH_DOOR, is_at};
 use crate::traffic::{catalogs, id};
 use crate::travel::{PILOT, Trip, level_for};
-use crate::{COURIER, holding};
+use crate::{CELL as SPACE, holding, soles};
 
 pub(crate) const STATION: &str = "kjk.space:station/halvane_waystation";
 
@@ -43,6 +49,49 @@ hardpoint = "dock_front"
 site = "probe.trade:site/hall"
 door = "wp_airlock"
 "#;
+
+/// The same station without rooms, as a mod can make it.
+const DEPOT: &str = r#"
+[[records]]
+record = "probe.trade:vehicle/depot"
+[records.fields]
+name = "Depot"
+mass_kg = 4000000
+hull = [{ at = [0.0, 0.0, 0.0], half = [38.0, 5.0, 5.0] }]
+hull_points = 60000
+[records.fields.hardpoints.dock_front]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [38.0, 0.0, 0.25]
+half = [0.5, 0.8, 1.25]
+[records.fields.hardpoints.dock_rear]
+order = 1
+kinds = ["dock"]
+size = 3
+at = [-38.0, 0.0, 0.25]
+turn_deg = [180.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+"#;
+
+/// A pod whose seat has a check.
+const GUARDED_POD: &str = r#"
+[[records]]
+record = "kjk.vehicles:vehicle/escape_pod"
+[records.fields.seats.occupant]
+check = "asks"
+"#;
+
+/// The check lets nobody in until the text `guest` says `all`.
+const ASKS: &str = r#"
+int StartingConditional()
+{
+    return GetGlobalString("guest") == "all";
+}
+"#;
+
+/// The port of the pod.
+const COLLAR: u8 = 0;
 
 pub(crate) const SITE: &str = "probe.trade:site/hall";
 
@@ -92,6 +141,13 @@ impl Trip {
 
     /// The same for a courier that is near the station.
     pub(crate) fn beside_station(self) -> Result<(Self, SimId), String> {
+        // The airlock is on the left side of the ship.
+        self.before_port(AIRLOCK, 90.0)
+    }
+
+    /// The same for the port `own` of any ship. It looks at the station when the ship is turned
+    /// by `yaw` degrees against the station.
+    fn before_port(self, own: u8, yaw: f32) -> Result<(Self, SimId), String> {
         let mut trip = self;
         let vehicles = Arc::clone(trip.drive.level.vehicles());
         let ship = trip.ship;
@@ -103,10 +159,10 @@ impl Trip {
         }
         let theirs = (universe.craft(station).and_then(|craft| craft.body)).ok_or("no station")?;
         let (at, out) = port_of(&vehicles, &theirs, DOCK_FRONT)?;
-        // The airlock is on the left side of the ship and has to look at the station.
-        let nose = theirs.body.rot.after(turned([90.0, 0.0, 0.0]));
-        let courier = vehicles.vehicle(id(COURIER)).ok_or("no courier")?;
-        let port = courier.dock(AIRLOCK).ok_or("the courier has no port")?;
+        let nose = theirs.body.rot.after(turned([yaw, 0.0, 0.0]));
+        let class = (universe.craft(ship).and_then(|craft| craft.body)).map(|body| body.class);
+        let vehicle = class.and_then(|class| vehicles.vehicle(class));
+        let port = (vehicle.and_then(|vehicle| vehicle.dock(own))).ok_or("the ship has no port")?;
         let to_port = nose.turn(port.at.pos.metres());
         let middle = std::array::from_fn(|axis| at[axis] + out[axis] * GAP_M - to_port[axis]);
         let body = RigidState {
@@ -120,6 +176,58 @@ impl Trip {
             }
         });
         Ok((trip, station))
+    }
+
+    /// A player in a pod that is in front of the port of the station, with the records `text`. No
+    /// ship there has a room, because nobody is aboard of the courier.
+    fn in_a_pod(text: &str) -> Result<(Self, SimId), String> {
+        let (mut drive, universe, courier) =
+            Self::begin_in_traffic(catalogs(text)?, [400.0, 0.0, 0.0], |level| level)?;
+        let aside = CraftPos::from_metres([0.0, -300.0, 0.0]).ok_or("too far")?;
+        let cell = drive.universe.cell_mut(SPACE).ok_or("no space")?;
+        cell.sim_mut().change_craft(courier, |craft| {
+            if let Some(own) = &mut craft.body {
+                own.body.pos = aside;
+            }
+        });
+        let [x, y, z] = soles(&drive.character()?);
+        let beside = [x, y - 2.0, z + 1.0];
+        let pod = put_as(&mut drive, POD, beside, (0.0, [0.0; 3]), |_| {})?;
+        let mut trip = Self::over(drive, universe, (pod, STATION), true);
+        trip.pilot_sits_down()?;
+        trip.fly(Command::default(), 1.0)?;
+        trip.is_steered()?;
+        // The collar is on the nose of the pod.
+        trip.before_port(COLLAR, 180.0)
+    }
+
+    /// The first player wants to sit down in the ship.
+    fn pilot_sits_down(&mut self) -> Result<(), String> {
+        let mut input = TickInput::default();
+        let (vehicle, seat) = (self.ship, 0);
+        input.act(PILOT, Action::EnterSeat { vehicle, seat });
+        self.tick(&input).map(drop)
+    }
+
+    /// The first player presses the use key. The answer is the cell that they are in after that.
+    fn gets_out(&mut self) -> Result<CellId, String> {
+        let mut input = TickInput::default();
+        let buttons = buttons::USE;
+        input.insert(
+            PILOT,
+            Command {
+                buttons,
+                ..Command::default()
+            },
+        );
+        self.tick(&input)?;
+        self.fly(Command::default(), 0.2)?;
+        self.pilot_cell()
+    }
+
+    fn pilot_cell(&self) -> Result<CellId, String> {
+        let home = self.drive.universe.seat_cell(PILOT);
+        home.ok_or_else(|| "the player is in no cell".to_string())
     }
 
     fn presses_dock(&mut self) -> Result<(), String> {
@@ -277,6 +385,72 @@ fn repeats() -> Result<String, String> {
     )
 }
 
+/// A player leaves a pod through the port of a station and gets back into it. Neither the station
+/// nor the pod nor another ship has a room, and the game is saved and loaded in between.
+fn out_of_a_pod() -> Result<String, String> {
+    let of_depot = "vehicle = \"probe.trade:vehicle/depot\"\nsites = [";
+    let text = [&TEXT.replacen("sites = [", of_depot, 1), DEPOT].concat();
+    let (mut trip, station) = Trip::in_a_pod(&text)?;
+    trip.docks(station)?;
+    // The hall does not run yet, so the player stays in the pod.
+    let waits = trip.gets_out()?;
+    trip.is_steered()?;
+    trip.opens_hall()?;
+    let out = trip.gets_out()?;
+    trip.reload()?;
+    trip.pilot_sits_down()?;
+    let back = trip.pilot_cell()?;
+    let steers = trip.is_steered();
+    check(
+        [waits, out, back] == [SPACE, HALL, SPACE] && steers.is_ok(),
+        format!(
+            "the player is in the cells {}, {} and {} before the hall runs, after getting out and after getting back in. Who steers the pod then is right: {steers:?}",
+            waits.0, out.0, back.0
+        ),
+    )
+}
+
+/// A seat with a check in a pod at a port. The player asks from the area behind the port, so the
+/// scripts of that area answer. The mod adds the check to a saved game, because space has no scripts
+/// that could let the player in before.
+fn into_a_guarded_pod() -> Result<String, String> {
+    let (mut trip, station) = Trip::in_a_pod(TEXT)?;
+    trip.docks(station)?;
+    let (vehicles, _) = catalogs(&[TEXT, GUARDED_POD].concat())?;
+    trip.drive.level = (trip.drive.level.clone()).with_vehicles(Arc::new(vehicles));
+    trip.reload()?;
+    let level = hall(&trip.drive.level).with_scripts(crate::scripts::library(&[("asks", ASKS)])?);
+    let universe = &mut trip.drive.universe;
+    universe.activate_cell(HALL, CellFrame::root(HALL), level, WorldConfig::one_seat())?;
+    trip.fly(Command::default(), 0.2)?;
+    let out = trip.gets_out()?;
+    let mut input = TickInput::default();
+    let (vehicle, seat) = (trip.ship, 0);
+    input.act(PILOT, Action::EnterSeat { vehicle, seat });
+    trip.drive.tick(&input);
+    let told = (trip.drive.universe.cell_mut(HALL)).map(|cell| cell.take_notices());
+    let told: Vec<Notice> = (told.into_iter().flatten())
+        .map(|(_, notice)| notice)
+        .collect();
+    let opens = |state: &mut sim::script::State| {
+        state.strings.insert("guest".to_string(), "all".to_string());
+    };
+    let universe = &mut trip.drive.universe;
+    (universe.with_cell_script_state_mut(HALL, opens)).ok_or("the hall does not run")?;
+    trip.fly(Command::default(), 0.2)?;
+    let stays = trip.pilot_cell()?;
+    trip.pilot_sits_down()?;
+    let back = trip.pilot_cell()?;
+    let steers = trip.is_steered();
+    check(
+        [out, stays, back] == [HALL, HALL, SPACE] && told == [Notice::CannotUse] && steers.is_ok(),
+        format!(
+            "the player is in the cells {}, {} and {} after getting out, after the check said no and after it said yes. After the no the player was told {told:?}. Who steers the pod then is right: {steers:?}",
+            out.0, stays.0, back.0
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         (
@@ -287,6 +461,14 @@ pub fn probes() -> Checks {
         (
             "a walk through a port that is saved, turned round and replayed",
             repeats(),
+        ),
+        (
+            "a player leaves a pod at a station without rooms and gets back in",
+            out_of_a_pod(),
+        ),
+        (
+            "a check for people in the area behind a port",
+            into_a_guarded_pod(),
         ),
     ]
 }

@@ -46,8 +46,9 @@ const FAR_M: f32 = 1_500.0;
 /// live no longer.
 const LEFT_S: f32 = 4.0;
 
-/// One effect of a part of a craft: the craft, the hardpoint and the moment.
-type Key = (SimId, InternId, &'static str);
+/// One effect of a part of a craft: the craft, the hardpoint, the moment and the name of the
+/// effect. A part that is changed in flight can have another effect for the same moment.
+type Key = (SimId, InternId, &'static str, InternId);
 
 /// An effect model that is read beside the frame.
 enum Source {
@@ -149,7 +150,7 @@ fn effects<'c>(
             let work = works(moment, state, (fitted, part));
             if work > 0.0 {
                 found.push(Wanted {
-                    key: (id, place.id, moment),
+                    key: (id, place.id, moment, InternId::of(name)),
                     name,
                     colour: part.record.glow.unwrap_or(LIGHT),
                     place: Transform::from_translation(Vec3::from_array(place.record.at))
@@ -398,3 +399,8 @@ pub fn animate<H: RenderHub>(
         drawing.effects(looks, &mut copy.spawned, None, clock, facing);
     }
 }
+
+/// The probe group `effects of parts`.
+#[cfg(feature = "probes")]
+#[path = "trails_probes.rs"]
+pub mod probes;

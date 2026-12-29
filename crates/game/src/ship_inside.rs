@@ -32,7 +32,7 @@ use asset_odyssey::texture::TextureIr;
 use bevy::math::{Affine3A, DVec3};
 use bevy::prelude::*;
 use net::session::client::CellPicture;
-use sim::craft::CraftState;
+use sim::craft::{Contact, CraftState};
 use sim::module::ObjectKind;
 use sim::{
     CellId, CraftPos, DetQuat, EntityState, InGalaxy, InternId, Kind, Level, Presented, Rebase,
@@ -169,6 +169,75 @@ pub fn around(own: &OwnView, level: &Level) -> Option<(SimId, CraftState)> {
     let there = level.vehicles().vehicle(body.class)?.seen_inside();
     (body.body.pos, body.body.rot) = (there.pos, there.rot);
     Some((ship, craft))
+}
+
+/// A craft without an inside at a dock port of the ship around a room, such as a boarding pod.
+/// Somebody in the room gets into it through the port.
+pub struct AtPort<'a> {
+    pub id: SimId,
+    pub craft: &'a CraftState,
+    /// Where the port is, in metres of the room.
+    pub port: Vec3,
+}
+
+/// The crafts without an inside that are at the ports of the ship around `level`. There are none
+/// when `level` is no inside of a ship.
+pub fn at_ports<'a>(own: &'a OwnView, level: &Level) -> Vec<AtPort<'a>> {
+    let found = || {
+        let (picture, ship) = own_ship(own, level)?;
+        let outside = picture.shown.current();
+        let around = own_craft(outside, ship)?;
+        let catalog = level.vehicles();
+        let vehicle = catalog.vehicle(around.body?.class)?;
+        let at_port = |(id, craft): &'a (SimId, CraftState)| {
+            let has_inside = catalog.vehicle(craft.body?.class)?.inside.is_some();
+            let number = port_between((ship, around), (*id, craft)).filter(|_| !has_inside)?;
+            let port = sim::port_inside(level, vehicle, &vehicle.dock(number)?)?;
+            Some(AtPort {
+                id: *id,
+                craft,
+                port: Vec3::from_array(port.pos.metres_f32()),
+            })
+        };
+        Some(outside.crafts.iter().filter_map(at_port).collect())
+    };
+    found().unwrap_or_else(Vec::new)
+}
+
+/// What the game of a player in the room of `ship` has of the world, for checks. The ship is in the
+/// snapshot `outside` and is not turned, and `room` is the snapshot of the room.
+#[cfg(feature = "probes")]
+pub fn view_from_room(outside: Arc<Snapshot>, room: Arc<Snapshot>, ship: SimId) -> Option<OwnView> {
+    let middle = own_craft(&outside, ship)?.body?.body.pos.to_mm();
+    Some(OwnView {
+        presented: Presented::shared(room),
+        fresh: Vec::new(),
+        correction: [0.0; 3],
+        followed: None,
+        contacts: None,
+        place: None,
+        others: vec![CellPicture {
+            cell: CellId(1),
+            shown: Presented::shared(outside),
+            way: RigidXform::by_mm(middle.map(|mm| -mm)),
+        }],
+        moved: None,
+        walkers: None,
+    })
+}
+
+/// The number of the dock port of `ship` that the craft `other` is at. Each of the two can be
+/// the one that the other one holds.
+fn port_between(
+    (ship, around): (SimId, &CraftState),
+    (id, other): (SimId, &CraftState),
+) -> Option<u8> {
+    let own_port =
+        |craft: &CraftState, by: SimId| craft.attached.filter(|on| on.parent == by)?.slot.port();
+    match other.body?.contact {
+        Contact::Docked(by, port) if by == ship => own_port(other, ship).map(|_| port),
+        _ => own_port(around, id),
+    }
 }
 
 /// The flight of the ship around the player's character.

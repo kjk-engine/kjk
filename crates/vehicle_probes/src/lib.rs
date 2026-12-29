@@ -176,6 +176,12 @@ pub fn of_both_games() -> Result<[VehicleCatalog; 2], String> {
     Ok([with(vfs::Game::Kotor1)?, with(vfs::Game::Kotor2)?])
 }
 
+/// The vehicles of kjk with the `records` of the mod `owner`, which are in the form of a file.
+pub fn with_a_mod(owner: &str, records: &str) -> Result<VehicleCatalog, String> {
+    let ours = record::parse_record_toml(records, "mod.rec.toml")?;
+    checked(&vehicle_builtin::records()?.with(&[(owner.into(), ours)])?)
+}
+
 fn checked(records: &ContentRecords) -> Result<VehicleCatalog, String> {
     vehicle_builtin::catalog(records, &vehicle_builtin::models())
         .map_err(|problems| record::list_problems(&problems))
@@ -458,6 +464,24 @@ impl Drive {
         self.player
     }
 
+    /// The number of the vehicle.
+    pub const fn vehicle(&self) -> SimId {
+        self.craft
+    }
+
+    /// Changes the rules of the first cell, as a project can, and returns all of them.
+    pub fn change_rules(
+        &mut self,
+        change: impl FnOnce(&mut rules::RuleBook),
+    ) -> Result<Arc<rules::RuleBook>, String> {
+        let cell = self.universe.cell_mut(CELL).ok_or("no cell")?;
+        let mut rules = cell.sim().rules().clone();
+        change(&mut rules);
+        let rules = Arc::new(rules);
+        cell.sim_mut().set_rules(Arc::clone(&rules));
+        Ok(rules)
+    }
+
     fn seated(&mut self, seat: u8) -> Result<(), String> {
         match self.seat()? {
             Some(own) if own == seat => Ok(()),
@@ -465,7 +489,8 @@ impl Drive {
         }
     }
 
-    fn notices(&mut self) -> Vec<Notice> {
+    /// What the players were told since the last question.
+    pub fn notices(&mut self) -> Vec<Notice> {
         let cell = self.universe.cell_mut(CELL);
         let told = cell.map(|cell| cell.take_notices()).into_iter().flatten();
         told.map(|(_, notice)| notice).collect()

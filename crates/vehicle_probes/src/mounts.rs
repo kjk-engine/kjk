@@ -8,6 +8,7 @@ use sim::combat::sheet::{Sheet, factions};
 use sim::module::{ObjectData, Placement, Repute};
 use sim::motion::AnimTable;
 use sim::probe::{Checks, check};
+use sim::target::{Choice, Spot, Stride, Walk};
 use sim::{
     CampaignIntent, Command, Level, StepReason, TickInput, Universe, UniverseHead,
     UniverseLoadPolicy,
@@ -484,6 +485,104 @@ fn tack_stays() -> Result<String, String> {
     )
 }
 
+/// A record of a bantha that wears full bags and a racing saddle.
+const SADDLED_PACK: &str = r#"
+[[records]]
+record = "probe.tack:loadout/saddled_pack"
+[records.fields]
+name = "Pack bantha with a saddle"
+vehicle = "probe.mounts:mount/bantha"
+parts = { saddle = "probe.tack:part/racing_saddle", bags = "probe.tack:part/full_bags" }
+"#;
+
+/// The mod takes the place for a saddle out of its record. A bantha of a saved game keeps the parts
+/// that the player chose. It keeps the saddle too, which is back in its place when the record has
+/// the place again. This is the rule of all vehicles.
+fn tack_of_an_older_record() -> Result<String, String> {
+    let first = format!("{TACK}{SADDLED_PACK}");
+    let (before, place) = TACK
+        .split_once("[records.fields.hardpoints.saddle]")
+        .ok_or("no saddle")?;
+    let (_, after) = place
+        .split_once("[records.fields.hardpoints.body]")
+        .ok_or("no body")?;
+    let second = format!("{before}[records.fields.hardpoints.body]{after}");
+    let second = second.replacen("saddle = \"probe.tack:part/racing_saddle\", ", "", 1);
+
+    let mut drive = beside_one(factions::NEUTRAL, with_tack(&first)?)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    let allowed = CheatOrder::Policy(Rule::Host);
+    drive.step(Command::default(), Some(Action::Cheat(allowed)));
+    let order = CheatOrder::Refit(InternId::of("probe.tack:loadout/saddled_pack"));
+    drive.step(Command::default(), Some(Action::Cheat(order)));
+    let chosen = parts_of(&mut drive)?;
+    let mut load = |tack: &str| -> Result<(Vec<_>, f32), String> {
+        drive.level = (drive.level.clone()).with_vehicles(Arc::new(with_tack(tack)?));
+        orders::reload(&mut drive)?;
+        drive.run(Command::default(), 0.1);
+        let parts = parts_of(&mut drive)?;
+        drive.run(ahead(1.0), 8.0);
+        let trot = drive.pace()?;
+        drive.run(Command::default(), 3.0);
+        Ok((parts, trot))
+    };
+    let (without, _) = load(&second)?;
+    let (again, trot) = load(&first)?;
+    check(
+        chosen.len() == 2 && without == chosen && again == chosen && (trot - 5.0).abs() < 0.1,
+        format!(
+            "the bantha has {} parts of the player, {} without a place for its saddle, and {} with the place again, where it trots {trot:.2} m/s",
+            chosen.len(),
+            without.len(),
+            again.len()
+        ),
+    )
+}
+
+/// A project lets characters reach only 1 m far. "Ride" at the crosshair then walks closer to the
+/// bantha before the player gets on.
+fn walks_to_its_back() -> Result<String, String> {
+    let mut drive = beside(factions::NEUTRAL)?;
+    let book = drive.change_rules(|book| book.vehicles.seats.reach_m = 1.0)?;
+    let level = drive.level.clone();
+    let choice = Choice::Ride { seat: 0 };
+    let ways = |_: u32| sim::ObjectState::default();
+    let mut walk: Option<Walk> = None;
+    let from = soles(&drive.character()?);
+    for _ in 0..5 * TICKS_A_SECOND {
+        let (now, player) = (drive.snapshot()?, drive.character()?);
+        let bantha = now.get(drive.craft).ok_or("no bantha")?;
+        let sim::Kind::Object(kind, index) = bantha.kind else {
+            return Err("the bantha is no object".into());
+        };
+        let feet = bantha.player.as_ref().map(soles).ok_or("no body")?;
+        let target = (index, kind);
+        let spot = Spot::in_snapshot_with_rules(&level, &now, target, choice, feet, &player, &book);
+        if walk.is_none() && Walk::near_on_level(&level, &player, spot, &book) {
+            break;
+        }
+        let walk = walk.get_or_insert_with(|| {
+            Walk::new(&level, &ways, &player, index, spot, choice, now.time_ms)
+        });
+        let stride =
+            walk.stride_with_rules(&level, &ways, &player, spot, now.time_ms, &book, false);
+        match stride {
+            Stride::Steer(command) => drive.step(command, None),
+            Stride::Arrived => break,
+            Stride::Unreachable => return Err("the walk does not get there".into()),
+        };
+    }
+    let to = soles(&drive.character()?);
+    drive.enter(0);
+    let told = drive.notices();
+    drive
+        .seated(0)
+        .map_err(|error| format!("{error}, who was told {told:?}"))?;
+    let way = length(std::array::from_fn(|axis| to[axis] - from[axis]));
+    Ok(format!("the player walks {way:.2} m and gets on"))
+}
+
 /// A saddle that does not fit is named, and so is a place that a creature cannot have.
 fn wrong_tack() -> Result<String, String> {
     let wrong = [
@@ -810,6 +909,14 @@ pub fn probes() -> Checks {
         ("a loaded game and a client go on the same way", goes_on()),
         ("a saddle and full bags change the ride", tack()),
         ("a dead bantha keeps its saddle", tack_stays()),
+        (
+            "a bantha keeps the parts that its record has no place for",
+            tack_of_an_older_record(),
+        ),
+        (
+            "a walk to a bantha ends where the player can get on",
+            walks_to_its_back(),
+        ),
         (
             "a ride with a saddle goes on the same way",
             saddled().and_then(goes_on_with),

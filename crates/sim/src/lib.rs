@@ -180,6 +180,7 @@ pub use universe_io::{
     read_portals,
 };
 pub use universe_newcomer::NewCharacter;
+pub use universe_ports::port_inside;
 pub use universe_space::{FIRST_OWN_CELL, SpaceLife, THROUGH_SPACE};
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
 pub use universe_traffic::fight_rules;

@@ -15,6 +15,7 @@ use sim::travel::Cruise;
 use sim::{Command, RigidXform, UniverseStep, buttons};
 use vehicle_probes::{Drive, TICK_MS};
 
+use crate::ship_inside::view_from_room;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
@@ -814,21 +815,8 @@ impl Room {
         let mut nobody = (*outside).clone();
         (nobody.crafts, nobody.entities) = (Vec::new(), Vec::new());
         let nobody = Arc::new(nobody);
-        let own = OwnView {
-            presented: sim::Presented::shared(Arc::clone(&nobody)),
-            fresh: Vec::new(),
-            correction: [0.0; 3],
-            followed: None,
-            contacts: None,
-            place: None,
-            others: vec![CellPicture {
-                cell: sim::CellId(1),
-                shown: sim::Presented::shared(outside),
-                way: RigidXform::by_mm(body.body.pos.to_mm().map(|mm| -mm)),
-            }],
-            moved: None,
-            walkers: None,
-        };
+        let own = view_from_room(outside, Arc::clone(&nobody), drive.vehicle());
+        let own = own.ok_or("the ship is gone")?;
         Ok(Self {
             level: level.ok_or("the ship has no room")?,
             nobody,

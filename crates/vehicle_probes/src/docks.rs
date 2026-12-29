@@ -143,7 +143,7 @@ pub struct Voyage {
 impl Voyage {
     /// `gap` is how far the ports are apart, in metres, and `askew` by how many
     /// degrees the ship is turned out of the right direction.
-    fn new(gap: f64, askew: f32) -> Result<Self, String> {
+    pub fn new(gap: f64, askew: f32) -> Result<Self, String> {
         let drive = Drive::on_foot(BoxWorld::new(), vehicles()?, true)?;
         Self::from_drive(drive, gap, askew)
     }
