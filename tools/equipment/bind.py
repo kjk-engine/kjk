@@ -649,7 +649,7 @@ def make(name: str) -> dict:
             weight[on] = np.einsum("pk,pkb->pb", w, weight[below_[i]])
 
         # ---- stiff things on these sewn parts, such as a buckle on a strap. The strap goes with the cloth now, so the buckle takes the bones of the strap
-        # below it, as far as it keeps its size with them.
+        # below it, as far as it keeps its size with them. A buckle with a helper joint of its own keeps it, because the strap already follows this joint.
         turns = moves(side, 3)[:, :, :, :3]
 
         def seat(root):
@@ -659,7 +659,7 @@ def make(name: str) -> dict:
             w = np.einsum("pk,pkb->b", w / w.sum(1, keepdims=True), weight[below_[i]])
             return np.where(w < 0.01 * w.sum(), 0, w)
 
-        seated = [root for root in plates if under_part(m, names, root) in sewn]
+        seated = [root for root in plates if under_part(m, names, root) in sewn and root not in turned]
         for root in seated:
             pair = [r for r in seated if names[r][:-2] == names[root][:-2] and names[root][-2:] in ("_l", "_r") and names[r][-2:] in ("_l", "_r")] or [root]
             want = sum(seat(r) if r == root else seat(r)[other] for r in pair)
