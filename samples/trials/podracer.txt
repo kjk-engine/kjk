@@ -1,5 +1,9 @@
 wait world
 wait 2s
+ui keys hold KeyW
+wait 3s
+ui keys up KeyW
+wait 1s
 vehicle racer
 wait 1s
 screenshot 1-beside-the-racer
@@ -8,16 +12,15 @@ wait 2s
 screenshot 2-in-the-racer
 dump 2-in-the-racer
 ui keys hold KeyW
-wait 1s
+wait 600ms
 screenshot 3-speeds-up
 ui keys hold KeyA
-wait 700ms
+wait 400ms
 screenshot 4-turns-left
 dump 4-turns-left
 ui keys up KeyA
-wait 1s
 ui keys hold ShiftLeft
-wait 1s
+wait 200ms
 screenshot 5-boosts
 dump 5-boosts
 ui keys up all

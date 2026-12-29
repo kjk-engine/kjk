@@ -365,6 +365,7 @@ const GROUPS: &[Group] = &[
     ("star systems", vehicle_probes::systems::probes),
     ("generated systems", vehicle_probes::charts::probes),
     ("planets of the games", crate::space_probes::probes),
+    ("stage in space", crate::space_probes::stages),
     ("landing places of the games", crate::space_probes::landings),
     ("ships of the games", crate::space_probes::insides),
     ("free landing places", crate::space_probes::searches),

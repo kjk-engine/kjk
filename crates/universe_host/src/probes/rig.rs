@@ -492,7 +492,8 @@ impl Guest {
         for Made { cell, tick, .. } in made {
             let here = self.client.cells.cells.get(&cell);
             let made = here.and_then(|here| here.ring.get(tick));
-            (self.seen).look(cell, made, past, classic.map(|last| last.tick));
+            let last = classic.map(|last| last.tick);
+            (self.seen).look(self.client.seat, cell, made, past, last);
         }
         let newest = classic.filter(|_| !self.client.switched);
         if let Some(newest) = newest.filter(|newest| Some(newest.tick) != self.classic_at) {

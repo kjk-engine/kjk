@@ -963,10 +963,21 @@ fn carrier() -> Result<String, String> {
     ))
 }
 
+/// The ships of each project dock at every other ship whose port takes them, and the other ships
+/// dock at them.
+fn ships_dock() -> Result<String, String> {
+    let folders = ["frontier", "gatelanes", "settlers/mod", "wayfarers"];
+    let of = |folder| Ok(catalogs_of(&[Path::new(PROJECTS).join(folder)])?.0);
+    let catalogs: Vec<VehicleCatalog> = (folders.into_iter())
+        .map(of)
+        .collect::<Result<_, String>>()?;
+    crate::dock_pairs::pairs_with(catalogs, |ship| !ship.name.starts_with("kjk"))
+}
+
 /// The checks whose names have one of the words in `only`, or all of them without a word.
 pub fn probes(only: &[String]) -> Checks {
     type Run = fn() -> Result<String, String>;
-    let all: [(&'static str, Run); 10] = [
+    let all: [(&'static str, Run); 11] = [
         ("frontier jobs", frontier_jobs),
         ("frontier bounty", frontier_bounty),
         ("wayfarers alone", wayfarers_alone),
@@ -981,6 +992,7 @@ pub fn probes(only: &[String]) -> Checks {
         ("gate lanes gates", gates),
         ("gate lanes factories", factories),
         ("gate lanes carrier", carrier),
+        ("ships of the projects dock", ships_dock),
     ];
     let is_wanted = |name: &str| only.is_empty() || only.iter().any(|word| name.contains(word));
     (all.into_iter())

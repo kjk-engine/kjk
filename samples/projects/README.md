@@ -69,9 +69,11 @@ cargo build --release -p settlers_host --features checks
 cargo run --release -p settlers_host --features checks --example settle
 ```
 
-The first command plays Frontier, Wayfarers and Gate Lanes. Words after `--` choose some of its
-checks, such as `-- wayfarers`. The last command starts three processes of the server of Settlers,
-and three players connect to it. Each command ends with the exit code 0 when everything was right.
+The first command plays Frontier, Wayfarers and Gate Lanes. It also docks the ships of all four
+projects at every other ship whose port takes them, because a wing or an engine that reaches further
+than the airlock can keep two ships apart. Words after `--` choose some of its checks, such as
+`-- wayfarers`. The last command starts three processes of the server of Settlers, and three players
+connect to it. Each command ends with the exit code 0 when everything was right.
 
 A check of a project also fails when a function of its script went wrong, and when the recording of
 the game does not give the same result a second time.

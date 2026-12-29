@@ -247,7 +247,7 @@ impl OwnHost {
             level: &level,
             request: LevelRequest::Stage(level.id()),
             seats,
-            game: Game::Kotor1,
+            game: crate::stage::space_game(discovery, profile),
             has_ja: assets.ja_assets,
             has_stances: false,
             keys: &[],
