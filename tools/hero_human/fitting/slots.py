@@ -185,7 +185,9 @@ def check(gender: str, count: int = 60) -> dict:
     bodies = [[]] + ends + shapes(type("S", (), {"gender": gender, "moves": lambda self: moves})(), count)
     out = {}
     # Arms and hands swing against objects as they do against the body itself, so only the rest of the skin is looked at.
-    arm = m.w[:, [i for i, n in enumerate(m.names) if any(k in n for k in ("bicep", "forearm", "hand", "fngr", "thumb"))]].sum(1) > 0.5
+    # The skin of the newer bodies hangs mostly on helper bones, such as lhlp_upper0_g.
+    words = ("bicep", "forearm", "hand", "fngr", "thumb", *(f"hlp_{k}" for k in ("upper", "shoulder", "meshu", "elbow", "fore", "wrist", "meshf", "meshh", "finger")))
+    arm = m.w[:, [i for i, n in enumerate(m.names) if any(k in n for k in words)]].sum(1) > 0.5
     trunk = b["f"][~arm[b["f"]].any(1)]
     jobs = [(p, None) for p in bodies] + [(p, i) for p in bodies[:1] + bodies[len(ends) + 1 : len(ends) + 6] for i in range(len(m.poses))]
     for p, pose in jobs:
