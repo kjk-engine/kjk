@@ -81,7 +81,8 @@ pub(crate) fn wheels(record: &VehicleRecord) -> Result<Vec<WheelDef>, FieldError
     }
     let shares = shares(&found);
     for (wheel, share) in found.iter_mut().zip(shares) {
-        if share <= 0.0 {
+        // The share is no number when a wheel is extremely far away.
+        if share.is_nan() || share <= 0.0 {
             return Err(FieldError::new(
                 join("wheels", &wheel.name),
                 "the vehicle would fall over, because its middle is not between its wheels",

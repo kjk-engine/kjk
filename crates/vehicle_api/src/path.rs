@@ -2,7 +2,7 @@
 
 use record_types::{FieldError, FromRecord, Value};
 use sim_core::math::{Vec3, add, dot, scale, sub};
-use sim_core::{InternId, RigidXform};
+use sim_core::{CraftPos, InternId, RigidXform};
 
 use crate::records::PathRecord;
 
@@ -46,6 +46,14 @@ impl PathDef {
         if count < least {
             return Err(wrong(format!(
                 "the path has {count} places, and it needs at least {least}"
+            )));
+        }
+        // The distance between places that are too far away would be no number any more.
+        let is_out = |at: &Vec3| CraftPos::from_metres(at.map(f64::from)).is_none();
+        if let Some(nth) = record.points.iter().position(is_out) {
+            return Err(wrong(format!(
+                "the place {} is too far away. No vehicle can get there",
+                nth + 1
             )));
         }
         let (mut places, mut along) = (vec![record.points[0]], vec![0.0_f64]);

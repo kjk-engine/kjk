@@ -653,6 +653,29 @@ fn refused() -> Result<String, String> {
     Ok("5 wrong records are refused, each with its reason".into())
 }
 
+/// A place can be so far away that its distance is no number any more. The records of a path and of
+/// a vehicle with wheels are refused then.
+fn out_of_reach() -> Result<String, String> {
+    let is_refused = |fields: &str, says: &str| {
+        let text = format!("schema = 1\n[[records]]\n{fields}");
+        catalog(&text).is_err_and(|error| error.contains(says))
+    };
+    let path = is_refused(
+        "record = \"probe.wheels:path/track\"\n[records.fields]\npoints = [[0.0, 0.0, 0.0], [1e30, 0.0, 0.0]]",
+        "too far away",
+    );
+    let wheel = is_refused(
+        "record = \"probe.wheels:vehicle/rover\"\n[records.fields.wheels.rear_left]\nat = [1e30, 1.0, -0.5]",
+        "its middle is not between its wheels",
+    );
+    check(
+        path && wheel,
+        format!(
+            "a path with a place that nothing can reach is refused: {path}. A rover with such a wheel is refused: {wheel}"
+        ),
+    )
+}
+
 fn steady(vehicle: &str) -> Result<String, String> {
     let catalog = catalog("")?;
     if catalog.vehicle(InternId::of(vehicle)).is_none() {
@@ -714,6 +737,7 @@ pub fn probes() -> Checks {
             stands_without_air(),
         ),
         ("wrong wheels and paths are refused", refused()),
+        ("wheels and paths out of reach are refused", out_of_reach()),
         ("a rover handles the same with long ticks", steady(ROVER)),
         ("a tank handles the same with long ticks", steady(TANK)),
         ("a walker handles the same with long ticks", steady(WALKER)),
