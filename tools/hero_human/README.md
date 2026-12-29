@@ -161,8 +161,10 @@ Run these after you change the head, the rig or the sliders.
 | `muscles.py` | The movements of a smile and of a wrinkled nose, measured on scans. |
 | `face_measures.py` | Named distances and angles of a face, and the edges of the lips as a viewer sees them. |
 | `creator_mod.py` | Builds the whole mod of the character creator. |
-| `neck.py`, `neck_band.py` | The join of head and body, in shape and in the skin pictures. |
+| `neck.py`, `neck_band.py` | The join of head and body, in shape and in the skin pictures. The lowest row of the head lies on the body's skin, and the throat bends smoothly from there up to the chin. |
 | `head_parts.py`, `build_head.py` | All meshes of a head, their weights, and the packed model with three detail levels. |
+| `finer.py` | More points on the chin, along the edge of the jaw and on the throat, wherever the outline would show corners. Only the packed skin has them. Hair, beards and sliders are still fitted to the points of the head model. |
+| `jaw_skin.py` | Chooses at most four bones for each point of the chin, the jaw and the neck, because the game allows no more. A point also counts how much its error differs from the errors of its neighbours. When each point chose alone, lines and small steps showed under the chin when the mouth opened. |
 | `lash_bones.py` | Three bones for the upper lashes of each eye. They keep the lashes in front of the skin when the brow comes down, and they turn the lashes down when the eye closes. The first build of a head takes about 3 minutes longer because of them. |
 | `lids_meet.py` | Extra controls that let the lids of a head touch in a blink without crossing, at rest and in every expression. There is one for each eye and each of seven muscles. |
 | `lip_tuck.py` | Measures how the lower lip of a head reaches the upper teeth for an F or a V, and how strong the smile of the head may be. It weakens the smile where the mouth would get too wide, or where the lower teeth or more than 0.2 mm of the gum above the six front teeth would show. It also closes the jaw a little for these sounds on a head whose upper teeth would come through the lip. |

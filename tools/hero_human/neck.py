@@ -1,9 +1,9 @@
 """Joins a placed GNM head to the ring of points where the body's neck ends.
 
-The neck of the head model is a regular tube of 110 columns. The tube is kept down to one row of points. Its lowest
-rows are laid on the body's own skin just above the ring, the rows between them and the jaw bend smoothly, and one
-strip of triangles closes the gap to the ring. Every step is linear in the head's and the body's points, so slider
-channels of both can be carried through the join exactly.
+The neck of the head model is a regular tube of 110 columns. The tube is kept down to one row of points. This row is laid
+on the body's own skin just above the ring, and the next one goes on in the direction of the body's neck. The rows between
+them and the jaw bend smoothly, and one strip of triangles closes the gap to the ring. Every step is linear in the head's
+and the body's points, so slider channels of both can be carried through the join exactly.
 """
 from __future__ import annotations
 
@@ -14,9 +14,11 @@ import scipy.sparse.linalg as sla
 import common as c
 
 COLUMNS = 110
-# The lowest row that is kept, and the height of the three lowest rows above the ring, in metres.
+# The lowest row that is kept, and its height above the ring in metres.
 LOWEST = {"female": 15, "male": 12}
-LAID = (0.006, 0.012, 0.018)
+LAID = 0.006
+# The body has 44 points around the neck. This mean of nine neighbours takes their corners away and keeps a circle a circle.
+ROUND = np.array([-21, 14, 39, 54, 59, 54, 39, 14, -21]) / 231
 # Up to this height the neck may bend. The back has more room than the front, where the chin is.
 BEND_FRONT = 0.055
 BEND_BACK = 0.125
@@ -76,7 +78,7 @@ class NeckJoin:
         def angle(p):
             return np.arctan2(p[..., 0] - self.centre[0], p[..., 2] - self.centre[2])
 
-        # The three lowest rows lie on the body's skin, each point in the direction it already has.
+        # The lowest row lies on the body's skin, each point in the direction it already has.
         a = angle(placed[rows[low : low + 3]].mean(0))
         a = np.unwrap(a)
         for _ in range(6):
@@ -90,8 +92,11 @@ class NeckJoin:
         k = np.exp(-0.5 * (np.arange(-60, 61) / 20.0) ** 2)
         soft = np.convolve(np.r_[y[-60:], y, y[:60]], k / k.sum(), "valid")
         self._ra, self._ry = x, soft + np.maximum(0.0, (y - soft).max() - 0.002)
-        self.pins = rows[low : low + 3].ravel()
-        self.pin_tri, self.pin_bary = self._cast(np.tile(a, 3), np.repeat(LAID, COLUMNS))
+        self.pins = rows[low : low + 2].ravel()
+        # The body's skin bends sharply a little higher up, under its own chin. The second row therefore does not lie on it, but goes
+        # on straight from the ring through the lowest row.
+        first, ring_skin = self._skin_at(a, LAID), self._skin_at(a, 0.0)
+        self.lay = sp.vstack([first, 2 * first - ring_skin]).tocsr()
 
         # The skin between bends smoothly: the second differences of its moves are as small as possible.
         skin = g.group("skin")
@@ -158,6 +163,15 @@ class NeckJoin:
             tri[i], bary[i] = near[k], (1 - u[k] - w[k], u[k], w[k])
         return tri, bary
 
+    def _skin_at(self, a, h):
+        """Makes the points of the body's skin `h` metres above the ring from the body's points, one for each column."""
+        tri, bary = self._cast(a, np.full(COLUMNS, h))
+        at = np.repeat(np.arange(COLUMNS), 3)
+        m = sp.csr_matrix((bary.ravel(), (at, self.body["f"][tri].ravel())), (COLUMNS, len(self.body["v"])))
+        k = np.arange(COLUMNS)
+        r = sum(sp.csr_matrix((np.full(COLUMNS, x), (k, (k + i - 4) % COLUMNS)), (COLUMNS, COLUMNS)) for i, x in enumerate(ROUND))
+        return r @ m
+
     def _sew(self, a, ring, rows, low):
         """Closes the gap between the lowest row and the body's ring, and gives the strip its texture places."""
         way = np.sign(a[-1] - a[0])
@@ -184,7 +198,7 @@ class NeckJoin:
                 cols.append((i, col[j], col[j + 1]))
                 j += 1
         t, cols = np.asarray(tris, np.int32), np.asarray(cols, np.float64)
-        p = np.concatenate([self.body["v"][self.body["f"][self.pin_tri[:COLUMNS]]].transpose(0, 2, 1) @ np.ones(3) / 3, ring])
+        p = np.concatenate([self.lay[:COLUMNS] @ self.body["v"], ring])
         n = np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]])
         if ((n * (p[t].mean(1) - self.centre))[:, [0, 2]].sum(1)).sum() < 0:
             t, cols = t[:, ::-1], cols[:, ::-1]
@@ -203,7 +217,7 @@ class NeckJoin:
                     cells[k, 0] = uv[hi[k]], uv[hi[m]]
                 cells[k, 1] = uv[lo[k]], uv[lo[m]]
         gap = np.linalg.norm(self.placed[upper] - self.placed[lower], axis=1).mean()
-        down = min(LAID[0] / gap, 1.0)
+        down = min(LAID / gap, 1.0)
         jump = np.nonzero(np.linalg.norm(cells[:, 0, 1] - np.roll(cells[:, 0, 0], -1, 0), axis=1) > 1e-4)[0]
         self.strip_uv = np.zeros((len(t), 3, 2))
         for k, (tri, co) in enumerate(zip(t, cols)):
@@ -226,8 +240,7 @@ class NeckJoin:
     def blend(self, placed: np.ndarray, body_v: np.ndarray) -> np.ndarray:
         """Joins a placed head to the body, whose shape may have been changed by sliders."""
         out = placed.copy()
-        t = self.body["f"][self.pin_tri]
-        laid = (body_v[t] * self.pin_bary[..., None]).sum(1)
+        laid = self.lay @ body_v
         out[self.free] += self.spread @ (laid - placed[self.pins])
         out[self.pins] = laid
         return out

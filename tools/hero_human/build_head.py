@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +13,7 @@ import numpy as np
 import common as c
 import drivers as dr
 import expressions as ex
+import jaw_skin
 import lash_bones
 import lids_meet
 import lip_tuck
@@ -50,6 +50,8 @@ class Head:
         # The rig is fitted in the head model's own space, so that the lids of this face close.
         rest = self.unplace(self.placed)
         self.rig, rest, self.matrices, self.meet, self.teeth_back, _ = settle.settle(self.rig, rest, self.unplace(self.eyes))
+        # The skin's bones are chosen for these movements. `lip_tuck.fit_smile` changes the movements a little later.
+        self.settled = self.matrices.copy()
         self.placed = self.place(rest)
         self.full = self.join.blend(self.placed, self.join.body["v"])
         self.pivots = self.place(self.rig.pivots(rest, self.unplace(self.eyes)))
@@ -92,7 +94,7 @@ def model_axes(p: np.ndarray) -> np.ndarray:
 
 
 def point_weights(h: Head) -> np.ndarray:
-    """How much every point of the head model follows each bone. The last row is for the body's ring.
+    """How much every point follows each bone: the points of the head model, those of the finer skin, and one row for the body's ring.
 
     The columns are the lower neck, the neck, the head, the left eye, the right eye, and then the face bones from `fx_01` on.
     """
@@ -108,47 +110,14 @@ def point_weights(h: Head) -> np.ndarray:
         k = np.nonzero(eye & g.group(s))[0]
         w[k] = 0
         w[k, col] = 1.0
-    fit_four(h, w)
-    return w
-
-
-def fit_four(h: Head, w: np.ndarray) -> None:
-    """Leaves at most four bones for each point where the neck and the face meet, because the game allows no more.
-
-    The share of the neck stays exact. The other three bones get the shares with which the point moves most like before in
-    all controls of the face. Leaving out the weakest bone would put small dents along the jaw when the mouth opens.
-    """
-    rest, eyes = h.unplace(h.placed), h.unplace(h.eyes)
-    pivots = h.rig.pivots(rest, eyes)
-    m = np.moveaxis(h.matrices, 2, 0)
-    turns = np.stack([ex.rotation(x[:, 3:]) for x in m])
-    for i in np.nonzero((w[:-1] > 1e-4).sum(1) > 4)[0]:
-        bones = 2 + np.nonzero(w[i, 2:] > 1e-4)[0]
-        # How far each bone alone would move this point in each control. The head bone and the eyes stand still.
-        move = np.zeros((len(bones), len(m), 3))
-        for k, b in enumerate(bones):
-            if b >= 5:
-                arm = rest[i] - pivots[b - 4]
-                move[k] = turns[:, b - 4] @ arm - arm + m[:, b - 4, :3]
-        move = move.reshape(len(bones), -1)
-        share, whole = w[i, bones], w[i, bones].sum()
-        gram, best = move @ move.T, None
-        for size in (3, 2, 1):
-            for pick in map(list, combinations(range(len(bones)), size)):
-                # The least squares with a fixed sum. Its last unknown is the multiplier of that sum.
-                a = np.zeros((size + 1, size + 1))
-                a[:size, :size] = gram[np.ix_(pick, pick)] + 1e-12 * np.eye(size)
-                a[size, :size] = a[:size, size] = 1.0
-                x = np.linalg.lstsq(a, np.r_[gram[pick] @ share, whole], rcond=None)[0][:size]
-                if x.min() < 0:
-                    continue
-                off = -share
-                off[pick] += x
-                error = off @ gram @ off
-                if best is None or error < best[0]:
-                    best = error, bones[pick], x
-        w[i, bones] = 0.0
-        w[i, best[1]] = best[2]
+    f = h.parts.finer
+    w = np.concatenate([w[:-1], f.s @ w[:-1], w[-1:]])
+    rest = h.unplace(h.placed)
+    # The neck's share of a new point lies between those of its neighbours. The curve through them could leave that range.
+    w[len(rest) : -1] = np.clip(w[len(rest) : -1], 0, 1)
+    w[len(rest) : -1] /= w[len(rest) : -1].sum(1, keepdims=True)
+    key = (*c.code("jaw_skin", "finer", "expressions", "rig_fit"), RIG, w, rest, h.eyes, h.settled)
+    return c.kept("jaw_skin", key, lambda: jaw_skin.smooth(rest, h.unplace(h.eyes), h.rig, h.settled, f, h.parts.low_skin, w))
 
 
 def hair_parts(h: Head, style: Path, texture: str, level: int = 0, weights: np.ndarray | None = None) -> list[tuple[Part, np.ndarray]]:

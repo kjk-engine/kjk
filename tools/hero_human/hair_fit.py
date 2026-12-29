@@ -36,6 +36,11 @@ def rest_head(style: Path) -> np.ndarray:
     meta = json.loads((style / "hair.json").read_text(encoding="utf8"))
     v = np.load(style.parent / "_fit" / meta["head"] / "hd_face.npz")["v"].astype(np.float64)
     ids, _ = skin(meta["gender"])
+    if len(v) != len(ids):
+        # The points of a head that was made with the finer chin.
+        import build_head
+
+        ids = build_head.Head(meta["gender"]).parts.packed_ids
     n = len(c.gnm().template)
     out = np.zeros((n, 3))
     out[ids[ids < n]] = v[ids < n]

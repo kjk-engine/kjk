@@ -12,6 +12,7 @@ import numpy as np
 import common as c
 import expressions as ex
 import face_measures as ms
+from finer import Finer, below_mouth
 
 IRIS_RADIUS = 0.0059
 EYE_TEXTURE_IRIS = 0.514  # the iris edge in the eye texture, as an angle in radians
@@ -101,12 +102,23 @@ class HeadParts:
         # The skin without the deep part of the eye sockets, which nobody can see.
         deep = self._deep_sockets()
         keep = ~np.any(deep[join.quads], axis=1)
-        tri, uv = triangles(join.quads[keep], join.uvs[keep], base)
-        # The strip down to the body. Ring points are numbered after the head's own points.
         n = len(g.template)
+        # The strip down to the body. Ring points are numbered after the head's own points.
         idx = np.concatenate([join.cut, n + np.arange(len(join.loop))])
         ids, strip_uv = idx[join.strip], join.strip_uv
+        tri, uv = triangles(join.quads[keep], join.uvs[keep], base)
+        # The mesh of the head model itself. Hair and beards are fitted to it.
         self.skin_ids, self.skin_uv, self.skin_f = split_corners(np.concatenate([tri, ids]), np.concatenate([uv, strip_uv]))
+        # The packed skin has more points on the chin and the jaw. They are numbered after the ring.
+        self.low_skin = below_mouth(base)
+        self.finer = Finer(join.quads, base, self.low_skin, n + len(join.loop))
+        quads, uvs, joint, joint_uv = self.finer.mesh(join.uvs)
+        keep = ~np.any(np.concatenate([deep, np.zeros(len(join.loop) + self.finer.count, bool)])[quads], axis=1)
+        tri, uv = triangles(quads[keep], uvs[keep], np.concatenate([base, np.zeros((len(join.loop), 3)), self.finer.s @ base]))
+        # The strip to the body's ring meets the new points of the lowest row.
+        fans = [self.finer.fan(t, u) for t, u in zip(ids.tolist(), strip_uv)]
+        ids, strip_uv = np.array([t for f, _ in fans for t in f]), np.array([u for _, f in fans for u in f])
+        self.packed_ids, self.packed_uv, self.packed_f = split_corners(np.concatenate([tri, joint, ids]), np.concatenate([uv, joint_uv, strip_uv]))
         self.brow = c.kept("brow", (*c.code("head_parts", "face_measures"), base), lambda: self._brow_frame(base))
 
     @staticmethod
@@ -171,11 +183,12 @@ class HeadParts:
         g = c.gnm()
         normal = self.normals(full, ring, ring_n)
         parts = []
-        every = np.concatenate([full, ring])
-        normal_all = np.concatenate([normal, ring_n])
-        # A source of -1 is a point of the body's ring.
-        src = np.where(self.skin_ids < len(full), self.skin_ids, -1)
-        parts.append(Part("hd_face", f"{texture}_face", every[self.skin_ids], self.skin_uv, self.skin_f, src, normal_all[self.skin_ids]))
+        every = np.concatenate([full, ring, self.finer.s @ full])
+        normal_all = np.concatenate([normal, ring_n, c_unit(self.finer.s @ normal)])
+        # A source of -1 is a point of the body's ring. The points of the finer skin follow those of the head model.
+        n, r = len(full), len(ring)
+        src = np.where(self.packed_ids < n, self.packed_ids, np.where(self.packed_ids < n + r, -1, self.packed_ids - r))
+        parts.append(Part("hd_face", f"{texture}_face", every[self.packed_ids], self.packed_uv, self.packed_f, src, normal_all[self.packed_ids]))
         parts.append(self._eyes(full, eyes, scale, texture))
         parts.append(self._teeth(full, texture))
         parts += self._lids(full, eyes, scale, texture)
