@@ -41,19 +41,26 @@ impl Default for AreaWind {
     }
 }
 
+fn weather(scene: &LoadedScene) -> Option<&toml_edit::Table> {
+    scene.look.as_deref()?.table.get("weather")?.as_table()
+}
+
+/// The wind that the area's look file or its ground file sets.
+fn set_by_area(scene: &LoadedScene) -> Option<Vec2> {
+    let sand = || {
+        let wind = Vec2::from_array(scene.ground.as_ref()?.ground.sand_wind);
+        (wind != Vec2::ZERO).then_some(wind)
+    };
+    weather(scene)
+        .and_then(|table| vec2(table, "wind"))
+        .map(Vec2::from_array)
+        .or_else(sand)
+}
+
 impl AreaWind {
     pub fn of(scene: &LoadedScene) -> AreaWind {
-        let weather = (scene.look.as_deref())
-            .and_then(|look| look.table.get("weather"))
-            .and_then(|weather| weather.as_table());
-        let sand = || {
-            let wind = Vec2::from_array(scene.ground.as_ref()?.ground.sand_wind);
-            (wind != Vec2::ZERO).then_some(wind)
-        };
-        let wind = weather
-            .and_then(|table| vec2(table, "wind"))
-            .map(Vec2::from_array)
-            .or_else(sand)
+        let weather = weather(scene);
+        let wind = set_by_area(scene)
             .unwrap_or_else(|| Vec2::ONE.normalize() * scene.weather.area.wind.clamp(0, 2) as f32);
         let set = |key| weather.and_then(|table| number(table, key));
         AreaWind {
@@ -62,6 +69,25 @@ impl AreaWind {
             gust_calm: set("gust_calm").map_or(GUST_CALM, |v| v.clamp(0.0, 1.0)),
         }
     }
+}
+
+/// The wind of an area's plants, as `grass.wesl` reads it: xy its way times
+/// the area's `WindPower`, z the length of the area's gusts and w how much
+/// blows between two of them. z is 0 where the plants have gusts of their own
+/// (`flora::Wind::shared`).
+pub fn of_plants(scene: &LoadedScene) -> Vec4 {
+    let grass = scene.grass.as_ref();
+    let power = grass.map_or(1.0, |grass| grass.wind);
+    let even = Vec2::ONE.normalize();
+    let flora = grass.and_then(|grass| grass.flora.as_ref());
+    let shared = flora.and_then(|flora| flora.wind.shared);
+    if !shared.unwrap_or_else(|| set_by_area(scene).is_some()) {
+        return (even * power).extend(0.0).extend(0.0);
+    }
+    let own = AreaWind::of(scene);
+    (own.wind.normalize_or(even) * power)
+        .extend(own.gust_length_m)
+        .extend(own.gust_calm)
 }
 
 impl AreaWind {

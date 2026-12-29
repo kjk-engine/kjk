@@ -485,6 +485,10 @@ pub struct Wind {
     /// Between the two distances it changes from the near plants' lean to
     /// this as the own motion fades, slowly at both ends.
     pub far_lean: f32,
+    /// Whether the plants feel the gusts of the area's wind (`area_wind`), as
+    /// the trees and the cloth do, or gusts of their own. Without a value they
+    /// do where the area's look or ground file sets its wind.
+    pub shared: Option<bool>,
 }
 
 impl Default for Wind {
@@ -492,6 +496,7 @@ impl Default for Wind {
         Wind {
             own_fade_m: (10.0, 20.0),
             far_lean: 1.0,
+            shared: None,
         }
     }
 }
@@ -503,6 +508,7 @@ impl Default for Wind {
 struct WindToml {
     own_fade_m: Option<[f32; 2]>,
     far_lean: Option<f32>,
+    shared: Option<bool>,
 }
 
 impl WindToml {
@@ -519,6 +525,7 @@ impl WindToml {
         Wind {
             own_fade_m: (near, far),
             far_lean: far_lean.clamp(0.0, 2.0),
+            shared: self.shared,
         }
     }
 }
