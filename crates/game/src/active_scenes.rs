@@ -32,16 +32,19 @@
 //!   Z-up), `const`-asserted against every world-aligned grid in the engine.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
+use sim::{OutOfLimits, within};
 
-use crate::hardware_budget::{HardwareBudget, StreamingTier};
+use crate::hardware_budget::{HardwareBudget, Slice, StreamingTier};
 use crate::lights::GpuLight;
 use crate::scene::{Culling, game_to_bevy};
 use crate::shadows::Surface;
-use crate::stream_loader::CellKey;
+use crate::stream_loader::{CellKey, drop_off_thread};
 use crate::viewer::{LoadedScene, Placed};
 use crate::vram_pool::{StreamSlot, StreamSlotAllocator, TexturePoolKey};
 
@@ -75,14 +78,21 @@ impl RenderCell {
 pub struct CellSceneRoot(pub RenderCell);
 
 /// Ownership tag placed on every entity belonging to a mounted render cell
-/// (rooms, models, grass, laid-out FX, blades, runtime spawns).
+/// (rooms, models, grass, laid-out FX, blades, runtime spawns). The nodes of a
+/// model do not have it, only the model's root and its meshes.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CellMember(pub RenderCell);
 
 /// Marker placed on hidden resident cells (and cells queued for teardown) so
 /// per-frame animation, `ShownDuring`, `FollowPath`, `own_fx`, RT, and shadow
 /// systems skip dormant cells cleanly without spending CPU or TLAS slots.
+///
+/// The models, the blades and, with ray tracing, the rooms of a cell that the
+/// player left get it at once, and its other members in the frames after
+/// (`mark_hidden`). A cell that is shown loses it in one frame. Sparse storage
+/// makes that cheap, because the entities' other components stay where they are.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[component(storage = "SparseSet")]
 pub struct DormantCell;
 
 /// Append-only model handle within a specific [`RenderCell`].
@@ -122,7 +132,7 @@ pub struct CellAreaData {
     pub culling: Culling,
     pub lights: Vec<GpuLight>,
     pub light_rooms: Vec<Option<usize>>,
-    pub room_surfaces: Vec<Vec<Surface>>,
+    pub room_surfaces: Arc<Vec<Vec<Surface>>>,
     pub static_handles: Vec<CellStaticHandle>,
     pub textures: BTreeMap<String, Handle<Image>>,
     pub area_maps_bytes: usize,
@@ -148,7 +158,9 @@ pub struct CellSceneEntry {
     /// Milestone 4 moving frames (ship interior / space frame) set
     /// `Some(parent_cell_id)` (`Seam 1`).
     pub frame: Option<sim::CellId>,
-    pub scene: Box<LoadedScene>,
+    /// A hidden cell's entities are made on another thread, which reads the
+    /// scene there ([`CellSceneEntry::scene_mut`]).
+    pub scene: Arc<LoadedScene>,
     /// Cell world origin in unshifted game-space millimetres (`[x, y, z]`, +Z up).
     pub origin_mm: [i64; 3],
     pub root: Option<Entity>,
@@ -163,6 +175,50 @@ pub struct CellSceneEntry {
     pub room_base: u32,
     pub area_data: Option<CellAreaData>,
     pub pixels_pruned: bool,
+    /// The bodies of the players' seats among the models of a hidden scene.
+    pub bodies: Vec<usize>,
+    /// The cell was the one that is shown, now or before.
+    was_shown: bool,
+}
+
+impl CellSceneEntry {
+    /// A cell whose entities are not spawned yet.
+    fn new(
+        (cell, key): (RenderCell, Option<CellKey>),
+        scene: Box<LoadedScene>,
+        origin_mm: [i64; 3],
+        hidden: bool,
+    ) -> CellSceneEntry {
+        CellSceneEntry {
+            cell,
+            key,
+            sim_cell: None,
+            frame: None,
+            scene: scene.into(),
+            origin_mm,
+            root: None,
+            state: CellRenderState::PendingSpawn { hidden },
+            content_rev: 1,
+            probe_base: 0,
+            room_base: 0,
+            area_data: None,
+            pixels_pruned: false,
+            bodies: Vec::new(),
+            was_shown: !hidden,
+        }
+    }
+
+    /// The scene, to change it. None while another thread still makes the
+    /// cell's entities from it.
+    pub fn scene_mut(&mut self) -> Option<&mut LoadedScene> {
+        Arc::get_mut(&mut self.scene)
+    }
+
+    /// `scene_mut` for a change of the scene's models.
+    fn content_mut(&mut self) -> Option<&mut LoadedScene> {
+        self.content_rev = self.content_rev.wrapping_add(1);
+        self.scene_mut()
+    }
 }
 
 /// Teardown request produced when a cell is replaced or evicted from
@@ -176,6 +232,17 @@ pub struct PendingTeardown {
     /// teardown queue drains this cell synchronously in 1 frame. When `false`,
     /// the active [`TeardownPolicy`] governs whether it is sliced across frames.
     pub immediate: bool,
+}
+
+/// What is left of a cell that was taken down because video memory was short
+/// ([`ActiveScenes::turn_away`]).
+pub struct TurnedAway {
+    /// Its scene, from which it can be spawned again. None for a cell that was
+    /// shown before, because its scene has no pixels any more
+    /// (`forget_scene_textures`) and has the models that the views added.
+    pub scene: Option<Box<LoadedScene>>,
+    /// The bytes that it alone takes on the graphics card. 0 when nobody knows.
+    pub bytes: u64,
 }
 
 /// Separate lightweight revision counter that changes ONLY when the primary
@@ -262,6 +329,9 @@ pub struct ActiveScenes {
     structure_rev: u64,
     next_fallback_slot: u32,
     pending_teardowns: Vec<PendingTeardown>,
+    /// The cells that `CellTeardownQueue` takes down now.
+    draining: usize,
+    turned_away: BTreeMap<RenderCell, TurnedAway>,
     pending_added: Vec<CellAdded>,
     pending_removed: Vec<CellRemoved>,
     pending_primary_changed: Vec<PrimaryCellChanged>,
@@ -302,6 +372,30 @@ impl ActiveScenes {
         self.entries.contains_key(&cell)
     }
 
+    /// Whether `cell` has its entities, and is not the cell that is shown.
+    pub fn is_hidden(&self, cell: RenderCell) -> bool {
+        let entry = self.entry(cell);
+        entry.is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
+    }
+
+    /// Whether nobody sees `cell`, with or without its entities. Such a cell may
+    /// be taken down at any time.
+    pub fn is_unseen(&self, cell: RenderCell) -> bool {
+        self.entry(cell).is_some_and(|entry| {
+            matches!(
+                entry.state,
+                CellRenderState::ResidentHidden | CellRenderState::PendingSpawn { hidden: true }
+            )
+        })
+    }
+
+    /// Whether a scene waits for its entities.
+    pub fn is_spawning(&self) -> bool {
+        let waits =
+            |entry: &CellSceneEntry| matches!(entry.state, CellRenderState::PendingSpawn { .. });
+        self.entries.values().any(waits)
+    }
+
     /// Returns the active primary cell's [`LoadedScene`], if any.
     pub fn primary(&self) -> Option<&LoadedScene> {
         let id = self.primary?;
@@ -312,11 +406,7 @@ impl ActiveScenes {
     /// bumping [`PrimarySceneRev`] (used by runtime spawns in `made.rs`,
     /// `wardrobe.rs`, and Studio live edits).
     pub fn primary_mut(&mut self) -> Option<&mut LoadedScene> {
-        let id = self.primary?;
-        self.entries.get_mut(&id).map(|e| {
-            e.content_rev = e.content_rev.wrapping_add(1);
-            e.scene.as_mut()
-        })
+        self.get_mut(self.primary?)
     }
 
     pub fn primary_entry(&self) -> Option<&CellSceneEntry> {
@@ -342,10 +432,7 @@ impl ActiveScenes {
     }
 
     pub fn get_mut(&mut self, cell: RenderCell) -> Option<&mut LoadedScene> {
-        self.entries.get_mut(&cell).map(|e| {
-            e.content_rev = e.content_rev.wrapping_add(1);
-            e.scene.as_mut()
-        })
+        self.entries.get_mut(&cell)?.content_mut()
     }
 
     pub fn entry(&self, cell: RenderCell) -> Option<&CellSceneEntry> {
@@ -391,23 +478,40 @@ impl ActiveScenes {
             .count()
     }
 
+    /// The time in one frame for a view to add its own models to the scene that
+    /// is shown. There is no limit while no other scene is there. The scene came
+    /// behind a loading screen then, and not while the game ran.
+    pub fn slice(&self) -> Slice {
+        Slice::new(match self.resident_count() {
+            0..=1 => Duration::MAX,
+            _ => HardwareBudget::current().spawn_slice(),
+        })
+    }
+
     /// Whether another hidden resident cell may be admitted under `max_resident`
-    /// (`HardwareBudget::max_resident_render_cells`), bounded by the PR 1.3
-    /// standby guardrail (`1 + MAX_STANDBY_CELLS`) and accounting for any
-    /// `draining_cells` still draining in `CellTeardownQueue` (`M5`).
+    /// (`HardwareBudget::max_resident_render_cells`), accounting for any
+    /// `draining_cells` still draining in `CellTeardownQueue` (`M5`). A limit
+    /// above the PR 1.3 standby guardrail (`1 + MAX_STANDBY_CELLS`) is an error.
     pub fn can_admit_hidden_with_draining(
         &self,
         max_resident: usize,
         draining_cells: usize,
-    ) -> bool {
-        let cap = max_resident.clamp(1, 1 + crate::preload::MAX_STANDBY_CELLS);
-        self.resident_count().saturating_add(draining_cells) < cap
+    ) -> Result<bool, OutOfLimits> {
+        let most = 1 + crate::preload::MAX_STANDBY_CELLS;
+        let cap = within("the limit of resident render cells", max_resident, 1..=most)?;
+        Ok(self.resident_count().saturating_add(draining_cells) < cap)
     }
 
-    /// Whether another hidden resident cell may be admitted under `max_resident`
-    /// (`HardwareBudget::max_resident_render_cells`).
-    pub fn can_admit_hidden(&self, max_resident: usize) -> bool {
-        self.can_admit_hidden_with_draining(max_resident, 0)
+    /// [`ActiveScenes::can_admit_hidden_with_draining`] with the cells that are
+    /// taken down now.
+    pub fn can_admit_hidden(&self, max_resident: usize) -> Result<bool, OutOfLimits> {
+        let draining = self.pending_teardowns.len() + self.draining;
+        self.can_admit_hidden_with_draining(max_resident, draining)
+    }
+
+    /// `CellTeardownQueue` takes `cells` cells down now.
+    pub fn note_draining(&mut self, cells: usize) {
+        self.draining = cells;
     }
 
     pub fn primary_rev(&self) -> u64 {
@@ -436,10 +540,9 @@ impl ActiveScenes {
     /// Appends a runtime model to `cell` without reusing any index (`B2`) and
     /// without bumping `primary_rev` (`B5`).
     pub fn push_model(&mut self, cell: RenderCell, placed: Placed) -> Option<CellModelHandle> {
-        let entry = self.entries.get_mut(&cell)?;
-        let index = entry.scene.models.len();
-        entry.scene.models.push(placed);
-        entry.content_rev = entry.content_rev.wrapping_add(1);
+        let models = &mut self.get_mut(cell)?.models;
+        let index = models.len();
+        models.push(placed);
         Some(CellModelHandle { cell, index })
     }
 
@@ -453,9 +556,7 @@ impl ActiveScenes {
     /// Mutably borrows a placed model by its [`CellModelHandle`] without
     /// bumping `primary_rev`.
     pub fn model_mut(&mut self, handle: CellModelHandle) -> Option<&mut Placed> {
-        let entry = self.entries.get_mut(&handle.cell)?;
-        entry.content_rev = entry.content_rev.wrapping_add(1);
-        entry.scene.models.get_mut(handle.index)
+        self.get_mut(handle.cell)?.models.get_mut(handle.index)
     }
 
     /// Classic single-cell / loading-screen swap: replaces the current primary
@@ -477,19 +578,8 @@ impl ActiveScenes {
         self.entries.insert(
             cell,
             CellSceneEntry {
-                cell,
-                key,
                 sim_cell,
-                frame: None,
-                scene,
-                origin_mm,
-                root: None,
-                state: CellRenderState::PendingSpawn { hidden: false },
-                content_rev: 1,
-                probe_base: 0,
-                room_base: 0,
-                area_data: None,
-                pixels_pruned: false,
+                ..CellSceneEntry::new((cell, key), scene, origin_mm, false)
             },
         );
         self.primary = Some(cell);
@@ -519,21 +609,7 @@ impl ActiveScenes {
     ) -> RenderCell {
         self.entries.insert(
             cell,
-            CellSceneEntry {
-                cell,
-                key,
-                sim_cell: None,
-                frame: None,
-                scene,
-                origin_mm,
-                root: None,
-                state: CellRenderState::PendingSpawn { hidden: true },
-                content_rev: 1,
-                probe_base: 0,
-                room_base: 0,
-                area_data: None,
-                pixels_pruned: false,
-            },
+            CellSceneEntry::new((cell, key), scene, origin_mm, true),
         );
         self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
         self.pending_added.push(CellAdded { cell, hidden: true });
@@ -566,7 +642,14 @@ impl ActiveScenes {
         if let Some(old_cell) = old {
             if demote_old_to_hidden {
                 if let Some(old_entry) = self.entries.get_mut(&old_cell) {
-                    old_entry.state = CellRenderState::ResidentHidden;
+                    // One that was left before its entities were there gets them
+                    // hidden.
+                    old_entry.state = match old_entry.state {
+                        CellRenderState::PendingSpawn { .. } => {
+                            CellRenderState::PendingSpawn { hidden: true }
+                        }
+                        _ => CellRenderState::ResidentHidden,
+                    };
                 }
             } else {
                 self.enqueue_removal(old_cell, immediate_old_teardown);
@@ -576,6 +659,7 @@ impl ActiveScenes {
             if sim_cell.is_some() {
                 entry.sim_cell = sim_cell;
             }
+            entry.was_shown = true;
             entry.state = match entry.state {
                 CellRenderState::PendingSpawn { .. } => {
                     CellRenderState::PendingSpawn { hidden: false }
@@ -614,23 +698,58 @@ impl ActiveScenes {
         true
     }
 
-    fn enqueue_removal(&mut self, cell: RenderCell, immediate: bool) {
-        if let Some(mut entry) = self.entries.remove(&cell) {
-            let static_handles = entry
-                .area_data
-                .as_mut()
-                .map(|d| std::mem::take(&mut d.static_handles))
-                .unwrap_or_else(Vec::new);
-            self.pending_teardowns.push(PendingTeardown {
-                cell,
-                slot: cell.slot(),
-                root: entry.root,
-                static_handles,
-                immediate,
-            });
-            self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
-            self.pending_removed.push(CellRemoved { cell });
+    /// Takes down `cell`, which nobody sees, because video memory is short. It
+    /// alone takes `bytes` there, as far as they are known. The one that mounted
+    /// it hears of it from [`ActiveScenes::take_turned_away`]. Returns whether
+    /// the cell was there and unseen.
+    pub fn turn_away(&mut self, cell: RenderCell, bytes: u64) -> bool {
+        if !self.is_unseen(cell) {
+            return false;
         }
+        let Some(entry) = self.take_out(cell, false) else {
+            return false;
+        };
+        let scene = if entry.was_shown {
+            drop_off_thread(entry);
+            None
+        } else {
+            Arc::into_inner(entry.scene).map(Box::new)
+        };
+        self.turned_away.insert(cell, TurnedAway { scene, bytes });
+        true
+    }
+
+    /// The cells that were turned away since the last call.
+    pub fn take_turned_away(&mut self) -> BTreeMap<RenderCell, TurnedAway> {
+        std::mem::take(&mut self.turned_away)
+    }
+
+    fn enqueue_removal(&mut self, cell: RenderCell, immediate: bool) {
+        // Taking a large scene apart takes several milliseconds. Behind a
+        // loading screen its memory is freed at once, for the scene that comes
+        // in.
+        if let Some(entry) = self.take_out(cell, immediate)
+            && !immediate
+        {
+            drop_off_thread(entry);
+        }
+    }
+
+    /// Removes `cell`, and queues its entities for teardown.
+    fn take_out(&mut self, cell: RenderCell, immediate: bool) -> Option<CellSceneEntry> {
+        let mut entry = self.entries.remove(&cell)?;
+        let area_data = entry.area_data.as_mut();
+        let static_handles = area_data.map(|data| std::mem::take(&mut data.static_handles));
+        self.pending_teardowns.push(PendingTeardown {
+            cell,
+            slot: cell.slot(),
+            root: entry.root,
+            static_handles: static_handles.unwrap_or(Vec::new()),
+            immediate,
+        });
+        self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
+        self.pending_removed.push(CellRemoved { cell });
+        Some(entry)
     }
 
     /// Returns `true` when there are queued teardown requests to drain.
@@ -674,6 +793,8 @@ impl ActiveScenes {
         self.entries.clear();
         self.primary = None;
         self.pending_teardowns.clear();
+        self.draining = 0;
+        self.turned_away.clear();
         self.pending_added.clear();
         self.pending_removed.clear();
         self.pending_primary_changed.clear();
@@ -980,6 +1101,21 @@ impl RenderOrigin {
         self.generation = self.generation.wrapping_add(1).max(1);
     }
 
+    /// Follows [`Self::frame`], whose own origin moved
+    /// (`sim::Universe::rebase_frame`). `way` leads from that frame as it was to
+    /// the frame as it is now. The render origin moves by the same distance, so
+    /// nothing that is drawn changes its place. This begins a new `epoch`,
+    /// because the consumers have no shift to apply. The light probes, whose
+    /// numbers count from the frame's origin, are lit anew.
+    pub fn follow_frame(&mut self, way: sim::RigidXform) {
+        for (mm, moved) in self.origin_mm.iter_mut().zip(way.delta_mm) {
+            *mm = mm.saturating_add(moved);
+        }
+        self.last_shift_mm = [0, 0, 0];
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        self.generation = self.generation.wrapping_add(1).max(1);
+    }
+
     /// Current origin in unshifted game-space metres (f64 for full precision),
     /// expressed in the root frame ([`Self::frame`]).
     pub fn origin_game_m_f64(&self) -> [f64; 3] {
@@ -1132,6 +1268,82 @@ impl FrameResolver for FlatFrames {
             (a, b) if a == b => Some((Vec3::ZERO, Quat::IDENTITY)),
             (None, _) | (_, None) => Some((Vec3::ZERO, Quat::IDENTITY)),
             (Some(_), Some(_)) => None,
+        }
+    }
+}
+
+/// Live Bevy resource resolving relative rigid transforms between active cell
+/// frames (`Seam 1` / `Seam 2`).
+///
+/// Defaults to [`FlatFrames`] semantics when no multi-cell frame graph is
+/// registered; populated by Milestone 4's `Universe` coordinator when multiple
+/// cells share a coordinate hierarchy.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ActiveFrameResolver {
+    /// Optional per-cell `(parent, translation_game_m, frame_rotation)` entries.
+    /// Empty in classic single-cell mode (zero lookup cost).
+    pub frames: std::collections::BTreeMap<sim::CellId, (Option<sim::CellId>, [f64; 3], Quat)>,
+}
+
+impl ActiveFrameResolver {
+    fn chain_to_root(&self, mut id: sim::CellId) -> Option<(sim::CellId, [f64; 3], Quat)> {
+        let mut trans = [0.0f64; 3];
+        let mut rot = Quat::IDENTITY;
+        for _ in 0..32 {
+            let &(parent, offset, q) = self.frames.get(&id)?;
+            let rotated = rot * Vec3::new(trans[0] as f32, trans[1] as f32, trans[2] as f32);
+            if rot == Quat::IDENTITY {
+                trans[0] += offset[0];
+                trans[1] += offset[1];
+                trans[2] += offset[2];
+            } else {
+                trans[0] = offset[0] + f64::from(rotated.x);
+                trans[1] = offset[1] + f64::from(rotated.y);
+                trans[2] = offset[2] + f64::from(rotated.z);
+            }
+            rot = (q * rot).normalize();
+            match parent {
+                Some(p) => id = p,
+                None => return Some((id, trans, rot)),
+            }
+        }
+        None
+    }
+}
+
+impl FrameResolver for ActiveFrameResolver {
+    #[inline]
+    fn frame_xform(
+        &self,
+        cell_frame: Option<sim::CellId>,
+        root_frame: Option<sim::CellId>,
+    ) -> Option<(Vec3, Quat)> {
+        if self.frames.is_empty() {
+            return FlatFrames.frame_xform(cell_frame, root_frame);
+        }
+        match (cell_frame, root_frame) {
+            (a, b) if a == b => Some((Vec3::ZERO, Quat::IDENTITY)),
+            (None, _) | (_, None) => Some((Vec3::ZERO, Quat::IDENTITY)),
+            (Some(src), Some(dst)) => {
+                let (root_a, pos_a, rot_a) = self.chain_to_root(src)?;
+                let (root_b, pos_b, rot_b) = self.chain_to_root(dst)?;
+                if root_a != root_b {
+                    return None;
+                }
+                let inv_b = rot_b.inverse();
+                let diff_game = [
+                    pos_a[0] - pos_b[0],
+                    pos_a[1] - pos_b[1],
+                    pos_a[2] - pos_b[2],
+                ];
+                let diff_bevy = game_to_bevy()
+                    * Vec3::new(
+                        diff_game[0] as f32,
+                        diff_game[1] as f32,
+                        diff_game[2] as f32,
+                    );
+                Some((inv_b * diff_bevy, (inv_b * rot_a).normalize()))
+            }
         }
     }
 }

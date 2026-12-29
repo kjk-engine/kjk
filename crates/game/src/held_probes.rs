@@ -64,7 +64,7 @@ fn moving_shot_keeps_legs() -> Result<String, String> {
         let mut fighter = sim::combat::Fighter::fresh(10, 0);
         for wait in [500, 1500] {
             fighter.weapon_wait_ms = wait;
-            attack.follow(Some(&fighter));
+            attack.follow(Some(&fighter), false);
         }
         attack.shown(&bound, 0.0, (acting::RIFLE_WIELD, moving));
         (attack.shown(&bound, 300.0, (acting::RIFLE_WIELD, moving))).map(|(clip, ..)| {

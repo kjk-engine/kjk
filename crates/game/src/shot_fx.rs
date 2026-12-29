@@ -61,6 +61,7 @@ pub(crate) fn uninstall(world: &mut World) {
 struct Shots {
     bolts: BTreeMap<SimId, (Missile, u64)>,
     timers: BTreeMap<SimId, i32>,
+    shot_counts: BTreeMap<SimId, [u8; 2]>,
     generation: u32,
     beams: usize,
     walls: usize,
@@ -119,16 +120,19 @@ impl Out<'_> {
     }
 }
 
+type ShotView<'w, 's> = (
+    Option<Res<'w, crate::sim_host::OwnSeat>>,
+    Query<'w, 's, &'static GlobalTransform, crate::lifecycle_view::SceneCamera>,
+    Option<Res<'w, crate::scene::RenderOrigin>>,
+);
+
 fn shoot(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     mut shots: ResMut<Shots>,
     (visuals, mut cues, mut blasters, kotor): Asks,
     (guns, places): (Res<cast::Guns>, Query<&GlobalTransform>),
-    (seat, cameras): (
-        Option<Res<crate::sim_host::OwnSeat>>,
-        Query<&GlobalTransform, crate::lifecycle_view::SceneCamera>,
-    ),
+    (seat, cameras, origin): ShotView<'_, '_>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
     let own = seat.map_or(sim::Seat(0), |seat| seat.0);
@@ -157,13 +161,15 @@ fn shoot(
         });
         bolts(shots, (snapshot, me), &swap.level, out);
         for entity in &snapshot.entities {
-            // The gun its last shot left (`Shooting::hands`).
-            let hand = entity
-                .fighter
-                .map_or(0, |fighter| u8::from(fighter.shooting.hands == 2));
-            let gun = crate::fight_effects::gun_muzzle(&guns, &places, (entity.id, hand));
             let mine = Some(entity.id) == me;
-            disruptor(shots, (entity, gun, mine), snapshot, &swap.level, out);
+            disruptor(
+                shots,
+                (entity, mine),
+                (&guns, &places),
+                snapshot,
+                &swap.level,
+                out,
+            );
         }
     }
     if let Some(mut visuals) = visuals {
@@ -180,7 +186,7 @@ fn shoot(
     }
     let aim = shots
         .own_wall
-        .and_then(|(wall, camera)| Some(off_middle(&camera?, wall)));
+        .and_then(|(wall, camera)| Some(off_middle(&camera?, wall, origin.as_deref())));
     facts.0.insert(
         "shots".into(),
         serde_json::json!({
@@ -197,9 +203,13 @@ fn shoot(
 /// How far the own last wall impact `wall` (game metres) is off the
 /// screen's middle as `camera` looked when its shot was fired: how far
 /// ahead, and up and right of the middle's line (centimetres).
-fn off_middle(camera: &GlobalTransform, wall: Vec3) -> serde_json::Value {
+fn off_middle(
+    camera: &GlobalTransform,
+    wall: Vec3,
+    origin: Option<&crate::scene::RenderOrigin>,
+) -> serde_json::Value {
     let to_game = crate::scene::game_to_bevy().inverse();
-    let at = to_game * camera.translation();
+    let at = crate::scene::to_game_world(camera.translation(), origin);
     let (forward, up, right) = (
         to_game * camera.forward().as_vec3(),
         to_game * camera.up().as_vec3(),
@@ -311,12 +321,13 @@ fn aim_from(snapshot: &Snapshot, entity: &EntityState, p: &sim::motion::MotionSt
     })
 }
 
-/// A disruptor's shot in `snapshot`, if `entity` fired one: its tracer,
-/// from its gun's muzzle as drawn (`gun`; else where a rifle's bolt leaves
-/// the sim's gun), and its wall impact.
+/// A disruptor's shot in `snapshot`, if `entity` fired one from either hand:
+/// its tracer, from that hand's muzzle as drawn (falling back to hand 0 or
+/// where a rifle's bolt leaves the sim's gun), and its wall impact.
 fn disruptor(
     shots: &mut Shots,
-    (entity, gun, mine): (&EntityState, Option<Vec3>, bool),
+    (entity, mine): (&EntityState, bool),
+    (guns, places): (&cast::Guns, &Query<&GlobalTransform>),
     snapshot: &Snapshot,
     level: &Level,
     out: &mut Out,
@@ -325,23 +336,39 @@ fn disruptor(
         return;
     };
     let before = shots.timers.insert(entity.id, f.weapon_wait_ms);
-    let weapon = cast::weapon(entity, &Instances::in_snapshot(level, snapshot));
+    let prev_counts = shots.shot_counts.insert(entity.id, f.shooting.shots);
     // A throw's timer runs `REFIRE_MS` before the gun can fire again.
     let since = snapshot.time_ms.saturating_sub(grenades::REFIRE_MS as u64);
-    let shot = before.is_some_and(|before| f.weapon_wait_ms > before)
-        && !shots::threw(Some(&f), since)
-        && matches!(p.torso.anim, Anim::BOTH_ATTACK2 | Anim::BOTH_ATTACK3)
-        && weapon.delivery == Delivery::Blaster(Blaster::Disruptor);
-    if !shot {
+    if shots::threw(Some(&f), since) {
         return;
     }
-    shots.beams += 1;
+    let fired_hands: [bool; 2] = match prev_counts {
+        Some(prev) => [
+            f.shooting.shots[0] != prev[0],
+            f.shooting.shots[1] != prev[1],
+        ],
+        None => [false, false],
+    };
+    let any_counter = fired_hands[0] || fired_hands[1];
+    let timer_fired = !any_counter
+        && before.is_some_and(|before| f.weapon_wait_ms > before)
+        && matches!(p.torso.anim, Anim::BOTH_ATTACK2 | Anim::BOTH_ATTACK3);
+    let objects = Instances::in_snapshot(level, snapshot);
+    let sheet = entity
+        .sheet
+        .or_else(|| objects.of_entity(entity).and_then(|d| d.sheet));
+    let fallback_weapon = cast::weapon(entity, &objects);
+    let hands_to_emit: [bool; 2] = if any_counter {
+        fired_hands
+    } else if timer_fired {
+        let h = usize::from(f.shooting.hands == 2);
+        [h == 0, h == 1]
+    } else {
+        return;
+    };
     let ms = snapshot.time_ms as f32;
     let eye = aim_from(snapshot, entity, &p);
     let forward = Vec3::from_array(sim::math::angle_vectors(p.view).0);
-    let muzzle = gun.unwrap_or_else(|| {
-        Vec3::from_array(sim::muzzle(&p, weapons::primary(Blaster::Rifle).muzzle))
-    });
     let struck = snapshot.entities.iter().find(|victim| {
         victim.fighter.is_some_and(|vf| {
             vf.events.iter().flatten().any(|event| {
@@ -351,64 +378,83 @@ fn disruptor(
             })
         })
     });
-    let end = match struck.and_then(|victim| victim.player) {
-        // Where the line passes the body struck, by its chest.
-        Some(victim) => {
-            let chest = Vec3::from_array(mind::chest(&victim));
-            eye + forward * (chest - eye).dot(forward).max(0.0)
+    let firing = hands_to_emit
+        .iter()
+        .enumerate()
+        .filter(|(_, emits)| **emits);
+    for (hand, _) in firing {
+        let weapon = sheet
+            .and_then(|s| s.weapons[hand].or(s.weapons[0]))
+            .unwrap_or(fallback_weapon);
+        if weapon.delivery != Delivery::Blaster(Blaster::Disruptor) {
+            continue;
         }
-        None => {
-            let far = eye + forward * weapons::HITSCAN_RANGE;
-            let states = level.states_in(snapshot);
-            let objects = Instances::in_snapshot(level, snapshot);
-            let mines = if snapshot.played(entity) {
-                snapshot.shootable_mines((level, &objects))
-            } else {
-                Vec::new()
-            };
-            let trace = level.with_unremembered(states.as_deref(), |world| {
-                collision::Bodies::new(world, &mines).trace(
-                    (eye * UNIT).to_array(),
-                    (far * UNIT).to_array(),
-                    &Extents::POINT,
-                    sim::SHOT,
-                )
+        shots.beams += 1;
+        let muzzle = crate::fight_effects::gun_muzzle(guns, places, (entity.id, hand as u8))
+            .or_else(|| crate::fight_effects::gun_muzzle(guns, places, (entity.id, 0)))
+            .unwrap_or_else(|| {
+                Vec3::from_array(sim::muzzle(&p, weapons::primary(Blaster::Rifle).muzzle))
             });
-            let end = Vec3::from_array(trace.end) / UNIT;
-            if trace.fraction < 1.0 && trace.entity.is_none() {
-                shots.walls += 1;
-                shots.last_wall = Some(trace.end);
-                if mine {
-                    // A beam meets the wall as it is fired: the camera's
-                    // now (`shoot`).
-                    shots.own_wall = Some((Vec3::from_array(trace.end), None));
-                }
-                let normal = Vec3::from_array(trace.plane.normal).normalize_or(-forward);
-                out.wall(weapon.base_item, (end, normal, trace.surface.material), ms);
+        let end = match struck.and_then(|victim| victim.player) {
+            // Where the line passes the body struck, by its chest.
+            Some(victim) => {
+                let chest = Vec3::from_array(mind::chest(&victim));
+                eye + forward * (chest - eye).dot(forward).max(0.0)
             }
-            end
+            None => {
+                let far = eye + forward * weapons::HITSCAN_RANGE;
+                let states = level.states_in(snapshot);
+                let mines = if snapshot.played(entity) {
+                    snapshot.shootable_mines((level, &objects))
+                } else {
+                    Vec::new()
+                };
+                let trace = level.with_unremembered(states.as_deref(), |world| {
+                    collision::Bodies::new(world, &mines).trace(
+                        (eye * UNIT).to_array(),
+                        (far * UNIT).to_array(),
+                        &Extents::POINT,
+                        sim::SHOT,
+                    )
+                });
+                let end = Vec3::from_array(trace.end) / UNIT;
+                if trace.fraction < 1.0 && trace.entity.is_none() {
+                    shots.walls += 1;
+                    shots.last_wall = Some(trace.end);
+                    if mine {
+                        // A beam meets the wall as it is fired: the camera's
+                        // now (`shoot`).
+                        shots.own_wall = Some((Vec3::from_array(trace.end), None));
+                    }
+                    let normal = Vec3::from_array(trace.plane.normal).normalize_or(-forward);
+                    out.wall(weapon.base_item, (end, normal, trace.surface.material), ms);
+                }
+                end
+            }
+        };
+        let model = out
+            .kotor
+            .and_then(|kotor| kotor.ammo(weapon.base_item))
+            .and_then(|ammo| ammo.models[0].clone());
+        if let Some(model) = model {
+            out.tracers.push(Tracer {
+                model,
+                from: muzzle * UNIT,
+                to: end * UNIT,
+                ms: f64::from(ms),
+            });
         }
-    };
-    let model = out
-        .kotor
-        .and_then(|kotor| kotor.ammo(weapon.base_item))
-        .and_then(|ammo| ammo.models[0].clone());
-    if let Some(model) = model {
-        out.tracers.push(Tracer {
-            model,
-            from: muzzle * UNIT,
-            to: end * UNIT,
-            ms: f64::from(ms),
-        });
     }
 }
 
 /// The probes (`kjk sim probes --only "disruptor beams"`): a companion
 /// leading the party aims its beam from its crosshair line, as the sim
-/// shoots it, and not from its eye.
+/// shoots it, and not from its eye. `party` is that party and its leading
+/// companion (`sim_probes::drivers::led_party`, which the game must not
+/// depend on).
 #[cfg(feature = "probes")]
-pub fn probes() -> sim::probe::Checks {
-    let led = sim::drivers::led_party().and_then(|(snapshot, lent)| {
+pub fn probes(party: Result<(sim::Snapshot, sim::SimId), String>) -> sim::probe::Checks {
+    let led = party.and_then(|(snapshot, lent)| {
         let entity = snapshot
             .get(lent)
             .ok_or("the companion leading is not in the snapshot")?;

@@ -171,7 +171,7 @@ fn line_text(state: &EditorState, text: &fmt_odyssey::gff::LocString) -> String 
 /// entry's number.
 fn find(state: &EditorState) -> BTreeMap<(String, u32), Vec<Adder>> {
     let mut found: BTreeMap<(String, u32), Vec<Adder>> = BTreeMap::new();
-    let mut names: BTreeSet<String> = state.project_scripts.iter().cloned().collect();
+    let mut names = state.own_scripts();
     names.extend(state.drafts.keys().cloned());
     let runners = runners(state);
     for name in names {

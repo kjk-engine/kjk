@@ -49,13 +49,13 @@ impl Told {
         holds_world(&self.conversations, seat_bodies)
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         encode_told(out, &self.conversations, &self.barks, &self.tokens);
         encode_picked(out, self.picked.as_ref());
     }
 
     /// As a snapshot carries it.
-    pub(crate) fn decode(input: &mut Reader) -> Result<Told, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Told, DecodeError> {
         let mut told = Told::decode_since(
             input,
             crate::since::snapshot::REEL_NOTES,
@@ -174,6 +174,7 @@ impl Told {
                 joined,
                 party: flags & 4 != 0,
                 locked: flags & 8 != 0,
+                runs_on: flags & 16 != 0,
                 asking,
                 waits_for,
                 dealt,
@@ -248,7 +249,8 @@ pub(super) fn encode_told(
         out.u8(u8::from(c.auto)
             | u8::from(c.paused) << 1
             | u8::from(c.party) << 2
-            | u8::from(c.locked) << 3);
+            | u8::from(c.locked) << 3
+            | u8::from(c.runs_on) << 4);
         out.u8(c.marks.len() as u8);
         for (seat, nth) in &c.marks {
             out.u8(*seat);

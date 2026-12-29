@@ -570,12 +570,25 @@ pub struct SceneSwap {
     /// Monotonic session counter: increments ONLY on a true session reset
     /// (new game, save reload, menu return), NOT on ordinary module transitions.
     pub session_generation: u32,
+    /// Seamless primary-cell promotion counter (`PR 4.3a` / `M4-9` / `M4-10`):
+    /// increments when primary cell changes across an open portal seam WITHOUT
+    /// incrementing `generation`, preserving camera rig, lock-on, FX, severing,
+    /// and Classic RTwP HUD state.
+    pub cell_rev: u64,
     pub body: Option<Vec<usize>>,
     pub level: Level,
     pub scene: bool,
     /// Module archive resolver already opened off-thread by `Installer::prepare`,
     /// handed straight to `dialogue_view` to avoid main-thread archive opens.
     pub resolver: Option<Arc<vfs::resolver::Resolver>>,
+}
+
+impl SceneSwap {
+    /// Seamlessly updates `level` and bumps `cell_rev` without incrementing `generation`.
+    pub fn promote_primary_cell(&mut self, level: Level) {
+        self.level = level;
+        self.cell_rev = self.cell_rev.wrapping_add(1);
+    }
 }
 
 /// The loading screen's state, for the view that draws it
@@ -601,6 +614,40 @@ pub struct Loading {
     /// When the install started, and whether its screen (image) came.
     pub started: Option<Instant>,
     pub screen: bool,
+}
+
+impl Loading {
+    /// The loading screen of `module`, which begins to load now. `screen` is
+    /// what it shows, if that is here. `images` is how many images were set
+    /// before.
+    pub(crate) fn of_module(
+        module: String,
+        screen: Option<crate::lifecycle::LoadingScreen>,
+        images: u32,
+    ) -> Loading {
+        let mut loading = Loading {
+            active: true,
+            module,
+            images,
+            started: Some(Instant::now()),
+            ..Loading::default()
+        };
+        if let Some(screen) = screen {
+            loading.show(screen);
+        }
+        loading
+    }
+
+    /// What the screen shows is here.
+    fn show(&mut self, screen: crate::lifecycle::LoadingScreen) {
+        self.image = screen.image;
+        self.image_name = screen.name;
+        self.bar = screen.bar;
+        self.images += 1;
+        self.title = screen.title;
+        self.screen = true;
+        self.progress = self.progress.max(0.1);
+    }
 }
 
 enum Source {
@@ -1026,19 +1073,7 @@ impl Job {
             },
         );
         info!(target: "lifecycle", module = %request.module, arrival = ?request.arrival, "installing");
-        *loading = Loading {
-            active: true,
-            module: request.module.clone(),
-            title: None,
-            image: None,
-            images: loading.images,
-            image_name: None,
-            bar: None,
-            progress: 0.0,
-            committed: None,
-            started: Some(Instant::now()),
-            screen: false,
-        };
+        *loading = Loading::of_module(request.module.clone(), None, loading.images);
         Job {
             request,
             receiver: Mutex::new(receiver),
@@ -1063,13 +1098,7 @@ impl Job {
             match message {
                 Ok(JobMessage::Screen(screen, hints)) => {
                     *self.hints.lock().expect("the job hints lock") = hints;
-                    loading.image = screen.image;
-                    loading.image_name = screen.name;
-                    loading.bar = screen.bar;
-                    loading.images += 1;
-                    loading.title = screen.title;
-                    loading.screen = true;
-                    loading.progress = loading.progress.max(0.1);
+                    loading.show(*screen);
                 }
                 Ok(JobMessage::Progress(progress)) => {
                     loading.progress = loading.progress.max(progress);
@@ -1426,7 +1455,11 @@ impl Plugin for SimHostPlugin {
                         (duel, advance, save_world, autosave, script_music)
                             .chain()
                             .run_if(resource_exists::<Authority>),
-                        (crate::net_join::advance, crate::net_join::leave_ended)
+                        (
+                            crate::net_join::advance,
+                            crate::net_cells::follow,
+                            crate::net_join::leave_ended,
+                        )
                             .chain()
                             .run_if(crate::net_join::joined),
                     )
@@ -1444,12 +1477,18 @@ impl Plugin for SimHostPlugin {
                     .chain(),
             )
             .add_systems(
+                First,
+                crate::net_cells::begin_frame.run_if(crate::net_join::joined),
+            )
+            .add_systems(
                 Last,
                 (
                     (write_transcript, write_session)
                         .chain()
                         .run_if(resource_exists::<Authority>),
-                    crate::net_join::flush.run_if(crate::net_join::joined),
+                    (crate::net_join::flush, crate::net_cells::end_frame)
+                        .chain()
+                        .run_if(crate::net_join::joined),
                 ),
             )
             .add_systems(
@@ -1508,6 +1547,12 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             level.combat_modes(),
         ));
         app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));
+        app.insert_resource(crate::profile::SavedLayers(
+            view_profile
+                .as_ref()
+                .map(|loaded| loaded.saved_layers.clone())
+                .unwrap_or_else(Vec::new),
+        ));
         if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
             ui.vm.bus.clear_all_mods();
         }
@@ -1560,6 +1605,9 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             .module()
             .and_then(|module| vfs::Game::from_key(&module.game))
             .or_else(|| view_profile.as_deref().map(|loaded| loaded.profile.game));
+        // The session's game plays the session's profile from now on, or
+        // none. The other game keeps the profile of the run.
+        crate::installs::play_session(campaign, view_profile.clone());
         if let (Some(campaign), Some(mut ui)) =
             (campaign, app.get_resource_mut::<crate::ui_view::Ui>())
         {
@@ -1715,11 +1763,15 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         app.insert_resource(SceneSwap {
             generation: 0,
             session_generation: 1,
+            cell_rev: 0,
             body: None,
             level: world.level().clone(),
             scene: false,
             resolver,
         });
+        app.init_resource::<crate::presented_universe::PresentedUniverse>();
+        app.init_resource::<crate::presented_universe::ActiveLevels>();
+        app.init_resource::<crate::stream_policy::StreamPolicy>();
         app.get_resource_or_insert_with(States::default)
             .0
             .extend(states.0);
@@ -2854,6 +2906,29 @@ impl Authority {
     }
 }
 
+/// What a save records beside the world. That is the time played and the
+/// layers of the profile that the session loaded (`saves::Meta::profile_layers`).
+#[derive(bevy::ecs::system::SystemParam)]
+struct SaveRecord<'w> {
+    played: Option<Res<'w, crate::save_view::Played>>,
+    layers: Option<Res<'w, crate::profile::SavedLayers>>,
+}
+
+impl SaveRecord<'_> {
+    /// The time played now, in whole seconds. None when it is unknown.
+    fn played(&self) -> Option<u64> {
+        self.played.as_ref().and_then(|played| played.now())
+    }
+
+    /// The profile's layers. A session without a profile records none.
+    fn layers(&self) -> Vec<saves::ProfileLayerMeta> {
+        self.layers
+            .as_ref()
+            .map(|layers| layers.0.clone())
+            .unwrap_or_else(Vec::new)
+    }
+}
+
 /// A save asked for (`save_view`), made between ticks: the world as it
 /// stands and the script VM's state, written with what the screens show of
 /// it, unless KOTOR would refuse it now (`saves::refusal`, a module
@@ -2862,10 +2937,7 @@ fn save_world(
     mut authority: ResMut<Authority>,
     mut request: ResMut<crate::save_view::SaveRequest>,
     mut outcome: ResMut<crate::save_view::SaveOutcome>,
-    (made, played): (
-        Option<Res<crate::character::Made>>,
-        Option<Res<crate::save_view::Played>>,
-    ),
+    (made, record): (Option<Res<crate::character::Made>>, SaveRecord),
     showing: Option<Res<crate::movie_view::Showing>>,
     own: Option<Res<OwnSeat>>,
     settings: Option<Res<crate::settings::Settings>>,
@@ -2886,8 +2958,9 @@ fn save_world(
         Recorded {
             character,
             party: asked.party,
-            played: played.and_then(|played| played.now()),
+            played: record.played(),
             shot: asked.shot,
+            layers: record.layers(),
         },
         movie,
         seat,
@@ -2944,6 +3017,8 @@ struct Recorded {
     played: Option<u64>,
     /// The screenshot written beside the save (`save_shot`).
     shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
+    /// The profile's layers that were on (`saves::Meta::profile_layers`).
+    layers: Vec<saves::ProfileLayerMeta>,
 }
 
 /// The world saved into `slot`, named `name`, in the area called `area`,
@@ -3003,6 +3078,7 @@ fn store(
             .iter()
             .map(saves::SavedModMeta::from_record)
             .collect(),
+        profile_layers: made.layers,
         ..saves::Meta::default()
     };
     let tick = snapshot.tick;
@@ -3348,10 +3424,7 @@ fn autosave(
         Option<Res<FromSave>>,
         Commands,
     ),
-    (ui, played): (
-        Option<Res<crate::ui_view::Ui>>,
-        Option<Res<crate::save_view::Played>>,
-    ),
+    (ui, record): (Option<Res<crate::ui_view::Ui>>, SaveRecord),
 ) {
     // The newest module came from a save: the game's first, loaded from
     // the menu, or a save loaded in place.
@@ -3415,8 +3488,9 @@ fn autosave(
         Recorded {
             character,
             party,
-            played: played.and_then(|played| played.now()),
+            played: record.played(),
             shot: None,
+            layers: record.layers(),
         },
         movie,
         seat,
@@ -3941,9 +4015,8 @@ fn advance(
         match committed {
             Ok((prepared, announcement, commit_ms)) => {
                 let after = authority.world.snapshot();
-                authority
-                    .solo
-                    .installed(announcement.clone(), &after, authority.world.level());
+                let level = authority.world.level();
+                (authority.solo).installed(announcement.clone(), &after, level, was_reload);
                 if was_reload {
                     // A reload does not replay.
                     authority.record_anew(&after, &folder.0);
@@ -4025,6 +4098,7 @@ fn advance(
                 *swap = SceneSwap {
                     generation: authority.generation,
                     session_generation: authority.session_generation,
+                    cell_rev: swap.cell_rev,
                     body,
                     level: authority.world.level().clone(),
                     scene,
@@ -5028,23 +5102,18 @@ fn write_transcript_for(authority: &Authority, folder: &std::path::Path, written
         return;
     };
     let installer = &lifecycle.installer;
-    let strref = |strref| installer.text(strref);
     let names = crate::transcript::speakers(&authority.last, level);
     let mut text = String::new();
     let mut tokens = crate::transcript::tokens(&talk[..*written]);
     for line in &talk[*written..] {
         let player = sim::persona::of(&authority.last.personas, sim::Seat(0));
         for written in
-            crate::transcript::transcript(&strref, library, &names, (&mut tokens, player), line)
+            crate::transcript::transcript(installer, library, &names, (&mut tokens, player), line)
         {
             text.push_str(&written);
             text.push('\n');
         }
     }
-    // The file holds the letters the game's bytes stand for.
-    let text = installer
-        .code_page()
-        .readable(&fmt_odyssey::code_page_bytes(&text));
     *written = talk.len();
     let path = folder.join("transcript.txt");
     let appended = std::fs::OpenOptions::new()

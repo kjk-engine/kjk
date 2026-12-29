@@ -12,7 +12,6 @@ ui.workspace = true
 fmt_odyssey.workspace = true
 asset_odyssey.workspace = true
 vfs.workspace = true
-rules.workspace = true
 serde_json.workspace = true
 image.workspace = true
 

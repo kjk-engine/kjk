@@ -10,11 +10,12 @@ use sim::motion::MotionState;
 
 use super::{
     BOLT_DEPTH, BOLT_LIFE_MS, BoltStages, DEPTH, FACING_M, Laid, Posed, SIZE, UNIT,
-    blade_near_victim_root, bolt_aim, bolt_tints, burn_place, cover, first_meeting, game_to_bevy,
-    gore, head_weighted, index_list, make_room, mark_axes,
+    blade_near_victim_root, bolt_aim, bolt_tints, burn_place, cover, first_meeting, gore,
+    head_weighted, index_list, make_room, mark_axes,
 };
 use kjk_game::bolt_hits::MOST_BOLT_BURNS;
 use kjk_game::probe_kit::{Checks, check};
+use kjk_game::scene::game_to_bevy;
 
 /// The checks, for `bolt_burns` in the approved tests.
 pub fn probes() -> Checks {
@@ -101,11 +102,23 @@ fn broad_phase_game_space() -> Result<String, String> {
         victim_game + Vec3::new(10.0, 0.0, 1.0),
         victim_game + Vec3::new(11.0, 0.0, 1.0),
     ];
-    let near_ok = blade_near_victim_root(&[near_blade], victim_bevy);
-    let far_ok = !blade_near_victim_root(&[far_blade], victim_bevy);
+    let near_ok = blade_near_victim_root(&[near_blade], victim_bevy, None);
+    let far_ok = !blade_near_victim_root(&[far_blade], victim_bevy, None);
+    // S15 floating-origin invariance: shifting RenderOrigin and victim_bevy together preserves culling.
+    let shifted_origin = kjk_game::scene::RenderOrigin {
+        origin_mm: [120_000, -85_000, 14_000],
+        enabled: true,
+        ..Default::default()
+    };
+    let shifted_victim_bevy = kjk_game::scene::to_bevy_world(victim_game, Some(&shifted_origin));
+    let shifted_ok =
+        blade_near_victim_root(&[near_blade], shifted_victim_bevy, Some(&shifted_origin))
+            && !blade_near_victim_root(&[far_blade], shifted_victim_bevy, Some(&shifted_origin));
     check(
-        near_ok && far_ok,
-        format!("near blade kept {near_ok}; far blade culled {far_ok}"),
+        near_ok && far_ok && shifted_ok,
+        format!(
+            "near blade kept {near_ok}; far blade culled {far_ok}; shifted origin {shifted_ok}"
+        ),
     )
 }
 

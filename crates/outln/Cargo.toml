@@ -1,0 +1,11 @@
+[package]
+name = "outln"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The macro `outln!`, kjk's `println!` for output that another program may read."
+
+[lints]
+workspace = true

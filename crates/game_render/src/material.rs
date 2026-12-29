@@ -368,7 +368,7 @@ const LINEAR_LIGHTMAP: u32 = 1 << 24;
 /// A non-water diffuse texture carries a grayscale height bump map (`bumpmaptexture`).
 const HAS_BUMPMAP: u32 = 1 << 25;
 /// A non-water diffuse texture carries an RGB tangent-space normal map (`_n` or tangent-encoded `bumpmaptexture`).
-const HAS_NORMAL_MAP: u32 = 1 << 26;
+pub(crate) const HAS_NORMAL_MAP: u32 = 1 << 26;
 /// A companion PBR roughness/metalness/cavity texture (`<diffuse>_rm`) is bound.
 const HAS_PBR_RM: u32 = 1 << 27;
 /// A companion baked directional GI lightmap (`<lightmap>.dir.png`) is bound.
@@ -561,6 +561,7 @@ impl Plugin for OdysseyMaterialPlugin {
                 MaterialPlugin::<OdysseyMaterial>::default(),
                 crate::motion_proxy::MotionProxyPlugin,
                 crate::prepass_wait::PrepassWaitPlugin,
+                crate::prepass_material::PrepassMaterialPlugin,
             ));
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(
@@ -768,6 +769,9 @@ pub struct OdysseyMaterial {
     /// emitters: drawn after every other surface, in that order
     /// (`EMITTERS_LAST`).
     pub emitted: Option<u32>,
+    /// Drawn after the blended surfaces at its own place (`OVER_STEP`): the
+    /// dark core of a blade, over the core's own halo.
+    pub over: bool,
     /// Where a blended opaque surface (`OpaqueAlpha`) sorts among the
     /// others. A room's mesh has a rank from 0 to 1, which is the share of
     /// its texture that is not opaque. Every other model's mesh has
@@ -776,6 +780,10 @@ pub struct OdysseyMaterial {
     /// sand cut out by its alpha lies over the ground it sits on, and not
     /// the other way round (`depth_bias`).
     pub rank: f32,
+    /// A surface of a room's model. Its see-through surfaces, such as water
+    /// and glass, are drawn before every other see-through surface
+    /// (`ROOMS_SEE_THROUGH`).
+    pub of_room: bool,
     /// A motion proxy's (`motion_only`).
     pub motion_only: bool,
     /// A planar dismemberment wound cross-section cap (`wound_cap`).
@@ -1741,7 +1749,9 @@ impl OdysseyMaterial {
             culled: false,
             sided: false,
             emitted: None,
+            over: false,
             rank: 0.0,
+            of_room: false,
             motion_only: false,
             wound_cap: false,
             near_cut: false,
@@ -2445,9 +2455,21 @@ impl OdysseyMaterial {
         self
     }
 
+    /// A surface of a room's model (`of_room`), or not.
+    pub fn of_room(mut self, of_room: bool) -> OdysseyMaterial {
+        self.of_room = of_room;
+        self
+    }
+
     /// Its back faces culled (`culled`), or not.
     pub fn culled(mut self, culled: bool) -> OdysseyMaterial {
         self.culled = culled;
+        self
+    }
+
+    /// Drawn after the blended surfaces at its own place (`over`), or not.
+    pub fn over(mut self, over: bool) -> OdysseyMaterial {
+        self.over = over;
         self
     }
 
@@ -2691,6 +2713,88 @@ pub fn sort_key_probes() -> sim::probe::Checks {
             "a negative number other than -1 is used as it is",
             key(PixelFormat::Rgba8, half, "", Some(-0.5)),
             -0.5,
+        ),
+    ]
+}
+
+/// `kjk sim probes`' draw order group. It sorts surfaces as Bevy sorts the
+/// see-through ones, by the distance to the middle of their mesh and their
+/// `depth_bias`. A room is drawn before what stands in it, so a pool or a
+/// window whose middle is nearer than a blade is not drawn over the blade.
+/// The see-through surfaces of the room and those of the objects still sort
+/// among themselves by distance.
+#[cfg(feature = "probes")]
+pub fn draw_order_probes() -> sim::probe::Checks {
+    let area = AreaLight::ambient([0.5; 3]);
+    let light = Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: true,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let of = |surface: Surface| {
+        OdysseyMaterial::new(Vec4::ONE, None, None, None, surface, &light, &area)
+    };
+    let sheer = [
+        Surface::Blend,
+        Surface::BlendVertex,
+        Surface::Modulate,
+        Surface::Additive,
+        Surface::AddOne,
+        Surface::Lighten,
+    ];
+    let blade = crate::saber_capsule::CapsuleMaterial::default();
+    // How far along the draw order a surface is whose middle is `away`
+    // metres from the camera.
+    let at = |bias: f32, away: f32| bias - away;
+    let (near, far) = (1.0, 300.0);
+    let mut late = Vec::new();
+    for room in sheer {
+        let pool = of(room).of_room(true);
+        let mut over = vec![("a blade".to_owned(), blade.depth_bias())];
+        over.extend(sheer.map(|thing| (format!("{thing:?}"), of(thing).depth_bias())));
+        over.push((
+            "smoke".to_owned(),
+            of(Surface::Additive).emitted(0).depth_bias(),
+        ));
+        for (thing, bias) in over {
+            if at(pool.depth_bias(), near) >= at(bias, far) {
+                late.push(format!("the room's {room:?} over {thing}"));
+            }
+        }
+        let solid = [
+            (
+                "a creature's blended skin",
+                of(Surface::OpaqueAlpha).ranked(OBJECTS_RANK).depth_bias(),
+            ),
+            ("the grass", GRASS_AFTER_MESHES),
+        ];
+        for (thing, bias) in solid {
+            if at(bias, near) >= at(pool.depth_bias(), far) {
+                late.push(format!("{thing} over the room's {room:?}"));
+            }
+        }
+    }
+    let by_distance = |of_room: bool| {
+        let bias = |surface| of(surface).of_room(of_room).depth_bias();
+        at(bias(Surface::Blend), far) < at(bias(Surface::Additive), near)
+    };
+    vec![
+        (
+            "a room's see-through surfaces come after what is solid and before the rest",
+            sim::probe::check(late.is_empty(), format!("drawn too late: {late:?}")),
+        ),
+        (
+            "a room's see-through surfaces sort among themselves by distance",
+            sim::probe::check(by_distance(true), "the farther one is drawn first".into()),
+        ),
+        (
+            "other see-through surfaces sort among themselves by distance",
+            sim::probe::check(by_distance(false), "the farther one is drawn first".into()),
         ),
     ]
 }
@@ -3584,6 +3688,16 @@ pub const OBJECTS_RANK: f32 = 2.0;
 /// a room, whose ranks run from 0 to 1.
 pub const GRASS_AFTER_MESHES: f32 = OPAQUE_FIRST + RANK_STEP;
 
+/// `depth_bias` of a room's see-through surfaces, such as water and glass.
+/// They sort among themselves by distance, after every surface that writes
+/// depth and before every other see-through surface: a saber's blade, a bolt,
+/// a shield, smoke. KOTOR draws the whole of its rooms, then its objects, then
+/// its emitters.
+/// The middle of a room's mesh says little about which part of it is in front
+/// of an object. A pool whose middle was nearer to the camera than a blade was
+/// drawn over the blade.
+pub const ROOMS_SEE_THROUGH: f32 = OPAQUE_FIRST + (OBJECTS_RANK + 1.0) * RANK_STEP;
+
 /// `depth_bias` of an emitter's particles: nearer than anything in view,
 /// so they are drawn after the meshes, as KOTOR draws its emitters after
 /// its models; the depth the meshes wrote still hides those behind them.
@@ -3592,6 +3706,9 @@ pub const GRASS_AFTER_MESHES: f32 = OPAQUE_FIRST + RANK_STEP;
 /// two of the main menu's at one distance swapped as they were sorted, and
 /// the smoke in front of its figure came and went.
 pub const EMITTERS_LAST: f32 = 1.0e5;
+/// `depth_bias` of a surface drawn over those at its own place
+/// (`OdysseyMaterial::over`): one centimetre nearer.
+const OVER_STEP: f32 = 0.01;
 /// How far apart two ranks of emitters sort (`EMITTERS_LAST`).
 const EMITTER_STEP: f32 = 1.0e3;
 
@@ -4065,13 +4182,15 @@ pub fn blend(surface: Surface) -> Option<BlendState> {
 fn swayed(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
-) -> Result<(), SpecializedMeshPipelineError> {
+) -> Result<bool, SpecializedMeshPipelineError> {
     if kjk_game::dangly::slot_attribute(descriptor, layout)? {
         descriptor.vertex.shader = DANGLY_SHADER;
     } else if kjk_game::dangly::cloth_attribute(descriptor, layout)? {
         descriptor.vertex.shader = CLOTH_SHADER;
+    } else {
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn list_shader(key: OdysseyKey) -> Handle<Shader> {
@@ -4235,9 +4354,12 @@ impl Material for OdysseyMaterial {
     fn depth_bias(&self) -> f32 {
         match self.surface {
             Surface::OpaqueAlpha => OPAQUE_FIRST + self.rank * RANK_STEP,
+            _ if self.of_room => ROOMS_SEE_THROUGH,
             _ => self
                 .emitted
-                .map_or(0.0, |rank| EMITTERS_LAST + rank as f32 * EMITTER_STEP),
+                .map_or(if self.over { OVER_STEP } else { 0.0 }, |rank| {
+                    EMITTERS_LAST + rank as f32 * EMITTER_STEP
+                }),
         }
     }
 
@@ -4287,11 +4409,12 @@ impl Material for OdysseyMaterial {
             // What the main pass draws, from the same faces and vertices:
             // the main pass tests against this depth.
             descriptor.primitive.cull_mode = cull_mode;
-            if key.particles {
+            let vertex_reads = if key.particles {
                 descriptor.vertex.shader = list_shader(key);
+                true
             } else {
-                swayed(descriptor, layout)?;
-            }
+                swayed(descriptor, layout)?
+            };
             let write_surface_id = key.compute_shadows
                 && !key.motion_only
                 && kjk_game::detail_normals::takes_prepass_surface_id(descriptor);
@@ -4321,6 +4444,20 @@ impl Material for OdysseyMaterial {
                         kjk_game::detail_normals::prepass_surface_id_target(ColorWrites::ALL);
                 }
                 canonicalize_shader_defs(&mut fragment.shader_defs);
+            }
+            let fragment_reads = descriptor.fragment.as_ref().is_some_and(|fragment| {
+                fragment
+                    .shader_defs
+                    .iter()
+                    .any(|def| main_shader::PREPASS_MATERIAL_READS.contains(&shader_def_name(def)))
+            });
+            // `draw_without` has a draw function for Bevy's opaque prepass phase only.
+            let other_phase = mesh_key.intersects(
+                bevy::pbr::MeshPipelineKey::MAY_DISCARD
+                    | bevy::pbr::MeshPipelineKey::DEFERRED_PREPASS,
+            );
+            if !vertex_reads && !fragment_reads && !other_phase {
+                crate::prepass_material::leave_out(descriptor);
             }
             return Ok(());
         }

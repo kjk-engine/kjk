@@ -115,6 +115,17 @@ pub const fn is_soft_switch(bit: usize, name: &str) -> bool {
     true
 }
 
+/// The switches with which the depth prepass's fragment shader
+/// (`odyssey_prepass.wesl`) reads the material. The game leaves the material
+/// out of a prepass pipeline that has none of them
+/// (`game_render::prepass_material`).
+pub const PREPASS_MATERIAL_READS: [&str; 4] = [
+    "MOTION_PROXY",
+    "CUT_ZERO_ALPHA",
+    "TWO_SIDED",
+    "COMPUTE_SHADOW_RAYS",
+];
+
 /// How many spare values `lookdev.toml` may name. They are the first
 /// values of the look-dev values (`odyssey_bindings::lookdev_values`,
 /// binding 47).

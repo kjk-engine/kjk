@@ -142,16 +142,31 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
     };
     let loaded = || {
         let base = install.base().ok()?;
-        let (_, templates) = product(&store, game, "templates", &templates, false, || {
-            Ok(templates_of(base))
-        })
+        let (_, templates) = product_valid(
+            &store,
+            game,
+            "templates",
+            &templates,
+            false,
+            |bytes| sim::pack::Templates::decode(bytes).map_err(|e| format!("templates: {e}")),
+            || Ok(templates_of(base)),
+        )
         .ok()?;
         let voices = match voices {
             Some(voices_key) => {
-                match product(&store, game, "voices", &voices_key, false, || {
-                    voices_of(base)
-                }) {
-                    Ok((_, bytes)) => imported::decode_voices(&bytes),
+                match product_valid(
+                    &store,
+                    game,
+                    "voices",
+                    &voices_key,
+                    false,
+                    |bytes| {
+                        imported::decode_voices(bytes)
+                            .ok_or_else(|| "the voices do not decode".to_string())
+                    },
+                    || voices_of(base),
+                ) {
+                    Ok((_, voices)) => Some(voices),
                     Err(err) => {
                         bevy::log::warn!(
                             target: "import",
@@ -163,10 +178,7 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
             }
             None => None,
         };
-        Some(Imported {
-            templates: sim::pack::Templates::decode(&templates).ok()?,
-            voices,
-        })
+        Some(Imported { templates, voices })
     };
     let cache = match loaded() {
         Some(imported) => session::AreaCache::with_imported(Arc::new(imported)),
@@ -175,29 +187,38 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
     cache.with_bakes(session::Bakes { store, world })
 }
 
-/// The install's `name` product from the store, made and kept there first
-/// when it is missing (`Store::get_or_make`; made again with `force`):
-/// whether it was made, and its bytes.
-fn product(
+/// The install's `name` product from the store, validated by `validate`.
+/// Corrupt cached files are logged, removed, and rebuilt automatically
+/// (`Store::get_or_make_valid`).
+fn product_valid<T>(
     store: &Store,
     game: Game,
     name: &str,
     key: &Key,
     force: bool,
+    mut validate: impl FnMut(&[u8]) -> Result<T, String>,
     make: impl FnOnce() -> Result<Vec<u8>, String>,
-) -> Result<(bool, Vec<u8>), String> {
+) -> Result<(bool, T), String> {
     let kind = kind(game, name);
     if force {
         let bytes = make()?;
+        let value = validate(&bytes)?;
         store.put(&kind, key, &bytes).map_err(|e| e.to_string())?;
-        return Ok((true, bytes));
+        return Ok((true, value));
     }
-    let mut made = false;
-    let bytes = store.get_or_make(&kind, key, || {
-        made = true;
-        make()
-    })?;
-    Ok((made, bytes))
+    store.get_or_make_valid(
+        &kind,
+        key,
+        validate,
+        |path, err| {
+            bevy::log::warn!(
+                target: "import",
+                "discarding corrupt cached {name} entry {}: {err}",
+                path.display()
+            );
+        },
+        make,
+    )
 }
 
 /// Every item and creature template, encoded.
@@ -288,28 +309,46 @@ pub fn prepare(
     let base = installer.base_resolver()?;
 
     let started = Instant::now();
-    let (made, bytes) = product(&store, game, "templates", &templates_key, force, || {
-        Ok(templates_of(base))
-    })?;
-    let templates = sim::pack::Templates::decode(&bytes).map_err(|e| format!("templates: {e}"))?;
+    let mut templates_bytes = 0usize;
+    let (made, templates) = product_valid(
+        &store,
+        game,
+        "templates",
+        &templates_key,
+        force,
+        |bytes| {
+            templates_bytes = bytes.len();
+            sim::pack::Templates::decode(bytes).map_err(|e| e.to_string())
+        },
+        || Ok(templates_of(base)),
+    )?;
     say(format!(
         "templates: {} items, {} creatures, {} ({} in {:.1} s)",
         templates.items.len(),
         templates.creatures.len(),
-        megabytes(bytes.len()),
+        megabytes(templates_bytes),
         if made { "made" } else { "already there" },
         started.elapsed().as_secs_f64()
     ));
 
     let started = Instant::now();
-    let (made, bytes) = product(&store, game, "voices", &voices_key, force, || {
-        voices_of(base)
-    })?;
-    let voices = imported::decode_voices(&bytes).ok_or("the voices do not decode")?;
+    let mut voices_bytes = 0usize;
+    let (made, voices) = product_valid(
+        &store,
+        game,
+        "voices",
+        &voices_key,
+        force,
+        |bytes| {
+            voices_bytes = bytes.len();
+            imported::decode_voices(bytes).ok_or_else(|| "the voices do not decode".to_string())
+        },
+        || voices_of(base),
+    )?;
     say(format!(
         "voices: {} lines' lengths, {} ({} in {:.1} s)",
         voices.len(),
-        megabytes(bytes.len()),
+        megabytes(voices_bytes),
         if made { "made" } else { "already there" },
         started.elapsed().as_secs_f64()
     ));

@@ -18,16 +18,9 @@ use crate::input::{Seat, buttons};
 use crate::script::dialogue::Told;
 use crate::snapshot::SimId;
 
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod probes;
-
 /// Whether a conversation holds the world (S1): a party one, or one holding
 /// every seat's body (`seat_bodies`, from `seat_bodies`).
-pub(crate) fn held(talking: &Talking, seat_bodies: &[ObjectId]) -> bool {
+pub fn held(talking: &Talking, seat_bodies: &[ObjectId]) -> bool {
     talking.0.holds_world(seat_bodies)
 }
 
@@ -277,7 +270,7 @@ pub(super) fn hold(
 /// Each seat's body as the scripts' `View::seats` has it: the one it acts
 /// through (`acting_body`), from the bodies holding the seats' avatars and
 /// the companion leading (`lent`). A watching seat has none.
-pub(crate) fn seat_bodies(
+pub fn seat_bodies(
     avatars: impl IntoIterator<Item = (Seat, SimId)>,
     lent: Option<SimId>,
 ) -> Vec<ObjectId> {

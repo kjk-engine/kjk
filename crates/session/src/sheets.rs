@@ -31,6 +31,7 @@ use sim::module::{
 };
 
 use crate::items;
+use crate::sim_bounds::SimBoundsCtx;
 
 /// A tag as its data writes it, when that has capitals; empty otherwise
 /// (`ObjectData::cased_tag`).
@@ -48,6 +49,7 @@ const STAND_SAMPLES: usize = 8;
 /// read (`items::facts`) and the creature models' attacks (`attacks`).
 pub(crate) struct Tables<'a> {
     pub source: &'a dyn Source,
+    bounds: Option<SimBoundsCtx<'a>>,
     cache: asset_odyssey::tables::Tables,
     pub items: BTreeMap<String, Option<ItemFacts>>,
     attacks: BTreeMap<String, Attacks>,
@@ -67,8 +69,13 @@ struct Attacks {
 
 impl<'a> Tables<'a> {
     pub fn new(source: &'a dyn Source) -> Tables<'a> {
+        Self::with_bounds(source, None)
+    }
+
+    pub fn with_bounds(source: &'a dyn Source, bounds: Option<SimBoundsCtx<'a>>) -> Tables<'a> {
         Tables {
             source,
+            bounds,
             cache: asset_odyssey::tables::Tables::default(),
             items: BTreeMap::new(),
             attacks: BTreeMap::new(),
@@ -104,7 +111,10 @@ impl<'a> Tables<'a> {
         if let Some(known) = self.bulks.get(name) {
             return *known;
         }
-        let bulk = self.standing(name, false).map(Bulk::from);
+        let bulk = match self.bounds {
+            Some(ctx) => ctx.standing_bulk(name, || self.standing(name, false).map(Bulk::from)),
+            None => self.standing(name, false).map(Bulk::from),
+        };
         self.bulks.insert(name.to_string(), bulk);
         bulk
     }
@@ -170,37 +180,44 @@ impl<'a> Tables<'a> {
         if let Some(known) = self.attacks.get(name) {
             return *known;
         }
-        let mut chain = Vec::new();
-        let mut next = Some(name.to_string());
-        // A supermodel's supermodel, and so on (a loop stops at eight).
-        for _ in 0..8 {
-            let Some(model) = next.take() else {
-                break;
-            };
-            let Some(read) = self
-                .source
-                .read(&model, ResType::MDL)
-                .and_then(|bytes| fmt_odyssey::mdl::Model::timings(&bytes).ok())
-            else {
-                break;
-            };
-            next = read.0;
-            chain.extend(read.1);
-        }
-        let attack = ["m0a1", "g0a1"]
-            .iter()
-            .find_map(|wanted| chain.iter().find(|timing| timing.name == *wanted));
-        let seconds = attack.map_or(ROUND_MS as f32 / 2000.0, |attack| {
-            attack
-                .events
+        let compute = || {
+            let mut chain = Vec::new();
+            let mut next = Some(name.to_string());
+            // A supermodel's supermodel, and so on (a loop stops at eight).
+            for _ in 0..8 {
+                let Some(model) = next.take() else {
+                    break;
+                };
+                let Some(read) = self
+                    .source
+                    .read(&model, ResType::MDL)
+                    .and_then(|bytes| fmt_odyssey::mdl::Model::timings(&bytes).ok())
+                else {
+                    break;
+                };
+                next = read.0;
+                chain.extend(read.1);
+            }
+            let attack = ["m0a1", "g0a1"]
                 .iter()
-                .find(|(_, event)| event == "hit")
-                .map_or(attack.length / 2.0, |(at, _)| *at)
-        });
-        let attacks = Attacks {
-            hit_ms: (seconds * 1000.0).round().clamp(0.0, f32::from(u16::MAX)) as u16,
-            melee_set: chain.iter().any(|timing| timing.name == "m0a1"),
+                .find_map(|wanted| chain.iter().find(|timing| timing.name == *wanted));
+            let seconds = attack.map_or(ROUND_MS as f32 / 2000.0, |attack| {
+                attack
+                    .events
+                    .iter()
+                    .find(|(_, event)| event == "hit")
+                    .map_or(attack.length / 2.0, |(at, _)| *at)
+            });
+            (
+                (seconds * 1000.0).round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                chain.iter().any(|timing| timing.name == "m0a1"),
+            )
         };
+        let (hit_ms, melee_set) = match self.bounds {
+            Some(ctx) => ctx.attacks(name, compute),
+            None => compute(),
+        };
+        let attacks = Attacks { hit_ms, melee_set };
         self.attacks.insert(name.to_string(), attacks);
         attacks
     }
@@ -212,11 +229,18 @@ impl<'a> Tables<'a> {
         if let Some(known) = self.rigs.get(name) {
             return *known;
         }
-        let humanoid = self
-            .source
-            .read(name, ResType::MDL)
-            .and_then(|bytes| fmt_odyssey::mdl::Model::node_names(&bytes).ok())
-            .is_some_and(|names| asset_ja::rig::humanoid_names(names.iter().map(String::as_str)));
+        let compute = || {
+            self.source
+                .read(name, ResType::MDL)
+                .and_then(|bytes| fmt_odyssey::mdl::Model::node_names(&bytes).ok())
+                .is_some_and(|names| {
+                    asset_ja::rig::humanoid_names(names.iter().map(String::as_str))
+                })
+        };
+        let humanoid = match self.bounds {
+            Some(ctx) => ctx.humanoid(name, compute),
+            None => compute(),
+        };
         self.rigs.insert(name.to_string(), humanoid);
         humanoid
     }
@@ -1000,6 +1024,7 @@ pub(crate) fn placeable_template(tables: &mut Tables, template: &str) -> Option<
     let tsl = tables.tsl();
     let model = placeable_model(tables, root.int("Appearance"));
     let source = tables.source;
+    let bounds = tables.bounds;
     Some(ObjectData {
         kind: ObjectKind::Placeable,
         tag: root.resref("Tag").unwrap_or_else(String::new),
@@ -1013,11 +1038,11 @@ pub(crate) fn placeable_template(tables: &mut Tables, template: &str) -> Option<
         use_points: model
             .as_deref()
             .map_or_else(Vec::new, |model| crate::doors::use_points(source, model)),
-        transitions: model
-            .as_deref()
-            .map_or_else(Vec::new, |model| crate::doors::transitions(source, model)),
+        transitions: model.as_deref().map_or_else(Vec::new, |model| {
+            crate::doors::transitions_cached(source, model, bounds)
+        }),
         drawn: model.as_deref().map_or_else(Default::default, |model| {
-            crate::doors::drawn_boxes(source, model)
+            crate::doors::drawn_boxes_cached(source, model, bounds)
         }),
         opens: if locked { Opens::Locked } else { Opens::Never },
         // The look its `AnimationState` places it in, as KOTOR's template

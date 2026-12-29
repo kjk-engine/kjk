@@ -291,8 +291,12 @@ pub fn prepare_windows(
     render_device: Res<RenderDevice>,
     sorted_cameras: Res<crate::camera::SortedCameras>,
     mut presenter: Option<ResMut<PrimaryWindowPresenter>>,
+    latency_hooks: Option<Res<frame_gen::PrimaryWindowLatencyHooks>>,
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
+    let latency_hooks = latency_hooks
+        .as_deref()
+        .and_then(|hooks| hooks.0.as_deref());
     for (main_entity, mut window, maybe_surface_data, is_primary) in &mut windows {
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
@@ -372,7 +376,18 @@ pub fn prepare_windows(
                 );
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
+                // kjk: configuring destroys the old swapchain. The latency hooks must let go of it
+                // first and take the new one after, or they pass a destroyed swapchain to the
+                // driver, which then crashes the game.
+                let hooks = latency_hooks.filter(|_| is_primary);
+                let hooked = surface_data.surface_arc();
+                if let Some(hooks) = hooks {
+                    hooks.surface_configuring(&hooked);
+                }
                 render_device.configure_surface(surface, &surface_data.configuration);
+                if let Some(hooks) = hooks {
+                    hooks.surface_configured(&hooked);
+                }
                 let frame = match surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(surface_texture)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(surface_texture) => surface_texture,
@@ -382,6 +397,9 @@ pub fn prepare_windows(
                         warn!(
                             "Couldn't get swap chain texture after configuring. Cause: '{variant:?}'"
                         );
+                        // kjk: the next frame asks the surface again what it can do, because the
+                        // window may have another size by then.
+                        window.surface_needs_reconfigure = true;
                         continue;
                     }
                 };

@@ -71,6 +71,7 @@ use std::sync::Arc;
 
 use asset_ja::fx::{self, Rng, Spawned};
 use bevy::prelude::*;
+use bevy::tasks::AsyncComputeTaskPool;
 use collision::{Bodies, CollisionWorld as _, Contents, Extents};
 use console::DumpFacts;
 use sim::combat::specials::Special;
@@ -92,7 +93,7 @@ use kjk_game::fight_effects::{
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::quad_batch::Batch;
 use kjk_game::scene::{PrimaryScene, game_to_bevy};
-use kjk_game::script_fx::{HookVisual, HookVisuals, Place};
+use kjk_game::script_fx::{HookVisual, HookVisuals, Loaded, Place};
 use kjk_game::shots::{self, Fate, Handover, OwnBolt, OwnFire, Shot};
 use kjk_game::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use kjk_game::sound::{Cue, Cues};
@@ -537,7 +538,7 @@ fn draw(
     ),
     (rooms, mut level, doors, origin): (
         Option<Res<kjk_game::shadows::RoomSurfaces>>,
-        Local<DrawnLevel>,
+        Local<Option<Loaded<DrawnLevel>>>,
         Res<kjk_game::sim_host::PresentedDoors>,
         Option<Res<kjk_game::scene::RenderOrigin>>,
     ),
@@ -639,25 +640,33 @@ fn draw(
     // A KOTOR level's marks lie on its walls as drawn, moved there from the
     // blade's contact with the collision (none where no drawn wall is near:
     // an open doorway the collision closes); a level without drawn rooms
-    // (JA's stages) lays them on the collision's faces.
-    if rooms.as_ref().is_none_or(|rooms| rooms.is_changed()) {
-        let to_game = kjk_game::scene::game_to_bevy().inverse();
-        let triangles = rooms.iter().flat_map(|rooms| rooms.0.iter().flatten());
-        *level =
-            DrawnLevel::new(triangles.map(|surface| surface.corners.map(|p| to_game * p / UNIT)));
+    // (JA's stages) lays them on the collision's faces. Another thread sorts
+    // the walls, which takes several milliseconds.
+    if let Some(rooms) = rooms.filter(|rooms| rooms.is_changed()) {
+        let rooms = rooms.0.clone();
+        let sorted = AsyncComputeTaskPool::get().spawn(async move {
+            let to_game = kjk_game::scene::game_to_bevy().inverse();
+            let triangles = rooms.iter().flatten();
+            DrawnLevel::new(triangles.map(|surface| surface.corners.map(|p| to_game * p / UNIT)))
+        });
+        *level = Some(Loaded::Loading(sorted));
     }
-    let _span = (!cuts.0.is_empty()).then(|| bevy::log::info_span!("saber_marks.lay").entered());
-    let level = (!level.is_empty()).then_some(&*level);
-    for cut in cuts.0.drain(..) {
-        match level {
-            Some(level) => {
-                if let Some(moved) = level.onto(&cut) {
-                    drawn
-                        .saber_marks
-                        .lay(&moved, &|least, most| level.faces(least, most));
+    if !cuts.0.is_empty() {
+        let _span = bevy::log::info_span!("saber_marks.lay").entered();
+        let level = (level.as_mut())
+            .map(Loaded::wait)
+            .filter(|level| !level.is_empty());
+        for cut in cuts.0.drain(..) {
+            match level {
+                Some(level) => {
+                    if let Some(moved) = level.onto(&cut) {
+                        drawn
+                            .saber_marks
+                            .lay(&moved, &|least, most| level.faces(least, most));
+                    }
                 }
+                None => drawn.saber_marks.lay(&cut, &faces),
             }
-            None => drawn.saber_marks.lay(&cut, &faces),
         }
     }
     // Own time: where the own character is drawn, ahead of the view's.
@@ -928,35 +937,16 @@ fn draw(
         let Some(def) = current.entities.iter().find(|e| e.id == def_id) else {
             continue;
         };
-        let from_u = gun_muzzle(&guns, &places, (ex.attacker, 0))
-            .unwrap_or_else(|| Vec3::from_array(att.position) / UNIT + Vec3::new(0.0, 0.0, 42.0));
         let to_u = Vec3::from_array(def.position) / UNIT + Vec3::new(0.0, 0.0, 42.0);
-        let delta = to_u - from_u;
-        let dist_u = delta.length();
-        if dist_u < 1.0 {
+        let fallback_from_u = gun_muzzle(&guns, &places, (ex.attacker, 0))
+            .unwrap_or_else(|| Vec3::from_array(att.position) / UNIT + Vec3::new(0.0, 0.0, 42.0));
+        let dist_check = (to_u - fallback_from_u).length();
+        if dist_check < 1.0 {
             continue;
         }
-        let dist_m = dist_u * UNIT;
+        let dist_m = dist_check * UNIT;
         let flight_ms = (dist_m / 36.0 * 1000.0).clamp(60.0, 450.0);
-        let main_weapon = att.sheet.map(|s| s.main_weapon());
-        let model_and_tint = main_weapon
-            .as_ref()
-            .and_then(|w| bolt_model(kotor, w, false))
-            .or_else(|| {
-                let ammo = kotor?.ammo(12)?;
-                let model = ammo.models[0].clone()?;
-                Some((model, Vec3::new(1.0, 0.25, 0.15)))
-            });
-        let Some((model, tint)) = model_and_tint else {
-            continue;
-        };
-        let base_item = main_weapon.map_or(12, |w| w.base_item);
-        let blaster = main_weapon
-            .and_then(|w| match w.delivery {
-                Delivery::Blaster(b) => Some(b),
-                _ => None,
-            })
-            .unwrap_or(sim::combat::sheet::Blaster::Pistol);
+        let fallback_weapon = att.sheet.map(|s| s.main_weapon());
         // The swing's shots (`weapondischarge.2da`), by the shooter's body:
         // a droid's own row first, then the row every body shares.
         let look = att
@@ -967,9 +957,40 @@ fn draw(
         let quiet_carrier = carrier_heard_elsewhere(ex);
         let mut carrier = None;
         for bolt in exchange_bolts(ex, shots.as_ref(), flight_ms) {
+            let hand = shots
+                .as_ref()
+                .map_or(0, |s| s.hand(usize::from(bolt.index)));
+            let weapon = att
+                .sheet
+                .and_then(|s| s.weapons[usize::from(hand)].or(s.weapons[0]))
+                .or(fallback_weapon);
+            let model_and_tint = weapon
+                .as_ref()
+                .and_then(|w| bolt_model(kotor, w, false))
+                .or_else(|| {
+                    let ammo = kotor?.ammo(12)?;
+                    let model = ammo.models[0].clone()?;
+                    Some((model, Vec3::new(1.0, 0.25, 0.15)))
+                });
+            let Some((model, tint)) = model_and_tint else {
+                continue;
+            };
+            let base_item = weapon.map_or(12, |w| w.base_item);
+            let blaster = weapon
+                .and_then(|w| match w.delivery {
+                    Delivery::Blaster(b) => Some(b),
+                    _ => None,
+                })
+                .unwrap_or(sim::combat::sheet::Blaster::Pistol);
+            let from_u = gun_muzzle(&guns, &places, (ex.attacker, hand)).unwrap_or(fallback_from_u);
+            let delta = to_u - from_u;
+            let dist_u = delta.length();
+            if dist_u < 1.0 {
+                continue;
+            }
             let shot = Shot {
                 by: ex.attacker,
-                hand: 0,
+                hand,
                 base_item,
                 blaster,
                 special: None,
@@ -1013,14 +1034,14 @@ fn draw(
                 cues.push(cue);
             }
             if bolt.carries {
-                carrier = Some(bolt);
+                carrier = Some((bolt, from_u, model, tint));
             }
         }
         // A deflected bolt leaves the target's lightsaber as the carrier bolt
         // arrives: a reflected shot flies straight back into the shooter's
         // chest (matching the delayed reflected impact), while a harmless
         // deflection ricochets off at a sideways/upward angle.
-        let Some(carrier) = carrier else {
+        let Some((carrier, from_u, model, tint)) = carrier else {
             continue;
         };
         let (hit_ms, travel_ms) = (carrier.until, carrier.until - carrier.fired);

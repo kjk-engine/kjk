@@ -19,6 +19,7 @@ mod gun_binds;
 mod hitmarker;
 mod hud;
 mod interaction_reticle;
+mod item_stamp;
 mod layout_files;
 mod lobby;
 mod map_page;
@@ -385,6 +386,10 @@ pub fn all() -> Vec<Check> {
     checks.extend(hud::action_label_spot());
     checks.extend(wheel::all());
     checks.extend(menus::inventory_uses_items());
+    checks.extend(menus::inventory_describes_rows());
+    checks.extend(menus::equip_describes_rows());
+    checks.extend(menus::pages_without_a_member());
+    checks.extend(item_stamp::all());
     checks.extend(menus::bar_setup());
     checks
 }

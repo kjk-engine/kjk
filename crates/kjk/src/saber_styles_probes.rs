@@ -6,7 +6,7 @@
 //! points on each block.
 //!
 //! The group runs the sim's checks of mod styles first
-//! (`sim::trace::style_probes`). Those duels need no game data. The checks
+//! (`::sim_probes::trace::style_probes`). Those duels need no game data. The checks
 //! that follow load the mod as a `mod_folder` layer over the clean KOTOR 2
 //! install, with the install's `override` folder and the Workshop left
 //! out, at a guard in Telos station's residential module (`202tel`). They
@@ -29,7 +29,7 @@ use vfs::Discovery;
 
 use crate::cli_mod::{OutputFormat, exec_check};
 use crate::sample_mods::{
-    SAMPLES, Scratch, copy_dir, saved_and_loaded, scratch, stepped, world, write_files,
+    Scratch, copy_dir, samples, saved_and_loaded, scratch, stepped, world, write_files,
 };
 use crate::scenes::{Stage, seat0};
 
@@ -58,7 +58,7 @@ const CASES: [(&str, Case); 5] = [
 ];
 
 pub fn probes() -> Checks {
-    let mut checks = sim::trace::style_probes::probes();
+    let mut checks = ::sim_probes::trace::style_probes::probes();
     let data = open();
     checks.extend(CASES.iter().map(|&(name, case)| {
         let result = match &data {
@@ -73,7 +73,7 @@ pub fn probes() -> Checks {
 
 /// The sample mod's folder in the repository.
 fn mod_dir() -> PathBuf {
-    Path::new(SAMPLES).join("form-zero")
+    samples().join("form-zero")
 }
 
 /// The stage of `202tel` with the mod folder `folder`.

@@ -41,7 +41,9 @@ use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::{GpuLight, LIGHT_COMBAT, fight_kind};
 use crate::model_spawn::Batch;
-use crate::scene::{PrimaryScene, SceneRoot, game_to_bevy};
+use crate::scene::{
+    PrimaryScene, RenderOrigin, SceneRoot, game_to_bevy, to_bevy_world, to_game_world,
+};
 use crate::script_fx::Loaded;
 use crate::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use crate::transforms::Transforms;
@@ -169,14 +171,14 @@ pub struct Pulse {
 
 impl Pulse {
     /// Its light `now` (the view's ms), none before it starts or once out.
-    fn light(&self, now: f64) -> Option<GpuLight> {
+    fn light(&self, now: f64, origin: Option<&RenderOrigin>) -> Option<GpuLight> {
         let t = (now - self.ms) / self.lasts;
         if !(0.0..1.0).contains(&t) {
             return None;
         }
         let left = (1.0 - t as f32).powi(2);
         Some(GpuLight {
-            position_radius: (game_to_bevy() * self.at).extend(self.radius),
+            position_radius: to_bevy_world(self.at, origin).extend(self.radius),
             color_multiplier: self.colour.extend(self.strength * left),
             kind: fight_kind(false),
             ..Default::default()
@@ -279,6 +281,8 @@ pub struct BlasterView {
     rows: Option<Loaded<BTreeMap<u16, String>>>,
     models: BTreeMap<String, Loaded<Option<Arc<Read>>>>,
     pools: BTreeMap<String, Vec<Pooled>>,
+    /// Whether the next frames make more copies (`ActiveScenes::slice`).
+    pub(crate) is_making: bool,
     live: Vec<Live>,
     /// The pulses still lit.
     pulses: Vec<Pulse>,
@@ -298,6 +302,7 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
         rows: None,
         models: BTreeMap::new(),
         pools: BTreeMap::new(),
+        is_making: false,
         live: Vec::new(),
         pulses: Vec::new(),
         next: 0,
@@ -470,8 +475,10 @@ fn spawn_with(
         // Their copies went with the old scene.
         view.generation = swap.generation;
         view.rows = None;
-        view.models.clear();
-        view.pools.clear();
+        let models = std::mem::take(&mut view.models);
+        let pools = std::mem::take(&mut view.pools);
+        // Their pictures and meshes take milliseconds to drop.
+        crate::stream_loader::drop_off_thread((models, pools));
         view.live.clear();
         view.pulses.clear();
         view.drawn_ms = None;
@@ -514,9 +521,11 @@ fn spawn_with(
     let Some(root) = roots.iter().next() else {
         return;
     };
-    let Some(scene) = primary.get() else {
+    let Some((scenes, scene)) = primary.scenes().zip(primary.get()) else {
         return;
     };
+    let mut slice = scenes.slice();
+    view.is_making = false;
     for (name, model) in &mut view.models {
         let Some(Some(read)) = model.poll() else {
             continue;
@@ -526,6 +535,10 @@ fn spawn_with(
         let more = SPARE.saturating_sub(idle).min(COPIES - copies.len());
         if more == 0 {
             continue;
+        }
+        if !slice.has_room() {
+            view.is_making = true;
+            break;
         }
         let mut spawning = Spawning {
             spawner: models.spawner(
@@ -545,6 +558,7 @@ fn spawn_with(
             spawned: spawning.spawn(read.model.copy(), true),
             shows: None,
         }));
+        slice.end_part();
     }
 }
 
@@ -644,7 +658,10 @@ fn draw<H: crate::model_spawn::RenderHub>(
     posing: ParamSet<(Query<&mut Transform>, Drawing)>,
     mut looks: StaticSystemParam<H::Looks>,
     lights_facts: (ResMut<ShotLights>, ResMut<console::DumpFacts>),
-    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    lighting_origin: (
+        Option<Res<crate::rolloff::LightingMode>>,
+        Option<Res<RenderOrigin>>,
+    ),
 ) {
     let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
     draw_with(
@@ -656,7 +673,7 @@ fn draw<H: crate::model_spawn::RenderHub>(
         posing,
         looks,
         lights_facts,
-        lighting,
+        lighting_origin,
     )
 }
 
@@ -670,7 +687,10 @@ fn draw_with(
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
     looks: &mut dyn crate::model_fx::FxLooks,
     (mut lights, mut facts): (ResMut<ShotLights>, ResMut<console::DumpFacts>),
-    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    (lighting, origin): (
+        Option<Res<crate::rolloff::LightingMode>>,
+        Option<Res<RenderOrigin>>,
+    ),
 ) {
     let view = &mut *view;
     let shots = std::mem::take(&mut *shots);
@@ -744,12 +764,12 @@ fn draw_with(
             .map_or(FLASH_MS, |clip| f64::from(clip.length) * 1000.0),
         _ => FLASH_MS,
     };
-    let to_game = game_to_bevy().inverse();
+    let origin_ref = origin.as_deref();
     let muzzle = |by: SimId, hand: u8| {
         let guns = guns.0.get(&by)?;
         let (root, muzzle) = guns[usize::from(hand.min(1))].or(guns[0])?;
         let place = places.get(root).ok()?;
-        Some(to_game * place.transform_point(muzzle))
+        Some(to_game_world(place.transform_point(muzzle), origin_ref))
     };
     let mut shown: Vec<Shown> = shots
         .bolts
@@ -814,7 +834,7 @@ fn draw_with(
     let mut lit: Vec<GpuLight> = view
         .pulses
         .iter()
-        .filter_map(|pulse| pulse.light(now))
+        .filter_map(|pulse| pulse.light(now, origin_ref))
         .collect();
     lit.extend(shots.steady);
     for live in view.live.iter().filter(|live| live.since <= now) {
@@ -838,7 +858,7 @@ fn draw_with(
                 let fading = 1.0 - (now - live.since) / GLOW_MS;
                 if glow > 0.0 && fading > 0.0 {
                     lit.push(GpuLight {
-                        position_radius: (game_to_bevy() * at).extend(GLOW_RADIUS),
+                        position_radius: to_bevy_world(at, origin_ref).extend(GLOW_RADIUS),
                         color_multiplier: tint.extend(glow * fading as f32),
                         // Ambient: at the muzzle, it would only graze the gun.
                         kind: fight_kind(true),
@@ -1001,6 +1021,7 @@ fn draw_with(
                 copy,
                 (at, white_as, line),
                 ((now - since) / 1000.0) as f32,
+                origin_ref,
             ));
         }
     }
@@ -1054,6 +1075,7 @@ fn light(
     copy: &Spawned,
     (at, white_as, line): (Vec3, Vec3, Option<Line>),
     seconds: f32,
+    origin: Option<&RenderOrigin>,
 ) -> Option<GpuLight> {
     let ir = &copy.model.placed.ir;
     let light = ir.lights.first()?;
@@ -1069,7 +1091,7 @@ fn light(
         (middle, line.way, (line.ahead + line.back) / 2.0)
     });
     Some(GpuLight {
-        position_radius: (game_to_bevy() * centre).extend(light.radius),
+        position_radius: to_bevy_world(centre, origin).extend(light.radius),
         color_multiplier: colour.extend(light.multiplier),
         kind: UVec4::new(
             u32::from(light.ambient_only),

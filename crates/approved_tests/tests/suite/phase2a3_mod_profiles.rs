@@ -1156,7 +1156,8 @@ fn mod_build_works_outside_the_repository() {
         &vendored_id,
     )
     .expect("the vendored mod rule");
-    let checked = kjk::cli_mod_wasm::checked(&manifest, &vendored_mod, &book)
+    let always = &kjk::cli_mod_wasm::always;
+    let checked = kjk::cli_mod_wasm::checked(&manifest, &vendored_mod, &book, always)
         .expect("wasm validation passes on the external vendored mod");
     assert_eq!(
         checked,

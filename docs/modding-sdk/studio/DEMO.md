@@ -1,12 +1,12 @@
 # kjk Studio End-to-End Demo
 
-This walkthrough exercises the full kjk Studio loop — opening a level, editing it, saving directly into a standard `engine_api = "0.4"` mod folder, test-playing with an ephemeral `--profile` and isolated test saves, packing into a `.kjkmod` archive, and verifying the package.
+This walkthrough exercises the full kjk Studio loop — opening a level, editing it, saving directly into a standard `engine_api = "0.4"` mod folder, checking it, and test-playing with an ephemeral `--profile` and isolated test saves.
 
 All commands below use `--headless` so the walkthrough runs cleanly on CI runners and remote terminals as well as interactively (omit `--headless` and `--cmds` to use the Studio window).
 
 ## 1. Short Demo — Proving Ground (no game install required)
 
-The built-in `course` proving ground runs without a KOTOR 1 or KOTOR 2 install. The `.github/workflows/studio.yml` workflow executes these exact steps on Linux and Windows.
+The built-in `course` proving ground runs without a KOTOR or KOTOR II install. The `.github/workflows/studio.yml` workflow executes these steps on Linux and Windows.
 
 Build both binaries:
 
@@ -27,12 +27,10 @@ MOD="$WORK/demo-course"
   --cmds "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; quit"
 ```
 
-Verify the saved mod folder contains `mod.toml` and `areas/course.toml`, validate it with `kjk mod check`, pack it into a `.kjkmod` archive, and verify the archive:
+Verify the saved mod folder contains `mod.toml` and `areas/course.toml`, and check it with `kjk mod check`:
 
 ```bash
 ./target/release/kjk mod check "$MOD"
-./target/release/kjk mod pack "$MOD" --out "$WORK/demo-course.kjkmod"
-./target/release/kjk mod verify "$WORK/demo-course.kjkmod"
 ```
 
 Launch a headless test-play session using an ephemeral `--profile` and isolated test-save folder under `studio/test-saves/<mod-id>`:
@@ -54,9 +52,9 @@ KJK_SAVES="$KJK_HOME/studio/test-saves/demo-course" \
   ./target/release/kjk --profile="$PROFILE" play --stage=course --headless --cmds "wait 30f; quit"
 ```
 
-## 2. Full Demo — Ebon Hawk (`ebo_m12aa`, requires a KOTOR 1 install)
+## 2. Full Demo — Ebon Hawk (`ebo_m12aa`, requires a KOTOR install)
 
-With KOTOR 1 installed (auto-discovered or via `KJK_KOTOR1`):
+With KOTOR installed (auto-discovered or via `KJK_KOTOR1`):
 
 1. **Open, edit, and save** `ebo_m12aa` into a mod folder:
 
@@ -73,7 +71,7 @@ MOD="$WORK/ebon-hawk-demo"
 
 `$KJK_HOME/logs/<run>/studio_dump.json` (or `kjk-artifacts/runs/<run>/studio_dump.json` in `probes` builds) records the saved project, box, and light under `facts.editor`.
 
-2. **Test-play headless** through an ephemeral `--profile` with isolated test saves (`KJK_SAVES`), never writing into the KOTOR 1 install:
+2. **Test-play headless** through an ephemeral `--profile` with isolated test saves (`KJK_SAVES`), never writing into the KOTOR install:
 
 ```bash
 PROFILE="$WORK/ebon-hawk-profile.toml"
@@ -93,12 +91,8 @@ KJK_SAVES="$KJK_HOME/studio/test-saves/ebon-hawk-demo" \
   --cmds "wait 30f; dump play_dump; quit"
 ```
 
-3. **Check, pack, and verify** the `.kjkmod` release archive:
+3. **Check the mod.** The mod folder is finished after this:
 
 ```bash
 ./target/release/kjk mod check "$MOD"
-./target/release/kjk mod pack "$MOD" --out "$WORK/ebon-hawk-demo.kjkmod"
-./target/release/kjk mod verify "$WORK/ebon-hawk-demo.kjkmod"
 ```
-
-The `.kjkmod` archive automatically excludes `.kjk-studio/` workspace metadata and passes `kjk mod verify` cleanly.

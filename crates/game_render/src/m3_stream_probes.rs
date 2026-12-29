@@ -38,7 +38,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use asset_odyssey::model::{DanglyIr, IDENTITY, MeshIr, ModelIr, NodeIr};
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
@@ -81,13 +81,14 @@ use crate::atmosphere::{LightBeam, SteamPuff, TrafficStreak};
 use crate::cell_streamer::CellTeardownQueue;
 use crate::fog_grid::FogGridArea;
 use crate::material::OdysseyMaterial;
+use crate::parted_spawn::{SpawnJobs, WAITS_FOR_ROOM, place_parts};
 use crate::rain::{MapParams, RAIN_MAP_PARAMS, RainExposure, RainMapParams, update_rain_map};
 use crate::ray_structures::{
     DeadRaySlots, PrimaryRaySlot, SlotOrigins, probe_gather_rooms_slot_isolation,
 };
 use crate::spawn::{
     ActiveWaterSdfParams, AnimatedMaterials, SceneTextures, add_spawn_systems,
-    forget_scene_textures, init_streaming_resources,
+    forget_scene_textures, init_streaming_resources, spawn_cells,
 };
 use crate::volumetrics::FittedVolumeLights;
 
@@ -356,6 +357,65 @@ fn build_m3_spawn_app(gpu_class: GpuStreamingClass, policy: TeardownPolicy) -> A
     app
 }
 
+/// How a hidden cell gets its entities.
+#[derive(Clone, Copy)]
+enum Spawns {
+    AtOnce,
+    /// Over many frames (`parted_spawn`).
+    InParts,
+}
+
+impl Spawns {
+    fn app(self) -> App {
+        let mut app = build_m3_spawn_app(discrete_8g_class(), TeardownPolicy::Immediate);
+        if matches!(self, Spawns::InParts) {
+            app.init_resource::<SpawnJobs>()
+                .add_systems(Update, place_parts.before(spawn_cells));
+        }
+        app
+    }
+
+    /// Mounts `scene` hidden beside the cell that is shown.
+    fn begin(app: &mut App, key: Option<CellKey>, scene: Box<LoadedScene>) -> RenderCell {
+        app.world_mut()
+            .resource_scope(|world, mut alloc: Mut<StreamSlotAllocator>| {
+                let mut scenes = world.resource_mut::<ActiveScenes>();
+                let cell = scenes.allocate_cell(Some(&mut alloc));
+                scenes.mount_hidden(cell, key, scene, [144_000, 0, 0]);
+                cell
+            })
+    }
+
+    /// Mounts `scene` hidden beside the cell that is shown, and runs frames until
+    /// it has all its entities. `check` sees the world after each frame. Returns
+    /// the cell and the number of frames.
+    fn mount(
+        self,
+        app: &mut App,
+        key: Option<CellKey>,
+        scene: Box<LoadedScene>,
+        mut check: impl FnMut(&mut World) -> Result<(), String>,
+    ) -> Result<(RenderCell, u32), String> {
+        let cell = Spawns::begin(app, key, scene);
+        let most_frames = match self {
+            Spawns::AtOnce => 1,
+            Spawns::InParts => 60_000,
+        };
+        for frame in 1..=most_frames {
+            app.update();
+            check(app.world_mut())?;
+            if app.world().resource::<ActiveScenes>().is_hidden(cell) {
+                return Ok((cell, frame));
+            }
+            // Another thread makes the cell.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(format!(
+            "the hidden cell has no entities after {most_frames} frames"
+        ))
+    }
+}
+
 fn open_k1_installer() -> Result<Option<Installer>, String> {
     let discovery = vfs::discover(|k| std::env::var(k).ok());
     let anims = Arc::new(sim::motion::AnimTable::stand_in());
@@ -381,6 +441,7 @@ fn dummy_scene_swap(
     SceneSwap {
         generation,
         session_generation,
+        cell_rev: 0,
         body: None,
         level: sim::Level::arena(),
         scene: true,
@@ -905,8 +966,8 @@ fn spike_m3_4_teardown_queue_budgets_dead_slots_and_deferred_ledger() -> Result<
 // ---------------------------------------------------------------------------
 // M3-5: 15+ Area-Global Isolation When Mounting Cell B Hidden Beside Cell A
 // ---------------------------------------------------------------------------
-fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> {
-    let mut app = build_m3_spawn_app(discrete_8g_class(), TeardownPolicy::Immediate);
+fn spike_m3_5_area_global_isolation_on_hidden_mount(spawns: Spawns) -> Result<String, String> {
+    let mut app = spawns.app();
     app.world_mut().spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection::default()),
@@ -992,26 +1053,15 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
     let before = snap(app.world_mut());
 
     // Mount Cell B hidden at `origin_mm = [144_000, 0, 0]` (`+144 m` on X).
-    let cell_b = {
-        let mut alloc = app
-            .world_mut()
-            .remove_resource::<StreamSlotAllocator>()
-            .unwrap();
-        let mut scenes = app.world_mut().remove_resource::<ActiveScenes>().unwrap();
-        let b = scenes.allocate_cell(Some(&mut alloc));
-        scenes.mount_hidden(b, None, Box::new(scene_b), [144_000, 0, 0]);
-        app.world_mut().insert_resource(alloc);
-        app.world_mut().insert_resource(scenes);
-        b
-    };
-    app.update();
-
-    let after_hidden = snap(app.world_mut());
-    if before != after_hidden {
-        return Err(format!(
+    let (cell_b, _) = spawns.mount(&mut app, None, Box::new(scene_b), |world| {
+        let after_hidden = snap(world);
+        if before == after_hidden {
+            return Ok(());
+        }
+        Err(format!(
             "B4 violation: mounting Cell B hidden mutated Cell A area globals!\nbefore={before:?}\nafter={after_hidden:?}"
-        ));
-    }
+        ))
+    })?;
 
     // Verify `H4`: `forget_scene_textures` MUST NOT strip hidden Cell B's pixels
     // or clear Cell B's `SceneTextures` entry while Cell B is `ResidentHidden`.
@@ -1114,7 +1164,21 @@ fn spike_m3_5_area_global_isolation_on_hidden_mount() -> Result<String, String> 
         );
     }
 
-    Ok("All 13+ area-global snapshots 100% unchanged on hidden Cell B mount; promote_primary cleanly swapped SceneRoot/DormantCell/globals".into())
+    // Cell A stayed, hidden. When the player comes back, the area has the same
+    // globals as before, except for the count of the changes.
+    app.world_mut()
+        .resource_mut::<ActiveScenes>()
+        .promote_primary(cell_a, None, true, false);
+    app.update();
+    let mut after_return = snap(app.world_mut());
+    let rev = std::mem::replace(&mut after_return.rev, before.rev);
+    if rev <= after_promote.rev || after_return != before {
+        return Err(format!(
+            "Cell A came back with other area globals!\nbefore={before:?}\nafter={after_return:?}, rev {rev}"
+        ));
+    }
+
+    Ok("All 13+ area-global snapshots 100% unchanged on hidden Cell B mount; promote_primary cleanly swapped SceneRoot/DormantCell/globals, there and back".into())
 }
 
 // ---------------------------------------------------------------------------
@@ -1702,7 +1766,9 @@ fn spike_m3_9_rt_cell_local_blas_and_positive_control() -> Result<String, String
 // ---------------------------------------------------------------------------
 // M3-10: Real KOTOR 1 Dual-Cell Mount (end_m01aa + end_m01ab Hidden -> Promoted)
 // ---------------------------------------------------------------------------
-fn spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity() -> Result<String, String> {
+fn spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity(
+    spawns: Spawns,
+) -> Result<String, String> {
     let _guard = StaticGuard::capture();
     let Some(installer) = open_k1_installer()? else {
         return Ok(not_installed(Game::Kotor1));
@@ -1727,7 +1793,7 @@ fn spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity() -> Result<String, S
         .scene
         .ok_or("end_m01ab cold missing scene")?;
 
-    let mut app = build_m3_spawn_app(discrete_8g_class(), TeardownPolicy::Immediate);
+    let mut app = spawns.app();
     let cell_a = set_primary_scene_world(app.world_mut(), Box::new(scene_a));
     app.update();
 
@@ -1736,24 +1802,8 @@ fn spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity() -> Result<String, S
     let a_rev_before = app.world().resource::<PrimarySceneRev>().0;
 
     // Mount `end_m01ab` hidden beside `end_m01aa`.
-    let cell_b = {
-        let mut alloc = app
-            .world_mut()
-            .remove_resource::<StreamSlotAllocator>()
-            .unwrap();
-        let mut scenes = app.world_mut().remove_resource::<ActiveScenes>().unwrap();
-        let b = scenes.allocate_cell(Some(&mut alloc));
-        scenes.mount_hidden(
-            b,
-            Some(CellKey::module(Game::Kotor1, "end_m01ab")),
-            Box::new(scene_b),
-            [144_000, 0, 0],
-        );
-        app.world_mut().insert_resource(alloc);
-        app.world_mut().insert_resource(scenes);
-        b
-    };
-    app.update();
+    let key = Some(CellKey::module(Game::Kotor1, "end_m01ab"));
+    let (cell_b, frames) = spawns.mount(&mut app, key, Box::new(scene_b), |_| Ok(()))?;
 
     let live_hits = app.world().resource::<AssetTexturePool>().live_hits;
     if live_hits == 0 {
@@ -1781,50 +1831,25 @@ fn spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity() -> Result<String, S
     if a_left != 0 {
         return Err(format!("M3-10: evicted end_m01aa left {a_left} entities!"));
     }
-    let promoted_facts = app
-        .world()
-        .resource::<DumpFacts>()
-        .0
-        .get("scene")
-        .cloned()
-        .ok_or("promoted end_m01ab scene facts missing")?;
-    let promoted_lights = app.world().resource::<SceneLights>().all.len();
-    let promoted_ents = app
-        .world_mut()
-        .query_filtered::<Entity, With<SceneEntity>>()
-        .iter(app.world())
-        .count();
-    let promoted_digests = collect_material_texture_digests(&mut app);
+    let promoted = ShownScene::of(&mut app)?;
 
     // Cold single-cell spawn of `end_m01ab` for parity comparison.
     let mut cold = build_m3_spawn_app(discrete_8g_class(), TeardownPolicy::Immediate);
     cold.world_mut().insert_resource(KeepSceneTexturePixels);
     set_primary_scene_world(cold.world_mut(), Box::new(scene_b_cold));
     cold.update();
-    let cold_facts = cold
-        .world()
-        .resource::<DumpFacts>()
-        .0
-        .get("scene")
-        .cloned()
-        .ok_or("cold end_m01ab scene facts missing")?;
-    let cold_lights = cold.world().resource::<SceneLights>().all.len();
-    let cold_ents = cold
-        .world_mut()
-        .query_filtered::<Entity, With<SceneEntity>>()
-        .iter(cold.world())
-        .count();
-    let cold_digests = collect_material_texture_digests(&mut cold);
-
-    if promoted_facts != cold_facts
-        || promoted_lights != cold_lights
-        || promoted_ents != cold_ents
-        || promoted_digests != cold_digests
-    {
+    let cold = ShownScene::of(&mut cold)?;
+    if promoted != cold {
+        let differ = promoted.tree.iter().zip(&cold.tree).find(|(a, b)| a != b);
         return Err(format!(
-            "M3-10 parity mismatch (promoted vs cold): lights={promoted_lights}/{cold_lights}, ents={promoted_ents}/{cold_ents}, digests={}/{}",
-            promoted_digests.len(),
-            cold_digests.len()
+            "M3-10 parity mismatch (promoted vs cold): facts equal={}, lights={}/{}, ents={}/{}, digests={}/{}, first other entity {differ:?}",
+            promoted.facts == cold.facts,
+            promoted.lights,
+            cold.lights,
+            promoted.tree.len(),
+            cold.tree.len(),
+            promoted.digests.len(),
+            cold.digests.len()
         ));
     }
     if upload_fallback_count() != 0 {
@@ -1835,9 +1860,54 @@ fn spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity() -> Result<String, S
     }
 
     Ok(format!(
-        "K1 end_m01aa + hidden end_m01ab -> promoted: live_hits={live_hits}, 100% parity vs cold ({} mats, {cold_lights} lights, {cold_ents} ents), fallbacks=0",
-        cold_digests.len()
+        "K1 end_m01aa + hidden end_m01ab ({frames} frames) -> promoted: live_hits={live_hits}, 100% parity vs cold ({} mats, {} lights, {} ents), fallbacks=0",
+        cold.digests.len(),
+        cold.lights,
+        cold.tree.len()
     ))
+}
+
+/// What the world has of the cell that is shown.
+#[derive(PartialEq)]
+struct ShownScene {
+    facts: serde_json::Value,
+    lights: usize,
+    /// Its entities in the order of the tree, each with its depth, its name, its
+    /// place and the corners of its mesh. The root's place is that of the cell.
+    tree: Vec<String>,
+    digests: Vec<u64>,
+}
+
+impl ShownScene {
+    fn of(app: &mut App) -> Result<ShownScene, String> {
+        let digests = collect_material_texture_digests(app);
+        let world = app.world();
+        let facts = world.resource::<DumpFacts>().0.get("scene").cloned();
+        let scenes = world.resource::<ActiveScenes>();
+        let root = scenes.primary_cell().and_then(|cell| scenes.root_of(cell));
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut tree = Vec::new();
+        let mut next = vec![(root.ok_or("the shown cell has no root")?, 0)];
+        while let Some((entity, depth)) = next.pop() {
+            let entity = world.entity(entity);
+            let place = entity.get::<Transform>().filter(|_| depth > 0);
+            let mesh = entity.get::<Mesh3d>().and_then(|mesh| meshes.get(&mesh.0));
+            tree.push(format!(
+                "{depth} {:?} {place:?} {:?} dormant: {}",
+                entity.get::<Name>(),
+                mesh.map(Mesh::count_vertices),
+                entity.contains::<DormantCell>()
+            ));
+            let children = entity.get::<Children>().into_iter().flatten().rev();
+            next.extend(children.map(|child| (*child, depth + 1)));
+        }
+        Ok(ShownScene {
+            facts: facts.ok_or("the shown cell has no facts")?,
+            lights: world.resource::<SceneLights>().all.len(),
+            tree,
+            digests,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2193,6 +2263,7 @@ fn spike_m3_15_potato_cap_sim_only_and_dormant_picking() -> Result<String, Strin
         .world()
         .resource::<ActiveScenes>()
         .can_admit_hidden(potato.max_resident_render_cells)
+        .map_err(|e| e.to_string())?
     {
         return Err(
             "M5: Potato (max_resident_render_cells=1) admitted a second hidden cell!".into(),
@@ -2202,6 +2273,7 @@ fn spike_m3_15_potato_cap_sim_only_and_dormant_picking() -> Result<String, Strin
         .world()
         .resource::<ActiveScenes>()
         .can_admit_hidden(standard.max_resident_render_cells)
+        .map_err(|e| e.to_string())?
     {
         return Err("Standard (max_resident_render_cells=2) refused a second hidden cell!".into());
     }
@@ -2525,13 +2597,210 @@ fn spike_m3_17_seam1_render_origin_frame_epoch_and_cell_root_xform() -> Result<S
         )),
         [0, 0, 0],
     );
-    if !scenes.can_admit_hidden_with_draining(2, 0) || scenes.can_admit_hidden_with_draining(2, 1) {
+    let admits = [0, 1].map(|draining| scenes.can_admit_hidden_with_draining(2, draining));
+    if admits != [Ok(true), Ok(false)] {
         return Err("S3 M5 violation: can_admit_hidden_with_draining ignored draining cell".into());
     }
 
     Ok(format!(
         "Seam 1 verified: B1 game_to_bevy bit-identity, H1 rotated CellRootXform+SlotOrigins round-trip, H2 reset() monotonic gen={gen_after} epoch={epoch_after} zero stale cam shift, H3 FlatFrames disjoint=None, M5 draining cap"
     ))
+}
+
+// ---------------------------------------------------------------------------
+// M3-18: Video Memory Runs Short Beside a Hidden Cell
+// ---------------------------------------------------------------------------
+
+/// When video memory runs short in the life of a hidden cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Short {
+    /// Before the first of its parts is in the world.
+    Before,
+    /// With some of its parts in the world.
+    Between,
+    /// When it has all its entities.
+    After,
+    /// After the player was in it and left it.
+    Left,
+}
+
+/// Six rooms with 300 placeables each. They count as rooms with a floor, so rays
+/// can meet them.
+fn furnished_scene(name: &str) -> Box<LoadedScene> {
+    let (texture, fog) = (format!("{name}_tex"), [0.1, 0.2, 0.3]);
+    let mut scene = make_synthetic_scene(name, &texture, [90, 90, 90, 255], 6, 300, fog);
+    for room in &mut scene.rooms {
+        room.floor_error = Some("a test has no walkmesh".into());
+    }
+    Box::new(scene)
+}
+
+/// Video memory runs short beside a hidden cell and stays short. The cell goes
+/// after a few frames with all its entities, whatever it had so far. Its scene
+/// comes back, so that it can be spawned again, unless it was shown before. The
+/// loose things of the shown scene stay.
+fn spike_m3_18_a_hidden_cell_goes_when_memory_is_short() -> Result<String, String> {
+    use kjk_game::video_memory;
+    let use_mib = |used: u64| {
+        video_memory::set_test_used(used * MIB);
+        video_memory::track(None, None);
+    };
+    let members = |app: &mut App, cell: RenderCell| {
+        let world = app.world_mut();
+        let mut all = world.query::<&CellMember>();
+        all.iter(world).filter(|member| member.0 == cell).count()
+    };
+    let cases = [
+        (Spawns::AtOnce, Short::Before),
+        (Spawns::InParts, Short::Before),
+        (Spawns::InParts, Short::Between),
+        (Spawns::AtOnce, Short::After),
+        (Spawns::InParts, Short::After),
+        (Spawns::AtOnce, Short::Left),
+    ];
+    let mut said = Vec::new();
+    for (spawns, when) in cases {
+        let _budget = video_memory::install_test_budget(2048 * MIB, false);
+        use_mib(1000);
+        let mut app = spawns.app();
+        app.init_resource::<crate::vram_pressure::ReducedTextures>()
+            .init_resource::<crate::vram_pressure::ReducedKeys>()
+            .add_systems(
+                Update,
+                crate::vram_pressure::enforce_vram_pressure.before(spawn_cells),
+            );
+        let first = set_primary_scene_world(app.world_mut(), furnished_scene("first"));
+        app.update();
+        let cell = match when {
+            Short::Before => {
+                use_mib(1700);
+                Spawns::begin(&mut app, None, furnished_scene("other"))
+            }
+            Short::Between => {
+                let cell = Spawns::begin(&mut app, None, furnished_scene("other"));
+                // Another thread makes the cell first.
+                for _ in 0..60_000 {
+                    if members(&mut app, cell) > 0 {
+                        break;
+                    }
+                    app.update();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                cell
+            }
+            Short::After | Short::Left => {
+                let (cell, _) =
+                    spawns.mount(&mut app, None, furnished_scene("other"), |_| Ok(()))?;
+                cell
+            }
+        };
+        let cell = match when {
+            Short::Left => {
+                let mut scenes = app.world_mut().resource_mut::<ActiveScenes>();
+                scenes.promote_primary(cell, None, true, false);
+                app.update();
+                first
+            }
+            _ => cell,
+        };
+        let had = members(&mut app, cell);
+        let is_whole = app.world().resource::<ActiveScenes>().is_hidden(cell);
+        let as_wanted = match when {
+            Short::Before => had == 0,
+            Short::Between => had > 0 && !is_whole,
+            Short::After | Short::Left => had > 0 && is_whole,
+        };
+        if !as_wanted {
+            return Err(format!(
+                "{when:?}: it had {had} entities, whole: {is_whole}"
+            ));
+        }
+        let loose = app.world_mut().spawn(SceneEntity).id();
+        use_mib(1700);
+        let most = WAITS_FOR_ROOM + 2;
+        let gone = (1..=most).find(|_| {
+            app.update();
+            !app.world().resource::<ActiveScenes>().contains(cell)
+        });
+        app.update();
+        let left = members(&mut app, cell);
+        let turned_away = (app.world_mut().resource_mut::<ActiveScenes>())
+            .take_turned_away()
+            .remove(&cell);
+        let is_loose_there = app.world().get_entity(loose).is_ok();
+        let (scene, bytes) = turned_away.map_or((None, 0), |away| {
+            (away.scene.map(|scene| scene.models.len()), away.bytes)
+        });
+        let result = format!(
+            "{when:?}: {had} entities, gone after {gone:?} frames, {left} left, scene {scene:?}, {bytes} bytes"
+        );
+        let has_scene = scene.is_some_and(|models| models > 1800);
+        let is_right = gone.is_some()
+            && left == 0
+            && has_scene == (when != Short::Left)
+            && (bytes > 0) == (when != Short::Before)
+            && is_loose_there;
+        if !is_right {
+            return Err(format!(
+                "{result}, the shown scene kept its loose entity: {is_loose_there}"
+            ));
+        }
+        said.push(result);
+    }
+    Ok(said.join("; "))
+}
+
+/// The player crosses with ray tracing on. In the same frame, the rooms of the
+/// scene that was left are asleep, so that no ray meets them. The models that a
+/// view showed in it for a moment are gone, also the one on a hook of a body.
+fn spike_m3_19_the_scene_that_was_left_is_asleep_at_once() -> Result<String, String> {
+    use kjk_game::left_scenes::ForNow;
+    let mut app = Spawns::AtOnce.app();
+    app.insert_resource(kjk_game::render_options::RayQueries {
+        offered: true,
+        available: true,
+        traced: true,
+        held: false,
+        metal: false,
+    });
+    let left = set_primary_scene_world(app.world_mut(), furnished_scene("left"));
+    app.update();
+    let (next, _) = Spawns::AtOnce.mount(&mut app, None, furnished_scene("next"), |_| Ok(()))?;
+    let root = (app.world().resource::<ActiveScenes>().root_of(left)).ok_or("no root")?;
+    let world = app.world_mut();
+    let mut models =
+        world.query_filtered::<(Entity, &ChildOf), With<kjk_game::scene::SceneModel>>();
+    let under_root = (models.iter(world)).find(|(_, parent)| parent.parent() == root);
+    let (body, _) = under_root.ok_or("no model under the root")?;
+    let hook = world.spawn(ChildOf(body)).id();
+    let for_now = [root, body, hook].map(|parent| world.spawn((ForNow, ChildOf(parent))).id());
+    let rooms = |app: &mut App| {
+        let world = app.world_mut();
+        let mut rooms = world.query_filtered::<&CellMember, (
+            Without<DormantCell>,
+            With<crate::ray_structures::RayRoom>,
+        )>();
+        let awake = |cell| rooms.iter(world).filter(|member| member.0 == cell).count();
+        [left, next].map(awake)
+    };
+    let before = rooms(&mut app);
+    app.world_mut()
+        .resource_mut::<ActiveScenes>()
+        .promote_primary(next, None, true, false);
+    app.update();
+    let after = rooms(&mut app);
+    let still_there = for_now.map(|model| app.world().get_entity(model).is_ok());
+    let hook_stays = app.world().get_entity(hook).is_ok();
+    sim::probe::check(
+        before[0] > 0
+            && before[1] == 0
+            && after == [0, before[0]]
+            && still_there == [false; 3]
+            && hook_stays,
+        format!(
+            "awake rooms (left, shown): {before:?} before and {after:?} after; models for a moment that stayed under the root, a body and its hook: {still_there:?}; the hook stays: {hook_stays}"
+        ),
+    )
 }
 
 /// Complete Milestone 3 battle-test probe suite (`kjk sim probes --only "world streaming m3"`).
@@ -2557,7 +2826,11 @@ pub fn probes() -> Checks {
         ),
         (
             "M3-5 15+ area-global isolation on hidden Cell B mount & clean promotion",
-            spike_m3_5_area_global_isolation_on_hidden_mount(),
+            spike_m3_5_area_global_isolation_on_hidden_mount(Spawns::AtOnce),
+        ),
+        (
+            "M3-5 the same with Cell B spawned in parts",
+            spike_m3_5_area_global_isolation_on_hidden_mount(Spawns::InParts),
         ),
         (
             "M3-6 progressive-render zero-panic torture test with execution counters",
@@ -2577,7 +2850,11 @@ pub fn probes() -> Checks {
         ),
         (
             "M3-10 real K1 end_m01aa + hidden end_m01ab promote & cold parity",
-            spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity(),
+            spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity(Spawns::AtOnce),
+        ),
+        (
+            "M3-10 the same with end_m01ab spawned in parts",
+            spike_m3_10_real_k1_dual_cell_hidden_promote_and_parity(Spawns::InParts),
         ),
         (
             "M3-13 fast A->B->A revisit mid-teardown isolation",
@@ -2598,6 +2875,18 @@ pub fn probes() -> Checks {
         (
             "M3-17 Seam 1 RenderOrigin frame/epoch & rigid CellRootXform bit-identity",
             spike_m3_17_seam1_render_origin_frame_epoch_and_cell_root_xform(),
+        ),
+        (
+            "M3-18 a hidden cell goes when video memory runs short",
+            spike_m3_18_a_hidden_cell_goes_when_memory_is_short(),
+        ),
+        (
+            "M3-19 the scene that was left is asleep at once",
+            spike_m3_19_the_scene_that_was_left_is_asleep_at_once(),
+        ),
+        (
+            "M3-20 each part of a hidden cell has its own ids",
+            crate::parted_spawn::ids_probe(),
         ),
     ]
 }

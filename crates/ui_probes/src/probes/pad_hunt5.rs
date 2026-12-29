@@ -154,10 +154,9 @@ pub(super) fn picker_rules_alike() -> Vec<Check> {
     )]
 }
 
-/// The Bindings tab keeps room on its top line for the preset's name
-/// with "(modified)" in its shortest words: the section filter stands
-/// right of them, its own words cut first. In a small window "Quick
-/// Saber Swap (Alt) (modified)" lost its "(modified)".
+/// The Bindings tab keeps room on its top line for the preset's name in its
+/// shortest words: the section filter stands right of them, its own words cut
+/// first, in a small window too.
 pub(super) fn matches_room() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {

@@ -1,0 +1,12 @@
+# The quest in the player's journal. Each entry has a number (ID) and a text.
+# A higher number replaces a lower one. The entry with End = 1 finishes the
+# quest. kjk Studio edits this file too.
+record = "{{GAME}}:override/jrl/global"
+
+[fields.Categories]
+add = [
+  { Tag = "{{BASE}}", Name = { text = {{NAME_TOML}} }, Priority = 4, PlanetID = -1, PlotIndex = -1, EntryList = [
+    { ID = 10, Text = { text = "Daro Venn has a friend who is hurt. I said that I would bring a medpac." }, End = 0, XP_Percentage = 0.0 },
+    { ID = 90, Text = { text = "I brought Daro Venn a medpac. His friend will live." }, End = 1, XP_Percentage = 0.0 },
+  ] },
+]

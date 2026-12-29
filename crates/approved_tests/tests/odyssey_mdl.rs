@@ -12,15 +12,15 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::dxt;
 use fmt_odyssey::mdl::{
     Animation, CONTROLLER_ALPHA, CONTROLLER_ORIENTATION, CONTROLLER_POSITION,
-    CONTROLLER_SELF_ILLUM, Controller, Dangly, FLAG_DANGLY, FLAG_HEADER, FLAG_MESH, FLAG_SKIN,
-    Face, Mesh, Model, Node, Skin, pack_quaternion,
+    CONTROLLER_SELF_ILLUM, Controller, Dangly, FLAG_DANGLY, FLAG_HEADER, FLAG_MESH, FLAG_SABER,
+    FLAG_SKIN, Face, Mesh, Model, Node, Skin, pack_quaternion,
 };
 use fmt_odyssey::mdl_write::{
     AdjacencyMode, GameTarget, WriteOptions, compute_face_adjacency, write_model,
 };
 use fmt_odyssey::texture::{PixelFormat, Texture};
 use fmt_odyssey::tpc_write::{TpcWriteOptions, write_tpc};
-use glam::{Mat4, Quat, Vec3};
+use glam::{DMat4, DQuat, DVec3, Mat4, Quat, Vec3};
 use odyssey_mdl::check::{CheckMode, CheckOptions, check_model};
 use odyssey_mdl::coord::{
     gltf_to_kotor_mat4, gltf_to_kotor_transform, gltf_to_kotor_vec3, gltf_xyzw_to_kotor_wxyz,
@@ -349,6 +349,76 @@ fn mdl_write_synthetic_roundtrip_k1_and_tsl() {
     }
 }
 
+/// A lightsaber blade's vertices are read from the three arrays that its
+/// header names, in both games' layouts: rows 0 and 11 of 22 rows of 8. A
+/// blade whose header names none, as kjk's own tools write it, has none, and
+/// neither has one whose arrays run past the end of the file. The model is
+/// still read (issue 1409; proposed 2026-12-28, approved 2026-12-29).
+#[test]
+fn saber_blade_vertices_are_read() {
+    const TEXTURE: &str = "probe_blade";
+    const VERTICES: u16 = 22 * 8;
+    // The file's own header, before the part that offsets count from.
+    const FILE_HEADER: usize = 12;
+    let mut model = synthetic_character();
+    let blade = (model.root.children.iter_mut())
+        .find(|node| node.mesh.is_some())
+        .expect("a mesh");
+    blade.flags = FLAG_HEADER | FLAG_MESH | FLAG_SABER;
+    let mesh = blade.mesh.as_mut().expect("a mesh");
+    mesh.saber = true;
+    mesh.skin = None;
+    mesh.textures[0] = TEXTURE.into();
+    for list in [&mut mesh.positions, &mut mesh.normals] {
+        list.clear();
+    }
+    mesh.uv1.clear();
+    mesh.uv2.clear();
+    mesh.faces.clear();
+    mesh.indices.clear();
+    let saber = |mdl: &[u8], mdx: &[u8]| {
+        let model = Model::parse(mdl, mdx).expect("the model is read");
+        let found = (model.root.children.into_iter()).find_map(|node| node.mesh);
+        found.expect("the blade's mesh")
+    };
+    for (target, mesh_header) in [(GameTarget::Kotor1, 332), (GameTarget::Kotor2, 340)] {
+        let options = WriteOptions::for_game(target);
+        let (mut mdl, mdx) = write_model(&model, &options).expect("written");
+        let bare = saber(&mdl, &mdx);
+        assert!(bare.saber && bare.positions.is_empty() && bare.faces.is_empty());
+
+        // The texture's name is 88 bytes into the mesh's header, and the
+        // saber header follows the mesh's.
+        let name_at = (mdl.windows(TEXTURE.len()))
+            .position(|bytes| bytes == TEXTURE.as_bytes())
+            .expect("the texture's name");
+        let header = name_at - 88 + mesh_header;
+        for (slot, columns) in [3, 2, 3].into_iter().enumerate() {
+            let at = (mdl.len() - FILE_HEADER) as u32;
+            mdl[header + slot * 4..][..4].copy_from_slice(&at.to_le_bytes());
+            let values = (0..VERTICES * columns).map(f32::from);
+            mdl.extend(values.flat_map(|value| (value + slot as f32 * 0.25).to_le_bytes()));
+        }
+        let read = saber(&mdl, &mdx);
+        let rows: Vec<f32> = (0..8).chain(88..96).map(|v: u16| f32::from(v)).collect();
+        let first = |list: &[[f32; 3]]| list.iter().map(|v| v[0] / 3.0).collect::<Vec<_>>();
+        assert_eq!(first(&read.positions), rows, "{target:?}");
+        assert_eq!(
+            (read.normals.iter().map(|v| (v[0] - 0.5) / 3.0)).collect::<Vec<_>>(),
+            rows
+        );
+        assert_eq!(
+            (read.uv1.iter().map(|v| (v[0] - 0.25) / 2.0)).collect::<Vec<_>>(),
+            rows
+        );
+        assert_eq!((read.faces.len(), read.indices.len()), (12, 36));
+
+        mdl.truncate(mdl.len() - 4 * 3 * 8 * 11);
+        let cut = saber(&mdl, &mdx);
+        assert!(cut.positions.is_empty() && cut.faces.is_empty());
+    }
+}
+
 #[test]
 fn mdl_write_adjacency_linear_speed_and_accuracy() {
     let n = 100u16;
@@ -571,7 +641,7 @@ fn coord_transform_conjugation_matches_trs() {
     let pos_g = Vec3::from_array(kotor_to_gltf_vec3(pos));
     let q_g_arr = kotor_wxyz_to_gltf_xyzw(wxyz);
     let q_g = Quat::from_xyzw(q_g_arr[0], q_g_arr[1], q_g_arr[2], q_g_arr[3]);
-    let expected_g = Mat4::from_rotation_translation(q_g, pos_g);
+    let expected_g = Mat4::from_rotation_translation(q_g, pos_g).as_dmat4();
 
     for c in 0..4 {
         assert!((m_g.col(c) - expected_g.col(c)).length() < 1e-5);
@@ -661,11 +731,11 @@ fn mesh_ops_curved_rim_smootherstep_pins_rim_and_ramps() {
     // Build a 24-vert (2x12 grid) main flap in world Z in [0.0, 1.0] plus a 3-vert
     // detached hardware island; rotate both into a tilted local node frame and pass
     // the inverse node_world so world-space evaluation is exercised end-to-end.
-    let node_world = Mat4::from_rotation_translation(
-        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-        Vec3::new(0.2, -0.1, 0.5),
+    let node_world = DMat4::from_rotation_translation(
+        DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        DVec3::new(0.2, -0.1, 0.5),
     );
-    let inv_world = node_world.inverse();
+    let inv_world = node_world.inverse().as_mat4();
 
     let mut positions = Vec::new();
     let mut triangles = Vec::new();
@@ -1221,10 +1291,10 @@ fn curved_rim_handles_empty_zero_freedom_and_custom_min_comp_verts() {
         max_freedom: 0.0,
         min_comp_verts: 5,
     };
-    assert!(bake_dangly_curved_rim(&[], &[], Mat4::IDENTITY, &cfg).is_empty());
+    assert!(bake_dangly_curved_rim(&[], &[], DMat4::IDENTITY, &cfg).is_empty());
 
     let pts = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 0.5], [0.0, 0.0, 0.0]];
-    let c = bake_dangly_curved_rim(&pts, &[], Mat4::IDENTITY, &cfg);
+    let c = bake_dangly_curved_rim(&pts, &[], DMat4::IDENTITY, &cfg);
     assert_eq!(c.len(), 3);
     assert_eq!(c[0], 0.0);
     // Zero freedom -> constraint 255.0 on non-rim vertices (no clamp panic).
@@ -1403,4 +1473,62 @@ fn retail_corpus_roundtrip_if_installed() {
 
     eprintln!("retail_corpus_roundtrip_if_installed: tested {tested} retail model(s)");
     let _ = CheckMode::Roundtrip;
+}
+
+fn patch_u32(buf: &mut [u8], at: usize, value: u32) {
+    buf[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn read_u32(buf: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(buf[at..at + 4].try_into().expect("4 bytes"))
+}
+
+#[test]
+fn anim_root_and_mdx_fallback_handle_modded_models() {
+    let model = synthetic_character();
+    let opts = WriteOptions::for_game(GameTarget::Kotor1);
+    let (mut mdl, mdx) = write_model(&model, &opts).expect("write synthetic model");
+
+    // Offset 12 starts the geometry header; model header is at +80, anim_root at +88.
+    let anim_root_field = 12 + 80 + 88;
+    patch_u32(&mut mdl, anim_root_field, 0);
+    let zero_anim = Model::parse(&mdl, &mdx).expect("parse with anim_root == 0");
+    fn all_animated(node: &Node) -> bool {
+        node.animated && node.children.iter().all(all_animated)
+    }
+    assert!(
+        all_animated(&zero_anim.root),
+        "anim_root == 0 must mark every node animated"
+    );
+
+    // Non-matching non-zero anim_root also falls back to marking the tree animated.
+    patch_u32(&mut mdl, anim_root_field, 0xDEAD_BEE0);
+    let bad_anim = Model::parse(&mdl, &mdx).expect("parse with unmatched anim_root");
+    assert!(
+        all_animated(&bad_anim.root),
+        "unmatched anim_root must mark every node animated"
+    );
+
+    // A valid sub-root offset (e.g. `torso_g`) preserves `animated == false` on ancestors.
+    let root_off = read_u32(&mdl, 12 + 40) as usize;
+    let children_off = read_u32(&mdl, 12 + root_off + 44) as usize;
+    let torso_off = read_u32(&mdl, 12 + children_off);
+    patch_u32(&mut mdl, anim_root_field, torso_off);
+    let sub_anim = Model::parse(&mdl, &mdx).expect("parse with valid sub-root anim_root");
+    assert!(!sub_anim.root.animated, "root above anim_root stays static");
+    let torso = sub_anim
+        .root
+        .children
+        .iter()
+        .find(|n| n.name == "torso_g")
+        .expect("torso_g child");
+    assert!(torso.animated, "anim_root node is animated");
+    assert!(
+        torso.children.iter().all(all_animated),
+        "descendants of anim_root are animated"
+    );
+
+    // Empty MDX or zeroed mdx_data_bitmap must not fail trying to read MDX strides.
+    let empty_mdx = Model::parse(&mdl, &[]).expect("parse with empty mdx falls back cleanly");
+    assert!(!empty_mdx.root.children.is_empty());
 }

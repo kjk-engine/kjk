@@ -483,6 +483,11 @@ impl Memo {
     /// the one asked for longest ago, and the answers of the other lists
     /// stay.
     fn states(&mut self, states: &[u8]) -> u32 {
+        if let Some((number, kept)) = self.states.last()
+            && **kept == *states
+        {
+            return *number;
+        }
         if let Some(at) = (self.states.iter()).position(|(_, kept)| **kept == *states) {
             let last = self.states.len() - 1;
             self.states[at..].rotate_left(1);
@@ -1761,6 +1766,10 @@ impl CollisionWorld for Level {
 
     fn level(&self) -> Option<&Level> {
         Some(self)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.brushes.is_empty()
     }
 }
 

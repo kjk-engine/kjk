@@ -18,6 +18,7 @@ use sim::minigame::Anim;
 use vfs::resolver::Resolver;
 
 use crate::heat_haze::HeatHazeMaterial;
+use crate::left_scenes::ForNow;
 use crate::model_fx::{self, Chunk, FxLooks, Lit, ModelFx, Spray};
 use crate::model_spawn::SpawnModel;
 use crate::scene::SceneModel;
@@ -254,7 +255,10 @@ impl Spawning<'_, '_, '_> {
             (self.root, Transform::IDENTITY),
         );
         // Not one of the scene's own models (`cast`, `dialogue_view`).
-        self.commands.entity(entity).remove::<SceneModel>();
+        self.commands
+            .entity(entity)
+            .remove::<SceneModel>()
+            .insert(ForNow);
         if hidden {
             self.commands.entity(entity).insert(Visibility::Hidden);
         }
@@ -268,11 +272,11 @@ impl Spawning<'_, '_, '_> {
         // The sprays hang from the root spawned under, not the model's: a
         // model made hidden hides them too, else each of a pool's idle
         // copies' sprays is drawn every frame (`Spawned::hide`).
-        if hidden {
-            for spray in &sprays {
-                self.commands
-                    .entity(spray.entity)
-                    .insert(Visibility::Hidden);
+        for spray in &sprays {
+            let mut spray = self.commands.entity(spray.entity);
+            spray.insert(ForNow);
+            if hidden {
+                spray.insert(Visibility::Hidden);
             }
         }
         let count = model.placed.ir.nodes.len();

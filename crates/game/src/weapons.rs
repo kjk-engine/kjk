@@ -58,7 +58,12 @@
 //!   mod made it, its planes, core and glow with their own textures and
 //!   TXI blending, in place of JA's glow and core (`BladeSpec::meshes`). It
 //!   grows, reaches and trails as JA's would, its trail and its light in
-//!   the colour of the hilt's light. A crossguard hilt's side blades (its
+//!   the colour of the hilt's light. A mod can also give a blade a texture
+//!   that is not added to the picture (its TXI has no `blending additive`,
+//!   which every blade of both games has), as a blade with a black core
+//!   needs. Light cannot show black, so such a blade is drawn as its own
+//!   saber meshes and planes too (`BladeSpec::planes`, `blade_planes`).
+//!   A crossguard hilt's side blades (its
 //!   saber nodes that run across the hilt) are drawn too, each along its
 //!   own node, as long and as wide against the main blade as the model
 //!   has them, lit with the main blade; only the main blade cuts
@@ -84,8 +89,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use asset_ja::Bolt;
 use asset_odyssey::hooks;
-use asset_odyssey::model::{Matrix, MeshIr, ModelIr, Refusal};
-use asset_odyssey::texture::TextureIr;
+use asset_odyssey::model::{BladeShape, Matrix, MeshIr, ModelIr, Refusal};
+use asset_odyssey::texture::{TextureFacts, TextureIr};
 use bevy::prelude::*;
 use sim::combat::saber::throw::Flight;
 use sim::combat::saber::{Gun, Kit, blades};
@@ -157,7 +162,25 @@ pub struct Armed {
     pub stow: Option<HiltStowShape>,
 }
 
+/// Where the hand holds a weapon whose blades leave it at `ends`, in its
+/// model's space. A double-bladed hilt is held at its middle, where JA's is
+/// (its model's origin, where KOTOR holds it, is at one end). Every other
+/// weapon is held at its origin.
+fn middle(ends: &[BladeEnd]) -> Vec3 {
+    match ends {
+        [(first, first_dir), (second, second_dir), ..] if first_dir.dot(*second_dir) < 0.0 => {
+            (*first + *second) / 2.0
+        }
+        _ => Vec3::ZERO,
+    }
+}
+
 impl Held {
+    /// Where the hand holds it, in its model's space.
+    pub fn middle(&self) -> Vec3 {
+        middle(&self.ends)
+    }
+
     /// The weapon as spawned, `models` being the scene's by index.
     pub fn armed(&self, models: &[Option<(Entity, Vec<Entity>)>]) -> Option<Armed> {
         let (root, nodes) = models.get(self.model)?.as_ref()?;
@@ -252,12 +275,11 @@ impl Power {
             (Some(clip), _) => (change, clip, seconds),
             // Settled: a pose (length 0, the staff's `powered` and `off`)
             // or a loop.
-            (None, Some(clip)) if clip.length() <= 0.0 => (after, clip, 0.0),
             (None, Some(clip)) => {
                 let past = self.clips[change]
                     .as_ref()
                     .map_or(0.0, |clip| clip.length());
-                (after, clip, (seconds - past) % clip.length())
+                (after, clip, clip.looped(seconds - past))
             }
             // No clip to settle in: the change's last pose.
             (None, None) => match &self.clips[change] {
@@ -434,11 +456,21 @@ fn seat(
 }
 
 impl GunShape {
-    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
-        let hooked = ["bullethook", "muzzlehook"].iter().find_map(|hook| {
+    /// Where the model itself says that its shots leave it.
+    fn hook(model: &ModelIr) -> Option<Vec3> {
+        ["bullethook", "muzzlehook"].iter().find_map(|hook| {
             let node = model.node(hook)?;
             Some(crate::scene::to_mat4(&node.world).w_axis.truncate())
-        });
+        })
+    }
+
+    /// Whether the model itself says where its shots leave it.
+    pub fn has_muzzle(model: &ModelIr) -> bool {
+        GunShape::hook(model).is_some()
+    }
+
+    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
+        let hooked = GunShape::hook(model);
         // Its triangles in its own space.
         let triangles: Vec<[Vec3; 3]> = model
             .meshes
@@ -875,6 +907,11 @@ pub struct Sabers {
     pub hilts: BTreeMap<String, Arc<JaHilt>>,
 }
 
+/// How far (metres) from the hand each blade of JA's `dual_1` starts. The
+/// blades of a double-bladed lightsaber reach as far from the hand as JA's do
+/// (`arm`), so `Sabers::stand_in` needs this number.
+const STAFF_BLADE_START: f32 = 0.292;
+
 /// The settings that draw a KOTOR lightsaber with a JA hilt:
 /// `saber.hilt.<key> = <.sab name>` (`Sabers::hilts` has the keys).
 pub const HILT_SETTING: &str = "saber.hilt.";
@@ -947,6 +984,8 @@ impl JaHilt {
             .map(|(&(origin, dir), spec)| BladeSpec {
                 origin,
                 dir,
+                guard: 0.0,
+                planes: moved(&spec.planes, (spec.origin, spec.dir), (origin, dir)),
                 ..spec.clone()
             })
             .collect()
@@ -986,20 +1025,21 @@ impl Sabers {
     /// own files, any other from a mod folder's too (Movie Duels').
     /// The sabers of a session without Jedi Academy
     /// (`session::odyssey_anim::JaAssets::StandIn`), matching JA's `single_1`
-    /// (40 units) and `dual_1` (two 32-unit blades), each with a radius of 3
-    /// along the hilt's axis. No JA hilt replaces a KOTOR hilt.
+    /// (40 units) and `dual_1` (two 32-unit blades that start
+    /// `STAFF_BLADE_START` from the hand), each with a radius of 3 along the
+    /// hilt's axis. No JA hilt replaces a KOTOR hilt.
     pub fn stand_in() -> Sabers {
-        let blade = |up: f32| ([0.0; 3], [0.0, 0.0, up]);
+        let blade = |start: f32, up: f32| ([0.0, 0.0, start * up], [0.0, 0.0, up]);
         Sabers {
             single: JaSaber {
                 lengths: vec![40.0],
                 radius: 3.0,
-                ends: vec![blade(1.0)],
+                ends: vec![blade(0.0, 1.0)],
             },
             staff: JaSaber {
                 lengths: vec![32.0, 32.0],
                 radius: 3.0,
-                ends: vec![blade(1.0), blade(-1.0)],
+                ends: [1.0, -1.0].map(|up| blade(STAFF_BLADE_START, up)).into(),
             },
             hilts: BTreeMap::new(),
         }
@@ -1283,25 +1323,83 @@ fn texture_colour(texture: &TextureIr) -> Option<[f32; 3]> {
     (most > 0.0).then(|| sum.map(|total| (total / most) as f32))
 }
 
-/// Where a KOTOR hilt's blades run, and the hilt without them. A hilt's
-/// blades are its saber meshes (the nodes' saber flag), which the model
-/// reader refuses (with their boxes); most come with crossed planes drawn
-/// flat with the same texture, some hilts (K1's and TSL's purple, gold,
-/// cyan, viridian and silver ones) with saber meshes alone. Those planes
-/// are dropped, and a JA blade is drawn for each group of planes and saber
-/// mesh boxes: those above the grip run up +Z, those below it (a
-/// double-bladed hilt's second blade) down −Z, each from its end nearest
-/// the grip, as long. A blade the mod ships (see the module documentation)
-/// takes its meshes on its side of the grip, and the hilt loses them too.
+/// The planes that a blade is drawn with in place of JA's glow and core,
+/// from its own (`BladeSpec::planes`) and the facts of their textures.
 ///
-/// A crossguard hilt has more blades: short ones whose nodes run across
-/// the hilt (their +Z more than 45° off the hilt's). Each node place and
-/// direction they share is a side blade (`BladeSpec::follows`), drawn from
-/// where its planes start, along its node's +Z, as long as its planes and
-/// as wide against the main blade as they are, with its own shipped
-/// meshes. It is lit with the main blade on its side of the grip. The main
-/// blades come first. `None` for a model without blades (anything but a
-/// lightsaber).
+/// Both games add every blade texture of theirs to the picture (its TXI says
+/// `blending additive`), and JA's blade stands in for those. A mod's texture
+/// without that word covers what is behind it by its alpha. That is how the
+/// games show a black core, because added light cannot darken anything. When
+/// one of a blade's textures is such a one, the blade is all of its planes,
+/// those that add light first, so that a dark core covers its own halo.
+/// Otherwise there are none. A texture without alpha would show as a solid
+/// rectangle, so it does not count.
+pub fn blade_planes<'a, 'f>(
+    planes: &'a [MeshIr],
+    facts: impl Fn(&str) -> Option<&'f TextureFacts>,
+) -> Vec<(&'a MeshIr, bool)> {
+    let mut drawn: Vec<(&MeshIr, bool)> = (planes.iter())
+        .filter_map(|plane| {
+            let facts = facts(plane.texture.as_deref()?)?;
+            let covers = !facts.adds_light();
+            (!covers || facts.alpha).then_some((plane, covers))
+        })
+        .collect();
+    if !drawn.iter().any(|&(_, covers)| covers) {
+        return Vec::new();
+    }
+    drawn.sort_by_key(|&(_, covers)| covers);
+    drawn
+}
+
+/// How far `planes` reach from `origin` along `dir`, in metres.
+pub fn planes_reach(planes: &[(&MeshIr, bool)], origin: Vec3, dir: Vec3) -> f32 {
+    (planes.iter())
+        .flat_map(|(plane, _)| &plane.positions)
+        .map(|&p| (Vec3::from_array(p) - origin).dot(dir))
+        .fold(0.0, f32::max)
+}
+
+/// The mean colour of what a texture covers, each texel weighted by its
+/// alpha. It is the light of a blade that covers what is behind it, so a
+/// black blade gives none (`blade_planes`).
+pub fn covering_colour(texture: &TextureIr) -> [f32; 3] {
+    let decoded = texture.decoded();
+    let mut sum = [0.0f64; 4];
+    for texel in decoded
+        .mips
+        .iter()
+        .take(1)
+        .flat_map(|m| m.as_chunks::<4>().0)
+    {
+        let alpha = f64::from(texel[3]);
+        for (total, &channel) in sum.iter_mut().zip(&texel[..3]) {
+            *total += f64::from(channel) * alpha;
+        }
+        sum[3] += alpha * 255.0;
+    }
+    [0, 1, 2].map(|c| (sum[c] / sum[3].max(1.0)) as f32)
+}
+
+/// `meshes` of a blade that starts at the first of a line's `from`, along
+/// its second, moved to run from the start of `to` along it.
+fn moved(meshes: &[MeshIr], from: ([f32; 3], [f32; 3]), to: ([f32; 3], [f32; 3])) -> Vec<MeshIr> {
+    let turn = Quat::from_rotation_arc(Vec3::from_array(from.1), Vec3::from_array(to.1));
+    let place = |p: [f32; 3]| {
+        (Vec3::from_array(to.0) + turn * (Vec3::from_array(p) - Vec3::from_array(from.0)))
+            .to_array()
+    };
+    (meshes.iter())
+        .map(|mesh| MeshIr {
+            positions: mesh.positions.iter().map(|&p| place(p)).collect(),
+            normals: (mesh.normals.iter())
+                .map(|&n| (turn * Vec3::from_array(n)).to_array())
+                .collect(),
+            ..mesh.clone()
+        })
+        .collect()
+}
+
 /// How far past a main blade's raw `origin` (along `dir`, up to `limit`
 /// metres) the hilt's own metal geometry forms a closed 360-degree sleeve
 /// around the blade axis. Measuring perimeter triangle-edge coverage across
@@ -1309,13 +1407,17 @@ fn texture_colour(texture: &TextureIr) -> Option<[f32; 3]> {
 /// emitters on standard, short, and double-bladed hilts while stopping at the
 /// true emitter mouth inside one-sided shrouds and two-sided U-cutout shrouds
 /// (such as KOTOR's short and double-bladed sabers).
+///
+/// The second number is how far past the mouth the hilt's guard reaches: the
+/// metal that covers at least half of the directions around the blade
+/// (`BladeSpec::guard`). It is 0 for a hilt that ends at its mouth.
 fn emitter_mouth(
     ir: &ModelIr,
     skip: impl Fn(&MeshIr) -> bool,
     origin: Vec3,
     dir: Vec3,
     limit: f32,
-) -> f32 {
+) -> (f32, f32) {
     const HILT_MAX_RADIUS: f32 = 0.05;
     const EMITTER_INSET: f32 = 0.003;
     const BINS: usize = 24;
@@ -1324,7 +1426,7 @@ fn emitter_mouth(
     // following the emitter perimeter.
     const MAX_EDGE_ARC: f32 = 2.6;
     if limit <= 0.0 {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let ref_axis = if dir.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
     let axis_u = dir.cross(ref_axis).normalize();
@@ -1403,10 +1505,33 @@ fn emitter_mouth(
             }
         }
     }
-    let enclosed = bin_max.into_iter().fold(f32::INFINITY, f32::min);
-    (enclosed - EMITTER_INSET).max(0.0)
+    bin_max.sort_by(f32::total_cmp);
+    let [mouth, guard_end] =
+        [bin_max[0], bin_max[BINS / 2]].map(|along| (along - EMITTER_INSET).max(0.0));
+    (mouth, guard_end - mouth)
 }
 
+/// Where a KOTOR hilt's blades run, and the hilt without them. A hilt's
+/// blades are its saber meshes (the nodes' saber flag), which the model
+/// reader refuses (with their boxes); most come with crossed planes drawn
+/// flat with the same texture, some hilts (K1's and TSL's purple, gold,
+/// cyan, viridian and silver ones) with saber meshes alone. Those planes
+/// are dropped, and a JA blade is drawn for each group of planes and saber
+/// mesh boxes: those above the grip run up +Z, those below it (a
+/// double-bladed hilt's second blade) down −Z, each from its end nearest
+/// the grip, as long. A main blade whose node leans, and whose planes lean
+/// with it, runs along its node's line instead. A blade the mod ships (see
+/// the module documentation) takes its meshes on its side of the grip, and
+/// the hilt loses them too.
+///
+/// A crossguard hilt has more blades: short ones whose nodes run across
+/// the hilt (their +Z more than 45° off the hilt's). Each node place and
+/// direction they share is a side blade (`BladeSpec::follows`), drawn from
+/// where its planes start, along its node's +Z, as long as its planes and
+/// as wide against the main blade as they are, with its own shipped
+/// meshes. It is lit with the main blade on its side of the grip. The main
+/// blades come first. `None` for a model without blades (anything but a
+/// lightsaber).
 pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
     let textures: Vec<String> = ir.saber_textures().map(str::to_string).collect();
     let is_blade = |mesh: &MeshIr| {
@@ -1430,6 +1555,21 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         .folded
         .iter()
         .filter(|mesh| shipped && mesh.texture.is_some())
+        .map(|mesh| in_model(&ir, mesh))
+        .collect();
+    // The blade's planes as the games draw them (`BladeSpec::planes`): its
+    // saber meshes, and the planes of its textures that are no shipped mesh
+    // (`parts`), as the power clips grow them.
+    let shapes = ir.refusals.iter().filter_map(|(_, refusal)| match refusal {
+        Refusal::SaberBlade { shape, .. } => Some(&*shape.as_ref()?.0),
+        _ => None,
+    });
+    let grown = |mesh: &MeshIr| ir.folded.iter().any(|folded| folded.node == mesh.node);
+    let flat = (ir.folded.iter().filter(|_| !shipped))
+        .chain(ir.meshes.iter().filter(|mesh| !grown(mesh)))
+        .filter(|mesh| is_blade(mesh));
+    let own_planes: Vec<MeshIr> = (shapes.chain(flat))
+        .filter(|mesh| mesh.node < ir.nodes.len())
         .map(|mesh| in_model(&ir, mesh))
         .collect();
     let points = |mesh: &MeshIr| -> Vec<Vec3> {
@@ -1465,13 +1605,23 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
     // grow them too: some hilts rest with their planes shrunk to nothing.
     let boxes = ir.refusals.iter().filter_map(|(_, refusal)| {
         let Refusal::SaberBlade {
-            node, bounds: b, ..
+            node,
+            bounds: b,
+            shape,
+            ..
         } = refusal
         else {
             return None;
         };
         let node = *node;
         ir.nodes.get(node)?;
+        // Some tools write an empty box. The blade is then as long as its
+        // vertices say.
+        if *b == [0.0; 6]
+            && let Some(BladeShape(shape)) = shape
+        {
+            return Some((node, points(&in_model(&ir, shape))));
+        }
         let corners = (0..8).map(|c: usize| {
             let pick = |axis: usize| b[axis + 3 * ((c >> axis) & 1)];
             place(node, [pick(0), pick(1), pick(2)])
@@ -1555,6 +1705,31 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
                 ..spec
             }
         };
+    // The line of a main blade that leans: where it starts, which way it
+    // runs and how long it is. `None` for an upright blade.
+    let leaning = |below: usize, centre: Vec3| {
+        let ours: Vec<&(usize, Vec<Vec3>)> = (pieces.iter())
+            .filter(|(node, points)| !across(*node) && group_of(points) == below)
+            .collect();
+        let (at, along) = node_line(ours.first()?.0);
+        let one_way = (ours.iter()).all(|(node, _)| node_line(*node).1.dot(along) > SIDE_SAME_WAY);
+        if along.z.abs() > UPRIGHT || !one_way {
+            return None;
+        }
+        // Some hilts have a turned node and planes that stand upright all
+        // the same, so the planes decide.
+        let points = || ours.iter().flat_map(|(_, points)| points);
+        let off = |from: Vec3, way: Vec3| {
+            (points().map(|&p| (p - from).reject_from_normalized(way).length())).fold(0.0, f32::max)
+        };
+        if off(at, along) >= off(centre, Vec3::Z) {
+            return None;
+        }
+        let dir = along * if below == 0 { 1.0 } else { -1.0 } * along.z.signum();
+        let (low, high) = (points().map(|&p| (p - at).dot(dir)))
+            .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        Some((at + dir * low, dir, high - low))
+    };
     let mut mains = Vec::new();
     let mut blades: Vec<BladeSpec> = Vec::new();
     for (below, (low, high)) in groups.iter().enumerate() {
@@ -1562,12 +1737,15 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
             continue;
         }
         let centre = (*low + *high) / 2.0;
-        let (start, dir) = if below == 0 {
-            (low.z, Vec3::Z)
-        } else {
-            (high.z, Vec3::NEG_Z)
-        };
-        let raw_origin = Vec3::new(centre.x, centre.y, start);
+        let (raw_origin, dir, long) = leaning(below, centre).unwrap_or_else(|| {
+            let (start, dir) = if below == 0 {
+                (low.z, Vec3::Z)
+            } else {
+                (high.z, Vec3::NEG_Z)
+            };
+            let origin = Vec3::new(centre.x, centre.y, start);
+            (origin, dir, high.z - low.z)
+        });
         let meshes: Vec<MeshIr> = (parts.iter())
             .filter(|mesh| !across(mesh.node) && group_of(&points(mesh)) == below)
             .cloned()
@@ -1577,21 +1755,26 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         mains.push((below, size));
         // A hilt resting with its planes shrunk to nothing is as long as
         // its grown planes.
-        let raw_length = Some(high.z - low.z)
-            .filter(|&length| length > 0.0)
-            .unwrap_or(size.1);
+        let raw_length = Some(long).filter(|&length| length > 0.0).unwrap_or(size.1);
         // KOTOR's saber blade planes (especially short and double-bladed hilts)
         // often start several centimetres inside the metal emitter sleeve.
         // Advance the blade origin to the closed emitter mouth so the 3D
         // capsule does not outline the narrower hilt cylinder, while keeping
         // `raw_length` for short-saber detection.
-        let advance = if meshes.is_empty() {
+        let (advance, guard) = if meshes.is_empty() {
             emitter_mouth(&ir, is_blade, raw_origin, dir, raw_length * 0.5)
         } else {
-            0.0
+            (0.0, 0.0)
         };
         let origin = raw_origin + dir * advance;
-        blades.push(spec(origin, dir, raw_length, meshes, light(below)));
+        blades.push(BladeSpec {
+            guard,
+            planes: (own_planes.iter())
+                .filter(|mesh| main(mesh.node, &points(mesh)))
+                .cloned()
+                .collect(),
+            ..spec(origin, dir, raw_length, meshes, light(below))
+        });
     }
     if blades.is_empty() {
         return None;
@@ -1646,6 +1829,10 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
             length: share(span, main_span).map_or(side.length, |share| main.length * share),
             radius: main.radius * share(width, main_width).unwrap_or(1.0),
             follows: Some(follows),
+            planes: (own_planes.iter())
+                .filter(|mesh| nodes.contains(&mesh.node))
+                .cloned()
+                .collect(),
             ..side
         });
     }
@@ -1654,6 +1841,10 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         .retain(|m| !is_blade(m) && !grown.contains(&m.node));
     Some((ir, blades))
 }
+
+/// The cosine of the angle off the hilt's own line up to which a main blade
+/// is an upright one: 1 degree.
+const UPRIGHT: f32 = 0.999_85;
 
 /// Two side blade pieces whose nodes are closer than this (metres) and
 /// run the same way (`SIDE_SAME_WAY`) are one blade.
@@ -1743,6 +1934,7 @@ pub fn arm(
                         trail_only: true,
                         trail_color,
                         meshes: Vec::new(),
+                        planes: Vec::new(),
                         reach: 0.0,
                         ..spec
                     });
@@ -2302,6 +2494,19 @@ struct Wield {
     settle: bool,
 }
 
+impl Wield {
+    /// Whether the place of a hilt on the belt is worked out for `slot`'s
+    /// side (`fit::ready`). Any other weapon needs none.
+    fn fitted(&self, slot: usize) -> bool {
+        match (&self.stow, &self.hip) {
+            (Some(shape), Some(hip)) => {
+                crate::hilt_stow::fit::ready(hip.rig, shape, usize::from(slot == 1))
+            }
+            _ => true,
+        }
+    }
+}
+
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
 /// is carried (`Stow`), or the left slot's item at rest in the left hand.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2613,11 +2818,10 @@ impl Wielded {
                 unhung[slot] = Some(armed);
                 return None;
             };
-            // A double-bladed hilt is held at its middle, where JA's is (its
-            // model's origin, where KOTOR holds it, is at one end).
-            let middle = match armed.ends.as_slice() {
-                [(first, _), (second, _), ..] => (*first + *second) / 2.0,
-                _ => Vec3::ZERO,
+            let middle = if kit.blade(slot as u8).is_some_and(|b| b.double) {
+                middle(&armed.ends)
+            } else {
+                Vec3::ZERO
             };
             let local = local * Transform::from_translation(-middle);
             hang(commands, armed.root, hand, Some(local));
@@ -2646,6 +2850,14 @@ impl Wielded {
             let rest = hands.held[1]
                 .filter(|_| !dual && !pair && !hybrid && slot == 1)
                 .map(|(node, place)| (node, place * Transform::from_translation(-middle)));
+            let hip = hands
+                .hip
+                .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some());
+            // Its fit is begun now, so that it is most often done before the
+            // hilt is first drawn.
+            if let (Some(hip), Some(shape)) = (hip, &armed.stow) {
+                crate::hilt_stow::fit::ready(hip.rig, shape, usize::from(slot == 1));
+            }
             Some(Wield {
                 root: armed.root,
                 name: armed.name,
@@ -2664,9 +2876,7 @@ impl Wielded {
                 hung: Hung::Hand,
                 lay: armed.lay,
                 stow: armed.stow,
-                hip: hands
-                    .hip
-                    .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some()),
+                hip,
                 swing: None,
                 settle: false,
             })
@@ -2940,8 +3150,11 @@ impl Wielded {
                 && at.alive
                 && saber.thrown.is_none()
                 && wield.belt.is_some();
+            // A hilt is not shown on the belt before its fit is worked out
+            // (`fit::ready`), as it would then jump to its place.
+            let fitted = !belted || wield.fitted(slot);
             if let Ok(mut visibility) = props.visibility.get_mut(wield.root) {
-                visibility.set_if_neq(if shown || belted {
+                visibility.set_if_neq(if shown || (belted && fitted) {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
@@ -3100,7 +3313,7 @@ impl Wielded {
             let (Some(shape), Some(hip)) = (wield.stow, wield.hip) else {
                 continue;
             };
-            if wield.hung != Hung::Belt || wield.away {
+            if wield.hung != Hung::Belt || wield.away || !wield.fitted(slot) {
                 wield.swing = None;
                 continue;
             }
@@ -3279,6 +3492,7 @@ pub fn view_probes() -> sim::probe::Checks {
         "procedural blade textures cover every saber shader",
         procedural_blade_textures_cover_every_saber_shader(),
     ));
+    checks.push(("middle requires opposing blades", middle_direction_probe()));
     checks.extend(blade_probes());
     checks
 }
@@ -3304,7 +3518,7 @@ pub fn blade_probes() -> sim::probe::Checks {
 /// A cylindrical hilt sleeve extending past a saber blade's raw start
 /// advances the blade origin to the emitter mouth (inset slightly), while
 /// one-sided or two-sided U-cutout shroud prongs sticking out further do not
-/// detach the blade from the emitter mouth.
+/// detach the blade from the emitter mouth. They are the blade's guard.
 #[cfg(feature = "probes")]
 fn emitter_mouth_probe() -> Result<String, String> {
     // Closed 4-sided sleeve around the axis at z = 0.08 (vertices 0..4),
@@ -3361,13 +3575,15 @@ fn emitter_mouth_probe() -> Result<String, String> {
     let (_, blades) = kotor_blades(ir).ok_or("no blades")?;
     let origin_z = blades.first().map(|b| b.origin[2]).unwrap_or(0.0);
     let len = blades.first().map(|b| b.length).unwrap_or(0.0);
+    let guard = blades.first().map(|b| b.guard).unwrap_or(0.0);
     let ok = blades.len() == 1
         && (origin_z - 0.077).abs() < 0.002
+        && (guard - 0.06).abs() < 0.002
         && (len - 0.8 / asset_ja::UNIT).abs() < 0.01;
     sim::probe::check(
         ok,
         format!(
-            "blades {}, origin_z {origin_z:.4} (want ~0.077), length {len:.2}",
+            "blades {}, origin_z {origin_z:.4} (want ~0.077), guard {guard:.4} (want ~0.060), length {len:.2}",
             blades.len()
         ),
     )
@@ -3482,6 +3698,168 @@ fn shipped_decal_core() -> Result<String, String> {
     sim::probe::check(
         part.self_illum == [0.0; 3] && decal == [1.0; 3] && plain == [0.0; 3],
         format!("decal {decal:?}, not a decal {plain:?}"),
+    )
+}
+
+/// Lightsabers of mods whose blades have a texture that is not added to the
+/// picture (`blade_planes`).
+#[cfg(feature = "probes")]
+pub fn modded_blade_probes() -> sim::probe::Checks {
+    vec![
+        ("a dark core is drawn as its planes", dark_core_planes()),
+        ("a dark blade casts no light", dark_blade_colour()),
+        (
+            "the games' blades keep their look",
+            stock_blades_keep_look(),
+        ),
+    ]
+}
+
+/// A made-up saber mesh of `texture` whose vertices reach 0.9 up from its
+/// node, with an empty box, as some tools write it.
+#[cfg(feature = "probes")]
+fn probe_shape(texture: &str) -> fmt_odyssey::mdl::Mesh {
+    let positions = vec![[0.0; 3], [0.0, 0.0, 0.9], [0.03, 0.0, 0.9]];
+    fmt_odyssey::mdl::Mesh {
+        bounds: [0.0; 6],
+        normals: vec![[0.0, -1.0, 0.0]; positions.len()],
+        uv1: vec![[0.0; 2]; positions.len()],
+        faces: vec![fmt_odyssey::mdl::Face {
+            normal: [0.0, -1.0, 0.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        positions,
+        ..probe_mesh(texture, true)
+    }
+}
+
+/// A made-up hilt with a core and a halo in one place, the core first in the
+/// file. When the core's texture covers what is behind it, the blade is
+/// drawn as both planes, the halo first. This is so for each way a TXI can
+/// say it. When both textures add light, or the core's has no alpha, the
+/// blade stays JA's. The blade is as long as its vertices, because its box is
+/// empty.
+#[cfg(feature = "probes")]
+fn dark_core_planes() -> Result<String, String> {
+    use asset_odyssey::texture::Blending;
+    let mut root = probe_node("w_lghtsbr_probe", [0.0; 3], None);
+    for texture in ["probe_core", "probe_halo"] {
+        let shape = Some(probe_shape(texture));
+        (root.children).push(probe_node(texture, [0.0, 0.0, 0.1], shape));
+    }
+    let ir = ModelIr::from_model(&probe_model(root));
+    let (_, blades) = kotor_blades(ir).ok_or("no blades")?;
+    let [blade] = blades.as_slice() else {
+        return Err(format!("{} blades, wanted 1", blades.len()));
+    };
+    let facts = |blending, odd: Option<&str>, alpha| TextureFacts {
+        blending,
+        odd_blending: odd.map(str::to_string),
+        alpha,
+        ..TextureFacts::default()
+    };
+    let halo = facts(Blending::Additive, None, true);
+    let both: &[&str] = &["probe_halo", "probe_core"];
+    let cases = [
+        (facts(Blending::PunchThrough, None, true), both),
+        (facts(Blending::Default, None, true), both),
+        (facts(Blending::Default, Some("lighten"), true), both),
+        (facts(Blending::Default, None, false), &[]),
+        (facts(Blending::Additive, None, true), &[]),
+        (facts(Blending::Default, Some("Additive"), true), &[]),
+    ];
+    let mut wrong = Vec::new();
+    let (origin, dir) = (Vec3::from_array(blade.origin), Vec3::from_array(blade.dir));
+    for (core, want) in &cases {
+        let planes = blade_planes(&blade.planes, |name| match name {
+            "probe_core" => Some(core),
+            _ => Some(&halo),
+        });
+        let names: Vec<&str> = (planes.iter())
+            .filter_map(|(plane, _)| plane.texture.as_deref())
+            .collect();
+        let reach = planes_reach(&planes, origin, dir);
+        if names != *want || !want.is_empty() && (reach - 0.9).abs() > 1e-4 {
+            wrong.push(format!("{core:?}: {names:?}, reach {reach}"));
+        }
+    }
+    let length = blade.length * asset_ja::UNIT;
+    sim::probe::check(
+        wrong.is_empty() && (length - 0.9).abs() < 1e-4,
+        format!("length {length}, wrong {wrong:?}"),
+    )
+}
+
+/// The light of a blade with a covering texture (`covering_colour`): a black
+/// core with clear texels beside it casts none, whatever colour the clear
+/// texels have. A green core casts green.
+#[cfg(feature = "probes")]
+fn dark_blade_colour() -> Result<String, String> {
+    let colour = |core: [u8; 4]| {
+        covering_colour(&TextureIr {
+            width: 2,
+            height: 1,
+            encoding: asset_odyssey::texture::Encoding::Rgba8,
+            mips: vec![[core, [255, 255, 255, 0]].concat()],
+            cube: false,
+            frames: 1,
+            facts: TextureFacts::default(),
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+        })
+    };
+    let (black, green) = (colour([0, 0, 0, 255]), colour([0, 255, 0, 255]));
+    sim::probe::check(
+        black == [0.0; 3] && green == [0.0, 1.0, 0.0],
+        format!("black {black:?}, green {green:?}"),
+    )
+}
+
+/// Every lightsaber hilt of the installed games. Each blade has planes of its
+/// own, and all their textures add light, so none is drawn in place of JA's
+/// blade.
+#[cfg(feature = "probes")]
+fn stock_blades_keep_look() -> Result<String, String> {
+    let (mut seen, mut wrong) = (0, Vec::new());
+    let discovery = crate::discover();
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let Ok(install) = crate::installs::open(&discovery, game) else {
+            continue;
+        };
+        let resolver = &install.resolver(None)?;
+        let hilts = ["w_lghtsbr", "w_dblsbr", "w_shortsbr"]
+            .iter()
+            .flat_map(|kind| (1..=60).map(move |n| format!("{kind}_{n:03}")));
+        for name in hilts {
+            let Some((_, blades)) = viewer::model(resolver, &name)?.and_then(kotor_blades) else {
+                continue;
+            };
+            let mut facts = BTreeMap::new();
+            for plane in blades.iter().flat_map(|blade| &blade.planes) {
+                if let Some(texture) = plane.texture.as_deref()
+                    && let Some(loaded) = viewer::texture(resolver, texture)
+                {
+                    facts.insert(texture.to_string(), loaded.facts);
+                }
+            }
+            seen += blades.len();
+            wrong.extend(
+                (blades.iter())
+                    .filter(|blade| {
+                        blade.planes.is_empty()
+                            || !blade_planes(&blade.planes, |name| facts.get(name)).is_empty()
+                    })
+                    .map(|blade| format!("{game:?} {name}: {} planes", blade.planes.len())),
+            );
+        }
+    }
+    sim::probe::check(
+        wrong.is_empty(),
+        format!("{seen} blades of the installed games, wrong {wrong:?}"),
     )
 }
 
@@ -3967,6 +4345,14 @@ fn short_saber_blades() -> Result<String, String> {
                     .ok_or(format!("{game} {model}: not read"))?;
                 let (_, kotor) =
                     kotor_blades(ir.clone()).ok_or(format!("{game} {model}: no blades"))?;
+                // Both games' short and double-bladed hilts end in a guard
+                // about 7 cm long that is open on one side.
+                if column != "longmdlvar"
+                    && let Some(blade) =
+                        (kotor.iter()).find(|blade| !(0.06..0.09).contains(&blade.guard))
+                {
+                    wrong.push(format!("{game} {model}: a guard of {} m", blade.guard));
+                }
                 let mut models = vec![Placed::at(ir, [0.0; 3])];
                 let mut blades = Vec::new();
                 arm(
@@ -4419,4 +4805,31 @@ fn procedural_blade_textures_cover_every_saber_shader() -> Result<String, String
         "{} blade shaders + flare + lengths",
         expected.len()
     ))
+}
+
+#[cfg(feature = "probes")]
+fn middle_direction_probe() -> Result<String, String> {
+    let codir = [
+        (Vec3::new(0.0, 0.0, 0.2), Vec3::Y),
+        (Vec3::new(0.0, 0.0, 0.6), Vec3::Y),
+    ];
+    let opposed = [
+        (Vec3::new(0.0, 0.0, -0.4), -Vec3::Z),
+        (Vec3::new(0.0, 0.0, 0.4), Vec3::Z),
+    ];
+    let codir_mid = middle(&codir);
+    let opposed_mid = middle(&opposed);
+    sim::probe::check(
+        codir_mid == Vec3::ZERO && opposed_mid.abs_diff_eq(Vec3::ZERO, 1e-5),
+        format!("codir={codir_mid:?}, opposed={opposed_mid:?}"),
+    )?;
+    let shifted = [
+        (Vec3::new(0.0, 0.0, 0.2), -Vec3::Z),
+        (Vec3::new(0.0, 0.0, 1.0), Vec3::Z),
+    ];
+    let shifted_mid = middle(&shifted);
+    sim::probe::check(
+        shifted_mid.abs_diff_eq(Vec3::new(0.0, 0.0, 0.6), 1e-5),
+        format!("shifted={shifted_mid:?}"),
+    )
 }

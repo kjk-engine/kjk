@@ -435,7 +435,8 @@ fn spike_m2_2_potato_low_vram_non_bc_and_pin_before_release() -> Result<String, 
             let prov = vfs_prov("common.erf", i * 1024, 1024);
             shared_a.set_provenance(&name, prov.clone());
             let tex = make_rgba_tex(32, 32, [i as u8, 20, 30, 255], false);
-            let (h, _, _) = shared_a.image_pooled(&name, &tex, &mut images, Some(&mut pool), false);
+            let (h, _, _) =
+                shared_a.image_pooled(&name, &tex, &mut *images, Some(&mut pool), false);
             if i < 3 {
                 a_unshared_ids.push(h.id());
             }
@@ -448,7 +449,8 @@ fn spike_m2_2_potato_low_vram_non_bc_and_pin_before_release() -> Result<String, 
             let prov = vfs_prov("common.erf", i * 1024, 1024);
             shared_b.set_provenance(&name, prov);
             let tex = make_rgba_tex(32, 32, [i as u8, 20, 30, 255], false);
-            let (h, _, _) = shared_b.image_pooled(&name, &tex, &mut images, Some(&mut pool), false);
+            let (h, _, _) =
+                shared_b.image_pooled(&name, &tex, &mut *images, Some(&mut pool), false);
             b_handles.push(h);
         }
         if pool.live_hits != 3 {
@@ -554,7 +556,7 @@ fn spike_m2_3_peragus_creature_churn_and_watermark_eviction() -> Result<String, 
         let tex = make_rgba_tex(32, 32, [wave as u8, 40, 60, 255], false);
         let handle = {
             let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-            let (h, _, _) = shared.image_pooled(&name, &tex, &mut images, Some(&mut pool), false);
+            let (h, _, _) = shared.image_pooled(&name, &tex, &mut *images, Some(&mut pool), false);
             h
         };
         drop(handle);
@@ -693,6 +695,7 @@ fn spike_m2_4_upload_queue_dual_budget_outliers_and_readonly_warm() -> Result<St
         module: "m2_outlier_cell".into(),
         enhanced_lightmaps: false,
         classic_lighting: false,
+        rt_fitted_wanted: false,
         chosen_lighting: None,
         bake_override: None,
         level_data_ptr: 0,
@@ -821,8 +824,6 @@ fn spike_m2_4_upload_queue_dual_budget_outliers_and_readonly_warm() -> Result<St
         &mut images,
         &live_shared,
         Some(&mut pool),
-        Some(&mut ledger),
-        slot_alloc.allocate(),
         false,
     );
     if images.len() != images_before_spawn {
@@ -874,6 +875,7 @@ fn spike_m2_5_gpu_load_throttling_missing_timestamps_and_load_check() -> Result<
         module: "m2_throttle_cell".into(),
         enhanced_lightmaps: false,
         classic_lighting: false,
+        rt_fitted_wanted: false,
         chosen_lighting: None,
         bake_override: None,
         level_data_ptr: 0,
@@ -1013,6 +1015,7 @@ fn spike_m2_6_door_pacing_churn_partial_adopt_and_interruptions() -> Result<Stri
         module: m.into(),
         enhanced_lightmaps: false,
         classic_lighting: false,
+        rt_fitted_wanted: false,
         chosen_lighting: None,
         bake_override: None,
         level_data_ptr: 0,
@@ -1250,11 +1253,11 @@ fn spike_m2_7_studio_same_bytes_keep_pixels_and_modified_invalidation() -> Resul
         let (h_live, h_stock) = world.resource_scope(|world, mut pool: Mut<AssetTexturePool>| {
             let mut images = world.resource_mut::<Assets<Image>>();
             let (hl, _, _) =
-                shared.image_pooled("n_armor", &original, &mut images, Some(&mut pool), false);
+                shared.image_pooled("n_armor", &original, &mut *images, Some(&mut pool), false);
             let (hs, _, _) = shared.image_pooled(
                 "stock::n_armor",
                 &original,
-                &mut images,
+                &mut *images,
                 Some(&mut pool),
                 false,
             );
@@ -1299,7 +1302,7 @@ fn spike_m2_7_studio_same_bytes_keep_pixels_and_modified_invalidation() -> Resul
             let (h_next, _, _) = fresh_shared.image_pooled(
                 "n_armor",
                 &original,
-                &mut images,
+                &mut *images,
                 Some(&mut pool),
                 false,
             );
@@ -1321,7 +1324,7 @@ fn spike_m2_7_studio_same_bytes_keep_pixels_and_modified_invalidation() -> Resul
             let _ = studio_shared.image_pooled(
                 "studio_only",
                 &original,
-                &mut images,
+                &mut *images,
                 Some(&mut pool),
                 true,
             );
@@ -1807,6 +1810,7 @@ fn spike_m2_10_real_k1_spawn_breakdown_parity_and_reuse() -> Result<String, Stri
         module: "end_m01ab".into(),
         enhanced_lightmaps: false,
         classic_lighting: false,
+        rt_fitted_wanted: false,
         chosen_lighting: None,
         bake_override: None,
         level_data_ptr: 0,

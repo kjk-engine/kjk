@@ -1,0 +1,16 @@
+# Packages of the mod, and what a build of Rust code writes.
+/dist/
+/target/
+/wasm/target/
+/view_wasm/target/
+
+# Files that Finder and Explorer leave in a folder.
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+
+# What kjk Studio keeps only for this computer.
+.kjk-studio/debug/
+.kjk-studio/bakes/*.new/
+*.ndb

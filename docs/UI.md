@@ -251,7 +251,9 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   figure's own `camerahook` (a human's 1.63 m, so the view's middle is at
   0.9 m), seeing 22.726° top to bottom; T3-M4, HK-47 and Zaalbar have hooks
   of their own on the stage (`camerahookt`, `camerahookh`, `camerahookz`),
-  picked by tag. The stage's lights, as the pose sets them, light the figure with
+  picked by tag or by the body's model. Hanharr uses Zaalbar's. The party
+  selection's companion stands on the same stage and has the same hooks. The
+  stage's lights, as the pose sets them, light the figure with
   no ambient (the key light's 50× strength kept to full, its hue kept: an
   assumption). A 3D view's image is drawn texel for texel (`ui.wgsl`).
   Behind it the stage's
@@ -914,7 +916,9 @@ Running and checking:
   (the view model of that moment as a capture of play; "Captures of play"
   below), `ui press <TAG>` (`ui press <TAG> 300ms`: that long after the
   command, so a `film` that follows it films the press. With no screen
-  open, the press is dropped and the console says so),
+  open, the press is dropped and the console says so), `ui power ROW` (the
+  Force power of that `spells.2da` row chosen in the abilities page's list
+  of powers, which must be open),
   `ui nav up|down|left|right|activate`, `ui type <text>`, `ui back`,
   `ui close`, `ui security [spike]`, `ui use TAG open|close|talk|use` (a
   Use of the nearest object so tagged), `ui wear TEMPLATE` and `ui unwear
@@ -1502,9 +1506,8 @@ Running and checking:
     nothing waits for a save. On the page of a preset that is not in use
     that preset is applied first, so that the edit is made to its
     bindings (with the bindings matching no preset and coming from none,
-    the save box asks first, as an Apply does). The page is then that
-    preset's modified page, "Custom #2 (modified)" (or "Default
-    (modified)"), its changed buttons in the accent colour, with no
+    the save box asks first, as an Apply does). The page is then
+    "Custom bindings", its changed buttons in the accent colour, with no
     Rename, and Restore where Delete stands. Edits changed back to what
     the preset holds (an action unbound and bound again, or Default's
     bindings set over Default) leave the bindings matching it: the page
@@ -1664,7 +1667,7 @@ Running and checking:
     dropped. An empty name, or the slot's own, gives back "Custom #N".
     Cancel and Back change nothing, and X and Y reach nothing under the
     box (without a pad they do nothing). The name shows wherever the
-    preset's does: the page, "<name> (modified)" and "Restore <name>",
+    preset's does: the page, "Based on <name>" and "Restore <name>",
     the line over the Bindings list, the save box's rows and its questions,
     and the delete question. Saving over the preset or editing it keeps
     its name. Deleting it drops the name. A name never names the preset
@@ -1700,9 +1703,8 @@ Running and checking:
     `bind_more::Ask`) before it takes another action's.
     A line over the list, which stays as the list scrolls, names the
     preset the bindings match: "Matches: LT Block" or
-    "Matches: Custom #2". When they match none it names the preset they
-    come from, as the Layout tab's modified page does: "Matches: LT
-    Block (modified)". The bindings follow under their sections' headings,
+    "Matches: Custom #2". When they match none it says "Custom
+    bindings (based on LT Block)". The bindings follow under their sections' headings,
     Chords first. Previous power, Next
     power, the wheel's Previous and Next interaction, Switch leader and Cancel
     are under "Only
@@ -2044,8 +2046,8 @@ Running and checking:
     nothing on the box and on its questions, whose hint bar names A
     alone. The preset the bindings come from is kept in the settings
     (`pad_base`, written only when it changes), so bindings changed from
-    LT Block are still "LT Block (modified)" after a restart. A file from
-    before it was kept shows them as "Default (modified)". Switching tabs
+    LT Block are still based on LT Block after a restart. A file from
+    before it was kept shows them as based on Default. Switching tabs
     and stepping between the Layout tab's pages ask nothing.
   - **Settings** (`options_controller`) is the controller's options page
     as it was (`ui::screens::options`): look speed, hold time, dead zone,

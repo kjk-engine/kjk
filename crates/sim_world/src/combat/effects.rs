@@ -56,6 +56,8 @@ pub enum Modifies {
     DamageShield,
     BlasterDeflection,
     AssuredDeflection,
+    Hold,
+    Knockdown,
 }
 
 /// `INVISIBILITY_TYPE_NORMAL`: the invisibility its bearer's attacks end.
@@ -65,7 +67,7 @@ pub const INVISIBLE_NORMAL: i16 = 1;
 pub const POISON_ID: u32 = u32::MAX - 1;
 
 impl Modifies {
-    const ALL: [Modifies; 39] = [
+    const ALL: [Modifies; 41] = [
         Modifies::Ability,
         Modifies::Defence,
         Modifies::Save,
@@ -105,6 +107,8 @@ impl Modifies {
         Modifies::DamageShield,
         Modifies::BlasterDeflection,
         Modifies::AssuredDeflection,
+        Modifies::Hold,
+        Modifies::Knockdown,
     ];
 
     #[inline]
@@ -371,12 +375,12 @@ impl Effects {
     }
 
     pub fn invisible(&self, now: u64) -> (bool, bool) {
-        let kinds: Vec<i16> = self
-            .running(now)
+        let kinds = (self.running(now))
             .filter(|l| l.modifies == Modifies::Invisibility)
-            .map(|l| l.amount)
-            .collect();
-        (!kinds.is_empty(), kinds.contains(&INVISIBLE_NORMAL))
+            .map(|l| l.amount);
+        kinds.fold((false, false), |(_, normal), kind| {
+            (true, normal || kind == INVISIBLE_NORMAL)
+        })
     }
 
     #[inline]
@@ -441,24 +445,20 @@ impl Effects {
     }
 
     pub fn counted(&self, now: u64) -> impl Iterator<Item = &Lasting> {
-        let running: Vec<(usize, &Lasting)> = self
-            .lasting
-            .iter()
-            .enumerate()
-            .filter_map(|(at, l)| l.as_ref().filter(|l| l.until > now).map(|l| (at, l)))
-            .collect();
-        let all = running.clone();
+        let running = move || {
+            (self.lasting.iter().enumerate())
+                .filter_map(move |(at, l)| Some((at, l.as_ref().filter(|l| l.until > now)?)))
+        };
         let beaten = move |at: usize, l: &Lasting| {
             l.spell != u16::MAX
-                && all.iter().any(|&(other, m)| {
+                && running().any(|(other, m)| {
                     other != at
                         && (m.spell, m.modifies, m.of) == (l.spell, l.modifies, l.of)
                         && m.amount.signum() == l.amount.signum()
                         && (m.amount.unsigned_abs(), at) > (l.amount.unsigned_abs(), other)
                 })
         };
-        running
-            .into_iter()
+        running()
             .filter(move |&(at, l)| !beaten(at, l))
             .map(|(_, l)| l)
     }
@@ -593,10 +593,18 @@ pub fn remove(fighter: &mut Fighter, id: Option<u32>, now: u64) {
         },
         id => id,
     };
+    let mut removed_hold = false;
+    let mut removed_knockdown = false;
     for slot in &mut fighter.effects.lasting {
         let Some(lasting) = slot.filter(|l| id.is_none_or(|id| l.id == id)) else {
             continue;
         };
+        if lasting.modifies == Modifies::Hold {
+            removed_hold = true;
+        }
+        if lasting.modifies == Modifies::Knockdown {
+            removed_knockdown = true;
+        }
         match slot.as_mut() {
             Some(faction) if faction.modifies == Modifies::Faction => {
                 faction.until = faction.until.min(now);
@@ -608,6 +616,12 @@ pub fn remove(fighter: &mut Fighter, id: Option<u32>, now: u64) {
         {
             *until = (*until).min(now);
         }
+    }
+    if removed_hold && !fighter.effects.has(Modifies::Hold, now) {
+        fighter.force.stunned_until = fighter.force.stunned_until.min(now);
+    }
+    if removed_knockdown && !fighter.effects.has(Modifies::Knockdown, now) {
+        fighter.saber.stand_up();
     }
 }
 
@@ -631,13 +645,13 @@ pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
 /// [`sheet_now`] reading a live [`rules::RuleBook`].
 #[inline]
 pub fn sheet_now_with_rules(
-    sheet: Sheet,
+    mut sheet: Sheet,
     fighter: &Fighter,
     now: u64,
     book: &rules::RuleBook,
 ) -> Sheet {
-    let worn = sheet;
-    let mut sheet = items::affected(sheet, &fighter.pack, now);
+    let worn = Worn::of(&sheet);
+    items::apply_affected(&mut sheet, &fighter.pack, now);
     wear(&mut sheet);
     let force = &fighter.force;
     let effects = &fighter.effects;
@@ -682,6 +696,7 @@ pub fn sheet_now_with_rules(
         }
     }
     let small = |amount: i16| amount.clamp(-128, 127) as i8;
+    let mut assured_hit = 0i32;
     for l in effects.counted(now) {
         let of = usize::from(l.of);
         match l.modifies {
@@ -719,10 +734,10 @@ pub fn sheet_now_with_rules(
                 }
             }
             Modifies::Disguise => sheet.gear.disguise = Some(l.amount as u16),
+            Modifies::AssuredHit => assured_hit += i32::from(l.amount),
             Modifies::Immunity
             | Modifies::Speed
             | Modifies::Attacks
-            | Modifies::AssuredHit
             | Modifies::ForceResistance
             | Modifies::ForcePoints
             | Modifies::Visual
@@ -748,14 +763,16 @@ pub fn sheet_now_with_rules(
             | Modifies::DamageReduction
             | Modifies::DamageShield
             | Modifies::BlasterDeflection
-            | Modifies::AssuredDeflection => {}
+            | Modifies::AssuredDeflection
+            | Modifies::Hold
+            | Modifies::Knockdown => {}
         }
     }
     sheet.defence = sheet.defence.saturating_add(defence);
     for save in &mut sheet.saves {
         *save = save.saturating_add(saves);
     }
-    if effects.sum(Modifies::AssuredHit, now) > 0 {
+    if assured_hit > 0 {
         sheet.flags |= flags::ASSURED_HIT;
     }
     let mastery_abs = sheet.mastery_abilities_with_rules(book);
@@ -797,8 +814,34 @@ fn wear(sheet: &mut Sheet) {
     (gear.defence, gear.dex_cap) = (0, 0);
 }
 
-fn capped(worn: &Sheet, now: &mut Sheet) {
-    let caps = gear::Caps::of(worn);
+/// What a sheet has of worn things, which the most that effects can add is
+/// counted from.
+struct Worn {
+    abilities: [u8; 6],
+    skills: [u8; 8],
+    saves: [i8; 3],
+    level: u8,
+    max_hp: u16,
+    constitution: i32,
+    caps: gear::Caps,
+}
+
+impl Worn {
+    fn of(sheet: &Sheet) -> Worn {
+        Worn {
+            abilities: sheet.abilities,
+            skills: sheet.skills,
+            saves: sheet.saves,
+            level: sheet.level,
+            max_hp: sheet.max_hp,
+            constitution: sheet.modifier(Ability::Constitution),
+            caps: gear::Caps::of(sheet),
+        }
+    }
+}
+
+fn capped(worn: &Worn, now: &mut Sheet) {
+    let caps = worn.caps;
     let hold = |cap, was: i32, is: i32| was + gear::Caps::hold(cap, is - was);
     for (is, was) in now.abilities.iter_mut().zip(worn.abilities) {
         *is = hold(caps.ability, i32::from(was), i32::from(*is)).clamp(1, 255) as u8;
@@ -809,7 +852,7 @@ fn capped(worn: &Sheet, now: &mut Sheet) {
     for (is, was) in now.saves.iter_mut().zip(worn.saves) {
         *is = hold(caps.save, i32::from(was), i32::from(*is)).clamp(-128, 127) as i8;
     }
-    constitution_moved(worn, now);
+    now.max_hp = max_hp_after(worn.max_hp, worn.level, worn.constitution, now);
     now.attack = gear::Caps::hold(caps.attack, i32::from(now.attack)).clamp(-128, 127) as i8;
     for weapon in now.weapons.iter_mut().flatten() {
         let bonus = gear::Caps::hold(caps.damage, i32::from(weapon.damage_bonus));
@@ -821,7 +864,14 @@ fn capped(worn: &Sheet, now: &mut Sheet) {
 /// modifier times character level, keeping at least 1 HP.
 #[inline]
 pub fn constitution_moved(was: &Sheet, now: &mut Sheet) {
-    let con = |sheet: &Sheet| sheet.modifier(Ability::Constitution);
-    let gained = (con(now) - con(was)) * i32::from(was.level.max(1));
-    now.max_hp = (i32::from(was.max_hp) + gained).clamp(1, i32::from(u16::MAX)) as u16;
+    let modifier = was.modifier(Ability::Constitution);
+    now.max_hp = max_hp_after(was.max_hp, was.level, modifier, now);
+}
+
+/// The hit points of `now`, which had `max_hp` at `level` with the Constitution
+/// modifier `was`.
+#[inline]
+fn max_hp_after(max_hp: u16, level: u8, was: i32, now: &Sheet) -> u16 {
+    let gained = (now.modifier(Ability::Constitution) - was) * i32::from(level.max(1));
+    (i32::from(max_hp) + gained).clamp(1, i32::from(u16::MAX)) as u16
 }

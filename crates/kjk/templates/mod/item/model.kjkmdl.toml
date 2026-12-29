@@ -1,0 +1,45 @@
+# The sword's model, described with shapes. All numbers are in metres. X points
+# to the right, Y points forward and Z points up. The hand holds the sword at
+# [0.0, 0.0, 0.0], and the blade points up.
+#
+# To use a model from a modelling program instead, delete this file and put
+# w_lngswrd_{{NUMBER3}}.glb into this folder.
+[[shapes]]
+name = "blade"
+kind = "box"
+center = [0.0, 0.0, 0.55]
+size = [0.008, 0.045, 0.86]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "tip"
+kind = "cylinder"
+from = [0.0, 0.0, 0.98]
+to = [0.0, 0.0, 1.06]
+radius = 0.02
+end_radius = 0.0
+sides = 4
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "guard"
+kind = "box"
+center = [0.0, 0.0, 0.105]
+size = [0.03, 0.16, 0.03]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "grip"
+kind = "cylinder"
+from = [0.0, 0.0, -0.13]
+to = [0.0, 0.0, 0.1]
+radius = 0.016
+repeat = [1.0, 3.0]
+texture = "{{BASE}}_grip"
+
+[[shapes]]
+name = "pommel"
+kind = "ball"
+center = [0.0, 0.0, -0.145]
+radius = 0.024
+texture = "{{BASE}}_metal"

@@ -85,21 +85,23 @@ impl Face {
             (rigid.unsafe_nodes.as_deref())
                 .is_none_or(|nodes| asset_odyssey::anim::clip_avoids_nodes(clip, nodes))
         };
+        let shared_nodes: Arc<[Entity]> = Arc::from(nodes);
         let bind = |clip: &Arc<AnimationIr>| {
             let held = crate::viewer::held_at_rest(clip, rigid.rest_turns.as_deref());
             safe(&held)
                 .then(|| {
-                    crate::scene::animator(
+                    crate::scene::animator_shared(
                         head,
                         &crate::model_file::lids(&held, &head.ir, rigid.lids),
-                        nodes,
+                        &shared_nodes,
                     )
                 })
                 .flatten()
         };
+        let mut seen = std::collections::HashSet::new();
         let mut bound: Vec<(Arc<AnimationIr>, Animator)> = Vec::new();
         for clip in clips {
-            if !bound.iter().any(|(body, _)| Arc::ptr_eq(body, clip))
+            if seen.insert(Arc::as_ptr(clip) as usize)
                 && let Some(animator) = bind(clip)
             {
                 bound.push((Arc::clone(clip), animator));

@@ -412,7 +412,7 @@ fn czerka_escape(discovery: &vfs::Discovery) -> Result<String, String> {
     let bool30 = world
         .script_state()
         .locals
-        .get(&(salvage_id, 0, 30))
+        .get(&(sim::LocalOwnerKey::Entity(salvage_id), 0, 30))
         .copied()
         .unwrap_or(0)
         != 0;
@@ -478,7 +478,7 @@ fn czerka_escape(discovery: &vfs::Discovery) -> Result<String, String> {
         if world
             .script_state()
             .locals
-            .get(&(salvage_id, 0, 40))
+            .get(&(sim::LocalOwnerKey::Entity(salvage_id), 0, 40))
             .copied()
             .unwrap_or(0)
             != 0

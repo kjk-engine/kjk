@@ -103,6 +103,35 @@ pub(crate) fn adventure_window(
     state.pending_commands.extend(command);
 }
 
+/// An item that a record of the mod makes, to be read.
+fn item_of_record(
+    ui: &mut egui::Ui,
+    state: &EditorState,
+    thing: &studio_core::Thing,
+    item: &fmt_odyssey::gff::Gff,
+) {
+    let (shown, text) = studio_core::items::shown(item);
+    let title = if shown.is_empty() {
+        thing.name.clone()
+    } else {
+        format!("{shown} ({})", thing.name)
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt(("item of a record", &thing.name))
+        .default_open(true)
+        .show(ui, |ui| {
+            if !text.is_empty() {
+                ui.label(text);
+            }
+            let cost = item.root.int("Cost").unwrap_or(0);
+            ui.label(format!("Value: {cost} credits"));
+            for property in state::properties_shown(state, item) {
+                ui.label(property);
+            }
+            ui.label(egui::RichText::new(state::by_record("this item", &thing.file)).small());
+        });
+}
+
 /// The items of the project in its window, and a new one.
 pub(crate) fn adventure_items(
     ui: &mut egui::Ui,
@@ -114,7 +143,9 @@ pub(crate) fn adventure_items(
         .filter(|(_, made)| made.restype == ResType::UTI)
         .map(|(name, made)| (name.clone(), made.clone()))
         .collect();
-    if items.is_empty() {
+    let of_records: Vec<studio_core::Thing> =
+        state.setup.of_records(ResType::UTI).cloned().collect();
+    if items.is_empty() && of_records.is_empty() {
         ui.label("No custom items yet.");
     }
     // What the selection can be given: a creature's, a store's or a
@@ -211,6 +242,11 @@ pub(crate) fn adventure_items(
                     command.push(format!("item drop {name}"));
                 }
             });
+    }
+    for thing in of_records {
+        if let Some(gff) = state.template_gff(&thing.name, ResType::UTI) {
+            item_of_record(ui, state, &thing, &gff);
+        }
     }
     ui.add_space(4.0);
     ui.label("Create a custom item by copying a base game item:");

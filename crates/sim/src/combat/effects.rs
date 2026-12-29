@@ -250,8 +250,13 @@ impl EffectsWire for Effects {
     }
 
     fn decode(input: &mut Reader) -> Result<Effects, DecodeError> {
+        let at = input.at();
         let mut timed = || -> Result<(u8, u64), DecodeError> { Ok((input.u8()?, input.u64()?)) };
         let (valor, resist, slowed) = (timed()?, timed()?, timed()?);
+        // `Effects::sap_with_rules` has numbers for these levels.
+        if slowed.0 > 3 {
+            return Err(input.invalid("level of a slowing power", at));
+        }
         let sapped = (input.u8()?, input.u64()?);
         let mut lasting = [None; LASTING_SLOTS];
         for slot in &mut lasting {

@@ -390,8 +390,7 @@ pub struct KeyMapping {
     /// The words at the list's top, the preset matched, as of this
     /// frame's view.
     matches: String,
-    /// The line's words with "(modified)", which it keeps room for
-    /// (`fit_drawn`), and as the layout was last fitted for them.
+    /// The line's longest words, which it keeps room for (`fit_drawn`), and as the layout was last fitted for them.
     matches_room: String,
     matches_placed: String,
     /// The presets box's words as last fitted left of its arrow and View's
@@ -1565,11 +1564,6 @@ const BASED_ON: &str = "based on ";
 /// it.
 pub const EMPTY_MARK: &str = "(empty)";
 
-/// What follows the name of the preset the bindings come from while they
-/// match it no more (`ViewModel::pad_base`): a binding was changed and
-/// the bindings are saved as no preset.
-pub const MODIFIED_MARK: &str = "(modified)";
-
 /// The first line of the controller's bindings: what the list shows. The
 /// preset in use, "Using: Trigger Block"; the Custom bindings in use, with
 /// the preset they come from, "Using: Custom bindings (based on Default)";
@@ -2569,9 +2563,8 @@ impl Screen for KeyMapping {
         let list = gui.find("LST_EventList").map(|list| list.extent);
         let leftmost = list.map_or(0, |list| list.left + list.width * 2 / 5);
         // Further right where the line's shortest words still need the
-        // room ("Quick Saber Swap (Alt) (modified)" in a small window),
-        // so that "(modified)" is never cut off: the filter's words are
-        // cut first. The filter keeps two fifths of the line at least.
+        // room (a long name in a small window), so that they are never cut
+        // off: the filter's words are cut first. The filter keeps two fifths of the line at least.
         let ends = |words: &[u8], textures: &mut dyn crate::draw::Textures| {
             gui.find(MATCHES)
                 .and_then(|matches| matches.proto.as_deref())

@@ -252,7 +252,7 @@ fn field(label: &str, value: GffValue) -> GffField {
 fn localized(text: &str) -> GffValue {
     GffValue::LocString(LocString {
         strref: u32::MAX,
-        strings: vec![(0, fmt_odyssey::code_page_bytes(text))],
+        strings: vec![(0, fmt_odyssey::written_bytes(text))],
     })
 }
 

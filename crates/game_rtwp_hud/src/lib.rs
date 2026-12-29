@@ -909,10 +909,6 @@ fn handle_classic_hud_view_event(
         if paused && name == "menu_used" {
             return;
         }
-        if let Some((form, out)) = form_used(name, &payload).zip(outgoing.as_deref_mut()) {
-            out.0.push(form);
-            return;
-        }
         if let (Some(inputs), Some(out), Some(hud_mod)) =
             (mod_inputs, outgoing.as_deref_mut(), hud_mod)
             && let Some(resolved) = inputs.0.resolve_action(hud_mod, name)
@@ -923,21 +919,18 @@ fn handle_classic_hud_view_event(
         }
     };
 
-    let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send);
+    // A device's use is the engine's own action, not a mod input.
+    let mut used = Vec::new();
+    let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send, |action| {
+        used.push(action);
+    });
+    if let Some(out) = outgoing {
+        out.0.extend(used);
+    }
     if handled && let Some(mod_id) = hud_mod {
         model.publish_to_bus(bus, mod_id);
     }
     handled
-}
-
-/// What using one of KOTOR 2's lightsaber or Force Forms on the action bar
-/// sends: the Form taken at once (`Action::Form`), as the Next Form key sends
-/// it. A Form is a row of `spells.2da` as the Force powers are, but no cast
-/// takes it. None for any other input (`name`, `payload`).
-fn form_used(name: &str, payload: &[u8]) -> Option<sim::action::Action> {
-    let row = u16::from_le_bytes([*payload.first()?, *payload.get(1)?]);
-    (name == "use_power" && sim::combat::forms::ALL.contains(&row))
-        .then_some(sim::action::Action::Form(row))
 }
 
 /// Processes Classic KOTOR HUD target-menu and personal action-bar navigation
@@ -1010,17 +1003,21 @@ fn navigate_kotor_hud(
         .and_then(|(p, seat)| p.0.current().standing(seat.0))
         .map_or(mod_abi::NO_ID, |e| e.id.0);
 
+    // What a slot of the bar sends: a Classic action, or one of the game's own
+    // (`KotorHudModel::confirm_bar`).
+    let outgoing = std::cell::RefCell::new(outgoing);
+    let act = |action| {
+        if let Some(out) = outgoing.borrow_mut().as_deref_mut() {
+            out.0.push(action);
+        }
+    };
     let mut send = |name: &str, payload: Vec<u8>| {
         if paused && name == "menu_used" {
             return;
         }
-        if let Some((form, out)) = form_used(name, &payload).zip(outgoing.as_deref_mut()) {
-            out.0.push(form);
-            return;
-        }
         if let (Some(inputs), Some(out), Some(mod_id)) = (
             mod_inputs.as_deref(),
-            outgoing.as_deref_mut(),
+            outgoing.borrow_mut().as_deref_mut(),
             hud_mod.as_deref(),
         ) && let Some(resolved) = inputs.0.resolve_action(mod_id, name)
         {
@@ -1044,7 +1041,7 @@ fn navigate_kotor_hud(
         .flatten();
     let slot = medpac.or_else(|| number(&BAR_SLOTS));
     if let Some(slot) = slot {
-        hud_model.use_bar_slot(slot, own_entity, &mut send);
+        hud_model.use_bar_slot(slot, own_entity, &mut send, act);
     }
     let column = number(&TARGET_COLUMNS);
     // A slot's button held on a pad, the D-pad steps through what it has.
@@ -1086,7 +1083,8 @@ fn navigate_kotor_hud(
     }
     hud_model.bar_nav_active = presses.modifier_held || on_bar;
     if on_bar {
-        hud_model.handle_bar_gamepad_nav(left, right, up, down, confirm, own_entity, &mut send);
+        hud_model
+            .handle_bar_gamepad_nav(left, right, up, down, confirm, own_entity, &mut send, act);
         if let Some(ui) = ui.as_deref_mut() {
             if let Some(mod_id) = hud_mod.as_deref() {
                 hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
@@ -1197,19 +1195,41 @@ pub fn mode_reset_probes() -> sim::probe::Checks {
     };
 
     let mut checks: sim::probe::Checks = Vec::new();
-    checks.push(("a Form used on the action bar is taken, not cast", {
-        let payload = |row: u16| [&row.to_le_bytes()[..], &[0; 16]].concat();
-        let taken = sim::combat::forms::ALL.clone().all(|row| {
-            matches!(form_used("use_power", &payload(row)),
-                Some(sim::action::Action::Form(form)) if form == row)
-        });
-        let other = form_used("use_power", &payload(1)).is_none()
-            && form_used("use_feat", &payload(*sim::combat::forms::ALL.start())).is_none()
-            && form_used("menu_used", &[]).is_none();
-        if taken && other {
-            Ok("every Form is taken at once; a power is cast".to_string())
+    checks.push(("a Form on the action bar is taken, not cast", {
+        let bar = |row: u16| {
+            let mut model = kotor_hud_model::KotorHudModel {
+                active: true,
+                bar_slots: vec![vec![kotor_hud_model::HudBarEntry {
+                    icon: String::new(),
+                    count: None,
+                    dim: false,
+                    action: kotor_hud_model::HudBarAction::Power(row),
+                }]],
+                bar_indices: vec![0],
+                ..kotor_hud_model::KotorHudModel::default()
+            };
+            let mut used = (Vec::new(), Vec::new());
+            model.handle_bar_gamepad_nav(
+                false,
+                false,
+                false,
+                false,
+                true,
+                1,
+                |name, _| used.0.push(name.to_string()),
+                |action| used.1.push(action),
+            );
+            used
+        };
+        let taken = sim::combat::forms::ALL
+            .clone()
+            .all(|row| bar(row) == (Vec::new(), vec![sim::action::Action::Form(row)]));
+        // A Force power is still cast.
+        let cast = bar(1) == (vec!["use_power".to_string()], Vec::new());
+        if taken && cast {
+            Ok("each Form is taken at once, and a Force power is cast".to_string())
         } else {
-            Err(format!("Forms taken {taken}, others left alone {other}"))
+            Err(format!("Forms taken: {taken}, a Force power cast: {cast}"))
         }
     }));
     checks.push((

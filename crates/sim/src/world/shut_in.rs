@@ -15,7 +15,7 @@ use super::*;
 /// closed this step, or the world was just made. Not in the snapshot: a
 /// world made from one looks once, and finds no one shut in unless the
 /// snapshot already held them so.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub(super) struct DoorShut(pub bool);
 
 impl Default for DoorShut {
@@ -118,9 +118,12 @@ pub(super) fn free_shut_in(
             .filter(|(id, _)| alive(id.0))
             .map(|(id, player)| {
                 let ps = &player.0;
+                // One question for every door at once. One for each door was
+                // 7% of the first step of an area with many of both.
+                let near = near_doors(&level.0, ps.origin, ps.maxs_z);
                 let inside = doors
                     .iter()
-                    .filter(|(index, _)| near_door(&level.0, *index, ps.origin, ps.maxs_z, 0.0))
+                    .filter(|(index, _)| near.contains(index))
                     .find_map(|&(index, door)| {
                         let (ahead, behind) = walls(world, (index, door), ps.origin, ps.maxs_z)?;
                         Some((index, door, ahead, behind))

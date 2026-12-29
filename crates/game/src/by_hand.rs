@@ -126,6 +126,39 @@ pub fn give_items(world: &mut sim::SimWorld, items: &[(String, u16)]) -> Result<
     Ok(())
 }
 
+/// The player wears a new item of each of `templates` (`--equip`). Each item
+/// goes into the first free slot that its kind belongs in, so a second
+/// one-handed weapon goes into the left hand. Returns whether the right hand
+/// has one of them.
+pub fn wear(world: &mut sim::SimWorld, templates: &[String]) -> Result<bool, String> {
+    use sim::inventory::slots;
+    if templates.is_empty() {
+        return Ok(false);
+    }
+    let library = world
+        .level()
+        .scripts()
+        .cloned()
+        .ok_or("the stage has no scripts")?;
+    let mut worn: Vec<(&str, u8)> = Vec::new();
+    for template in templates {
+        let facts = world
+            .script_state()
+            .item_facts(library.items(), template)
+            .ok_or(format!("{template}: no such item template"))?;
+        let free = |slot: &u8| {
+            facts.slots & 1 << *slot != 0 && worn.iter().all(|(_, taken)| taken != slot)
+        };
+        let slot = (slots::RIGHT_WEAPON..=slots::BELT)
+            .chain(slots::HEAD..slots::RIGHT_WEAPON)
+            .find(free)
+            .ok_or(format!("{template}: a character has no free slot for it"))?;
+        worn.push((template, slot));
+    }
+    world.wear_new_items(sim::Seat(0), &worn)?;
+    Ok(worn.iter().any(|(_, slot)| *slot == slots::RIGHT_WEAPON))
+}
+
 /// The player talks to the first object tagged `tag`, as using it does
 /// (`world::scripts::talk_to`): farther than talking range, the player first
 /// stands where a use's walk would bring it (`TALK_STAND` short of the
@@ -230,7 +263,7 @@ pub fn talk_to(world: &mut sim::SimWorld, talk: &Talk, from: Option<Spot>) -> Re
             pending.entering = Some(me);
             pending.number = -1;
             pending.asker = Some(me);
-            state.pending.push(pending);
+            state.pending.push_back(pending);
         }
         None if dialog.is_empty() => return Err(format!("{tag}: has no conversation")),
         None => state.talk.asked.push(sim::script::dialogue::Start {
@@ -381,7 +414,8 @@ pub fn door_states(snapshot: &sim::Snapshot) -> impl Fn(u32) -> sim::ObjectState
     }
 }
 
-/// `NAME=NUMBER`, a script global (`--global`).
+/// `NAME=NUMBER`, a script global (`--global`) or a quest's entry
+/// (`--quest`).
 pub fn parse_global(text: &str) -> Result<(String, i32), String> {
     let (name, value) = text
         .split_once('=')
@@ -416,6 +450,19 @@ pub fn set_globals(world: &mut sim::SimWorld, globals: &[(String, i32)]) {
     world.set_script_state(state);
 }
 
+/// Sets the entries that quests have reached in the journal, by the quests'
+/// tags (`--quest`), as `AddJournalQuestEntry` does.
+pub fn set_quests(world: &mut sim::SimWorld, quests: &[(String, i32)]) {
+    if quests.is_empty() {
+        return;
+    }
+    let mut state = world.script_state().clone();
+    for (tag, entry) in quests {
+        state.set_quest(tag, *entry, true);
+    }
+    world.set_script_state(state);
+}
+
 /// Queues scripts of `world`'s module (by resref) to run for the first
 /// seat's player at the end of the first step: a story's moment by hand
 /// (`CreateObject`'s reinforcements, a companion woken), as `set_globals`
@@ -433,7 +480,7 @@ pub fn queue_scripts(world: &mut sim::SimWorld, scripts: &[String]) -> Result<()
             .ok_or(format!("{script}: not among the module's scripts"))?;
         state
             .pending
-            .push(sim::script::Pending::new(script, ObjectId(me.0)));
+            .push_back(sim::script::Pending::new(script, ObjectId(me.0)));
     }
     world.set_script_state(state);
     Ok(())

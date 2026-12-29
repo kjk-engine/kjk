@@ -24,7 +24,7 @@
 //!   lighting download, `LIGHTING`). `gc` never removes anything in them.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -185,6 +185,16 @@ impl Store {
         Some(bytes)
     }
 
+    /// The path of `kind`'s file `key`, if it is there (marked used). For a
+    /// file that its reader opens by path.
+    pub fn find(&self, kind: &str, key: &Key) -> Option<PathBuf> {
+        let path = self.path(kind, key);
+        path.is_file().then(|| {
+            mark_used(&path);
+            path
+        })
+    }
+
     /// Puts `bytes` as `kind`'s file `key`, atomically; its path.
     ///
     /// Refuses writes from cancelled or tainted `TaskBudget` tasks so partial
@@ -201,6 +211,16 @@ impl Store {
         Ok(path)
     }
 
+    /// Removes `kind`'s file `key` if it exists.
+    pub fn remove(&self, kind: &str, key: &Key) -> io::Result<()> {
+        let path = self.path(kind, key);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     /// `kind`'s file `key`: the one there, else what `make` makes, put.
     /// A store that cannot be written still answers with what `make` made.
     pub fn get_or_make<E>(
@@ -215,6 +235,33 @@ impl Store {
         let bytes = make()?;
         let _ = self.put(kind, key, &bytes);
         Ok(bytes)
+    }
+
+    /// `kind`'s file `key`, validated by `validate`. If the cached file fails
+    /// `validate`, `on_corrupt` receives its path and error, the corrupt file
+    /// is removed, `make` rebuilds it, and the validated output is stored back.
+    /// Returns `(made, value)`.
+    pub fn get_or_make_valid<T, E>(
+        &self,
+        kind: &str,
+        key: &Key,
+        mut validate: impl FnMut(&[u8]) -> Result<T, E>,
+        on_corrupt: impl FnOnce(&Path, &E),
+        make: impl FnOnce() -> Result<Vec<u8>, E>,
+    ) -> Result<(bool, T), E> {
+        if let Some(bytes) = self.get(kind, key) {
+            match validate(&bytes) {
+                Ok(value) => return Ok((false, value)),
+                Err(err) => {
+                    on_corrupt(&self.path(kind, key), &err);
+                    let _ = self.remove(kind, key);
+                }
+            }
+        }
+        let bytes = make()?;
+        let value = validate(&bytes)?;
+        let _ = self.put(kind, key, &bytes);
+        Ok((true, value))
     }
 
     /// A file of `kind` named `name` (not content-addressed: an index the
@@ -265,9 +312,13 @@ impl Store {
                 let _ = fs::remove_dir_all(folder);
             }
         }
-        let now = SystemTime::now();
+        let abandoned = (unfinished(&self.root)?.into_iter())
+            .filter(|(path, _)| !self.kept(path))
+            .collect();
+        let removed = remove_unfinished(abandoned, dry_run);
+        collected.unused.files += removed.files;
+        collected.unused.bytes += removed.bytes;
         for (path, meta) in files(&self.root)? {
-            let used = meta.modified().unwrap_or(now);
             let is_orphaned_sync_tmp = path.starts_with(self.root.join(SYNCED_MODS))
                 && path
                     .file_name()
@@ -278,7 +329,7 @@ impl Store {
                     .folders
                     .iter()
                     .any(|folder| path.starts_with(folder))
-                || now.duration_since(used).unwrap_or(Duration::ZERO) < unused
+                || !is_older(&meta, unused)
             {
                 continue;
             }
@@ -315,12 +366,22 @@ impl Store {
     /// size; what it removed. Bakes keyed by data no longer current go
     /// first, and those still used stay warm.
     pub fn cap(&self, kind: &str, bytes: u64) -> io::Result<Usage> {
-        let mut found = files(&self.root.join(kind))?;
+        self.cap_unused(kind, bytes, Duration::ZERO)
+    }
+
+    /// Does what `cap` does, but keeps every file that was used within
+    /// `in_use`, so `kind` can take more than `bytes`. It is for files that a
+    /// program can have open for a long time. It also removes the files that
+    /// a stopped program did not finish.
+    pub fn cap_unused(&self, kind: &str, bytes: u64, in_use: Duration) -> io::Result<Usage> {
+        let folder = self.root.join(kind);
+        let _ = remove_unfinished(unfinished(&folder)?, false);
+        let mut found = files(&folder)?;
         found.sort_by_key(|(path, meta)| (meta.modified().ok(), path.clone()));
         let mut total: u64 = found.iter().map(|(_, meta)| meta.len()).sum();
         let mut removed = Usage::default();
         for (path, meta) in found.iter().take(found.len().saturating_sub(1)) {
-            if total <= bytes {
+            if total <= bytes || !is_older(meta, in_use) {
                 break;
             }
             if fs::remove_file(path).is_ok() {
@@ -441,6 +502,40 @@ fn versioned(folder: &str) -> Option<(&str, u32)> {
 /// Every file under `root` (none when it does not exist yet), skipping
 /// temporary ones being written.
 fn files(root: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
+    files_that(root, |path| !is_temporary(path))
+}
+
+/// The temporary files under `root` that no program writes any more, because
+/// they are older than any write takes.
+fn unfinished(root: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
+    const LONGEST_WRITE: Duration = Duration::from_secs(60 * 60);
+    let mut found = files_that(root, is_temporary)?;
+    found.retain(|(_, meta)| is_older(meta, LONGEST_WRITE));
+    Ok(found)
+}
+
+/// Removes `found`, or only counts it with `dry_run`.
+fn remove_unfinished(found: Vec<(PathBuf, fs::Metadata)>, dry_run: bool) -> Usage {
+    let mut removed = Usage::default();
+    for (path, meta) in found {
+        if dry_run || fs::remove_file(&path).is_ok() {
+            removed.add(&meta);
+        }
+    }
+    removed
+}
+
+/// Whether a file was last changed or used at least `age` ago.
+fn is_older(meta: &fs::Metadata, age: Duration) -> bool {
+    let since = |used| SystemTime::now().duration_since(used).ok();
+    (meta.modified().ok().and_then(since)).unwrap_or(Duration::ZERO) >= age
+}
+
+/// Every file under `root` for which `wanted` is true.
+fn files_that(
+    root: &Path,
+    wanted: impl Fn(&Path) -> bool,
+) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
     let mut found = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -455,7 +550,7 @@ fn files(root: &Path) -> io::Result<Vec<(PathBuf, fs::Metadata)>> {
             let path = entry.path();
             if meta.is_dir() {
                 folders.push(path);
-            } else if !is_temporary(&path) {
+            } else if wanted(&path) {
                 found.push((path, meta));
             }
         }
@@ -473,6 +568,15 @@ fn is_temporary(path: &Path) -> bool {
 /// Writes `bytes` to `path` through a temporary file beside it renamed into
 /// place: readers see the old file or the whole new one.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomically_with(path, |file| file.write_all(bytes))
+}
+
+/// Does what `write_atomically` does with the bytes that `write` writes. When
+/// `write` fails, such as on a full disk, no file is left.
+pub fn write_atomically_with(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -485,10 +589,17 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
+    // Flush file data to disk and close the handle before renaming into place,
+    // so an unclean shutdown cannot leave a zero-filled file at `path`.
+    fs::File::create(&temporary)
+        .and_then(|mut file| {
+            write(&mut file)?;
+            file.sync_data()
+        })
+        .and_then(|()| fs::rename(&temporary, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
 }
 
 /// Moves a file that cannot be read out of the way, so that a start can go

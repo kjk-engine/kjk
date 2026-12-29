@@ -42,6 +42,8 @@ pub(crate) struct Installers {
     made: Vec<Arc<Installer>>,
     /// The mod profile the installers stage, for the game it names.
     profile: Option<Arc<kjk_game::profile::LoadedProfile>>,
+    /// The session has no Jedi Academy.
+    odyssey_only: bool,
 }
 
 impl Installers {
@@ -51,6 +53,17 @@ impl Installers {
     pub(crate) fn with_profile(profile: Option<Arc<kjk_game::profile::LoadedProfile>>) -> Self {
         Installers {
             profile,
+            ..Installers::default()
+        }
+    }
+
+    /// The installers of a session with `assets`.
+    #[cfg(feature = "probes")]
+    pub(crate) fn of_session(assets: &kjk_game::stage::SessionAssets) -> Self {
+        Installers {
+            anims: Some(Arc::clone(&assets.anims)),
+            profile: assets.profile.clone(),
+            odyssey_only: !assets.ja_assets,
             ..Installers::default()
         }
     }
@@ -79,6 +92,7 @@ impl Installers {
                 .with_combat_modes(crate::builtin_combat_modes())
                 .with_stage_plugins(crate::builtin_stage_plugins()),
         );
+        made.set_odyssey_only(self.odyssey_only);
         self.made.push(made.clone());
         Ok(made)
     }

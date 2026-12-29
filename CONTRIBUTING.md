@@ -7,14 +7,14 @@ in the repository, by hand or with an agent of their own.
 ## Getting started
 
 1. Build and run it as [`README.md`](README.md) says ("Development").
-2. Install the pre-commit hook, once per clone:
+2. Install the git hooks, once per clone:
 
    ```bash
    cargo xtask hooks
    ```
 
-3. Read, in this order: [`AGENT.md`](AGENT.md) (the rules that never bend,
-   the gate, parallel work), [`docs/INDEX.md`](docs/INDEX.md) and the doc
+3. Read, in this order: [`AGENTS.md`](AGENTS.md) (the rules that never bend,
+   the checks, parallel work), [`docs/INDEX.md`](docs/INDEX.md) and the doc
    for the area you touch. [`ROADMAP.md`](ROADMAP.md) holds the why: the
    goals, principles and decisions. [`QUIRKS.md`](QUIRKS.md) lists the
    reference bugs we keep on purpose; check it before "fixing" one.
@@ -26,7 +26,7 @@ into it from the docs point at files you will not have.
 
 ## The rules that never bend
 
-The full list is in `AGENT.md`. The ones that bite first:
+The full list is in `AGENTS.md`. The ones that bite first:
 
 - **No game data, ever**: not in commits, issues, pull requests, tests or
   screenshots of extracted files. Test fixtures are data we make ourselves.
@@ -81,22 +81,24 @@ opening a pull request you agree to license your change under it.
 - Commit messages say the effect in plain words ("Silent shouts carry only
   as far as a creature hears"), not the files touched.
 
-## The gate, before every commit
+## The gate
 
-From the repository (or worktree) root:
+Before every commit, run this from the root of the repository or the worktree.
+Name each crate that you changed, and the approved tests that cover the change:
 
 ```bash
 cargo fmt --all -- --check \
-  && cargo clippy -q --workspace --all-targets --all-features -- -D warnings \
-  && cargo test --release -p approved_tests --test approved
+  && cargo check -p <crate> \
+  && cargo test --release -p approved_tests --test approved -- <name>
 ```
+
+At every push, the pre-push hook runs the format check again. CI runs clippy on
+the whole workspace and all the approved tests on every pull request, so you do
+not need to run those yourself.
 
 The tests build the layers with the `probes` feature, and the default `kjk`
 builds them without it, so the two builds don't share the sim. CI runs the
 plain `cargo test --release -p approved_tests`.
-
-A change to what the verbs share with play also gets
-`cargo clippy -q -p launcher --all-targets --no-default-features -- -D warnings`.
 `cargo test --release -p approved_tests --features rig` adds the skeleton
 jolt ceilings, which need the game installs. The launcher's default build
 enables `checks` (`kjk chain`, `kjk playthrough`, `kjk golden`, `kjk report replay`)
@@ -122,12 +124,12 @@ probe verbs. Write files with LF endings.
 ## Walkthroughs
 
 The campaign is played headless as a chain of routes
-([`docs/PLAYTESTS.md`](docs/PLAYTESTS.md)). While working, replay the route
-your change touches from its checkpoint (`kjk chain k1 ROUTE --alone`).
-Before a merge, run `kjk chain k1` from the first route your change can
-reach; after any change to the sim or the playthrough harness, the whole
-chain to both endings (an unchanged sim hash proves nothing about the
-chain). A run stops at its first block. Never rerun a blocked route on an
+([`docs/PLAYTESTS.md`](docs/PLAYTESTS.md)). While working, you can replay the
+route your change touches from its checkpoint (`kjk chain k1 ROUTE --alone`).
+You do not need to run the chain itself. The maintainer decides when it is
+run, and an agent runs it only when the maintainer asks. If you think that
+your change needs it, say so in the pull request.
+A run stops at its first block. Never rerun a blocked route on an
 unchanged build: the sim is deterministic, so it blocks the same way (the
 chain's cache answers such a rerun without playing it). A route that blocks
 is fixed by the rule that let it happen, with a probe, never by editing the
@@ -141,7 +143,7 @@ free number, since parallel branches collide on it.
 
 ## Working with an agent
 
-`AGENT.md` is written for agents and applies to yours. A new worktree's
+`AGENTS.md` is written for agents and applies to yours. A new worktree's
 `target/` can start as a clone of the main checkout's (`docs/BUILD.md`). Long builds and playthroughs
 run in the background; never poll them in a loop. Agents never push to or
 merge into `main`.

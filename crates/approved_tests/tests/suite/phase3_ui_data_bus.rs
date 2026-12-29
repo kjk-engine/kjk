@@ -280,6 +280,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
         sim_modes: Vec::new(),
         component_lifetimes: Default::default(),
         control_sets: Vec::new(),
+        component_places: Default::default(),
     };
 
     assert_eq!(
@@ -532,6 +533,7 @@ bind_visible = "mod:hud-b:show_btn"
                 path: Some("hud_a".into()),
                 name: "hud-a".into(),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 kind: LayerKind::ModFolder,
@@ -539,9 +541,12 @@ bind_visible = "mod:hud-b:show_btn"
                 path: Some("hud_b".into()),
                 name: "hud-b".into(),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let index = Arc::new(DirIndex::build(&game_root).unwrap());
     let mount = ProfileMount::stage(profile, Some(&tmp), &game_root, None).unwrap();

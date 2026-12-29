@@ -97,7 +97,7 @@ pub(crate) const PISTOL_PUSH: (f32, f32) = (3.0, 0.05);
 /// `s_male02`). This flip is under half of KOTOR's, so a pair fired quickly
 /// still points near its aim between shots. Every other pair pushes by its
 /// kick rule against the blaster pistol's (`scale`).
-pub(crate) const PAIR_PUSH: (f32, f32) = (18.0, 0.06);
+pub(crate) const PAIR_PUSH: (f32, f32) = (10.0, 0.04);
 /// How far a blaster rifle's shot lifts its muzzle (degrees) and pushes it
 /// back (metres) while it is held at the hip. Every other gun held like a
 /// rifle pushes by its kick rule against the blaster rifle's (`scale`).

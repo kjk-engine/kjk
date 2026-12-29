@@ -369,7 +369,10 @@ pub(super) fn force(
     mut hits: ResMut<Hits>,
     mut spells: ResMut<super::scripts::SpellsAt>,
     (mut casts, mut bolt_casts): (ResMut<super::scripts::Casts>, ResMut<sim_world::Casts>),
-    mut shaped: ResMut<super::scripts::ShapedCasts>,
+    (mut shaped, mut stand_ins): (
+        ResMut<super::scripts::ShapedCasts>,
+        ResMut<super::scripts::StandIns>,
+    ),
     mut ordered: ResMut<super::scripts::Ordered>,
     mut let_go: ResMut<super::scripts::LetGo>,
     scripts: Res<super::scripts::Scripts>,
@@ -396,6 +399,7 @@ pub(super) fn force(
     casts.0.clear();
     bolt_casts.0.clear();
     shaped.0.clear();
+    stand_ins.0.clear();
     ordered.0.clear();
     let_go.0.clear();
     let mut actors: Vec<_> = actors.iter_mut().collect();
@@ -444,7 +448,8 @@ pub(super) fn force(
         })
         .collect();
     let mut bodies: Vec<MotionState> = people.iter().map(|person| person.ps).collect();
-    let mut fighters: Vec<Fighter> = actors.iter().map(|row| row.5.0).collect();
+    // Not copies: a fighter is more than 4 KB.
+    let mut fighters: Vec<&mut Fighter> = actors.iter_mut().map(|row| &mut row.5.0).collect();
     let states = level.0.states(
         objects
             .iter()
@@ -555,7 +560,7 @@ pub(super) fn force(
                 &inputs.0,
                 seats[at].as_ref(),
                 &people[at].ps,
-                &cast.fighters[at],
+                cast.fighters[at],
                 clock.time_ms,
             );
             cast.turn(at, command.buttons, command.force);
@@ -564,9 +569,8 @@ pub(super) fn force(
     for at in 0..people.len() {
         cast.upkeep(at);
     }
-    for (at, row) in actors.iter_mut().enumerate() {
-        row.4.0 = bodies[at];
-        row.5.0 = fighters[at];
+    for (row, body) in actors.iter_mut().zip(bodies) {
+        row.4.0 = body;
     }
 }
 
@@ -651,11 +655,11 @@ fn regenerate_k1(
     fighter.hp = fighter.hp.saturating_add(gained).min(max);
 }
 
-/// One step's casting over copies of everyone's movement and fight.
+/// One step's casting over a copy of everyone's movement and over their fights.
 struct Cast<'a, 'b> {
     scene: &'a Scene<'b>,
     bodies: &'a mut [MotionState],
-    fighters: &'a mut [Fighter],
+    fighters: &'a mut [&'b mut Fighter],
     hits: &'a mut Vec<Hit>,
     /// Whom powers reached (`scripts::SpellsAt`), and the `spells.2da` row
     /// the one acting now uses.
@@ -820,6 +824,7 @@ impl Cast<'_, '_> {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: crate::script::CastDelivery::RealTime,
         }
     }
 
@@ -1729,7 +1734,7 @@ impl Cast<'_, '_> {
         let now = self.now;
         if until == 0 {
             effects::end_power(
-                &mut self.fighters[at],
+                self.fighters[at],
                 power,
                 now,
                 force::Shapes::of(self.library),
@@ -2558,11 +2563,11 @@ impl Cast<'_, '_> {
                 if self.scripted() {
                     self.cast_at(at, Some(them), &[them]);
                     if level >= 2 {
-                        effects::end_mod_bonuses(&mut self.fighters[them]);
+                        effects::end_mod_bonuses(self.fighters[them]);
                     }
                 } else {
                     effects::dispel_with_rules(
-                        &mut self.fighters[them],
+                        self.fighters[them],
                         level >= 2,
                         self.now,
                         self.book,
@@ -2752,7 +2757,7 @@ impl Cast<'_, '_> {
             && let Some(regeneration) = self.regeneration
         {
             regenerate(
-                &mut self.fighters[at],
+                self.fighters[at],
                 &sheet,
                 regeneration,
                 (now, self.msec),
@@ -2763,7 +2768,7 @@ impl Cast<'_, '_> {
             && let Some(rates) = self.health_regeneration
         {
             regenerate_k1(
-                &mut self.fighters[at],
+                self.fighters[at],
                 &sheet,
                 rates,
                 (now, self.msec),

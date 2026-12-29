@@ -14,11 +14,12 @@ use super::effects::{self, Applied, Effect, Hold};
 use super::items;
 use super::maths::Maths;
 use super::party;
+use super::shapes::Shape;
 use super::state::{SPELL_EVENT, global, set_global};
 use super::{
-    AREA, Change, Character, Criterion, Event, HUNDREDTHS, Hook, Library, MODULE, MOST_NESTED, Out,
-    Pending, Report, State, Thing, View, finish, flat, key, name, nearest_first, nth_nearest,
-    perception, resref, tagged, twice_average,
+    AREA, CastDelivery, Change, Character, Criterion, Event, HUNDREDTHS, Hook, Library, MODULE,
+    MOST_NESTED, Out, Pending, Report, State, Thing, View, finish, flat, key, name, nearest_first,
+    nth_nearest, perception, resref, tagged, twice_average,
 };
 use crate::combat::effects::{ALL_SAVES, Lasting, Modifies, POISON_ID, state};
 use crate::combat::sheet::{Feats, Powers, flags};
@@ -584,7 +585,7 @@ pub(crate) fn immune_effect(c: &Character, immunity: u8, now: u64) -> bool {
 /// and item spells it knows by row, and a row its kind of power can be read
 /// for (`choose::kind_of`) that casts by its impact script alone
 /// (`force::scripted`) or that a mod gave a shape (`force::Shapes`).
-pub(crate) fn chooser_casts(library: &Library, row: u16) -> bool {
+pub fn chooser_casts(library: &Library, row: u16) -> bool {
     use crate::combat::{choose, force, items, spells};
     let shaped = library.shapes().of_row(row).is_some();
     spells::kind_of_row(row).is_some()
@@ -668,10 +669,7 @@ pub(super) fn surrender(
     if view.main_characters(&state.party).contains(&caller) {
         return;
     }
-    out.changes.push(Change::Faction {
-        who: caller,
-        faction: crate::combat::sheet::factions::NEUTRAL,
-    });
+    out.set_faction(caller, crate::combat::sheet::factions::NEUTRAL);
     let after = state.applied.len() as u32;
     let reach = book.scripts.fights.surrender_reach;
     for thing in view.things {
@@ -803,7 +801,9 @@ fn effect_type(modifies: Modifies, amount: i16) -> &'static str {
         | Modifies::PsychicStatic
         | Modifies::Faction
         | Modifies::VpRegen
-        | Modifies::FpRegen => "EFFECT_TYPE_INVALIDEFFECT",
+        | Modifies::FpRegen
+        | Modifies::Knockdown => "EFFECT_TYPE_INVALIDEFFECT",
+        Modifies::Hold => "EFFECT_TYPE_PARALYZE",
     }
 }
 
@@ -826,7 +826,7 @@ pub const CONVERSATION_RANGE: f32 = rules::scripts::talk::CONVERSATION_RANGE;
 /// How near `ActionMoveToLocation` comes to its place (metres): it takes
 /// no range; `ActionMoveToObject`'s default `fRange`.
 #[allow(dead_code)]
-pub(crate) const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
+pub const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
 /// The looping `ANIMATION_…` constants (the low range) a negative duration
 /// plays at once, outside the queue, until something else plays: each
 /// executable's own range, TSL's the longer (its chair sits, meditations
@@ -1060,8 +1060,15 @@ impl Engine<'_> {
     }
 
     pub(super) fn trace(&mut self, text: &str) {
-        let line = format!("{:>8.2}s {}", self.view.now_ms as f64 / 1000.0, text);
+        let line = format!("{} {text}", super::trace_log::time(self.view.now_ms));
         self.report.line(line);
+    }
+
+    /// Traces that `script` starts for `caller`, as `deferred` code or not.
+    pub(super) fn trace_run(&mut self, script: &str, caller: ObjectId, deferred: bool) {
+        self.report
+            .trace
+            .run(self.view.now_ms, script, caller, deferred);
     }
 
     /// The `nth` (from 0) object tagged `tag` (`script::tagged`), of
@@ -1349,14 +1356,16 @@ impl Engine<'_> {
         let mask = category as u32;
         let powers = (0..Powers::ROWS).map(Use::Power);
         let feats = (0..Feats::ROWS).map(Use::Feat);
+        // The category is asked first, because it rules out most talents in
+        // less time than it takes to find out whether the character has one.
         powers
             .chain(feats)
-            .filter(|talent| self.has_talent(who, *talent))
             .filter_map(|talent| {
                 let facts = self.facts(talent);
                 let code = u32::from(facts.category);
                 (code != 0 && code & mask == code).then_some((talent, facts.maxcr))
             })
+            .filter(|(talent, _)| self.has_talent(who, *talent))
             .filter(|(talent, _)| {
                 let (Use::Power(row) | Use::Feat(row)) = *talent;
                 let (kind, id) = (talent_type(self.library, *talent), i32::from(row));
@@ -1544,8 +1553,9 @@ impl Engine<'_> {
             1 => carried.remove(0),
             _ => Effect::Linked(carried),
         };
-        let id = self.state.next_effect;
-        self.state.next_effect = self.state.next_effect.wrapping_add(1);
+        let Some(id) = self.state.next_effect.take() else {
+            return;
+        };
         let holds = effect
             .leaves()
             .iter()
@@ -1775,7 +1785,7 @@ impl Engine<'_> {
                 // an attack. That attack took a guest's companion out of
                 // its player's hands for the rest of the round.
                 pending.ai = true;
-                self.state.pending.push(pending);
+                self.state.pending.push_back(pending);
             }
         }
     }
@@ -1836,7 +1846,25 @@ impl Engine<'_> {
         b: ObjectId,
         measure: fn([f32; 3], [f32; 3]) -> f32,
     ) -> Option<f32> {
-        Some(measure(self.position(a)?, self.position(b)?))
+        if let (Some(pa), Some(pb)) = (self.position(a), self.position(b)) {
+            return Some(measure(pa, pb));
+        }
+        // Seam 3 (`PR 4.1b` / `M4-3`): in `MultiCell` mode, compute accurate frame-converted
+        // distance across active cells via frozen Step 1 `UniversePartyView` (never 0.0/-1.0).
+        let pv = self.view.party_view?;
+        let ea = pv.entities.get(&crate::SimId(a.0))?;
+        let eb = pv.entities.get(&crate::SimId(b.0))?;
+        let pa = [
+            ea.root_pos_units[0] * collision::UNIT,
+            ea.root_pos_units[1] * collision::UNIT,
+            ea.root_pos_units[2] * collision::UNIT,
+        ];
+        let pb = [
+            eb.root_pos_units[0] * collision::UNIT,
+            eb.root_pos_units[1] * collision::UNIT,
+            eb.root_pos_units[2] * collision::UNIT,
+        ];
+        Some(measure(pa, pb))
     }
 
     /// A location argument's place and facing.
@@ -1853,10 +1881,14 @@ impl Engine<'_> {
     /// `ClearAllActions` on `who` (unless it is not commandable): its queue
     /// cleared, and what it plays stops too, even a clip that outlasts its
     /// queued time. A loop played on until stopped is kept
-    /// (`Acting::outlives_a_clear`).
+    /// (`Acting::outlives_a_clear`). A jump that a script gave it earlier in
+    /// this step is called off (`Change::Jump`).
     pub(super) fn clear_all(&mut self, who: ObjectId) {
         if !self.state.uncommandable.contains(&who.0) {
             clear_queue(self.state, self.view, who);
+            self.out.changes.retain(|change| {
+                !matches!(change, Change::Jump { who: of, queued: true, .. } if *of == who)
+            });
             self.out.changes.push(Change::Clear { who });
         }
     }
@@ -2030,12 +2062,13 @@ impl Engine<'_> {
     /// (`rules::scripts::moves::away`'s steps), snapped onto the walkmesh if
     /// an edge lies near (`spot`), until a way leads outside `range`, else
     /// shorter or the farthest reachable step away; none when it is that far
-    /// already or no way leads anywhere further.
+    /// already or no way leads anywhere further. A creature that stands where
+    /// no walk can begin has no way in any direction.
     fn away(&self, from: [f32; 3], threat: [f32; 3], range: f32) -> Option<([f32; 3], f32)> {
         let arrival_floor = self.book.scripts.moves.arrival_floor;
         let away = &self.book.scripts.moves.away;
         let here = flat(from, threat);
-        if here >= range {
+        if here >= range || !(self.view.leads)(None, from, from) {
             return None;
         }
         let goal = range + 2.0 * arrival_floor;
@@ -2168,6 +2201,14 @@ impl Engine<'_> {
                         super::minigame::overlay(self, caller, |o| &mut o.numbers, name, value)
                     {
                         set_global(&mut self.state.numbers, name, value);
+                        if self.view.party_view.is_some() {
+                            self.out.campaign_intents.push(
+                                sim_world::CampaignIntent::SetGlobalNumber {
+                                    name: name.to_string(),
+                                    value,
+                                },
+                            );
+                        }
                     }
                 } else {
                     self.trace(&format!("  {name}: not a number global (globalcat.2da)"));
@@ -2197,6 +2238,14 @@ impl Engine<'_> {
                             super::minigame::overlay(self, caller, |o| &mut o.numbers, name, sum)
                         {
                             set_global(&mut self.state.numbers, name, sum);
+                            if self.view.party_view.is_some() {
+                                self.out.campaign_intents.push(
+                                    sim_world::CampaignIntent::AddGlobalNumber {
+                                        name: name.to_string(),
+                                        delta: by,
+                                    },
+                                );
+                            }
                         }
                     }
                     None => self.trace(&format!("  {name}: {was} {by:+} is out of range")),
@@ -2220,6 +2269,14 @@ impl Engine<'_> {
                         super::minigame::overlay(self, caller, |o| &mut o.booleans, name, value)
                     {
                         set_global(&mut self.state.booleans, name, value);
+                        if self.view.party_view.is_some() {
+                            self.out.campaign_intents.push(
+                                sim_world::CampaignIntent::SetGlobalBool {
+                                    name: name.to_string(),
+                                    value,
+                                },
+                            );
+                        }
                     }
                 } else {
                     self.trace(&format!("  {name}: not a boolean global (globalcat.2da)"));
@@ -2242,6 +2299,14 @@ impl Engine<'_> {
                     if let Err(value) =
                         super::minigame::overlay(self, caller, |o| &mut o.strings, name, value)
                     {
+                        if self.view.party_view.is_some() {
+                            self.out.campaign_intents.push(
+                                sim_world::CampaignIntent::SetGlobalString {
+                                    name: name.to_string(),
+                                    value: value.clone(),
+                                },
+                            );
+                        }
                         set_global(&mut self.state.strings, name, value);
                     }
                 } else {
@@ -2260,6 +2325,19 @@ impl Engine<'_> {
                 match self.place(args, 1) {
                     Some(place) if declared(view.module, name, Global::Location) => {
                         set_global(&mut self.state.places, name, place);
+                        self.state
+                            .place_cells
+                            .insert(name.to_ascii_lowercase(), self.view.cell_id);
+                        if self.view.party_view.is_some() {
+                            self.out.campaign_intents.push(
+                                sim_world::CampaignIntent::SetGlobalLocation {
+                                    name: name.to_string(),
+                                    cell: self.view.cell_id,
+                                    pos: place.0,
+                                    facing: place.1,
+                                },
+                            );
+                        }
                     }
                     _ => self.trace(&format!("  {name}: not a location global (globalcat.2da)")),
                 }
@@ -2369,8 +2447,12 @@ impl Engine<'_> {
                 truth(
                     id == MODULE
                         || id == AREA
+                        || sim_core::id_space::is_area_object_id(id.0)
                         || state.items.contains_key(&id.0)
-                        || self.exists(id),
+                        || self.exists(id)
+                        || view
+                            .party_view
+                            .is_some_and(|pv| pv.entities.contains_key(&crate::SimId(id.0))),
                 )
             }
             // `GetFirstPC` / `GetNextPC` walk every seat's main character followed
@@ -2472,6 +2554,8 @@ impl Engine<'_> {
                     .and_then(|strref| self.library.text(strref))
                     .unwrap_or_else(String::new),
             ),
+            // Scripts act only on their own cell, so its area is always `AREA`,
+            // the id that the area's own scripts, hooks and events use.
             GetArea => Value::Object(AREA),
             GetObjectType if state.items.contains_key(&object(args, 0).0) => {
                 Value::Int(self.library.item_type)
@@ -2489,10 +2573,20 @@ impl Engine<'_> {
             // body faded, its creature gone, still counts (Korriban's
             // tomb opens on Yuthura's death only if Uthar's, long faded,
             // is dead).
-            GetIsDead => truth(
-                view.thing(object(args, 0))
-                    .is_none_or(|thing| thing.hp.is_some_and(|(now, _)| now <= 0)),
-            ),
+            GetIsDead => {
+                let id = object(args, 0);
+                let is_dead = match view.thing(id) {
+                    Some(thing) => thing.hp.is_some_and(|(now, _)| now <= 0),
+                    None => match view
+                        .party_view
+                        .and_then(|pv| pv.entities.get(&crate::SimId(id.0)))
+                    {
+                        Some(entry) => !entry.alive,
+                        None => true,
+                    },
+                };
+                truth(is_dead)
+            }
             GetIsOpen => truth(
                 view.thing(object(args, 0))
                     .and_then(|thing| thing.open)
@@ -2841,7 +2935,7 @@ impl Engine<'_> {
                 if let (true, Some(faction), false, false) =
                     (self.is_creature(who), faction, own(who), own(to))
                 {
-                    self.out.changes.push(Change::Faction { who, faction });
+                    self.out.set_faction(who, faction);
                 }
                 Value::Int(0)
             }
@@ -3597,11 +3691,11 @@ impl Engine<'_> {
                 });
                 match (self.is_creature(who), faction, own) {
                     (true, Ok(faction), false) => {
-                        self.out.changes.push(Change::Faction { who, faction });
+                        self.out.set_faction(who, faction);
                     }
                     (false, Ok(faction), _) if situated => {
                         self.state.factions.insert(who.0, faction);
-                        self.out.changes.push(Change::Faction { who, faction });
+                        self.out.set_faction(who, faction);
                     }
                     _ => {}
                 }
@@ -3618,10 +3712,7 @@ impl Engine<'_> {
                         if thing.character.is_some_and(|c| !c.party)
                             && self.out.faction(view, thing.id) == Some(from)
                         {
-                            self.out.changes.push(Change::Faction {
-                                who: thing.id,
-                                faction,
-                            });
+                            self.out.set_faction(thing.id, faction);
                         }
                     }
                 }
@@ -3896,12 +3987,33 @@ impl Engine<'_> {
                     // emitter kills the firaxan sharks round its user). So
                     // is a power JA has no shape for (`force::scripted`):
                     // its script's own shape, radius and origin decide.
+                    // Classic combat has no delivery at all, so its casts
+                    // find their targets as the original games do.
                     _ if let Some(cast) = self.spell.filter(|cast| {
-                        !own_item_use(view, cast)
+                        cast.delivery != CastDelivery::Script
+                            && !own_item_use(view, cast)
                             && !crate::combat::force::scripted(Some(self.library), cast.row)
                     }) =>
                     {
                         (walk::SHAPE, cast.caught.clone())
+                    }
+                    _ if self
+                        .spell
+                        .is_some_and(|cast| cast.delivery == CastDelivery::Script) =>
+                    {
+                        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
+                        let filter = int(args, 4);
+                        let shape = Shape::new(
+                            self.library,
+                            int(args, 0),
+                            float(args, 1),
+                            at,
+                            (self.position(caller).unwrap_or(at), vector(args, 5)),
+                            self.book,
+                        );
+                        let things =
+                            (view.things.iter()).filter(|t| !t.away && self.of_type(t, filter));
+                        (walk::SHAPE, shape.of(things))
                     }
                     _ => {
                         let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
@@ -4341,6 +4453,9 @@ impl Engine<'_> {
             GetEffectType => Value::Int(match self.slot(args, 0) {
                 // A state's by its number (the executable's table).
                 Some((_, l)) if l.modifies == Modifies::State => state::effect_type(l.of),
+                Some((_, l)) if l.modifies == Modifies::Hold && state::effect_type(l.of) != 0 => {
+                    state::effect_type(l.of)
+                }
                 Some((_, l)) => self
                     .library
                     .constant(effect_type(l.modifies, l.amount))
@@ -4679,8 +4794,12 @@ impl Engine<'_> {
             // A push outside a cast (a scene's blast, a story's shove) is
             // the script's alone: it throws its target down, away from its
             // centre or its maker. In a cast's impact (a power, a grenade's
-            // burst) the shove is the delivery's, JA's (I22 C10).
-            EffectForcePushed | EffectForcePushTargeted if self.spell.is_none() => {
+            // burst) the shove is the delivery's, JA's (I22 C10), except where
+            // the script pushes (`Cast::script_pushes`): in Classic combat, and
+            // in a mod's power that does not push by itself.
+            EffectForcePushed | EffectForcePushTargeted
+                if (self.spell).is_none_or(|cast| cast.script_pushes(self.library.shapes())) =>
+            {
                 let from = (bound == EffectForcePushTargeted)
                     .then(|| self.place(args, 0).map(|(at, _)| at))
                     .flatten();
@@ -4690,12 +4809,13 @@ impl Engine<'_> {
                 target: object(args, 0),
                 advanced: int(args, 1),
             }),
-            // A deliberate deviation (I22 C10: JA delivers, KOTOR decides):
-            // the shove and the thrown blade are JA's own delivery, so these
-            // change nothing here. The fizzle's and the resist's own looks
-            // (K1's exe: `v_fizzle_imp` on the hand's `fxfail` hook,
-            // `v_fresist_imp` on `fxresist`, with the resist's animation)
-            // are not drawn yet [verify].
+            // A deliberate deviation (I22 C10: JA delivers, KOTOR decides): in
+            // real-time combat the shove (except in `Cast::script_pushes`) and
+            // the thrown blade are JA's own delivery, so these change nothing
+            // here. The fizzle's and the resist's own looks (K1's exe:
+            // `v_fizzle_imp` on the hand's `fxfail` hook, `v_fresist_imp` on
+            // `fxresist`, with the resist's animation) are not drawn yet
+            // [verify].
             EffectForceFizzle
             | EffectForceResisted
             | EffectForcePushed
@@ -5046,6 +5166,7 @@ impl Engine<'_> {
                                 who: old,
                                 to: at,
                                 yaw,
+                                queued: false,
                             }),
                         }
                         Some(old)
@@ -5062,7 +5183,7 @@ impl Engine<'_> {
                 // fought her through `506kreia` [verify in K1's exe].
                 if let Some(who) = spawned {
                     let faction = crate::combat::sheet::factions::PLAYER;
-                    self.out.changes.push(Change::Faction { who, faction });
+                    self.out.set_faction(who, faction);
                 }
                 Value::Object(spawned.unwrap_or(ObjectId::INVALID))
             }
@@ -5104,15 +5225,9 @@ impl Engine<'_> {
                     .then(|| self.place(args, 2))
                     .flatten()
                     .and_then(|(at, yaw)| match placed {
-                        Some(facts) => Some(super::make_placed(
-                            self.library,
-                            self.view,
-                            self.state,
-                            self.out,
-                            facts,
-                            at,
-                            yaw,
-                        )),
+                        Some(facts) => {
+                            super::make_placed(self.library, self.state, self.out, facts, at, yaw)
+                        }
                         None => self.make(&template, at, yaw),
                     });
                 if made.is_none() {
@@ -5187,7 +5302,7 @@ impl Engine<'_> {
                     last.insert((target.0, last::SPELL_CASTER), caster.0);
                     last.insert((target.0, last::SPELL), spell as u32);
                     last.insert((target.0, last::SPELL_HARMFUL), u32::from(harmful));
-                    self.state.pending.push(Pending::new(&script, target));
+                    self.state.pending.push_back(Pending::new(&script, target));
                 }
                 Value::Int(0)
             }
@@ -5197,7 +5312,9 @@ impl Engine<'_> {
                     let mut pending = Pending::new(&script, target);
                     pending.number = handle(args, 1).0 as i32;
                     pending.ai = self.event.ai == Some(target);
-                    state.pending.push(pending);
+                    pending.origin_cell = state.current_cell;
+                    pending.after = state.next;
+                    state.pending.push_back(pending);
                 }
                 Value::Int(0)
             }
@@ -5212,6 +5329,7 @@ impl Engine<'_> {
                         deferred,
                         ai: self.event.ai == Some(caller),
                         code: self.library.script_digest(self.script),
+                        origin_cell: self.state.current_cell,
                     },
                 ),
                 None => Value::Int(0),
@@ -5332,8 +5450,7 @@ impl Engine<'_> {
                 let best = (!super::grappled(view, caller))
                     .then(|| self.most_damaging(caller, ranged, slot))
                     .flatten();
-                if let Some(best) = best {
-                    let best = self.state.one_of(best);
+                if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
                     let back = items::holder(view, &self.state.party, caller);
                     let catalog = self.library.items();
                     self.state
@@ -5347,8 +5464,8 @@ impl Engine<'_> {
             // base's and its properties'), worn if better than what it wears.
             ActionEquipMostEffectiveArmor => {
                 use crate::inventory::slots;
-                if let Some(best) = self.most_effective_armour(caller) {
-                    let best = self.state.one_of(best);
+                let best = self.most_effective_armour(caller);
+                if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
                     let back = items::holder(view, &self.state.party, caller);
                     let catalog = self.library.items();
                     self.state
@@ -5394,6 +5511,7 @@ impl Engine<'_> {
                         who: caller,
                         to,
                         yaw,
+                        queued: true,
                     });
                 }
                 Value::Int(0)
@@ -5427,7 +5545,8 @@ impl Engine<'_> {
             // loops on, which plays at once as a queued one would be taken
             // (`takes`). `PlayAnimation` plays at once, a negative duration
             // looping until stopped; its lengths are the queued ones'
-            // (neither surveyed for it [verify]).
+            // [verify]. With any other duration it clears its caller's
+            // queue first, as both executables do.
             ActionPlayAnimation | PlayAnimation => {
                 let tsl = crate::combat::passive::Game::named(&view.module.game)
                     == crate::combat::passive::Game::Tsl;
@@ -5448,6 +5567,9 @@ impl Engine<'_> {
                     false => animation_ms(animation, (speed, seconds), clip, tsl, self.book),
                 };
                 let action = Action::Animate { animation, ms };
+                if bound == PlayAnimation && seconds >= 0.0 {
+                    self.clear_all(caller);
+                }
                 let at_once = bound == PlayAnimation || loops_on(animation, seconds, tsl);
                 if !at_once {
                     if !self.queued_long(caller, (animation, ms)) {
@@ -5596,10 +5718,7 @@ impl Engine<'_> {
                         if thing.character.as_ref().is_some_and(|c| !c.party)
                             && self.out.faction(view, thing.id) == Some(from)
                         {
-                            self.out.changes.push(Change::Faction {
-                                who: thing.id,
-                                faction,
-                            });
+                            self.out.set_faction(thing.id, faction);
                             self.stop(thing.id);
                         }
                     }
@@ -6067,7 +6186,7 @@ impl Engine<'_> {
         self.state
             .open_trade(player.0, store.0, terms, (bonus[0], bonus[1]));
         if let Some(script) = self.view.hook(store, Hook::OpenStore) {
-            self.state.pending.push(Pending::new(&script, store));
+            self.state.pending.push_back(Pending::new(&script, store));
         }
         self.tell(
             Some(player),
@@ -6106,8 +6225,8 @@ impl Engine<'_> {
                 .push(format!("{script}: nested too deep"));
             return;
         }
-        *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
-        self.trace(&format!("run {script} for {}", name(caller)));
+        counted(&mut self.report.runs, script);
+        self.trace_run(script, caller, false);
         let mut nested = Engine {
             library,
             view: self.view,
@@ -6133,7 +6252,7 @@ impl Engine<'_> {
 }
 
 /// The distance between two points (metres).
-pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
@@ -6162,7 +6281,7 @@ fn attack_feat(feat: u16, tsl: bool) -> bool {
         || (tsl && feat == feats::SHIELD_BREAKER)
 }
 
-pub(crate) fn inserted(destination: &str, string: &str, position: i32) -> String {
+pub fn inserted(destination: &str, string: &str, position: i32) -> String {
     let chars: Vec<char> = destination.chars().collect();
     match usize::try_from(position) {
         Ok(at) if at < chars.len() && !string.is_empty() => {
@@ -6183,7 +6302,7 @@ pub(crate) fn inserted(destination: &str, string: &str, position: i32) -> String
 /// and an exponent, or `inf`/`infinity`/`nan` (any case); 0 when nothing
 /// reads. [Hexadecimal floats, which `atof` reads too, read as their
 /// leading 0.]
-pub(crate) fn leading_float(text: &str) -> f32 {
+pub fn leading_float(text: &str) -> f32 {
     let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let (negative, body) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -6454,8 +6573,9 @@ impl Engine<'_> {
                 let slot = u8::try_from(int(args, 1))
                     .ok()
                     .filter(|&slot| !(in_hand(slot) && super::grappled(view, caller)));
-                if let Some(slot) = slot {
-                    let item = self.state.one_of(item);
+                if let Some(slot) = slot
+                    && let Some(item) = self.state.one_of(item)
+                {
                     let back = items::holder(view, &self.state.party, caller);
                     self.state
                         .equip(catalog, self.out, item, caller.0, slot, back);
@@ -6466,27 +6586,17 @@ impl Engine<'_> {
                     // `k_pdan_cut01`). The executables never put a weapon
                     // away. kjk puts a party member's away in a conversation
                     // (`Arms::at_rest`), and this keeps that rule from hiding
-                    // the weapon the scene asked for. A lightsaber is left to
-                    // that rule, because out here means lit.
+                    // the weapon the scene asked for without changing
+                    // `saber.on` or blocking `light_cutscene_sabers`.
                     use crate::inventory::slots;
                     let host = view.host(&self.state.party);
                     let hand = matches!(slot, slots::RIGHT_WEAPON | slots::LEFT_WEAPON);
-                    let saber = facts(self.state, catalog, item)
-                        .and_then(|facts| facts.weapon)
-                        .is_some_and(|weapon| {
-                            matches!(weapon.delivery, crate::combat::sheet::Delivery::Saber(_))
-                        });
                     if hand
-                        && !saber
                         && self.state.items.get(&item.0).map(|held| held.slot) == Some(Some(slot))
                         && self.character(caller).is_some_and(|c| c.party)
                         && self.state.talk.with(caller, host).is_some()
                     {
-                        self.out.changes.push(Change::SaberPower {
-                            who: caller,
-                            on: true,
-                            held: true,
-                        });
+                        self.out.changes.push(Change::HoldWeapon { who: caller });
                     }
                 }
                 Value::Int(0)
@@ -6646,6 +6756,7 @@ impl Engine<'_> {
     fn exists(&self, id: ObjectId) -> bool {
         (self.view.thing(id).is_some() || self.out.made.iter().any(|made| made.id == id))
             && !self.out.deleted.contains(&id)
+            && !self.out.destroyed.contains(&id)
     }
 
     /// Whether a script destroyed `id` this step (`DestroyObject` with no
@@ -6733,15 +6844,7 @@ impl Engine<'_> {
     /// items: in the world from the end of the step (its spawn script runs
     /// the next), its id the step's next.
     fn make(&mut self, template: &str, at: [f32; 3], yaw: f32) -> Option<ObjectId> {
-        super::make(
-            self.library,
-            self.view,
-            self.state,
-            self.out,
-            template,
-            at,
-            yaw,
-        )
+        super::make(self.library, self.state, self.out, template, at, yaw)
     }
 
     /// The main characters `GetFirstPC` and `GetNextPC` walk (`View::main_characters`):
@@ -6935,6 +7038,7 @@ impl Engine<'_> {
         });
         let place = match here {
             Some(_) => None,
+            None if !self.out.ids.any_left() => return false,
             None => match self.npc_place(npc) {
                 Some(place) => Some(place),
                 None => return false,
@@ -7113,7 +7217,8 @@ impl Engine<'_> {
                 let now = global(&self.state.numbers, total).copied().unwrap_or(0);
                 if now != i32::from(i8::MAX) {
                     let to = (now + by).min(i32::from(i8::MAX));
-                    set_global(&mut self.state.numbers, total, i32::from(to as i8));
+                    let to = i32::from(to as i8);
+                    influence::set_number(self.view, self.state, self.out, total, to);
                 }
             }
         }
@@ -7129,21 +7234,7 @@ impl Engine<'_> {
             let to = moved(was);
             influence::set_alignment(self.view, self.out, who, to);
             if !quiet {
-                if declared(self.view.module, influence::PC_ALIGNMENT, Global::Number) {
-                    set_global(
-                        &mut self.state.numbers,
-                        influence::PC_ALIGNMENT,
-                        i32::from(to),
-                    );
-                }
-                let here: Vec<ObjectId> = (0..influence::NPC_TAGS.len() as u8)
-                    .filter_map(|npc| self.state.party.available.get(&npc)?.object)
-                    .map(ObjectId)
-                    .filter(|id| self.exists(*id))
-                    .collect();
-                for companion in here {
-                    self.follow_influence(companion);
-                }
+                influence::lead(self.library, self.view, self.state, self.out, to);
             }
         } else if let Some(npc) = member {
             if let Some(base) = influence::base(self.view, self.out, self.state, npc, who) {
@@ -7253,7 +7344,7 @@ impl Engine<'_> {
                             && available.is_none()
                         {
                             let faction = PUPPETS_FACTION;
-                            self.out.changes.push(Change::Faction { who, faction });
+                            self.out.set_faction(who, faction);
                         }
                         template
                     }
@@ -7302,7 +7393,12 @@ impl Engine<'_> {
                     .filter(|who| self.view.thing(*who).is_some());
                 let made = self.place(args, 1).and_then(|(at, yaw)| match here {
                     Some(who) => {
-                        self.out.changes.push(Change::Jump { who, to: at, yaw });
+                        self.out.changes.push(Change::Jump {
+                            who,
+                            to: at,
+                            yaw,
+                            queued: false,
+                        });
                         Some(who)
                     }
                     None => self.make(&puppet.template, at, yaw),
@@ -7584,9 +7680,9 @@ impl Engine<'_> {
     }
 }
 
-/// Counts one more call of the routine `name` in `counts`. The name is
-/// copied only the first time the routine is counted.
-fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
+/// Counts one more call of the routine or run of the script `name` in
+/// `counts`. The name is copied only the first time it is counted.
+pub(super) fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
     match counts.get_mut(name) {
         Some(count) => *count += 1,
         None => {
@@ -7672,29 +7768,14 @@ impl Host for Engine<'_> {
             true => super::rows::value_out(self.library, &routine.name, talent(&args, 0), value),
             false => value,
         };
-        // Kept as its parts, written out only if the trace keeps it
-        // (`super::Traced`).
         let shown = match &value {
             Value::Int(_) if routine.ret == script_ncs::Type::Void => None,
-            Value::Int(_) | Value::Float(_) | Value::Object(_) | Value::String(_) => {
-                Some(value.clone())
-            }
+            Value::Int(_) | Value::Float(_) | Value::Object(_) | Value::String(_) => Some(&value),
             _ => None,
         };
-        let call = super::CallLine {
-            ms: self.view.now_ms,
-            routine: routine.name.clone(),
-            args: args
-                .into_iter()
-                .map(|arg| match arg {
-                    Value::Action(_) => None,
-                    arg => Some(arg),
-                })
-                .collect(),
-            gap,
-            value: shown,
-        };
-        self.report.keep(super::Traced::Call(Box::new(call)));
+        self.report
+            .trace
+            .call(self.view.now_ms, &routine.name, &args, gap, shown);
         Ok(value)
     }
 }
@@ -7760,19 +7841,34 @@ pub fn local_with_rules(
     book: &rules::RuleBook,
 ) -> i32 {
     let (game, module) = place;
-    local_for_owner_with_rules(state, game, local_owner(module, id), boolean, index, book)
+    let owner = local_owner(module, id);
+    let legacy = (id == MODULE || id == AREA).then(|| legacy_local_owner_hash(module, id));
+    local_for_owner_with_rules(state, game, owner, legacy, boolean, index, book)
 }
 
 fn local_for_owner_with_rules(
     state: &State,
     game: &str,
-    owner: u32,
+    owner: crate::LocalOwnerKey,
+    legacy_hash: Option<u32>,
     boolean: bool,
     index: i32,
     book: &rules::RuleBook,
 ) -> i32 {
-    let key = (owner, u8::from(!boolean), index);
-    let kept = state.locals.get(&key).copied().unwrap_or(0);
+    let kind = u8::from(!boolean);
+    let kept = state
+        .locals
+        .get(&(owner, kind, index))
+        .copied()
+        .or_else(|| {
+            legacy_hash.and_then(|hash| {
+                state
+                    .locals
+                    .get(&(crate::LocalOwnerKey::LegacyHash(hash), kind, index))
+                    .copied()
+            })
+        })
+        .unwrap_or(0);
     if boolean {
         local_boolean_read(
             index,
@@ -7783,20 +7879,30 @@ fn local_for_owner_with_rules(
     }
 }
 
-/// Whose locals `id`'s are: an object's own; the module's and the
-/// area's, each module's own (they share the ids `MODULE` and `AREA`
-/// across modules): a key in the range above objects' ids, from the
-/// module's name [a hash: two modules' could meet; verify none do].
-/// A save's story keeps the module's and the area's locals of each
-/// module under the same keys (`saves::Story`).
-pub fn local_owner(module: &str, id: ObjectId) -> u32 {
-    if id != MODULE && id != AREA {
-        return id.0;
-    }
+/// Legacy pre-M4 23-bit FNV hash for `MODULE`/`AREA` locals, kept only for
+/// reading migrated pre-M4 saves (`B6`).
+pub fn legacy_local_owner_hash(module: &str, id: ObjectId) -> u32 {
     let hash = key(module).bytes().fold(0x811c_9dc5u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     });
     0x7c00_0000 | (hash & 0x00ff_fffe) | u32::from(id == AREA)
+}
+
+/// Collision-free owner key for `id`'s locals (`PR 4.0b` / `B6`):
+/// - `MODULE` -> `LocalOwnerKey::Module(lowercase_module)`
+/// - `AREA` -> `LocalOwnerKey::Area(lowercase_module)`
+/// - per-cell Area IDs in `0x7b00_0000..=0x7bff_ffff` -> `LocalOwnerKey::CellArea(cell)`
+/// - any entity or item (`FIRST_ITEM + n`) -> `LocalOwnerKey::Entity(id.0)` (zero collision!).
+pub fn local_owner(module: &str, id: ObjectId) -> crate::LocalOwnerKey {
+    if id == MODULE {
+        crate::LocalOwnerKey::Module(key(module))
+    } else if id == AREA {
+        crate::LocalOwnerKey::Area(key(module))
+    } else if let Some(cell) = sim_core::id_space::cell_of_area_object_id(id.0) {
+        crate::LocalOwnerKey::CellArea(cell)
+    } else {
+        crate::LocalOwnerKey::Entity(id.0)
+    }
 }
 
 /// The minigame run code `caller` defers or assigns runs for (`Event::run`).

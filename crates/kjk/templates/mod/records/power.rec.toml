@@ -1,0 +1,56 @@
+# A new Force power. A record can add or change a row of any table of the game
+# (a .2da file). This one adds the row "{{LABEL}}" to spells.2da, which has one
+# row for each Force power. The columns are the same as those of the game's own
+# Force Shock, but this power uses 10 Force points and Force Shock uses 20.
+[[records]]
+record = "{{GAME}}:2da/spells/{{LABEL}}"
+
+[records.fields]
+# The name and the description are lines in text/strings.toml.
+name = "@{{ID}}.name"
+spelldesc = "@{{ID}}.description"
+forcepoints = "10"
+
+# E is a dark side power, G is a light side power, and - is a universal power.
+goodevil = "E"
+usertype = "1"
+
+# The character level that each class needs to pick the power at level-up.
+guardian = "1"
+consular = "1"
+sentinel = "1"
+{{TSL}}weapmstr = "1"
+{{TSL}}jedimaster = "1"
+{{TSL}}watchman = "1"
+{{TSL}}marauder = "1"
+{{TSL}}sithlord = "1"
+{{TSL}}assassin = "1"
+inate = "1"
+maxcr = "3"
+
+# The icon is one of the game's own. A picture textures/<name>.png of the mod
+# with 32 by 32 points works too.
+iconresref = "ip_shock"
+category = "0x4101"
+# S is short range, M is medium range and L is long range.
+range = "M"
+
+# How the caster moves and what the power sounds like.
+conjtime = "170"
+conjanim = "hand"
+castanim = "self"
+casttime = "1330"
+castsound = "v_useforce"
+catchtime = "0"
+proj = "0"
+itemimmunity = "0"
+forcehostile = "5"
+forcepriority = "0"
+{{K1}}dark_recom = "1"
+{{TSL}}dark_recom = "11"
+exclusion = "0x00"
+requireitemmask = "0x0000"
+forbiditemmask = "0x003f"
+pips = "1"
+hostilesetting = "1"
+{{TSL}}formmask = "0x1d"

@@ -90,4 +90,8 @@ impl CollisionWorld for BoxWorld {
             .filter(|s| (0..3).all(|i| point[i] >= s.min[i] && point[i] <= s.max[i]))
             .fold(Contents::NONE, |all, s| all | s.contents)
     }
+
+    fn is_empty(&self) -> bool {
+        self.solids.is_empty()
+    }
 }

@@ -52,7 +52,9 @@
 //! (`bar_view`). An arc item other than the
 //! one the character uses now is picked first (`Action::PickItem`). Letting
 //! go on grenades readies a grenade, or puts it away when one is readied, and
-//! a grenade picked from the arc is readied. Nothing is thrown. The
+//! a grenade picked from the arc is readied. Nothing is thrown. Letting go
+//! on a device, such as the Sonic Emitter, uses its item on the character
+//! once, as the inventory's Use button does (`bar_view::device_use`). The
 //! wheel closes without using anything when a screen, a conversation or a
 //! movie comes up, when the leader changes, or when the character goes
 //! down. While the wheel is open in a session of one seat, the game runs at
@@ -602,6 +604,9 @@ pub struct Due {
     target: Option<u32>,
     /// The arc item to pick before the use.
     pick: Option<Pick>,
+    /// For a device, the use of its item that the press sends once
+    /// (`bar_view::device_use`). None for any other content.
+    device: Option<Action>,
     /// The pick went out.
     sent: bool,
     /// How long the use has waited for the pick (seconds).
@@ -623,6 +628,7 @@ impl Due {
             hand: means.fighter.hand,
             target,
             pick,
+            device: crate::bar_view::device_use(content, means, true),
             sent: false,
             waited: 0.0,
             down: None,
@@ -701,6 +707,9 @@ impl Due {
                 self.target,
             );
             sent.append(&mut used.actions);
+            if pressed {
+                sent.extend(self.device.take());
+            }
             return (sent, used);
         }
         let up = *self.up.get_or_insert(seen.now_ms);

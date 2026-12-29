@@ -604,6 +604,9 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
         emitter_mod_index: 2,
         emitter_priority: 0,
         sequence: 11,
+        tick: 100,
+        cell: sim::CellId(3),
+        actors: [Some(sim::SimId(7)), None],
     };
     {
         let mut backend = WorldColdBackend {
@@ -661,6 +664,9 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
         emitter_mod_index: 2,
         emitter_priority: 0,
         sequence: 12,
+        tick: 101,
+        cell: sim::CellId(0),
+        actors: [None, None],
     };
     {
         let mut backend = WorldColdBackend {
@@ -695,6 +701,9 @@ fn seam6_rhai_binary_event_payload_lossless_and_utf8_guarded() {
         emitter_mod_index: 2,
         emitter_priority: 0,
         sequence: 13,
+        tick: 102,
+        cell: sim::CellId(0),
+        actors: [None, None],
     };
     {
         let mut backend = WorldColdBackend {

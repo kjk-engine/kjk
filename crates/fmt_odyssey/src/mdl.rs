@@ -291,7 +291,35 @@ pub struct Mesh {
     pub skin: Option<Skin>,
     pub dangly: Option<Dangly>,
     pub aabb: Option<AabbNode>,
+    /// A lightsaber blade's mesh. Its `positions`, `normals`, `uv1` and
+    /// `faces` are the part of it that the games draw at rest
+    /// (`Cursor::saber_shape`), or empty when the file lacks them.
     pub saber: bool,
+}
+
+/// The places, normals and texture coordinates of a blade's vertices.
+type SaberVertices = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>);
+
+/// The two rows of a blade's vertices that the games draw at rest
+/// (`Cursor::saber_shape`).
+const SABER_ROWS: [usize; 2] = [0, 11];
+
+/// The faces between the vertices that `Cursor::saber_shape` reads: for each
+/// of the two rows, the three quads between its middle and its edge. The
+/// games draw them from both sides.
+fn saber_faces() -> Vec<Face> {
+    let row = |first: u16| {
+        (first..first + 3).flat_map(|low| {
+            [[low, low + 1, low + 4], [low + 4, low + 1, low + 5]].map(|vertices| Face {
+                normal: [0.0; 3],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices,
+            })
+        })
+    };
+    row(0).chain(row(8)).collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -611,6 +639,7 @@ impl Cursor<'_> {
         let animate = self.u32(at + 232)? != 0;
         let uv = self.floats::<4>(at + 236)?;
         let stride = self.u32(at + 252)? as usize;
+        let mdx_data_bitmap = self.u32(at + 256)?;
         let offset = |i: usize| -> Result<Option<usize>, FormatError> {
             let value = self.u32(at + 260 + i * 4)?;
             Ok((value != u32::MAX).then_some(value as usize))
@@ -714,7 +743,11 @@ impl Cursor<'_> {
         };
 
         if !saber {
-            if stride > 0 && vertex_count > 0 {
+            let use_mdx = stride > 0
+                && !self.mdx.is_empty()
+                && off_position.is_some()
+                && (mdx_data_bitmap == 0 || (mdx_data_bitmap & 0x1) != 0);
+            if use_mdx && vertex_count > 0 {
                 let vertex = |i: usize, off: usize, n: usize| -> Result<Vec<f32>, FormatError> {
                     let start = mdx_start + i * stride + off;
                     (0..n)
@@ -783,8 +816,37 @@ impl Cursor<'_> {
                     .map(|i| self.u16(indices_at + i * 2))
                     .collect::<Result<_, _>>()?;
             }
+        } else if let Ok((positions, normals, uv1)) = self.saber_shape(sub) {
+            mesh.faces = saber_faces();
+            mesh.indices = mesh.faces.iter().flat_map(|face| face.vertices).collect();
+            (mesh.positions, mesh.normals, mesh.uv1) = (positions, normals, uv1);
         }
         Ok(mesh)
+    }
+
+    /// The vertices of a lightsaber blade that the games draw at rest, from
+    /// the saber header at `at`. The header has the offsets of three arrays
+    /// in the model file: the places, the texture coordinates and the
+    /// normals. Each array has 22 rows of 8 vertices. In a row, the first
+    /// four run up the middle of the blade and the last four up its edge.
+    /// Row 0 is one half of the blade and row 11 the other half. The rows
+    /// between are the smear of a swing, and lie on the middle at rest.
+    fn saber_shape(&self, at: usize) -> Result<SaberVertices, FormatError> {
+        let [places, coordinates, normals] = [
+            self.u32(at)? as usize,
+            self.u32(at + 4)? as usize,
+            self.u32(at + 8)? as usize,
+        ];
+        // A blade that kjk's own tools wrote has its box alone.
+        if [places, coordinates, normals].contains(&0) {
+            return Err(unsupported("a lightsaber blade without vertices".into()));
+        }
+        let drawn = || SABER_ROWS.into_iter().flat_map(|row| row * 8..row * 8 + 8);
+        Ok((
+            (drawn().map(|i| self.floats::<3>(places + i * 12))).collect::<Result<_, _>>()?,
+            (drawn().map(|i| self.floats::<3>(normals + i * 12))).collect::<Result<_, _>>()?,
+            (drawn().map(|i| self.floats::<2>(coordinates + i * 8))).collect::<Result<_, _>>()?,
+        ))
     }
 
     /// The header's name table: each node's name, by number.
@@ -890,7 +952,14 @@ impl Model {
         cursor.anim_root = cursor.u32(header + 88)?;
         cursor.names = cursor.name_table()?;
 
-        let root = cursor.node(root_at, 0, false)?;
+        let mut root = cursor.node(root_at, 0, false)?;
+        // Modded MDLs written by MDLOps/MDLEdit may store 0 or a non-matching
+        // offset in `anim_root`. Keep valid sub-root offsets (such as a head's
+        // `head_g`), but mark the tree animated when no node matched so clips
+        // still bind.
+        if cursor.anim_root == 0 || !has_animated(&root) {
+            set_animated_all(&mut root);
+        }
         let animations = cursor
             .u32s(animations_at)?
             .into_iter()
@@ -1860,4 +1929,15 @@ pub fn written(name: &str, meshes: &[WrittenMesh]) -> Result<(Vec<u8>, Vec<u8>),
     file.extend_from_slice(&(mdx.len() as u32).to_le_bytes());
     file.extend_from_slice(&data);
     Ok((file, mdx))
+}
+
+fn has_animated(node: &Node) -> bool {
+    node.animated || node.children.iter().any(has_animated)
+}
+
+fn set_animated_all(node: &mut Node) {
+    node.animated = true;
+    for child in &mut node.children {
+        set_animated_all(child);
+    }
 }

@@ -1,6 +1,8 @@
 //! Static `ModeDescription` and mode capability metadata.
 
-use sim_core::hooks::{ComponentLifetime, ComponentSize, ComponentSync, SimSettingValue};
+use sim_core::hooks::{
+    ComponentLifetime, ComponentPlaces, ComponentSize, ComponentSync, SimSettingValue,
+};
 
 use crate::ModeCaps;
 
@@ -77,6 +79,8 @@ pub struct ModeComponentSpec {
     pub sync: ComponentSync,
     /// Lifecycle across area changes and save loads (`Entity`, `Area`, or `Game`).
     pub lifetime: ComponentLifetime,
+    /// Where a row stores places of the cell it is in.
+    pub places: ComponentPlaces,
 }
 
 /// Declared kind of a player-facing setting on a native combat mode.

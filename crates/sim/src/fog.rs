@@ -176,6 +176,17 @@ impl Explored {
             .is_some_and(|byte| byte & 1 << (at % 8) != 0)
     }
 
+    /// Adds what `other` has explored of the same map. When its grid has another
+    /// size, it replaces this one.
+    pub(crate) fn add(&mut self, other: &Explored) {
+        if self.cells != other.cells {
+            self.clone_from(other);
+        }
+        for (bits, more) in self.bits.iter_mut().zip(&other.bits) {
+            *bits |= more;
+        }
+    }
+
     /// Every cell explored (`ExploreAreaForPlayer`'s check).
     pub fn whole(&self) -> bool {
         let [columns, rows] = self.cells.map(usize::from);

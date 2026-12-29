@@ -770,8 +770,7 @@ impl Run<'_> {
             self.breaks
                 .push(format!("{when}: asked to replace no Custom bindings"));
         }
-        // A built-in preset is never changed, and the page marked as
-        // modified is the page of the preset the bindings come from.
+        // A built-in preset is never changed.
         let vm = self.staged.vm();
         let own = |rows: &[ui::vm::KeyRow]| -> Vec<ui::vm::KeyRow> {
             (rows.iter().take_while(|row| !row.action.is_empty()))
@@ -786,18 +785,6 @@ impl Run<'_> {
         {
             self.breaks
                 .push(format!("{when}: a built-in preset changed"));
-        }
-        if top == pad_menu::LAYOUT {
-            let name = self.text("LBL_NAME");
-            let marked = name.ends_with(ui::screens::key_mapping::MODIFIED_MARK);
-            let title = ui::screens::key_mapping::preset_title(vm, &vm.pad_base);
-            let own = title.is_some_and(|title| name.starts_with(&title));
-            if marked && (!vm.pad_preset.is_empty() || !own) {
-                self.breaks.push(format!(
-                    "{when}: {name:?} while the bindings match {:?} and come from {:?}",
-                    vm.pad_preset, vm.pad_base
-                ));
-            }
         }
         if !self.in_menu() {
             self.left += 1;
@@ -849,14 +836,7 @@ impl Run<'_> {
             )
             .is_some_and(|own| own == title);
             let listing = title == ui::screens::section_filter::PRESET_HEADING;
-            // The modified page shows the bindings in use over its preset,
-            // with Revert where Delete is.
-            let modified = title.ends_with(ui::screens::key_mapping::MODIFIED_MARK);
-            let page = title
-                .trim_end_matches(" (empty)")
-                .trim_end_matches(ui::screens::key_mapping::MODIFIED_MARK)
-                .trim_end()
-                .to_string();
+            let page = title.trim_end_matches(" (empty)").to_string();
             let empty = title.ends_with("(empty)");
             let slot = slot_of(self.staged.vm(), &page).filter(|_| !empty);
             // An empty slot's page has the name a preset saved next gets
@@ -901,13 +881,13 @@ impl Run<'_> {
                 ));
             }
             let delete = !self.staged.stack().hidden("BTN_DELETE", self.staged.vm());
-            if !ambiguous && delete != (modified || (slot.is_some() && !empty)) {
+            if !ambiguous && delete != (slot.is_some() && !empty) {
                 self.breaks
                     .push(format!("{when}: {title:?} with Delete shown {delete}"));
             }
-            // Only a saved preset's page that is not modified has Rename.
+            // Only a saved preset's page has Rename.
             let rename = !self.staged.stack().hidden("BTN_RENAME", self.staged.vm());
-            if !ambiguous && rename != (!modified && slot.is_some() && !empty) {
+            if !ambiguous && rename != (slot.is_some() && !empty) {
                 self.breaks
                     .push(format!("{when}: {title:?} with Rename shown {rename}"));
             }
@@ -919,8 +899,7 @@ impl Run<'_> {
                 .collect();
             // A note about an edit stands in the marker's place for a moment.
             let noted = !used.is_empty() && used != "Active";
-            let live = modified;
-            if !noted && !ambiguous && marked != (live || (matched.contains(&page) && !empty)) {
+            if !noted && !ambiguous && marked != (matched.contains(&page) && !empty) {
                 self.breaks.push(format!(
                     "{when}: {title:?} marked in use {marked}, the bindings match {matched:?}"
                 ));
@@ -1531,7 +1510,7 @@ pub fn monkey(
 }
 
 /// The custom preset's slot whose page is named `page` (its name without
-/// "(empty)" or "(modified)"), when that name is no other page's: the
+/// "(empty)"), when that name is no other page's: the
 /// player may give two presets one name, or a built-in preset's, or a
 /// slot's own.
 fn slot_of(vm: &ui::vm::ViewModel, page: &str) -> Option<usize> {

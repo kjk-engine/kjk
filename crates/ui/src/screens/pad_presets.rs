@@ -2524,12 +2524,7 @@ impl PadPresets {
         Foot::new(vm, self.page(vm)).in_use()
     }
 
-    /// Whether the page shows the bindings in use where its own preset's
-    /// would be. The bindings match no preset then, as after a change on
-    /// the Bindings list, and this is the page of the preset they come
-    /// from (`ViewModel::pad_base`). So a change on the list shows on the
-    /// drawing at once, and an edit on the drawing keeps it
-    /// (`commit`).
+    /// Whether the page is the Custom bindings in use (`Foot::working`).
     fn working(&self, vm: &ViewModel) -> bool {
         Foot::new(vm, self.page(vm)).working()
     }
@@ -2538,7 +2533,7 @@ impl PadPresets {
     /// nothing to delete.
     fn delete(&mut self, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
         let page = self.page(vm);
-        if self.edit != Edit::Browse || !matches!(page, Page::Saved(_)) || self.edited(vm) {
+        if self.edit != Edit::Browse || !matches!(page, Page::Saved(_)) || self.working(vm) {
             return false;
         }
         self.focus_next = Some("BTN_APPLY".into());
@@ -2554,7 +2549,7 @@ impl PadPresets {
     /// Stepping to another page, or an edit, which makes the bindings
     /// match it no more, make it Apply again.
     fn active(&self, vm: &ViewModel) -> bool {
-        self.in_use(vm) && !self.edited(vm)
+        self.in_use(vm) && !self.working(vm)
     }
 
     /// What the page's Save button does (`Saving`), where it saves or is
@@ -2569,24 +2564,12 @@ impl PadPresets {
         Foot::new(vm, self.page(vm)).undo()
     }
 
-    /// Whether the page shows bindings saved nowhere: it is the modified
-    /// page (`working`).
-    fn edited(&self, vm: &ViewModel) -> bool {
-        self.working(vm)
-    }
-
-    /// The page's name as it shows: the preset's, and on the modified page
-    /// with "(modified)" after it.
-    fn name_shown(&self, vm: &ViewModel) -> String {
-        self.page(vm).title(vm)
-    }
-
     /// Opens the box that renames the saved preset shown (`Rename`). Other
     /// pages have no name to change, and neither has the modified page,
     /// whose bindings are saved nowhere yet.
     fn rename(&mut self, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
         let page = self.page(vm);
-        if self.edit != Edit::Browse || !matches!(page, Page::Saved(_)) || self.edited(vm) {
+        if self.edit != Edit::Browse || !matches!(page, Page::Saved(_)) || self.working(vm) {
             return false;
         }
         self.focus_next = Some("BTN_RENAME".into());
@@ -3518,7 +3501,7 @@ impl Screen for PadPresets {
             // The Custom bindings' name in the accent colour (gold), as
             // their changes are on the drawing.
             "LBL_NAME" => {
-                let name = self.name_shown(vm);
+                let name = self.page(vm).title(vm);
                 let mut state = ControlState {
                     tint: (self.page(vm) == Page::Yours).then(crate::paint::accent),
                     ..words_state(&name)
@@ -3921,7 +3904,7 @@ impl Screen for PadPresets {
             return true;
         }
         let on = match key {
-            Key::Primary => return !matches!(self.page(vm), Page::Saved(_)) || self.edited(vm),
+            Key::Primary => return !matches!(self.page(vm), Page::Saved(_)) || self.working(vm),
             Key::PrevPage => false,
             Key::NextPage => true,
             _ => return false,
@@ -4144,7 +4127,7 @@ impl Screen for PadPresets {
             self.reshape = true;
         }
         // The modified page's buttons have their own widths.
-        let modified = self.edited(vm);
+        let modified = self.working(vm);
         if modified != self.modified {
             self.modified = modified;
             self.reshape = true;
@@ -4234,7 +4217,7 @@ impl Screen for PadPresets {
         self.weapons = super::control_sets::weapon_words(vm);
         self.shorter = super::control_sets::shorter(vm).to_vec();
         let shown_description = self.description_wordings(vm);
-        let titled = strings::bytes(&self.name_shown(vm));
+        let titled = strings::bytes(&self.page(vm).title(vm));
         if callouts != self.callouts
             || pick_words != self.pick_words
             || slots != self.slots

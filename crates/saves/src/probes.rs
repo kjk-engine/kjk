@@ -54,7 +54,7 @@ pub fn refusal_probes() -> Vec<(&'static str, Result<String, String>)> {
     };
     // A player's own conversation `listener` stands in.
     let talk = |listener: u32| {
-        let mut own = sim::script::dialogue_probes::conversation();
+        let mut own = sim::probe::conversation();
         own.listener.0 = listener;
         own.joined.clear();
         own.party = false;
@@ -298,6 +298,7 @@ pub fn story_probes() -> sim::probe::Checks {
             "story_scales_creatures_by_pc_level",
             scales_creatures_by_pc_level(),
         ),
+        ("story_seeds_missing_pc_globals", seeds_missing_pc_globals()),
     ];
     checks.extend(schema_2::checks());
     checks.extend(objects::checks());
@@ -410,7 +411,9 @@ fn roster_save(save: &sim::Save) -> Result<sim::Save, String> {
         made(9_002, ObjectKind::Placeable, 1, sim::ObjectState::GONE),
         dead,
     ]);
-    save.script.locals.insert((9_001, 1, 5), 7);
+    save.script
+        .locals
+        .insert((sim::LocalOwnerKey::Entity(9_001), 1, 5), 7);
     Ok(save)
 }
 
@@ -1088,7 +1091,13 @@ fn restores_left_and_here(save: &sim::Save) -> Result<String, String> {
     };
     let gate = object(&left_gate);
     let placed_at = left.placed()[left_gate.index as usize].position;
-    let local = gate.and_then(|gate| world.script_state().locals.get(&(gate.id.0, 1, 5)).copied());
+    let local = gate.and_then(|gate| {
+        world
+            .script_state()
+            .locals
+            .get(&(sim::LocalOwnerKey::Entity(gate.id.0), 1, 5))
+            .copied()
+    });
     let gate = gate.map(|gate| {
         let state = gate.object.unwrap_or(sim::ObjectState::GONE);
         (state.state, state.lock, gate.position == placed_at)
@@ -1427,6 +1436,77 @@ fn scales_creatures_by_pc_level() -> Result<String, String> {
     check(
         max_hp > 40 && hp == i32::from(max_hp) * 100,
         format!("restored scaled_foe max_hp={max_hp}, hp={hp}"),
+    )
+}
+
+/// Restoring a story whose `globals.numbers` omits TSL's `G_PC_LEVEL` or
+/// `G_PC_Align_Val` backfills them from seat 0's character when the module
+/// declares them, preserves explicit values (including 0 for full dark side),
+/// and adds neither on modules that do not declare them (KOTOR 1).
+fn seeds_missing_pc_globals() -> Result<String, String> {
+    use sim::module::Global;
+    use sim::script::global;
+    let ground = sim::determinism::proving_ground();
+    let module_name = ground.place().ok_or("no place")?.module.clone();
+
+    let mut tsl_data = (**ground.module().ok_or("the ground has no module")?).clone();
+    tsl_data.globals.insert("g_pc_level".into(), Global::Number);
+    tsl_data
+        .globals
+        .insert("g_pc_align_val".into(), Global::Number);
+    let tsl_level = ground.clone().with_module(tsl_data);
+
+    let mut k1_data = (**ground.module().ok_or("the ground has no module")?).clone();
+    k1_data.globals.remove("g_pc_level");
+    k1_data.globals.remove("g_pc_align_val");
+    let k1_level = ground.with_module(k1_data);
+
+    let base_story = Story {
+        schema: STORY_SCHEMA,
+        place: story::StoryPlace {
+            module: module_name,
+            ..Default::default()
+        },
+        party: vec![story::StoryCharacter {
+            seat: Some(0),
+            member: true,
+            leader: true,
+            level: 3,
+            alignment: 50,
+            max_hp: 12,
+            hp: 1200,
+            ..Default::default()
+        }],
+        ..Story::default()
+    };
+
+    // 1. Missing globals on TSL are backfilled from seat 0.
+    let (tsl_world, _) = base_story.restore(&tsl_level, 1, &|_| None)?;
+    let tsl_nums = &tsl_world.script_state().numbers;
+    let backfilled = (
+        global(tsl_nums, "G_PC_LEVEL").copied(),
+        global(tsl_nums, "G_PC_Align_Val").copied(),
+    );
+
+    // 2. Explicit values (including 0 for full dark side, any case) are kept.
+    let mut explicit = base_story.clone();
+    explicit.globals.numbers.insert("g_pc_align_val".into(), 0);
+    explicit.globals.numbers.insert("G_PC_LEVEL".into(), 12);
+    let (explicit_world, _) = explicit.restore(&tsl_level, 1, &|_| None)?;
+    let explicit_nums = &explicit_world.script_state().numbers;
+    let preserved = (
+        global(explicit_nums, "G_PC_LEVEL").copied(),
+        global(explicit_nums, "G_PC_Align_Val").copied(),
+    );
+
+    // 3. K1 (neither global declared) adds nothing.
+    let (k1_world, _) = base_story.restore(&k1_level, 1, &|_| None)?;
+    let k1_nums = &k1_world.script_state().numbers;
+    let k1_untouched = k1_nums.is_empty();
+
+    check(
+        backfilled == (Some(3), Some(50)) && preserved == (Some(12), Some(0)) && k1_untouched,
+        format!("backfilled={backfilled:?} preserved={preserved:?} k1_numbers={k1_nums:?}"),
     )
 }
 

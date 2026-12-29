@@ -21,12 +21,14 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
 
 1. **Scaffold:**
    ```sh
-   kjk mod new ./mods/my_mod --template tier1-hybrid --game k1
+   kjk mod new my_mod --template tier1-hybrid --game k1
    ```
+   A bare mod ID makes the mod in My mods (`<kjk>/studio/projects/my_mod`). The command prints the folder that it made.
    Choose `tier1-rules` (mechanics/balance only; `k1`, `tsl`, or `ja`), `tier1-records` (2DA/GFF edits only; `k1`/`tsl`), `tier1-hybrid` (both; `k1`/`tsl`), or `studio` (`engine_api = "0.4"` level and lighting files; `k1`/`tsl`).
 
 2. **Author `mod.toml`, `rules/*.toml`, and `records/*.rec.toml`:**
    - Declare hard dependencies in `[requires].mods` / `[order].after` and cycle-safe soft ordering hints in `[order].optional_after`.
+   - Write `games = ["ja"]` in `[requires]` when the mod needs Jedi Academy. The mod then pauses while Jedi Academy is off or not installed. A mod with `ja_assets = true` needs Jedi Academy without this line.
    - Use lowercase canonical record IDs (`k1:2da/spells/my_spell`, `k1:override/uti/my_item`, `k1:mod/tar_m02aa/utc/npc`).
    - Use valid TOML ops:
      - `deleted = true` for tombstones (cannot appear alongside `[fields]`/`[records.fields]`).
@@ -34,11 +36,11 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
      - `{ add = [...], remove = [...] }` for GFF list mutations (not valid on 2DA columns).
      - `{ clear = true }` to blank a 2DA cell (`****`) or remove a GFF field.
    - Note that `rules`, `records`, `assets`, `powers`, and `styles` under `[capabilities]` are informational metadata for `kjk mod check` warnings, whereas the `engine_api = "0.4"` level capabilities (`areas`, `lighting`, `maps`, `ja_assets`) are enforced by both `kjk mod check` and the game.
-   - Pass `--profile <file>` and `--bake <folder>` as global flags on `kjk` before or after any subcommand. Without Jedi Academy installed, `kjk mod check --strict` skips Jedi Academy asset checks and lists them in `skipped_checks` without failing, while the game refuses to load a profile with `ja_assets` at runtime.
+   - Pass `--profile <file>` and `--bake <folder>` as global flags on `kjk` before or after any subcommand. Without Jedi Academy installed, `kjk mod check --strict` skips Jedi Academy asset checks and lists them in `skipped_checks` without failing. The game then pauses the mods with `ja_assets` and starts without them.
 
 3. **Validate the Mod Offline:**
    ```sh
-   kjk mod check ./mods/my_mod --json
+   kjk mod check my_mod --json
    ```
    Confirm exit code `0` and `"status": "ok"`.
 
@@ -57,7 +59,7 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
    [[layers]]
    name = "my-mod"
    kind = "mod_folder"
-   path = "../mods/my_mod"
+   path = "/abs/path/to/kjk/studio/projects/my_mod"
    enabled = true
    ```
    Validate both the profile and record stack:

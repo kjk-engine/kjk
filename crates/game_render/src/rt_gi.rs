@@ -263,7 +263,7 @@ fn update_state(
     let visual = kjk_game::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
     let linear = linear_main_active(lighting.as_deref(), &msaa_q);
-    let baked = primary.get().is_some_and(|s| s.baked);
+    let baked = kjk_game::light_mode::baked_or_expected(primary.get());
     let gi_on = visual.rt_gi;
     // The RT reflection fallback samples the DDGI volume; when RT GI itself is off,
     // only the far cascade (C1) needs to update.

@@ -134,6 +134,8 @@ pub enum Action {
         /// The digest of `script`'s bytes the code was queued from
         /// (`Library::script_digest`); none for a save from before it was kept.
         code: Option<[u8; 32]>,
+        /// The cell whose script library owns this queued closure (`PR 4.0b` / `M1`).
+        origin_cell: crate::CellId,
     },
     Wait {
         ms: u32,

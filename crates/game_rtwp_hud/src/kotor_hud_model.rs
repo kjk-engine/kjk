@@ -67,6 +67,12 @@ pub enum HudBarAction {
     },
     /// Exact mine trap kit (`item_id`, `traps.2da` row).
     Mine { item_id: u32, trap_row: u8 },
+    /// An item the party carries and uses on its user, whose row no item kind
+    /// takes, such as K1's Sonic Emitter (`sim::inventory::device_row`). The
+    /// original games list such an item in the personal action menu.
+    /// Confirming it uses the item as the inventory's Use button does
+    /// (`KotorHudModel::bar_device_use`).
+    Device { item_id: u32, spell_row: u16 },
 }
 
 /// One live option inside a hostile target's 3-column Classic KOTOR combat menu.
@@ -105,6 +111,8 @@ struct ExactItem {
     trap_row: Option<u8>,
     count: u32,
     template: Option<String>,
+    /// The item is a device (`HudBarAction::Device`).
+    device: bool,
 }
 
 /// Unified Classic KOTOR HUD action bar and target menu model.
@@ -235,7 +243,9 @@ impl KotorHudModel {
     }
 
     /// Produces the `(input_name, payload)` for confirming action bar `slot`
-    /// using [`ClassicAction`].
+    /// using [`ClassicAction`]. A device and a Form are not used through the
+    /// combat mode, so their entries produce nothing here
+    /// (`Self::bar_device_use`, `Self::bar_form_use`).
     pub fn confirm_bar_slot(
         &self,
         slot: usize,
@@ -246,6 +256,8 @@ impl KotorHudModel {
         }
         let entry = self.selected_bar(slot)?;
         let action = match entry.action {
+            HudBarAction::Device { .. } => return None,
+            HudBarAction::Power(row) if forms::ALL.contains(&row) => return None,
             HudBarAction::Power(row) => ClassicAction::UsePower(UsePower {
                 row,
                 target: own_entity,
@@ -278,6 +290,60 @@ impl KotorHudModel {
             }),
         };
         Some((action.input_name(), action.encode_payload()))
+    }
+
+    /// The use of the device that action bar `slot` shows, by the character
+    /// `own_entity`, on itself. It is the same action the inventory's Use
+    /// button sends, so the device does what it does from the inventory, and
+    /// the host refuses it where it refuses the inventory's use. None when the
+    /// slot shows no device or no character is controlled.
+    pub fn bar_device_use(&self, slot: usize, own_entity: u32) -> Option<sim::action::Action> {
+        if !self.active || own_entity == NO_ID {
+            return None;
+        }
+        let HudBarAction::Device { item_id, .. } = self.selected_bar(slot)?.action else {
+            return None;
+        };
+        Some(sim::action::Action::UseItem {
+            who: own_entity,
+            item: item_id,
+            target: own_entity,
+        })
+    }
+
+    /// The change to the Form that action bar `slot` shows. It is the same
+    /// action the Next Form key sends. A Form is a row of `spells.2da` like a
+    /// Force power, but the character does not cast it, so a queued cast of it
+    /// does nothing. None when the slot shows no Form.
+    pub fn bar_form_use(&self, slot: usize) -> Option<sim::action::Action> {
+        if !self.active {
+            return None;
+        }
+        match self.selected_bar(slot)?.action {
+            HudBarAction::Power(row) if forms::ALL.contains(&row) => {
+                Some(sim::action::Action::Form(row))
+            }
+            _ => None,
+        }
+    }
+
+    /// Confirms action bar `slot`. A Classic action goes to `send`
+    /// (`Self::confirm_bar_slot`), and a device's use and a change of Form go
+    /// to `act` (`Self::bar_device_use`, `Self::bar_form_use`).
+    fn confirm_bar(
+        &self,
+        slot: usize,
+        own_entity: u32,
+        send: &mut impl FnMut(&str, Vec<u8>),
+        act: &mut impl FnMut(sim::action::Action),
+    ) {
+        if let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity) {
+            send(name, payload);
+        } else if let Some(action) =
+            (self.bar_device_use(slot, own_entity)).or_else(|| self.bar_form_use(slot))
+        {
+            act(action);
+        }
     }
 
     /// Produces the `(input_name, payload)` for confirming target column `col`
@@ -316,7 +382,8 @@ impl KotorHudModel {
     }
 
     /// Unified mouse / HUD UI event handler (`ui_view.rs`). Returns `true`
-    /// when the event belonged to the Classic HUD bar or target menu.
+    /// when the event belonged to the Classic HUD bar or target menu. Classic
+    /// actions go to `send`, and a device's use goes to `act`.
     pub fn handle_ui_event(
         &mut self,
         kind: UiEventKind,
@@ -324,6 +391,7 @@ impl KotorHudModel {
         arg: i32,
         own_entity: u32,
         mut send: impl FnMut(&str, Vec<u8>),
+        mut act: impl FnMut(sim::action::Action),
     ) -> bool {
         if self.active {
             match (kind, input_id) {
@@ -346,10 +414,8 @@ impl KotorHudModel {
                     return true;
                 }
                 (UiEventKind::Click, "rtwp_action_slot") => {
-                    if let Ok(slot) = usize::try_from(arg)
-                        && let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity)
-                    {
-                        send(name, payload);
+                    if let Ok(slot) = usize::try_from(arg) {
+                        self.confirm_bar(slot, own_entity, &mut send, &mut act);
                     }
                     return true;
                 }
@@ -420,7 +486,8 @@ impl KotorHudModel {
     /// (Medpacs, Stims, Shields, Self Force Powers, Mines, TSL Forms).
     /// `LB` + D-pad Up/Down cycles the highlighted slot's entries (sending
     /// `menu_used` once when the entry actually changes). `LB` + A (`confirm`)
-    /// uses or queues the highlighted slot through [`Self::confirm_bar_slot`].
+    /// uses or queues the highlighted slot through [`Self::confirm_bar_slot`],
+    /// or uses its device or takes its Form (`act`, `Self::confirm_bar`).
     #[allow(clippy::too_many_arguments)]
     pub fn handle_bar_gamepad_nav(
         &mut self,
@@ -431,6 +498,7 @@ impl KotorHudModel {
         confirm: bool,
         own_entity: u32,
         mut send: impl FnMut(&str, Vec<u8>),
+        mut act: impl FnMut(sim::action::Action),
     ) {
         if !self.active || self.bar_slots.is_empty() {
             return;
@@ -445,8 +513,8 @@ impl KotorHudModel {
         if (up && self.cycle_bar(slot, -1)) || (down && self.cycle_bar(slot, 1)) {
             send(MENU_USED, Vec::new());
         }
-        if confirm && let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity) {
-            send(name, payload);
+        if confirm {
+            self.confirm_bar(slot, own_entity, &mut send, &mut act);
         }
     }
 
@@ -457,11 +525,15 @@ impl KotorHudModel {
 
     /// Uses the selected entry of action bar slot `slot` at once, as its number
     /// key does in the original games.
-    pub fn use_bar_slot(&self, slot: usize, own_entity: u32, mut send: impl FnMut(&str, Vec<u8>)) {
-        if self.active
-            && let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity)
-        {
-            send(name, payload);
+    pub fn use_bar_slot(
+        &self,
+        slot: usize,
+        own_entity: u32,
+        mut send: impl FnMut(&str, Vec<u8>),
+        mut act: impl FnMut(sim::action::Action),
+    ) {
+        if self.active {
+            self.confirm_bar(slot, own_entity, &mut send, &mut act);
         }
     }
 
@@ -995,9 +1067,9 @@ fn gather_exact_items(
 
     if let Some(library) = library {
         let catalog = library.items();
-        // Consumables grouped by (spell_row, template) -> (min_item_id, total_count, kind, shelf).
-        let mut consumables: BTreeMap<(u16, String), (u32, u32, u8, items::Shelf)> =
-            BTreeMap::new();
+        // Consumables grouped by (spell_row, template), each with its lowest
+        // item id and its total count.
+        let mut consumables: BTreeMap<(u16, String), ExactItem> = BTreeMap::new();
         // Mines grouped by (trap_row, template) -> (min_item_id, total_count).
         let mut mines: BTreeMap<(u8, String), (u32, u32)> = BTreeMap::new();
 
@@ -1027,9 +1099,14 @@ fn gather_exact_items(
             if uses == 0 {
                 continue;
             }
-            let Some(row) = facts.combat_row() else {
+            // A carried item whose row no item kind takes is listed when it
+            // is a device (`sim::inventory::device_row`), as the original
+            // games list it in the personal action menu.
+            let device = sim::inventory::device_row(facts, sheet.race, |row| library.item_row(row));
+            let Some(row) = facts.combat_row().or(device) else {
                 continue;
             };
+            let device = device.is_some();
             let known_use = items::use_of(row);
             if known_use.is_none() {
                 let row_use = library.item_row(row);
@@ -1043,29 +1120,26 @@ fn gather_exact_items(
             {
                 continue;
             }
-            let kind = consumable_kind_of(use_kind);
-            let shelf = use_kind.shelf();
             consumables
                 .entry((row, item.template.clone()))
-                .and_modify(|(min_id, count, _, _)| {
-                    *min_id = (*min_id).min(item_id);
-                    *count = count.saturating_add(uses);
+                .and_modify(|listed| {
+                    listed.item_id = listed.item_id.min(item_id);
+                    listed.count = listed.count.saturating_add(uses);
                 })
-                .or_insert((item_id, uses, kind, shelf));
+                .or_insert_with(|| ExactItem {
+                    item_id,
+                    kind: consumable_kind_of(use_kind),
+                    shelf: Some(use_kind.shelf()),
+                    row,
+                    trap_row: None,
+                    count: uses,
+                    template: Some(item.template.clone()),
+                    device,
+                });
         }
 
-        for ((row, template), (item_id, count, kind, shelf)) in consumables {
-            seen_rows.push(row);
-            out.push(ExactItem {
-                item_id,
-                kind,
-                shelf: Some(shelf),
-                row,
-                trap_row: None,
-                count,
-                template: Some(template),
-            });
-        }
+        seen_rows.extend(consumables.values().map(|listed| listed.row));
+        out.extend(consumables.into_values());
         for ((trap_row, template), (item_id, count)) in mines {
             out.push(ExactItem {
                 item_id,
@@ -1075,6 +1149,7 @@ fn gather_exact_items(
                 trap_row: Some(trap_row),
                 count,
                 template: Some(template),
+                device: false,
             });
         }
     }
@@ -1106,6 +1181,7 @@ fn gather_exact_items(
             trap_row: None,
             count: left,
             template: None,
+            device: false,
         });
     }
 
@@ -1138,15 +1214,26 @@ fn push_consumables(
                 }
                 None => format!("item_{}", item.row),
             };
-            slot.push(HudBarEntry {
-                icon,
-                count: Some(item.count),
-                dim: false,
-                action: HudBarAction::Consumable {
+            // A device shows no count, as on the action bar.
+            let (count, action) = if item.device {
+                let action = HudBarAction::Device {
+                    item_id: item.item_id,
+                    spell_row: item.row,
+                };
+                (None, action)
+            } else {
+                let action = HudBarAction::Consumable {
                     kind: item.kind,
                     item_id: item.item_id,
                     spell_row: item.row,
-                },
+                };
+                (Some(item.count), action)
+            };
+            slot.push(HudBarEntry {
+                icon,
+                count,
+                dim: false,
+                action,
             });
         }
     }

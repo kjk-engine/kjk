@@ -3480,7 +3480,7 @@ fn preset_edits_reach_play() -> Result<String, String> {
 
 /// The preset the bindings come from is kept in the file (`PAD_BASE`):
 /// - Bindings changed from a preset come from it after a reload, a saved
-///   one's too, so the Layout tab shows "<that preset> (modified)".
+///   one's too, so the Layout tab says "Based on <that preset>".
 /// - A file from before it was kept, and one naming no preset, give
 ///   Default. A deleted slot's name gives Default too.
 /// - It is written only when it changes: further changes from the same

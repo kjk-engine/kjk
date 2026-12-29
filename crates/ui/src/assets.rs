@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use crate::draw::{Sizing, TextureId, Textures};
 use crate::raster::Pixels;
@@ -19,7 +20,7 @@ use fmt_odyssey::texture::{Texture, texture_txi};
 use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::txi::Txi;
-use vfs::resolver::{Location, Resolver, TextureQuality};
+use vfs::resolver::{Location, ResolveError, Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
 type ParsedModLayer = (String, String, layout_files::File);
@@ -375,8 +376,8 @@ impl ItemLook {
 }
 
 /// The hands' `INVENTORY_SLOT_*` bits; a creature's own.
-const HANDS: u32 = 0x30;
-const CREATURE: u32 = 0x3_C000;
+const HANDS: u32 = asset_odyssey::item::HAND_SLOTS;
+const CREATURE: u32 = asset_odyssey::item::CREATURE_SLOTS;
 
 /// The install the screens' layouts and art come from (`skin`).
 struct Skin {
@@ -410,11 +411,17 @@ pub struct GuiAssets {
     index: Arc<DirIndex>,
     base: Resolver,
     module: Option<String>,
+    /// The files of the modules that the player may enter next
+    /// (`expect_modules`).
+    next: BTreeMap<String, JoinHandle<Result<Resolver, ResolveError>>>,
     /// Items looked up so far, by template.
     items: BTreeMap<String, Option<ItemLook>>,
     /// What fills an item's name and description in (`fill_items`), and
     /// the key it was set with.
     item_words: Option<(String, ItemWords)>,
+    /// A number no other assets of this process have had, given anew when
+    /// what an item reads as may have changed (`item_stamp`).
+    item_stamp: u64,
     /// The module whose own archives hold each item template the shared
     /// data lacks (`Resolver::module_owners`), listed at the first ask.
     item_owners: Option<BTreeMap<String, String>>,
@@ -589,6 +596,13 @@ fn font_alias(name: &str) -> &str {
     }
 }
 
+/// The next `GuiAssets::item_stamp`. Each is given once in a process, so
+/// new assets put in the place of others never have a number of theirs.
+fn next_item_stamp() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl GuiAssets {
     pub fn open(discovery: &Discovery, game: Game) -> Result<GuiAssets, String> {
         let install = discovery.get(game).ok_or(format!(
@@ -613,8 +627,10 @@ impl GuiAssets {
             skin: None,
             index,
             module: None,
+            next: BTreeMap::new(),
             items: BTreeMap::new(),
             item_words: None,
+            item_stamp: next_item_stamp(),
             item_owners: None,
             creature_owners: None,
             template_names: BTreeMap::new(),
@@ -946,6 +962,7 @@ impl GuiAssets {
         self.code_page = code_page(self.tlk.as_deref());
         self.resolver = base.clone();
         self.base = base;
+        self.next.clear();
         if let Some(skin_resolver) = skin_base {
             self.skin_overlay_stamp = new_skin_stamp;
             let skin_game = self
@@ -961,6 +978,7 @@ impl GuiAssets {
         }
         self.module = None;
         self.items.clear();
+        self.item_stamp = next_item_stamp();
         self.item_owners = None;
         self.creature_owners = None;
         self.template_names.clear();
@@ -1005,8 +1023,10 @@ impl GuiAssets {
         self.code_page = code_page(self.tlk.as_deref());
         self.resolver = base.clone();
         self.base = base;
+        self.next.clear();
         self.module = None;
         self.items.clear();
+        self.item_stamp = next_item_stamp();
         self.item_owners = None;
         self.creature_owners = None;
         self.template_names.clear();
@@ -1640,10 +1660,12 @@ impl GuiAssets {
         if self.module.as_deref() == Some(module) {
             return;
         }
-        match self.base.with_module(&self.index, module) {
+        let expected = self.next.remove(module).and_then(|read| read.join().ok());
+        match expected.unwrap_or_else(|| self.base.with_module(&self.index, module)) {
             Ok(resolver) => {
                 self.resolver = resolver;
                 self.module = Some(module.to_string());
+                self.item_stamp = next_item_stamp();
                 self.template_names.clear();
                 self.searched.clear();
                 self.portraits.clear();
@@ -1653,12 +1675,30 @@ impl GuiAssets {
         }
     }
 
+    /// `modules` are all that the player may enter next without a loading
+    /// screen. Another thread reads their files, so that `enter_module` does
+    /// not take several milliseconds then.
+    pub fn expect_modules(&mut self, modules: &[&str]) {
+        self.next
+            .retain(|module, _| modules.contains(&module.as_str()));
+        for &module in modules {
+            if self.next.contains_key(module) || self.module.as_deref() == Some(module) {
+                continue;
+            }
+            let (base, index) = (self.base.clone(), self.index.clone());
+            let name = module.to_string();
+            let read = std::thread::spawn(move || base.with_module(&index, &name));
+            self.next.insert(module.to_string(), read);
+        }
+    }
+
     /// Leaves the currently entered module, returning the resolver to the
     /// campaign's base archives and releasing module-only caches and art.
     pub fn leave_module(&mut self) {
         self.resolver = self.base.clone();
         self.module = None;
         self.items.clear();
+        self.item_stamp = next_item_stamp();
         self.item_owners = None;
         self.creature_owners = None;
         self.template_names.clear();
@@ -1881,7 +1921,18 @@ impl GuiAssets {
         }
         self.item_words = Some((key, words));
         self.items.clear();
+        self.item_stamp = next_item_stamp();
         true
+    }
+
+    /// A number that changes when an item's name, description, icon or
+    /// requirements may read differently: the player's name, gender or the
+    /// custom tokens changed (`fill_items`), a module was entered or left,
+    /// or the campaign or the profile changed. Two reads of the same number
+    /// are of the same items, so a list made from them still holds. Other
+    /// assets have other numbers.
+    pub fn item_stamp(&self) -> u64 {
+        self.item_stamp
     }
 
     /// The same, borrowed.

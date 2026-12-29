@@ -670,6 +670,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         }),
         talk: None,
         cue: None,
@@ -677,6 +678,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         ai: false,
         code: None,
         bench: false,
+        origin_cell: sim::CellId::ROOT,
     });
     script.delayed.push(Delayed {
         due_ms: 600,
@@ -697,6 +699,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         }),
         talk: None,
         cue: None,
@@ -704,6 +707,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         ai: false,
         code: None,
         bench: false,
+        origin_cell: sim::CellId::ROOT,
     });
     script.actions.insert(
         1,

@@ -355,7 +355,7 @@ pub(in crate::world) fn apply(
                     }
                 }
             }
-            Change::Jump { who, to, yaw } => {
+            Change::Jump { who, to, yaw, .. } => {
                 // KOTOR's jump, held world or not (`install::jump_place`):
                 // the mark on its walkmesh when it is free, else the first
                 // free place of the rings about it within `install::JUMP` (the party
@@ -445,6 +445,7 @@ pub(in crate::world) fn apply(
                         players.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let ps = &mut player.0;
+                    slide::end(ps);
                     ps.origin = free;
                     ps.velocity = [0.0; 3];
                     ps.face(yaw);
@@ -458,6 +459,7 @@ pub(in crate::world) fn apply(
             Change::Halt { who } => {
                 if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
                     let ps = &mut player.0;
+                    slide::end(ps);
                     ps.velocity = [0.0, 0.0, ps.velocity[2]];
                 }
             }
@@ -525,14 +527,32 @@ pub(in crate::world) fn apply(
                     fighting.0.end_gesture(false);
                 }
             }
-            Change::ResetDialogPose { who } => {
+            Change::ResetDialogPose { who, keep_posture } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
-                    && !fighting.0.debilitated(clock.time_ms)
-                    && !(fighting.0.acting)
-                        .is_some_and(|acting| crate::combat::gesture::lying(acting.animation))
                 {
-                    fighting.0.acting = None;
-                    fighting.0.gesture = None;
+                    if !fighting.0.debilitated(clock.time_ms) {
+                        if keep_posture {
+                            let clear_finite = fighting.0.gesture.is_none()
+                                && fighting.0.acting.is_some_and(|acting| {
+                                    acting.ms != u32::MAX
+                                        && !crate::combat::gesture::posture(acting.animation)
+                                });
+                            if clear_finite {
+                                fighting.0.acting = None;
+                            }
+                        } else if !fighting
+                            .0
+                            .acting
+                            .is_some_and(|acting| crate::combat::gesture::lying(acting.animation))
+                        {
+                            fighting.0.acting = None;
+                            fighting.0.gesture = None;
+                        }
+                    }
+                    fighting.0.force.channel = None;
+                    fighting.0.saber.thrown = None;
+                    fighting.0.saber.lock = None;
+                    fighting.0.saber.lock_until = 0;
                 }
             }
             // A creature keeps the flag on its fighter, a door or a
@@ -768,7 +788,7 @@ pub(in crate::world) fn apply(
                     let opened = (door.0, script::last::OPENED);
                     scripts.state.last.insert(opened, by.0);
                     if let Some(script) = facts.and_then(|facts| Hook::Open.of(facts)) {
-                        scripts.state.pending.push(Pending::new(script, door));
+                        scripts.state.pending.push_back(Pending::new(script, door));
                     }
                 }
             }
@@ -1040,6 +1060,13 @@ pub(in crate::world) fn apply(
                     fighting.0.sheath = if held { Sheath::Lit } else { Sheath::Fight };
                 }
             }
+            Change::HoldWeapon { who } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.alive()
+                {
+                    fighting.0.sheath = Sheath::Lit;
+                }
+            }
             Change::Destroy { who, ms, going } => {
                 if let Some((entity, _)) = entities.iter().find(|(_, id)| id.0.0 == who.0)
                     && destroys
@@ -1156,7 +1183,7 @@ pub(in crate::world) fn apply(
 
 /// A companion follows the first seat in the player's faction; one that
 /// leaves is on its own again.
-pub(in crate::world) fn join(fighter: &mut crate::combat::Fighter, joins: bool) {
+pub fn join(fighter: &mut crate::combat::Fighter, joins: bool) {
     fighter.mind.leader = joins.then_some(crate::world::LEADER_SEAT);
     fighter.faction = script::joined(fighter.faction, joins);
 }
