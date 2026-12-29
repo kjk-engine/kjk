@@ -1,5 +1,6 @@
 //! A universe can run for weeks. It forgets what nobody can ask for any more.
 
+use sim::combat::Life;
 use sim::inventory::{FIRST_ITEM, Item};
 
 use crate::{A, B, commoner, edit, item, library, step, universe};
@@ -32,7 +33,8 @@ fn a_cell_forgets_the_dead() {
     edit(&mut universe, A, |cell| {
         let mut all = cell.entities.iter_mut();
         let body = all.find(|entity| entity.id.0 == dead).expect("a body");
-        body.fighter.as_mut().expect("a fighter").hp = 0;
+        let fighter = body.fighter.as_mut().expect("a fighter");
+        (fighter.hp, fighter.life) = (0, Life::Dead);
     });
 
     for tick in 2..=1_250 {
