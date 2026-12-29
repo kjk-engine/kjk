@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import time
+from functools import lru_cache
 
 import numpy as np
 
@@ -422,7 +423,7 @@ def make(name: str) -> dict:
             levels[i] = a[on], new.reshape(-1, 3), c[on]
         piece = piece[good[0]]
     else:
-        placed = stay_inside(name[-1], m, v, n, weight, bones, levels[1])
+        placed = all_inside(name, m, names, v, n, weight, bones, levels)
     # Only these points go down. The layout of the texture and the directions outward stay, so every painting still fits.
     placed = goes_below(m, v, placed, names, outfit["goes_below"], levels) if "goes_below" in outfit else placed
     split = sides(m, v, f, levels) if "merge" in m and (m["merge"] != np.arange(len(v))).any() else None
@@ -719,11 +720,13 @@ def off_skin(side: str, v, n, weight, bones: list, level, low, p, clear: float =
     return best
 
 
+@lru_cache(maxsize=1)
 def outermost():
-    """A program that tells how far each place lies below the outermost of the triangles near it, or minus infinity where none lies above it.
+    """Two programs that tell how far each place lies below the outermost of the triangles near it, or minus infinity where none lies above it.
 
-    It takes the points and their directions, the places as three points and their shares, and the triangles, where those of place `i` are the
-    ones from `first[i]` to `first[i + 1]`."""
+    The first one takes the points and their directions, the places as three points and their shares, and the triangles, where those of place `i` are the
+    ones from `first[i]` to `first[i + 1]`. The second one first takes what each point does in many poses (poses x points x 3 x 4), and gives poses x places. It
+    starts its threads only once. A call for each pose took seven times as long while other programs filled the processor."""
     import numba as nb
 
     @nb.njit
@@ -734,10 +737,9 @@ def outermost():
     def mixed(x, h, u):
         return u[0] * x[h[0], 0] + u[1] * x[h[1], 0] + u[2] * x[h[2], 0], u[0] * x[h[0], 1] + u[1] * x[h[1], 1] + u[2] * x[h[2], 1], u[0] * x[h[0], 2] + u[1] * x[h[1], 2] + u[2] * x[h[2], 2]
 
-    @nb.njit(parallel=True)
-    def run(y, way, places, one, near, first, back, far):
-        top = np.full(len(places), -np.inf)
-        for q in nb.prange(len(places)):
+    @nb.njit
+    def some(y, way, places, one, near, first, back, far, top):
+        for q in range(len(places)):
             px, py, pz = mixed(y, places[q], one[q])
             wx, wy, wz = mixed(way, places[q], one[q])
             long = (wx * wx + wy * wy + wz * wz) ** 0.5
@@ -756,19 +758,57 @@ def outermost():
                 s, t, d = (tx * cx + ty * cy + tz * cz) / flat, (wx * rx + wy * ry + wz * rz) / flat, long * (bx * rx + by * ry + bz * rz) / flat
                 if s >= 0 and t >= 0 and s + t <= 1 and -back < d < far and d > top[q]:
                     top[q] = d
+
+    @nb.njit
+    def run(y, way, places, one, near, first, back, far):
+        top = np.full(len(places), -np.inf)
+        some(y, way, places, one, near, first, back, far, top)
         return top
 
-    return run
+    @nb.njit(parallel=True)
+    def poses(go, x, way, places, one, near, first, back, far):
+        top = np.full((len(go), len(places)), -np.inf)
+        for k in nb.prange(len(go)):
+            y, turned = np.empty((len(x), 3)), np.empty((len(x), 3))
+            for p in range(len(x)):
+                for i in range(3):
+                    a = go[k, p, i]
+                    turned[p, i] = a[0] * way[p, 0] + a[1] * way[p, 1] + a[2] * way[p, 2]
+                    y[p, i] = a[0] * x[p, 0] + a[1] * x[p, 1] + a[2] * x[p, 2] + a[3]
+            some(y, turned, places, one, near, first, back, far, top[k])
+        return top
+
+    return run, poses
 
 
-def stay_inside(side: str, m, v, n, weight, bones: list, level, clear: float = 0.0005, most: float = 0.005, back: float = 0.012, far: float = 0.03) -> np.ndarray:
-    """The points `v` with the hidden places of the suit a little deeper, where the middle mesh would let the suit come through the parts on it.
+def lies_above(x, way, low, high, back: float, far: float) -> bool:
+    """Whether the triangles `high` lie above more corners of the triangles `low` than below them."""
+    own = np.unique(low)
+    lo, hi = x[high].min((0, 1)) - far, x[high].max((0, 1)) + far
+    own = own[((x[own] > lo) & (x[own] < hi)).all(1)]
+    if not len(own):
+        return False
+    mid = x[high].mean(1)
+    size = np.linalg.norm(x[high] - mid[:, None], axis=2).max(1)
+    close = core.B.cKDTree(mid).query_ball_point(x[own], size.max() + 0.02)
+    near = np.concatenate([np.asarray(q, int) for q in close])
+    if not len(near):
+        return False
+    top = outermost()[0](x, way, np.repeat(own[:, None], 3, 1), np.tile([1.0, 0, 0], (len(own), 1)), high[near], np.cumsum([0, *map(len, close)]), back, far)
+    return (top > 0).sum() > (np.isfinite(top) & (top <= 0)).sum()
+
+
+def stay_inside(side: str, m, v, n, weight, bones: list, level, layer: int = -1, clear: float = 0.0005, most: float = 0.005, back: float = 0.012, far: float = 0.03) -> np.ndarray:
+    """The points `v` with the hidden places of the suit a little deeper, where a mesh would let the suit come through the parts on it.
 
     The suit lies only 2 to 3 mm below a boot or below the top of a skirt. Both have triangles of up to 8 cm in the middle mesh, and they lie
     differently. When the toes or the hip bend, a corner of the one cuts through the other. So the places of the suit that lie below another
     part in the base pose are followed through every fourth frame of the clips. Where one of them comes closer to the outside than `clear` metres, the
     corners of its triangle go inward, by up to `most` metres. Corners of triangles that can be seen, whole or in part, stay where they are.
-    A corner also stays `clear` metres above the skin, because the game still draws some of the skin below a skirt."""
+    A corner also stays `clear` metres above the skin, because the game still draws some of the skin below a skirt.
+
+    `layer` names another soft part instead of the suit, such as a vest below a back plate. Then only the parts count that lie above it in the base
+    pose. The suit lies right below the vest, and without this rule it would count as an outside that the vest has left."""
     import clips
     import joints
     import motion as mo
@@ -777,20 +817,23 @@ def stay_inside(side: str, m, v, n, weight, bones: list, level, clear: float = 0
 
     of, f, _ = level
     ids, same = np.unique(of, return_inverse=True)
-    g, suit = same.reshape(-1)[f], point_part(m)[of[f[:, 0]]] < 0
-    a, b = g[suit], g[~suit]                                                  # the triangles of the suit, and those of all other parts
+    g, part = same.reshape(-1)[f], point_part(m)[of[f[:, 0]]]
+    x, way = v[ids], n[ids]
+    a, on_it = g[part == layer], [k for k in np.unique(part) if k != layer]
+    if layer >= 0 and len(a):
+        on_it = [k for k in on_it if lies_above(x, way, a, g[part == k], back, far)]
+    b = g[np.isin(part, on_it)]                                               # the triangles of the suit are in `a`, and those of the parts on it in `b`
     if not len(a) or not len(b):
         return v
-    x, way = v[ids], n[ids]
-    # Six places in each triangle of the suit, three near its corners, and last the corners of all triangles.
-    share = np.r_[np.random.default_rng(1).dirichlet((1, 1, 1), 6), np.eye(3) * 0.9 + 0.1 / 3]
+    # Six places in each triangle of the suit, or its middle in another part, three near its corners, and last the corners of all triangles.
+    share = np.r_[np.random.default_rng(1).dirichlet((1, 1, 1), 6) if layer < 0 else np.full((1, 3), 1 / 3), np.eye(3) * 0.9 + 0.1 / 3]
     own = np.unique(a)
     places, one = np.r_[np.repeat(a, len(share), 0), np.repeat(own[:, None], 3, 1)], np.r_[np.tile(share, (len(a), 1)), np.tile([1.0, 0, 0], (len(own), 1))]
     mid = x[b].mean(1)
     size = np.linalg.norm(x[b] - mid[:, None], axis=2).max(1)
     close = core.B.cKDTree(np.einsum("qk,qkx->qx", one, x[places])).query_ball_point(mid, size + 0.02)
     tri, at = np.repeat(np.arange(len(b)), [len(q) for q in close]), np.concatenate([np.asarray(q, int) for q in close])
-    run = outermost()
+    run, poses = outermost()
 
     def pick(some):
         """The places `some`, with the triangles near each of them."""
@@ -805,22 +848,33 @@ def stay_inside(side: str, m, v, n, weight, bones: list, level, clear: float = 0
     can[own] = top[-len(own) :] > 0
     can[a[(top[: -len(own)].reshape(len(a), -1) <= 0).any(1)]] = 0                # a corner of a triangle that can be seen in part stays too
     room[own] = np.clip(onto_body.surface(side).closest(x[own], way[own], 0.1)[3] - clear, 0, most)
-    below = pick(np.nonzero(top[: -len(own)] > 0)[0])
+    hidden = np.nonzero(top[: -len(own)] > 0)[0]
+    below = pick(hidden)
     names = mo.motion(GENDER[side]).names
     moves = np.concatenate([np.tile(np.eye(3, 4), (1, len(names), 1, 1)), clips.moves(side, 4)])
     cloth = np.einsum("pb,fbij->fpij", weight[ids], joints.place(moves, names, bones), optimize=True)
     down, best, counts, left = np.zeros(len(ids)), np.zeros(len(ids)), [], np.arange(len(moves))
-    for _ in range(6):
+    # Only the places at corners that went down change. The others keep what the first round found: how often they come out, and in which poses they are too high.
+    now, first_out, first_high = np.arange(len(hidden)), np.zeros((len(moves), len(hidden)), bool), np.zeros((len(moves), len(hidden)), bool)
+    for turn in range(6):
         x0, push, bad, still = x - way * down[:, None], np.zeros(len(ids)), 0, []
-        for k in left:
-            turned = np.einsum("pij,pj->pi", cloth[k][..., :3], way)
-            top = run(np.einsum("pij,pj->pi", cloth[k][..., :3], x0) + cloth[k][..., 3], turned, *below)
-            bad += int((np.isfinite(top) & (top < 0)).sum())
-            i = np.nonzero(np.isfinite(top) & (top < clear - 1e-4))[0]
-            if not len(i):
+        if turn:
+            changed = (down[below[0]] > 0).any(1)
+            now, rest = np.nonzero(changed)[0], ~changed
+            some = pick(hidden[now])
+        else:
+            rest, some = np.zeros(len(hidden), bool), below
+        tops = poses(cloth if len(left) == len(cloth) else cloth[left], x0, way, *some)
+        for k, top in zip(left, tops):
+            out, high = np.isfinite(top) & (top < 0), np.isfinite(top) & (top < clear - 1e-4)
+            if not turn:
+                first_out[k], first_high[k] = out, high
+            bad += int(out.sum()) + int((first_out[k] & rest).sum())
+            if not high.any() and not (first_high[k] & rest).any():
                 continue
             still.append(k)
-            h, u = below[0][i], below[1][i]
+            i = np.nonzero(high)[0]
+            h, u, turned = some[0][i], some[1][i], np.einsum("pij,pj->pi", cloth[k][..., :3], way)
             # Each corner goes along its own direction. It helps as much as this direction leads away from the outside.
             help_ = np.einsum("qkx,qx->qk", turned[h], core.unit(np.einsum("qk,qkx->qx", u, turned[h]))).clip(0) * u * can[h]
             np.maximum.at(push, h.ravel(), ((clear - top[i])[:, None] * help_ / np.maximum((help_**2).sum(1, keepdims=True), 0.1)).ravel())
@@ -830,11 +884,42 @@ def stay_inside(side: str, m, v, n, weight, bones: list, level, clear: float = 0
         if not still or not push.any():
             break
         left, down = np.array(still), np.minimum(down + push, room)
-    say(f"  the suit comes through the parts on it: {counts[0]} of {len(below[0]) * len(moves)} places in {len(moves)} poses before, {min(counts)} after, "
+    if layer >= 0 and best.max() < 1e-4:
+        return v
+    say(f"  {'the suit' if layer < 0 else str(m['names'][layer])} comes through the parts on it: {counts[0]} of {len(below[0]) * len(moves)} places in {len(moves)} poses before, {min(counts)} after, "
         f"and {(best > 1e-4).sum()} points lie up to {1000 * best.max():.1f} mm deeper")
     out = v.copy()
     out[ids] -= way * best[:, None]
     return out
+
+
+def all_inside(name: str, m, names, v, n, weight, bones: list, levels) -> np.ndarray:
+    """`stay_inside` for the soft layers in the largest mesh and for the suit in the middle one.
+
+    In a kick to the side a vest came a little too far out of the back plate on it, and trousers out of the pads at the hip. The outer layers
+    come first, so that those below them see where they lie now. A skirt moves by itself in the game, and gloves and soles lie below nothing."""
+    import numba as nb
+
+    import onto_body
+
+    point, skin = point_part(m), onto_body.surface(name[-1])
+
+    def away(k):
+        some = np.nonzero(point == k)[0]
+        some = some[:: len(some) // 300 + 1]
+        return np.median(skin.closest(v[some], n[some], 0.1)[3])
+
+    with np.load(BUILD / name / "bind.npz") as z:
+        soft = [k for k in np.nonzero(z["plate"] < 0)[0] if (point == k).any() and not names[k].startswith(("skirt", "glove", "sole"))]
+    # Two garments are built at once, and other programs need the processor too.
+    before = nb.get_num_threads()
+    nb.set_num_threads(min(4, before))
+    try:
+        for k in sorted(soft, key=away, reverse=True):
+            v = stay_inside(name[-1], m, v, n, weight, bones, levels[0], k)
+        return stay_inside(name[-1], m, v, n, weight, bones, levels[1])
+    finally:
+        nb.set_num_threads(before)
 
 
 def reach(mesh, q, way, far: float = 0.012):

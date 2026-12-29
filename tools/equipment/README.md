@@ -169,6 +169,8 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
   and gives it to the simplifier for both smaller meshes.
 - The suit of an armor lies only 2 to 3 mm below a boot or below the top of a skirt, and in the middle mesh a corner of the one can cut through the other. `stay_inside` in `light.py`
   follows the hidden places of the suit through the clips and moves them up to 5 mm inward where they would come through. They always stay above the skin. The test names this fault as inner layers.
+  `all_inside` does the same for every other soft part in the largest mesh, such as a vest below a back plate or trousers below a pad at the hip. Only the parts that lie above count,
+  and corners of triangles that can be seen stay where they are.
 - The suit of an armor folds over in the armpit of a raised arm. With the helper bones of the new bodies a point there hangs on up to nine bones, and the game
   allows four. `strongest` takes the share of the fifth bone from all others, which moved such points by up to 72 mm. `four_bones` in `bind.py` leaves out the bones
   that the others can replace best in the clips, and gives the rest the shares that keep the point on its way. It works on the soft parts of all garments.
