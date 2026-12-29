@@ -204,8 +204,23 @@ fn resolve(choice: &Choice) -> Result<Opening, String> {
         device: choice.device.clone(),
         config,
         format: choice.format,
+        headphones: worn(&device) && config.channels <= 2,
         described,
         follows,
+    })
+}
+
+/// Whether `device` says that it is worn on the ears. Windows and PipeWire
+/// say so for a USB or Bluetooth headset. Headphones in the socket of a sound
+/// card count as speakers there. A device with more than two channels makes
+/// the two for the ears itself (`resolve`).
+fn worn(device: &Device) -> bool {
+    use kira::backend::cpal::cpal::DeviceType;
+    (device.description()).is_ok_and(|device| {
+        matches!(
+            device.device_type(),
+            DeviceType::Headphones | DeviceType::Headset | DeviceType::Earpiece
+        )
     })
 }
 

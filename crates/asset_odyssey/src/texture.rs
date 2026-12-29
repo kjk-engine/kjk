@@ -21,6 +21,11 @@ pub enum Blending {
     PunchThrough,
 }
 
+/// The `TextureFacts::sort_key` of a see-through layer that lies on the floor:
+/// it is drawn after the rooms and before every see-through object. That of a
+/// texture read from a file is always finite (`sort_key`).
+pub const ON_THE_FLOOR: f32 = f32::INFINITY;
+
 /// What a texture tells the material, from its format and TXI.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextureFacts {

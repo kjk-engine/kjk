@@ -128,6 +128,32 @@ pub const ALL_SAVES: u8 = 3;
 /// The `spells.2da` row a `[sim]` mod's temporary round modifier carries.
 pub const MOD_ROUND_SPELL: u16 = u16::MAX - 1;
 
+/// An effect's subtype (nwscript's `SUBTYPE_*`, and its numbers), which
+/// `SupernaturalEffect` and `ExtraordinaryEffect` set on an effect. Every
+/// effect is made magical. It changes nothing about what the effect does:
+/// scripts read it back (`GetEffectSubType`) to tell their own effects from
+/// others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Subtype {
+    #[default]
+    Magical = 8,
+    Supernatural = 16,
+    Extraordinary = 24,
+}
+
+impl Subtype {
+    pub fn of_number(number: u8) -> Option<Subtype> {
+        [
+            Subtype::Magical,
+            Subtype::Supernatural,
+            Subtype::Extraordinary,
+        ]
+        .into_iter()
+        .find(|subtype| *subtype as u8 == number)
+    }
+}
+
 /// One lasting effect on a character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lasting {
@@ -140,6 +166,7 @@ pub struct Lasting {
     pub id: u32,
     pub at: u64,
     pub third: u32,
+    pub subtype: Subtype,
 }
 
 impl Lasting {
@@ -153,6 +180,7 @@ impl Lasting {
         id: 0,
         at: 0,
         third: 0,
+        subtype: Subtype::Magical,
     };
 }
 
@@ -269,6 +297,14 @@ pub mod state {
 pub fn toggled(spell: u16) -> Option<(Power, u8)> {
     force::of_row(spell)
         .filter(|(power, _)| matches!(power, Power::Speed | Power::Protect | Power::Absorb))
+}
+
+/// Whether the movement effects of `spell` are Force Speed's: a speed power
+/// cast by itself, or the Speed that KOTOR 2's Force Enlightenment casts
+/// with its own row.
+fn moves_as_speed(spell: u16) -> bool {
+    spell == super::spells::FORCE_POWER_FORCE_ENLIGHTENMENT
+        || toggled(spell).is_some_and(|(of, _)| of == Power::Speed)
 }
 
 fn fury_video(spell: u16) -> Option<u16> {
@@ -494,6 +530,42 @@ impl Effects {
         self.lasting[slot] = Some(effect);
     }
 
+    /// Takes off the copies that a script piled up in a save from before
+    /// effects kept their subtype.
+    ///
+    /// Mods mark the effect that they renew every second with a concealment
+    /// linked to it, and make it extraordinary to find it again and remove
+    /// it. Without the subtype they never found it, so each second added
+    /// another copy. Of the permanent effects from outside a spell with a
+    /// concealment, only each creator's newest is what its script meant to
+    /// leave. That one becomes extraordinary, so the script finds it.
+    pub fn drop_piled_copies(&mut self) {
+        let marks: Vec<(u32, (u64, u32))> = self
+            .lasting
+            .iter()
+            .flatten()
+            .filter(|l| {
+                l.modifies == Modifies::Concealment && l.until == u64::MAX && l.spell == u16::MAX
+            })
+            .map(|l| (l.by, (l.at, l.id)))
+            .collect();
+        for &(by, made) in &marks {
+            let newest = marks
+                .iter()
+                .all(|&(other, later)| other != by || later <= made);
+            for slot in &mut self.lasting {
+                let Some(lasting) = slot.as_mut().filter(|l| l.id == made.1) else {
+                    continue;
+                };
+                if newest {
+                    lasting.subtype = Subtype::Extraordinary;
+                } else {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
     #[inline]
     pub fn speed_factor(&self, now: u64, own_speed: bool) -> f32 {
         self.speed_factor_with_rules(now, own_speed, &rules::DEFAULTS)
@@ -508,7 +580,7 @@ impl Effects {
         let percent: i32 = self
             .counted(now)
             .filter(|l| l.modifies == Modifies::Speed)
-            .filter(|l| own_speed || !toggled(l.spell).is_some_and(|(of, _)| of == Power::Speed))
+            .filter(|l| own_speed || !moves_as_speed(l.spell))
             .map(|l| i32::from(l.amount))
             .sum();
         let lasting = &book.force_effects.lasting;
@@ -518,6 +590,13 @@ impl Effects {
     pub fn scripted(&self, power: Power, now: u64) -> bool {
         self.running(now)
             .any(|l| toggled(l.spell).is_some_and(|(of, _)| of == power))
+    }
+
+    /// Whether a script's movement effect of Force Speed runs at `now`, from
+    /// a speed power or from Force Enlightenment.
+    pub fn scripted_speed(&self, now: u64) -> bool {
+        self.running(now)
+            .any(|l| l.modifies == Modifies::Speed && moves_as_speed(l.spell))
     }
 
     pub fn poison_immune(&self, now: u64) -> bool {

@@ -2023,7 +2023,7 @@ pub fn voice_unheard(
     let listener = audio::Listener {
         origin: to / asset_ja::UNIT,
         right: Vec3::X,
-        entity: None,
+        ..audio::Listener::default()
     };
     let emitter = audio::Emitter {
         at: from / asset_ja::UNIT,
@@ -2042,7 +2042,7 @@ pub fn voice_probes() -> sim::probe::Checks {
     let listener = Listener {
         origin: Vec3::ZERO,
         right: Vec3::X,
-        entity: None,
+        ..Listener::default()
     };
     // Taris's duel announcer, 91 m to the side of the ring's cameras.
     let far = Vec3::X * 91.0 / asset_ja::UNIT;

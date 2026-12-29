@@ -49,7 +49,10 @@ pub fn pause_probes() -> Checks {
             "non_positional_sound_object_everywhere",
             crate::ambience::non_positional_everywhere_probe(),
         ),
-        ("occlusion_walls_doors_and_ramp", super::occlusion_probe()),
+        (
+            "occlusion_walls_doors_and_ramp",
+            super::wall_probes::walls_and_doors(),
+        ),
         (
             "menu_keeps_world_sounds_paused_after_its_opening",
             crate::sim_host::MenuHush::probe(),
@@ -114,6 +117,9 @@ fn empty_pcm_wav_probe() -> Result<String, String> {
             follows: false,
             gain: 1.0,
             rate: 1.0,
+            wall: 0.0,
+            heard_at: None,
+            core: Vec3::ZERO,
         },
     );
     let rendered = mixer.advance(100.0);
@@ -286,5 +292,8 @@ fn tone() -> Result<Sound, String> {
         follows: false,
         gain: 1.0,
         rate: 1.0,
+        wall: 0.0,
+        heard_at: None,
+        core: Vec3::ZERO,
     })
 }

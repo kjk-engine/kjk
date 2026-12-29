@@ -153,6 +153,34 @@ Turn on the **Nav** overlay in the **View** menu to inspect the area's navigatio
 - **Speed and height checks.** Studio calculates the lowest running speed needed for each jump link and displays it in the details panel. It warns whenever a jump needs more than 4.0 m/s (KOTOR's normal running speed) and refuses any jump link that rises higher than a plain 1.27 m jump without a crouch.
 - **In play.** Links work in both standard movement and Classic combat. Characters use links only during routed movement (such as followers, combat pathing, scripted walks, or clicking a target across a gap). Walking manually into a link never triggers an automatic jump. Legless droids and characters who can only walk take drop links but not jump links.
 
+### Room Echo
+
+Each room has a room type, such as cave, hangar, or bathroom. The room type sets the reverb of the sounds in the game.
+
+- **View it.** Turn on **Room echo** in the **View** menu, or press F8. Studio colors the floor of each room by its room type and lists the colors in the Details panel.
+- **Change it.** With nothing selected, open **Room echo** in the Details panel. Pick a room type for a single room, or for every room at once under **All rooms**. Rooms set to **Not set** use the type Generic. Studio saves the types in the level's `.are` file in your project's `override/` folder, in the field that the original games use.
+- **Preview it.** Select a sound object and choose **Preview sound**. Studio plays the sound with the echo of its room. Clear the **Room echo** box to hear it without the echo. Previews always use the **Medium** setting of the game.
+
+### Listening to Sounds in a Level
+
+In the game, walls and closed doors muffle sounds, and distant sounds lose some treble. If a wall blocks a sound but an open doorway leads to it, the sound comes from the doorway. Studio shows and plays this for any position in your level.
+
+- **Range.** Select a sound object to see its range. It plays at full volume inside the inner sphere and is silent outside the outer sphere. Sounds without a position, such as alarms, have no spheres.
+- **Listener.** Choose the **Listen** tool and click or drag on the floor to place a listener. Their ears are 1.7 m above the floor. In the game, walls muffle sounds for the player's character, so the listener stands for the character. The listener is not saved with the level.
+- **Blocked sounds.** Studio draws five lines from the listener to the selected sound. Green lines are clear, and red lines are blocked by a wall or a door. The more lines are blocked, the more muffled the sound is. If the sound object is inside a wall, the lines go to the wall in front of it. The label shows the distance, the volume, and the remaining treble. Sounds without a position have no lines, because walls don't affect them.
+- **Route.** If the sound reaches the listener through a doorway, an orange line shows its route. The label shows the length of the route and how far it turns. Routes with more turns sound more muffled.
+- **Sound map.** Select a sound object and turn on **Sound map** in the Details panel or the **View** menu. Studio colors the floor by the volume of the sound, from yellow (loud) to dark blue (barely audible). Sharp edges in the colors are caused by walls and doors.
+- **All sounds.** Turn on **All sounds** in the Details panel to draw a line to every sound in range. Green means clear, orange means partly blocked, and red means fully blocked.
+- **Doors.** Turn on **Doors open** in the Details panel to open every door that can be opened, for the listener and the sound map. Otherwise, the doors are in their starting state.
+- **Direction.** The arrow shows which way the listener faces. By default, the listener turns with the view. To set a fixed direction, clear **Turn with the view** in the Details panel or enter an angle under **Facing**.
+- **Preview one sound.** While there is a listener in the level, **Preview sound** plays the selected sound from the listener's position.
+- **Preview the whole level.** Turn on **Listen from here** in the Details panel to play all sound objects from the listener's position. You can drag the listener while the sounds play. Sounds that are started by a script stay silent.
+- **Headphones.** Turn on **Headphones** in the Details panel to use the game's headphone mode. Leave it off for speakers.
+
+Transparent windows, grates, and placeables don't block sounds. The thickness of a wall or door makes no difference. Routes use the navigation mesh, so openings that characters can't walk through, such as balconies, are not used as routes.
+
+These features need the level's collision. If Studio can't build it, the Details panel shows a message. Studio then ignores walls and doors, and the sound map is not available.
+
 ### Quests, Items, Conversations, and Scripts
 
 - **Items.** Create custom items in the **Items & quests** window by copying any base game item, then change its name, description, value, tag, and item properties. Items are saved as `.uti` files in `override/`.

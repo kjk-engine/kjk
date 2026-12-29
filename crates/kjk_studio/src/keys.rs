@@ -38,6 +38,7 @@ pub(crate) enum Action {
     CopyForAgent,
     PlacePicked,
     ShowCollision,
+    ShowEcho,
     ShowNav,
     ShowLights,
     Viewer,
@@ -204,6 +205,13 @@ pub(crate) const ACTIONS: &[About] = &[
         does: "Toggle collision overlay",
         place: Place::View,
         defaults: &["Alt+C", "F2"],
+    },
+    About {
+        action: Action::ShowEcho,
+        name: "show_echo",
+        does: "Toggle room echo overlay",
+        place: Place::View,
+        defaults: &["F8"],
     },
     About {
         action: Action::Viewer,
