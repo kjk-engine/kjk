@@ -71,8 +71,8 @@ pub const SPEED_MOST: i32 = rules::force_effects::lasting::SPEED_MOST;
 
 pub use sim_world::combat::effects::{
     ALL_SAVES, Effects, INVISIBLE_NORMAL, LASTING_SLOTS, Lasting, MOD_ROUND_SPELL, Modifies,
-    POISON_ID, RESIST_TYPES, Settled, constitution_moved, remove, sheet_now, sheet_now_with_rules,
-    state, toggled,
+    POISON_ID, RESIST_TYPES, Settled, Subtype, constitution_moved, remove, sheet_now,
+    sheet_now_with_rules, state, toggled,
 };
 use sim_world::combat::effects::{remove_poison, running, toggle_slot};
 
@@ -86,6 +86,7 @@ fn encode_lasting(lasting: &Lasting, out: &mut Writer) {
     out.u32(lasting.id);
     out.u64(lasting.at);
     out.u32(lasting.third);
+    out.u8(lasting.subtype as u8);
 }
 
 fn decode_lasting(input: &mut Reader) -> Result<Lasting, DecodeError> {
@@ -105,6 +106,11 @@ fn decode_lasting(input: &mut Reader) -> Result<Lasting, DecodeError> {
             input.u32()?
         } else {
             0
+        },
+        subtype: if input.since(crate::since::snapshot::EFFECT_SUBTYPES) {
+            Subtype::of_number(input.u8()?).ok_or_else(|| input.invalid("effect subtype", at))?
+        } else {
+            Subtype::Magical
         },
     })
 }
@@ -262,7 +268,8 @@ impl EffectsWire for Effects {
         for slot in &mut lasting {
             *slot = read_fixed(input, &Lasting::BLANK, decode_lasting, "lasting effect")?;
         }
-        Ok(Effects {
+        let subtypes = input.since(crate::since::snapshot::EFFECT_SUBTYPES);
+        let mut effects = Effects {
             valor,
             resist,
             slowed,
@@ -277,7 +284,11 @@ impl EffectsWire for Effects {
             } else {
                 (0, 0)
             },
-        })
+        };
+        if !subtypes {
+            effects.drop_piled_copies();
+        }
+        Ok(effects)
     }
 }
 

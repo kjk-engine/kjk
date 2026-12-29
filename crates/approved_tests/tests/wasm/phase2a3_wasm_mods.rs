@@ -341,6 +341,7 @@ fn with_effects(mut snapshot: Snapshot) -> Snapshot {
             id: 900 + at as u32,
             at: now,
             third: 0,
+            subtype: Default::default(),
         });
     }
     snapshot
