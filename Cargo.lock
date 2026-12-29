@@ -7865,6 +7865,7 @@ dependencies = [
  "blake3",
  "collision",
  "combat_action",
+ "faction_api",
  "fmt_odyssey",
  "rules",
  "script_ncs",
