@@ -29,11 +29,11 @@ use space_api::{HOUR_MS, TrafficStep};
 use vehicle_api::VehicleCatalog;
 
 use crate::boarding::stand_at;
-use crate::customs::{catalogs_of, fit};
+use crate::customs::{catalogs_of, fit, with_factions_of};
 use crate::docks::{AIRLOCK, level_of, port_of};
 use crate::guns::{only_guns, put_as};
 use crate::traffic::{Galaxy, OTHERS, RAIDERS};
-use crate::{CELL, COURIER, Drive, TICK_MS, TICKS_A_SECOND, holding};
+use crate::{CELL, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ground, holding};
 
 const PROJECTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/projects");
 /// So many cells can run at once: one for each of six players and some for ships that are on
@@ -60,6 +60,11 @@ struct Project {
 impl Project {
     /// The mods in `folders` of `samples/projects`, in load order.
     fn of(folders: &[&str]) -> Result<Self, String> {
+        Self::among(folders, BoxWorld::new())
+    }
+
+    /// The same in a level with the ground and the walls `solids`.
+    fn among(folders: &[&str], solids: BoxWorld) -> Result<Self, String> {
         let roots: Vec<PathBuf> = (folders.iter())
             .map(|folder| Path::new(PROJECTS).join(folder))
             .collect();
@@ -67,7 +72,7 @@ impl Project {
         let (mods, _) = crate::mods::opened(&roots)?;
         let (vehicles, stars) = catalogs_of(&roots)?;
         let stars = Arc::new(stars);
-        let level = level_of("void", BoxWorld::new(), &Arc::new(vehicles))
+        let level = level_of("void", solids, &Arc::new(vehicles))
             .with_universe(Arc::clone(&stars))
             .with_factions(Repute::at_war([RAIDERS, OTHERS]))
             .with_scripts(sim::probe::library_of([], Catalog::new([])))
@@ -107,21 +112,34 @@ struct Play {
 impl Play {
     /// The players float beside each other, [`AWAY_M`] away from `place`.
     fn begin(project: &Project, place: &str, host: Host) -> Result<Self, String> {
-        Self::begin_at(project, Origin::At(id(place)), host)
-    }
-
-    fn begin_at(project: &Project, place: Origin, host: Host) -> Result<Self, String> {
-        let level = project.level.clone();
         let mut frame = CellFrame::root(CELL).of_kind(CellKind::Space);
         (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
         frame.origin_mm = AWAY_M.map(|part| (part * 1_000.0) as i64);
+        Self::begin_in(project, frame, host, |universe| {
+            universe.set_space_lives(true);
+            universe.set_home_in_space(Some(Origin::At(id(place))));
+            universe.set_space_traffic(true);
+        })
+    }
+
+    /// The players stand beside each other on the ground of the level.
+    fn begin_on_ground(project: &Project, host: Host) -> Result<Self, String> {
+        Self::begin_in(project, CellFrame::root(CELL), host, |_| ())
+    }
+
+    /// The first cell has the frame `frame`. `change` comes before the first tick.
+    fn begin_in(
+        project: &Project,
+        frame: CellFrame,
+        host: Host,
+        change: impl FnOnce(&mut Universe),
+    ) -> Result<Self, String> {
+        let level = project.level.clone();
         let (mut drive, seats) = match host {
             Host::Game(seats) => (Drive::among_cells(CELLS, level, frame, seats)?, seats),
             Host::Server(seats) => (on_server(level, frame, seats)?, seats),
         };
-        drive.universe.set_space_lives(true);
-        (drive.universe).set_home_in_space(Some(place));
-        drive.universe.set_space_traffic(true);
+        change(&mut drive.universe);
         drive.universe.keep_mod_events(true);
         for seat in 0..seats {
             let at = [0.0, APART_M * f32::from(seat), 0.0];
@@ -773,18 +791,18 @@ fn wayfarers_wreck() -> Result<String, String> {
 
 const FERRY: &str = "settlers:vehicle/ferry";
 
-/// A settler calls the speeder twice in the same moment. Later the settler buys an engine and gets
-/// up from the seat of the pilot. The ship is out of the game before the trade is approved, so the
-/// settler gets the credits back. The check approves the trades instead of the project's program.
+/// A settler calls the speeder twice in the same moment. Later the settler buys an engine and
+/// changes from the seat of the pilot to that of a passenger. The ship loses its systems before the
+/// trade is approved, so the settler gets the credits back. The check approves the trades instead
+/// of the project's program. A speeder needs air, so all of this happens on the ground.
 fn settlers_refund() -> Result<String, String> {
-    let project = Project::of(&["settlers/mod"])?;
-    // Far away from the planet and from its sun.
-    let place = Origin::In {
-        system: id("settlers:system/farhold"),
-        at_mm: [50_000_000_000_000, 0, 0],
-    };
-    let mut play = Play::begin_at(&project, place, Host::Server(1))?;
-    let ship = play.put(FERRY, ([20.0, 0.0, 0.0], 0.0), |_, _| {})?;
+    /// The place of the pilot, and that of the first passenger.
+    const SEATS: [u8; 2] = [0, 2];
+    const FOLDER: &str = "settlers/mod";
+    let mut project = Project::among(&[FOLDER], ground())?;
+    project.level = with_factions_of(project.level, &[Path::new(PROJECTS).join(FOLDER)])?;
+    let mut play = Play::begin_on_ground(&project, Host::Server(1))?;
+    let ship = play.put(FERRY, ([20.0, 0.0, 3.0], 0.0), |_, _| {})?;
     play.opens(0, "settlers:datapad")?;
     play.approves("the first credits")?;
     play.wait(0.2);
@@ -801,18 +819,15 @@ fn settlers_refund() -> Result<String, String> {
         !play.drive.universe.held_trades().is_empty()
     })?;
     let reserved = play.credits()?.1[0];
-    let gets_up = Command {
-        buttons: buttons::USE,
-        ..Command::default()
-    };
-    play.gives(0, gets_up, 1);
-    play.until("the pilot gets up", 5, |play| {
-        let seats = play
-            .drive
-            .universe
-            .craft(ship)
-            .and_then(|state| state.seats);
-        seats.is_some_and(|seats| seats.0[0].occupant.is_none() && !seats.0[0].is_busy())
+    let (vehicle, seat) = (ship, SEATS[1]);
+    play.acts(0, Action::EnterSeat { vehicle, seat })?;
+    let who = play.who[0];
+    play.until("the pilot becomes a passenger", 5, |play| {
+        let seats = play.drive.universe.craft(ship);
+        let seats = seats.and_then(|state| state.seats);
+        seats.is_some_and(|seats| {
+            SEATS.map(|nth| seats.0[usize::from(nth)].occupant) == [None, Some(who)]
+        })
     })?;
     let cell = (play.drive.universe.entity_cell(ship)).ok_or("the ship is in no cell")?;
     let cell = (play.drive.universe.cell_mut(cell)).ok_or("the cell does not run")?;

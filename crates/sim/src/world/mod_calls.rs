@@ -53,6 +53,7 @@ impl Calls<'_> {
                 campaign: Some(self.campaign),
                 requests: &mut self.stores.requests,
                 is_paused: false,
+                elsewhere: None,
             };
             let mut cx =
                 ColdCx::new(&of.mod_id, of.mod_index, 0, false, &mut backend).at(self.moment);

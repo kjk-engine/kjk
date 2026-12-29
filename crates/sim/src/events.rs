@@ -318,6 +318,7 @@ pub fn drain_tick_events(
                         campaign,
                         requests: &mut *requests,
                         is_paused: false,
+                        elsewhere: None,
                     };
                     let mut cx = ColdCx::new(
                         sub.mod_id.clone(),

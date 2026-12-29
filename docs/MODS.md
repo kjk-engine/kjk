@@ -527,7 +527,8 @@ that has no such line. A mod without code does not need it.
 Check these points before you write the line:
 
 - A function runs for one area at a time, and it sees only the characters and things of that area.
-- `kjk_system_tick` runs once in a tick for all areas together.
+- `kjk_system_tick` runs once in a tick for all areas together. It can read and change the
+  components of the characters in all of them.
 - The game can do a tick again. A mod therefore keeps what it knows in its tables, its stored
   values and its components, and not in the memory of its module.
 - A character can walk into another area. Its components go with it. A component that stores a

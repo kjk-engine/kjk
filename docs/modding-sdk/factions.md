@@ -84,7 +84,7 @@ in a module it is `name_number` of the id. An owner is written as in `campaign.m
 | `relation_of(a, b)` | `regard(a, b)` | How one character or vehicle stands to another one. It is `itself`, `friend`, `neutral` or `enemy`. |
 | `may_hurt(a, b)` | `may_hurt(a, b)` | Whether an attack of `a` that is meant for `b` does damage. This is another question than `relation_of`. Anybody may hurt a wanted player in the territory of the faction, but a trader there is still `neutral`. |
 | `list_agreements(owner)` | `agreements(owner, skip, rows)` | The agreements in which an owner is a side. |
-| `read_wanted(owner, faction)` | `wanted(owner, faction)` | The bounty that a faction offers for somebody, or nothing. |
+| `read_wanted(owner, faction)` | `wanted(owner, faction)` | The bounty that a faction offers for somebody, or nothing. "Wanted characters" below says what a character gets whose group is wanted. |
 | `read_group(who)` | `group(who)` | The group of a player's character. |
 
 ## Changing
@@ -113,10 +113,37 @@ and a `reason` (`campaign.md`, "A mod asks and the game decides").
 | `set_disguise(who, faction)` | `set_disguise(...)` | Others take a character for a member of this faction. |
 | `clear_disguise(who)` | `clear_disguise(...)` | The disguise ends. |
 | `create_faction(id, title, like)` | `create(...)` | Makes a faction while the game runs, for example a guild of players. It has the ranks and the rules of the record `like`. The id has to begin with `my_mod:faction/`. |
-| `remove_faction(faction)` | `remove(...)` | Removes a faction that this mod made. |
+| `remove_faction(faction)` | `remove(...)` | Removes a faction that this mod made. Its money disappears with it. |
+
+A faction that is removed leaves nothing behind. The money in its purse disappears. The same goes
+for the money that a waiting trade would pay to the faction or give back to it. A faction that a
+mod makes later with the same id begins without money. A mod that wants to keep the money moves
+it to another owner with a trade, and removes the faction when the trade was accepted.
 
 The save keeps all of this. A ship that flies to another server takes the memberships, the
 reputation and the marks of the characters on board with it.
+
+### Wanted characters
+
+`set_wanted` marks a character, a vehicle, a group or a whole faction. The members of the faction
+that looks for them attack everybody whom the mark is for. For a group this is every player's
+character in the group, and for a faction it is every member. `read_wanted` answers for a character
+in the same way.
+
+- A character with a mark of its own gets the bounty of that mark.
+- A character without one gets the highest bounty among the marks of its group and its factions.
+- A character in disguise gets nothing, because the members of the faction do not know who it is.
+  They do not attack it either.
+
+For a group or a faction `read_wanted` gives only the mark of that group or faction.
+
+### Characters in several areas
+
+A system of a mod works for all areas that run (`campaign.md`). It can ask how two characters in
+different areas stand to each other, and it can start an agreement between them. A bounty, a hunt
+or a war between them counts as soon as they meet. A duel of two characters in different areas
+starts and ends at once, and the reason is `place`. An event handler sees only the area of its
+event, but the agreements that it asks for can also name characters in the other areas.
 
 These are the reasons that only this interface has.
 

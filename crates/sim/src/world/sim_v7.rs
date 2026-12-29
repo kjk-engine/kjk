@@ -412,6 +412,7 @@ impl<'a> WorldSimV7Host<'a> {
             campaign: self.campaign,
             requests: &mut self.requests,
             is_paused: self.paused,
+            elsewhere: None,
         };
         let cx = ColdCx::new(
             mod_id.as_str(),

@@ -34,7 +34,7 @@ use crate::inventory::{PARTY, Terms};
 use crate::module::{Adjustments, ObjectData, ObjectKind, Placement, Repute, Side, relation};
 use crate::notice::Notice;
 use crate::probe::mod_game::{
-    BLADE, Desk, Game, MOD, MakesHooks, Profile, STORE, TICK_MS, asking, catalog, shop,
+    BLADE, Deed, Desk, Game, MOD, MakesHooks, Profile, STORE, TICK_MS, asking, catalog, shop,
     shop_without_scripts,
 };
 use crate::probe::{Checks, check};
@@ -70,6 +70,11 @@ pub fn probes() -> Checks {
         ("time goes forward", skipped()),
         ("players in two areas", two_areas()),
         ("a trade that ends in another area", late_in_another_area()),
+        ("components in two areas", far_components()),
+        ("a trade with a store that is away", store_away()),
+        ("the money of a removed faction", removed_faction()),
+        ("whom a faction looks for", looked_for()),
+        ("agreements between two areas", far_agreements()),
         ("a crate decides who fights whom", players_by_a_crate()),
         ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
@@ -1951,6 +1956,676 @@ fn late_in_another_area() -> Result<String, String> {
             && answer == refusals::TIME,
         format!(
             "the purse of the store in the two areas and the trades that wait: {before:?}, {during:?} while the trade waits, and {after:?} after the answer {answer:?}"
+        ),
+    )
+}
+
+/// The two areas of [`Areas`]. The first one is the primary one.
+const AREAS: [CellId; 2] = [CellId(1), CellId(2)];
+/// The factions of the checks that need some.
+const WATCH: InternId = InternId::of("city:faction/watch");
+const GUILD: &str = "probe.trader:faction/guild";
+
+/// A universe with two areas. Each has a store and a creature. The first player is in the first
+/// area, and the second player is in the second one.
+struct Areas {
+    universe: Universe,
+    desk: Arc<Desk>,
+    level: Level,
+    tick: u64,
+    /// Which area does its tick first. It must make no difference.
+    order: bool,
+    /// The hash of the universe after the last tick.
+    hash: [u8; 32],
+    players: [SimId; 2],
+    stores: [SimId; 2],
+    creatures: [SimId; 2],
+}
+
+impl Areas {
+    fn new(
+        order: bool,
+        session: SessionRules,
+        change: impl Fn(&mut Hooks) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let desk = Arc::new(Desk::default());
+        let of = Arc::clone(&desk);
+        let hooks: MakesHooks = Arc::new(move || {
+            let mut hooks = asking(&of, session);
+            change(&mut hooks);
+            hooks
+        });
+        let level = with_watch(with_thief(shop()?))?.with_mods(Some(Arc::new(Profile(hooks))));
+        let config = WorldConfig {
+            seats: 2,
+            ..WorldConfig::one_seat()
+        };
+        let [here, there] = AREAS;
+        let universe =
+            Universe::new_multi_cell(3, here, CellFrame::root(here), config, level.clone())
+                .map_err(|why| why.to_string())?;
+        let mut all = Self {
+            universe,
+            desk,
+            level,
+            tick: 0,
+            order,
+            hash: [0; 32],
+            players: [SimId(0); 2],
+            stores: [SimId(0); 2],
+            creatures: [SimId(0); 2],
+        };
+        all.steps(1);
+        all.comes_up()?;
+        all.steps(1);
+        let snapshot = (all.universe.cell_mut(here).ok_or("no first area")?).snapshot();
+        for (seat, player) in (0..).zip(&mut all.players) {
+            *player = snapshot.body(Seat(seat)).ok_or("a player is missing")?.id;
+        }
+        if !all.universe.rehome_entity(all.players[1], here, there) {
+            return Err("the second player does not go".to_string());
+        }
+        all.steps(2);
+        for (nth, area) in AREAS.into_iter().enumerate() {
+            all.stores[nth] = all.tagged(area, STORE)?;
+            all.creatures[nth] = all.tagged(area, "thief")?;
+        }
+        all.desk.heard();
+        Ok(all)
+    }
+
+    /// The second area runs, for the first time or again.
+    fn comes_up(&mut self) -> Result<(), String> {
+        let there = AREAS[1];
+        let config = WorldConfig {
+            seats: 0,
+            ..WorldConfig::one_seat()
+        };
+        let level = self.level.clone();
+        self.universe
+            .activate_cell(there, CellFrame::root(there), level, config)
+    }
+
+    fn tagged(&mut self, area: CellId, tag: &str) -> Result<SimId, String> {
+        let cell = self.universe.cell_mut(area).ok_or("no such area")?;
+        let snapshot = cell.snapshot();
+        let objects = crate::Instances::in_snapshot(cell.sim().level(), &snapshot);
+        let is_it = |entity: &&crate::EntityState| {
+            let data = objects.of_entity(entity);
+            data.is_some_and(|data| data.tag == tag)
+        };
+        let found = snapshot.entities.iter().find(is_it);
+        Ok(found.ok_or_else(|| format!("no {tag} in an area"))?.id)
+    }
+
+    fn step(&mut self, actions: Vec<(u8, Action)>) {
+        self.tick += 1;
+        let mut input = TickInput::default();
+        for seat in 0..2 {
+            input.insert(Seat(seat), Command::default());
+        }
+        for (seat, action) in actions {
+            input.act(Seat(seat), action);
+        }
+        let reason = StepReason::Authority;
+        let step = self
+            .universe
+            .step_with_order(self.tick, &input, TICK_MS, reason, self.order);
+        self.hash = step.universe_hash().0;
+    }
+
+    fn steps(&mut self, count: u32) {
+        for _ in 0..count {
+            self.step(Vec::new());
+        }
+    }
+
+    /// The mod does this in the next tick. The answer is what came of it.
+    fn does<T: Send + 'static>(
+        &mut self,
+        deed: impl FnOnce(&mut ColdCx<'_>) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let slot = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&slot);
+        let deed: Deed = Box::new(move |cx| {
+            let made = deed(cx);
+            let done = made.as_ref().map(drop).map_err(Clone::clone);
+            *kept.lock().expect("no check panicked") = Some(made);
+            done
+        });
+        (self.desk.deeds.lock().map_err(|_| "a check panicked")?).push(deed);
+        self.steps(1);
+        let made = slot.lock().map_err(|_| "a check panicked")?.take();
+        made.ok_or("the system of the mod did not run")?
+    }
+
+    /// The mod asks for these changes of factions. The answer is what it hears of them.
+    fn asks<const N: usize>(&mut self, requests: [FactionRequest; N]) -> Vec<(String, String)> {
+        self.desk.heard();
+        for request in requests {
+            self.desk.ask(Request::Faction(request));
+        }
+        self.steps(3);
+        self.desk.heard()
+    }
+
+    /// The credits of a store in its own area. `None` while the area does not run.
+    fn till(&self, nth: usize) -> Option<i64> {
+        let state = self.universe.cell_script_state(AREAS[nth])?;
+        Some(state.money(PurseId::credits_of(Owner::Holder(self.stores[nth]))))
+    }
+
+    /// The universe goes on from its own save.
+    fn reload(&mut self) -> Result<(), String> {
+        let saved = self.universe.to_head().encode();
+        let head = crate::UniverseHead::decode(&saved).map_err(|why| why.to_string())?;
+        let policy = crate::UniverseLoadPolicy::default();
+        let level = self.level.clone();
+        let loaded = Universe::from_head(&head, |_| level.clone(), policy);
+        self.universe = loaded.map_err(|why| why.to_string())?.universe;
+        Ok(())
+    }
+}
+
+/// The level knows a faction with one rank, whose members nobody hates yet.
+fn with_watch(level: Level) -> Result<Level, String> {
+    fn read<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+        text.parse()
+            .map_err(|_| "the record of the watch is wrong".to_string())
+    }
+    let watch = read(r#"{"name":"Watch","ranks":{"guard":{"rank":0,"title":"Guard"}}}"#)?;
+    let factions = faction_api::FactionCatalog::build([("city:faction/watch", &watch)]);
+    let factions = factions.map_err(|why| format!("{why:?}"))?;
+    Ok(level.with_faction_records(Arc::new(factions)))
+}
+
+/// A system of a mod writes to the components of both players. Each row is in the area of its
+/// player, and only there. A run that fails changes nothing in either area.
+fn far_components() -> Result<String, String> {
+    use sim_core::hooks::ComponentLifetime;
+    const NAMES: [(&str, ComponentSync); 3] = [
+        ("mark", ComponentSync::AllPeers),
+        ("secret", ComponentSync::AuthorityOnly),
+        ("rank", ComponentSync::AllPeers),
+    ];
+    type Rows = [[Vec<(usize, u8)>; 3]; 2];
+    let run = |order: bool| -> Result<(String, bool, [u8; 32]), String> {
+        let mut all = Areas::new(order, SessionRules::default(), |hooks| {
+            hooks.components = (NAMES.iter().zip(0u16..))
+                .map(|((name, sync), local_index)| ComponentDescriptor {
+                    mod_id: MOD.to_string(),
+                    component_id: (*name).to_string(),
+                    size: ComponentSize::Fixed(1),
+                    sync: *sync,
+                    mod_index: 0,
+                    local_index,
+                })
+                .collect();
+            let of_game = ComponentLifetime::Game;
+            hooks.component_lifetimes.insert((0, 2), of_game);
+        })?;
+        let [first, second] = all.players;
+        // The rows of the two players in the tables of each area.
+        let rows = |all: &mut Areas| -> Result<Rows, String> {
+            let mut found = Rows::default();
+            for (area, found) in AREAS.into_iter().zip(&mut found) {
+                let cell = all.universe.cell_mut(area).ok_or("an area is gone")?;
+                let tables = cell.sim().mod_components();
+                for (local, found) in (0..).zip(found) {
+                    let table = tables.index_of(0, local).ok_or("no table")?;
+                    for (nth, who) in [first, second].into_iter().enumerate() {
+                        found.extend(tables.get(table, who).map(|row| (nth, row[0])));
+                    }
+                }
+            }
+            Ok(found)
+        };
+        // What the players of the second area get of the first component.
+        let sent = |all: &mut Areas| -> Result<Vec<(SimId, Vec<u8>)>, String> {
+            let cell = all.universe.cell_mut(AREAS[1]).ok_or("an area is gone")?;
+            let snapshot = cell.snapshot();
+            let mut sections = snapshot.mod_components.iter();
+            let mark = sections.find(|section| section.component_id == "mark");
+            Ok(mark.map(|section| section.rows.clone()).unwrap_or_default())
+        };
+        all.does(move |cx| {
+            cx.comp_set(0, first, vec![1])?;
+            cx.comp_set(0, second, vec![2])?;
+            cx.comp_set(1, second, vec![3])?;
+            cx.comp_set(2, second, vec![4])
+        })?;
+        let known = sent(&mut all)?;
+        all.steps(1);
+        let written = rows(&mut all)?;
+        let read = all.does(move |cx| {
+            let of = |local, who| cx.comp_get(local, who).map(|row| row[0]);
+            Ok([of(0, first), of(0, second), of(1, second), of(2, second)])
+        })?;
+        let failed = all.does(move |cx| -> Result<(), String> {
+            cx.comp_set(0, first, vec![8])?;
+            cx.comp_set(0, second, vec![9])?;
+            cx.comp_remove(1, second)?;
+            cx.comp_set(1, first, vec![7])?;
+            Err("on purpose".to_string())
+        });
+        all.steps(1);
+        let after_failure = rows(&mut all)?;
+        all.reload()?;
+        all.steps(1);
+        let after_load = rows(&mut all)?;
+        let removed = all.does(move |cx| cx.comp_remove(0, second))?;
+        all.steps(1);
+        let at_end = rows(&mut all)?;
+        let shared = vec![(1, 4)];
+        let wanted: Rows = [
+            [vec![(0, 1)], Vec::new(), shared.clone()],
+            [vec![(1, 2)], vec![(1, 3)], shared],
+        ];
+        let mut without = wanted.clone();
+        without[1][0].clear();
+        let is_right = written == wanted
+            && known == [(second, vec![2])]
+            && read == [Some(1), Some(2), Some(3), Some(4)]
+            && failed == Err("on purpose".to_string())
+            && after_failure == wanted
+            && after_load == wanted
+            && removed
+            && at_end == without;
+        let told = format!(
+            "The rows of the two areas are {written:?}. The players of the second area get {known:?}, and the system reads {read:?}. After a run that failed they are {after_failure:?}, after a save {after_load:?}, and at the end {at_end:?}."
+        );
+        Ok((told, is_right, all.hash))
+    };
+    let (told, is_right, hash) = run(false)?;
+    let again = run(true)?;
+    check(
+        is_right && again == (told.clone(), is_right, hash),
+        format!(
+            "{told} The other order of the areas gives the same: {}",
+            again.2 == hash
+        ),
+    )
+}
+
+/// Two trades with the store of the second area wait for the project. Then the only player there
+/// leaves, and the area is stored. The answer comes while it is away. When it runs again, the
+/// store has got its payment or its refund, and it gets it only once.
+fn store_away() -> Result<String, String> {
+    const WAITS_MS: u32 = 40 * TICK_MS;
+    /// The credits of the store, of the second player and of those that wait for somebody, and
+    /// the blades and the gems of the store.
+    type Has = (Option<i64>, i64, i64, [u32; 2]);
+    let run = |answer: Option<bool>, is_saved: bool, order: bool| -> Result<_, String> {
+        let session = SessionRules {
+            own_credits: true,
+            approval_ms: Some(WAITS_MS),
+            ..SessionRules::default()
+        };
+        let mut all = Areas::new(order, session, |_| ())?;
+        let [here, there] = AREAS;
+        let (second, store) = (all.players[1], all.stores[1]);
+        let purse = |who| PurseId::credits_of(Owner::Holder(who));
+        let made = all.universe.with_cell_script_state_mut(there, |state| {
+            state.add_money(purse(store), 100);
+            state.add_money(purse(second), 50);
+            state.make_item(&catalog(), "blade", store.0, 1, None)
+        });
+        made.flatten().ok_or("the store has no blade")?;
+        all.steps(1);
+        let has = |all: &Areas| -> Has {
+            let mods = &all.universe.campaign().scripts.mods;
+            let waiting = mods.money.iter();
+            let waiting = waiting.filter(|(of, _)| matches!(of.owner, Owner::Character(_)));
+            let state = all.universe.cell_script_state(here);
+            let held = |template: &str| {
+                let items = state.map(|state| state.items.held_by(store.0));
+                let items = items.into_iter().flatten();
+                let of = items.filter(|(_, item)| item.template == template);
+                of.map(|(_, item)| u32::from(item.stack.max(1))).sum()
+            };
+            (
+                all.till(1),
+                state.map_or(-1, |state| state.money(purse(second))),
+                waiting.map(|(_, amount)| *amount).sum(),
+                ["blade", "gem"].map(held),
+            )
+        };
+        let before = has(&all);
+        let (me, shop) = (Some(Owner::Holder(second)), Some(Owner::Holder(store)));
+        let trades = [
+            // The store pays for gems.
+            vec![money(shop, me, 40), items(None, shop, "gem", 2)],
+            // The player pays for a blade.
+            vec![money(me, shop, 30), items(shop, me, "blade", 1)],
+        ];
+        for (number, legs) in (1..).zip(trades) {
+            all.desk.ask(Request::Trade(Trade {
+                number,
+                actor: second,
+                legs,
+            }));
+        }
+        all.steps(3);
+        let numbers: Vec<u64> = all.universe.held_trades().keys().copied().collect();
+        let during = has(&all);
+        if !all.universe.rehome_entity(second, there, here) {
+            return Err("the second player does not come back".to_string());
+        }
+        all.steps(1);
+        all.universe.demote_cell(there)?;
+        if is_saved {
+            all.reload()?;
+        }
+        let answers = answer.map(|is_yes| {
+            let answers = numbers.iter().map(|number| {
+                let refusal = (!is_yes).then(|| "banned".to_string());
+                let number = *number;
+                (0, Action::AnswerTrade { number, refusal })
+            });
+            answers.collect()
+        });
+        all.desk.heard();
+        all.step(answers.unwrap_or_default());
+        // Without an answer the time of the trades ends.
+        all.steps(50);
+        let heard = all.desk.heard();
+        let said = [1, 2].map(|number| outcome(&heard, number).unwrap_or_default());
+        let left = all.universe.held_trades().len();
+        if is_saved {
+            all.reload()?;
+        }
+        all.comes_up()?;
+        all.steps(3);
+        let back = has(&all);
+        // It goes and comes once more, and nothing is paid twice.
+        all.universe.demote_cell(there)?;
+        all.steps(2);
+        all.comes_up()?;
+        all.steps(3);
+        let end = has(&all);
+        let is_right = before == (Some(100), 50, 0, [1, 0])
+            && during == (Some(60), 20, 0, [0, 0])
+            && numbers.len() == 2
+            && left == 0
+            && back == end;
+        Ok((is_right, said, end, all.hash))
+    };
+    let paid: Has = (Some(90), 60, 0, [0, 2]);
+    let refunded: Has = (Some(100), 50, 0, [1, 0]);
+    let cases = [
+        (Some(true), "yes", paid),
+        (Some(false), "banned", refunded),
+        (None, refusals::TIME, refunded),
+    ];
+    let mut told = Vec::new();
+    let mut is_right = true;
+    for (answer, word, wanted) in cases {
+        let one = run(answer, false, false)?;
+        let other_order = run(answer, false, true)?;
+        let saved = run(answer, true, false)?;
+        is_right &= one.0 && one.1 == [word, word] && one.2 == wanted;
+        is_right &=
+            other_order == one && (&saved.0, &saved.1, &saved.2) == (&one.0, &one.1, &one.2);
+        told.push(format!(
+            "{:?} leaves {:?}, and with two saves {:?}. The steps between were right: {}",
+            one.1, one.2, saved.2, one.0
+        ));
+    }
+    check(is_right, told.join(". "))
+}
+
+/// The money of a faction disappears with it. That goes for its purse and for what a trade that
+/// waits would pay or give back to it. The next faction with the same id begins without money.
+fn removed_faction() -> Result<String, String> {
+    let session = SessionRules {
+        approval_ms: Some(1_000),
+        ..SessionRules::default()
+    };
+    let config = WorldConfig::one_seat();
+    let watch = with_watch(shop()?)?;
+    let records = Arc::clone(watch.faction_records());
+    let mut game = Game::asking(config, session, |level| level.with_faction_records(records))?;
+    let player = game.players[0];
+    let guild = Owner::Faction(InternId::of(GUILD));
+    let create = || FactionRequest::Create {
+        id: GUILD.to_string(),
+        title: "Guild".to_string(),
+        like: WATCH,
+    };
+    let trade = |game: &Game, number, leg| {
+        game.ask(Request::Trade(Trade {
+            number,
+            actor: player,
+            legs: vec![leg],
+        }));
+    };
+    let (me, its) = (Some(Owner::Holder(player)), Some(guild));
+    let waiting = |game: &Game| -> Vec<u64> {
+        let trades = &game.world.script_state().mods.trades;
+        trades.keys().copied().collect()
+    };
+    let has = |game: &Game| (game.world.script_state().gold, game.money(guild));
+    game.ask(Request::Faction(create()));
+    game.steps(2);
+    trade(&game, 1, money(me, its, 100));
+    game.steps(2);
+    let answer = |number: u64, is_yes: bool| Action::AnswerTrade {
+        number,
+        refusal: (!is_yes).then(|| "banned".to_string()),
+    };
+    let first = *waiting(&game).first().ok_or("no trade waits")?;
+    game.step([(0, answer(first, true))]);
+    game.steps(2);
+    let rich = has(&game);
+    // The guild pays 30 credits. The player pays it 20 credits and then 5 credits.
+    trade(&game, 2, money(its, me, 30));
+    trade(&game, 3, money(me, its, 20));
+    trade(&game, 4, money(me, its, 5));
+    game.steps(2);
+    let numbers = waiting(&game);
+    let during = has(&game);
+    game.ask(Request::Faction(FactionRequest::Remove {
+        faction: InternId::of(GUILD),
+    }));
+    game.steps(2);
+    game.ask(Request::Faction(create()));
+    game.steps(2);
+    let anew = has(&game);
+    let [pays, takes, returns] = numbers[..] else {
+        return Err(format!("the trades {numbers:?} wait"));
+    };
+    game.step([
+        (0, answer(pays, false)),
+        (0, answer(takes, true)),
+        (0, answer(returns, false)),
+    ]);
+    game.steps(3);
+    let end = has(&game);
+    let heard: Vec<String> = (game.heard().into_iter())
+        .map(|(topic, _)| topic)
+        .filter(|topic| topic.starts_with("faction."))
+        .collect();
+    check(
+        rich == (900, 100)
+            && during == (875, 70)
+            && anew == (875, 0)
+            && end == (880, 0)
+            && heard == ["faction.created", "faction.removed", "faction.created"],
+        format!(
+            "The credits of the party and of the guild are {rich:?}, and {during:?} while three trades wait. With a new guild they are {anew:?}, and after the answers {end:?}. The mod heard {heard:?}."
+        ),
+    )
+}
+
+/// A faction looks for a whole group. The mod reads the same for a character as the members of
+/// the faction do: they attack exactly those with a bounty. The players are in two areas.
+fn looked_for() -> Result<String, String> {
+    const GROUP: u32 = 5;
+    let session = SessionRules {
+        reputation: Belonging::Character,
+        ..SessionRules::default()
+    };
+    let mut all = Areas::new(false, session, |_| ())?;
+    let players = all.players;
+    let wanted = |of, bounty| FactionRequest::Wanted {
+        of,
+        faction: WATCH,
+        bounty,
+    };
+    let group = |nth: usize, group| FactionRequest::Group {
+        who: players[nth],
+        group,
+    };
+    let disguise = |faction| FactionRequest::Disguise {
+        who: players[0],
+        faction,
+    };
+    let guards = all.creatures;
+    all.asks(guards.map(|who| FactionRequest::Join {
+        who,
+        faction: WATCH,
+        rank: 0,
+    }));
+    // The bounties of the group and of both players, and whom the guards of each area attack.
+    let look = |all: &mut Areas| {
+        all.does(move |cx| {
+            let factions = cx.factions()?;
+            let of = |owner| factions.wanted(owner, WATCH);
+            let [first, second] = players.map(|who| of(Owner::Holder(who)));
+            let attacked = [0, 1].map(|nth| {
+                let regard = factions.regard(guards[nth], players[nth]);
+                regard == Some(Regard::Enemy)
+            });
+            Ok(([of(Owner::Group(GROUP)), first, second], attacked))
+        })
+    };
+    let quiet = look(&mut all)?;
+    all.asks([
+        group(0, GROUP),
+        group(1, GROUP),
+        wanted(Owner::Group(GROUP), Some(300)),
+    ]);
+    let both = look(&mut all)?;
+    all.asks([wanted(Owner::Holder(players[0]), Some(100)), group(1, 0)]);
+    let own = look(&mut all)?;
+    all.asks([disguise(Some(WATCH))]);
+    let hidden = look(&mut all)?;
+    all.asks([disguise(None), wanted(Owner::Group(GROUP), None)]);
+    let alone = look(&mut all)?;
+    all.asks([wanted(Owner::Holder(players[0]), None)]);
+    let over = look(&mut all)?;
+    let mark = Some(300);
+    check(
+        quiet == ([None; 3], [false; 2])
+            && both == ([mark; 3], [true; 2])
+            && own == ([mark, Some(100), None], [true, false])
+            && hidden == ([mark, None, None], [false; 2])
+            && alone == ([None, Some(100), None], [true, false])
+            && over == quiet,
+        format!(
+            "The bounties of the group and of the two players, and whom the guards attack: {both:?} for the mark of the group. With an own mark, and the second player in no group: {own:?}. In disguise: {hidden:?}. With the own mark alone: {alone:?}. Without marks: {over:?}."
+        ),
+    )
+}
+
+/// A bounty and a war find a creature in another area, and the mod reads how the two stand to
+/// each other. A duel with it starts too, and it ends at once because the two are not in the same
+/// place.
+fn far_agreements() -> Result<String, String> {
+    const GROUPS: [u32; 2] = [5, 6];
+    let run = |order: bool| -> Result<(String, bool, [u8; 32]), String> {
+        let mut all = Areas::new(order, SessionRules::default(), |_| ())?;
+        let (players, creatures) = (all.players, all.creatures);
+        let far = Owner::Holder(creatures[1]);
+        let start = |number, kind, sides| {
+            FactionRequest::Start(Agreement {
+                number,
+                kind,
+                sides,
+                ends: Ends::default(),
+            })
+        };
+        let words = |heard: Vec<(String, String)>| -> Vec<String> {
+            let of = heard.into_iter().filter_map(|(topic, facts)| {
+                let word = topic.strip_prefix("relation.agreement.").or_else(|| {
+                    let is_refusal = topic == "change.refused";
+                    is_refusal.then_some("refused")
+                })?;
+                let reason = facts.split("reason=").nth(1).unwrap_or("");
+                Some(format!("{word} {reason}"))
+            });
+            of.collect()
+        };
+        // How the first player stands to the creature and to the second player, and the other
+        // way round, and whom it can hurt.
+        let look = |all: &mut Areas| {
+            all.does(move |cx| {
+                let factions = cx.factions()?;
+                let pairs = [
+                    (players[0], creatures[1]),
+                    (creatures[1], players[0]),
+                    (players[0], players[1]),
+                    (players[1], players[0]),
+                ];
+                Ok(pairs.map(|(a, b)| (factions.regard(a, b), factions.may_hurt(a, b))))
+            })
+        };
+        let enemy = (Some(Regard::Enemy), Some(true));
+        let friend = (Some(Regard::Friend), Some(false));
+        all.asks([0, 1].map(|nth| FactionRequest::Group {
+            who: players[nth],
+            group: GROUPS[0],
+        }));
+        let before = look(&mut all)?;
+        let me = Owner::Holder(players[0]);
+        let bounty = words(all.asks([start(1, AgreementKind::Bounty, [me, far])]));
+        let hunted = look(&mut all)?;
+        let end = |number| FactionRequest::End { number };
+        let paid = words(all.asks([end(1)]));
+        // The whole group fights the creature, and nobody has to accept that.
+        let mine = Owner::Group(GROUPS[0]);
+        let war = words(all.asks([start(2, AgreementKind::War, [mine, far])]));
+        let fought = look(&mut all)?;
+        all.asks([end(2)]);
+        let duel = words(all.asks([start(3, AgreementKind::Duel, [me, far])]));
+        // The two players are in two groups that fight each other. Both accept it.
+        all.asks([FactionRequest::Group {
+            who: players[1],
+            group: GROUPS[1],
+        }]);
+        let groups = GROUPS.map(Owner::Group);
+        all.asks([start(4, AgreementKind::War, groups)]);
+        for seat in [0, 1] {
+            let answer = Action::AnswerAgreement {
+                number: None,
+                accept: true,
+            };
+            all.step(vec![(seat, answer)]);
+        }
+        all.steps(2);
+        let foes = look(&mut all)?;
+        let is_right = before[2..] == [friend; 2]
+            && before[0].0 != Some(Regard::Enemy)
+            && bounty == [format!("started {MOD}")]
+            && hunted[0].1 == Some(true)
+            && hunted[0] != before[0]
+            && paid == [format!("ended {MOD}")]
+            && war == [format!("started {MOD}")]
+            && fought == [enemy, enemy, friend, friend]
+            && duel == [format!("started {MOD}"), "ended place".to_string()]
+            && foes[2..] == [enemy; 2];
+        let told = format!(
+            "The bounty: {bounty:?}, and then {paid:?}. The war: {war:?}. The duel: {duel:?}. The first player and the creature, and the two players: {before:?} at first, {hunted:?} with the bounty, {fought:?} in the war with the creature, and {foes:?} in the war of the two groups."
+        );
+        Ok((told, is_right, all.hash))
+    };
+    let (told, is_right, hash) = run(false)?;
+    let again = run(true)?;
+    check(
+        is_right && again == (told.clone(), is_right, hash),
+        format!(
+            "{told} The other order of the areas gives the same: {}",
+            again.2 == hash
         ),
     )
 }

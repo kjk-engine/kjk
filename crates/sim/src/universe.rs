@@ -2237,9 +2237,21 @@ impl Universe {
             let at = cells.iter().position(|(id, _)| *id == primary);
             let (_, cell) = cells.swap_remove(at.expect("the primary cell is active"));
             cells.sort_unstable_by_key(|(id, _)| *id);
-            let others: Vec<_> = cells.iter().map(|(_, cell)| &cell.sim().world).collect();
+            let rows = |cell: &CellWorld| {
+                let tables = cell.sim().world.resource::<ModComponentTables>();
+                (tables.all_peers_generation(), tables.authority_generation())
+            };
+            let before: Vec<_> = cells.iter().map(|(_, cell)| rows(cell)).collect();
             let world = &mut cell.sim_mut().world;
-            if crate::world::mod_systems::run(world, &others, is_talk) {
+            let mut others: Vec<_> = cells.iter_mut().map(|(_, cell)| cell.peek()).collect();
+            let has_run = crate::world::mod_systems::run(world, &mut others, is_talk);
+            for ((_, cell), before) in cells.iter_mut().zip(before) {
+                // The last snapshot of the area does not have the rows that a system changed.
+                if rows(cell) != before {
+                    cell.sim_mut();
+                }
+            }
+            if has_run {
                 let requests = &mut world.resource_mut::<ModRequests>().0;
                 let requests = std::mem::take(requests);
                 self.merge_outside_changes();
@@ -2306,11 +2318,17 @@ impl Universe {
             }
             _ => true,
         };
-        if let Some(cell) = self.cells.get_mut(&home) {
-            mod_campaign::carry_out(&mut cell.sim_mut().world, request);
-            if is_shared {
-                self.merge_outside_changes();
-            }
+        let mut others: Vec<(CellId, &mut CellWorld)> = Vec::new();
+        others.extend(self.cells.iter_mut().map(|(id, cell)| (*id, cell)));
+        others.sort_unstable_by_key(|(id, _)| *id);
+        let Some(at) = others.iter().position(|(id, _)| *id == home) else {
+            return;
+        };
+        let (_, cell) = others.remove(at);
+        let others: Vec<_> = others.iter().map(|(_, cell)| &cell.sim().world).collect();
+        mod_campaign::carry_out_among(&mut cell.sim_mut().world, &others, request);
+        if is_shared {
+            self.merge_outside_changes();
         }
     }
 

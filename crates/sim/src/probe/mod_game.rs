@@ -91,7 +91,11 @@ pub struct Desk {
     pub skips: Mutex<Vec<u32>>,
     /// The characters and things that it looks for, by their tag, and what it found of each.
     pub looks: Mutex<Vec<(String, Vec<Whereabouts>)>>,
+    /// What the mod does in its next run. An error is one of the whole run.
+    pub deeds: Mutex<Vec<Deed>>,
 }
+
+pub type Deed = Box<dyn FnOnce(&mut ColdCx<'_>) -> Result<(), String> + Send>;
 
 impl Desk {
     pub fn ask(&self, request: Request) {
@@ -121,7 +125,9 @@ impl SystemHook for Asker {
             *found = all.filter_map(|id| campaign.whereabouts(id)).collect();
         }
         let asks = std::mem::take(&mut *self.0.asks.lock().expect("no check panicked"));
+        let deeds = std::mem::take(&mut *self.0.deeds.lock().expect("no check panicked"));
         let done = asks.into_iter().try_for_each(|request| cx.request(request));
+        let done = done.and_then(|()| deeds.into_iter().try_for_each(|deed| deed(cx)));
         Called {
             fuel: 1_000,
             more: done.map(|()| None),

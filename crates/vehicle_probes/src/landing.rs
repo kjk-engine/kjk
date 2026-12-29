@@ -3,21 +3,28 @@
 //! The area is a flat field on Dantooine with two landing places. A courier stands on the
 //! first one from the beginning.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use sim::action::{Goal, TravelOrder};
+use sim::action::{Action, Goal, TravelOrder};
+use sim::hooks::{Hooks, ModHooks};
 use sim::probe::{Checks, check};
 use sim::{
-    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, TravelStep, Universe,
-    UniverseRecording, WorldConfig,
+    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, TickInput, TravelStep,
+    Universe, UniverseRecording, WorldConfig,
 };
+use sim_core::campaign::{Owner, Request};
+use sim_core::cold_cx::ColdCx;
+use sim_core::events::topics;
+use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest};
+use sim_core::systems::{Cadence, Called, Cursor, System, SystemHook, Work};
 use sim_core::universe::CellFrame;
 use sim_core::{CellId, InternId};
 use sim_world::travel::{Refusal, Travel};
 use vehicle_api::apart;
 
 use crate::docks::{ABOARD, level_of};
-use crate::travel::{DANTOOINE, DANTOOINE_KM, FIELD, START_KM, Trip, id, level_for};
+use crate::news::Heard;
+use crate::travel::{DANTOOINE, DANTOOINE_KM, FIELD, GUEST, PILOT, START_KM, Trip, id, level_for};
 use crate::{CELL as SPACE, COURIER, ahead, ground};
 
 /// The field, and an area where no ship can land.
@@ -367,6 +374,90 @@ fn repeats() -> Result<String, String> {
     )
 }
 
+/// The mod of [`pilot_answers`]. It asks once for the agreement that the check wants.
+#[derive(Clone, Default)]
+struct Duels(Arc<Mutex<Option<Agreement>>>);
+
+const DUELS: &str = "probe.duels";
+
+impl SystemHook for Duels {
+    fn run(&self, _: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
+        let wanted = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let start = |own| cx.request(Request::Faction(FactionRequest::Start(own)));
+        Called {
+            fuel: 1_000,
+            more: wanted.map_or(Ok(()), start).map(|()| None),
+        }
+    }
+}
+
+impl ModHooks for Duels {
+    fn hooks(&self) -> Hooks {
+        let mut hooks = Hooks::default();
+        hooks.mod_ids.insert(0, DUELS.to_string());
+        hooks.systems.push(System {
+            mod_index: 0,
+            mod_id: DUELS.to_string(),
+            cadence: Cadence::EveryTick,
+            run_in_dialogue: false,
+            on_time_advance: false,
+            hook: Arc::new(self.clone()),
+        });
+        hooks
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        [0xD0; 32]
+    }
+}
+
+/// The game begins on the field, and a ship takes off from there. A mod starts a duel between the
+/// ship and the second player in its cabin. The pilot decides for the ship, although it is not in
+/// the area where the game began. The duel therefore waits, and the pilot refuses it.
+fn pilot_answers() -> Result<String, String> {
+    let duels = Duels::default();
+    let area = Trip::area("field", ground())?.with_mods(Some(Arc::new(duels.clone())));
+    let mut trip = Trip::in_level(area)?;
+    trip.takes_off(|_| Ok(()))?;
+    let runs = trip.drive.universe.active_cell_ids();
+    let is_away = trip.cell()? != SPACE && runs.contains(&SPACE);
+    let cabin = trip.drive.universe.cell_mut(ABOARD).ok_or("no inside")?;
+    let guest = cabin.snapshot().body(GUEST).ok_or("no second player")?.id;
+    trip.drive.universe.keep_mod_events(true);
+    let sides = [trip.ship, guest].map(Owner::Holder);
+    *duels.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Agreement {
+        number: 1,
+        kind: AgreementKind::Duel,
+        sides,
+        ends: Ends::default(),
+    });
+    trip.fly(Command::default(), 0.1)?;
+    let mut input = TickInput::default();
+    input.insert(PILOT, Command::default());
+    let answer = Action::AnswerAgreement {
+        number: None,
+        accept: false,
+    };
+    input.act(PILOT, answer);
+    trip.tick(&input)?;
+    trip.fly(Command::default(), 0.1)?;
+    let heard = Heard::from(&mut trip.drive.universe);
+    let told = heard.list(&["relation.agreement.", "change.refused"], &["reason"]);
+    let refused = heard.of(topics::AGREEMENT_REFUSED);
+    let by: Vec<_> = refused.iter().map(|event| event.actors[0]).collect();
+    let wanted = [
+        format!("{} {DUELS}", topics::AGREEMENT_ASKED),
+        format!("{} refused", topics::AGREEMENT_REFUSED),
+    ];
+    check(
+        is_away && told == wanted && by == [Some(trip.drive.player)],
+        format!(
+            "the ship is in another area than the one where the game began: {is_away}. The mod hears {told:?}, and {by:?} refused the duel. The pilot is {:?}",
+            trip.drive.player
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         (
@@ -381,6 +472,10 @@ pub fn probes() -> Checks {
         (
             "a landing that is saved, turned round and replayed",
             repeats(),
+        ),
+        (
+            "the pilot of a ship in space answers for it",
+            pilot_answers(),
         ),
     ]
 }

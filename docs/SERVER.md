@@ -287,6 +287,13 @@ player begins.
 - The program does not load mods, also not in the areas of KOTOR. See "A program of your own".
 - Only the couriers have a room inside, because only their record describes one. A player who
   walks about in this room does not see the people in the seats.
+- In a server of your own with mods, the groups of players (`set_group` in
+  [`modding-sdk/factions.md`](modding-sdk/factions.md)) are plain numbers, and each universe has
+  its own groups. A character keeps its number on the way to another universe. When a mod there
+  uses the same number for other players, the newcomer is in their group and counts as their
+  friend. A mod can prevent this in two ways. It can use numbers that no other universe uses, for
+  example with a range of numbers for each universe. It can also set the group again, for example
+  with a system that looks at the players in regular intervals.
 - When a new player gets a free seat whose old player left a character behind, that
   character becomes the new player's.
 - The messages between the processes have a checksum but are not encrypted. Do not put the

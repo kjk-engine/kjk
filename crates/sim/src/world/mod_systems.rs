@@ -6,9 +6,10 @@ use sim_core::campaign::Campaign;
 use sim_core::cold_cx::ColdCx;
 use sim_core::systems::{self, SystemTally};
 
-use super::mod_campaign::{CampaignBackend, Reader, Stores, is_cell};
+use super::mod_campaign::{CampaignBackend, Elsewhere, Reader, Stores, is_cell};
 use super::{Clock, scene, state};
 use crate::action::Action;
+use crate::components::ModComponentTables;
 use crate::hooks::{Hooks, ModNoticeSink};
 use crate::kv::WorldColdBackend;
 
@@ -30,7 +31,7 @@ pub(super) fn mod_systems(world: &mut World) {
         return;
     }
     let is_talk = is_held(world);
-    run(world, &[], is_talk);
+    run(world, &mut [], is_talk);
 }
 
 /// Carries out the orders for the whole campaign, and those of the host. A cell gets only those of
@@ -60,10 +61,10 @@ pub(crate) fn is_held(world: &World) -> bool {
 }
 
 /// Runs the systems that are due in this tick. In a paused game no time passes, and none of them
-/// runs. `others` are the other cells of the universe, which the systems can read. `is_talk`
-/// says that conversations have stopped every active cell. It is false when no system had
-/// anything to do.
-pub(crate) fn run(world: &mut World, others: &[&World], is_talk: bool) -> bool {
+/// runs. `others` are the other cells of the universe. The systems can read them, and they can
+/// change the components of the characters there. `is_talk` says that conversations have stopped
+/// every active cell. It is false when no system had anything to do.
+pub(crate) fn run(world: &mut World, others: &mut [&mut World], is_talk: bool) -> bool {
     let clock = *world.resource::<Clock>();
     if clock.msec == 0 {
         return false;
@@ -75,11 +76,16 @@ pub(crate) fn run(world: &mut World, others: &[&World], is_talk: bool) -> bool {
     let mut stores = Stores::taken_from(world);
     let mut tallies = std::mem::take(&mut world.resource_mut::<SystemTallies>().0);
     let mut states = std::mem::take(&mut stores.kv.data_mut().systems);
+    let tables = (others.iter_mut())
+        .map(|other| std::mem::take(&mut *other.resource_mut::<ModComponentTables>()));
+    let mut tables: Vec<ModComponentTables> = tables.collect();
     {
         let world = &*world;
         let hooks = world.resource::<Hooks>();
-        let areas = std::iter::once(world).chain(others.iter().copied());
+        let areas = std::iter::once(world).chain(others.iter().map(|other| &**other));
         let reader = Reader::new(areas.collect());
+        // The first world of the reader is the systems' own.
+        let area_of = |who| reader.row(who)?.world.checked_sub(1);
         systems::turn(
             &hooks.systems,
             &mut states,
@@ -98,6 +104,10 @@ pub(crate) fn run(world: &mut World, others: &[&World], is_talk: bool) -> bool {
                     campaign: Some(&reader as &dyn Campaign),
                     requests: &mut stores.requests,
                     is_paused: false,
+                    elsewhere: Some(Elsewhere {
+                        tables: &mut tables,
+                        area_of: &area_of,
+                    }),
                 };
                 let id = system.mod_id.as_str();
                 let cx = ColdCx::new(id, system.mod_index, 0, false, &mut backend);
@@ -117,6 +127,9 @@ pub(crate) fn run(world: &mut World, others: &[&World], is_talk: bool) -> bool {
                 called
             },
         );
+    }
+    for (other, tables) in others.iter_mut().zip(tables) {
+        *other.resource_mut::<ModComponentTables>() = tables;
     }
     stores.kv.data_mut().systems = states;
     stores.put_back(world);

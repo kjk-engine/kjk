@@ -14,14 +14,14 @@ use bevy_ecs::query::Allow;
 use script_ncs::vm::ObjectId;
 use sim_core::campaign::{
     Approval, Campaign, ClockRule, Good, Leg, MOST_CREATURES, MOST_LEGS, ModRequest, Owner,
-    PurseId, Request, Stack, Trade, Whereabouts,
+    PurseId, Request, Stack, Trade, Whereabouts, credits,
 };
 use sim_core::cold_cx::{ColdCxBackend, DeferredModEvent, KvError, KvSync, KvValue, Moment};
 use sim_core::craft::CraftRequest;
 use sim_core::events::topics;
-use sim_core::hooks::PendingModNotice;
+use sim_core::hooks::{ComponentLifetime, PendingModNotice};
 use sim_core::tables::Tables;
-use sim_core::{CellId, SimId};
+use sim_core::{CellId, SimId, UniverseId};
 
 use super::craft_facts;
 use super::scripts::Scripts;
@@ -36,7 +36,7 @@ use crate::events::{KeptEvents, Told, announce};
 use crate::hooks::Hooks;
 use crate::input::Seat;
 use crate::inventory::PARTY;
-use crate::kv::{DeferredModEvents, ModKvStore, WorldColdBackend};
+use crate::kv::{DeferredModEvents, ModKvStore, WorldColdBackend, remove_row, set_row};
 use crate::module::{ObjectData, ObjectKind};
 use crate::notice::Notice;
 use crate::script::mods::{HeldTrade, Refusal, Reserved, Wait, holder_of, refusals};
@@ -145,6 +145,22 @@ impl<'a> Reader<'a> {
             owner => owner,
         };
         PurseId { owner, ..purse }
+    }
+
+    /// Who gets the money that belongs into this purse after a trade waited. The credits of a
+    /// creature or a store are in its own area. When it is not here any more, they wait for it
+    /// under its permanent number, and [`hand_out`] gives them to it.
+    fn payee(&self, purse: PurseId) -> Owner {
+        match purse.owner {
+            Owner::Holder(who)
+                if purse.currency == credits()
+                    && self.row(who).is_none()
+                    && !self.state().has_own_purse(who.0) =>
+            {
+                Owner::Character(UniverseId::of(who))
+            }
+            owner => owner,
+        }
     }
 
     /// Who carries the items of a character of the party.
@@ -420,6 +436,36 @@ pub(crate) struct CampaignBackend<'a> {
     pub requests: &'a mut Vec<ModRequest>,
     /// Whether the players pause the game. The hook cannot ask for a change then.
     pub is_paused: bool,
+    /// The other areas, for a hook that works for the whole universe.
+    pub elsewhere: Option<Elsewhere<'a>>,
+}
+
+/// The components of the areas that are not the hook's own. The row of a character is in the
+/// table of the area that the character is in, unless the component lasts the whole game.
+pub(crate) struct Elsewhere<'a> {
+    /// The tables of each area.
+    pub tables: &'a mut [ModComponentTables],
+    /// The place in `tables` of the area that somebody is in. `None` stands for the hook's own
+    /// area, and for somebody who is in no running area.
+    pub area_of: &'a dyn Fn(SimId) -> Option<usize>,
+}
+
+impl CampaignBackend<'_> {
+    /// Where the row of `entity` is, when it is not in the hook's own area: the area, and the
+    /// number that the component has there. Mods can differ between two areas, so the number can
+    /// be another one, and there is none in an area without the mod.
+    fn row_elsewhere(&self, table: usize, entity: SimId) -> Option<(usize, Option<usize>)> {
+        let others = self.elsewhere.as_ref()?;
+        let own = &*self.inner.components;
+        let of = own.descriptors().get(table)?;
+        if others.tables.is_empty() || own.lifetime(table) == ComponentLifetime::Game {
+            return None;
+        }
+        let area = (others.area_of)(entity)?;
+        let there = others.tables.get(area)?;
+        let there = there.find_by_key(&of.mod_id, &of.component_id, of.size, of.sync);
+        Some((area, there))
+    }
 }
 
 impl ColdCxBackend for CampaignBackend<'_> {
@@ -450,7 +496,10 @@ impl ColdCxBackend for CampaignBackend<'_> {
     }
 
     fn comp_get(&self, table_idx: usize, entity: SimId) -> Option<&[u8]> {
-        self.inner.comp_get(table_idx, entity)
+        let Some((area, there)) = self.row_elsewhere(table_idx, entity) else {
+            return self.inner.comp_get(table_idx, entity);
+        };
+        self.elsewhere.as_ref()?.tables[area].get(there?, entity)
     }
 
     fn comp_set_raw(
@@ -459,11 +508,21 @@ impl ColdCxBackend for CampaignBackend<'_> {
         entity: SimId,
         bytes: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, String> {
-        self.inner.comp_set_raw(table_idx, entity, bytes)
+        let there = self.row_elsewhere(table_idx, entity);
+        let (Some((area, there)), Some(others)) = (there, &mut self.elsewhere) else {
+            return self.inner.comp_set_raw(table_idx, entity, bytes);
+        };
+        let there = there
+            .ok_or_else(|| format!("the area of {} does not have this component", entity.0))?;
+        set_row(&mut others.tables[area], there, entity, bytes)
     }
 
     fn comp_remove_raw(&mut self, table_idx: usize, entity: SimId) -> Option<Vec<u8>> {
-        self.inner.comp_remove_raw(table_idx, entity)
+        let there = self.row_elsewhere(table_idx, entity);
+        let (Some((area, there)), Some(others)) = (there, &mut self.elsewhere) else {
+            return self.inner.comp_remove_raw(table_idx, entity);
+        };
+        remove_row(&mut others.tables[area], there?, entity)
     }
 
     fn rng_counter(&self, mod_id: &str) -> u64 {
@@ -692,6 +751,12 @@ fn maker(world: &World, mod_index: u32) -> Option<String> {
 
 /// Carries one request out. What is not possible is refused, and the mod hears of it.
 pub(crate) fn carry_out(world: &mut World, asked: ModRequest) {
+    carry_out_among(world, &[], asked);
+}
+
+/// [`carry_out`] in a universe. `others` are the other areas that run, because the two sides of an
+/// agreement can be in different ones.
+pub(crate) fn carry_out_among(world: &mut World, others: &[&World], asked: ModRequest) {
     let Some(mod_id) = maker(world, asked.mod_index) else {
         return;
     };
@@ -723,7 +788,7 @@ pub(crate) fn carry_out(world: &mut World, asked: ModRequest) {
         }
         Request::Faction(request) => {
             let (word, who) = (request.word(), request.who());
-            if let Err(why) = mod_factions::change(world, &mod_id, request) {
+            if let Err(why) = mod_factions::change(world, others, &mod_id, request) {
                 refuse(world, &mod_id, ("faction", word), who, why);
             }
             return;
@@ -926,9 +991,21 @@ pub(crate) fn answer(world: &mut World, number: u64, answer: &Approval) -> bool 
         return false;
     }
     let trades = &mut world.resource_mut::<Scripts>().state.mods.trades;
-    let Some(held) = trades.remove(&number) else {
+    let Some(mut held) = trades.remove(&number) else {
         return false;
     };
+    {
+        let reader = Reader::new(vec![&*world]);
+        for (purse, _) in &mut held.reserved.money {
+            purse.owner = reader.payee(*purse);
+        }
+        for leg in &mut held.trade.legs {
+            if let (Good::Money { currency, .. }, Some(owner)) = (&leg.good, leg.to) {
+                let currency = *currency;
+                leg.to = Some(reader.payee(PurseId { owner, currency }));
+            }
+        }
+    }
     let outcome = match answer {
         Approval::No(why) => Err(why.clone()),
         _ => Ok(()),
