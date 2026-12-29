@@ -5,20 +5,8 @@
 //! measure and the playthroughs are the binary's (`launcher`, library `kjk`),
 //! built on this one so that a change to them rebuilds only them.
 
-/// `println!` that exits quietly when stdout is a closed pipe (`kjk ls | head`)
-/// instead of panicking. Exported for the binary's verbs.
-#[macro_export]
-macro_rules! outln {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        if let Err(error) = writeln!(std::io::stdout().lock(), $($arg)*) {
-            if error.kind() == std::io::ErrorKind::BrokenPipe {
-                std::process::exit(0);
-            }
-            panic!("writing to stdout: {error}");
-        }
-    }};
-}
+#[macro_use]
+extern crate outln;
 
 pub(crate) use sim::pending;
 

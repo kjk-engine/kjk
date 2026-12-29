@@ -73,7 +73,7 @@ thread_local! {
 thread_local! {
     /// How many tables `Instances::of` made on this thread rather than
     /// took from the kept ones, for the probes.
-    pub(crate) static MADE_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static MADE_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Snapshot {

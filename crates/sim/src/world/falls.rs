@@ -328,7 +328,7 @@ pub const ACTING: u16 = buttons::ATTACK
 /// (`Fighter::last_command`: none while stunned): use held (`USE_HELD`:
 /// the target block's hold, or `--moves`' `use`), standing still, no
 /// action, not knocked down. `USE` alone holds nothing.
-pub(super) fn holding(reviver: &Fighter) -> bool {
+pub fn holding(reviver: &Fighter) -> bool {
     let command = &reviver.last_command;
     reviver.alive()
         && !reviver.saber.floored()
@@ -538,8 +538,4 @@ pub fn revive_ms_with_rules(rank: u8, book: &rules::RuleBook) -> u32 {
         .max(rev.least_ms)
 }
 
-pub(super) mod defeat;
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;
+pub mod defeat;

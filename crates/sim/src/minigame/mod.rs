@@ -6,15 +6,9 @@
 //! names. The games' own scripts decide the rest through the `SWMG_*`
 //! routines (`script::minigame`), and leave with `StartNewModule`.
 
-mod course;
-#[cfg(feature = "probes")]
-pub mod probes;
+pub mod course;
 mod rules;
 mod stand_in;
-#[cfg(feature = "probes")]
-pub mod swoop_probes;
-#[cfg(feature = "probes")]
-pub mod tsl_probes;
 
 pub(crate) use course::play_into;
 pub use course::{

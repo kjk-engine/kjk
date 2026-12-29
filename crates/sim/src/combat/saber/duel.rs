@@ -34,8 +34,6 @@ pub mod exchange;
 pub mod meter;
 pub mod shots;
 pub mod standing;
-#[cfg(feature = "probes")]
-pub mod tap;
 
 use super::Move;
 use crate::wire::{DecodeError, Reader};
@@ -55,7 +53,7 @@ const OLD_FORCE_AFTER: usize = 5;
 /// The perfect parries a fighter may play.
 const PERFECTS: usize = crate::skeleton::stance::PERFECTS;
 
-pub(crate) trait DuelWire: Sized {
+pub trait DuelWire: Sized {
     fn decode(input: &mut Reader) -> Result<Self, DecodeError>;
 }
 

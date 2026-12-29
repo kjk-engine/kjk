@@ -30,9 +30,6 @@
 
 use bevy_ecs::prelude::*;
 
-#[cfg(feature = "probes")]
-pub(crate) mod probes;
-
 use super::locks::lines;
 use super::{
     Avatar, Clock, Fighting, Id, Object, PlayerSheet, Static, keyed_by, scripts, sheet_of,

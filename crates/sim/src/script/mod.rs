@@ -26,15 +26,11 @@ use crate::math::DetFloat as _;
 pub mod actions;
 pub mod calls;
 pub mod dialogue;
-#[cfg(feature = "probes")]
-pub mod dialogue_probes;
 pub mod effects;
-mod engine;
+pub mod engine;
 pub mod factions;
 pub use engine::legacy_local_owner_hash;
-mod force;
-#[cfg(feature = "probes")]
-pub(crate) use force::random_destination;
+pub mod force;
 pub mod hooks;
 pub mod influence;
 pub mod items;
@@ -47,36 +43,28 @@ mod maths;
 /// The string and maths routines' workings, for their probes
 /// (`world::routine_probes`).
 #[cfg(feature = "probes")]
-pub(crate) mod mod_routines {
-    pub(crate) use super::engine::{distance, inserted, leading_float};
+pub mod mod_routines {
+    pub use super::engine::{distance, inserted, leading_float};
 
     /// What maths routine `name` gives for `x` (and `y`); `None`: no such.
-    pub(crate) fn maths(name: &str, x: f32, y: f32) -> Option<f32> {
+    pub fn maths(name: &str, x: f32, y: f32) -> Option<f32> {
         super::maths::Maths::named(name).map(|maths| maths.of(x, y))
     }
 }
-#[cfg(feature = "probes")]
-pub mod flee_probes;
-mod minigame;
+pub mod minigame;
 pub mod mods;
-#[cfg(feature = "probes")]
-pub(crate) use minigame::answered_drift;
-mod pazaak;
+pub mod pazaak;
 pub mod quotes;
 pub(crate) use minigame::commit as commit_race;
-#[cfg(feature = "probes")]
-pub(crate) use pazaak::deal as deal_pazaak;
 pub(crate) use pazaak::{WatchRule, Watcher};
 pub mod party;
 pub mod party_choice;
 pub mod presentation;
 mod rare;
 mod rows;
-mod shapes;
-#[cfg(feature = "probes")]
-pub use shapes::probes as shape_probes;
+pub mod shapes;
 mod sites;
-mod state;
+pub mod state;
 mod stores;
 mod trace_log;
 mod traps;
@@ -86,10 +74,6 @@ pub mod workbench;
 pub mod xp;
 
 pub use actions::DOOR_REACH;
-#[cfg(feature = "probes")]
-pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
-#[cfg(feature = "probes")]
-pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
 pub use engine::{last, local, local_owner};
@@ -379,7 +363,7 @@ pub(super) fn nearest_first(mut found: Vec<(f32, ObjectId)>) -> impl Iterator<It
 
 /// A whole HP or FP in the fighters' points (`combat::Fighter` keeps
 /// hundredths, C3).
-pub(crate) const HUNDREDTHS: i32 = 100;
+pub const HUNDREDTHS: i32 = 100;
 
 /// Twice a weapon's average damage, to stay in whole numbers: its dice,
 /// its bonus dice and its flat bonus.
@@ -3210,7 +3194,7 @@ pub struct Made {
     pub yaw: f32,
     /// A companion the party table kept (`make_npc`): made as it was.
     pub kept: Option<party::Kept>,
-    pub(crate) reach: crate::install::Reach,
+    pub reach: crate::install::Reach,
 }
 
 /// What the latest of `changes` that `pick` answers for gives.
@@ -3223,7 +3207,7 @@ pub(crate) fn last_change<T>(
 
 /// The sheet creature `made` stands up with: one a script set on it in the
 /// step, else the one the party table kept for it, else its template's.
-pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Sheet {
+pub fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Sheet {
     let set = last_change(changes, |change| match *change {
         Change::Sheet { who, sheet } if who == made.id => Some(sheet),
         _ => None,
@@ -5645,7 +5629,7 @@ pub(crate) const FLOOR_SEARCH_M: f32 = 1.0;
 
 /// Where a character's origin would be (units) to stand at `at` (soles,
 /// metres): a move's goal.
-pub(crate) fn standing(at: [f32; 3]) -> [f32; 3] {
+pub fn standing(at: [f32; 3]) -> [f32; 3] {
     let mut point = at.map(|v| v / collision::UNIT);
     point[2] -= crate::motion::SOLE_Z;
     point

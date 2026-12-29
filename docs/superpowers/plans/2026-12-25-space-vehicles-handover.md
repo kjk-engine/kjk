@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-29
 **Branch:** `m5-space-vehicles-ships`, pull request #1387
-**Merged with:** commit `329c8c8c8` of `main`
+**Merged with:** commit `09cb140c` of `main`
 **Design:** "Space, vehicles and ships in kjk", the document that the owner accepted on 2026-12-18 and changed on 2026-12-22. The numbers of sections, phases and experiments on this page are from it. The document is not in the repository.
 
 This page is for the team that reviews the work and goes on with it. It says what is built, where the code differs from the design, what was checked, and what only the team can check.
@@ -161,7 +161,7 @@ RESULTS
 
 ### Failures that `main` has too
 
-These checks fail in the same way in a build of `main` at `329c8c8c8` on the same computer. This branch does not change them.
+These checks fail in the same way in a build of `main` at `329c8c8c8` on the same computer. This branch does not change them. The branch is merged with a newer commit of `main` now, and the list was not made again for that commit.
 
 | Group of `kjk sim probes` | Checks that fail |
 |---|---|

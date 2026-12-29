@@ -22,14 +22,8 @@
 
 pub mod ai;
 pub mod balance;
-#[cfg(feature = "probes")]
-pub mod balance_probes;
 pub mod bar;
-#[cfg(feature = "probes")]
-pub mod bar_probes;
 pub mod bloom;
-#[cfg(feature = "probes")]
-pub mod bloom_probes;
 pub mod choose;
 pub mod damage;
 pub mod death;

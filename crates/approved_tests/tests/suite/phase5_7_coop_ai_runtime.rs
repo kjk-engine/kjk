@@ -950,7 +950,7 @@ fn manned_companion_avatar_steers_with_mod_nav_goals_and_cancels_on_manual_input
         }],
         queued: Mutex::new(Vec::new()),
     });
-    let (base_level, mut snap) = sim::timing::crowd(6, false, 0);
+    let (base_level, mut snap) = sim_probes::timing::crowd(6, false, 0);
     let level = base_level.with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
     // Keep only Seat(0)'s own Avatar so Seat(1) drives the placed companion
     // (real co-op companion layout: `Kind::Object(Creature, ..)` with
@@ -1395,7 +1395,7 @@ mod classic_soak {
         let hooks: Arc<dyn ModHooks> = Arc::new(hooks);
 
         approved_tests::init_stage_plugins();
-        let (level, start) = sim::timing::crowd(6, true, 0);
+        let (level, start) = sim_probes::timing::crowd(6, true, 0);
         let level = level.with_combat_modes(classic_modes());
         let mut world =
             SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&hooks))))
@@ -1646,7 +1646,7 @@ mod classic_soak {
     fn coop_rtwp_two_player_soak_pause_mode_switch_and_bandwidth() {
         approved_tests::init_stage_plugins();
         // Build a 2-seat fight from the crowd scenario (keeping Seat 0, Seat 1, and hostiles).
-        let (base_level, mut start) = sim::timing::crowd(6, true, 0);
+        let (base_level, mut start) = sim_probes::timing::crowd(6, true, 0);
         start.seats_held = 2;
         let level = base_level.with_combat_modes(classic_modes());
         let mut host_world = SimWorld::from_snapshot(&start, level.clone()).expect("host world");

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sim::mod_probes::Game;
+use sim::probe::mod_game::Game;
 use sim::probe::{Checks, check};
 use sim_core::cold_cx::{KvSync, KvValue};
 

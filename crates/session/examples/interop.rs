@@ -53,9 +53,9 @@ fn main() -> ExitCode {
         ("fifty", &|| session::throng_probes::probes(&modules)),
         ("takedowns", &takedowns),
         // What mods do with a campaign and with characters, with mods of native code.
-        ("native campaigns", &sim::mod_probes::probes),
-        ("native interactions", &sim::interact_probes::probes),
-        ("native screens", &sim::screen_probes::probes),
+        ("native campaigns", &sim_probes::mod_probes::probes),
+        ("native interactions", &sim_probes::interact_probes::probes),
+        ("native screens", &sim_probes::screen_probes::probes),
         ("fuel", &|| session::interop_probes::fuel_goal(&modules)),
     ];
     let only = std::env::args().nth(2);
@@ -89,7 +89,7 @@ fn main() -> ExitCode {
         Ok(said) => eprintln!("  {said}"),
         Err(why) => eprintln!("  the fuel was not measured: {why}"),
     }
-    match sim::mod_probes::times() {
+    match sim_probes::mod_probes::times() {
         Ok(said) => eprintln!("  {said}"),
         Err(why) => eprintln!("  the events and relations were not measured: {why}"),
     }

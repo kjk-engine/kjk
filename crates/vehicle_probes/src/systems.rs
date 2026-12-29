@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use record::{ContentRecords, list_problems, parse_record_toml};
 use serde_json::Value;
-use sim::galaxy::{SiteTrip, galaxies_after_a_load, site_trip};
+use sim::probe::star_map::{SiteTrip, galaxies_after_a_load, site_trip};
 use sim::probe::{Checks, check};
 use sim_core::InternId;
 use sim_world::engine::EngineBuilder;

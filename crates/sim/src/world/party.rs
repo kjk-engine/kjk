@@ -722,8 +722,3 @@ pub(super) fn ready(
         check => check,
     };
 }
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;

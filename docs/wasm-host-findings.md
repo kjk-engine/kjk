@@ -98,7 +98,7 @@ same hook as a WASM guest.
   (`202tel`), with the mod loaded from its profile. This scene needs game
   data, so the runners cannot run it.
 
-The scenes are built in `crates/sim/src/timing.rs`. The test
+The scenes are built in `crates/sim_probes/src/timing.rs`. The test
 `crates/approved_tests/tests/wasm/phase2a3_wasm_timing.rs` runs them. It checks
 that the hook ran, and that the native hook and the guest end with the same
 hash. It never fails on a time.

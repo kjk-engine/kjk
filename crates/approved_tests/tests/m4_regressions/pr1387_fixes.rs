@@ -55,17 +55,17 @@ fn net_contacts_cell_switch_same_epoch_and_disembark_invalidate_cache() {
 
 #[test]
 fn sim_rotated_portal_accepts_forward_bolt_and_rejects_backward_bolt() {
-    sim::band_probes::rotated_portal_accepts_forward_bolt_and_rejects_backward_bolt();
+    sim_probes::band_probes::rotated_portal_accepts_forward_bolt_and_rejects_backward_bolt();
 }
 
 #[test]
 fn sim_anchored_ship_rotated_portal_checks_bolt_in_local_frame() {
-    sim::band_probes::anchored_ship_rotated_portal_checks_bolt_in_local_frame();
+    sim_probes::band_probes::anchored_ship_rotated_portal_checks_bolt_in_local_frame();
 }
 
 #[test]
 fn sim_spinning_anchored_ship_portal_accounts_for_tangential_velocity() {
-    sim::band_probes::spinning_anchored_ship_portal_accounts_for_tangential_velocity();
+    sim_probes::band_probes::spinning_anchored_ship_portal_accounts_for_tangential_velocity();
 }
 
 #[test]

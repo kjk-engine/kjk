@@ -2404,7 +2404,7 @@ fn mod_mirror(
 
 /// Builds the immutable `Arc`-backed [`sim_world::CombatLevel`] resource from a
 /// [`Level`] without modifying `world/level.rs`.
-pub(super) fn combat_level(level: &Level) -> sim_world::CombatLevel {
+pub fn combat_level(level: &Level) -> sim_world::CombatLevel {
     sim_world::CombatLevel {
         collision: Arc::clone(&level.collision),
         anims: Arc::clone(&level.anims),

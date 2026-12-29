@@ -787,7 +787,7 @@ fn round_wall_end(
 /// `keyed` is true when a player's keys move the body. Only such a body goes
 /// round the end of a wall it is pressed on (`round_wall_end`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_grounded_actor(
+pub fn step_grounded_actor(
     level: &super::Level,
     world: &dyn CollisionWorld,
     ps: &MotionState,
@@ -1450,11 +1450,10 @@ pub(crate) fn record_force_leap_landing(
     }
     let swing_row = rounds_table
         .and_then(|table| {
-            rounds::feat_swing(
+            table.feat_row(
                 crate::combat::sheet::feats::FORCE_JUMP[0],
                 attacker_grip.wield_number(),
             )
-            .and_then(|name| table.row(&name))
         })
         .unwrap_or(rounds::NONE);
 

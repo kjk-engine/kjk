@@ -31,7 +31,7 @@ use crate::wire::{DecodeError, Reader, Writer};
 mod told;
 pub use told::*;
 mod answers;
-pub(crate) mod fixes;
+pub mod fixes;
 mod interrupts;
 mod lines;
 mod pass;
@@ -477,7 +477,7 @@ fn read_chars(library: &super::Library, node: &Node) -> u64 {
 /// Whether a node says nothing: no text (`Node::is_silent`), or only
 /// developer notes (`tlk::unbraced`), as TSL's lone replies of `101awake`
 /// and `003disci` (`{camera 33}`) are. Such a reply is taken, not offered.
-pub(super) fn says_nothing(library: &super::Library, node: &Node) -> bool {
+pub fn says_nothing(library: &super::Library, node: &Node) -> bool {
     node.is_silent() || said_text(library, node).is_empty()
 }
 
@@ -506,31 +506,31 @@ pub struct Talk {
     pub hide_replies: bool,
     /// The player of the conversation whose script runs now
     /// (`GetPCSpeaker`; not saved: within a step).
-    pub(super) running: Option<ObjectId>,
+    pub running: Option<ObjectId>,
     /// The conversation whose script runs now (not saved: within a step).
-    pub(super) current: Option<u32>,
+    pub current: Option<u32>,
     /// The body using the conversation whose script runs now: its
     /// listener, the one standing in it (not saved: within a step). A
     /// guest's companion that uses a terminal is its user, while the
     /// scripts' PC is the host's character (`View::pc_for`).
-    pub(super) user: Option<ObjectId>,
+    pub user: Option<ObjectId>,
     /// The asker of the conversation whose end script runs now (not saved:
     /// within a step).
-    pub(super) ending: Option<ObjectId>,
+    pub ending: Option<ObjectId>,
     /// The entry a reply queued behind `ActionPauseConversation`: opened
     /// once the conversation is no longer on hold (`pass::advance`).
-    pub(super) pending_entry: BTreeMap<u32, u32>,
+    pub pending_entry: BTreeMap<u32, u32>,
     /// Conversations that tried to run a missing action script
     /// (`Step::call_action`), with its resref: on normal end, an unlocked
     /// covering fade left up is lifted.
-    pub(super) missed_script: BTreeMap<u32, String>,
+    pub missed_script: BTreeMap<u32, String>,
     /// Bodies standing in a conversation or playing a match that took
     /// damage this step (`world::scripts`, R7), and those whose seat let
     /// them go, and why (`world::drivers`, R12): the step's pazaak pass
     /// pauses or ends their matches, then its dialogue pass interrupts their
     /// conversations (not saved: within a step).
-    pub(crate) hurt: Vec<ObjectId>,
-    pub(crate) released: Vec<(ObjectId, Release)>,
+    pub hurt: Vec<ObjectId>,
+    pub released: Vec<(ObjectId, Release)>,
     /// The non-silent reply last chosen via `Step::pick`, mirrored into
     /// `Told::picked` for live dialog logging. The script state's bytes do
     /// not carry it. The snapshot does, and `SimWorld::set_script_state`

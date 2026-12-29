@@ -985,7 +985,7 @@ fn decode_labels(input: &mut Reader) -> Result<Vec<Label>, DecodeError> {
 /// this bit.
 const HAS_MORE: u8 = 1 << 7;
 
-pub(crate) fn encode_allegiances(own: &Allegiances, out: &mut Writer) {
+pub fn encode_allegiances(own: &Allegiances, out: &mut Writer) {
     let has_more = !own.safe.is_empty()
         || !own.outlaws.is_empty()
         || !own.disguised.is_empty()
@@ -1111,7 +1111,7 @@ fn rising(input: &mut Reader, last: Option<u32>) -> Result<u32, DecodeError> {
     Ok(id)
 }
 
-pub(crate) fn decode_allegiances(input: &mut Reader) -> Result<Allegiances, DecodeError> {
+pub fn decode_allegiances(input: &mut Reader) -> Result<Allegiances, DecodeError> {
     let at = input.at();
     let first = input.u8()?;
     let groups = Regard::of_number(i32::from(first & !HAS_MORE));

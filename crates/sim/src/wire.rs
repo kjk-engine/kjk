@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 
 use sim_core::wire::ByteReader;
 pub use sim_core::wire::DecodeError;
-pub(crate) use sim_core::wire::Writer;
+pub use sim_core::wire::Writer;
 
 /// An optional value at a fixed width: a flag, then the value, or `blank`
 /// in its place, so a record keeps one length whatever it holds (the
@@ -66,7 +66,7 @@ pub struct Since(pub Stored, pub u32);
 /// after the `main` it was cut from, so its saves' version means a
 /// different layout on a later `main` (`crate::snapshot::PRERELEASES`).
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Prerelease {
+pub struct Prerelease {
     /// The release's tag, or the version and commit the build reports.
     pub name: &'static str,
     /// The snapshot version its saves carry.
@@ -89,7 +89,7 @@ pub(crate) struct Prerelease {
 /// A change a pre-release wrote in an earlier layout than the one its
 /// branch reached `main` with (`Prerelease::early`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Early {
+pub enum Early {
     /// The Advanced enemy pacing as the build `v0.18.1 (6b2ea2a)` wrote
     /// it. A blade wielder's pace ends after the time it may next attack
     /// again, and has no wait between kicks. A duel ends after the charge
@@ -100,7 +100,7 @@ pub(crate) enum Early {
 /// The versions of the stored formats bytes are in: their headers', or
 /// this build's (`u32::MAX`: every `since` true) for bytes of this build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Versions {
+pub struct Versions {
     pub save: u32,
     pub snapshot: u32,
     pub pack: u32,
@@ -166,7 +166,7 @@ pub(crate) const fn later(a: u32, pending: u32) -> u32 {
 /// Reads fields in order, as `ByteReader` does, and knows the versions of
 /// the stored formats the bytes are in. Every byte-reading method of
 /// `ByteReader` is reached through `Deref`.
-pub(crate) struct Reader<'a> {
+pub struct Reader<'a> {
     bytes: ByteReader<'a>,
     /// The stored formats' versions these bytes are in.
     versions: Versions,

@@ -1954,7 +1954,7 @@ pub fn animate(
 ) {
     let seconds = clip_seconds(&time, &held, slow.as_deref());
     for (animator, unposed) in &mut animators {
-        animator.pose(seconds % animator.length(), &mut transforms);
+        animator.pose(animator.looped(seconds), &mut transforms);
         if let Some(mut unposed) = unposed {
             unposed.posed = true;
         }
@@ -1981,7 +1981,7 @@ pub fn first_pose(
         if let Some(animator) = animator
             && !unposed.posed
         {
-            animator.pose(seconds % animator.length(), &mut transforms);
+            animator.pose(animator.looped(seconds), &mut transforms);
         }
         commands.entity(entity).try_remove::<Unposed>();
     }
@@ -2011,6 +2011,16 @@ impl Animator {
     /// The clip's length, seconds.
     pub(crate) fn length(&self) -> f32 {
         self.unbound.clip.length
+    }
+
+    /// Where a loop of the clip is `seconds` after it began. A clip of length
+    /// 0 is one still pose, such as Darth Malak's own `dead` or a rancor's
+    /// `paralyzed`, and is always at its start.
+    pub(crate) fn looped(&self, seconds: f32) -> f32 {
+        match self.length() {
+            length if length > 0.0 => seconds % length,
+            _ => 0.0,
+        }
     }
 
     /// Whether the clip poses node `node`.

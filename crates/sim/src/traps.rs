@@ -6,13 +6,6 @@
 use crate::math::DetFloat as _;
 use crate::module::{ObjectData, Standing};
 
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use crate::world::traps::probes::{lay_while_running, walk_probes};
-#[cfg(feature = "probes")]
-pub use probes::probes;
-
 /// How often every creature looks for traps near it (ms), and how far
 /// (metres, from the trap's `RADIUS_M` circle).
 pub const DETECT_EVERY_MS: u64 = rules::traps::detect::EVERY_MS;

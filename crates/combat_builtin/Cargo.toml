@@ -20,7 +20,9 @@ combat_rtwp = { workspace = true, optional = true }
 default = ["combat-action", "combat-rtwp"]
 combat-action = ["dep:combat_action"]
 combat-rtwp = ["dep:combat_rtwp"]
-probes = ["combat_action?/probes"]
+# `mock-host` is what the approved tests build `combat_rtwp` with. With it here,
+# `cargo kjk-probes` and the tests share one build of the game (`game/probes`).
+probes = ["combat_action?/probes", "combat_rtwp?/mock-host"]
 
 [lints]
 workspace = true

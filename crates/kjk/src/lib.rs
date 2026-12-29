@@ -6,9 +6,9 @@
 //! `probes` (with the `probes` feature, off by default), the
 //! weather's and the emitters' checks.
 
-// `outln!`, the game's `println!` for piped output.
+// `outln!`, `println!` for piped output.
 #[macro_use]
-extern crate kjk_game;
+extern crate outln;
 
 #[cfg(all(
     not(debug_assertions),
@@ -60,10 +60,7 @@ mod mod_places;
 pub mod mod_preview;
 pub mod mod_reports;
 pub mod mod_scene;
-mod mod_sharing;
-mod mod_template_art;
 pub mod mod_templates;
-pub mod mod_time;
 pub mod mod_tools;
 pub mod mod_trial;
 pub mod mod_try;
@@ -75,7 +72,6 @@ mod resources;
 pub mod rig_measure;
 mod room_export;
 mod rules_page;
-mod run_folder;
 #[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod script_try;
 mod show;
@@ -97,7 +93,7 @@ macro_rules! checks {
     };
 }
 
-checks!(chain, fights, motion, playthrough);
+checks!(chain, motion, playthrough);
 
 /// Declares modules built with the `editor_tools` feature, which the
 /// `probes` feature takes in: the two verbs the level editor runs
@@ -171,7 +167,6 @@ probes!(
     bench,
     boss_verbs,
     brawl_verbs,
-    check,
     clips,
     collision_ja,
     collision_probes,
@@ -189,8 +184,6 @@ probes!(
     feats_verbs,
     fight_routines_verbs,
     force_verbs,
-    formats,
-    formats_ja,
     game_sweep,
     grenades_verbs,
     impact_verbs,
@@ -235,7 +228,6 @@ probes!(
     saber_verbs,
     saves_verbs,
     scene_check,
-    scene_log,
     scene_sweep,
     scenes,
     script_feat_probes,
@@ -245,7 +237,6 @@ probes!(
     sim_probes,
     sim_verbs,
     skeleton_probe,
-    speaker_census,
     specials_verbs,
     stealth_verbs,
     sweep_verbs,
@@ -259,6 +250,15 @@ probes!(
     workbench_probes,
     xp_verbs,
 );
+
+// The parts of the command line that need no game (`crates/headless_verbs`),
+// by the paths they had here (`crate::run_folder`).
+#[cfg(feature = "checks")]
+use headless_verbs::fights;
+pub use headless_verbs::mod_time;
+#[cfg(feature = "probes")]
+use headless_verbs::{check, formats, scene_log, speaker_census};
+use headless_verbs::{mod_sharing, mod_template_art, run_folder};
 
 // The game's modules and session builders the CLI and the verbs name, by
 // their paths here (`crate::scene`, `crate::discover`) as before the split;

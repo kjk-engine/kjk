@@ -39,7 +39,7 @@ struct Member {
 }
 
 /// Whether a defeat holds `who` (see the module's documentation).
-pub(super) fn is_held(who: SimId, fighter: &Fighter) -> bool {
+pub fn is_held(who: SimId, fighter: &Fighter) -> bool {
     let revive = fighter.fallen.and_then(|fallen| fallen.revive);
     revive.is_some_and(|revive| revive.by == who)
 }

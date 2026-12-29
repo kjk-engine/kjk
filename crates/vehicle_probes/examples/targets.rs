@@ -51,7 +51,7 @@ impl Report {
 const SYSTEMS: usize = 1_000;
 
 fn measure(seconds: u32, report: &mut Report) -> Result<(), String> {
-    let frames = sim::airlock_probes::frame_costs(63, 2_000)?;
+    let frames = sim_probes::airlock_probes::frame_costs(63, 2_000)?;
     report.line(
         "64 frames with their airlocks, per tick",
         (frames, 0.05),

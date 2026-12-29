@@ -87,21 +87,24 @@ const SYSTEM: [&str; 2] = ["system", "system mono"];
 
 /// The fonts in the program: (family, file). Their licences are
 /// `fonts/OFL-Jost.txt` and `fonts/OFL-Geist.txt`. The game has the fixed-width
-/// one.
-const FONTS: [(&str, &[u8]); 4] = [
-    (JOST_SEMIBOLD, include_bytes!("../fonts/Jost-SemiBold.ttf")),
-    (GEIST_REGULAR, include_bytes!("../fonts/Geist-Regular.ttf")),
-    (
-        GEIST_SEMIBOLD,
-        include_bytes!("../fonts/Geist-SemiBold.ttf"),
-    ),
-    (
-        GEIST_MONO,
-        include_bytes!("../../game/fonts/GeistMono-Regular.ttf"),
-    ),
-];
+/// one. They are in a function and not in a `const`, so that the crate's
+/// metadata has no copy of them.
+fn font_files() -> [(&'static str, &'static [u8]); 4] {
+    [
+        (JOST_SEMIBOLD, include_bytes!("../fonts/Jost-SemiBold.ttf")),
+        (GEIST_REGULAR, include_bytes!("../fonts/Geist-Regular.ttf")),
+        (
+            GEIST_SEMIBOLD,
+            include_bytes!("../fonts/Geist-SemiBold.ttf"),
+        ),
+        (
+            GEIST_MONO,
+            include_bytes!("../../game/fonts/GeistMono-Regular.ttf"),
+        ),
+    ]
+}
 
-/// The font `family` of [`FONTS`] at `size` points.
+/// The font `family` of [`font_files`] at `size` points.
 fn font(family: &str, size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(family.into()))
 }
@@ -127,7 +130,7 @@ fn install_fonts(ctx: &egui::Context) {
     let mut add = |name: &str, data: egui::FontData| {
         fonts.font_data.insert(name.to_string(), Arc::new(data));
     };
-    for (name, bytes) in FONTS {
+    for (name, bytes) in font_files() {
         add(name, egui::FontData::from_static(bytes));
     }
     let mut behind = vec![GEIST_REGULAR.to_string()];
@@ -140,7 +143,7 @@ fn install_fonts(ctx: &egui::Context) {
         }
         Err(why) => bevy::log::warn!("only the shipped fonts are used: {why}"),
     }
-    let named = FONTS.map(|(name, _)| (FontFamily::Name(name.into()), name));
+    let named = font_files().map(|(name, _)| (FontFamily::Name(name.into()), name));
     let usual = [
         (FontFamily::Proportional, GEIST_REGULAR),
         (FontFamily::Monospace, GEIST_MONO),

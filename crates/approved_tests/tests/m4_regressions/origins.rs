@@ -38,7 +38,7 @@ const SIDES: [Side; 2] = [("Jedi", Sheet::dev_jedi), ("soldiers", Sheet::dev_sol
 /// Open space, where nothing is built and the players can hurt each other.
 pub(crate) fn space() -> Level {
     approved_tests::init_stage_plugins();
-    let anims = Arc::clone(sim::timing::crowd(4, true, 0).0.anims());
+    let anims = Arc::clone(sim_probes::timing::crowd(4, true, 0).0.anims());
     Level::new("space", Arc::new(collision::BoxWorld::new()), anims)
         .with_friendly_fire(FriendlyFire::Full)
 }

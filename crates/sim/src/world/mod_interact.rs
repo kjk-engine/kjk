@@ -126,11 +126,7 @@ fn with_body<R>(
 }
 
 /// Carries out what the mod `mod_id` asked for.
-pub(super) fn change(
-    world: &mut World,
-    mod_id: &str,
-    request: InteractRequest,
-) -> Result<(), Refusal> {
+pub fn change(world: &mut World, mod_id: &str, request: InteractRequest) -> Result<(), Refusal> {
     let now = world.resource::<Clock>().time_ms;
     match request {
         InteractRequest::Begin(paired) => begin(world, mod_id, &paired),
@@ -705,7 +701,7 @@ pub(super) fn actor_state(world: &World, who: SimId) -> Option<ActorState> {
 }
 
 /// What holds a character, and whether it is unconscious.
-pub(super) fn hold_of(world: &World, who: SimId) -> Option<Hold> {
+pub fn hold_of(world: &World, who: SimId) -> Option<Hold> {
     let entity = entity_of(world, who)?;
     let fighter = &world.get::<Fighting>(entity)?.0;
     let now = world.resource::<Clock>().time_ms;

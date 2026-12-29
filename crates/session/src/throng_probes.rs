@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use sim::combat::Sheet;
 use sim::events::ModCost;
-use sim::mod_probes::Game;
 use sim::module::{ObjectData, ObjectKind, Placement};
+use sim::probe::mod_game::Game;
 use sim::probe::{Checks, check};
 use sim::{Level, SnapshotHash};
 use sim_core::InternId;

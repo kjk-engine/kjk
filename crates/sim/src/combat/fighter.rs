@@ -112,7 +112,7 @@ fn decode_delivery(input: &mut Reader) -> Result<Delivery, DecodeError> {
     Delivery::from_index(input.u8()?).ok_or(input.invalid("event weapon", at))
 }
 
-pub(crate) trait FighterSimExt {
+pub trait FighterSimExt {
     fn fall(&mut self, now: u64);
     fn rise(&mut self, hp: i32, now: u64);
     fn encode(&self, out: &mut Writer);
