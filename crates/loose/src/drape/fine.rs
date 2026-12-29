@@ -677,7 +677,7 @@ fn turned(own: &Carried, carry: &[Affine3A]) -> Mat3A {
     )
 }
 
-/// The drawn cloth of a coat on the floor. When a roll puts the body a few centimetres below the floor,
+/// The drawn cloth on the floor. When a roll puts the body a few centimetres below the floor,
 /// the cloth follows it there, but the player sees the floor. So the cloth is pressed into a
 /// thin layer on the floor, in which all sheets keep their order.
 struct Flat {
@@ -925,8 +925,12 @@ impl Drape {
         let rods = self.rods(pattern, (bones, skin), world);
         let ground = self.ground(floor) + 0.002;
         // A skirt lies on the body, and the layer would push it into a trunk that lies below the
-        // floor.
-        let [skirt, coat] = [ground, floor + 0.002].map(|floor| Flat::new(ground, floor));
+        // floor. So its layer lies no higher than the lowest point of the trunk.
+        let trunk = (cut.skin.groups.iter().zip(&self.middles))
+            .filter(|((k, _), _)| cut.skin.limb[usize::from(*k)] == 0)
+            .fold(floor + 0.002, |low, (_, p)| low.min(p.z));
+        let [skirt, coat] =
+            [trunk.max(ground), floor + 0.002].map(|floor| Flat::new(ground, floor));
         shown.hits.clear();
         shown.pinches.clear();
         shown.open.clear();
