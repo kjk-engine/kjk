@@ -21,7 +21,7 @@ use std::path::Path;
 
 use asset_ja::rig::{Options, OwnKey, own_keys, retarget_with};
 use asset_odyssey::anim::AnimationIr;
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MeshIr, ModelIr};
 use body_motion::drive::Drive;
 use body_motion::feet::{Ground, runs_under};
 use body_motion::figure::{Figure, affine};
@@ -161,6 +161,32 @@ fn played(body: &ModelIr, physique: &Physique, clip: &Clip, times: &[f32]) -> Ve
     out
 }
 
+/// The points of a mesh with the nodes at `nodes`, in the order of the file.
+/// `Figure` puts the split meshes of a body together and sorts their points.
+fn posed(mesh: &MeshIr, nodes: &[Affine3A]) -> Vec<Vec3> {
+    let Some(skin) = &mesh.skin else {
+        let at = nodes[mesh.node];
+        return (mesh.positions.iter())
+            .map(|p| at.transform_point3(Vec3::from_array(*p)))
+            .collect();
+    };
+    let bones: Vec<Affine3A> = (skin.joints.iter().zip(&skin.inverse_binds))
+        .map(|(&joint, bind)| nodes[joint] * affine(bind))
+        .collect();
+    (mesh.positions.iter().enumerate())
+        .map(|(v, p)| {
+            let (slots, weights) = (skin.vertex_joints[v], skin.vertex_weights[v]);
+            let sum: f32 = weights.iter().sum();
+            (slots.iter().zip(weights))
+                .filter(|(_, weight)| *weight > 0.0)
+                .map(|(&slot, weight)| {
+                    bones[usize::from(slot)].transform_point3(Vec3::from_array(*p)) * (weight / sum)
+                })
+                .sum()
+        })
+        .collect()
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [body, _, out, how, ja, mdl, asked @ ..] = args.as_slice() else {
@@ -282,9 +308,9 @@ fn main() -> Result<(), String> {
         for node in &nodes {
             matrix(&mut numbers, *node);
         }
-        let mut skin: Vec<Vec3> = Vec::new();
-        figure.skin(&nodes, &mut skin);
-        skins.extend(skin.iter().flat_map(|p| p.to_array()));
+        for mesh in &body.meshes {
+            skins.extend(posed(mesh, &nodes).iter().flat_map(|p| p.to_array()));
+        }
     }
     for mesh in &body.meshes {
         let name = &body.nodes[mesh.node].name;
