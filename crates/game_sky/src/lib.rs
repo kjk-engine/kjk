@@ -32,6 +32,8 @@ use kjk_game::sky_now::{Reader, SkyNow, SkySet, Suns};
 mod clouds;
 mod faces;
 mod surface;
+#[cfg(feature = "probes")]
+mod table_probe;
 mod tables;
 mod traffic;
 
@@ -56,8 +58,13 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
     shaders: SHADERS,
     area_builders: &[],
     vertex_attributes: &[("ship", traffic::SHIP)],
-    probes: &[],
+    probes: PROBES,
 };
+
+#[cfg(feature = "probes")]
+const PROBES: &[kjk_game::systems::ProbeGroup] = &[("sky tables", table_probe::probes)];
+#[cfg(not(feature = "probes"))]
+const PROBES: &[kjk_game::systems::ProbeGroup] = &[];
 
 /// The table that the box reads: the sky's light by its way.
 const SKY_TABLE: Handle<Image> = uuid_handle!("6b0c2c1e-0f5e-4b7a-9d53-1c8e2f4a7d10");
