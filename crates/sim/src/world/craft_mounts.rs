@@ -240,12 +240,9 @@ pub(super) fn saddle(world: &mut World) {
         };
         let has = craft.is_some_and(|craft| craft.class == mount.seats.id)
             && seats.is_some_and(|seats| seats.0.len() == mount.seats.seats.len());
-        // A creature that lives again still has what it carried.
-        let fits = |systems: &CraftSystems| {
-            let has_place = |id: InternId| mount.seats.hardpoints.iter().any(|own| own.id == id);
-            has_stats && systems.parts.iter().all(|part| has_place(part.hardpoint))
-        };
-        let is_equipped = !mount.has_places() || systems.is_some_and(fits);
+        // A creature that lives again still has what it carried. It also keeps a part whose place
+        // a mod took out of the record, as every other vehicle does.
+        let is_equipped = !mount.has_places() || systems.is_some() && has_stats;
         if has && is_equipped {
             continue;
         }
@@ -262,7 +259,8 @@ pub(super) fn saddle(world: &mut World) {
             let number = PartInstanceId::default;
             let new = catalog.new_craft(&mount.seats, stands, Medium::Air, number);
             let stats = new.stats.unwrap_or_else(|| mount.stats());
-            (new.systems.unwrap_or_default(), stats)
+            let own = systems.cloned().or(new.systems);
+            (own.unwrap_or_default(), stats)
         });
         changes.push((entity, Tack::New(body, parts)));
     }

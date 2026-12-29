@@ -2058,6 +2058,10 @@ tuning_deltas = { top_speed_mul = 1.25 }
 - A creature cannot have a place for a weapon, a dock port, a ramp or an escape pod.
 - A dead creature keeps its parts. They come along when the creature goes to another area, and they
   are in saved games.
+- A creature of a saved game keeps its parts when a mod changes the hardpoints of the record. A part
+  whose hardpoint is gone is not drawn. It still changes the numbers of the creature, until somebody
+  puts other parts on the creature. A new hardpoint is empty in a saved game. Vehicles work in the
+  same way.
 - `refit <loadout>` puts the parts of a `loadout` record on the creature that the player rides. The
   field `vehicle` of this record names the mount.
 

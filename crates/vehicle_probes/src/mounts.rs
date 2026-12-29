@@ -484,6 +484,61 @@ fn tack_stays() -> Result<String, String> {
     )
 }
 
+/// A record of a bantha that wears full bags and a racing saddle.
+const SADDLED_PACK: &str = r#"
+[[records]]
+record = "probe.tack:loadout/saddled_pack"
+[records.fields]
+name = "Pack bantha with a saddle"
+vehicle = "probe.mounts:mount/bantha"
+parts = { saddle = "probe.tack:part/racing_saddle", bags = "probe.tack:part/full_bags" }
+"#;
+
+/// The mod takes the place for a saddle out of its record. A bantha of a saved game keeps the parts
+/// that the player chose. It keeps the saddle too, which is back in its place when the record has
+/// the place again. This is the rule of all vehicles.
+fn tack_of_an_older_record() -> Result<String, String> {
+    let first = format!("{TACK}{SADDLED_PACK}");
+    let (before, place) = TACK
+        .split_once("[records.fields.hardpoints.saddle]")
+        .ok_or("no saddle")?;
+    let (_, after) = place
+        .split_once("[records.fields.hardpoints.body]")
+        .ok_or("no body")?;
+    let second = format!("{before}[records.fields.hardpoints.body]{after}");
+    let second = second.replacen("saddle = \"probe.tack:part/racing_saddle\", ", "", 1);
+
+    let mut drive = beside_one(factions::NEUTRAL, with_tack(&first)?)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    let allowed = CheatOrder::Policy(Rule::Host);
+    drive.step(Command::default(), Some(Action::Cheat(allowed)));
+    let order = CheatOrder::Refit(InternId::of("probe.tack:loadout/saddled_pack"));
+    drive.step(Command::default(), Some(Action::Cheat(order)));
+    let chosen = parts_of(&mut drive)?;
+    let mut load = |tack: &str| -> Result<(Vec<_>, f32), String> {
+        drive.level = (drive.level.clone()).with_vehicles(Arc::new(with_tack(tack)?));
+        orders::reload(&mut drive)?;
+        drive.run(Command::default(), 0.1);
+        let parts = parts_of(&mut drive)?;
+        drive.run(ahead(1.0), 8.0);
+        let trot = drive.pace()?;
+        drive.run(Command::default(), 3.0);
+        Ok((parts, trot))
+    };
+    let (without, _) = load(&second)?;
+    let (again, trot) = load(&first)?;
+    check(
+        chosen.len() == 2 && without == chosen && again == chosen && (trot - 5.0).abs() < 0.1,
+        format!(
+            "the bantha has {} parts of the player, {} without a place for its saddle, and {} with the place again, where it trots {trot:.2} m/s",
+            chosen.len(),
+            without.len(),
+            again.len()
+        ),
+    )
+}
+
 /// A saddle that does not fit is named, and so is a place that a creature cannot have.
 fn wrong_tack() -> Result<String, String> {
     let wrong = [
@@ -810,6 +865,10 @@ pub fn probes() -> Checks {
         ("a loaded game and a client go on the same way", goes_on()),
         ("a saddle and full bags change the ride", tack()),
         ("a dead bantha keeps its saddle", tack_stays()),
+        (
+            "a bantha keeps the parts that its record has no place for",
+            tack_of_an_older_record(),
+        ),
         (
             "a ride with a saddle goes on the same way",
             saddled().and_then(goes_on_with),
