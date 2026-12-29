@@ -14,7 +14,7 @@
 //! a valid `flora/<area>.hanging.bin`. Areas without hanging data and Classic
 //! lighting spawn zero entities and pay zero cost.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
@@ -158,6 +158,12 @@ impl Extent {
     fn aabb(&self) -> Aabb {
         Aabb::from_min_max(self.min, self.max)
     }
+
+    /// The radius of the sphere round it that the cull tests, a little larger for
+    /// rounding.
+    fn radius(&self) -> f32 {
+        0.5 * (self.max - self.min).length() * 1.001 + 0.005
+    }
 }
 
 /// GPU layout of one leaf cluster instance along a strand (`5 * vec4<f32>`).
@@ -186,6 +192,16 @@ impl GpuLeafInstance {
             self.extent(shape).0,
             half.length() * self.anchor_scale[3].abs(),
         )
+    }
+
+    /// How far (metres) it hangs free. For a plant that is hung whole, how far
+    /// its lowest or highest corner is from its hold.
+    fn reach(&self, shape: &Extent) -> f32 {
+        if self.free < HANG_WHOLE_M {
+            return self.free;
+        }
+        let (middle, half) = self.extent(shape);
+        (middle.z - self.anchor_scale[2]).abs() + half.z
     }
 
     /// The box of this plant, turned and scaled as `hang_leaf_eval` in `grass.wesl` does it.
@@ -375,6 +391,21 @@ struct KindLeafAssets {
     art: Option<Handle<Image>>,
     normal: Option<Handle<Image>>,
     rough: Option<Handle<Image>>,
+}
+
+impl KindLeafAssets {
+    /// The variant of a plant that is hung whole.
+    fn whole_variant(&self, seed: u32) -> usize {
+        (hash_u32(seed ^ 0x2545_f491) as usize) % self.variant_count
+    }
+
+    /// Whether a plant of `kind` that is hung whole sways by itself: one made of
+    /// cards of leaves, or one whose mesh has a simple form, which only leaves and
+    /// blades have.
+    fn sways(&self, kind: &HangingKind, variant: usize) -> bool {
+        kind.shape == hanging::KindShape::Card
+            || self.lists[self.variant_count + variant].vertices > 0
+    }
 }
 
 /// Spawns, live-reloads, and room-culls the area's grown hanging strands and
@@ -1393,6 +1424,21 @@ fn spawn_strands_and_leaves(
     // instance of the kind's mesh each, drawn and shaded like the vine leaves.
     // Ivy lies flat on its host (the mesh's +Z faces out of it). Fungi and
     // beards stand upright (+Z up, +Y out of the host).
+    //
+    // Wood and moss at the very hold of a leafy plant carry its leaves, so they
+    // move with it. Other solid plants stay still.
+    let hold_of = |h: &hanging::PlacedHold| (h.position.map(f32::to_bits), h.seed);
+    let leafy_holds: HashSet<([u32; 3], u32)> = (bake.holds.iter())
+        .filter(|h| {
+            let number = usize::from(h.kind);
+            let assets = leaf_assets_by_kind.get(number).and_then(Option::as_ref);
+            (rules.kinds.get(number).zip(assets)).is_some_and(|(kind, assets)| {
+                kind.shape != hanging::KindShape::Strand
+                    && assets.sways(kind, assets.whole_variant(h.seed))
+            })
+        })
+        .map(hold_of)
+        .collect();
     for h in &bake.holds {
         let kind_idx = usize::from(h.kind);
         let Some(kind) = rules.kinds.get(kind_idx) else {
@@ -1448,7 +1494,7 @@ fn spawn_strands_and_leaves(
             }
         };
         let p = Vec3::from_array(h.position) + n * h.standoff_m;
-        let variant = (hash_u32(h.seed ^ 0x2545_f491) as usize) % assets.variant_count;
+        let variant = assets.whole_variant(h.seed);
         if let Some(points) = assets.root_points.get(variant) {
             let x_dir = y_dir.cross(z_dir).normalize();
             for point in points {
@@ -1475,9 +1521,7 @@ fn spawn_strands_and_leaves(
                 (h.seed & 0xFFFF) as f32 / 65535.0,
                 variant as f32 + sky_packed,
             ],
-            // A mesh of leaves or strips has a simple form and sways. A solid
-            // one, such as wood or a fungus, has none and stays still.
-            free: if assets.lists[assets.variant_count + variant].vertices > 0 {
+            free: if assets.sways(kind, variant) || leafy_holds.contains(&hold_of(h)) {
                 HANG_WHOLE_M
             } else {
                 0.0
@@ -1645,24 +1689,18 @@ fn spawn_strands_and_leaves(
                 .iter()
                 .map(|leaf| {
                     let variant = leaf.variant().min(assets.extents.len() - 1);
-                    let (middle, half) = leaf.extent(&assets.extents[variant]);
-                    // How far its lowest or highest corner hangs from its hold.
-                    let free = if leaf.free < HANG_WHOLE_M {
-                        leaf.free
-                    } else {
-                        (middle.z - leaf.anchor_scale[2]).abs() + half.z
-                    };
+                    let shape = &assets.extents[variant];
                     Leaf {
-                        middle,
+                        middle: leaf.extent(shape).0,
                         scale: leaf.anchor_scale[3],
                         shape: variant as u32,
-                        swing: swings(free),
+                        swing: swings(leaf.reach(shape)),
                     }
                 })
                 .collect();
             let shapes: Vec<LeafShape> = (assets.extents.iter().zip(&assets.wide))
                 .map(|(extent, &(wide, strips))| LeafShape {
-                    radius: 0.5 * (extent.max - extent.min).length() * 1.001 + 0.005,
+                    radius: extent.radius(),
                     wide,
                     strips,
                 })
@@ -1793,16 +1831,15 @@ fn leaf_basis(
     (y_dir, z_dir)
 }
 
-/// The box of a piece holds every corner of its plants, placed as `hang_leaf_eval` places them, and
-/// a camera within `HANG_FAR_M` of a corner is within the piece's range.
+/// The corners of two made-up plants, one that hangs and one that stands, and 200
+/// such plants turned every way.
 #[cfg(feature = "probes")]
-pub(crate) fn boxes_probe() -> Result<String, String> {
-    let shapes: [&[[f32; 3]]; 2] = [
+fn probe_plants() -> ([&'static [[f32; 3]]; 2], Vec<GpuLeafInstance>) {
+    let shapes: [&'static [[f32; 3]]; 2] = [
         &[[-0.6, 0.0, -2.8], [0.6, 0.3, 0.0], [0.1, 0.1, -1.0]],
         &[[-0.5, -0.4, 0.0], [0.5, 0.5, 1.1], [0.0, 0.2, 0.4]],
     ];
-    let extents = shapes.map(Extent::of_points);
-    let plants: Vec<GpuLeafInstance> = (0..200u32)
+    let plants = (0..200u32)
         .map(|seed| {
             let pick = |salt: u32| hash_f32(seed, salt) * 2.0 - 1.0;
             let y_dir = Vec3::new(pick(1), pick(2), pick(3) + 0.01).normalize();
@@ -1824,6 +1861,15 @@ pub(crate) fn boxes_probe() -> Result<String, String> {
             }
         })
         .collect();
+    (shapes, plants)
+}
+
+/// The box of a piece holds every corner of its plants, placed as `hang_leaf_eval` places them, and
+/// a camera within `HANG_FAR_M` of a corner is within the piece's range.
+#[cfg(feature = "probes")]
+pub(crate) fn boxes_probe() -> Result<String, String> {
+    let (shapes, plants) = probe_plants();
+    let extents = shapes.map(Extent::of_points);
     let (mut corners, mut outside, mut culled) = (0usize, 0usize, 0usize);
     for piece in plants.chunks(5) {
         let bounds = piece_bounds(piece, &extents);
@@ -1848,6 +1894,49 @@ pub(crate) fn boxes_probe() -> Result<String, String> {
         outside == 0 && culled == 0,
         format!(
             "{corners} corners, {outside} outside their box, {culled} left out within {HANG_FAR_M} m"
+        ),
+    )
+}
+
+/// The sphere that the cull tests holds every corner of a plant that is hung whole,
+/// moved as `leaf_swing` in `grass.wesl` moves it, in the strongest wind from any
+/// side.
+#[cfg(feature = "probes")]
+pub(crate) fn sway_probe() -> Result<String, String> {
+    // `hang_turn`'s gust and own swing along the wind, and its swing across it.
+    let turn = 1.3 * Vec2::new(0.11 + 0.05, 0.6 * 0.05).length();
+    let (shapes, plants) = probe_plants();
+    let extents = shapes.map(Extent::of_points);
+    let (mut corners, mut outside, mut farthest) = (0usize, 0usize, 0.0f32);
+    for mut plant in plants {
+        plant.free = HANG_WHOLE_M;
+        let extent = &extents[plant.variant()];
+        let [x, y, z, scale] = plant.anchor_scale;
+        let y_dir = Vec4::from_array(plant.y_along).truncate();
+        // A plant that is hung whole has its axes at right angles.
+        let z_dir = Vec4::from_array(plant.z_touch).truncate();
+        let z_dir = z_dir.reject_from_normalized(y_dir).normalize();
+        plant.z_touch = z_dir.extend(0.5).to_array();
+        let x_dir = y_dir.cross(z_dir).normalize();
+        let middle = plant.extent(extent).0;
+        let swing = (plant.reach(extent) * SWING_MOST).min(LEAF_SWING_MOST);
+        let radius = extent.radius() * scale + swing;
+        for &[a, b, c] in shapes[plant.variant()] {
+            let off = (x_dir * a + y_dir * b + z_dir * c) * scale;
+            for side in 0..16 {
+                let bend = Vec2::from_angle(side as f32 * std::f32::consts::TAU / 16.0) * turn;
+                let moved = (bend * off.z.abs()).extend(-0.5 * turn * turn * off.z);
+                corners += 1;
+                farthest = farthest.max(moved.length());
+                outside +=
+                    usize::from((Vec3::new(x, y, z) + off + moved).distance(middle) > radius);
+            }
+        }
+    }
+    crate::check(
+        outside == 0,
+        format!(
+            "{corners} moved corners, {outside} outside their sphere, moved up to {farthest:.2} m"
         ),
     )
 }

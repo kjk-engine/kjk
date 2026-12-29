@@ -2287,6 +2287,10 @@ pub fn culling_probes() -> Checks {
             "hanging_boxes_hold_every_corner",
             hanging_strands::boxes_probe(),
         ),
+        (
+            "hanging_sway_stays_in_cull_spheres",
+            hanging_strands::sway_probe(),
+        ),
         ("grass_mips_use_040_cutoff_and_restore_classic", art_probe()),
         ("flora_cull_lists_hold_every_plant", cull_lists_probe()),
         (
