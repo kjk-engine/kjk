@@ -12,6 +12,8 @@ use sim::{
     Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, WorldConfig,
     buttons,
 };
+use sim_core::craft::CraftRequest;
+use sim_core::events::topics;
 use sim_core::math::{scale, sub};
 use sim_core::{InternId, PartInstanceId, SimId};
 use sim_world::combat::sheet::factions;
@@ -20,9 +22,11 @@ use vehicle_api::{aimed, apart};
 
 use crate::docks::{ABOARD, FLOOR_M, frame_of, level_of};
 use crate::guns::{Fight, WHOLE, put, put_as};
+use crate::orders::{self, Mods};
 use crate::parts::change_of;
 use crate::{
-    BIKE, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, ground, length, vehicles,
+    BIKE, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, ground, length, level_on,
+    vehicles,
 };
 
 pub(crate) const FREIGHTER: &str = "kjk.vehicles:vehicle/freighter";
@@ -380,6 +384,43 @@ fn goes_away() -> Result<String, String> {
     )
 }
 
+/// A mod created the vehicle that is removed. The list of what the mods created forgets it, because
+/// a server would keep it in every saved game.
+fn is_forgotten() -> Result<String, String> {
+    let own = [(
+        "probe.stay".to_string(),
+        parse_record_toml(SHORT_STAY, "short_stay.rec.toml")?,
+    )];
+    let catalog = checked(&vehicle_builtin::records()?.with(&own)?)?;
+    let mods = Mods::new(1);
+    let level = level_on(ground(), catalog)?.with_mods(Some(mods.hooks()));
+    let mut drive = Drive::in_level(level, false)?;
+    let new = orders::new(BIKE, drive.player, [0.0, 2.0, 0.9]);
+    let heard = mods.ask(&mut drive, 0, vec![CraftRequest::Create(new)]);
+    let made = heard.of(topics::VEHICLE_CREATED);
+    let bike = made.iter().find_map(|event| event.actors[0]);
+    drive.craft = bike.ok_or("the mod got no bike")?;
+    drive.enter(0);
+    drive.seated(0)?;
+    let is_known = |drive: &Drive| {
+        let mods = &drive.universe.campaign().scripts.mods;
+        mods.made.contains_key(&drive.craft.0)
+    };
+    let before = is_known(&drive);
+    for _ in 0..4 * TICKS_A_SECOND {
+        drive.tick(&TickInput::default());
+    }
+    let craft = drive.craft;
+    let is_gone = drive.universe.craft(craft).and_then(|craft| craft.body);
+    let after = is_known(&drive);
+    check(
+        before && is_gone.is_none() && !after,
+        format!(
+            "the mod's bike was in the list: {before}. It is gone, and it is in the list: {after}"
+        ),
+    )
+}
+
 /// A saved fight with gunners goes on in the same way.
 fn goes_on() -> Result<String, String> {
     let mut fight = aboard(PILOT, 0.0)?;
@@ -585,6 +626,7 @@ pub fn probes() -> Checks {
             flies_alone(),
         ),
         ("a vehicle leaves without its driver", goes_away()),
+        ("a vehicle of a mod that leaves", is_forgotten()),
         ("a saved fight with gunners goes on", goes_on()),
         ("a script chooses another gunner", another_gunner()),
     ]

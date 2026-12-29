@@ -407,6 +407,12 @@ fn followers(snapshot: &Snapshot, own: SimId) -> Vec<f32> {
     far
 }
 
+/// `left` of `whole` points in percent. A record can have so many points that 100 times as many
+/// do not fit into an `i32`.
+fn in_percent(left: i32, whole: i32) -> i64 {
+    i64::from(left.max(0)) * 100 / i64::from(whole.max(1))
+}
+
 /// What a pilot reads about a craft that the sensors have only just found.
 const UNKNOWN: &str = "Unknown ship";
 
@@ -416,7 +422,7 @@ fn known_as(craft: &CraftState, (name, whole): (String, i32), level: ContactLeve
     match (level, &craft.systems) {
         (ContactLevel::Detected, _) => UNKNOWN.into(),
         (ContactLevel::Scanned, Some(systems)) if whole > 0 => {
-            format!("{name}\nHull {}%", systems.hull.max(0) * 100 / whole)
+            format!("{name}\nHull {}%", in_percent(systems.hull, whole))
         }
         (ContactLevel::Identified | ContactLevel::Scanned, _) => name,
     }
@@ -1066,7 +1072,7 @@ pub fn speed(
             {
                 let sides: Vec<String> = (left.iter().zip(SIDES))
                     .filter_map(|(left, side)| {
-                        let percent = left.as_ref()? * 100 / whole.max(1);
+                        let percent = in_percent(*left.as_ref()?, whole);
                         Some(format!("{side} {percent}%"))
                     })
                     .collect();

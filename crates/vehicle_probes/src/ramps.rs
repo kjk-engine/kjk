@@ -3,6 +3,8 @@
 //! The courier has a door on its left side that leads to the foot of its ramp. In these
 //! checks it also has stairs on its right side, and the stairs are a part of its inside.
 
+use std::sync::Arc;
+
 use collision::Solid;
 use sim::action::{Goal, TravelOrder};
 use sim::math::atan2_deg;
@@ -12,9 +14,9 @@ use sim::{Command, Level, TickInput, TravelStep, UniverseRecording};
 use sim_core::CellId;
 use sim_world::motion::MotionState;
 
-use crate::docks::ABOARD;
+use crate::docks::{ABOARD, level_of};
 use crate::guns::put_as;
-use crate::travel::{GUEST, PILOT, Trip, id, level_for};
+use crate::travel::{GUEST, PILOT, Trip, catalogs_with, id, level_for};
 use crate::{CELL as FIELD, COURIER, TICKS_A_SECOND, ground, soles};
 
 /// The stairs of the courier.
@@ -343,6 +345,45 @@ fn repeats() -> Result<String, String> {
     )
 }
 
+/// A courier that is removed when its pilot loses the connection.
+const SHORT_STAY: &str = r#"
+schema = 1
+record = "kjk.vehicles:vehicle/courier"
+[fields]
+on_disconnect = "despawn"
+despawn_after_s = 2
+"#;
+
+/// The pilot of a landed ship loses the connection while the second player is inside. The ship
+/// stays, and the second player can walk out of it.
+fn stays_for_people() -> Result<String, String> {
+    let own = [
+        ("sites.rec.toml", crate::landing::SITES),
+        ("stairs.rec.toml", STAIRS),
+        ("short_stay.rec.toml", SHORT_STAY),
+    ];
+    let (vehicles, universe) = catalogs_with("probe.lane", &own)?;
+    let area = level_of("field", ground(), &Arc::new(vehicles));
+    let mut trip = Trip::landed(area.with_universe(Arc::new(universe)))?;
+    let mut input = TickInput::default();
+    input.insert(GUEST, Command::default());
+    for _ in 0..4 * TICKS_A_SECOND {
+        trip.tick(&input)?;
+    }
+    let craft = trip.drive.universe.craft(trip.ship);
+    let is_there = craft.is_some_and(|craft| craft.body.is_some());
+    let inside = trip.guest_place()?.0;
+    trip.walks(AT_DOOR)?;
+    let (outside, _) = trip.walks(THROUGH_DOOR)?;
+    check(
+        is_there && inside == ABOARD && outside == FIELD,
+        format!(
+            "4 s after the pilot was gone the ship was there: {is_there}. The second player walked from the cell {} into the cell {}",
+            inside.0, outside.0
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("people walk out of a landed ship and back in", out_and_in()),
@@ -351,6 +392,7 @@ pub fn probes() -> Checks {
             left_behind(),
         ),
         ("a ramp without room at its foot", no_room()),
+        ("a ship whose pilot is gone", stays_for_people()),
         (
             "a walk over ramps that is saved, turned round and replayed",
             repeats(),

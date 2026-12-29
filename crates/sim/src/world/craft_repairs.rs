@@ -308,7 +308,7 @@ pub(super) fn run(world: &mut World) {
         if is_at_shop && own.hull < points {
             let per_s = points as u64 * u64::from(rules.station_per_s) / 1_000;
             let gain = due(per_s.max(1), tick).min(points as u64) as i32;
-            own.hull = (own.hull + gain).min(points);
+            own.hull = own.hull.saturating_add(gain).min(points);
             changed |= gain > 0;
         }
         if changed {

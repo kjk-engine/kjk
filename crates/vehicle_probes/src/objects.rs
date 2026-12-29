@@ -4,6 +4,9 @@
 //! mine works by itself when a ship comes close, a buoy disappears after some seconds, a beacon
 //! stays, and an asteroid is large and hides what is behind it.
 
+use std::sync::Arc;
+
+use collision::BoxWorld;
 use record::parse_record_toml;
 use sim::contacts::ContactLevel;
 use sim::notice::Notice;
@@ -355,6 +358,38 @@ fn stays() -> Result<String, String> {
     let left = objects(&drive.snapshot()?);
     notes.same("the objects that are left", left, vec![beacon]);
     notes.end("objects stayed for 1.5, 3 and 4 seconds")
+}
+
+/// A mod gives a time to an object with a seat. It stays longer when somebody sits in there, and it
+/// disappears at the right time when nobody does.
+fn waits_for_people() -> Result<String, String> {
+    const ADRIFT: &str = "kjk.vehicles:object/person_adrift";
+    let mods = Mods::new(1);
+    let level = level_of("void", BoxWorld::new(), &Arc::new(catalog()?));
+    let mut drive = Drive::in_level(level.with_mods(Some(mods.hooks())), true)?;
+    let player = drive.player;
+    let short = |at| NewObject {
+        stays_ms: Some(1_500),
+        ..new(ADRIFT, player, at)
+    };
+    let taken = creates(&mods, &mut drive, short([2.0, 0.0, 0.0]))?;
+    let empty = creates(&mods, &mut drive, short([50.0, 0.0, 0.0]))?;
+    let sits = CraftRequest::Seat {
+        craft: taken,
+        who: player,
+        seat: InternId::NONE,
+    };
+    let mut notes = Notes::default();
+    let said = mods.tries(&mut drive, sits);
+    notes.same("the seat of the object", said.as_str(), "done");
+    mods.wait(&mut drive, 3.0);
+    let on = (drive.universe.craft(player)).and_then(|state| state.attached);
+    notes.same("where the player is", on.map(|on| on.parent), Some(taken));
+    let left = objects(&drive.snapshot()?);
+    notes.same("the empty object is there", left.contains(&empty), false);
+    notes.end(
+        "the object with the player was still there after 3 seconds, and the empty one was gone",
+    )
 }
 
 /// A player in a courier in open space, whose nose points along the X axis.
@@ -734,6 +769,7 @@ pub fn probes() -> Checks {
         ("a mod creates objects", mods_create()),
         ("limits for objects", limits()),
         ("objects that stay for some time", stays()),
+        ("an object with somebody in it", waits_for_people()),
         ("a pilot uses objects", picks_up()),
         ("a mine", mines()),
         ("objects that are shot at", shot_down()),

@@ -213,7 +213,10 @@ pub(super) fn run(world: &mut World) {
         }
     }
     for thing in &mut things {
-        if !thing.is_gone && !thing.is_out && clock.time_ms >= thing.state.until_ms {
+        let is_over = !thing.is_gone && !thing.is_out && clock.time_ms >= thing.state.until_ms;
+        // A mod can give a time to an object with seats. It waits for the people in there, who
+        // would be left in space without it.
+        if is_over && craft_seats::seated(world, thing.id).is_empty() {
             thing.is_gone = true;
             tell(world, ended(thing.id, &thing.vehicle.name, End::Time, None));
         }

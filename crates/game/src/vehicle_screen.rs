@@ -256,7 +256,7 @@ fn squad(around: &Around<'_>, leader: SimId) -> Vec<SquadShipView> {
             let ship = SquadShipView {
                 id: id.0,
                 name: words(&around.name(craft)?),
-                hull: (hull.clamp(0, whole) * 100 / whole) as u8,
+                hull: (i64::from(hull.clamp(0, whole)) * 100 / i64::from(whole)) as u8,
                 far_m: Vec3::from_array(way).length() as u32,
                 does: words(&does),
             };
