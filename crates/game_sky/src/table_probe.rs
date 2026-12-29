@@ -124,7 +124,7 @@ fn first_row() -> Result<String, String> {
     let bytes = (slice.get_mapped_range())
         .map_err(|error| error.to_string())?
         .to_vec();
-    let texels: Vec<[u16; 3]> = (bytes.chunks_exact(8))
+    let texels: Vec<[u16; 3]> = (bytes.as_chunks::<8>().0.iter())
         .map(|texel| [0, 2, 4].map(|at| u16::from_le_bytes([texel[at], texel[at + 1]])))
         .collect();
     let (first, second) = texels.split_at(THROUGH_SIZE.x as usize);
