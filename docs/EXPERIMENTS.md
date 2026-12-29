@@ -328,7 +328,15 @@ on board a ship that flies.
 
 ```sh
 kjk net cells --only bad_link --minutes 10
+cargo run --release -p vehicle_probes --example vehicles -- "vehicle crew" "a raid" "six pilots"
 ```
+
+The second command needs no game. In "vehicle crew" two players fly, dock at a station, walk aboard,
+load a saved game and fight with 250 ms of delay. In "a raid" two players board the ship of two
+others. In "six pilots" six players fly in one star system. Each of these checks fails when a step
+does not happen in time, for example because a player was removed from the game. It also fails when
+the world of a player's game differs from the world of the host, or when the recording does not
+repeat every tick.
 
 - Pass rule: nobody is removed from the game, and no correction without a cause in the fight is 25
   cm or more. A client cannot know that a blow will hit its character. Corrections after a blow may
