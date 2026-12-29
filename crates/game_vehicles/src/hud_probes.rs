@@ -4,10 +4,12 @@
 use std::sync::Arc;
 
 use bevy::ecs::system::RunSystemOnce;
+use kjk_game::ship_inside::view_from_room;
 use sim::probe::{Checks, check};
 use sim::{Command, Presented, RuleBook, Seat, notice::Notice};
 use vehicle_probes::Drive;
 use vehicle_probes::docks::{GAP_M, Voyage};
+use vehicle_probes::forced;
 
 use super::*;
 
@@ -63,6 +65,50 @@ fn seat_in_reach() -> Result<String, String> {
     )
 }
 
+/// Somebody who came out of a boarding pod in a courier. The line at the port and the key lead
+/// back into the pod while the character reaches the port, which is 1 m away.
+fn pod_at_the_port() -> Result<String, String> {
+    let there = forced::boarded()?;
+    let (outside, room) = (Arc::new(there.outside), Arc::new(there.room));
+    let at_port = |reach: f32| {
+        let mut book = RuleBook::defaults();
+        book.vehicles.seats.reach_m = reach;
+        let mut world = World::new();
+        world.insert_resource(PresentedSnapshot(
+            Presented::shared(Arc::clone(&room)),
+            Vec::new(),
+        ));
+        world.insert_resource(OwnSeat(there.boarder));
+        world.insert_resource(ActiveRules(Arc::new(book)));
+        let own = view_from_room(Arc::clone(&outside), Arc::clone(&room), there.ship);
+        world.insert_resource(own.ok_or("the courier is gone")?);
+        world.insert_resource(Outgoing::default());
+        let mut keys = Actions::default();
+        keys.set_pressed(KeyAction::Use);
+        world.insert_resource(keys);
+        world.insert_resource(scene(there.level.clone()));
+        world.spawn(Screen);
+        let done = world.run_system_once(enter);
+        done.map_err(|error| error.to_string())?;
+        let mut lines = world.query_filtered::<&Text, With<EnterLine>>();
+        let line = lines.iter(&world).next().map(|text| text.0.clone());
+        let asked = std::mem::take(&mut world.resource_mut::<Outgoing>().0);
+        Ok::<_, String>((line, asked))
+    };
+    let (near, asked) = at_port(3.0)?;
+    let (far, not_asked) = at_port(0.5)?;
+    let is_pod = matches!(
+        asked[..],
+        [Action::EnterSeat { vehicle, seat: 0 }] if vehicle == there.pod
+    );
+    check(
+        near.is_some() && is_pod && far.is_none() && not_asked.is_empty(),
+        format!(
+            "with a reach of 3 m the line is {near:?}, and the key asks for {asked:?}. With a reach of 0.5 m the line is {far:?}"
+        ),
+    )
+}
+
 /// The line about docking comes when the ports are within four times the reach of a port.
 fn port_in_reach() -> Result<String, String> {
     let mut voyage = Voyage::new(GAP_M, 0.0)?;
@@ -88,5 +134,6 @@ pub fn probes() -> Checks {
     vec![
         ("the key for a seat follows the rule", seat_in_reach()),
         ("the key for docking follows the rule", port_in_reach()),
+        ("a boarder gets back into the pod", pod_at_the_port()),
     ]
 }

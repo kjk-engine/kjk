@@ -10,7 +10,7 @@ use sim::math::atan2_deg;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
 use sim::{
-    Command, Level, Seat, SnapshotHash, StepReason, TickInput, Universe, UniverseHead,
+    Command, Level, Seat, Snapshot, SnapshotHash, StepReason, TickInput, Universe, UniverseHead,
     UniverseLoadPolicy, UniverseRecording, WorldConfig, buttons,
 };
 use sim_core::math::Vec3;
@@ -394,6 +394,40 @@ impl Raid {
         self.sits(RAIDER, self.pod, 0)?;
         self.sits(BOARDER, self.pod, 1)
     }
+}
+
+/// Boarders who came out of their pod in a courier, as the game of one of them has the world.
+pub struct Boarded {
+    /// The cell in which the courier and the pod are.
+    pub outside: Snapshot,
+    /// The room of the courier with the boarders, and its level.
+    pub room: Snapshot,
+    pub level: Level,
+    pub ship: SimId,
+    pub pod: SimId,
+    /// The player who has flown the pod.
+    pub boarder: Seat,
+}
+
+/// The boarders right after they came out of the pod. The simulation lets them back into it from
+/// the place where they stand.
+pub fn boarded() -> Result<Boarded, String> {
+    let mut raid = Raid::new()?;
+    raid.breaks_in()?;
+    raid.climb_in()?;
+    let outside = raid.drive.snapshot()?;
+    let room = raid.drive.universe.cell_mut(ABOARD).ok_or("no inside")?;
+    let room = room.snapshot();
+    let level = raid.drive.level.inside_of(InternId::of(COURIER));
+    raid.back_to_pod()?;
+    Ok(Boarded {
+        outside,
+        room,
+        level: level.ok_or("the ship has no room")?,
+        ship: raid.ship,
+        pod: raid.pod,
+        boarder: RAIDER,
+    })
 }
 
 fn breach(catalog: &VehicleCatalog, vehicle: &str) -> Result<vehicle_api::DockPort, String> {

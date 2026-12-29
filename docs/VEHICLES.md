@@ -1336,6 +1336,8 @@ others as the factions do.
 
 A pod has no inside. Who gets up from a seat in it comes out behind the port of the other
 ship, when that ship has an inside. From there the way back is to take a seat of the pod.
+The use key does that while the character is within `vehicles.seats.reach_m` of the port, and the
+screen names the key there.
 
 ### Tow lines
 
