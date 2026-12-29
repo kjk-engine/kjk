@@ -137,11 +137,12 @@ fn collision_probes() {
 /// list of large faces, bytes that are not a grid refused, and the cells
 /// near a long edge), a mesh stored in the format before refused, and a
 /// floor whose edges run diagonally for 5.5 km (`diagonal_edge_nav`) were
-/// proposed and approved 2026-12-22.
+/// proposed and approved 2026-12-22. A room's mesh from a damaged file, left
+/// out of the level (`damaged_mesh_left_out`), was proposed 2026-12-29.
 #[test]
 fn surface_probes() {
     approved_tests::init_stage_plugins();
-    probed("surfaces", &collision_odyssey::probes::probes(), 26);
+    probed("surfaces", &collision_odyssey::probes::probes(), 27);
 }
 
 /// `audio::probes`: a stereo signal through the code that fills the sound

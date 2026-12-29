@@ -206,7 +206,7 @@ pub struct BuildStats {
     /// Those triangles by the material they took and their texture: what
     /// each material's floors look like.
     pub floor_textures: BTreeMap<(u32, String), usize>,
-    /// Drawn triangles left out, by why.
+    /// Drawn triangles left out, by why ("see-through", "damaged mesh").
     pub render_skipped: BTreeMap<String, usize>,
     pub doors: usize,
     pub door_walkmeshes: usize,
@@ -1297,6 +1297,12 @@ fn inset_points(corners: &[[f32; 3]; 3]) -> [[f32; 3]; 4] {
 /// translucent by their alpha, those whose texture blends additively, and
 /// those whose transparency hint is `see_through_hint` or more. `additive`
 /// keeps what each texture's blending was found to be.
+///
+/// A mesh with a corner that is not [`collision::plausible`] comes from a
+/// damaged file, and is left out whole. Its other corners are as wrong, and
+/// its triangles stood across the area as walls nobody could see: a player
+/// whose copy of the Taris sewers was damaged could not move after going in.
+/// The walkmesh keeps bodies in the room without it.
 fn model_triangles(
     loader: &Loader,
     model: &ModelIr,
@@ -1324,6 +1330,10 @@ fn model_triangles(
         });
         if mesh.transparency_hint >= see_through_hint || mesh.alpha < 1.0 || additive {
             *skipped.entry("see-through".into()).or_insert(0) += mesh.indices.len() / 3;
+            continue;
+        }
+        if !positions.iter().copied().all(collision::plausible) {
+            *skipped.entry("damaged mesh".into()).or_insert(0) += mesh.indices.len() / 3;
             continue;
         }
         let texture = mesh.texture.as_deref().unwrap_or("").to_ascii_lowercase();

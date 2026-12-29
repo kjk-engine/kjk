@@ -8,6 +8,7 @@ type Suite = (&'static str, fn() -> Checks);
 
 #[test]
 fn arrivals_and_companion_alignment() {
+    approved_tests::init_stage_plugins();
     let suites: [Suite; 2] = [
         ("arrivals", sim_probes::arrival_probes::probes),
         ("influence", sim::script::influence::probes),
