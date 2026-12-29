@@ -66,6 +66,9 @@ const MIDDLE: f32 = 0.41;
 /// joints of the lines through the arms and the legs.
 pub(super) struct Bones<'a> {
     pub nodes: &'a [(u16, u32)],
+    /// For each node that is a helper bone, the node at whose joint it lies, and the share of the
+    /// turn there that it takes.
+    pub helps: &'a [Option<(usize, f32)>],
     pub bones: &'a [(u16, Affine3A)],
     pub axes: &'a [Vec<Vec<(u16, Vec3A)>>; LIMBS - 1],
     /// The place of each node of the skeleton among the bones.
@@ -120,17 +123,27 @@ impl Bones<'_> {
         }
         let mut world: Vec<Affine3A> = Vec::with_capacity(self.nodes.len());
         for (k, &(parent, _)) in self.nodes.iter().enumerate() {
+            // The turn of a joint, also when a helper bone stands for the joint in the line.
+            let joint = |node: usize| self.helps[node].map_or(node, |(joint, _)| joint);
+            let turn_at = |k: usize| {
+                turns.iter().find(|(joints, _, _)| {
+                    (joints.iter())
+                        .any(|(bone, _)| joint(self.bones[usize::from(*bone)].0.into()) == k)
+                })
+            };
+            let helps = self.helps[k].filter(|(joint, _)| turn_at(*joint).is_some());
+            let (from, at, share) = match helps {
+                Some((joint, share)) => (self.nodes[joint].0, joint, share),
+                None => (parent, k, 1.0),
+            };
             let above = world
-                .get(usize::from(parent))
+                .get(usize::from(from))
                 .copied()
                 .unwrap_or(Affine3A::IDENTITY);
-            let own = turns.iter().find(|(joints, _, _)| {
-                (joints.iter()).any(|(bone, _)| usize::from(self.bones[usize::from(*bone)].0) == k)
-            });
-            world.push(match own {
+            world.push(match turn_at(at) {
                 None => above,
                 Some(&(_, turn, middle)) => {
-                    let turn = Affine3A::from_quat(turn);
+                    let turn = Affine3A::from_quat(Quat::IDENTITY.slerp(turn, share));
                     let back = middle - turn.transform_vector3a(middle);
                     above * Affine3A::from_translation(back.into()) * turn
                 }

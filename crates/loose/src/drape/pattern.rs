@@ -355,8 +355,16 @@ impl Pattern {
                 .filter(|list| !list.is_empty())
                 .collect()
         });
+        let place = |own: usize| nodes.iter().position(|&(_, node)| node as usize == own);
+        let helps: Vec<_> = (nodes.iter())
+            .map(|&(_, node)| {
+                let (turns, share) = dress.joints[node as usize].helps?;
+                Some((place(turns)?, share))
+            })
+            .collect();
         let bent = Bent {
             nodes: &nodes,
+            helps: &helps,
             bones: &bones,
             axes: &axes,
             slot: &slot,

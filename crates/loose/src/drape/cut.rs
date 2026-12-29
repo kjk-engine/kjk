@@ -81,6 +81,9 @@ pub struct Joint {
     /// The distance between the points that stand for the skin on this node,
     /// in metres. Thin limbs need closer points.
     pub grain: f32,
+    /// For a helper bone that keeps a joint in shape: the bone that turns at this joint, and the
+    /// share of its turn that the helper bone takes.
+    pub helps: Option<(usize, f32)>,
 }
 
 /// A stiff object that hangs on a node, such as a weapon, as a capsule in the
@@ -1434,7 +1437,16 @@ fn arm_axis(dress: &Dress, limb: u8) -> Vec<Vec<usize>> {
     let children = |k: usize| -> Vec<usize> {
         (0..dress.joints.len())
             .filter(|&c| own(c) && dress.joints[c].parent == Some(k))
+            .filter(|&c| dress.joints[c].helps.is_none())
             .collect()
+    };
+    // All skin of a forearm can hang on its helper bones. One of them then tells where its joint
+    // lies.
+    let stands_for = |k: usize| {
+        let share = |c: usize| (dress.joints[c].helps.filter(|h| h.0 == k)).map(|h| h.1);
+        (0..dress.joints.len())
+            .filter(|&c| own(c) && share(c).is_some())
+            .max_by(|&a, &b| share(a).unwrap_or(0.0).total_cmp(&share(b).unwrap_or(0.0)))
     };
     let hand = (0..dress.joints.len())
         .filter(|&k| own(k))
@@ -1448,6 +1460,8 @@ fn arm_axis(dress: &Dress, limb: u8) -> Vec<Vec<usize>> {
     while let Some(k) = at.filter(|_| line.len() < 8) {
         if own(k) {
             line.push(vec![k]);
+        } else if let Some(k) = stands_for(k) {
+            line.push(vec![k]);
         }
         at = dress.joints[k].parent;
     }
@@ -1458,7 +1472,10 @@ fn arm_axis(dress: &Dress, limb: u8) -> Vec<Vec<usize>> {
 
 /// The joints in the middle of a leg, from the hip down to the last one.
 fn leg_axis(dress: &Dress, limb: u8) -> Vec<Vec<usize>> {
-    let own = |k: usize| dress.joints[k].limb == limb && dress.joints[k].bind.is_some();
+    let own = |k: usize| {
+        let joint = &dress.joints[k];
+        joint.limb == limb && joint.bind.is_some() && joint.helps.is_none()
+    };
     let chain = |k: usize| -> Vec<usize> {
         let up = std::iter::successors(Some(k), |&k| dress.joints[k].parent);
         up.take(dress.joints.len()).filter(|&k| own(k)).collect()

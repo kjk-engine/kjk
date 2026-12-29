@@ -458,6 +458,7 @@ fn place_of(ir: &ModelIr, node: usize) -> Vec3 {
 /// The skeleton as the cloth sees it, without the bind matrices.
 fn joints(ir: &ModelIr) -> Vec<Joint> {
     let mut out: Vec<Joint> = Vec::with_capacity(ir.nodes.len());
+    let find = |name: &str| (ir.nodes.iter()).position(|node| node.name.eq_ignore_ascii_case(name));
     for node in &ir.nodes {
         let name = node.name.to_ascii_lowercase();
         let side = u8::from(name.starts_with('r'));
@@ -488,9 +489,33 @@ fn joints(ir: &ModelIr) -> Vec<Joint> {
             bind: None,
             limb,
             grain,
+            helps: helps(&name, find).or_else(|| {
+                let parent = node.parent.filter(|_| name.get(1..5) == Some("hlp_"))?;
+                Some((parent, 1.0))
+            }),
         });
     }
     out
+}
+
+/// For a helper bone of the new bodies: the bone that turns at its joint, and the share of its
+/// turn that the helper bone takes, as in `body_motion::drive`. The other helper bones move with
+/// their parents in the poses that the cloth knows.
+fn helps(name: &str, find: impl Fn(&str) -> Option<usize>) -> Option<(usize, f32)> {
+    let (side, rest) = (name.get(..1)?, name.get(1..)?);
+    let own = |turns: &str| find(&format!("{side}{turns}"));
+    match rest {
+        "hlp_hip_g" => Some((own("thigh_g")?, 0.5)),
+        "hlp_knee_g" => Some((own("shin_g")?, 0.5)),
+        "hlp_shoulder_g" => Some((own("bicep_g")?, 0.5)),
+        "hlp_elbow_g" => Some((own("forearm_g")?, 0.5)),
+        "hlp_wrist_g" => Some((own("hand_g")?, 0.5)),
+        _ => {
+            let part = rest.strip_prefix("hlp_upper")?.strip_suffix("_g")?;
+            let parts = 2.0 + f32::from(u8::from(own("hlp_upper2_g").is_some()));
+            Some((own("bicepl_g")?, part.parse::<f32>().ok()? / parts))
+        }
+    }
 }
 
 /// Adds the points of a skinned mesh, in the space of the model, and notes
