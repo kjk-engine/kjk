@@ -3829,6 +3829,7 @@ fn exec_apply_temp_round_mod(
             id: first_id + n as u32,
             at: now,
             third: mod_index,
+            subtype: Default::default(),
         };
         effects::add(f, lasting, now);
     }

@@ -1971,10 +1971,14 @@ twice as high and at least half as high.
 **Inside of a ship.** The hull takes the high notes away from a sound that goes through it. Somebody
 in a room or with the camera `cockpit` hears the own ship with 70% of its loudness and without the
 notes above 1,400 Hz. Sounds from outside of the ship have 50% of their loudness, and the notes above
-700 Hz are gone.
+700 Hz are gone. The room inside of the ship then adds its echo to what is left.
 
-**Sound in space.** The sound page of the options has the button "Sound in Space" with three
-choices. The setting is `sound.space`. It changes only what is heard of ships in space.
+**Walls and echo.** On the ground a wall muffles the sound of a vehicle behind it, and the sound can
+come through an open doorway instead. Vehicles far away lose some of their high notes. Open space has
+no walls and no echo. `SOUND.md` describes this under "Ships and vehicles".
+
+**Sound in space.** The page Options > Sound > Advanced Sound has the button "Sound in Space" with
+three choices. The setting is `sound.space`. It changes only what is heard of ships in space.
 
 | Choice | Value | What the player hears |
 |---|---|---|
@@ -1983,8 +1987,8 @@ choices. The setting is `sound.space`. It changes only what is heard of ships in
 | Vacuum | `vacuum` | Nothing with a camera outside of the ship. Inside of a ship it is the same as Cockpit. |
 
 `dump` lists the engines that are heard under `sound.ships`, with the style and with what the hull
-leaves. The group `ship sounds` of `kjk sim probes` checks the styles, the hull, the distance, the
-speed and the engines that kjk makes.
+leaves. The group `ship sounds` of `kjk sim probes` checks the styles, the hull, the echo, the
+distance, the speed and the engines that kjk makes.
 
 ### Mounts
 

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-29
 **Branch:** `m5-space-vehicles-ships`, pull request #1387
-**Merged with:** commit `09cb140c` of `main`
+**Merged with:** commit `5a13aa7ed` of `main`
 **Design:** "Space, vehicles and ships in kjk", the document that the owner accepted on 2026-12-18 and changed on 2026-12-22. The numbers of sections, phases and experiments on this page are from it. The document is not in the repository.
 
 This page is for the team that reviews the work and goes on with it. It says what is built, where the code differs from the design, what was checked, and what only the team can check.

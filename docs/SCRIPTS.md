@@ -865,11 +865,16 @@ them:
 - `EffectForceResistanceDecrease` lowers the Force resistance a target has
   from effects.
 - `EffectSeeInvisible` is KOTOR's true seeing.
-- `MagicalEffect`, `SupernaturalEffect`, `ExtraordinaryEffect`,
-  `VersusAlignmentEffect` and `VersusRacialTypeEffect` return the effect
-  they are given. The subtype and the restriction to an alignment or a
-  race are not kept.
-- `GetEffectSubType` answers magical for every effect.
+- `MagicalEffect`, `SupernaturalEffect` and `ExtraordinaryEffect` return the
+  effect with that subtype. Every effect starts as a magical one, and a link
+  made with `EffectLinkEffects` is magical again. All the parts of an effect
+  have its subtype when it is applied (`Lasting::subtype`). The subtype
+  changes nothing about what an effect does.
+- `VersusAlignmentEffect` and `VersusRacialTypeEffect` return the effect they
+  are given. The restriction to an alignment or a race is not kept.
+- `GetEffectSubType` answers the effect's subtype, for an effect on a
+  character and for one that is not applied yet. Mods use it to find their own
+  effect and remove it before they apply it again.
   `GetEffectDurationType` answers permanent for an effect that runs until
   it is removed, and temporary for one that runs for a time.
 - `TouchAttackMelee` and `TouchAttackRanged` roll a d20 plus the attacker's

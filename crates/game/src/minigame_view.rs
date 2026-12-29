@@ -1334,6 +1334,7 @@ fn sounds(
             continue;
         }
         loops.0.push(Hold {
+            who: Some(n as u64),
             falloff: falloff(n),
             ..Hold::at(
                 sound_name(&follower.engine_sound),

@@ -23,6 +23,8 @@
 //!   Force Kill;
 //! - a weapon hit under Knight Speed deals 1.5 times the damage of the same
 //!   hit without it, and under Master Speed twice (Q-0752);
+//! - Force Enlightenment beside Master Speed adds no more damage or running
+//!   speed than Master Speed alone (Q-0870);
 //! - a hit on a Jedi whose Force Armor script runs deals full damage and
 //!   takes no Force points, and Jedi Academy's damage prevention still
 //!   applies where no script runs (Q-0753).
@@ -36,9 +38,9 @@ use crate::combat::force::{Power, ja};
 use crate::combat::sheet::{Rows, factions, flags};
 use crate::combat::spells::{
     FORCE_POWER_DEATH_FIELD, FORCE_POWER_DRAIN_FORCE, FORCE_POWER_DRAIN_LIFE,
-    FORCE_POWER_FORCE_ARMOR, FORCE_POWER_FORCE_PUSH, FORCE_POWER_FORCE_STORM,
-    FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND, FORCE_POWER_KILL, FORCE_POWER_LIGHTNING,
-    FORCE_POWER_SHOCK, FORCE_POWER_STUN,
+    FORCE_POWER_FORCE_ARMOR, FORCE_POWER_FORCE_ENLIGHTENMENT, FORCE_POWER_FORCE_PUSH,
+    FORCE_POWER_FORCE_STORM, FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND, FORCE_POWER_KILL,
+    FORCE_POWER_LIGHTNING, FORCE_POWER_SHOCK, FORCE_POWER_SPEED_MASTERY, FORCE_POWER_STUN,
 };
 use crate::combat::{Fighter, Sheet};
 use crate::input::{Command, Seat, TickInput, buttons};
@@ -621,6 +623,59 @@ fn speed_damage() -> Result<String, String> {
     )
 }
 
+/// A fighter under Master Speed, under Force Enlightenment (its script
+/// applies Speed with its own row) and under both, which KOTOR 2's script
+/// allows when Speed is cast last: a sure weapon hit deals the same damage
+/// and the fighter runs at the same speed in all three.
+fn enlightenment_and_speed() -> Result<String, String> {
+    use crate::combat::effects::Modifies;
+    let mut seen = Vec::new();
+    for rows in [
+        &[FORCE_POWER_SPEED_MASTERY][..],
+        &[FORCE_POWER_FORCE_ENLIGHTENMENT],
+        &[FORCE_POWER_FORCE_ENLIGHTENMENT, FORCE_POWER_SPEED_MASTERY],
+    ] {
+        let mut run = Run::new(FORCE_POWER_FORCE_PUSH, false, 2.0)?;
+        let (now, jedi) = (run.now(), run.jedi);
+        let mut state = run.world.script_state().clone();
+        for &spell in rows {
+            for (modifies, amount) in [(Modifies::Speed, 99), (Modifies::Attacks, 2)] {
+                state.applied.push(Applied {
+                    target: ObjectId(jedi.0),
+                    by: ObjectId(jedi.0),
+                    effect: Effect::Modifier {
+                        modifies,
+                        amount,
+                        of: 0,
+                    },
+                    until: Some(now + 15_000),
+                    spell,
+                    id: u32::from(spell),
+                    at: None,
+                    save: None,
+                    laid: false,
+                });
+            }
+        }
+        run.world.set_script_state(state);
+        // The first step puts the effects on, the next one moves by them.
+        run.step(Command::default());
+        run.step(Command::default());
+        let mut bodies = run.world.world.query::<(&Id, &Player)>();
+        let speed = bodies
+            .iter(&run.world.world)
+            .find(|(id, _)| id.0 == jedi)
+            .map(|(_, body)| body.0.run_speed)
+            .ok_or("no Jedi")?;
+        seen.push((run.struck()?.0, speed));
+    }
+    let base = rules::DEFAULTS.movement.ground.base_speed;
+    check(
+        seen[0].0 > 0 && seen[0].1 > base && seen.iter().all(|one| *one == seen[0]),
+        format!("damage and speed of Master Speed, Force Enlightenment and both {seen:?}"),
+    )
+}
+
 /// The same sure weapon hit on a foe with no protection, with Jedi
 /// Academy's Force Armor, and with Force Armor whose script applied its
 /// Defense bonus: the damage and the Force points each took.
@@ -710,6 +765,7 @@ pub fn probes() -> Checks {
         ("scripted_grip_charged_once", grip_charged_once()),
         ("power_ranges", ranges()),
         ("speed_extra_attack_damage", speed_damage()),
+        ("enlightenment_and_speed", enlightenment_and_speed()),
         ("scripted_force_armor", scripted_armour()),
         (
             "block_and_crouch_leave_force_regen_unchanged",

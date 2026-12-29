@@ -899,6 +899,7 @@ fn lasting_ability_and_skill_amounts_saturate_without_overflow() {
             by: 0,
             id: 0,
             third: 0,
+            subtype: Default::default(),
         };
         fighter
             .effects

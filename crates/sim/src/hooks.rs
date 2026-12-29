@@ -839,6 +839,7 @@ pub fn put_status(
         id,
         at: now,
         third: 0,
+        subtype: Default::default(),
     };
     effects::add(fighter, lasting, now);
 }

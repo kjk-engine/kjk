@@ -307,7 +307,10 @@ fn sound(
     for entity in &current.entities {
         if let Some(missile) = entity.missile.filter(|m| m.lob.is_some()) {
             let at = Vec3::from_array(missile.at(current.time_ms));
-            loops.0.push(Hold::at(FUSE_LOOP.to_string(), at));
+            loops.0.push(Hold {
+                who: Some(u64::from(entity.id.0)),
+                ..Hold::at(FUSE_LOOP.to_string(), at)
+            });
         }
     }
     // Borrowed, not copied: a fighter is large, and every entity is looked
@@ -329,13 +332,19 @@ fn sound(
         ];
         for (until, name) in running {
             if until > now && !(talking && name == "speedloop.wav") {
-                loops.0.push(Hold::at(ja(name), at));
+                loops.0.push(Hold {
+                    who: Some(u64::from(entity.id.0)),
+                    ..Hold::at(ja(name), at)
+                });
             }
         }
         if let Some(shield) = f.pack.shield.filter(|s| s.until > now)
             && let ItemSound::Shield([_, hum, _]) = item_sound(shield.row)
         {
-            loops.0.push(Hold::at(kotor(hum), at));
+            loops.0.push(Hold {
+                who: Some(u64::from(entity.id.0)),
+                ..Hold::at(kotor(hum), at)
+            });
         }
     }
 }

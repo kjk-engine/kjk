@@ -2,9 +2,14 @@
 //!
 //! - The view of the shots asks for sounds that play once ([`ShipSounds`]). The engines come from
 //!   the state of each craft, and so do the parts that begin to work or break.
-//! - A sound comes from the player's own ship or from outside of it (`audio::Way`). The setting
+//! - A sound comes from the player's own ship or from outside of it (`audio::HullWay`). The setting
 //!   `sound.space` ([`SpaceSound`]) and the place of the camera say how much is left of both
-//!   ([`passages`]). The walls of a cabin take the high notes away.
+//!   ([`passages`]). The hull around a cabin takes the high notes away.
+//! - The mixer treats these sounds as all others (`sound::mix`). On the ground a wall muffles them,
+//!   they come round it through a doorway, and the room has its echo. A sound that comes through a
+//!   hull meets no walls of the area, because the area is then a room inside of the ship.
+//! - Open space has no echo, and a room that kjk builds inside of a ship has a short one
+//!   ([`room_of`]).
 //! - Something that comes closer sounds higher, and something that goes away sounds lower
 //!   ([`shift`]). In space sounds go up to 10 km far.
 //! - A record names a sound file of the game, or one of the engines that kjk makes itself
@@ -17,7 +22,7 @@ pub mod probes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use audio::{Channel, Clip, Falloff, Passage, Way};
+use audio::{Channel, Clip, Falloff, HullWay, Passage};
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use sim::craft::{Contact, CraftBody, CraftState, FittedPart, vehicle_buttons};
@@ -104,7 +109,7 @@ pub enum SpaceSound {
 
 impl SpaceSound {
     /// The name of the setting.
-    pub const KEY: &str = "sound.space";
+    pub const KEY: &str = ui::screens::options::SPACE_SOUND;
 
     /// The style with this value of the setting. A value that nobody knows is the default.
     pub fn named(value: &str) -> Self {
@@ -133,6 +138,20 @@ fn passages(style: SpaceSound, is_space: bool, in_cabin: bool) -> [Passage; 2] {
         SpaceSound::Vacuum if is_space => [THROUGH_THE_SHIP, SILENT],
         _ if in_cabin => [THROUGH_THE_SHIP, THROUGH_THE_HULL],
         _ => [Passage::OPEN, Passage::OPEN],
+    }
+}
+
+/// The kind of a room without a special echo (`audio::room::KINDS`).
+const PLAIN_ROOM: u8 = 0;
+
+/// The kind of room whose echo is heard (`audio::room::KINDS`), where the area itself says none.
+/// `is_inside` says whether the area is a room that kjk builds inside of a ship. An area of the games
+/// has its own echo, also when it is inside of a ship.
+fn room_of(is_inside: bool, is_open_space: bool) -> Option<u8> {
+    match (is_inside, is_open_space) {
+        (true, _) => Some(PLAIN_ROOM),
+        (false, true) => Some(audio::room::DRY),
+        (false, false) => None,
     }
 }
 
@@ -183,9 +202,11 @@ pub struct ShipSounds(pub Vec<ShipSound>);
 pub(crate) struct ShipMix {
     /// What is left of the sounds of the own ship and of those from outside.
     pub passages: [Passage; 2],
-    pub cues: Vec<(Cue, Way)>,
-    /// The engines, each with the name that its loop has as long as it plays.
-    pub loops: Vec<(String, Hold, Way)>,
+    pub cues: Vec<Cue>,
+    /// The engines. Each is known by its craft (`Hold::who`), however fast that is.
+    pub loops: Vec<Hold>,
+    /// The kind of room whose echo is heard, when the area does not say it.
+    pub room: Option<u8>,
 }
 
 impl Default for ShipMix {
@@ -194,6 +215,7 @@ impl Default for ShipMix {
             passages: [Passage::OPEN; 2],
             cues: Vec::new(),
             loops: Vec::new(),
+            room: None,
         }
     }
 }
@@ -204,10 +226,11 @@ impl ShipMix {
         let [own, outside] = self.passages.map(
             |passage| serde_json::json!({ "gain": passage.gain, "cutoff_hz": passage.cutoff_hz }),
         );
-        let engines = self.loops.iter().map(|(name, hold, way)| {
+        let engines = self.loops.iter().map(|hold| {
             serde_json::json!({
-                "name": name,
-                "way": format!("{way:?}"),
+                "name": hold.name,
+                "craft": hold.who,
+                "way": format!("{:?}", hold.hull),
                 "gain": hold.gain,
                 "rate": hold.rate,
             })
@@ -216,6 +239,7 @@ impl ShipMix {
             "style": style.name(),
             "own": own,
             "outside": outside,
+            "room": self.room.map(audio::room::name),
             "engines": engines.collect::<Vec<_>>(),
         })
     }
@@ -308,18 +332,18 @@ struct Ear {
 }
 
 impl Ear {
-    fn way(&self, craft: Option<SimId>) -> Way {
+    fn way(&self, craft: Option<SimId>) -> HullWay {
         match craft.is_some() && craft == self.ship {
-            true => Way::Own,
-            false => Way::Outside,
+            true => HullWay::Own,
+            false => HullWay::Outside,
         }
     }
 
     /// How loud a sound is at `at`, about as the mixer makes it. It is 0 when it comes a way that
     /// is silent.
-    fn loudness(&self, at: Vec3, near_m: f32, way: Way) -> f32 {
+    fn loudness(&self, at: Vec3, near_m: f32, way: HullWay) -> f32 {
         let [own, outside] = self.passages;
-        let left = if way == Way::Own { own } else { outside }.gain;
+        let left = if way == HullWay::Own { own } else { outside }.gain;
         let away = self.at.distance(at);
         let far = self.far_m();
         if away >= far {
@@ -368,7 +392,7 @@ struct Engine {
     near_m: f32,
     gain: f32,
     rate: f32,
-    way: Way,
+    way: HullWay,
 }
 
 fn craft_in(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {
@@ -513,7 +537,7 @@ pub(crate) fn play(
     ),
     (bank, mut added, mut forget): (Res<Mixing>, ResMut<Added>, ResMut<Forget>),
 ) {
-    mix.passages = [Passage::OPEN; 2];
+    (mix.passages, mix.room) = ([Passage::OPEN; 2], None);
     let (Some(presented), Some(swap), Some(crafts)) = (presented, swap, crafts) else {
         asked.0.clear();
         *view = View::default();
@@ -533,6 +557,8 @@ pub(crate) fn play(
     }
     let level = &swap.level;
     let flight = (own.as_ref()).and_then(|own| ship_inside::flight(own, level));
+    let is_inside = sim::is_inside(level.name());
+    mix.room = room_of(is_inside, level.is_open_space() && flight.is_none());
     if crafts.0.is_empty() && asked.0.is_empty() && view.waiting.is_empty() && flight.is_none() {
         view.crafts.clear();
         return;
@@ -549,7 +575,7 @@ pub(crate) fn play(
         view.is_space = level.is_open_space();
     }
     let in_cabin = flight.is_some()
-        || sim::is_inside(level.name())
+        || is_inside
         || (ship.is_some() && cockpit.is_some_and(|cockpit| cockpit.0 == ship));
     let passages = passages(*style, view.is_space, in_cabin);
     mix.passages = passages;
@@ -678,14 +704,14 @@ pub(crate) fn play(
         let Some(Some(name)) = view.clip(&engine.sound, &bank, &mut added) else {
             continue;
         };
-        let hold = Hold {
+        mix.loops.push(Hold {
+            who: Some(engine.craft.0.into()),
             falloff: ear.range(engine.near_m),
             gain: engine.gain,
             rate: f64::from(engine.rate),
+            hull: engine.way,
             ..Hold::at(name, engine.at / UNIT)
-        };
-        let key = format!("{}#{}", hold.name, engine.craft.0);
-        mix.loops.push((key, hold, engine.way));
+        });
     }
 
     let now_ms = view_ms(&presented.0);
@@ -699,14 +725,14 @@ pub(crate) fn play(
         view.ask(&sound.file, swap.resolver.as_ref());
         match view.clip(&sound.file, &bank, &mut added) {
             Some(Some(name)) => {
-                let cue = Cue {
+                mix.cues.push(Cue {
                     channel: Channel::Auto,
                     falloff: ear.range(near_m),
                     gain: ONCE_GAIN,
                     rate: f64::from(ear.shift(sound.at, sound.vel)),
+                    hull: way,
                     ..Cue::at(name, sound.at / UNIT, now_ms as f32)
-                };
-                mix.cues.push((cue, way));
+                });
             }
             Some(None) => {}
             None if (now_ms - since_ms).abs() < WAITS_MS => view.waiting.push((sound, since_ms)),
