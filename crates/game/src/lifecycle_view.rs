@@ -297,11 +297,12 @@ fn hold_scene(
     }
 }
 
-/// Behind the loading screen a new area's spawn waits a few frames after the
-/// one that takes the old area down. It does not wait for a first area, nor
-/// without a loading screen.
+/// `kjk sim probes --only "area left goes"`: behind the loading
+/// screen a new area's spawn waits a few frames after the one that takes the
+/// old area down. It does not wait for a first area, nor without a loading
+/// screen.
 #[cfg(feature = "probes")]
-fn area_left_goes_probe() -> Result<String, String> {
+pub fn area_left_probes() -> sim::probe::Checks {
     let waits_after = |areas: u32, covered: bool| {
         let mut scenes = scene::ActiveScenes::default();
         for _ in 0..areas {
@@ -323,12 +324,15 @@ fn area_left_goes_probe() -> Result<String, String> {
         waits_after(2, true),
         waits_after(2, false),
     );
-    sim::probe::check(
-        first == 0 && (3..10).contains(&next) && seen == 0,
-        format!(
-            "a first area waits {first} frames, the next one {next}, and one without a loading screen {seen}"
+    vec![(
+        "area_left_goes_before_the_new_one",
+        sim::probe::check(
+            first == 0 && (3..10).contains(&next) && seen == 0,
+            format!(
+                "a first area waits {first} frames, the next one {next}, and one without a loading screen {seen}"
+            ),
         ),
-    )
+    )]
 }
 
 /// `kjk sim probes --only "loading hold"`: when the world waits for the
@@ -402,7 +406,6 @@ pub fn picture_probes() -> sim::probe::Checks {
                 ),
             ),
         ),
-        ("area_left_goes_before_the_new_one", area_left_goes_probe()),
     ]
 }
 
