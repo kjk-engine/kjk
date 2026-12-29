@@ -195,8 +195,16 @@ The approved test `mod_manager_m5_models::files_that_ask_for_too_much_are_refuse
 
 ## Changes in files that this work does not own
 
-No approved test was removed, and no limit was made weaker. These changes are more than a new name or a new empty field:
+One approved test was replaced, and one limit in an approved test is higher than before. The design asks for both. Please look at these two:
 
+- `m4_regressions/waits.rs` had the test `a_rule_for_groups_is_refused`. It said that the rule for a group of players is reserved, so that a save with this rule is refused. The rule works now. The test `a_rule_without_a_meaning_is_refused` took its place. A save with the rule for groups is read, and a save with the unused number 3 is refused.
+- `suite/phase2b_bandwidth.rs`, `component_mount_limits_are_enforced_and_name_mods`: all mods of a profile together could store 512 bytes for each character that no player is sent. Now they can store 4,096 bytes, and each mod can count on 512 of them. The test also checks now that a mod within its own 512 bytes is not blamed.
+
+These changes in other approved tests are more than a new name or a new empty field:
+
+- `m4_regressions/campaign.rs`, `the_modules_left_are_in_a_save`: the area that the party left has a module of its own in the test now. A cell that is the area of a module takes this module out of the list, so the test would not find it otherwise.
+- `m4_regressions/places.rs`, `forgotten_places_are_found`: the test also looks for the places of ships.
+- `phase4_script_determinism.rs`: a script can only use the functions that its mod asks for in `mod.toml`. The tests ask for them now. The condition of a dialogue gets the numbers of two characters instead of one.
 - `suite/phase2a1_stages.rs` lists the new stages of vehicles, space and mods.
 - `suite/phase5_7_coop_ai_runtime.rs` builds an old snapshot out of a new one. It leaves out what the old one did not have.
 - `suite/phase4_net_mod_sync.rs` expects the protocol version 26.
