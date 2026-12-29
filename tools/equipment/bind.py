@@ -25,6 +25,8 @@ from __future__ import annotations
 import sys
 import time
 
+import one_thread  # noqa: F401  (before numpy)
+
 import numpy as np
 import scipy.sparse as sp
 

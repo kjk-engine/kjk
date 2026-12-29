@@ -10,6 +10,8 @@ import sys
 import time
 from functools import lru_cache
 
+import one_thread  # noqa: F401  (before numpy)
+
 import numpy as np
 
 import build
