@@ -161,7 +161,7 @@ Run these after you change the head, the rig or the sliders.
 | `muscles.py` | The movements of a smile and of a wrinkled nose, measured on scans. |
 | `face_measures.py` | Named distances and angles of a face, and the edges of the lips as a viewer sees them. |
 | `creator_mod.py` | Builds the whole mod of the character creator. |
-| `neck.py`, `neck_band.py` | The join of head and body, in shape and in the skin pictures. The lowest row of the head lies on the body's skin, and the throat bends smoothly from there up to the chin. |
+| `neck.py`, `neck_band.py` | The join of head and body, in shape and in the skin pictures. The lowest row of the head lies on the body's skin, and the throat bends smoothly from there up to the chin. The body's pictures are coarser than the head's, so the finest relief of the head fades out towards the join. |
 | `head_parts.py`, `build_head.py` | All meshes of a head, their weights, and the packed model with three detail levels. |
 | `finer.py` | More points on the chin, along the edge of the jaw and on the throat, wherever the outline would show corners. Only the packed skin has them. Hair, beards and sliders are still fitted to the points of the head model. |
 | `jaw_skin.py` | Chooses at most four bones for each point of the chin, the jaw and the neck, because the game allows no more. A point also counts how much its error differs from the errors of its neighbours. When each point chose alone, lines and small steps showed under the chin when the mouth opened. |

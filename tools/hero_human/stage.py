@@ -285,6 +285,9 @@ def _textures(gender: str, prefix: str, out: Path, look: dict, body: str) -> Non
         if (face / "face_open.png").is_file():
             # Nostrils, the bowl of the ear and the inside of the mouth hardly see any light.
             seen = np.asarray(Image.fromarray(grey(face / "face_open.png")).resize(rough.shape[::-1], Image.BILINEAR))
+            # The cavity of the lowest part of the neck comes from the body and already contains the shade there. A second shade would end in a line at the ring.
+            high = np.asarray(Image.fromarray(np.minimum(neck_band.places(gender)[0], neck_band.FULL)).resize(rough.shape[::-1], Image.BILINEAR))
+            seen = 1 - (1 - seen) * c.smoothstep(0.0, neck_band.FULL, high)
             cav = cav * seen * (0.25 + 0.75 * c.smoothstep(0.1, 0.6, seen))
             # The wet lining of the mouth takes a little light through the cheeks. Without any, only its grey shine would show.
             size = np.array(cav.shape)
