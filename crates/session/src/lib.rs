@@ -59,7 +59,8 @@ pub use doors::door_open_ms;
 pub use items::item_catalog;
 pub use library::{
     clear_static_libraries_cache, clip_names, clip_probes, dialog_animations, gather_probes,
-    health_regeneration, mod_power_shapes, regeneration, voice_resolution_probes,
+    health_regeneration, mod_power_shapes, regeneration, rounds_from_tables,
+    voice_resolution_probes,
 };
 pub use objects::{lock as lock_facts, module_data};
 use parallel::Recent;
