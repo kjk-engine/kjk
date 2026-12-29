@@ -370,7 +370,10 @@ says how they work together with rooms, walls and doorways.
   in a frame. Ships with the same engine start at different places in its clip.
 - **Cost**. At most 8 engines play at the same time, however many ships there are.
   The rays to them count for the limit of 8 updated sounds in a frame. The hull
-  filter does no work while no hull is between the listener and the sound.
+  filter does no work while no hull is between the listener and the sound. For 8
+  engines on a PC with 4 cores, the mixer took 1.6% of one core in open space and
+  about 2.4% in a room with reverb. The hull filter made no difference that could
+  be measured.
 
 In a dump, `sound.ships` has the style, the two passages, the room type that the ship
 sets and the engines with their crafts. The engines are also in `sound.walls`. The probe
