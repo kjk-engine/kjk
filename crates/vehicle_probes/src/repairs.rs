@@ -310,6 +310,38 @@ fn station_repairs_all() -> Result<String, String> {
     )
 }
 
+/// A courier with as many hull points as a record can give it.
+const STRONGEST: &str = r#"
+schema = 1
+
+[[records]]
+record = "kjk.vehicles:vehicle/courier"
+[records.fields]
+hull_points = 2147483647
+"#;
+
+/// The workshop of a station repairs a ship with the most hull points of all. It never takes
+/// points away.
+fn station_repairs_the_strongest() -> Result<String, String> {
+    let drive = Drive::on_foot(BoxWorld::new(), changed(STRONGEST)?, true)?;
+    let mut voyage = Voyage::from_drive(drive, GAP_M, 0.0)?;
+    let ship = voyage.drive.craft;
+    let cell = voyage.drive.universe.cell_mut(CELL).ok_or("no cell")?;
+    cell.sim_mut().change_craft(ship, |craft| {
+        if let Some(systems) = &mut craft.systems {
+            systems.hull = i32::MAX - 1_000;
+        }
+    });
+    voyage.dock()?;
+    voyage.drive.run(Command::default(), 2.0);
+    let systems = (voyage.drive.universe.craft(ship)).and_then(|craft| craft.systems);
+    let hull = systems.ok_or("the ship is gone")?.hull;
+    check(
+        hull == i32::MAX,
+        format!("the ship lacked 1000 hull points, and 2 s after docking it has {hull}"),
+    )
+}
+
 /// A creature that is good at a turret: a Dexterity modifier of 4 and 6 ranks in
 /// Awareness.
 fn gunner() -> ObjectData {
@@ -525,6 +557,10 @@ pub fn probes() -> Checks {
         ),
         ("somebody inside repairs the ship", repairs_from_inside()),
         ("a station repairs everything", station_repairs_all()),
+        (
+            "a station repairs the strongest ship",
+            station_repairs_the_strongest(),
+        ),
         ("a loaded game repairs the same way", goes_on()),
     ]
 }
