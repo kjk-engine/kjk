@@ -984,7 +984,7 @@ fn redo_built(
     let respawn = before != fresh.spawned();
     if respawn && pruned {
         warn!(
-            "built: the area cannot be spawned again, as its textures were let go of, so its built materials are kept as they were"
+            "built: the built materials are kept as they were, because the area's textures left main memory after they reached the graphics card. Load the area again to see the change, or make it in kjk Studio, which keeps the textures"
         );
         return;
     }

@@ -122,8 +122,9 @@ fn same_scene(scene: &LoadedScene, token: &Weak<crate::light_probes::AreaProbes>
 }
 
 /// Why a scene cannot be spawned again (`ActiveScenes::respawn_primary`).
-const NO_SPAWN: &str =
-    "no area is loaded, or its textures were let go of after they reached the graphics card";
+const NO_SPAWN: &str = "no area is loaded, or its textures left main memory after they reached \
+     the graphics card. Load the area again to see the change, or make it in kjk Studio, which \
+     keeps the textures";
 
 /// How many outcomes `Redos` keeps.
 const KEPT: usize = 20;
