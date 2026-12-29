@@ -402,6 +402,18 @@ fn settle(folder: &Path) -> Result<(), DatabaseError> {
     Ok(())
 }
 
+/// Whether this process gets `term`. Only one process can make the file of a term. The process
+/// with a later term removes the file, so somebody who comes too late could make it once more.
+/// The term has passed then, and nobody gets it.
+fn take(folder: &Path, term: u64) -> Result<bool, DatabaseError> {
+    let name = folder.join(format!("{term}.{CLAIM}"));
+    match std::fs::File::create_new(&name).and_then(|file| file.sync_all()) {
+        Ok(()) => Ok(list(folder)?.term == term),
+        Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(why) => Err(failed(&name, why)),
+    }
+}
+
 fn list(folder: &Path) -> Result<Listed, DatabaseError> {
     let mut listed = Listed::default();
     let mut raw_states = Vec::new();
@@ -604,12 +616,8 @@ impl Database for Files {
         std::fs::create_dir_all(&at).map_err(|why| failed(&at, why))?;
         let term = loop {
             let term = list(&at)?.term + 1;
-            let name = at.join(format!("{term}.{CLAIM}"));
-            // Only one process can make the file, so only one gets the term.
-            match std::fs::File::create_new(&name).and_then(|file| file.sync_all()) {
-                Ok(()) => break term,
-                Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(why) => return Err(failed(&name, why)),
+            if take(&at, term)? {
+                break term;
             }
         };
         settle(&at)?;
@@ -822,6 +830,8 @@ pub mod probes {
         assert!(!folder.join("1.claim").exists());
         assert!(!folder.join("2.claim").exists());
         assert!(folder.join("3.claim").exists());
+        // A process that looked at the folder before the two came asks for the term 2 only now.
+        assert_eq!(take(&folder, 2), Ok(false));
 
         // Stalled term-1 writer must still be fenced even though 2.claim was removed.
         let late_t1 = head_commit(1, claim1.number + 2, claim1.term, b"late-t1");
