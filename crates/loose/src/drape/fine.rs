@@ -33,6 +33,10 @@ const DEEP: [f32; 2] = [0.02, 0.045];
 /// cloth.
 const SURE: [f32; 2] = [0.045, 0.07];
 
+/// The same depths for a boot. Each point looks for the skin of the boot next to it, so the way
+/// out is right as far as the middle of the boot.
+const FIRM: [f32; 2] = [0.035, 0.055];
+
 /// A push shorter than this moves only the one point that needs it, in metres.
 const LEAST: f32 = 0.0003;
 
@@ -931,7 +935,7 @@ impl Drape {
             // The points of the flock count only this close to the skin.
             let size = pattern.flock_size[s] + pattern.sample_room[s][0] + BENT;
             let guide = usize::from(cut.samples[s].guide);
-            // The last one is the other part of a bent leg.
+            // The last one is the other part of a bent leg or trunk.
             let surfaces: [Option<Surface>; LIMBS + 1] = std::array::from_fn(|part| {
                 let (k, height, normal) = if part == LIMBS {
                     if !cut.skirt[guide] {
@@ -974,6 +978,8 @@ impl Drape {
                     && surface.normal.dot(outer) > 0.3
                 {
                     SURE
+                } else if pattern.skin_firm[k] {
+                    FIRM
                 } else {
                     DEEP
                 };
@@ -1319,7 +1325,7 @@ impl Drape {
         self.seeds[s][limb] == NONE || self.room[main][limb].gap > far + self.slack[s] + MOVES
     }
 
-    /// As `surface`, for the second part of a bent leg that touches a skirt.
+    /// As `surface`, for the second part of a bent leg or trunk that touches a skirt.
     fn other_part(
         &self,
         pattern: &Pattern,
