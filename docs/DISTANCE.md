@@ -98,6 +98,8 @@ A far view has at most 40,000 triangles, and at most 20,000 in one view: 10,000 
 
 `triangles` in `[land]` is the most that the land has, all the way round (23,000 without it). The land is worked out in full, with about a million triangles. Its slopes and colours go into a picture that the shader reads. The mesh keeps only the triangles that its outline on the screen needs, and none where no player can look, even from the top of the highest Force Jump. The log says by how many pixels the outline strays. A landmark loses what shows less than half a pixel at its distance.
 
+The land is worked out on a thread of its own while the rest of the area loads. The finished land goes into the store, under `cache/far-land-v1`, and the next load reads it from there. The land is worked out again when the drawn rooms of the area change, or its file, the models and pictures that the file names, the wind, the first sun, or the code that shapes the land. The log says "Worked out" or "Read from the store".
+
 ## The code
 
 `crates/distance` holds the tools. `area` reads the level, `ground` finds the edge and what can be seen, `inspect` and `map` write the report, `places` chooses the places, and `check` runs the game and makes the sheets with `panorama`. `crates/kjk/src/distance_cli.rs` is the command, and `crates/kjk_studio/src/distance.rs` is the menu and its window.

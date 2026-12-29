@@ -280,17 +280,22 @@ fn threads() -> usize {
         .min(8)
 }
 
-/// What `one` gives for each of `count` places, worked out on all threads.
-fn each(count: usize, one: impl Fn(usize) -> f32 + Sync) -> Vec<f32> {
-    let mut all = vec![0.0; count];
+/// What `one` gives for each of `count` places, worked out on all threads,
+/// `share` places at a time.
+pub fn on_threads<T: Default + Send>(
+    count: usize,
+    share: usize,
+    one: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    let mut all: Vec<T> = std::iter::repeat_with(T::default).take(count).collect();
     {
-        let next = std::sync::Mutex::new(all.chunks_mut(COLUMNS * 4).enumerate());
+        let next = std::sync::Mutex::new(all.chunks_mut(share).enumerate());
         std::thread::scope(|scope| {
             for _ in 0..threads() {
                 scope.spawn(|| {
                     while let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) {
                         for (i, value) in part.iter_mut().enumerate() {
-                            *value = one(n * COLUMNS * 4 + i);
+                            *value = one(n * share + i);
                         }
                     }
                 });
@@ -298,6 +303,11 @@ fn each(count: usize, one: impl Fn(usize) -> f32 + Sync) -> Vec<f32> {
         });
     }
     all
+}
+
+/// What `one` gives for each of `count` places of the rings.
+fn each(count: usize, one: impl Fn(usize) -> f32 + Sync) -> Vec<f32> {
+    on_threads(count, COLUMNS * 4, one)
 }
 
 /// The land in full: a place for each column of each ring.

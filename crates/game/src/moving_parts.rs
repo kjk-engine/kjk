@@ -57,7 +57,7 @@ pub(crate) const SLOTS: u32 = MOST_PARTS * PART_SLOTS;
 
 /// A clock that jumps further than this between two frames, in seconds, was
 /// set anew. The parts then show no motion for that frame.
-const JUMP_S: f64 = 0.5;
+pub(crate) const JUMP_S: f64 = 0.5;
 
 pub const PART: MeshVertexAttribute =
     MeshVertexAttribute::new("MovingPart", 988_540_943, VertexFormat::Uint32);
@@ -66,6 +66,8 @@ pub const PART: MeshVertexAttribute =
 /// by their shader. A moving part laid out as a danglymesh would share its
 /// pipeline, and the first of the two would choose the shader of both.
 const PART_LOCATION: u32 = 10;
+/// The arms of a tree (`limb_sway`) have one of their own for the same reason.
+const LIMB_LOCATION: u32 = 11;
 
 /// `shared/<name>.toml`.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -507,6 +509,10 @@ impl Number {
         Some(Arc::new(Number(free.0 - 1)))
     }
 
+    pub(crate) fn index(&self) -> u32 {
+        self.0
+    }
+
     /// Gives every corner of `mesh` the part's number.
     pub fn insert(&self, mesh: &mut Mesh) {
         mesh.insert_attribute(PART, vec![self.0; mesh.count_vertices()]);
@@ -533,15 +539,20 @@ pub fn attributes(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
 ) -> Result<bool, SpecializedMeshPipelineError> {
-    if !layout.0.contains(PART) {
+    let (attribute, location) = if layout.0.contains(PART) {
+        (PART, PART_LOCATION)
+    } else if layout.0.contains(crate::limb_sway::LIMB) {
+        descriptor.vertex.shader_defs.push("LIMBS".into());
+        (crate::limb_sway::LIMB, LIMB_LOCATION)
+    } else {
         return Ok(false);
-    }
-    let own = layout.0.get_layout(&[PART.at_shader_location(PART_LOCATION)])?;
+    };
+    let own = layout.0.get_layout(&[attribute.at_shader_location(location)])?;
     if let Some(buffer) = descriptor.vertex.buffers.first_mut() {
         buffer.attributes.extend(own.attributes);
     }
     descriptor.vertex.shader_defs.extend([
-        ShaderDefVal::UInt("MOVING_PART".into(), PART_LOCATION),
+        ShaderDefVal::UInt("MOVING_PART".into(), location),
         ShaderDefVal::UInt("MOVING_FIRST".into(), MOVING_FIRST_SLOT),
     ]);
     Ok(true)
@@ -550,10 +561,34 @@ pub fn attributes(
 /// The parts' list as the graphics card reads it, up to the highest number
 /// in use.
 #[derive(Resource, Clone, Default)]
-struct Places {
+pub struct Places {
     bytes: Vec<u8>,
     /// Counts the changes.
     version: u64,
+}
+
+impl Places {
+    fn put(&mut self, number: &Number, slots: &[u8]) {
+        let at = number.0 as usize * slots.len();
+        if self.bytes.len() < at + slots.len() {
+            self.bytes.resize(at + slots.len(), 0);
+        }
+        if self.bytes[at..at + slots.len()] != *slots {
+            self.bytes[at..at + slots.len()].copy_from_slice(slots);
+            self.version += 1;
+        }
+    }
+
+    /// The turn of a tree's arm about `pivot`, now and in the frame before
+    /// (`limb_sway`), in the part's first two slots.
+    pub(crate) fn put_limb(&mut self, number: &Number, pivot: Vec3, now: Vec3, was: Vec3) {
+        let mut slots = [0; PART_SLOTS as usize * SLOT_BYTES];
+        let numbers = [now, was, pivot, pivot].into_iter().flat_map(|v| v.to_array());
+        for (to, value) in slots.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
+            *to = value.to_ne_bytes();
+        }
+        self.put(number, &slots);
+    }
 }
 
 /// The four slots of a part that stands at `now`, and at `was` in the frame
@@ -592,14 +627,8 @@ fn pose_all(
     }
     let places = &mut *places;
     for part in &parts {
-        let written = slots(part.moves.pose(now), part.moves.pose(was));
-        let at = part.number.0 as usize * written.len();
-        if places.bytes.len() < at + written.len() {
-            places.bytes.resize(at + written.len(), 0);
-        }
-        places.bytes[at..at + written.len()].copy_from_slice(&written);
+        places.put(&part.number, &slots(part.moves.pose(now), part.moves.pose(was)));
     }
-    places.version += 1;
 }
 
 fn extract(places: Extract<Option<Res<Places>>>, mut held: ResMut<Places>) {
@@ -631,7 +660,10 @@ pub struct MovingPartsPlugin;
 
 impl Plugin for MovingPartsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Places>().add_systems(PostUpdate, pose_all);
+        app.init_resource::<Places>()
+            .init_resource::<crate::limb_sway::LimbTurns>()
+            .add_systems(Update, crate::limb_sway::sway)
+            .add_systems(PostUpdate, pose_all);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .init_resource::<Places>()
