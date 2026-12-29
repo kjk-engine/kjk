@@ -576,6 +576,15 @@ that lie on the floor. They do not work on a character that a script or its own 
 a path, on objects, on shots, or on vehicles inside of the ship. A change of the ship's rate of
 turn alone is not felt either.
 
+#### Hits that people inside feel
+
+When a hit damages the hull of a ship, the view of everybody inside of it shakes for a third of a
+second. This is the same for a player who walks about in the room and for one who sits in a seat.
+It also happens in every other vehicle that has a hull. A hit that takes a tenth of the whole hull or
+more shakes the view the most, and a weak hit shakes it a quarter as much. A hit that a shield
+absorbs shakes nothing. The option "Combat camera shake" turns this
+off. The check is the group `hull shake` of `kjk sim probes`.
+
 ### An area as the inside of a ship
 
 The inside of a ship can also be an area of the game. The Ebon Hawk of KOTOR has the area

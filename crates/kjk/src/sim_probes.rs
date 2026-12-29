@@ -364,6 +364,7 @@ const GROUPS: &[Group] = &[
     ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
     ("day and night at ports", day_and_night),
     ("ship sounds", kjk_game::ship_sounds::probes::probes),
+    ("hull shake", kjk_game::hull_shake::probes::probes),
     ("space pictures", crate::space_pictures::probes::probes),
     ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
     ("joystick", kjk_game::joystick::probes),

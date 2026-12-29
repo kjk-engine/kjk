@@ -55,6 +55,7 @@ use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
 use crate::hardware_budget::{HardwareBudget, Slice};
+use crate::hull_shake::HullShake;
 use crate::left_scenes::Left;
 use crate::lifecycle_view::SceneCamera;
 use crate::made::Made;
@@ -2726,11 +2727,16 @@ type Family<'w, 's> = (
     Query<'w, 's, &'static Children>,
 );
 
-/// Real time, the player's screen as scripts set it, the camera shake of
-/// the player's own perfect block, and KOTOR's weapon sounds.
+/// Real time, the player's screen as scripts set it, the camera shakes of
+/// the player's own perfect block and of hits on the ship around the player,
+/// and KOTOR's weapon sounds.
 type Pace<'w> = (
     Res<'w, Time<Real>>,
-    (Option<Res<'w, OwnScreen>>, Option<Res<'w, ClashShake>>),
+    (
+        Option<Res<'w, OwnScreen>>,
+        Option<Res<'w, ClashShake>>,
+        Option<Res<'w, HullShake>>,
+    ),
     Option<Res<'w, WeaponSounds>>,
 );
 
@@ -2799,7 +2805,7 @@ pub(crate) fn draw(
         PrimaryScene,
         Option<Res<crate::scene::RenderOrigin>>,
     ),
-    (time, (screen, clash), kotor): Pace,
+    (time, (screen, clash, hull), kotor): Pace,
     mut view: ResMut<View>,
     (mut hitboxes, mut guns, (mut roots, mut heights, mut heads), mut eyes, mut own_remote): (
         ResMut<Hitboxes>,
@@ -3290,10 +3296,11 @@ pub(crate) fn draw(
         .as_deref()
         .map_or(crate::settings::DismemberMode::Full, |o| o.dismemberment);
     view.cast.ragdolls.own_player = view.me;
-    // A script's screen shake turns the camera, and so does the shake of
-    // the player's own perfect block (`blade_fx::ClashShake`). A script's
-    // shake runs on the world's clock, the perfect block's on the real one,
-    // so that the perfect block's slow motion does not stretch it.
+    // A script's screen shake turns the camera, and so do the shake of
+    // the player's own perfect block (`blade_fx::ClashShake`) and that of a
+    // hit on the ship around the player (`hull_shake`). A script's shake runs
+    // on the world's clock, the other two on the real one, so that the perfect
+    // block's slow motion does not stretch them.
     let roll = crate::view_rng::mix32_salted(ms.to_bits() as u32, 0x5ac3);
     let real_s = time.elapsed().as_secs_f64();
     let real_ms = real_s * 1000.0;
@@ -3304,6 +3311,7 @@ pub(crate) fn draw(
             clash.filter(|_| shake_on).and_then(|clash| clash.0),
             real_ms,
         ),
+        (hull.filter(|_| shake_on).and_then(|hull| hull.0), real_ms),
     ];
     let mut shaken = (shakes.into_iter()).fold([0.0; 2], |[pitch, yaw], (shake, now)| {
         let [p, y] = shake.map_or([0.0; 2], |shake| {
