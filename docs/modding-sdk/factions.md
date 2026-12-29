@@ -62,10 +62,16 @@ A rank has these fields.
 | `title` | The title that players see. |
 | `min_fame`, `max_infamy` | What a character needs for the rank. |
 
-Seven factions of KOTOR and TSL have records too. Their ids begin with `kjk.kotor:faction/`, and
-the names are `player`, `hostile_1`, `friendly_1`, `hostile_2`, `friendly_2`, `neutral` and
-`insane`. A mod can name them in `default_relations`. How they stand to each other is still decided by the game's table and by the
-scripts of the area.
+Every faction of KOTOR and TSL has a record too. Their ids begin with `kjk.kotor:faction/`, and
+the names are those of the rows of `repute.2da` in small letters.
+
+- Both games have `player`, `hostile_1`, `friendly_1`, `hostile_2`, `friendly_2`, `neutral`,
+  `insane`, `ptat_tuskan`, `glb_xor`, `surrender_1`, `surrender_2`, `predator`, `prey`, `trap`,
+  `endar_spire`, `rancor`, `gizka_1`, `gizka_2`, `czerka`, `zone_controller` and `sacrifice`.
+- Only TSL has members of `self_loathing`, `one_on_one` and `party_puppet`.
+
+A mod can name them in `default_relations`. How they stand to each other is still decided by the
+game's table and by the scripts of the area.
 
 `kjk mod check` names every faction and every rank that does not exist.
 
