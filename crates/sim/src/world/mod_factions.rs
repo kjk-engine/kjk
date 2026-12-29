@@ -1333,7 +1333,7 @@ impl Factions for Reader<'_> {
     }
 
     fn wanted(&self, of: Owner, faction: InternId) -> Option<u32> {
-        self.book().wanted(of, faction)
+        (self.book()).wanted(of, faction, |who| self.known_side(who))
     }
 
     fn group(&self, who: SimId) -> Option<u32> {
@@ -1412,7 +1412,7 @@ impl Factions for Here<'_> {
     }
 
     fn wanted(&self, of: Owner, faction: InternId) -> Option<u32> {
-        self.book().wanted(of, faction)
+        self.book().wanted(of, faction, self.side)
     }
 
     fn group(&self, who: SimId) -> Option<u32> {

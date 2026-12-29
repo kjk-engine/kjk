@@ -84,7 +84,7 @@ in a module it is `name_number` of the id. An owner is written as in `campaign.m
 | `relation_of(a, b)` | `regard(a, b)` | How one character or vehicle stands to another one. It is `itself`, `friend`, `neutral` or `enemy`. |
 | `may_hurt(a, b)` | `may_hurt(a, b)` | Whether an attack of `a` that is meant for `b` does damage. This is another question than `relation_of`. Anybody may hurt a wanted player in the territory of the faction, but a trader there is still `neutral`. |
 | `list_agreements(owner)` | `agreements(owner, skip, rows)` | The agreements in which an owner is a side. |
-| `read_wanted(owner, faction)` | `wanted(owner, faction)` | The bounty that a faction offers for somebody, or nothing. |
+| `read_wanted(owner, faction)` | `wanted(owner, faction)` | The bounty that a faction offers for somebody, or nothing. "Wanted characters" below says what a character gets whose group is wanted. |
 | `read_group(who)` | `group(who)` | The group of a player's character. |
 
 ## Changing
@@ -122,6 +122,20 @@ it to another owner with a trade, and removes the faction when the trade was acc
 
 The save keeps all of this. A ship that flies to another server takes the memberships, the
 reputation and the marks of the characters on board with it.
+
+### Wanted characters
+
+`set_wanted` marks a character, a vehicle, a group or a whole faction. The members of the faction
+that looks for them attack everybody whom the mark is for. For a group this is every player's
+character in the group, and for a faction it is every member. `read_wanted` answers for a character
+in the same way.
+
+- A character with a mark of its own gets the bounty of that mark.
+- A character without one gets the highest bounty among the marks of its group and its factions.
+- A character in disguise gets nothing, because the members of the faction do not know who it is.
+  They do not attack it either.
+
+For a group or a faction `read_wanted` gives only the mark of that group or faction.
 
 ### Characters in several areas
 

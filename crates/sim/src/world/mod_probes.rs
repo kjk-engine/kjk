@@ -70,6 +70,7 @@ pub fn probes() -> Checks {
         ("components in two areas", far_components()),
         ("a trade with a store that is away", store_away()),
         ("the money of a removed faction", removed_faction()),
+        ("whom a faction looks for", looked_for()),
         ("agreements between two areas", far_agreements()),
         ("a crate decides who fights whom", players_by_a_crate()),
         ("mods for one area", one_area()),
@@ -2938,6 +2939,77 @@ fn removed_faction() -> Result<String, String> {
             && heard == ["faction.created", "faction.removed", "faction.created"],
         format!(
             "The credits of the party and of the guild are {rich:?}, and {during:?} while three trades wait. With a new guild they are {anew:?}, and after the answers {end:?}. The mod heard {heard:?}."
+        ),
+    )
+}
+
+/// A faction looks for a whole group. The mod reads the same for a character as the members of
+/// the faction do: they attack exactly those with a bounty. The players are in two areas.
+fn looked_for() -> Result<String, String> {
+    const GROUP: u32 = 5;
+    let session = SessionRules {
+        reputation: Belonging::Character,
+        ..SessionRules::default()
+    };
+    let mut all = Areas::new(false, session, |_| ())?;
+    let players = all.players;
+    let wanted = |of, bounty| FactionRequest::Wanted {
+        of,
+        faction: WATCH,
+        bounty,
+    };
+    let group = |nth: usize, group| FactionRequest::Group {
+        who: players[nth],
+        group,
+    };
+    let disguise = |faction| FactionRequest::Disguise {
+        who: players[0],
+        faction,
+    };
+    let guards = all.creatures;
+    all.asks(guards.map(|who| FactionRequest::Join {
+        who,
+        faction: WATCH,
+        rank: 0,
+    }));
+    // The bounties of the group and of both players, and whom the guards of each area attack.
+    let look = |all: &mut Areas| {
+        all.does(move |cx| {
+            let factions = cx.factions()?;
+            let of = |owner| factions.wanted(owner, WATCH);
+            let [first, second] = players.map(|who| of(Owner::Holder(who)));
+            let attacked = [0, 1].map(|nth| {
+                let regard = factions.regard(guards[nth], players[nth]);
+                regard == Some(Regard::Enemy)
+            });
+            Ok(([of(Owner::Group(GROUP)), first, second], attacked))
+        })
+    };
+    let quiet = look(&mut all)?;
+    all.asks([
+        group(0, GROUP),
+        group(1, GROUP),
+        wanted(Owner::Group(GROUP), Some(300)),
+    ]);
+    let both = look(&mut all)?;
+    all.asks([wanted(Owner::Holder(players[0]), Some(100)), group(1, 0)]);
+    let own = look(&mut all)?;
+    all.asks([disguise(Some(WATCH))]);
+    let hidden = look(&mut all)?;
+    all.asks([disguise(None), wanted(Owner::Group(GROUP), None)]);
+    let alone = look(&mut all)?;
+    all.asks([wanted(Owner::Holder(players[0]), None)]);
+    let over = look(&mut all)?;
+    let mark = Some(300);
+    check(
+        quiet == ([None; 3], [false; 2])
+            && both == ([mark; 3], [true; 2])
+            && own == ([mark, Some(100), None], [true, false])
+            && hidden == ([mark, None, None], [false; 2])
+            && alone == ([None, Some(100), None], [true, false])
+            && over == quiet,
+        format!(
+            "The bounties of the group and of the two players, and whom the guards attack: {both:?} for the mark of the group. With an own mark, and the second player in no group: {own:?}. In disguise: {hidden:?}. With the own mark alone: {alone:?}. Without marks: {over:?}."
         ),
     )
 }

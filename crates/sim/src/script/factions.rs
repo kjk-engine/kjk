@@ -638,13 +638,42 @@ impl<'a> FactionBook<'a> {
             .collect()
     }
 
-    /// The bounty, when the faction looks for `of`.
-    pub fn wanted(&self, of: Owner, faction: InternId) -> Option<u32> {
+    /// The marks for which `faction` looks for a character, each with its owner and the bounty. The
+    /// mark can be on a group or a faction that the character belongs to. Whoever looks for a
+    /// disguised character does not know it, so it has none.
+    fn marks_on(&self, side: Side, faction: InternId) -> impl Iterator<Item = (Owner, u32)> {
+        let wanted = &self.ledger.wanted;
+        let is_known = !wanted.is_empty() && !self.ledger.disguises.contains_key(&side.id);
+        let marks = wanted
+            .iter()
+            .filter(move |((owner, by), _)| is_known && *by == faction && self.is_of(*owner, side));
+        marks.map(|((owner, _), bounty)| (*owner, *bounty))
+    }
+
+    /// The bounty, when the faction looks for `of`. A character has one exactly when a mark makes
+    /// the members of the faction attack it. Its own bounty counts before that of a group or a
+    /// faction that it belongs to, and the highest one of these counts. `side` gives the side of a
+    /// character. For one without a side only its own mark is known.
+    pub fn wanted(
+        &self,
+        of: Owner,
+        faction: InternId,
+        side: impl Fn(SimId) -> Option<Side>,
+    ) -> Option<u32> {
         let of = match of {
             Owner::Character(who) => Owner::Holder(who.entity()?),
             of => of,
         };
-        self.ledger.wanted.get(&(of, faction)).copied()
+        let side = match of {
+            Owner::Holder(who) => side(who),
+            _ => None,
+        };
+        let Some(side) = side else {
+            return self.ledger.wanted.get(&(of, faction)).copied();
+        };
+        let marks = self.marks_on(side, faction);
+        let best = marks.max_by_key(|(owner, bounty)| (*owner == of, *bounty));
+        best.map(|(_, bounty)| bounty)
     }
 
     /// The factions that a character is a member of.
@@ -781,14 +810,8 @@ impl<'a> FactionBook<'a> {
                 agreements.push(own);
             }
         }
-        // Whoever looks for a disguised character does not know it.
-        let looks_for = |side: Side, faction: InternId| {
-            !self.ledger.wanted.is_empty()
-                && !self.ledger.disguises.contains_key(&side.id)
-                && (self.ledger.wanted)
-                    .keys()
-                    .any(|(owner, by)| *by == faction && is_on(*owner, side))
-        };
+        let looks_for =
+            |side: Side, faction: InternId| self.marks_on(side, faction).next().is_some();
         let of = |side: Side| {
             let id = side.id;
             let disguise = self.ledger.disguises.get(&id).map(|faction| Membership {
