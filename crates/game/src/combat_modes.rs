@@ -1114,7 +1114,9 @@ const LIKE_JA_OWN: [(&str, &str); 14] = [
     ("pad_target_next", "LB+RightTrigger2"),
     ("bar_use", "LB+RightTrigger"),
     ("queue_clear", "East:Hold"),
-    ("swap_weapons", "RightThumb:Hold"),
+    // With LB, View's tap: its long hold there is Switch combat mode, and
+    // Co-op ready has the tap while a ready check waits.
+    ("swap_weapons", "LB+Select"),
     // Use's button acts on the target as it does.
     ("target_use", crate::settings::UNBOUND),
 ];

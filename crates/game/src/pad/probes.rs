@@ -4679,6 +4679,70 @@ fn classic_shows_what_acts() -> Result<String, String> {
             "Map held on A: a click does {clicked:?}, a hold {held:?}"
         ));
     }
+    // Action Style's weapon sets on LB with View: a tap, however slow, before the
+    // long hold there, which is Switch combat mode's alone; and Co-op ready's
+    // while a ready check waits.
+    if let Some(at) = set
+        .presets
+        .iter()
+        .position(|preset| preset.title == "Action Style")
+    {
+        let mut style = settings.clone();
+        style.apply(
+            ui::screens::key_mapping::PAD_PRESET,
+            &ui::screens::key_mapping::set_preset_name(at + 1),
+        );
+        let does = |ms: f32, ready: bool| {
+            let (mut world, pad) = PadWorld::sampling();
+            world
+                .0
+                .insert_resource(Asked {
+                    ready,
+                    ..Asked::default()
+                })
+                .insert_resource(style.pads())
+                .insert_resource(style.mod_pads(&inputs.0))
+                .insert_resource(style.mod_keys(&inputs.0))
+                .insert_resource(CombatModeIds(ids.0.clone()))
+                .insert_resource(ActiveCombatModes(vec![MODE.into()]))
+                .insert_resource(ActiveModeCapabilities::of(&[spec], &[0], &ids));
+            let mut seen = [0; 3];
+            let mut note = |world: &PadWorld| {
+                let own = world.0.world().resource::<ModActions>();
+                let swaps =
+                    (own.pressed.iter()).filter(|at| entries[**at].input_id == "swap_weapons");
+                seen[0] += swaps.count();
+                seen[1] += usize::from(world.actions().pressed(Action::SwitchCombatMode));
+                seen[2] += usize::from(world.actions().pressed(Action::Ready));
+            };
+            world.button(pad, GamepadButton::LeftTrigger, true);
+            world.button(pad, GamepadButton::Select, true);
+            note(&world);
+            for _ in 0..8 {
+                world.wait(ms / 8.0);
+                note(&world);
+            }
+            world.button(pad, GamepadButton::Select, false);
+            note(&world);
+            world.wait(16.0);
+            note(&world);
+            seen
+        };
+        let done = [
+            does(click, false),
+            does(hold + 60.0, false),
+            does(MODE_HOLD_MS + 100.0, false),
+            does(click, true),
+        ];
+        tried += 4;
+        if done != [[1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]] {
+            wrong.push(format!(
+                "LB+View in Action Style, tapped, slowly, held and tapped in a ready check: swaps, mode, ready {done:?}"
+            ));
+        }
+    } else {
+        wrong.push("no Action Style".into());
+    }
     // One of the mode's own held beside the game's click: KOTOR 2's weapon
     // sets put on the right stick's click, where First person is.
     let on_stick = (GamepadButton::RightThumb, "swap_weapons", Action::View);
@@ -5199,10 +5263,10 @@ fn classic_shows_what_acts() -> Result<String, String> {
             }
         }
     }
-    // Switch combat mode takes its whole second, beside Co-op ready's click.
+    // Switch combat mode takes its whole second, beside Switch weapons' tap.
     for (ms, want) in [
-        (HOLD_MS + 60.0, "ready"),
-        (MODE_HOLD_MS - 150.0, "ready"),
+        (HOLD_MS + 60.0, "swap_weapons"),
+        (MODE_HOLD_MS - 150.0, "swap_weapons"),
         (MODE_HOLD_MS + 150.0, "switch_combat_mode"),
     ] {
         tried += 1;
