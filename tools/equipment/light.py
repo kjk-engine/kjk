@@ -434,6 +434,8 @@ def make(name: str) -> dict:
         out.update({f"of{i}": a, f"f{i}": b, f"uv{i}": c})
     low = rims_up(m, levels[2], deeper[out["of2"]])
     out["low2"] = off_skin(name[-1], v, n, weight, bones, levels[2], low, near)
+    if "worth" not in m:
+        out["low2"] = below_all(name[-1], m, placed, n, weight, bones, levels[2], out["low2"])
     # The smallest mesh is shaded by its own form. The points at the edge of a plate look sideways in the fine form, and without the walls
     # this would darken whole plates.
     ids, same = np.unique(out["of2"], return_inverse=True)
@@ -821,7 +823,9 @@ def stay_inside(side: str, m, v, n, weight, bones: list, level, layer: int = -1,
     x, way = v[ids], n[ids]
     a, on_it = g[part == layer], [k for k in np.unique(part) if k != layer]
     if layer >= 0 and len(a):
-        on_it = [k for k in on_it if lies_above(x, way, a, g[part == k], back, far)]
+        # Only the outside tells this. The inner side of a boot looks at the foot, and from there the sole lies behind it.
+        outside = g[(part == layer) & ~is_inner(m, of, f) & (walls(m, of, f) == 0)]
+        on_it = [k for k in on_it if lies_above(x, way, outside, g[part == k], back, far)]
     b = g[np.isin(part, on_it)]                                               # the triangles of the suit are in `a`, and those of the parts on it in `b`
     if not len(a) or not len(b):
         return v
@@ -920,6 +924,16 @@ def all_inside(name: str, m, names, v, n, weight, bones: list, levels) -> np.nda
         return stay_inside(name[-1], m, v, n, weight, bones, levels[1])
     finally:
         nb.set_num_threads(before)
+
+
+def below_all(side: str, m, v, n, weight, bones: list, level, low) -> np.ndarray:
+    """The sink `low` of the smallest mesh, with `stay_inside` for its suit. Its triangles are up to 7 cm long, and the foot in a boot came out
+    at the edge of the sole when the toes bend."""
+    of = level[0]
+    sunk = v.copy()
+    sunk[of] -= n[of] * low[:, None]
+    deeper = stay_inside(side, m, sunk, n, weight, bones, level)
+    return low + ((sunk[of] - deeper[of]) * n[of]).sum(1)
 
 
 def reach(mesh, q, way, far: float = 0.012):
