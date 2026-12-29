@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
@@ -39,17 +39,20 @@ impl Ledger {
             .map_err(|why| format!("the folder {}: {why}", folder.display()))?;
         let path = folder.join(format!("ledger-{nth}.txt"));
         let named = |why: std::io::Error| format!("the ledger {}: {why}", path.display());
-        let mut known = BTreeMap::new();
-        for (number, line) in lines(&path)? {
-            known.insert(number, line);
-        }
-        let file = OpenOptions::new().create(true).append(true).open(&path);
-        let file = file.map_err(named)?;
+        let (lines, end) = lines(&path)?;
+        let known: BTreeMap<u64, String> = lines.into_iter().collect();
+        let file = (OpenOptions::new().create(true).truncate(false))
+            .write(true)
+            .open(&path);
+        let book = Book {
+            file: file.map_err(named)?,
+            end,
+        };
         let (asks, asked) = channel();
         let (says, answers) = channel();
         std::thread::Builder::new()
             .name("ledger".to_string())
-            .spawn(move || writes(file, known, &asked, &says))
+            .spawn(move || writes(book, known, &asked, &says))
             .map_err(named)?;
         Ok(Self {
             asks,
@@ -80,11 +83,32 @@ impl TradeApprover for Ledger {
     }
 }
 
+/// The file of a ledger.
+struct Book {
+    file: File,
+    /// Where the last whole line ends, in bytes.
+    end: u64,
+}
+
+impl Book {
+    /// Writes a line to the disk. A crash or a full disk can leave a part of an earlier line behind
+    /// the last whole one. That part goes away first, because the new line would else become the
+    /// rest of it.
+    fn write(&mut self, line: &str) -> std::io::Result<()> {
+        self.file.set_len(self.end)?;
+        self.file.seek(SeekFrom::Start(self.end))?;
+        self.file.write_all(line.as_bytes())?;
+        self.file.sync_data()?;
+        self.end += line.len() as u64;
+        Ok(())
+    }
+}
+
 /// Writes each trade to the disk before it says yes. After a crash the game loads its last save
 /// and asks about some trades a second time. They are in the ledger already, so they get the same
 /// answer and no second line.
 fn writes(
-    mut file: File,
+    mut book: Book,
     mut known: BTreeMap<u64, String>,
     asked: &Receiver<(u64, String)>,
     says: &Sender<(u64, Approval)>,
@@ -93,8 +117,7 @@ fn writes(
         let answer = if known.get(&number) == Some(&line) {
             Approval::Yes
         } else {
-            let written = writeln!(file, "{number}\t{line}").and_then(|()| file.sync_data());
-            match written {
+            match book.write(&format!("{number}\t{line}\n")) {
                 Ok(()) => {
                     known.insert(number, line);
                     Approval::Yes
@@ -137,22 +160,22 @@ fn line_of(trade: &Trade) -> String {
     line
 }
 
-/// The lines of a ledger, each with the number of its trade. A line that a crash cut off does not
-/// count, because nobody got an answer for it.
-fn lines(path: &Path) -> Result<Vec<(u64, String)>, String> {
-    let text = match std::fs::read_to_string(path) {
+/// The lines of a ledger, each with the number of its trade, and where the last whole line ends. A
+/// line that a crash cut off does not count, because nobody got an answer for it.
+fn lines(path: &Path) -> Result<(Vec<(u64, String)>, u64), String> {
+    let text = match std::fs::read(path) {
         Ok(text) => text,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
         Err(why) => return Err(format!("the ledger {}: {why}", path.display())),
     };
-    let whole = text
-        .split_inclusive('\n')
-        .filter_map(|line| line.strip_suffix('\n'));
-    let whole = whole.filter_map(|line| {
+    let end = text.iter().rposition(|byte| *byte == b'\n');
+    let end = end.map_or(0, |last| last + 1);
+    let whole = String::from_utf8_lossy(&text[..end]);
+    let whole = whole.lines().filter_map(|line| {
         let (number, line) = line.split_once('\t')?;
         Some((number.parse().ok()?, line.to_string()))
     });
-    Ok(whole.collect())
+    Ok((whole.collect(), end as u64))
 }
 
 /// What each owner got and gave in all ledgers of `folder`, for each kind of money and item, and
@@ -165,7 +188,7 @@ pub fn purses(folder: &Path) -> Result<(usize, BTreeMap<(String, String), i64>),
     }
     let (mut trades, mut purses) = (0, BTreeMap::new());
     for file in files {
-        for (_, line) in lines(&file)? {
+        for (_, line) in lines(&file)?.0 {
             trades += 1;
             for leg in line.split('\t') {
                 let parts: Vec<&str> = leg.split(' ').collect();

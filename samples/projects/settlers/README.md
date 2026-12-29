@@ -56,7 +56,8 @@ cargo run --release -p settlers_host --features checks --example settle
 It starts the directory and both universes, and three players connect. Everybody gets the first
 credits and pays the tax. Two of them fly the ferry to the other universe, where the pilot buys an
 engine and has too few credits for a second one. The third one calls a speeder and sits down in it.
-Then all processes are killed and start again. Everybody comes back, and the pilot pays the tax a
+Then all processes are killed, and both ledgers get half a line at their end, as after a crash in the
+middle of a write. The processes start again. Everybody comes back, and the pilot pays the tax a
 second time. At the end the ledgers have eight trades with the right credits. On Linux and macOS all
 recordings then give the same result again. On Windows the check kills the servers at the end, so
 they cannot write their last recording and nothing is replayed.
