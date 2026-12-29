@@ -149,6 +149,10 @@ cargo run --release -p kjk_server --features probes --example proof
 cargo run --release -p vehicle_probes --features mods --example projects
 cargo build --release -p settlers_host --features checks
 cargo run --release -p settlers_host --features checks --example settle
+
+# The examples in the documents for people who make mods. It needs the target
+# wasm32-unknown-unknown, because it also builds the examples in Rust.
+cargo run --release -p vehicle_probes --features mods --example guide
 ```
 
 The checks of mods need the modules of the samples first. The step "Events, services, campaigns and vehicles of mods" of `.github/workflows/wasm-determinism.yml` has the commands that build them and that run the examples `interop` and `mods`.

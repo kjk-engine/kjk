@@ -15,8 +15,10 @@ collision_odyssey.workspace = true
 combat_builtin = { workspace = true, features = ["combat-action"] }
 content_catalog.workspace = true
 fmt_odyssey.workspace = true
+level_data = { workspace = true, optional = true }
 mod_abi = { workspace = true, optional = true }
 net = { workspace = true, features = ["probes"] }
+odyssey_mdl = { workspace = true, optional = true }
 record.workspace = true
 rules.workspace = true
 script_ncs.workspace = true
@@ -29,6 +31,8 @@ space_api.workspace = true
 space_builtin.workspace = true
 space_kotor.workspace = true
 studio_core.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"], optional = true }
+ui = { workspace = true, optional = true }
 universe_host = { workspace = true, features = ["probes"] }
 vehicle_api.workspace = true
 faction_builtin.workspace = true
@@ -41,8 +45,20 @@ vfs.workspace = true
 sim_probes.workspace = true
 
 [features]
-# The checks of vehicles that the WASM modules of mods drive (`mods`).
-mods = ["dep:mod_abi", "dep:session"]
+# The checks of vehicles that the WASM modules of mods drive (`mods`), of the sample projects
+# (`projects`) and of the examples in the modding guide (`guide`).
+mods = [
+    "dep:level_data",
+    "dep:mod_abi",
+    "dep:odyssey_mdl",
+    "dep:session",
+    "dep:toml_edit",
+    "dep:ui",
+]
+
+[[example]]
+name = "guide"
+required-features = ["mods"]
 
 [[example]]
 name = "mods"
