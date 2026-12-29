@@ -964,7 +964,7 @@ fn navigate_kotor_hud(
     mut ui: Option<ResMut<Ui>>,
     (presented, own_seat): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
     mod_inputs: Option<Res<ActiveModInputs>>,
-    (mut outgoing, mut acted, mut targeted, mut actions): (
+    (outgoing, mut acted, mut targeted, mut actions): (
         Option<ResMut<Outgoing>>,
         Option<ResMut<Acted>>,
         Option<ResMut<Targeted>>,
