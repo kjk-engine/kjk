@@ -2638,7 +2638,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     contact_vis = mix(0.5, 1.0, contact_vis);
 }
 @if(HAS_PAINT_COAT) {
-    colour = skin_calm(colour + base.rgb * skin_from_teeth(base.rgb, pbr.cavity));
+    colour = skin_calm(colour + base.rgb * skin_from_teeth(base.rgb, pbr.cavity, select(1.0, skin_thin / max(maps.tone.w, 1e-3), maps.tone.w > 0.0)));
 }
     var debug_diff_lin = decode_22(colour) * diffuse_scale;
     var debug_spec_lin = vec3<f32>(0.0);
