@@ -1550,6 +1550,12 @@ fn forgive_probe() -> Result<String, String> {
     )
 }
 
+/// Why a probe finds no graphics card here, or none when there is one.
+#[cfg(feature = "probes")]
+pub fn no_card() -> Option<String> {
+    ProbeDevice::open(None).err()
+}
+
 /// A graphics device for the probes, with the errors it did not catch.
 #[cfg(feature = "probes")]
 pub(crate) struct ProbeDevice {

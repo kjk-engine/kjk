@@ -25,9 +25,17 @@ use kjk_game::sky_now::{Sun, Suns};
 
 use crate::{SHADERS, SKY_TABLE, SKY_TABLE_SIZE};
 
-const THROUGH_SIZE: UVec2 = UVec2::new(256, 64);
+pub(crate) const THROUGH_SIZE: UVec2 = UVec2::new(256, 64);
 const BOUNCED_SIZE: UVec2 = UVec2::new(32, 32);
 const WORKGROUP: u32 = 8;
+#[cfg(not(feature = "probes"))]
+const TABLE_USES: TextureUsages =
+    TextureUsages::STORAGE_BINDING.union(TextureUsages::TEXTURE_BINDING);
+/// The probes read a table back.
+#[cfg(feature = "probes")]
+const TABLE_USES: TextureUsages = TextureUsages::STORAGE_BINDING
+    .union(TextureUsages::TEXTURE_BINDING)
+    .union(TextureUsages::COPY_SRC);
 
 /// The numbers the tables are made from (`Air` in `sky_air.wesl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -198,6 +206,13 @@ impl Made {
     pub(crate) fn holds(&self, wanted: &Wanted, image: &GpuImage) -> bool {
         wanted.0.is_some() && self.held == wanted.0.map(|air| (air, image.texture_view.id()))
     }
+
+    /// The first table, once the tables are made.
+    #[cfg(feature = "probes")]
+    pub(crate) fn through(&self) -> Option<&TextureView> {
+        self.held.as_ref()?;
+        self.tools.as_ref().map(|tools| &tools.through)
+    }
 }
 
 fn tools(device: &RenderDevice, cache: &PipelineCache) -> Tools {
@@ -235,7 +250,7 @@ fn tools(device: &RenderDevice, cache: &PipelineCache) -> Tools {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba16Float,
-                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                usage: TABLE_USES,
                 view_formats: &[],
             })
             .create_view(&TextureViewDescriptor::default())

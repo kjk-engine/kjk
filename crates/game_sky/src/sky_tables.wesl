@@ -44,7 +44,11 @@ fn through(@builtin(global_invocation_id) id: vec3<u32>) {
         let radius = sqrt(at.x * at.x + t * t + 2.0 * at.x * t * at.y);
         lost += medium_at(air, radius - air.planet.x).lost;
     }
-    textureStore(out_tex, id.xy, vec4<f32>(exp(-lost * reach / f32(steps)), 1.0));
+    // The first row lies on the ground, where a card's rounding decides whether
+    // the ray ends at once. It says that no light is lost, which is not the
+    // physical value, because the sky files are tuned on it.
+    let kept = select(exp(-lost * reach / f32(steps)), vec3<f32>(1.0), id.y == 0u);
+    textureStore(out_tex, id.xy, vec4<f32>(kept, 1.0));
 }
 
 @if(SKY_BOUNCED)
