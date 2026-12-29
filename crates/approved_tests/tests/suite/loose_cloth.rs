@@ -1055,3 +1055,89 @@ fn a_band_rides_on_its_ponytail_in_one_piece() {
         "the band moves {moved} and the tip {tip}"
     );
 }
+
+/// A ponytail that hangs beside the lower edge of a neck sways as calmly at
+/// every height of that edge. A strand point just below the edge once took the
+/// neck for farther away than it was. The neck then threw the ponytail out
+/// again and again.
+#[test]
+fn a_ponytail_at_the_edge_of_the_neck_sways_calmly() {
+    use glam::Vec3;
+    use loose::Frame;
+    const NECK: f32 = 0.05;
+    const RING: u32 = 8;
+    let around = |k: u32, count: u32| (k as f32 / count as f32 * std::f32::consts::TAU).sin_cos();
+    // A ponytail 3 cm thick and 20 cm long that hangs close behind the neck.
+    let mut tail = loose::Lock {
+        node: 0,
+        positions: Vec::new(),
+        normals: Vec::new(),
+        triangles: Vec::new(),
+        freedom: Vec::new(),
+        solid: true,
+        bundle: 0.008,
+    };
+    for row in 0..=20u32 {
+        for k in 0..RING {
+            let (y, x) = around(k, RING);
+            let level = Vec3::new(x, y, 0.0);
+            let middle = Vec3::new(0.0, -NECK - 0.010, 0.12 - 0.01 * row as f32);
+            tail.positions.push(middle + 0.015 * level);
+            tail.normals.push(level);
+            tail.freedom.push(if row == 0 { 0.0 } else { 1.0 });
+            if row > 0 {
+                let (a, b) = (row * RING + k, row * RING + (k + 1) % RING);
+                tail.triangles.push([a - RING, b - RING, a]);
+                tail.triangles.push([b - RING, b, a]);
+            }
+        }
+    }
+    let rest = Frame::IDENTITY;
+    let skeleton = loose::Skeleton {
+        parents: vec![None],
+        rest: vec![rest],
+        anchor: 0,
+    };
+    // How fast the tip moves (m/s) beside a neck whose lower edge lies at
+    // `edge` behind it and is higher on one side than on the other.
+    let speed = |edge: f32| {
+        let at = |k: u32, top: bool| {
+            let (y, x) = around(k, 32);
+            let low = edge + 0.02 * x;
+            Vec3::new(NECK * x, NECK * y, if top { 0.2 } else { low })
+        };
+        let neck = (0..32).flat_map(|k| {
+            let [a, b] = [at(k, false), at(k + 1, false)];
+            let [c, d] = [at(k, true), at(k + 1, true)];
+            [[a, b, c], [b, d, c]]
+        });
+        let place = Frame::new(Vec3::Z * (edge - 0.02), glam::Quat::IDENTITY);
+        let own = neck.map(|corners| corners.map(|p| p - place.translation));
+        let mut body = loose::Body::default();
+        body.relieve(loose::Relief::new(0, place, 0.2 - place.translation.z, own).expect("a neck"));
+        let settings = loose::Settings {
+            hair: true,
+            ..loose::Settings::default()
+        };
+        let locks = [tail.clone()];
+        let hair = loose::Hair::default();
+        let tresses = loose::Tresses::new(&locks, &skeleton, Some(body), hair, settings)
+            .expect("the ponytail is well made")
+            .expect("it swings");
+        let mut tress = loose::Tress::new(std::sync::Arc::new(tresses));
+        tress.set_wind(Vec3::new(0.5, 2.0, 0.0));
+        let (mut sum, mut was) = (0.0, Vec3::ZERO);
+        for frame in 0..420 {
+            tress.step(1.0 / 60.0, rest, &[rest], None);
+            let tip = tress.drawn()[0].last().expect("the ponytail has a tip").0;
+            if frame >= 120 {
+                sum += (tip.distance(was) * 60.0).powi(2);
+            }
+            was = tip;
+        }
+        (sum / 300.0).sqrt()
+    };
+    let speeds: Vec<f32> = (0..40).map(|k| speed(0.001 * k as f32)).collect();
+    let most = speeds.iter().copied().fold(0.0, f32::max);
+    assert!(most < 0.03, "a ponytail flails: {speeds:.3?}");
+}
