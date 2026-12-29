@@ -161,23 +161,27 @@ RESULTS
 
 ### Failures that `main` has too
 
-These checks fail in the same way in a build of `main` at `329c8c8c8` on the same computer. This branch does not change them. The branch is merged with a newer commit of `main` now, and the list was not made again for that commit.
+These checks fail in the same way in a build of `main` at `5a13aa7ed` on the same computer. This branch does not change them. The computer runs Linux and has both KOTOR games, but not Jedi Academy.
 
 | Group of `kjk sim probes` | Checks that fail |
 |---|---|
 | `arena panel` | `arena_keys_no_f2_conflict` |
 | `creature_attack` | a rising weapon timer begins an attack; rapid main or offhand shots re-trigger Attack |
 | `duelling` | `chain_limits`, `every_holder_has_stamina`, `stays_on_the_crate_it_jumped_onto`, `unblockable_blow_at_an_idle_blade` |
-| `firing motion` | `raised_rifle_clears_face`, `each_gun_raised_on_carth`, `each_gun_raised_on_a_woman`, `each_gun_carried_on_carth` |
 | `flee` | fleeing clears range so heartbeat sound stops; fleeing follows sloped and turned walkway |
 | `k1 force costs` | `k1_alignment_costs` |
 | `kotor2 feats` | evasion; regenerate force points |
 | `kotor2 powers` | kotor2 arena |
 | `scene visuals` | live mode swap restores classic OpaqueAlpha material |
-| `sith bleed` | all that build the module. The path of the temporary folder begins with `\\?\` on Windows, and cargo cannot use it. |
+| `sith bleed` | `saber_bonus`, `two_mods`, `load_order`, `wasm_saber_move_hook`. No lightsaber hit landed while the target bled. |
 | `system shaders` | every index read from a buffer is clamped to its list (`odyssey_probes.wesl`) |
 | `targeted` | `two_attackers`, `held_blow_keeps_its_move` |
 | `world streaming m4` | M4-9 JA Action headless Bevy continuity |
+
+An older build of `main` at `329c8c8c8` had more failures on a Windows laptop. This list was not made again for a newer commit.
+
+- Four checks of the group `firing motion` failed there: `raised_rifle_clears_face`, `each_gun_raised_on_carth`, `each_gun_raised_on_a_woman` and `each_gun_carried_on_carth`.
+- All checks of the group `sith bleed` that build a module failed there. The path of the temporary folder begins with `\\?\` on Windows, and cargo cannot use it.
 
 The approved test `mod_manager_m5_models::files_that_ask_for_too_much_are_refused` makes an empty file with a size of 900 GB. Windows reserves the whole size, so the test needs that much free space.
 
