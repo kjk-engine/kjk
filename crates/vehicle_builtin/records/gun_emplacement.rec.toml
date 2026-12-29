@@ -15,7 +15,7 @@ outside = [
     { at = [0.0, 0.0, -0.78], half = [0.9, 0.9, 0.12], kind = "cylinder", along = "z", color = [0.3, 0.33, 0.38] },
     { at = [0.0, 0.0, -0.6], half = [0.65, 0.65, 0.08], kind = "cylinder", along = "z", color = [0.6, 0.36, 0.18] },
     { at = [0.0, 0.0, -0.1], half = [0.28, 0.28, 0.5], kind = "cylinder", along = "z", color = [0.42, 0.46, 0.52] },
-    { at = [0.5, 0.0, 0.1], half = [0.05, 0.75, 0.45], turn_deg = [0.0, -15.0, 0.0], color = [0.42, 0.46, 0.52] },
+    { at = [0.5, 0.0, 0.0], half = [0.05, 0.75, 0.4], turn_deg = [0.0, -15.0, 0.0], color = [0.42, 0.46, 0.52] },
 ]
 hull_points = 600
 armour = "medium"
