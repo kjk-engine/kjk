@@ -30,6 +30,9 @@ static inline float3 make_float3(float x, float y, float z) { return {x, y, z}; 
 static inline void atomicAdd(float *p, float a) {
 #pragma omp atomic
   *p += a; }
+static inline void atomicAdd(unsigned long long *p, unsigned long long a) {
+#pragma omp atomic
+  *p += a; }
 static thread_local int me;
 """
 # How far a surface wraps around each place of a grid. This is by far the longest of the programs, so it is written for the wide registers of

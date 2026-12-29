@@ -64,11 +64,13 @@ __global__ void facing(int n,const int*from,const int*f,const float*p,float*out)
 __global__ void nearest(int n,int m,const int*up,const int*low,const float*p,int*to){
   int i=ME; if(i>=n) return; float3 a=V(p,up[i]); float best=1e9f; int at=low[0];
   for(int k=0;k<m;k++){ float3 d=V(p,low[k])-a; float l=dot(d,d); if(l<best){best=l;at=low[k];} } to[i]=at; }
-__global__ void apart(int n,float room,const int*up,const int*to,const float*nor,const float*w,float*p){
+__global__ void apart(int n,float room,const int*up,const int*to,const float*nor,const float*w,float*p,unsigned long long*push){
   int i=ME; if(i>=n) return; int a=up[i],b=to[i]; float3 d=V(p,a)-V(p,b),m=V(nor,b); float l=dot(d,d); if(l>9e-4f) return;
   float deep=fminf(room-dot(d,m),0.004f); if(deep<=0) return; float wa=w[a],wb=w[b]; if(wa+wb==0) return; float c=deep/(wa+wb);
   float3 q=V(p,a)+m*(c*wa); PUT(p,a,q);
-  for(int k=0;k<3;k++) atomicAdd(p+3*b+k,-(k==0?m.x:k==1?m.y:m.z)*c*wb*0.25f); }
+  for(int k=0;k<3;k++) atomicAdd(push+3*b+k,(unsigned long long)(long long)rint((double)(-(k==0?m.x:k==1?m.y:m.z)*c*wb*0.25f)*1e12)); }
+__global__ void pushed(int n,unsigned long long*push,float*p){
+  int i=ME; if(i>=n||push[i]==0) return; p[i]+=(float)((double)(long long)push[i]*1e-12); push[i]=0; }
 __global__ void around(int n,int ny,int nz,float ox,float oy,float oz,float size,int m,const float*t,float*out){
   int i=ME; if(i>=n) return; float3 p=make_float3(ox+size*(i/(ny*nz)),oy+size*(i/nz%ny),oz+size*(i%nz)); float s=0;
   for(int k=0;k<m;k++){ float3 a=V(t,3*k)-p,b=V(t,3*k+1)-p,c=V(t,3*k+2)-p; float A=sqrtf(dot(a,a)),B=sqrtf(dot(b,b)),C=sqrtf(dot(c,c));
@@ -87,7 +89,7 @@ def kernels() -> dict:
     cp = graphics()
 
     m = cp.RawModule(code=CODE)
-    return {k: m.get_function(k) for k in ("fall", "lengths", "bends", "solid", "facing", "nearest", "apart", "around", "done")}
+    return {k: m.get_function(k) for k in ("fall", "lengths", "bends", "solid", "facing", "nearest", "apart", "pushed", "around", "done")}
 
 
 def run(name: str, count: int, *a) -> None:
@@ -262,6 +264,9 @@ class Cloth:
         x, v, w = self.x, self.v, self.w
         p = x.copy()
         nor = cp.zeros_like(x)
+        # Several upper points can push the same lower point. Their pushes are added as whole numbers, in 1e-12 m, and applied afterwards. The
+        # order of the points then makes no difference, so the same garment comes out equal to the last bit each time.
+        push = cp.zeros(3 * n, np.uint64)
         for s in range(steps):
             t = s / steps
             slow = np.exp(-(damp + (40 * max(t - 1 + still, 0) / still)) * dt)
@@ -275,7 +280,8 @@ class Cloth:
                     if k == 0:
                         run("facing", n, i32(n), self.fans, self.fan, p, nor)
                     run("nearest", len(up), i32(len(up)), i32(len(low)), up, low, p, to)
-                run("apart", len(up), i32(len(up)), f32(room), up, to, nor, w, p)
+                run("apart", len(up), i32(len(up)), f32(room), up, to, nor, w, p, push)
+                run("pushed", 3 * n, i32(3 * n), push, p)
             for b in solids:
                 run("solid", n, i32(n), b.at, *(i32(k) for k in b.at.shape), *(f32(k) for k in b.lo), f32(b.grid), f32(b.wall), f32(b.rub), x, w, extra, p)
             run("done", n, i32(n), f32(dt), f32(3.0), x, v, p, w)
