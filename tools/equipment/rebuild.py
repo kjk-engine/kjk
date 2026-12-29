@@ -592,9 +592,12 @@ def queued(name: str, show: bool, always: bool) -> int:
     hung = STAMPS / name / "opening"
     for _ in range(3):
         hung.unlink(missing_ok=True)
-        # The queue remembers how much memory a garment took, and painting takes most of it. The steps up to the tests need 3 GB.
-        less = ["--ram", "3"] if ORDER.index(UNTIL) <= ORDER.index("check") else []
-        code = subprocess.run([str(QUEUE), "--gb", str(max(v for *_, v in todo)), *less, "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else []), "--until", UNTIL],
+        # The queue would guess the memory from the last run of the garment, and that run may have ended before the painting. The steps
+        # `paint` and `maps` take up to 11 GB, and all others need 3 GB. Two garments that painted at once with a guess of 5 GB filled
+        # the memory of the PC, and one texture then took 25 minutes in place of half a minute.
+        paints = any(due(name, step) for step, _, _ in todo if step not in ("game", "cloth"))
+        ram = "11" if paints and ORDER.index(UNTIL) > ORDER.index("check") else "3"
+        code = subprocess.run([str(QUEUE), "--gb", str(max(v for *_, v in todo)), "--ram", ram, "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else []), "--until", UNTIL],
                               env=os.environ | {"PYTHONUTF8": "1"}).returncode
         if not (code and hung.is_file()):
             break
