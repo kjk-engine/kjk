@@ -651,6 +651,27 @@ fn orbit_after_walk() {
     );
 }
 
+/// The mouse in a turret game and a swoop race with Always Face Forward off
+/// (`kjk_game::camera_tune::minigame_probes`). The mouse aims the turret
+/// while no key is held, and it turns no camera around the character. A
+/// held movement key reaches the minigame unchanged. A camera that turned
+/// around the character on the frame before the minigame does not take the
+/// mouse either. Outside a minigame the same mouse still turns the camera
+/// around the standing character. The test needs `--features rig` and no
+/// game installs (proposed 2026-12-29, approved 2026-12-29).
+#[test]
+fn minigame_mouse() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("minigame_mouse skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "minigame mouse",
+        &kjk_game::camera_tune::minigame_probes(),
+        4,
+    );
+}
+
 /// Report capture and `camera.txt` (`kjk_game::report::probes`): `camera.txt`
 /// records the live `SceneCamera` pose across all four yaw quadrants and
 /// positive/negative pitch without `scene::fly` overwriting it with stale
