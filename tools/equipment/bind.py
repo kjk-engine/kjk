@@ -705,6 +705,9 @@ def make(name: str) -> dict:
             move[:, on] += np.einsum("pk,cpki->cpi", c, (move - was[0])[:, below_[i]])
             weight[on] = np.clip(weight[on] + np.einsum("pk,pkb->pb", c, (weight - was[1])[below_[i]]), 0, None)
             weight[on] /= weight[on].sum(1, keepdims=True)
+        elif wound := [k for k in range(len(names)) if k not in low and not m["cloth"][k] and not names[k].startswith(("glove", "sole")) and on_suit(m, point, k)]:
+            # Robe J shows the suit between the straps around its arms. The suit came out over the first one at the armpit when an arm goes up.
+            lie_together(m, names, point, [-1, *wound], move, weight, tied=tied)
     from weights import strongest
 
     # A stiff plate has the same bones in all of its points, so it stays stiff with a simple cut.
@@ -1022,6 +1025,24 @@ def cinch(m: dict, names: list, v, f, point, weight, move, ring=(), near: float 
         held = own.copy()
         held[q] = np.einsum("pk,cpki->pci", c / c.sum(1, keepdims=True), move[:, ids[np.minimum(i[q], len(ids) - 1)]])
         move[:, on] = blend(own.reshape(len(on), -1), held.reshape(len(on), -1)).reshape(own.shape).transpose(1, 0, 2)
+
+
+def on_suit(m: dict, point, k: int, near: float = 0.006, least: int = 50) -> bool:
+    """Whether the part `k` lies right on the suit, with at least `least` points of the suit up to `near` metres below it."""
+    v, f = m["v"], m["f"]
+    t = f[(m["part"] == k) & (m["face"] == 0)]
+    if not len(t):
+        return False
+    used, new = np.unique(t, return_inverse=True)
+    some = np.nonzero((point == -1) & (v > v[used].min(0) - near).all(1) & (v < v[used].max(0) + near).all(1))[0]
+    if len(some) < least:
+        return False
+    top = core.B.Surface(v[used], new.reshape(-1, 3), 8)
+    q, tri, _, _ = top.closest(v[some])
+    up = ((q - v[some]) * top.fn[tri]).sum(1)
+    beside = ((q - v[some]) ** 2).sum(1) - up**2 < 0.002**2
+    same = (top.fn[tri] * core.normals(v, f)[some]).sum(1) > 0.5
+    return bool((beside & same & (up > 0) & (up < near)).sum() >= least)
 
 
 def over_ring(m: dict, v, f, point, k: int, ring, most: float = 0.06) -> float:
