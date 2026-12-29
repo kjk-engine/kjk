@@ -599,13 +599,33 @@ fn far_haze(area_data: &crate::area_data::AreaData) -> Option<crate::distance_fi
 }
 
 impl LoadedScene {
-    /// Whether a system may read any texture's pixels after the scene is
-    /// spawned, so that none are let go of: the area's flora and hanging
-    /// plants are made again when the lighting changes.
-    pub fn reads_textures_later(&self) -> bool {
-        (self.grass.as_ref()).is_some_and(|grass| grass.flora.is_some())
-            || self.hanging.is_some()
-            || self.area_data.hanging_file().is_some()
+    /// The textures whose pixels the grass, the flora and the hanging plants
+    /// read again after the spawn, because they are made again when the
+    /// lighting changes or a flora file is edited: the grass's own picture,
+    /// the lightmaps of its patches and of the hanging plants, and the floors
+    /// whose colour the plants' feet take. Every other texture's pixels are
+    /// let go of once the graphics card has them.
+    pub fn plant_textures(&self) -> std::collections::HashSet<String> {
+        let mut names = std::collections::HashSet::new();
+        if let Some(grass) = &self.grass {
+            names.insert(grass.texture.clone());
+            for patch in &grass.patches {
+                names.extend(patch.lightmap.iter().cloned());
+                names.extend(patch.ground_lightmap.iter().cloned());
+                for (floor, _) in (patch.blades.iter())
+                    .flat_map(|blades| &blades.floor)
+                    .flatten()
+                {
+                    if !names.contains(floor) {
+                        names.insert(floor.clone());
+                    }
+                }
+            }
+        }
+        if let Some(hanging) = &self.hanging {
+            names.extend(hanging.bake.lightmaps.iter().cloned());
+        }
+        names
     }
 
     /// The textures of the sky's ships, whose pixels are kept, because the

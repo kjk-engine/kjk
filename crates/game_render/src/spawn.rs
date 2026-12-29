@@ -4338,11 +4338,7 @@ pub(crate) fn forget_scene_textures(
     }
     let any_to_prune = scenes
         .iter()
-        .any(|(_, entry)| {
-            !entry.pixels_pruned
-                && entry.state == CellRenderState::Active
-                && !entry.scene.reads_textures_later()
-        });
+        .any(|(_, entry)| !entry.pixels_pruned && entry.state == CellRenderState::Active);
     if !any_to_prune {
         return;
     }
@@ -4351,24 +4347,13 @@ pub(crate) fn forget_scene_textures(
         if entry.pixels_pruned || entry.state != CellRenderState::Active {
             continue;
         }
-        if entry.scene.reads_textures_later() {
-            continue;
-        }
         let Some(loaded) = entry.scene_mut() else {
             continue;
         };
         // The memory of the pixels is freed on another thread, because that
         // takes too long for the frame that shows the cell.
         let stored = std::mem::take(&mut loaded.stored_lightmaps);
-        let mut keep_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
-        if let Some(grass) = &loaded.grass {
-            keep_keys.insert(grass.texture.clone());
-            for patch in &grass.patches {
-                if let Some(lm) = patch.lightmap.as_ref().or(patch.ground_lightmap.as_ref()) {
-                    keep_keys.insert(lm.clone());
-                }
-            }
-        }
+        let mut keep_keys = loaded.plant_textures();
         keep_keys.extend(loaded.ship_textures());
         if let Some(animated) = animated.as_deref() {
             for mode_entry in &animated.mode_swapped {
