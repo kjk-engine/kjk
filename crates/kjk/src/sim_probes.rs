@@ -179,6 +179,7 @@ const GROUPS: &[Group] = &[
     ("loading hold", kjk_game::sim_host::loading_hold_probes),
     ("area left goes", kjk_game::lifecycle_view::area_left_probes),
     ("shader cache file", kjk_game::pipeline_disk_cache::probes),
+    ("late uploads", kjk_game::load_memory::probes),
     ("sim worker queue", kjk_game::sim_worker::queue_probes),
     ("view clock", kjk_game::sim_host::view_clock_probes),
     #[cfg(feature = "combat-action")]

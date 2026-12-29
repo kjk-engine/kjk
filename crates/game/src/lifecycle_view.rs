@@ -197,11 +197,14 @@ impl Picture {
 type Drawing<'w> = (Option<Res<'w, WarmingUp>>, Option<Res<'w, Compiled>>);
 
 /// Whether the render world is still compiling what a new scene draws
-/// with: a warm-up is under way (`warmup`), or a full-screen pass that the
+/// with: a warm-up is under way (`warmup`), a part of the scene waits for its
+/// upload (`load_memory::UPLOAD_PER_FRAME`), or a full-screen pass that the
 /// settings use found its pipeline still compiling
 /// (`Compiled::passes_ready`).
 fn compiling((warmup, compiled): &Drawing) -> bool {
-    warmup.is_some() || (compiled.as_ref()).is_some_and(|compiled| !compiled.passes_ready())
+    warmup.is_some()
+        || bevy::render::render_asset::uploads_held() > 0
+        || (compiled.as_ref()).is_some_and(|compiled| !compiled.passes_ready())
 }
 
 /// Looks at the picture after the last install, every frame. While the
@@ -251,8 +254,8 @@ fn holding_scene(warming: bool, committed: Option<Instant>, picture: &Picture) -
 /// graphics device was lost in 5 of 30 loads
 /// when the cameras drew the area while 200 to 340 pipelines were still
 /// compiling. The cameras see the area again once the warm-up is done and
-/// the passes' pipelines are compiled, or once the loading screen has
-/// waited its longest (`LONGEST_WAIT`, `LONGEST_COMPILE`). The
+/// the passes' pipelines are compiled and all of the area is uploaded, or once
+/// the loading screen has waited its longest (`LONGEST_WAIT`, `LONGEST_COMPILE`). The
 /// resolve then forgets the frames before (`temporal::TemporalCut`). A
 /// camera that does not see the scene's layer, such as the screens' or the
 /// HUD's, is left as it is.
