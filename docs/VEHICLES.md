@@ -371,13 +371,17 @@ surfaces of two shapes lie in one plane at the same place, because they flicker 
 `outside of ships` of `kjk sim probes` compares the size of the shapes with the hull.
 
 The courier, the frigate, the waystation, both pods, the Leviathan, the Harbinger and the Ravager have such
-an outside. `kjk play --stage ship:leviathan` shows one of them, or any other vehicle. The Harbinger and
-the Ravager need KOTOR 2. These commands save two pictures of a ship each and end.
+an outside. Citadel Station, the mine of Peragus, Yavin Station and the Star Forge have one too. `kjk play --stage ship:leviathan` shows one of them, or any other vehicle. The Harbinger,
+the Ravager, Citadel Station and Peragus need KOTOR 2. These commands save two pictures of a ship each and end.
 
 ```
 kjk play --stage ship:leviathan --headless --cmds "camera 107.5 -372.8 201.3 140 -20 60; wait 3s; screenshot leviathan; camera -666.3 -380.2 166.0 40 -16 60; wait 1s; screenshot leviathan_rear; quit"
 kjk play --stage ship:harbinger --headless --cmds "camera 67.7 -194.0 95.7 140 -20 60; wait 3s; screenshot harbinger; camera -335.3 -197.8 77.3 40 -16 60; wait 1s; screenshot harbinger_rear; quit"
 kjk play --stage ship:ravager --headless --cmds "camera 198.3 -779.9 390.3 140 -20 60; wait 3s; screenshot ravager; camera -1376.2 -794.9 318.5 40 -16 60; wait 1s; screenshot ravager_rear; quit"
+kjk play --stage ship:yavin_station --headless --cmds "camera 114.7 -250.1 72.0 140 -20 60; wait 3s; screenshot yavin_station; camera -242.8 -253.5 55.7 40 -16 60; wait 1s; screenshot yavin_station_rear; quit"
+kjk play --stage ship:star_forge --headless --cmds "camera 944.6 -1521.4 624.0 140 -20 60; wait 3s; screenshot star_forge; camera -1707.7 -1546.6 503.0 40 -16 60; wait 1s; screenshot star_forge_rear; quit"
+kjk play --stage ship:peragus_mine --headless --cmds "camera 142.5 -363.3 129.7 140 -20 60; wait 3s; screenshot peragus_mine; camera -454.3 -369.0 102.5 40 -16 60; wait 1s; screenshot peragus_mine_rear; quit"
+kjk play --stage ship:citadel_station --headless --cmds "camera 482.7 -1121.7 458.6 140 -20 60; wait 3s; screenshot citadel_station; camera -1313.1 -1138.8 376.7 40 -16 60; wait 1s; screenshot citadel_station_rear; quit"
 kjk play --stage ship:frigate --headless --cmds "camera 47.8 -115.4 63.6 140 -20 60; wait 3s; screenshot frigate; camera -199.6 -117.8 52.3 40 -16 60; wait 1s; screenshot frigate_rear; quit"
 kjk play --stage ship:courier --headless --cmds "camera 15.4 -17.7 8.3 140 -20 60; wait 3s; screenshot courier; camera -15.7 -18.0 6.9 40 -16 60; wait 1s; screenshot courier_rear; quit"
 ```

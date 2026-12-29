@@ -15,6 +15,10 @@
 //! stations. Each has a file of its own, and its inside is the area of the game that shows it.
 //! The sites say which variable of the scripts tells where the Ebon Hawk is (`story_ships`). A
 //! campaign with flights then has this ship. The other three are there for mods.
+//!
+//! The Star Forge, Yavin Station, Citadel Station and the mine of Peragus are stations with a hull.
+//! Each has a file of its own with this hull and with a port that leads into one of its areas. The
+//! games have no model of these stations, so the hulls consist of simple shapes.
 
 use record::{ContentRecords, GameRecords, own_records};
 use sim_world::engine::{EngineBuilder, EngineError, NativePlugin};
@@ -45,6 +49,23 @@ const HARBINGER: (&str, &str) = (
 const RAVAGER: (&str, &str) = (
     "ravager.rec.toml",
     include_str!("../records/ravager.rec.toml"),
+);
+
+const STAR_FORGE: (&str, &str) = (
+    "star_forge.rec.toml",
+    include_str!("../records/star_forge.rec.toml"),
+);
+const YAVIN_STATION: (&str, &str) = (
+    "yavin_station.rec.toml",
+    include_str!("../records/yavin_station.rec.toml"),
+);
+const PERAGUS_MINE: (&str, &str) = (
+    "peragus_mine.rec.toml",
+    include_str!("../records/peragus_mine.rec.toml"),
+);
+const CITADEL_STATION: (&str, &str) = (
+    "citadel_station.rec.toml",
+    include_str!("../records/citadel_station.rec.toml"),
 );
 
 /// What the record of the Ebon Hawk says in KOTOR, and what it says in KOTOR 2. The first pair is
@@ -84,12 +105,17 @@ pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
 /// The records of the star systems and the ships of `game`. Jedi Academy has none.
 pub fn records(game: Game) -> Result<ContentRecords, String> {
     match game {
-        Game::Kotor1 => own_records(OWNER, &[KOTOR, EBON_HAWK, CAPITAL_SPACE, LEVIATHAN]),
+        Game::Kotor1 => {
+            let stations = [KOTOR, STAR_FORGE, YAVIN_STATION];
+            let ships = [EBON_HAWK, CAPITAL_SPACE, LEVIATHAN];
+            own_records(OWNER, &[stations, ships].concat())
+        }
         Game::Kotor2 => {
             let (name, text) = EBON_HAWK;
             let hawk = (HAWK_IN_TSL.iter())
                 .fold(text.to_string(), |text, (from, to)| text.replace(from, to));
-            let files = [TSL, (name, &hawk), CAPITAL_SPACE, HARBINGER, RAVAGER];
+            let mut files = vec![TSL, PERAGUS_MINE, CITADEL_STATION];
+            files.extend([(name, &*hawk), CAPITAL_SPACE, HARBINGER, RAVAGER]);
             own_records(OWNER, &files)
         }
         Game::JediAcademy => Ok(ContentRecords::default()),

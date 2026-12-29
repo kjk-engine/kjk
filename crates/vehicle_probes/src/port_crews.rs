@@ -202,7 +202,7 @@ impl Trip {
         self.tick(&input).map(drop)
     }
 
-    fn contact(&mut self, craft: SimId) -> Option<Contact> {
+    pub(crate) fn contact(&mut self, craft: SimId) -> Option<Contact> {
         Some(self.drive.universe.craft(craft)?.body?.contact)
     }
 
@@ -789,6 +789,13 @@ pub(crate) fn tells_every_port(
         let mut trip = Trip::flies_a(BOARDING_POD, catalogs()?, (station, away), |level| level)?;
         let pod = trip.ship;
         let hub = trip.puts_before(pod, (station, number), (COLLAR, yaw))?;
+        // Some ports are open only when the story has a ship there.
+        trip.drive.universe.change_kept(|campaign| {
+            for story in &site.record.story_ships {
+                let name = story.global.to_ascii_lowercase();
+                campaign.scripts.numbers.insert(name, story.is);
+            }
+        });
         trip.fly(holding(Command::default(), vehicle_buttons::DOCK), 0.01)?;
         let contact = trip.contact(pod);
         if contact != Some(Contact::Docked(hub, number)) {

@@ -42,7 +42,7 @@ The branch is large. These parts change code that other work uses too, so a revi
 | 1 and 2. Vehicles on the ground and mounts | Speeders, bikes, wheels, legs and creatures. Riders hold on with hands and feet, get on and off with a movement, and mounts follow the party into another area. Creatures have places for a saddle, a barding and saddlebags. |
 | 3. Universe catalogue | Star systems of both games and of kjk, records for mods, and generated galaxies with markets, traffic and landing places. |
 | 4. Ships | Seven handling models, six assists, docking, walking aboard, rooms with furniture in the large ships, windows, guns, missiles, damage by parts, power, repair, tow lines, escape pods, and pieces of ships that break up. A dock port of a station can lead straight into an area of the game. A player who left a pod there gets back into it with the key for seats. |
-| 5. Crews and travel | Seats for a crew, orders, fast flights, jumps, landings in the areas of both games, a galaxy map from records, and flights in a campaign. The Ebon Hawk, the Leviathan, the Harbinger and the Ravager have their areas of the games inside. |
+| 5. Crews and travel | Seats for a crew, orders, fast flights, jumps, landings in the areas of both games, a galaxy map from records, and flights in a campaign. The Ebon Hawk, the Leviathan, the Harbinger and the Ravager have their areas of the games inside. Citadel Station, the mine of Peragus, Yavin Station and the Star Forge have a hull and a port that leads into one of their areas. |
 | 6. The universe at scale | 5,000 groups of ships, trade, raids, points of interest, quick fights that nobody sees, and up to 30 days that pass while the game is off. |
 | 7. Mods | Vehicles and space for records, scripts and WASM modules, with providers that a mod can replace. |
 | 8. Server | `kjk-server` with several universes, one process for each, players who go from one process to another, a database, recordings and the areas of KOTOR. |
@@ -73,6 +73,7 @@ These documents describe the parts:
 kjk play --stage space              # a landing pad in open space with a courier
 kjk play --stage rooms:freighter    # the rooms of a ship
 kjk play --stage ship:harbinger     # a large ship from outside
+kjk play --stage ship:citadel_station   # a station of KOTOR 2 from outside
 kjk play --stage fleet:grand_ammar  # many ships at a planet
 ```
 
@@ -190,6 +191,8 @@ The approved test `mod_manager_m5_models::files_that_ask_for_too_much_are_refuse
 - The traffic of AI ships is simulated in every universe for itself.
 - The numbers of the quick fights were set with the same matchups that E15 compares. A matchup that was not used for this has not been tried. Fights with ships that have no record `duel` can be up to 30 points off.
 - An escape pod at a port that leads into an area breaks up 10 seconds after the player left it, as in open space. A player who comes back later finds no pod there. A boarding pod stays.
+- The port of the Star Forge leads nowhere until the story has the Ebon Hawk there, and no message tells the player why. Each of the four stations has one port.
+- Peragus stays in space after the story has destroyed it. The landing places of its hangar did so before.
 - A handling model in WASM costs 0.9 to 2.6 µs more for each vehicle and tick than a built-in one.
 - The messages between the processes of a server are not encrypted.
 - `docs/VEHICLES.md`, "What vehicles do not do", and `docs/SERVER.md`, "Limits", have the rest.

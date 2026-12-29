@@ -139,7 +139,14 @@ pub(crate) fn area(space: &Level, name: &str, waypoints: &[Waypoint<'_>]) -> Lev
 impl Trip {
     /// Two players in a courier that is in front of the port of the station.
     fn at_station() -> Result<(Self, SimId), String> {
-        let mut trip = Self::in_traffic(catalogs(TEXT)?, STATION, [400.0, 0.0, 0.0])?;
+        Self::at_station_with(catalogs(TEXT)?)
+    }
+
+    /// The same with the vehicles and the star systems `catalogs`.
+    pub(crate) fn at_station_with(
+        catalogs: (vehicle_api::VehicleCatalog, UniverseCatalog),
+    ) -> Result<(Self, SimId), String> {
+        let mut trip = Self::in_traffic(catalogs, STATION, [400.0, 0.0, 0.0])?;
         trip.stood = None;
         trip.beside_station()
     }
@@ -259,7 +266,7 @@ impl Trip {
         home.ok_or_else(|| "the player is in no cell".to_string())
     }
 
-    fn presses_dock(&mut self) -> Result<(), String> {
+    pub(crate) fn presses_dock(&mut self) -> Result<(), String> {
         let mut input = TickInput::default();
         input.insert(PILOT, holding(Command::default(), vehicle_buttons::DOCK));
         self.tick(&input).map(drop)
@@ -501,5 +508,6 @@ pub fn probes() -> Checks {
         ),
     ];
     all.extend(crate::port_crews::probes());
+    all.extend(crate::game_ports::probes());
     all
 }

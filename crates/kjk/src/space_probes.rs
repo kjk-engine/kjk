@@ -296,9 +296,19 @@ fn no_room(
     at: [f32; 3],
     facing_deg: Option<f32>,
 ) -> Vec<([f32; 3], Option<[f32; 3]>)> {
+    no_room_within(level, at, facing_deg, OFF_FLOOR_M)
+}
+
+/// The same when the floor can be `off_m` metres above or below the spot.
+fn no_room_within(
+    level: &Level,
+    at: [f32; 3],
+    facing_deg: Option<f32>,
+    off_m: f32,
+) -> Vec<([f32; 3], Option<[f32; 3]>)> {
     (points(at, facing_deg).into_iter())
         .map(|point| (point, sim::standing_room(level, point)))
-        .filter(|(point, stands)| !stands.is_some_and(|at| (at[2] - point[2]).abs() < OFF_FLOOR_M))
+        .filter(|(point, stands)| !stands.is_some_and(|at| (at[2] - point[2]).abs() < off_m))
         .collect()
 }
 
@@ -340,6 +350,63 @@ fn room_in_ships(game: Game) -> Result<String, String> {
                 areas.ships,
                 modules.len()
             ),
+            false => wrong.join("; "),
+        },
+    )
+}
+
+/// Loads the areas behind the ports of the stations, from the games that this machine has.
+pub fn ports() -> Checks {
+    let games = [
+        ("the ports of KOTOR", Game::Kotor1),
+        ("the ports of KOTOR 2", Game::Kotor2),
+    ];
+    (games.into_iter())
+        .map(|(name, game)| (name, behind_ports(game)))
+        .collect()
+}
+
+/// How far the floor can be above or below the place where a port ends in an area, in metres. The
+/// waypoints of the games are not exactly on the floor.
+const OFF_PORT_M: f32 = 0.5;
+
+/// Every port leads to a door or a waypoint that its area has. A character has room there and on
+/// the way back behind it.
+fn behind_ports(game: Game) -> Result<String, String> {
+    let discovery = kjk_game::discover();
+    let Ok(install) = kjk_game::installs::open(&discovery, game) else {
+        return Ok("the game is not installed: skipped".into());
+    };
+    let installer = crate::scenes::installer(&discovery, game.key())?;
+    let universe = install.universe();
+    let (mut wrong, mut right) = (Vec::new(), Vec::new());
+    for port in universe.ports() {
+        let site =
+            (port.record.site.as_deref()).and_then(|site| universe.site(sim::InternId::of(site)));
+        let Some((site, tag)) = site.zip(port.record.door.as_deref()) else {
+            wrong.push(format!("{} names no door of an area", port.name));
+            continue;
+        };
+        let request = installer.request(&site.area, None, 1);
+        let plan = installer.plan_without_encounters(&request);
+        let level = plan.map_err(|why| format!("{}: {why}", site.area))?.level;
+        let entry = level.module().map(|own| own.entry_for(Some(tag)));
+        let Some((place, Some(_))) = entry else {
+            wrong.push(format!("{} has no {tag}", site.area));
+            continue;
+        };
+        let blocked = no_room_within(&level, place.position, Some(place.yaw), OFF_PORT_M);
+        for (point, stands) in &blocked {
+            wrong.push(format!("{} {tag} {point:.2?}: {stands:.2?}", site.area));
+        }
+        if blocked.is_empty() {
+            right.push(format!("{} to {tag} in {}", port.name, site.area));
+        }
+    }
+    check(
+        wrong.is_empty() && !right.is_empty(),
+        match wrong.is_empty() {
+            true => format!("people come out and go back in at {}", right.join(", ")),
             false => wrong.join("; "),
         },
     )

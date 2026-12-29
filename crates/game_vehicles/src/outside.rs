@@ -365,9 +365,9 @@ pub mod probes {
             }
         }
         check(
-            ships.len() == 10 && largest.0 < 0.05 && ships.values().all(|meshes| *meshes <= 8),
+            ships.len() == 14 && largest.0 < 0.05 && ships.values().all(|meshes| *meshes <= 8),
             format!(
-                "{} ships have an outside of shapes, and each has at most {} meshes. The one that differs the most from its hull is {} with {:.1}% of its size",
+                "{} ships and stations have an outside of shapes, and each has at most {} meshes. The one that differs the most from its hull is {} with {:.1}% of its size",
                 ships.len(),
                 ships.values().max().unwrap_or(&0),
                 largest.1,

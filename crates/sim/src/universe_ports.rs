@@ -14,6 +14,9 @@
 //! area when a ship with a player aboard is at the port ([`Universe::wanted_sites`]). Like the
 //! doorway between two ships, the portal follows from the crafts alone.
 //!
+//! The story of a game can keep a port shut (`Universe::story_opens`). A ship can dock there, but
+//! the host does not load the area, and nobody gets into it.
+//!
 //! A craft without an inside, such as a boarding pod, has no portal. A player in the area gets
 //! into it with the key for seats. The snapshot of the area does not have the craft, so the host
 //! tells the player's game of it ([`Universe::crafts_at_ports`]).
@@ -67,6 +70,8 @@ pub(crate) struct Gate {
     pub area: String,
     /// The tag of the door or the waypoint where people come out.
     door: Option<String>,
+    /// Whether the story keeps the port shut now.
+    pub is_shut: bool,
 }
 
 /// What the universe remembers from one tick to the next of a ship at such a port.
@@ -249,13 +254,18 @@ impl Universe {
                 site: site.id,
                 area: site.area.clone(),
                 door: own.record.door.clone(),
+                is_shut: !self.story_opens(site),
             })
         })
         .collect()
     }
 
-    /// The end of the way through `gate` in the area behind it, when the area runs.
+    /// The end of the way through `gate` in the area behind it, when the port is open and the area
+    /// runs.
     pub(crate) fn behind_gate(&self, gate: &Gate) -> Option<End> {
+        if gate.is_shut {
+            return None;
+        }
         let area = self.area_of(&gate.area)?;
         let place = self.door_of_area(area, gate.door.as_deref())?;
         Some(End::in_area(area, place, &gate.of_station))

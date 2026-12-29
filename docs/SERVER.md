@@ -215,12 +215,14 @@ its records are not those of the server.
 
 When the settings name the folders of both games, a ship can also land in the areas of KOTOR 1
 that have landing places, such as the Upper City of Taris or the courtyard of the Jedi Enclave
-on Dantooine. The server needs KOTOR 2 because kjk adds the Force powers of KOTOR 2 to KOTOR 1.
+on Dantooine. A ship can also dock at Yavin Station, and its people then walk into the station. The
+port of the Star Forge stays shut, because a server has no story that brings the Ebon Hawk there.
+The server needs KOTOR 2 because kjk adds the Force powers of KOTOR 2 to KOTOR 1.
 Nothing of the games is drawn, and no part of the program that draws is in `kjk-server`. A server
 whose operator has no games works as before.
 
-- The server loads an area when a ship flies down to it. The ship waits above the area until
-  then, and the universe goes on meanwhile. The area ends 10 seconds after everybody has left,
+- The server loads an area when a ship flies down to it or docks at a port that leads into it. The
+  ship waits above the area until then, and the universe goes on meanwhile. The area ends 10 seconds after everybody has left,
   and its state is saved with the universe.
 - The people, the shops, the doors inside of the area and the scripts work as in the game. The
   players stay in the area. A door or a script that leads to another area moves nobody. A script

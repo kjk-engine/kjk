@@ -29,6 +29,7 @@ pub mod fair;
 pub mod far_ships;
 pub mod forced;
 mod forces;
+mod game_ports;
 #[cfg(feature = "mods")]
 mod garage;
 mod getting_in;

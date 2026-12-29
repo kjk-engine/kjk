@@ -79,7 +79,7 @@ fn in_meadow(has_flights: bool) -> Result<Trip, String> {
 
 impl Trip {
     /// The scripts set the variable.
-    fn story_says(&mut self, number: i32) -> Result<(), String> {
+    pub(crate) fn story_says(&mut self, number: i32) -> Result<(), String> {
         self.drive.universe.change_kept(|campaign| {
             let numbers = &mut campaign.scripts.numbers;
             numbers.insert("where_is_it".to_string(), number);

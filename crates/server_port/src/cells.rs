@@ -69,11 +69,15 @@ impl Area {
     }
 }
 
-/// The areas of a game in `stars` where ships can land. The area `first`, where the players
-/// begin, and the ports are not among them.
+/// The areas of a game in `stars` where ships can land, and those behind a dock port of a station.
+/// The area `first`, where the players begin, and the ports are not among them.
 pub fn areas(stars: &UniverseCatalog, first: &str) -> Vec<Area> {
-    let sites = stars.landable();
-    let sites = sites.filter(|site| site.area != first && !crate::is_port(&site.area));
+    let behind = stars.ports().filter_map(|port| port.record.site.as_deref());
+    let behind: BTreeSet<InternId> = behind.map(InternId::of).collect();
+    let sites = stars.sites().filter(|site| site.of.is_some());
+    let sites = sites
+        .filter(|site| !site.record.landings.is_empty() || behind.contains(&site.id))
+        .filter(|site| site.area != first && !crate::is_port(&site.area));
     (FIRST_AREA..)
         .zip(sites)
         .map(|(number, site)| Area {

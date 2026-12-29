@@ -602,6 +602,7 @@ module = "unk_m44aa"
 record = "kjk.space:station/star_forge"
 [records.fields]
 name = { strref = 21110 }
+vehicle = "kjk.space:vehicle/star_forge"
 parent = "kjk.space:body/abo"
 orbit = { radius_km = 9_000_000, period_days = 6 }
 sites = ["kjk.space:site/star_forge_deck_1"]
@@ -689,6 +690,7 @@ air_km = 110
 record = "kjk.space:station/yavin_station"
 [records.fields]
 name = { strref = 42501 }
+vehicle = "kjk.space:vehicle/yavin_station"
 parent = "kjk.space:body/yavin"
 orbit = { radius_km = 240_000, period_days = 2, phase_deg = 140 }
 sites = ["kjk.space:site/yavin_station"]
