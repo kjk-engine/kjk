@@ -36,6 +36,8 @@ import kjk::odyssey_water_field::{WaterBody, WaterLiquid, WaterPoint, water_body
 
 const RIVER_CYCLE_S: f32 = 2.4;
 const RIVER_TAU: f32 = 6.2831853;
+// The most foam that the current makes at a stone, where 1 is a white sheet.
+const RIVER_FOAM_MOST: f32 = 0.76;
 
 // The current at the pixel drawn now, in metres a second along X and Z.
 var<private> river_current: vec2<f32>;
@@ -586,10 +588,18 @@ fn water_river(
     let bank_foam_str = liq.surface.w;
     let contact_reach = max(liq.contact_iri.x, 0.55);
 
-    let edge_wobble = (riv_vnoise(wxz * 1.25 - flow * (t * 0.14)) - 0.5) * 0.34
-        + (riv_vnoise(wxz * 3.1 - flow * (t * 0.22)) - 0.5) * 0.14;
+    let edge_wobble = ((riv_vnoise(adv.q0 * 1.25) - 0.5) * 0.34 + (riv_vnoise(adv.q0 * 3.1) - 0.5) * 0.14) * adv.w0
+        + ((riv_vnoise(adv.q1 * 1.25) - 0.5) * 0.34 + (riv_vnoise(adv.q1 * 3.1) - 0.5) * 0.14) * adv.w1;
+    // The foam drifts with the mean current round it. Beside a stone the
+    // current changes within a metre, and would draw the foam into rings.
+    let around = 0.25 * (
+        river_resolved_flow(water_point(xz + fwd * 1.3), body, liq)
+        + river_resolved_flow(water_point(xz - fwd * 1.3), body, liq)
+        + river_resolved_flow(water_point(xz + side * 1.3), body, liq)
+        + river_resolved_flow(water_point(xz - side * 1.3), body, liq)
+    );
 
-    let wash = contact_wash_current(xz, p, flow, speed, contact_reach, bank_foam_str, t);
+    let wash = contact_wash_current(xz, p, flow, speed, around, body_ref_mps, contact_reach, bank_foam_str, t);
     slope = slope + wash.slope * wake_str;
 
     // Turbulent wake chop in the lee eddies and trailing wake behind obstacles.
@@ -634,14 +644,6 @@ fn water_river(
     // (`contact_foam_cover`), carried and stretched downstream by the flow.
     var foam = feet.x;
     if (wash.rim + wash.ring + wash.churn) * max(wake_str, bank_foam_str) > 0.004 || rapid_foam > 0.004 {
-        // The foam drifts with the mean current round it. Beside a stone the
-        // current changes within a metre, and would draw the foam into rings.
-        let around = 0.25 * (
-            river_resolved_flow(water_point(xz + fwd * 1.3), body, liq)
-            + river_resolved_flow(water_point(xz - fwd * 1.3), body, liq)
-            + river_resolved_flow(water_point(xz + side * 1.3), body, liq)
-            + river_resolved_flow(water_point(xz - side * 1.3), body, liq)
-        );
         let cf = river_foam_sample(river_advect(wxz, around, cycle_s, t), fwd, speed, cam_dist);
         let clumps = smoothstep(0.25, 0.75, cf.z + 0.15);
         let contact_amt = clamp(
@@ -656,7 +658,9 @@ fn water_river(
             1.0,
         );
         let contact_m = water_foam_amount(contact_amt);
-        let contact_f = contact_foam_cover(contact_m, cf.x, cf.y) * smoothstep(0.0, 0.15, contact_m);
+        // A stream's foam stays a lace with water between its threads. It
+        // never closes to a white sheet, as a sea's does on a rock.
+        let contact_f = contact_foam_cover(RIVER_FOAM_MOST * contact_m, cf.x, cf.y) * smoothstep(0.0, 0.15, contact_m);
         let rapid_f = contact_foam_cover(rapid_foam, cf.x, cf.y);
         foam = clamp(max(foam, max(contact_f, rapid_f)), 0.0, 0.96);
     }

@@ -82,7 +82,10 @@ fn water_waterline(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
         let fwd = flow / max(speed, 1e-4);
         let n_xz = normalize(normal.xz + vec2<f32>(1e-4, 0.0));
         let up_face = clamp(dot(-fwd, n_xz), 0.0, 1.0);
-        let pulse = 0.72 + 0.28 * sin(t * (2.6 + speed * 1.4) + along * 1.5);
+        // One pace for the whole river: with the speed of each place, the
+        // pattern would shear more with every minute.
+        let pace = select(select(0.55, body.flow.z, body.flow.z > 0.05), liq.waves_cfg.z, liq.waves_cfg.z > 0.001);
+        let pulse = 0.72 + 0.28 * sin(t * (2.6 + pace * 1.4) + along * 1.5);
         let line = (0.04 + (0.07 + 0.16 * up_face) * energy * pulse) * strength * (0.7 + 0.6 * ragged);
         let reach = (0.14 + 0.20 * energy) * strength;
         let soaked = 1.0 - smoothstep(line - 0.03, line + 0.06, above);
@@ -91,7 +94,7 @@ fn water_waterline(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
         let lace = textureSampleLevel(
             water_foam_texture,
             water_spectrum_sampler,
-            vec2<f32>((along - speed * 0.55 * t) / 1.15, (above - 0.25 * t) / 0.95),
+            vec2<f32>((along - pace * 0.55 * t) / 1.15, (above - 0.25 * t) / 0.95),
             0.0,
         );
         let threads = clamp(lace.r * 0.6 + lace.g * 0.5, 0.0, 1.0);
