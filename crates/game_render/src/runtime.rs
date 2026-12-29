@@ -322,6 +322,14 @@ pub fn run(options: RunOptions) -> AppExit {
     wgpu_settings
         .instance_memory_budget_thresholds
         .for_resource_creation = kjk_game::video_memory::refuse_over();
+    // wgpu's own choice is blocks of 128 to 256 MB on the graphics card. After a
+    // change of area, one small texture that stays keeps a whole block, and
+    // more than a gigabyte was held for nothing. Larger resources than a block
+    // get memory of their own, which is freed with them.
+    const MIB: u64 = 1024 * 1024;
+    wgpu_settings.memory_hints = bevy::render::settings::MemoryHints::Manual {
+        suballocated_device_memory_block_size: 32 * MIB..64 * MIB,
+    };
     let render = bevy::render::RenderPlugin {
         render_creation: wgpu_settings.into(),
         ..default()
