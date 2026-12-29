@@ -1178,6 +1178,8 @@ pub struct OwnView<'a> {
     pub trace: Option<&'a std::path::Path>,
     /// The player's character by quick creation, as in [`JoinSpec::made`].
     pub made: Option<(u8, &'a str, &'a str)>,
+    /// What the player has from the beginning.
+    pub outfit: by_hand::Outfit<'a>,
     pub bake: Option<std::path::PathBuf>,
 }
 
@@ -1189,7 +1191,7 @@ pub fn own_host_session(
     view: OwnView<'_>,
     status: &(dyn Fn(String) + Sync),
 ) -> Result<play::Loaded, String> {
-    let host = own_host::OwnHost::start(discovery, spec)?;
+    let host = own_host::OwnHost::start(discovery, spec, view.outfit)?;
     let address = host.address().to_string();
     let join = JoinSpec {
         sim_blades: view.sim_blades,

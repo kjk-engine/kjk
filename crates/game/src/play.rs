@@ -1069,59 +1069,15 @@ pub fn load_for(
             let (world, first) = stage.world_with_rules(1, Arc::clone(&active_rules))?;
             let mut world =
                 stage::with_followers(world, options.followers, stage.installer.as_deref())?;
-            crate::by_hand::set_globals(&mut world, options.globals);
-            crate::by_hand::set_quests(&mut world, options.quests);
-            if options.gold.is_some() || options.xp.is_some() {
-                let mut state = world.script_state().clone();
-                if let Some(gold) = options.gold {
-                    state.gold = gold;
-                }
-                if let Some(xp) = options.xp {
-                    state.xp.insert(sim::inventory::PARTY, xp);
-                }
-                world.set_script_state(state);
-            }
-            crate::by_hand::give_items(&mut world, options.items)?;
-            // The arena's player carries every item K1 has (`arena::gear`), the
-            // saber in hand unless its sheet holds a blaster (`--class
-            // soldier@ROW`). Of an item that `--item` or `--equip` names, the
-            // player has as many as these options say.
-            let blaster = options.sheet.weapons[0]
-                .is_some_and(|w| matches!(w.delivery, sim::combat::Delivery::Blaster(_)));
-            if let Some(library) = world.level().scripts().cloned()
-                && world.level().arena_rules().is_some()
-            {
-                let named: Vec<&str> = (options.items.iter().map(|(name, _)| name))
-                    .chain(options.equip)
-                    .map(String::as_str)
-                    .collect();
-                crate::by_hand::give_items(&mut world, &crate::arena::gear(&library, &named))?;
-                // The guns `--class soldier@ROW,ROW` names, drawn in hand
-                // (`Library::gun_of_row`).
-                let slots = [
-                    sim::inventory::slots::RIGHT_WEAPON,
-                    sim::inventory::slots::LEFT_WEAPON,
-                ];
-                let guns: Vec<(&str, u8)> = options
-                    .sheet
-                    .weapons
-                    .iter()
-                    .zip(slots)
-                    .filter_map(|(weapon, slot)| {
-                        let row = weapon
-                            .filter(|w| matches!(w.delivery, sim::combat::Delivery::Blaster(_)))?
-                            .base_item;
-                        Some((library.gun_of_row(row)?, slot))
-                    })
-                    .collect();
-                if !guns.is_empty() {
-                    world.wear_new_items(sim::Seat(0), &guns)?;
-                }
-            }
-            let armed = crate::by_hand::wear(&mut world, options.equip)?;
-            if world.level().arena_rules().is_some() && !blaster && !armed {
-                world.wear_new_items(sim::Seat(0), &crate::arena::sabers(&options.sheet))?;
-            }
+            let outfit = crate::by_hand::Outfit {
+                globals: options.globals,
+                quests: options.quests,
+                gold: options.gold,
+                xp: options.xp,
+                items: options.items,
+                equip: options.equip,
+            };
+            outfit.put_on(&mut world, &options.sheet)?;
             // A companion talked to (`--party`) is there once it joins; any
             // other is talked to first, as before.
             let talk_later = !options.party.is_empty();

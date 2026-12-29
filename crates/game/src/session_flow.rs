@@ -799,6 +799,7 @@ fn space(
         sim_blades: false,
         trace: None,
         made: None,
+        outfit: crate::by_hand::Outfit::default(),
         bake: context.bake.clone(),
     };
     crate::own_host_session(discovery, &spec, view, status)

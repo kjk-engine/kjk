@@ -6,11 +6,12 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kjk_game::by_hand::Outfit;
 use kjk_game::host_cells::{LoadedCell, LoadsCells};
 use kjk_game::own_host::{self, Joins, OwnHost, PAD, Spec, begin};
 use kjk_game::stage_cells::{self, StageCells};
 use kjk_game::stream_loader::CellKey;
-use kjk_game::{installs, solo, space_arena, space_bodies};
+use kjk_game::{arena, installs, solo, space_arena, space_bodies};
 use net::io::Udp;
 use net::netem::Conditions;
 use net::session::cells_msg::CellPlace;
@@ -18,9 +19,10 @@ use net::session::{Client, ClientConfig, ClientEvent};
 use net::{NetTime, Peer, Transport};
 use sim::action::{Action, Goal, TravelOrder};
 use sim::combat::Sheet;
+use sim::inventory::{Catalog, ItemFacts, slots};
 use sim::motion::AnimTable;
 use sim::notice::Notice;
-use sim::probe::{Checks, check};
+use sim::probe::{Checks, check, library_of};
 use sim::{
     CellId, CellKind, Command, InternId, Level, Origin, RuleBook, Seat, SimId, Snapshot,
     StepReason, TickInput, TravelStep, Universe, WorldConfig,
@@ -453,6 +455,52 @@ fn alone(courtyard: bool) -> Result<String, String> {
     Err("no turn is left".to_string())
 }
 
+/// The player who hosts the space stage has a character before anybody joins, with the things that
+/// a player of the arena has and those that the command line names.
+fn outfit() -> Result<String, String> {
+    const MEDPAC: &str = "medpac";
+    let saber = ItemFacts {
+        slots: 1 << slots::RIGHT_WEAPON,
+        weapon: Sheet::dev_jedi().weapons[0],
+        ..ItemFacts::plain(arena::SABER)
+    };
+    let things = Catalog::new([saber, ItemFacts::plain(MEDPAC)]);
+    let level = level(&ports()?)
+        .with_scripts(library_of([], things))
+        .with_arena(space_arena::rules());
+    let sheet = Sheet::dev_jedi();
+    let mut universe = begin((level, sheet), Arc::new(RuleBook::defaults()), 2, false)?;
+    let items = [(MEDPAC.to_string(), 3)];
+    let outfit = Outfit {
+        gold: Some(250),
+        items: &items,
+        ..Outfit::default()
+    };
+    let mut cells = own_host::cells(sheet, &Vec::new());
+    own_host::move_in(&mut universe, &mut *cells, outfit)?;
+    for tick in 1..=30 {
+        let _ = universe.step(tick, &TickInput::default(), 8, StepReason::Authority);
+    }
+    let host = universe.seat_cell(PILOT);
+    let pad = universe.cell(PAD).ok_or("there is no pad")?.sim();
+    let state = pad.script_state();
+    let had: Vec<(&str, u16, Option<u8>)> = (state.items.values())
+        .map(|item| (item.template.as_str(), item.stack, item.slot))
+        .collect();
+    let has = |wanted| had.contains(&wanted);
+    check(
+        host == Some(PAD)
+            && universe.seat_cell(Seat(1)).is_none()
+            && state.gold == 250
+            && has((MEDPAC, 3, None))
+            && has((arena::SABER, 1, Some(slots::RIGHT_WEAPON))),
+        format!(
+            "after 30 ticks the player who hosts is in {host:?} with {} credits and {had:?}",
+            state.gold
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     // The flights take their time, so both of them go on at once.
     let (planet, courtyard) = std::thread::scope(|scope| {
@@ -470,6 +518,7 @@ pub fn probes() -> Checks {
             there_and_back(),
         ),
         ("the landing places of the space stage", places()),
+        ("the player who hosts the space stage has items", outfit()),
         ("a player alone flies to another planet", planet),
         ("a player alone lands in an area of a game", courtyard),
     ];

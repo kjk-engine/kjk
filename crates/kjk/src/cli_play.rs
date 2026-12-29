@@ -603,6 +603,10 @@ pub(crate) fn run(
         && options.talk.is_none()
         && options.hostile.is_empty()
         && options.allies.is_empty()
+        && options.bodies.is_empty()
+        && options.followers.is_empty()
+        && options.party.is_empty()
+        && options.scripts.is_empty()
         && audit_log.is_none();
     kjk_game::screens::open_screens(installs::game_of_module_for(
         &discover(),
@@ -666,6 +670,14 @@ fn fly(options: &play::Options<'_>) -> Result<play::Loaded, String> {
         sim_blades: options.sim_blades,
         trace: options.trace,
         made,
+        outfit: by_hand::Outfit {
+            globals: options.globals,
+            quests: options.quests,
+            gold: options.gold,
+            xp: options.xp,
+            items: options.items,
+            equip: options.equip,
+        },
         bake: options.bake.clone(),
     };
     kjk_game::own_host_session(&discover(), &spec, view, &|_| {})

@@ -339,6 +339,14 @@ pub(crate) fn run(
                     sim_blades: spec.sim_blades,
                     trace: None,
                     made: None,
+                    outfit: by_hand::Outfit {
+                        globals: spec.party.globals,
+                        quests: &[],
+                        gold: spec.party.gold,
+                        xp: spec.party.xp,
+                        items: spec.party.items,
+                        equip: &[],
+                    },
                     bake: spec.bake.clone(),
                 };
                 kjk_game::own_host_session(&discover(), &own, view, &|_| {})

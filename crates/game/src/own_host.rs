@@ -36,6 +36,7 @@ use sim_core::campaign::GuestPlays;
 use universe_host::host::{Cells, HostEvent, UniverseHost};
 use vfs::{Discovery, Game};
 
+use crate::by_hand::Outfit;
 use crate::campaign_host::{About, Campaign};
 use crate::profile::LoadedProfile;
 use crate::solo::OpenNet;
@@ -88,6 +89,33 @@ pub fn begin(
     universe.set_space_traffic(traffic);
     universe.set_home_in_space(Some(Origin::At(space_arena::beside())));
     Ok(universe)
+}
+
+/// Gives every one of the `seats` the face and the portrait that a player without a character of
+/// their own has there. They come from the tables of the game that `stage` has. Without a game
+/// nobody has a face.
+pub fn faces(universe: &mut Universe, stage: &Stage) -> Result<(), String> {
+    let resolver = (stage.installer.as_deref()).and_then(|own| own.base_resolver().ok());
+    let Some(resolver) = resolver else {
+        return Ok(());
+    };
+    let pad = universe.cell_mut(PAD).ok_or("there is no pad")?.sim_mut();
+    crate::persona::start(pad, resolver, stage.seats, &[], None)?;
+    Ok(())
+}
+
+/// Gives the first player a character on the pad with the `outfit`, before anybody has joined.
+pub fn move_in(
+    universe: &mut Universe,
+    cells: &mut dyn Cells,
+    outfit: Outfit<'_>,
+) -> Result<(), String> {
+    let first = Seat(0);
+    let new = cells.new_character(first, &[PAD].into());
+    let new = new.ok_or("the pad has no place for the first player")?;
+    universe.add_character(first, &new)?;
+    let pad = universe.cell_mut(PAD).ok_or("there is no pad")?.sim_mut();
+    outfit.put_on(pad, &new.sheet)
 }
 
 /// The ports of the planets, each with the record of its landing places.
@@ -230,8 +258,13 @@ pub struct OwnHost {
 }
 
 impl OwnHost {
-    /// Starts the space stage. The host answers when this returns.
-    pub fn start(discovery: &Discovery, spec: &Spec<'_>) -> Result<Self, String> {
+    /// Starts the space stage. The player whose program this is has a character there with the
+    /// `outfit`. The host answers when this returns.
+    pub fn start(
+        discovery: &Discovery,
+        spec: &Spec<'_>,
+        outfit: Outfit<'_>,
+    ) -> Result<Self, String> {
         crate::installs::engine().check_several_cells()?;
         let ja_assets =
             lobby_host::host_has_jedi_academy(discovery, spec.profile.map(|profile| &**profile));
@@ -240,8 +273,12 @@ impl OwnHost {
         let seats = spec.joins.seats();
         let name = space_arena::NAME;
         let stage = assets.stage(discovery, name, None, (seats, 1), spec.combat_modes)?;
-        let (cells, level) = (cells_of(&stage), stage.level);
-        let universe = begin((level.clone(), spec.sheet), assets.rules(), seats, true)?;
+        let mut cells = cells_of(&stage);
+        let begins = (stage.level.clone(), spec.sheet);
+        let mut universe = begin(begins, assets.rules(), seats, true)?;
+        faces(&mut universe, &stage)?;
+        move_in(&mut universe, &mut *cells, outfit)?;
+        let level = stage.level;
         let profile = assets.profile.as_deref();
         let begins = Begins {
             level: &level,
@@ -600,7 +637,8 @@ impl Begins<'_> {
             ..config(&spec.joins, self.seats, credentials)
         };
         let has_ja = self.has_ja;
-        // Nobody has a character in a stage yet, and in a campaign the player has one.
+        // In a stage the player can bring a character. In a campaign the player goes on with the
+        // character of the save.
         let is_new = matches!(self.request, LevelRequest::Stage(_));
         let (mut server, transport) = match lobby {
             Some(lobby) => lobby.hand_over(config, self.request, (allows, has_ja))?,

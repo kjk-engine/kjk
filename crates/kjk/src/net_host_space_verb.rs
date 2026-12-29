@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use kjk_game::lobby_host;
-use kjk_game::own_host::{begin, cells_of, send};
+use kjk_game::own_host::{begin, cells_of, faces, send};
 use kjk_game::run_files::create_run_folder;
 use kjk_game::solo;
 use kjk_game::space_arena;
@@ -94,7 +94,8 @@ pub(crate) fn host_space(args: &HostSpaceArgs) -> ExitCode {
         let (name, players) = (space_arena::NAME, (args.seats, 1));
         let modes = crate::builtin_combat_modes();
         let stage = assets.stage(&discovery, name, None, players, &modes)?;
-        let universe = begin((stage.level.clone(), stage.sheet), assets.rules(), args.seats, !args.no_traffic)?;
+        let mut universe = begin((stage.level.clone(), stage.sheet), assets.rules(), args.seats, !args.no_traffic)?;
+        faces(&mut universe, &stage)?;
         Ok((spec, assets, stage, universe))
     });
     let (spec, assets, stage, universe) = match made {
