@@ -101,6 +101,15 @@ class DraftTest(unittest.TestCase):
                 faults, _, scene = make(example(), heard)
                 self.assertEqual((faults, scene["lines"][0]["heard"][0]["kind"]), ([], wanted))
 
+    def test_a_sound_note_keeps_two_words_of_a_quotation(self):
+        words = next(line["text"] for line in FACTS["lines"] if line["node"] == SCENE["lines"][0]["node"])
+        first, second = words.split()[:2]
+        heard = copy.deepcopy(HEARD)
+        heard[SCENE["lines"][0]["voice"]]["sounds"][0]["note"] = f"beat before '{words}', then quiet"
+        faults, _, scene = make(example(), heard)
+        self.assertEqual(faults, [])
+        self.assertRegex(scene["lines"][0]["heard"][0]["note"], f"^beat before '{first} {second}….*, then quiet$")
+
     def test_wrong_drafts_are_refused(self):
         def change(node, **new):
             given = example()

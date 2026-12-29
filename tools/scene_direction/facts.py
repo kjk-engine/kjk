@@ -21,7 +21,7 @@ import sys
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from script_moves import Prototype, moves_of, parse_prototype, settle
 
@@ -1045,6 +1045,18 @@ def parse_ncs(raw: bytes, routines: list[Prototype] | None = None) -> dict[str, 
     return {"actions": actions, "strings": strings}
 
 
+def scripts_of(entry: dict[str, Any]) -> list[tuple[str, str, list[int]]]:
+    """The scripts of a line, each with the text and the numbers that the conversation gives to it."""
+    found = []
+    for name_key, text_key, end in (("Script", "ActionParamStrA", ""), ("Script2", "ActionParamStrB", "b")):
+        name = str(entry.get(name_key) or "").strip().lower()
+        if name:
+            # Only KOTOR II has these numbers. Without them, a script that asks for one is followed both ways.
+            numbers = [int(entry[key]) for i in range(1, 6) if (key := f"ActionParam{i}{end}") in entry]
+            found.append((name, str(entry.get(text_key) or "").strip(), numbers))
+    return found
+
+
 def summarize_ncs(
     script_name: str,
     raw: bytes | None,
@@ -1053,6 +1065,7 @@ def summarize_ncs(
     spot_tags: dict[str, str],  # lower tag -> spot_slug
     owner_slug: str | None = None,
     params_str: str = "",
+    numbers: Sequence[int] = (),
 ) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
     """Summarize a compiled NCS script and detect cast movement into script_state."""
     if raw is None:
@@ -1075,8 +1088,10 @@ def summarize_ncs(
         summary_entry["strings"] = unique_strings[:16]
     if params_str:
         summary_entry["param_str"] = params_str
+    if any(numbers):
+        summary_entry["params"] = list(numbers)
 
-    moves, whole = moves_of(raw, routines or [], params_str)
+    moves, whole = moves_of(raw, routines or [], params_str, numbers)
     script_state, told = settle(moves, cast_tags, spot_tags, owner_slug)
     if told:
         summary_entry["moves"] = told
@@ -2096,6 +2111,15 @@ def build_place(vfs: GameVfs, module: str) -> dict[str, Any]:
     }
 
 
+def invented_spots(ox: float, oy: float) -> dict[str, tuple[float, float, float]]:
+    """The places around the anchor of a scene that a scene gets when the area has too few of its own near it."""
+    return {
+        "talk_mark": (ox + 1.6, oy + 0.0, math.pi),
+        "near_spot": (ox - 0.8, oy + 1.8, math.atan2(-1.8, 0.8)),
+        "aside_spot": (ox + 1.2, oy - 2.6, math.atan2(2.6, -1.2)),
+    }
+
+
 def select_scene_spots(
     place: dict[str, Any],
     staging_mode: str,
@@ -2166,12 +2190,7 @@ def select_scene_spots(
         ox, oy = anchor
         within_12 = sum(1 for sx, sy, _ in scene_coords.values() if math.hypot(sx - ox, sy - oy) <= 12.0)
         if within_12 < 3:
-            synth_defs = [
-                ("talk_mark", (ox + 1.6, oy + 0.0, math.pi)),
-                ("near_spot", (ox - 0.8, oy + 1.8, math.atan2(-1.8, 0.8))),
-                ("aside_spot", (ox + 1.2, oy - 2.6, math.atan2(2.6, -1.2))),
-            ]
-            for s_name, s_coord in synth_defs:
+            for s_name, s_coord in invented_spots(ox, oy).items():
                 if within_12 >= 3:
                     break
                 if s_name not in scene_spots:
@@ -2839,6 +2858,19 @@ def _lookup_tag_creature(
     return {"tag": tag, "name": "", "template": "", "appearance_row": -1, "appearance_label": ""}
 
 
+def has_own_body(tag: str, first: str, place: dict[str, Any]) -> bool:
+    """Whether a tag means another body than the first tag of the same character.
+
+    Many tags are only invisible targets of a look or a camera, and those stay the same person. Several droids or
+    thugs with one name each have a body of their own."""
+    low, first = tag.strip().lower(), first.strip().lower()
+    if not low or not first or low == first or low == "owner" or "invis" in low:
+        return False
+    if any((c.get("tag") or "").lower() == low for c in place.get("creatures") or []):
+        return True
+    return low.rstrip("0123456789") == first.rstrip("0123456789")
+
+
 def build_scene_facts(
     vfs: GameVfs,
     module: str,
@@ -2982,7 +3014,7 @@ def build_scene_facts(
         slug = make_slug(canon, "a")
         if slug == "player":
             slug = make_slug(f"npc_{raw_tag}", "a")
-        if slug in cast_defs and slug != owner_slug:
+        if slug in cast_defs and (slug != owner_slug or has_own_body(raw_tag, owner_info.get("tag") or "", place)):
             # Disambiguate if two different tags map to the same non-companion generic slug
             if canon not in companions:
                 base = slug
@@ -3113,11 +3145,7 @@ def build_scene_facts(
         can_wait = has_nonempty_reply or len(reply_items) >= 2
 
         # Scripts on entry
-        entry_scripts: list[tuple[str, str]] = []
-        for s_key, p_key in (("Script", "ActionParamStrA"), ("Script2", "ActionParamStrB")):
-            sn = str(entry.get(s_key) or "").strip().lower()
-            if sn:
-                entry_scripts.append((sn, str(entry.get(p_key) or "").strip()))
+        entry_scripts = scripts_of(entry)
 
         # Original animations & camera metadata
         anims_out = []
@@ -3261,7 +3289,7 @@ def build_scene_facts(
         s_list: list[dict[str, Any]] = []
         s_state: dict[str, dict[str, str]] = {}
         has_physical_script = False
-        for sn, pstr in ed["entry_scripts"]:
+        for sn, pstr, numbers in ed["entry_scripts"]:
             ncs_raw = vfs.get_resource(sn, RES_NCS, module)
             summary, moved = summarize_ncs(
                 sn,
@@ -3271,6 +3299,7 @@ def build_scene_facts(
                 place_spot_tags,
                 owner_slug=owner_slug,
                 params_str=pstr,
+                numbers=numbers,
             )
             s_list.append(summary)
             if any(cat in _PHYSICAL_SCRIPT_CATEGORIES for cat in summary.get("summary", ())):

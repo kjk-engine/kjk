@@ -34,6 +34,7 @@ class Draft:
         self.draft, self.facts, self.heard = copy.deepcopy(draft), facts, heard
         self.faults, self.warnings = [], []
         self.known = {line["node"]: line for line in facts["lines"]}
+        self.told = check_scene.told_runs(facts["lines"])
         self.cast = facts["cast"]
         self.props = self.draft.get("props") or {}
         self.player = next((who for who, c in self.cast.items() if c["binding"]["kind"] == "player"), None)
@@ -166,12 +167,14 @@ class Draft:
 
     # A line
 
-    @staticmethod
-    def sound(told: dict) -> dict:
-        """Older reports name more kinds of sounds, such as a growl. The nearest kind stands for them, with the name in the note."""
+    def sound(self, told: dict) -> dict:
+        """Older reports name more kinds of sounds, such as a growl. The nearest kind stands for them, with the name in the note.
+        A note may quote the line, but the scene may not, so a quotation keeps only its first two words."""
         sound = {k: told[k] for k in ("id", "second", "kind", "strength", "note") if k in told}
         if sound["kind"] not in SOUNDS:
             sound |= {"kind": NEAREST.get(told["kind"], "groan"), "note": f"{told['kind']}. {told.get('note') or ''}".strip()}
+        if sound.get("note"):
+            sound["note"] = check_scene.shorten_quotations(sound["note"], self.told)
         return sound
 
     def report(self, node: str) -> dict:

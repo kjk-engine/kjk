@@ -1,10 +1,11 @@
 """Reads the scripts of existing facts again and corrects whom they move.
 
-    python refresh_moves.py [--root ~/kjk-scenes] [--apply] [--list FILE]
+    python refresh_moves.py [--root ~/kjk-scenes] [--apply] [--also JOB ...] [--list FILE]
 
 It changes nothing else in the facts, because a new extraction can cut a conversation into other scenes. Without
 --apply it only counts. With --apply it writes the facts of scenes whose job has not begun. It never changes the
-facts of a scene that is finished or being written, and names those that would change in the file of --list.
+facts of a scene that is finished or being written, and names those that would change in the file of --list. The jobs of
+--also are the exception. Their writers must be told what changed.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import math
 import sqlite3
 from multiprocessing import Pool
 from pathlib import Path
@@ -45,12 +47,28 @@ def people_of(scene: dict) -> tuple[dict[str, str], str | None]:
     return people, owner
 
 
+def points_of(scene: dict, place: dict, names: list[str]) -> dict[str, tuple[float, float, float]] | None:
+    """Where these places are. The facts do not say around which place the invented ones lie, but their distances tell it."""
+    known = {name: (at["x"], at["y"], at["yaw"]) for name, at in (place.get("spot_coords") or {}).items()}
+    missing = set(names) - set(known)
+    if not missing:
+        return {name: known[name] for name in names}
+    pairs = [(key.split("|"), far) for key, far in scene["distances_m"].items() if missing & set(key.split("|"))]
+    for anchor in [*(name for name in names if name in known), *known]:
+        points = known | facts.invented_spots(*known[anchor][:2])
+        if missing <= set(points) and all(abs(math.dist(points[a][:2], points[b][:2]) - far) < 0.02 for (a, b), far in pairs):
+            return {name: points[name] for name in names}
+    return None
+
+
 def add_spots(scene: dict, place: dict, wanted: set[str]) -> set[str]:
     """Puts new places into the scene when all its places are known in the area. Gives back what is there afterwards."""
-    coords, names = place.get("spot_coords") or {}, [*scene["spots"], *sorted(wanted - set(scene["spots"]))]
-    if len(names) == len(scene["spots"]) or place.get("portable") or not set(names) <= set(coords):
+    names = [*scene["spots"], *sorted(wanted - set(scene["spots"]))]
+    if len(names) == len(scene["spots"]) or place.get("portable"):
         return set(scene["spots"])
-    points = {name: (coords[name]["x"], coords[name]["y"], coords[name]["yaw"]) for name in names}
+    points = points_of(scene, place, names)
+    if points is None:
+        return set(scene["spots"])
     distances, detours, clocks, _ = facts.compute_distances_and_clocks(points, place.get("obstacles"))
     old = set(scene["spots"])
     fresh = lambda key: not set(key.split("|")) <= old
@@ -66,13 +84,19 @@ def refresh(scene: dict, vfs: facts.GameVfs, place: dict) -> list[tuple[str, dic
     """Corrects one scene in place. Gives back the lines whose people end up somewhere else than the old facts said."""
     module, (people, owner) = scene["meta"]["module"], people_of(scene)
     marks, found, wanted = place.get("spot_tags") or {}, {}, {}
+    entries = facts.parse_gff(vfs.get_resource(scene["meta"]["dlg"], facts.RES_DLG, module))["EntryList"]
     for line in scene["lines"]:
         state = {}
-        for script in line.get("scripts", []):
+        given = facts.scripts_of(entries[int(line["node"][1:])]) if line.get("scripts") else []
+        for script, (name, _, numbers) in zip(line.get("scripts", []), given, strict=True):
+            if name != script["name"]:
+                raise ValueError(f"{scene['meta']['scene']} {line['node']}: {script['name']} is not the script of the line")
+            if any(numbers):
+                script["params"] = numbers
             raw = vfs.get_resource(script["name"], facts.RES_NCS, module)
             if raw is None:
                 continue
-            moves, whole = moves_of(raw, vfs.get_routines(), script.get("param_str", ""))
+            moves, whole = moves_of(raw, vfs.get_routines(), script.get("param_str", ""), numbers)
             after, told = settle(moves, people, marks, owner)
             for move in moves:  # a mark is also worth knowing when only a condition leads somebody of the scene there
                 who = {"self": owner, "player": "player"}.get(move["who"], people.get((move["who"] or "")[4:]))
@@ -120,16 +144,17 @@ def main():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("--root", type=Path, default=facts.DEFAULT_OUT_DIR)
     ask.add_argument("--apply", action="store_true")
+    ask.add_argument("--also", nargs="*", default=[], help="Jobs whose facts change although they have begun")
     ask.add_argument("--list", type=Path)
     args = ask.parse_args()
     root = args.root.resolve()
     base = sqlite3.connect(f"file:{root / 'state.db'}?mode=ro", uri=True)
     groups = collections.defaultdict(list)
-    for state, scenes in base.execute("select state, scenes_json from jobs"):
+    for job, state, scenes in base.execute("select job_id, state, scenes_json from jobs"):
         for scene in json.loads(scenes):
             path = root / scene["facts_path"]
             if path.exists():
-                groups[scene["game"], scene["module"]].append((path, state in OPEN_STATES))
+                groups[scene["game"], scene["module"]].append((path, state in OPEN_STATES or job in args.also))
     tasks = sorted(((*key, paths, args.apply) for key, paths in groups.items()), key=lambda task: -len(task[2]))
     with Pool(6) as pool:
         changed = [each for part in pool.imap_unordered(one_module, tasks) for each in part]

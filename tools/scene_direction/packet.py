@@ -192,6 +192,8 @@ def scene(name: str, facts: dict, heard: dict, table: str | None = None) -> str:
         out.append(told + (f", limits: {', '.join(someone['limits'])}" if someone["limits"] else ""))
     before = {part["scene"]: part["edges"] for part in meta.get("continues_from") or []}
     out += [f"It continues {name} from {', '.join(edges)}." for name, edges in before.items()]
+    if facts.get("starts"):
+        out.append("When the scene begins, scripts of earlier lines have put " + " and ".join(f"{who} at {spot}" for who, spot in facts["starts"].items()) + ".")
     if facts.get("conditions"):
         out.append("Conditions: " + ", ".join(facts["conditions"]))
     out += ["", "### Spots", "Each entry gives the distance in metres and the direction as an hour, with 12 straight ahead.", floor(facts)] if table is None else ["", table]

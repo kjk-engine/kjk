@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import struct
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Sequence
 
 STEPS, WAYS = 200_000, 800 # a script that needs more counts as unread
 ROUNDS = 2  # so often a loop is followed when nobody knows its end
@@ -86,8 +86,8 @@ def parse_prototype(statement: str) -> Prototype:
 
 
 class Reader:
-    def __init__(self, raw: bytes, prototypes: list[Prototype], params: str = ""):
-        self.raw, self.prototypes, self.params = raw, prototypes, params
+    def __init__(self, raw: bytes, prototypes: list[Prototype], params: str = "", numbers: Sequence[int] = ()):
+        self.raw, self.prototypes, self.params, self.numbers = raw, prototypes, params, numbers
         self.steps = self.count = 0
         self.whole = True  # False when a part could not be followed
 
@@ -262,6 +262,8 @@ class Reader:
             return first.lower()
         elif name == "GetScriptStringParameter":
             return self.params or None
+        elif name == "GetScriptParameter" and isinstance(first, int) and 1 <= first <= len(self.numbers):
+            return self.numbers[first - 1]
         elif name == "GetIsObjectValid" and isinstance(first, tuple):
             return 1
         return None
@@ -290,13 +292,14 @@ def settle(moves: list[dict], people: dict[str, str], spots: dict[str, str], own
     return state, list(dict.fromkeys(told))
 
 
-def moves_of(raw: bytes, prototypes: list[Prototype], params: str = "") -> tuple[list[dict], bool]:
+def moves_of(raw: bytes, prototypes: list[Prototype], params: str = "", numbers: Sequence[int] = ()) -> tuple[list[dict], bool]:
     """Everybody whom a script moves, and whether the whole script could be followed.
 
+    `params` and `numbers` are the text and the numbers that the conversation gives to the script.
     `who` and `to` are "player", "self", "tag:<tag>" or nothing when the script finds them in another way.
     `always` is False when only some ways through the conditions move them there. The order is that of the clock.
     """
-    reader = Reader(raw, prototypes, params)
+    reader = Reader(raw, prototypes, params, numbers)
     ways = reader.read()
     name = lambda one: None if not isinstance(one, tuple) else f"tag:{one[1]}" if one[0] == "tag" else one[0]
     found: dict[tuple, int] = {}

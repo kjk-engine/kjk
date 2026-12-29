@@ -10,6 +10,7 @@ ROUTINES = [script_moves.parse_prototype(each) for each in (
     "void AssignCommand(object oActor, action aCommand)", "void DelayCommand(float fSeconds, action aCommand)",
     "object GetFirstPC()", "int GetGlobalBoolean(string sName)", "void ActionMoveToObject(object oTo, int bRun=FALSE, float fRange=1.0f)",
     "vector GetPosition(object oTarget)",
+    "int GetScriptParameter(int nIndex)",
 )]
 NUMBERS = {name: number for number, (name, _, _) in enumerate(ROUTINES)}
 PEOPLE, SPOTS = {"bastila": "bastila", "darthmalak": "malak"}, {"wp_door": "door", "wp_hall": "hall"}
@@ -109,6 +110,14 @@ class ScriptMovesTest(unittest.TestCase):
                 self.assertEqual({who: place["spot"] for who, place in found.items()}, state)
                 if told is not None:
                     self.assertEqual(sentences, told)
+
+    def test_the_numbers_of_the_conversation(self):
+        ask = number(2) + call("GetScriptParameter", 1) + number(11) + b"\x0b\x20" + jump(0x1F, jumps("wp_door"))
+        for numbers, wanted in (([0, 11], [True]), ([0, 3], []), ([], [False])):
+            with self.subTest(numbers):
+                moves, whole = script_moves.moves_of(script(ask), ROUTINES, numbers=numbers)
+                self.assertTrue(whole)
+                self.assertEqual([move["always"] for move in moves], wanted)
 
     def test_a_loop_without_a_known_end(self):
         body = jumps("wp_door")

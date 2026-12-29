@@ -40,8 +40,33 @@ SPINE_UNFIT_BODIES = {"droid_biped", "droid_astromech", "droid_hover", "alien_no
 SPINE_UNFIT_LIMITS = {"no_legs", "no_hands", "no_arms", "fixed_in_place", "bound"}
 
 
+WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+
+
 def letters(text: str) -> list[str]:
-    return re.findall(r"[^\W_]+(?:['’][^\W_]+)*", text.lower())
+    return WORD.findall(text.lower())
+
+
+def told_runs(lines: list[dict]) -> set[tuple]:
+    """Every run of SAME words in the lines of the game and in the notes of its writers."""
+    texts = [text for line in lines for text in [line.get("text", "")] + [n.get("text", "") for n in line.get("notes", [])]]
+    return {run for text in texts for run in runs(letters(text))}
+
+
+def runs(words: list[str]) -> list[tuple]:
+    return [tuple(words[i : i + SAME]) for i in range(len(words) - SAME + 1)]
+
+
+def shorten_quotations(text: str, told: set[tuple]) -> str:
+    """Cuts each quotation in a text down to its first two words, so that the text no longer repeats the game."""
+    words = list(WORD.finditer(text))
+    first = next((i for i, run in enumerate(runs(letters(text))) if run in told), None)
+    if first is None:
+        return text
+    last = first + SAME - 1
+    while last + 1 < len(words) and tuple(w.group().lower() for w in words[last + 2 - SAME : last + 2]) in told:
+        last += 1
+    return shorten_quotations(text[: words[first + 1].end()] + "…" + text[words[last].end() :], told)
 
 
 class Check:
@@ -192,11 +217,7 @@ class Check:
             self.fault("lines", "a line is there twice")
 
     def quotations(self):
-        told = set()
-        for fact in self.known.values():
-            for text in [fact.get("text", "")] + [n.get("text", "") for n in fact.get("notes", [])]:
-                w = letters(text)
-                told |= {tuple(w[i : i + SAME]) for i in range(len(w) - SAME + 1)}
+        told = told_runs(self.known.values())
 
         def walk(place, part):
             if isinstance(part, dict):
@@ -206,8 +227,7 @@ class Check:
                 for value in part:
                     walk(place, value)
             elif isinstance(part, str):
-                w = letters(part)
-                if any(tuple(w[i : i + SAME]) in told for i in range(len(w) - SAME + 1)):
+                if any(run in told for run in runs(letters(part))):
                     self.fault(" ".join(place), "repeats the words of the game or of a note")
 
         walk([], {k: v for k, v in self.scene.items() if k not in ("lines", "meta")})
