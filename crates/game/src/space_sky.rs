@@ -588,11 +588,16 @@ impl Body {
     }
 
     /// The station `id`, which is `distance` millimetres away in the direction `way`. A station
-    /// without a vehicle cannot be seen.
+    /// without a vehicle cannot be seen. Neither can one that the viewer is inside of, because a
+    /// point of light needs a direction.
     fn station(catalog: &UniverseCatalog, id: InternId, way: Vec3, distance: f64) -> Option<Self> {
         let station = catalog.station(id)?;
         let vehicle = InternId::of(station.record.vehicle.as_ref()?);
-        let sine = (f64::from(station.reach_m) * 1e3 / distance.max(1.0)) as f32;
+        let reach = f64::from(station.reach_m) * 1e3;
+        if distance <= reach.max(1.0) {
+            return None;
+        }
+        let sine = (reach / distance) as f32;
         let light = (sine / BRIGHT_STATION).min(1.0).sqrt();
         let point = Point {
             way,

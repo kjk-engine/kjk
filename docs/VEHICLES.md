@@ -807,7 +807,7 @@ This command puts a soldier into the cabin of the courier and saves a picture of
 seat of the pilot.
 
 ```
-kjk play --stage space --headless --cmds "seat pilot; wait 1s; seat leave; wait 3s; spawn g_sithtroop01; wait 1s; seat pilot; wait 2s; seat camera cockpit; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
+kjk play --stage space --headless --cmds "seat pilot; wait 1s; seat leave; wait 3s; spawn g_sithtroop01; wait 1s; seat pilot; wait 2s; seat camera cockpit; wait 1s; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
 ```
 
 ### Fields of a wheel

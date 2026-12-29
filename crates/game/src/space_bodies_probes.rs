@@ -19,6 +19,7 @@ const FRAMES: i64 = 1_200;
 /// The star system of the station `station`, and a flight in it. The flight goes from the station
 /// to near the planet that is the nearest one.
 struct Flight {
+    station: InternId,
     system: InternId,
     from: [i64; 3],
     to: [i64; 3],
@@ -64,6 +65,7 @@ impl Flight {
         let near = heights.fold(f64::INFINITY, f64::min);
         let to = std::array::from_fn(|axis| at[axis] + (way[axis] / far * radius_mm * 2.5) as i64);
         Ok(Self {
+            station,
             system,
             from,
             to,
@@ -277,6 +279,35 @@ fn smooth(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String>
     )
 }
 
+/// Nobody sees a station as a point of light from inside of it. A little farther away it is one,
+/// and it has a direction.
+fn no_station_around(universe: &UniverseCatalog, flight: &Flight) -> Result<String, String> {
+    let reach_m = f64::from(
+        universe
+            .station(flight.station)
+            .ok_or("no station")?
+            .reach_m,
+    );
+    let way_at = |away_m: f64| {
+        let mut at = flight.at(0);
+        if let Some(Spot::In { at_mm, .. }) = &mut at.spot {
+            at_mm[0] += (away_m * 1e3) as i64;
+        }
+        let mut bodies = seen(universe, &at).into_iter();
+        let station = bodies.find(|body| body.id == flight.station)?;
+        Some(station.look.place().0)
+    };
+    let inside = [0.0, reach_m * 0.5].map(way_at);
+    let outside = way_at(reach_m * 2.0);
+    check(
+        inside == [None; 2] && outside.is_some_and(Vec3::is_normalized),
+        format!(
+            "the station reaches {reach_m:.0} m. The way to it is {inside:?} from inside of it, \
+             and {outside:?} from twice as far away"
+        ),
+    )
+}
+
 /// The checks. `station` is where the flight begins.
 pub fn probes(universe: &UniverseCatalog, station: InternId) -> Checks {
     let of = |probe: fn(&UniverseCatalog, &Flight) -> Result<String, String>| {
@@ -289,5 +320,9 @@ pub fn probes(universe: &UniverseCatalog, station: InternId) -> Checks {
             of(same_sky),
         ),
         ("the bodies in the sky move smoothly", of(smooth)),
+        (
+            "a station is no point of light around the viewer",
+            of(no_station_around),
+        ),
     ]
 }
