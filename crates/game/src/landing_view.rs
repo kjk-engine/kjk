@@ -83,7 +83,7 @@ impl Way<'_> {
     }
 
     fn shows_loading(&self) -> bool {
-        let is_late = self.now_ms > self.descent.until_ms + LATE_MS;
+        let is_late = self.now_ms > self.descent.until_ms.saturating_add(LATE_MS);
         !self.descent.is_up && (!self.is_masked() || is_late)
     }
 
