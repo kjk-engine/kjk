@@ -685,6 +685,26 @@ def make(name: str) -> dict:
         kinds = "shirt", "trousers", "tunic", "boot"
         ends = [k for k in np.nonzero(m["cloth"])[0].tolist() if names[k].rsplit("_", 1)[0] in kinds and (point == k).any()]
         lie_together(m, names, point, ends, move, weight, tied=tied)
+        if "costume" in pt.load(name):
+            # Here the pieces lie on the skin, and a stiff thing that names no part below it lies on soft ones, such as the frame of the stones on the toes and the
+            # ring between the cups of `l_f`. What is hidden below it goes with it. The boot came out at the end of the frame in every step.
+            was = move.copy(), weight.copy()
+            cords = [k for k, x in enumerate(names) for p in pt.load(name)["parts"] if p.get("form") == "cord" and p["name"] in (x, x[:-2])]
+            wide = [k for k in range(len(names)) if k not in low and k not in cords and not names[k].startswith(("sole", "skirt")) and (point == k).any()]
+            for root in [r for r in mix if under_part(m, names, r) < 0]:
+                tree = core.B.cKDTree(v[np.isin(point, [k for k in low if low[k] == root])])
+                for k in wide:
+                    if (tree.query(v[point == k], distance_upper_bound=0.01)[0] < 0.01).sum() > 20:
+                        lie_together(m, names, point, [*(q for q in low if low[q] == root and (point == q).any()), k], move, weight, root=low)
+            # The stiff things stay stiff. A cord goes along with what it lies on. By itself, the strip on the boot folded over at the edge of the frame.
+            move[:, firm], weight[firm] = was[0][:, firm], was[1][firm]
+            on, below_ = np.nonzero(np.isin(point, cords))[0], np.nonzero(np.isin(point, wide))[0]
+            d, i = core.B.cKDTree(v[below_]).query(v[on], k=4)
+            c = 1 / (d + 5e-4) ** 2
+            c *= (1 - core.smoothstep(0.005, 0.01, d[:, :1])) / c.sum(1, keepdims=True)
+            move[:, on] += np.einsum("pk,cpki->cpi", c, (move - was[0])[:, below_[i]])
+            weight[on] = np.clip(weight[on] + np.einsum("pk,pkb->pb", c, (weight - was[1])[below_[i]]), 0, None)
+            weight[on] /= weight[on].sum(1, keepdims=True)
     from weights import strongest
 
     # A stiff plate has the same bones in all of its points, so it stays stiff with a simple cut.
