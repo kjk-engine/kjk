@@ -21,7 +21,8 @@ a project makes a server program of its own, and how that program approves the t
   can send it away while somebody sits in it. There is also a bantha, which is an animal that
   settlers can ride.
 - **The tuned engine** costs 600 credits. Its values are rolled when it is made, so no two of them
-  are the same.
+  are the same. When the ship is gone before the engine is in its place, the settler who paid gets
+  the 600 credits back.
 
 ## The program
 

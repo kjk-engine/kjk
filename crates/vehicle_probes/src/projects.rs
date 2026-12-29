@@ -1,6 +1,5 @@
-//! Checks of three of the sample projects in `samples/projects`: Frontier, Wayfarers and Gate
-//! Lanes. The fourth one, Settlers, is a server with a program of its own, and that program has
-//! its own check.
+//! Checks of the sample projects in `samples/projects`: Frontier, Wayfarers, Gate Lanes and the mod
+//! of Settlers. Settlers is a server with a program of its own, and that program has its own check.
 //!
 //! Each check plays a project as a player does. The players sit in ships, choose where to fly,
 //! and use the screens of the project. Then the recording of it has to repeat every tick. No
@@ -108,6 +107,10 @@ struct Play {
 impl Play {
     /// The players float beside each other, [`AWAY_M`] away from `place`.
     fn begin(project: &Project, place: &str, host: Host) -> Result<Self, String> {
+        Self::begin_at(project, Origin::At(id(place)), host)
+    }
+
+    fn begin_at(project: &Project, place: Origin, host: Host) -> Result<Self, String> {
         let level = project.level.clone();
         let mut frame = CellFrame::root(CELL).of_kind(CellKind::Space);
         (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
@@ -117,7 +120,7 @@ impl Play {
             Host::Server(seats) => (on_server(level, frame, seats)?, seats),
         };
         drive.universe.set_space_lives(true);
-        (drive.universe).set_home_in_space(Some(Origin::At(id(place))));
+        (drive.universe).set_home_in_space(Some(place));
         drive.universe.set_space_traffic(true);
         drive.universe.keep_mod_events(true);
         for seat in 0..seats {
@@ -301,6 +304,24 @@ impl Play {
         self.acts(seat, Action::UseScreen(used))
     }
 
+    /// The player `seat` uses a button twice in the same tick. The own game of a player does not
+    /// send that, but a changed one can.
+    fn presses_twice(&mut self, seat: u8, control: &str) -> Result<(), String> {
+        let cell = self.drive.universe.seat_cell(Seat(seat));
+        let cell = cell.ok_or_else(|| format!("the player {seat} is in no cell"))?;
+        let mut input = self.idle();
+        for _ in 0..2 {
+            let action = Box::new(Action::UseScreen(Box::new(ScreenUse::Press {
+                control: control.to_string(),
+                row: None,
+                number: 0,
+            })));
+            input.act(Seat(seat), Action::InCell { cell, action });
+        }
+        self.tick(&input);
+        Ok(())
+    }
+
     /// The player `seat` uses a button, with the row `key` of the table `jobs` chosen.
     fn presses(&mut self, seat: u8, control: &str, key: Option<i64>) -> Result<(), String> {
         let row = key.map(|key| TableRow {
@@ -313,6 +334,23 @@ impl Play {
             number: 0,
         });
         self.acts(seat, Action::UseScreen(used))
+    }
+
+    /// Waits for a trade that needs an approval and says yes to it, as the program of the project
+    /// does.
+    fn approves(&mut self, what: &str) -> Result<(), String> {
+        self.until(what, 5, |play| {
+            !play.drive.universe.held_trades().is_empty()
+        })?;
+        let held = self.drive.universe.held_trades();
+        let numbers: Vec<u64> = held.keys().copied().collect();
+        let mut input = self.idle();
+        for number in numbers {
+            let refusal = None;
+            input.act(Seat(0), Action::AnswerTrade { number, refusal });
+        }
+        self.tick(&input);
+        Ok(())
     }
 
     /// Orders the ship of the player `seat` to go there. The answer is why it does not go.
@@ -571,7 +609,7 @@ fn wayfarers(rules: &str, host: Host) -> Result<(Play, Vec<SimId>), String> {
     let seats: Vec<u8> = (0..).zip(&who).map(|(seat, _)| seat).collect();
     for seat in &seats {
         play.opens(*seat, "wayfarers:garage")?;
-        play.presses(*seat, "BTN_CALL", None)?;
+        play.presses_twice(*seat, "BTN_CALL")?;
     }
     let count = who.len();
     play.until("a ship for every player", 5, |play| {
@@ -733,6 +771,69 @@ fn wayfarers_wreck() -> Result<String, String> {
     ))
 }
 
+const FERRY: &str = "settlers:vehicle/ferry";
+
+/// A settler calls the speeder twice in the same moment. Later the settler buys an engine and gets
+/// up from the seat of the pilot. The ship is out of the game before the trade is approved, so the
+/// settler gets the credits back. The check approves the trades instead of the project's program.
+fn settlers_refund() -> Result<String, String> {
+    let project = Project::of(&["settlers/mod"])?;
+    // Far away from the planet and from its sun.
+    let place = Origin::In {
+        system: id("settlers:system/farhold"),
+        at_mm: [50_000_000_000_000, 0, 0],
+    };
+    let mut play = Play::begin_at(&project, place, Host::Server(1))?;
+    let ship = play.put(FERRY, ([20.0, 0.0, 0.0], 0.0), |_, _| {})?;
+    play.opens(0, "settlers:datapad")?;
+    play.approves("the first credits")?;
+    play.wait(0.2);
+    let first = play.credits()?.1[0];
+    play.presses_twice(0, "BTN_CALL")?;
+    play.wait(1.0);
+    let created = |event: &&DeferredModEvent| {
+        event.topic == topics::VEHICLE_CREATED && fact(&event.payload, "mod") == Some("settlers")
+    };
+    let speeders = play.heard.iter().filter(created).count();
+    play.boards(0, ship)?;
+    play.presses(0, "BTN_ENGINE", None)?;
+    play.until("the trade waits", 5, |play| {
+        !play.drive.universe.held_trades().is_empty()
+    })?;
+    let reserved = play.credits()?.1[0];
+    let gets_up = Command {
+        buttons: buttons::USE,
+        ..Command::default()
+    };
+    play.gives(0, gets_up, 1);
+    play.until("the pilot gets up", 5, |play| {
+        let seats = play
+            .drive
+            .universe
+            .craft(ship)
+            .and_then(|state| state.seats);
+        seats.is_some_and(|seats| seats.0[0].occupant.is_none() && !seats.0[0].is_busy())
+    })?;
+    let cell = (play.drive.universe.entity_cell(ship)).ok_or("the ship is in no cell")?;
+    let cell = (play.drive.universe.cell_mut(cell)).ok_or("the cell does not run")?;
+    // Nothing can be built into a ship without systems.
+    cell.sim_mut()
+        .change_craft(ship, |craft| craft.systems = None);
+    play.approves("the engine")?;
+    play.approves("the credits for the engine")?;
+    play.wait(0.2);
+    let last = play.credits()?.1[0];
+    let seen = [first, reserved, last];
+    if seen != [1_000, 400, 1_000] || speeders != 1 || play.fault.is_some() {
+        return Err(play.failed(&format!(
+            "the settler had {seen:?} credits and not [1000, 400, 1000], and {speeders} speeders came"
+        )));
+    }
+    Ok(format!(
+        "one speeder came, and the settler had {seen:?} credits before the engine was paid, while the trade waited, and after it did not fit"
+    ))
+}
+
 const MINE: &str = "gatelanes:station/ore_belt_factory";
 
 /// A ship can only jump at a gate, and it comes out of the gate at the other end.
@@ -865,7 +966,7 @@ fn carrier() -> Result<String, String> {
 /// The checks whose names have one of the words in `only`, or all of them without a word.
 pub fn probes(only: &[String]) -> Checks {
     type Run = fn() -> Result<String, String>;
-    let all: [(&'static str, Run); 9] = [
+    let all: [(&'static str, Run); 10] = [
         ("frontier jobs", frontier_jobs),
         ("frontier bounty", frontier_bounty),
         ("wayfarers alone", wayfarers_alone),
@@ -876,6 +977,7 @@ pub fn probes(only: &[String]) -> Checks {
             wayfarers_apart("server", Host::Server(6))
         }),
         ("wayfarers wreck", wayfarers_wreck),
+        ("settlers refund", settlers_refund),
         ("gate lanes gates", gates),
         ("gate lanes factories", factories),
         ("gate lanes carrier", carrier),
