@@ -1048,6 +1048,43 @@ pub fn mode_reset_probes() -> sim::probe::Checks {
     };
 
     let mut checks: sim::probe::Checks = Vec::new();
+    checks.push(("a Form on the action bar is taken, not cast", {
+        let bar = |row: u16| {
+            let mut model = kotor_hud_model::KotorHudModel {
+                active: true,
+                bar_slots: vec![vec![kotor_hud_model::HudBarEntry {
+                    icon: String::new(),
+                    count: None,
+                    dim: false,
+                    action: kotor_hud_model::HudBarAction::Power(row),
+                }]],
+                bar_indices: vec![0],
+                ..kotor_hud_model::KotorHudModel::default()
+            };
+            let mut used = (Vec::new(), Vec::new());
+            model.handle_bar_gamepad_nav(
+                false,
+                false,
+                false,
+                false,
+                true,
+                1,
+                |name, _| used.0.push(name.to_string()),
+                |action| used.1.push(action),
+            );
+            used
+        };
+        let taken = sim::combat::forms::ALL
+            .clone()
+            .all(|row| bar(row) == (Vec::new(), vec![sim::action::Action::Form(row)]));
+        // A Force power is still cast.
+        let cast = bar(1) == (vec!["use_power".to_string()], Vec::new());
+        if taken && cast {
+            Ok("each Form is taken at once, and a Force power is cast".to_string())
+        } else {
+            Err(format!("Forms taken: {taken}, a Force power cast: {cast}"))
+        }
+    }));
     checks.push((
         "reset_classic_hud_state clears KotorHudModel and RtwpHudState on mode and scene change",
         {

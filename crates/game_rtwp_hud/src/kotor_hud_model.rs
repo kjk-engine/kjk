@@ -233,8 +233,9 @@ impl KotorHudModel {
     }
 
     /// Produces the `(input_name, payload)` for confirming action bar `slot`
-    /// using [`ClassicAction`]. A device is not used through the combat
-    /// mode, so its entry produces nothing here (`Self::bar_device_use`).
+    /// using [`ClassicAction`]. A device and a Form are not used through the
+    /// combat mode, so their entries produce nothing here
+    /// (`Self::bar_device_use`, `Self::bar_form_use`).
     pub fn confirm_bar_slot(
         &self,
         slot: usize,
@@ -246,6 +247,7 @@ impl KotorHudModel {
         let entry = self.selected_bar(slot)?;
         let action = match entry.action {
             HudBarAction::Device { .. } => return None,
+            HudBarAction::Power(row) if forms::ALL.contains(&row) => return None,
             HudBarAction::Power(row) => ClassicAction::UsePower(UsePower {
                 row,
                 target: own_entity,
@@ -299,9 +301,25 @@ impl KotorHudModel {
         })
     }
 
+    /// The change to the Form that action bar `slot` shows. It is the same
+    /// action the Next Form key sends. A Form is a row of `spells.2da` like a
+    /// Force power, but the character does not cast it, so a queued cast of it
+    /// does nothing. None when the slot shows no Form.
+    pub fn bar_form_use(&self, slot: usize) -> Option<sim::action::Action> {
+        if !self.active {
+            return None;
+        }
+        match self.selected_bar(slot)?.action {
+            HudBarAction::Power(row) if forms::ALL.contains(&row) => {
+                Some(sim::action::Action::Form(row))
+            }
+            _ => None,
+        }
+    }
+
     /// Confirms action bar `slot`. A Classic action goes to `send`
-    /// (`Self::confirm_bar_slot`), and a device's use goes to `act`
-    /// (`Self::bar_device_use`).
+    /// (`Self::confirm_bar_slot`), and a device's use and a change of Form go
+    /// to `act` (`Self::bar_device_use`, `Self::bar_form_use`).
     fn confirm_bar(
         &self,
         slot: usize,
@@ -311,7 +329,9 @@ impl KotorHudModel {
     ) {
         if let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity) {
             send(name, payload);
-        } else if let Some(action) = self.bar_device_use(slot, own_entity) {
+        } else if let Some(action) =
+            (self.bar_device_use(slot, own_entity)).or_else(|| self.bar_form_use(slot))
+        {
             act(action);
         }
     }
@@ -457,7 +477,7 @@ impl KotorHudModel {
     /// `LB` + D-pad Up/Down cycles the highlighted slot's entries (sending
     /// `menu_used` once when the entry actually changes). `LB` + A (`confirm`)
     /// uses or queues the highlighted slot through [`Self::confirm_bar_slot`],
-    /// or uses its device through [`Self::bar_device_use`] (`act`).
+    /// or uses its device or takes its Form (`act`, `Self::confirm_bar`).
     #[allow(clippy::too_many_arguments)]
     pub fn handle_bar_gamepad_nav(
         &mut self,
