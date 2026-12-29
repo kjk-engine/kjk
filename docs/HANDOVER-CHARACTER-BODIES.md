@@ -1,6 +1,16 @@
 # Handover for the character bodies
 
-This page is for the agent that takes over the bodies of the new characters. It was written on 22 December 2026. A second agent works on the heads and the faces at the same time. This page calls the two of them the body agent and the face agent.
+This page is for the agent that takes over the bodies of the new characters. It was written on 22 December 2026 and brought up to date on 29 December 2026. Other agents work on the faces, the hair and the equipment. This page calls them the body agent, the face agent, the hair agent and the equipment agent.
+
+**The state in short.** The bodies and their motion are finished and frozen. Nothing is half done, and everything is pushed. The faults that remain are listed with their reasons. Read the section "For the next person" in `docs/BODY-MOTION-PLAN.md` before you change something.
+
+**This page will be removed.** The draft pull request 1390 says that this page has to go before the branch is merged into `main`. What must stay is in `docs/BODY-MOTION-PLAN.md` and in the `README.md` of the private data.
+
+These questions wait for the owner:
+
+- Shall the buttocks become a little larger? The owner said on 29 December 2026 that they are fine now, and that this may be wanted at some point.
+- When shall the bare feet get separate toes? That needs new points on the body, so the equipment and the heads are concerned too.
+- Shall the remaining faults of the motion be repaired, and before or after the remastered swings arrive?
 
 Read these documents first.
 
@@ -32,21 +42,21 @@ The owner rated both characters 4 out of 10 on 21 December 2026, before most of 
 | Skeleton, skin weights, twist bones, corrections for poses | Body |
 | Body skin pictures, nails, underwear | Body |
 | Swinging chest and buttocks | Body |
-| Clothes, the fitter, equipment | Body |
+| Clothes, the fitter, equipment | Equipment |
 | Head, face, teeth, eyes, expressions, face sliders | Face |
-| Hair and beards | Face |
+| Hair and beards | Hair |
 | Skin of the head, and the join of the skin at the neck | Face |
-| The character creator in Studio | Both. Tell the other agent before a large change. |
+| The character creator in Studio | All. Tell the other agents before a large change. |
 
-These are the files of each part.
+These are the files of each part. The equipment agent has `tools/equipment/`, `tools/hero_human/fitting/`, `crates/character_gen/`, `crates/loose/`, `crates/loose_wear/`, and `clothes.rs`, `closet.rs` and `check.rs` in `crates/kjk_studio/src/creator/`.
 
 | Body agent | Face agent |
 |---|---|
 | `tools/mpfb_mannequin/` | `tools/hero_human/`, except the entries on the left |
-| `tools/hero_human/fitting/`, `body_models.py`, `textures/body_skin.py` | `crates/game/src/face_rig/`, `crates/game/src/skin_slopes.rs` |
-| `crates/character_gen/` | `crates/game_render/src/skin.wesl`, `odyssey_eye.wesl`, `odyssey_hair.wesl` |
+| `tools/hero_human/body_models.py`, `tools/hero_human/textures/body_skin.py` | `crates/game/src/face_rig/`, `crates/game/src/skin_slopes.rs` |
+| `crates/body_motion/`, `crates/body_fit/`, `crates/motion_audit/` | `crates/game_render/src/skin.wesl`, `odyssey_eye.wesl`, `odyssey_hair.wesl` |
 | `crates/asset_ja/src/rig.rs` | `crates/kjk_studio/src/creator/skin.rs`, `hair.rs`, `look.rs` |
-| `crates/kjk_studio/src/creator/clothes.rs`, `closet.rs`, `check.rs`, `follow.rs`, `swing.rs` | |
+| `crates/kjk_studio/src/creator/swing.rs` | |
 
 `odyssey_skin.wesl`, `material_maps.rs` and `tools/hero_human/common.py` and `stage.py` serve both parts. Make small changes there, and tell the other agent.
 
@@ -77,14 +87,14 @@ The code is on the branch `feat/character-system-slice1-2`. The data is not in t
 | `hero/outfits`, `hero/h12` | Fitted test clothes and the newest clothes files. |
 | `equipment_study` | The study for the equipment of KOTOR. |
 | `motion/view22`, `motion/mod22` | The newest export of both bodies, from 29 December 2026. `view22` is for Studio, `mod22` is for the measuring tool, and `motion/play22.toml` is the profile for the game. The skin is the same as in `mod18` of 27 December 2026. The hems of the underwear are new: their inner edge now lies in the skin. `bash export.sh <number>` in the same folder makes such an export, and `python ../glute/view.py mod<number> view19 view<number>` makes its view. |
-| `head_sources/venv` | The Python for all tools. |
+| `../../venv` | The Python for all tools. It is not in the private repository. Make it again with numpy, scipy and pillow. |
 | `hero`, `hero_eval` | The work of the face agent. |
 
 ## How to start
 
 Use a worktree of your own, because two agents must not change the same files.
 
-1. Make a worktree with a new branch. On the owner's computer that is `git worktree add F:/workbench/worktrees/kjk/bodies -b bodies origin/feat/character-system-slice1-2`. All worktrees and scratch files belong in `F:/workbench` there.
+1. Use the worktree `F:/workbench/worktrees/kjk/bodies` on the owner's computer. When it is gone, make it again with `bench new kjk bodies --from origin/feat/character-system-slice1-2`. Its own branch is called `bodies`, so push with `git push origin HEAD:feat/character-system-slice1-2`. All worktrees and scratch files belong in `F:/workbench` there.
 2. The tools look for their data in `tools/mpfb_mannequin/work_mpfb` of their own checkout. Copy these parts of `$M` to the same places in the new worktree. Together they need about 14 GB.
    - `mhr_body_killtest/v2`, `mhr_v122`, `mannequin_build_tmp` and `mod_mhr_character`. The exporter reads them.
    - `agent_kit` and `head_sources/cache`.
@@ -93,7 +103,7 @@ Use a worktree of your own, because two agents must not change the same files.
    - `hero/outfits` and `hero/h12` for the work on clothes. They need about 9 GB more.
 
    Make real copies and not links, because some tools write over their files.
-3. Run the tools with the Python in `$M/head_sources/venv/Scripts/python.exe`, and set `PYTHONUTF8=1`.
+3. Run the tools with the Python in `F:/workbench/projects/bodies/venv/Scripts/python.exe`, and set `PYTHONUTF8=1`.
 4. Never write into the folders of another agent.
 
 These settings change where the tools read and write.
@@ -173,7 +183,7 @@ The most important things come first.
 5. **Neck bones.** The exporter still needs a repair of the female neck bone. The male body model has no neck bone, so the collars of men stay with the chest when the neck turns. Agree on this with the face agent.
 6. **Smaller models.** The underwear in the low model was not checked. The bare skin must stay hidden there when the character wears underwear.
 7. **Clothes in fast poses.** Up to 0.45% of the covered skin and up to 1.64% of the underwear still come through in fast poses. Add a run with the left leg in front and a high kick to the poses of the fitter.
-8. **The outfits of KOTOR.** The test clothes from MakeHuman will never be used in the game, so do not improve them. The next step is the pilot from `docs/EQUIPMENT-PLAN.md`, with a Jedi robe, a heavy armor and one set of clothes. It needs the new rule for stiff plates and the field for loose cloth first. Robes and capes must move with the cloth solver that the engine already has.
+8. **The outfits of KOTOR.** The equipment agent makes them. `docs/EQUIPMENT-BUILD.md` describes that work. The test clothes from MakeHuman will never be used in the game, so do not improve them. The garments are fitted to the skin of the frozen bodies, so tell the equipment agent before the shape of a body changes.
 9. **Separate toes.** The feet have no toes of their own, so bare feet look like socks. The owner wants separate toes for bare feet. They need new points on the body, so this is a task of its own, and it starts only after the face agent and the equipment agent agreed to it.
 10. **The mod of the owner.** `mod_mhr_character` should be replaced by the new bodies and heads when both agents are done.
 11. **The game itself.** The new bodies stand, move and fight in the game. Outfits, sliders and soft movement must work there too.
@@ -195,7 +205,7 @@ The unticked entries of the checklist belong to this list as well. Many of them 
 
 The work on motion is finished, and its code is frozen since 29 December 2026. The bodies and the measuring tool are frozen too. All 7,826 pairs of a clip and a body were measured with the final code on that day. 6,100 pass every limit, 1,726 are listed with a reason, and none is open.
 
-The owner decided that the remaining faults are listed and not repaired. The section "Remaining faults" of `docs/BODY-MOTION-PLAN.md` names each fault that can be seen, with its value and its reason. The most visible one is in the cutscene clip `m45ad_c01_char01/cut004w` of KOTOR 1. There the man's right arm swings across his back and partly through it.
+The owner decided that the remaining faults are listed and not repaired. The section "Remaining faults" of `docs/BODY-MOTION-PLAN.md` names each fault that can be seen, with its value and its reason. The most visible one in play is the woman's left upper arm, which sinks into her breast while she aims a rifle at a near, lower target. The most visible one in a clip is in the cutscene `m45ad_c01_char01/cut004w` of KOTOR 1. There the man's right arm swings across his back and partly through it.
 
 The owner approved the changed tests, the buttocks and the knees on 29 December 2026. The owner may want the buttocks a little larger later.
 
@@ -229,6 +239,12 @@ Run these checks after every change of a body.
 
 Run them for `male` too.
 
-## What the face agent does now
+## Where the other parts stand
 
-The face agent rebuilds the smile and the other expressions from scans of real faces, so that the cheeks, the eyes, the nose and the chin move together with the mouth. After that come glossy teeth, the new base faces of both genders, all skins of the library and the KOTOR characters. The file `tools/hero_human/muscles.py` is the beginning of this work. No other tool uses it yet.
+This page does not follow the work of the other agents. These pages do.
+
+| Part | Page |
+|---|---|
+| Faces | `docs/FACE.md` |
+| Equipment | `docs/EQUIPMENT-BUILD.md` and `docs/EQUIPMENT-PLAN.md` |
+| Hair | `docs/HAIR-PLAN.md` on the branch `feat/hair` |

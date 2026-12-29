@@ -2,6 +2,41 @@
 
 The new female and male bodies must move, fight and hold weapons without visible faults, in Studio and in the game. This page holds the plan, the limits, the measurements of every clip group and the list of exceptions. The command that writes the table is in the section "How to measure".
 
+## For the next person
+
+The work stopped on 29 December 2026 at a finished state. The owner froze the motion code, the bodies and the measuring tool on that day, and decided that the remaining faults are listed and not repaired. Ask the owner before you change one of the three.
+
+The motion code was frozen in commit `80787b7d5`, and the reasons written by hand are complete since `28e4eac17`. The frozen files are `crates/body_motion`, `crates/body_fit`, `crates/motion_audit` and `crates/game/src/settled.rs`. The numbers on this page are valid as long as these files, the bodies and the clips stay the same. `git diff 28e4eac17 -- crates/body_motion crates/body_fit crates/motion_audit crates/game/src/settled.rs` shows whether they have changed.
+
+### What to measure again
+
+| When this changes | Do this |
+|---|---|
+| A clip, for example a remastered swing | Measure that clip on both bodies with `only=<clip>=`. A value more than 8% above the one in `crates/motion_audit/src/looked.tsv` counts as open again. Remove the lines of faults that are gone. |
+| The model of a weapon | Run `motion_audit armoury` for that game. When its lines are the same as before, the results of the clips stay valid. |
+| The shape or the skin weights of a body | Run the checks of the sliders in `HANDOVER-CHARACTER-BODIES.md`, then measure all clips. |
+| The motion code | Measure all clips, and compare pictures of the clips that changed. Then film the fights. |
+
+### Where to begin when the faults may be repaired
+
+1. **Teach the tool what the game adds.** The most visible fault in play is the woman's upper arm in her breast while she aims a rifle at a near, lower target. The tool cannot find it, because it does not turn the chest toward a target. It also has no value for the left hand on a gun in the clips of Jedi Academy. Add both first. Without them, nobody can tell whether a repair worked in all clips.
+2. **Repair the arm behind the back.** The faults of `cut004w` and `BOTH_SABERKILLEE1` come from the correction itself. It takes the wrong way out of the body when an arm is behind the back.
+3. **Look for the cause of the four faults without one.** These are the bulge at the neck, the square left shoulder of the man, the spots of skin at the guard of the short sword, and single points at a raised shoulder.
+
+Most of the other faults come from clips that lead an arm close past the head or the body. New clips can remove them, so wait for the remastered swings before you spend time on them.
+
+### Traps that cost time
+
+- **Good numbers are not enough.** With the sword `w_vbroswrd_006` every value was within its limit while the guard ran between the fingers. Nine arms in the body had been accepted because of their number, and pictures showed that they were visible faults.
+- **Film guns from close by.** Still frames from 3 metres did not show the arm in the breast or the bulge at the neck. Films from 1.5 metres did. `KJK_SIDE_CAM` sets the distance.
+- **Compare with the game's own body first.** Many faults in the fight films come from the game or from the clip. Film the same fight with the old body before you look for the cause in the new one. `kjk play --audit-log <file>` writes the clips and the joints of each frame.
+- **Mods change the results.** Measure with a KOTOR 1 whose `Override` folder is empty, and set `KJK_KOTOR1` to it.
+- **Do not measure time on a busy computer.** The cost of a frame then reads far too high or far too low, and a film may start after the fight is over.
+- **GitHub does not test the motion on real clips.** The approved tests that need the installed games run only on a computer that has them. The most important ones are `foot_planting`, `firing_motion` and `saber_styles`.
+- **Do not try the rejected rule again.** The section "A rule that was rejected" describes it.
+
+The films, the pictures, the results of each clip and the scripts are in the private repository of the owner, on the branch `feat/character-bodies`. Its `README.md` tells how to use them.
+
 ## Stages
 
 | Stage | What it holds | State |
