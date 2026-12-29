@@ -282,6 +282,17 @@ class Panel:
         q = [(x - self.gx[0]) / 0.005, (self.gy[0] - y) / 0.005]
         return self.sign * (ndimage.map_coordinates(self.far, q, order=1, mode="nearest") + np.maximum(self.folds(x, y) + 0.3 * self.p.get("folds", 4) / 1000, -0.001))
 
+    def under(self, x, low: float, room: float):
+        """The surface `x` straight out to `room` metres in front of the cloth, from its upper end down to the height `low`, for the things that lie on it.
+
+        The points keep their height. A lift along the directions outward pushed them together where the surface turns, and a buckle there got dents."""
+        side, y = np.abs(x[:, 0]), x[:, 1]
+        share = STEP(low - 0.03, low, y) * (1 - STEP(self.top, self.top + 0.03, y)) * (1 - STEP(0.01, 0.05, side - self.half(y))) * (side < 0.15) * (self.sign * x[:, 2] > 0)
+        i = np.nonzero(share)[0]
+        out = x.copy()
+        out[i, 2] += self.sign * share[i] * np.maximum(self.sign * (self.depth(x[i, 0], y[i]) - x[i, 2]) + room, 0)
+        return out
+
     def sheet(self, size: float = 0.0045, more: float = 0.0):
         """The middle of the cloth as rows of points. `more` lets it begin this much higher."""
         rows, columns = int((self.top - self.hem) / size) + 1, int(2 * self.half(self.hem) / size) + 1
@@ -580,6 +591,8 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             pile.add(f"{kind}_{tag}", material, go(m), on=f"boot_{tag}" if kind == "boot_trim" else "")
     over.append((np.r_[x, x * [-1, 1, 1]], np.r_[boot.f, boot.f[:, ::-1] + len(x)], 0.0014))
     # ---- the hanging panels
+    hung = np.array([w.place("trunk", *a) for q in o["parts"] if q.get("on_top_of") == "belt" and q.get("kind") == "box" for a in q.get("outline", ())]).reshape(-1, 3)
+    held = []
     for q in p.get("panels", []):
         cloth = Panel(w, q)
         v, f = cloth.sheet()
@@ -589,10 +602,13 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         m["pair"] = m["sheet"].copy()
         m["thighs"] = cl.thigh_share(o["side"], m["v"], q.get("legs", 0.6), q["top"] / 100 - 0.03, q["hem"] / 100)
         pile.add(q["name"], q.get("material", "panel"), m)
-        # Belts and buckles lie on the upper end of a panel. The surface below them gets no step there, so that they stay straight.
-        g, h = cloth.sheet(more=0.03)
-        over.append((*build.tidy(g, h[(g[h][:, :, 1] > q["guide"]["top"] / 100 - 0.03).all(1)], [])[:2], q["thick"] / 2000 + 0.0010))
+        # Belts and buckles lie on the upper end of a panel, which hangs up to 3 cm in front of the belly. The surface comes out to it far beyond the
+        # lowest buckle, because the parts are drawn on a form without bends below `build.PLAIN`, and a step there would bend them.
+        low = min([q["guide"]["top"] / 100 - 0.03, *(hung[hung[:, 2] * cloth.sign > 0, 1] - 1.5 * build.PLAIN)])
+        held.append((cloth, low, q["thick"] / 2000 + 0.0010))
     x = plain
+    for cloth, low, room in held:
+        x = cloth.under(x, low, room)
     for g, h, room in over:
         x = cl.above(x, w.f, g, h, room)
     w.settle(x)
