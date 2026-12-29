@@ -4440,13 +4440,17 @@ pub(crate) fn spawn_cells(
     mut animated: Option<ResMut<AnimatedMaterials>>,
     mut streaming: StreamingSpawnState,
     mut jobs: Option<ResMut<SpawnJobs>>,
+    loading: Option<Res<kjk_game::sim_host::Loading>>,
 ) {
+    let covered = loading.is_some_and(|loading| kjk_game::lifecycle_view::screen_up(&loading));
+    let spawn_waits = scenes.bypass_change_detection().spawn_waits(covered);
     let pending: Vec<(RenderCell, bool)> = scenes
         .iter()
         .filter_map(|(&cell, entry)| match entry.state {
             CellRenderState::PendingSpawn { hidden } => Some((cell, hidden)),
             _ => None,
         })
+        .filter(|(_, hidden)| *hidden || !spawn_waits)
         .collect();
     if pending.is_empty() {
         return;

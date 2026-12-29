@@ -208,8 +208,16 @@ fn compiling((warmup, compiled): &Drawing) -> bool {
 /// loading screen covers it, macOS compiles its pipelines on several threads
 /// (`compile_new_off_thread`): also those that no warm-up knew and that the
 /// area asks for when it is first drawn, such as the grass's.
-fn watch_picture(loading: Res<Loading>, mut picture: ResMut<Picture>, drawing: Drawing) {
-    let warming = compiling(&drawing);
+fn watch_picture(
+    loading: Res<Loading>,
+    mut picture: ResMut<Picture>,
+    drawing: Drawing,
+    scenes: Option<Res<scene::ActiveScenes>>,
+) {
+    // The new area is not spawned yet while the one left goes, so those
+    // frames do not count as frames of its picture.
+    let is_emptying = scenes.is_some_and(|scenes| scenes.is_emptying());
+    let warming = is_emptying || compiling(&drawing);
     picture.observe(loading.committed, drawing.1.as_deref(), warming);
     let shown = (loading.committed).is_some_and(|committed| picture.ready(committed));
     let covered = loading.active && !shown;
@@ -289,6 +297,40 @@ fn hold_scene(
     }
 }
 
+/// Behind the loading screen a new area's spawn waits a few frames after the
+/// one that takes the old area down. It does not wait for a first area, nor
+/// without a loading screen.
+#[cfg(feature = "probes")]
+fn area_left_goes_probe() -> Result<String, String> {
+    let waits_after = |areas: u32, covered: bool| {
+        let mut scenes = scene::ActiveScenes::default();
+        for _ in 0..areas {
+            // The areas before this one are gone already.
+            scenes.take_pending_teardowns();
+            let cell = scenes.allocate_cell(None);
+            scenes.replace_primary(cell, None, None, Box::default(), [0; 3]);
+        }
+        let mut waits = 0;
+        while waits < 100 && scenes.spawn_waits(covered) {
+            // The teardown runs right after the spawn (`spawn_cells`).
+            scenes.take_pending_teardowns();
+            waits += 1;
+        }
+        waits
+    };
+    let (first, next, seen) = (
+        waits_after(1, true),
+        waits_after(2, true),
+        waits_after(2, false),
+    );
+    sim::probe::check(
+        first == 0 && (3..10).contains(&next) && seen == 0,
+        format!(
+            "a first area waits {first} frames, the next one {next}, and one without a loading screen {seen}"
+        ),
+    )
+}
+
 /// `kjk sim probes --only "loading hold"`: when the world waits for the
 /// picture after an install (`Picture::holds`), the rule `sim_host` holds
 /// the world's ticks by.
@@ -360,6 +402,7 @@ pub fn picture_probes() -> sim::probe::Checks {
                 ),
             ),
         ),
+        ("area_left_goes_before_the_new_one", area_left_goes_probe()),
     ]
 }
 

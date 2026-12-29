@@ -346,7 +346,15 @@ pub struct ActiveScenes {
     pending_removed: Vec<CellRemoved>,
     pending_primary_changed: Vec<PrimaryCellChanged>,
     needs_activate: bool,
+    /// The frames that the new primary cell's spawn still waits for the
+    /// memory of the area left ([`ActiveScenes::spawn_waits`]).
+    emptying: u8,
 }
+
+/// How many frames a new area's spawn waits behind the loading screen for
+/// the area left to go. Its entities go in the first one. The render world,
+/// which can be two frames behind, then lets go of what they drew with.
+const EMPTYING_FRAMES: u8 = 4;
 
 impl ActiveScenes {
     /// Allocates a monotonic, never-reused [`RenderCell`]. Uses the shared
@@ -404,6 +412,28 @@ impl ActiveScenes {
         let waits =
             |entry: &CellSceneEntry| matches!(entry.state, CellRenderState::PendingSpawn { .. });
         self.entries.values().any(waits)
+    }
+
+    /// Whether the spawn of the primary cell waits this frame, so that two
+    /// large areas are never in memory at once. It waits for
+    /// `EMPTYING_FRAMES` frames from the one that takes down the area left,
+    /// and only while a loading screen is up (`covered`), as nothing is drawn
+    /// meanwhile.
+    pub fn spawn_waits(&mut self, covered: bool) -> bool {
+        self.emptying = if !covered {
+            0
+        } else if self.pending_teardowns.iter().any(|left| left.immediate) {
+            EMPTYING_FRAMES
+        } else {
+            self.emptying.saturating_sub(1)
+        };
+        self.emptying > 0
+    }
+
+    /// Whether the memory of the area left is being let go of before the new
+    /// one is spawned ([`ActiveScenes::spawn_waits`]).
+    pub fn is_emptying(&self) -> bool {
+        self.emptying > 0
     }
 
     /// Returns the active primary cell's [`LoadedScene`], if any.
@@ -854,6 +884,7 @@ impl ActiveScenes {
         self.pending_removed.clear();
         self.pending_primary_changed.clear();
         self.needs_activate = false;
+        self.emptying = 0;
         if old.is_some() {
             self.primary_rev = self.primary_rev.wrapping_add(1).max(1);
             self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
