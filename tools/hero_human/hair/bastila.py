@@ -352,39 +352,63 @@ def laid(hair, p, high, turns=6):
     return p+n*np.maximum(high-d, 0)[:, None], n
 
 
-# Two thin strands leave the hair over her left eye and end in the hair of her right temple. The first lies on the hairline and covers it. The second
-# crosses the bare skin close under the first. Sideways and up, from the root to the tip.
-ACROSS = [[(42,82),(31,76),(18,71.5),(3,68),(-13,64.5),(-29,60),(-44,53),(-56,44),(-65,32),(-72,17)],
-          [(43,80),(37,69),(27,61.5),(11,56.5),(-8,52),(-26,47),(-42,40),(-55,31),(-65,19),(-72,6)]]
+# A broad lock comes out of the hair over her left eye, crosses the hairline and ends in the hair of her right temple. These are its lower and its upper edge.
+# A thin strand crosses the bare skin close under it. Sideways and up, from the root to the tip.
+SWEEP = [[(46,94),(43,81),(35,69),(21,61.5),(5,58.5),(-11,56),(-28,51.5),(-43,45),(-55,36.5),(-65,24),(-72,8)],
+         [(37,107),(32,97),(22,88.5),(8,82),(-9,76.5),(-27,70),(-44,61.5),(-58,49),(-68,34),(-75,15)]]
+ACROSS = [(45,88),(42,76),(36,66.5),(26,59.5),(11,54.5),(-8,49.8),(-26,44.8),(-42,38),(-55,29.5),(-65,18),(-72,6)]
+# The rows of the hairline that the broad lock covers. No short hairs stand in front of it there, because they would show under the lock.
+COVERED = (-8.8, 1.4)
+
+
+def bare(a):
+    """The share of the short hairs that stay in front of the hairline."""
+    return np.maximum(ramp(COVERED[1], COVERED[1]+1.6, a), ramp(COVERED[0], COVERED[0]-.8, a))
+
+
+def on_forehead(points, m):
+    return layers.even(np.array([(x, y, 104-.0085*x*x) for x, y in points], float), m)
+
+
+def sweep(hair, s, rng):
+    """The broad lock on the hairline."""
+    m, rows = 22, 7
+    k = np.linspace(0, 1, m)
+    low, top = (on_forehead(points, m) for points in SWEEP)
+    grid = []
+    for w in np.linspace(0, 1, rows):
+        # Its middle stands higher than its edges. Its root and its upper edge come out from under the hair.
+        high = 1.3+2.6*np.sin(np.pi*w)**.8-1.2*w
+        p, _ = laid(hair, low+(top-low)*w, high)
+        grid.append(rest(s, p, high+.4, ramp(0, .20, k))[0])
+    grid = np.stack([gaussian_filter(x, (.7, 1.), mode='nearest') for x in np.moveaxis(np.array(grid), -1, 0)], -1)
+    lock = layers.Sheet(grid, 0, head_normal)
+    layers.shell(hair, lock, .7, 5.4, 'shell1', across=5, along=16, drop=.5, sink=.05, end=.97)
+    for i, a in enumerate(np.linspace(.75, 5.4, 7)):
+        layers.lock(hair, lock, a+rng.normal(0, .1), rng.uniform(7, 9.5), 0, rng.uniform(.93, 1), f'free{(3,4,0,5,3,6,4)[i]}', rng, across=2, along=15, lift=.5+.25*(i%3), dome=.9,
+                    drift=rng.normal(0, .25), wave=.35, rise=.1, end_lift=.4, narrow=.8, shape=.7, skip=.08)
+    for a in rng.uniform(.5, 5.6, 7):
+        t = rng.uniform(0, .25)
+        layers.lock(hair, lock, a, rng.uniform(4, 6), t, min(1, t+rng.uniform(.6, .8)), f'lock{rng.integers(2)}', rng, across=1, along=12, lift=rng.uniform(1.2, 1.7), dome=0,
+                    drift=rng.normal(0, .5), wave=.6, rise=.2, end_lift=.3, shape=.2, part=1)
 
 
 def across(hair, s, rng):
-    """The strands that lie across the forehead. Each is a thin lock with a few single hairs beside it."""
+    """The thin strand on the bare forehead, with a few single hairs beside it."""
     m = 15
     k = np.linspace(0, 1, m)
-    for j, points in enumerate(ACROSS):
-        way = np.array([(x, y, 104-.0085*x*x) for x, y in points], float)
-        base = layers.even(way, m)
-        # Width, card, part, how far it strays, how much of the way it goes. The first card of each is closed, so that the skin does not show through the strand.
-        plan = [(10.5,'free3',0,0,1.),(8,'lock0',1,1.2,.97),(7,'lock1',1,-1.6,1.),(5,'fly2',1,2.8,.95)] if j == 0 else \
-               [(7.5,'free4',0,0,1.),(5.0,'lock0',1,.6,.97),(4,'fly3',1,2.2,1.)]
-        for i, (width, card, part, stray, share) in enumerate(plan):
-            p = np.stack([np.interp(k*share, k, x) for x in base.T], 1)
-            p[:, 1] += stray*layers.blend(m, 3, rng, .9)*ramp(.05, .3, k)+.8*rng.normal()*(i > 0)
-            # The second strand bows off the forehead, and its shadow falls on the skin.
-            high = 1.6+.25*i+(.6 if j == 0 else 3.1)*np.sin(np.pi*np.clip(k*1.05, 0, 1))**1.2
-            p, n = laid(hair, p, high)
-            # The roots come out from under the hair. Then the strand on the hairline lies on the hair all the way, and the other one leaves it for the skin
-            # and meets it again at the temple.
-            lies = ramp(0, .12, k)*(1 if j == 0 else np.maximum(ramp(.30, .16, k), ramp(.80, .92, k)))
-            p, top, over = rest(s, p, 1.7+.25*i, lies)
-            p = smooth(p, 1.)
-            if j == 0:
-                n = unit(n+top)
-            # The light comes from above, and the original's strand on the skin is dark. So the strands take their light as if they faced downwards, the second one more.
-            # The cards show their darker upper part.
-            layers.ribbon(hair, p, np.cross(np.gradient(p, axis=0), n), unit(n+np.array([0,-.3 if j == 0 else -.9,0])), width*(.55+.45*ramp(0, .15, k))*(1-.72*k**2), card,
-                          part=part, curl=.10, strand=(.12, .95), flip=i%2 == 1, span=(.08, .62) if i < 3 else (0, 1))
+    base = on_forehead(ACROSS, m)
+    # Width, card, part, how far it strays, how much of the way it goes. The first card is closed, so that the skin does not show through the strand.
+    for i, (width, card, part, stray, share) in enumerate([(7,'free4',0,0,1.),(5,'lock0',1,.6,.97),(4,'fly3',1,1.8,1.)]):
+        p = np.stack([np.interp(k*share, k, x) for x in base.T], 1)
+        p[:, 1] += stray*layers.blend(m, 3, rng, .9)*ramp(.05, .3, k)+.8*rng.normal()*(i > 0)
+        # The strand bows off the forehead, and its shadow falls on the skin.
+        p, n = laid(hair, p, 1.6+.25*i+3.1*np.sin(np.pi*np.clip(k*1.05, 0, 1))**1.2)
+        # Its root comes out from under the hair, and its tip runs into the hair of the temple.
+        p = smooth(rest(s, p, 1.7+.25*i, ramp(0, .12, k)*np.maximum(ramp(.30, .16, k), ramp(.80, .92, k)))[0], 1.)
+        # The light comes from above, and the original's strand is dark. So it takes its light as if it faced a little downwards, and its cards show their darker upper part.
+        layers.ribbon(hair, p, np.cross(np.gradient(p, axis=0), n), unit(n+np.array([0,-.9,0])), width*(.55+.45*ramp(0, .15, k))*(1-.72*k**2), card, part=part, curl=.10,
+                      strand=(.12, .95), flip=i%2 == 1, span=(.08, .62))
 
 
 # Pointed strands that hang from the hairline beside her left eye. The first number is the width at the root.
@@ -601,12 +625,13 @@ def build(refresh=False):
     middle = [layers.Hairline(hair, half, np.linspace(-1, parting.LAST, 120)) for _, half, _ in halves.values()]
     front = layers.Hairline(hair, s, np.linspace(-11.2, 11.2, 200))
     tied.front_edge(hair, s, rng[1])
-    layers.hairline(hair, front, rng[2], slant=18, thin=1.8)
+    layers.hairline(hair, front, rng[2], slant=18, thin=1.8, keep=bare)
     for edge in back:
         layers.fringe(hair, edge, rng[3], gap=2.2, width=8, before=(.5,8), reach=(12,22), height=1.4, slant=0, turn=14)
     for edge in middle:
         layers.fringe(hair, edge, rng[3], gap=2.4, width=7, before=(-.6,.6), reach=(12,24), height=1.2, slant=0, turn=12, points=5)
     temple(hair, s, rng[4])
+    sweep(hair, s, np.random.default_rng(86))
     across(hair, s, np.random.default_rng(84))
     beside_eye(hair, s, np.random.default_rng(85))
     behind_ear(hair, np.random.default_rng(83))
@@ -615,7 +640,7 @@ def build(refresh=False):
     clasp(hair, s)
     parting.clear_ears(hair)
     scalp.grow(hair, [front, *back, *middle], [s.part(-9, 9), *(sheet for half in halves.values() for sheet in half)], rng[6], dense=(1,9), before=3, strength=(.2,.65),
-               fine=[(front,13,1500,.55,16)])
+               fine=[(layers.Hairline(hair, s, np.linspace(lo, hi, 80)),13,number,.55,16) for lo, hi, number in ((COVERED[1]+.8,11.2,600),(-11.2,COVERED[0]-.4,130))])
     hair.export([obj.source], 'Bastila', 'bastila',
                 'The cap follows Bastila\u2019s head in front of the crown. The parting, the two ponytails, the hairline, the strands, the loose pieces, the colours, the UVs and the metal bands are new.')
     tails.metal_picture().save(mesh.ROOT/'bastila/metal.png')
