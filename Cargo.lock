@@ -7868,9 +7868,11 @@ dependencies = [
  "fmt_odyssey",
  "rules",
  "script_ncs",
+ "serde_json",
  "sim",
  "sim_core",
  "sim_world",
+ "vehicle_api",
 ]
 
 [[package]]

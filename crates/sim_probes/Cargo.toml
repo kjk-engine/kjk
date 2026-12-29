@@ -15,8 +15,10 @@ collision.workspace = true
 fmt_odyssey.workspace = true
 rules.workspace = true
 script_ncs.workspace = true
+serde_json.workspace = true
 sim_core.workspace = true
 sim_world.workspace = true
+vehicle_api.workspace = true
 
 # The example `airlock` chooses the real-time combat stages, as the launcher
 # does.

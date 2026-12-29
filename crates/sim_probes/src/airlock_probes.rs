@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use collision::{BoxWorld, UNIT};
+use serde_json::json;
 use sim_core::math::fmax_f64;
 use sim_core::quat::{DVec3, dot};
 use sim_core::universe::{CellFrame, CellKind, FrameForces, FrameMotion, PortalSpec};
@@ -18,6 +19,7 @@ use sim_world::craft::{
     AttachSlot, Attached, Contact, CraftBody, CraftState, RigidState, SeatState, Seats,
 };
 use sim_world::{Id, Player};
+use vehicle_api::{Shapes, VehicleCatalog, VehicleModels};
 
 use crate::motion::{AnimTable, MotionState};
 use crate::probe::Checks;
@@ -36,6 +38,9 @@ const GOALS: [f32; 2] = [-60.0, 300.0];
 const ARRIVED: f32 = 20.0;
 /// The outer side of the door, in sim units along the ship's X axis.
 const DOOR: f32 = 115.0;
+/// The record of the fighter in the check of the carrier, and where its pilot sits in metres.
+const FIGHTER: &str = "lab:vehicle/fighter";
+const FIGHTER_SEAT: [f64; 3] = [1.5, 0.0, 0.5];
 
 /// How many walks out and back a probe does. The experiment does 1,000.
 const PROBE_WALKS: u32 = 40;
@@ -88,6 +93,24 @@ pub struct Walked {
 fn deck() -> Level {
     let floor = BoxWorld::floor(6_000.0, 0.0, 1.0);
     Level::new("deck", Arc::new(floor), Arc::new(AnimTable::stand_in()))
+        .with_vehicles(Arc::new(vehicles()))
+}
+
+/// The fighter that a carrier takes along (`carrier`). Only a vehicle with a record keeps its
+/// seats.
+fn vehicles() -> VehicleCatalog {
+    let fighter = json!({
+        "name": "Fighter",
+        "mass_kg": 5_000,
+        "hull": [{ "at": [0.0, 0.0, 0.0], "half": [2.0, 1.0, 1.0] }],
+        "seats": { "pilot": { "kind": "pilot", "at": FIGHTER_SEAT } },
+    });
+    VehicleCatalog::build(
+        [(FIGHTER, &fighter)],
+        &VehicleModels::default(),
+        &Shapes::new(),
+    )
+    .unwrap_or_else(|errors| panic!("the record of the fighter: {errors:?}"))
 }
 
 /// The portal of the airlock for a ship at `ship`, before it turned. The box
@@ -408,11 +431,7 @@ fn carrier() -> Result<String, String> {
         place([4.0, 3.0, 1.0])?,
         DetQuat::about([0.0, 0.0, 1.0], quarter, quarter),
     );
-    let mut fighter = CraftBody::new(
-        InternId::of("lab:vehicle/fighter"),
-        InternId::NONE,
-        RigidState::default(),
-    );
+    let mut fighter = CraftBody::new(InternId::of(FIGHTER), InternId::NONE, RigidState::default());
     fighter.contact = Contact::Docked(carrier, 0);
     let fighter = CraftState {
         body: Some(fighter),
@@ -428,7 +447,7 @@ fn carrier() -> Result<String, String> {
         ..CraftState::default()
     };
     let fighter = (universe.spawn_craft_in_cell(SPACE, &fighter)).ok_or("no number")?;
-    let seat = RigidState::at(place([1.5, 0.0, 0.5])?, DetQuat::IDENTITY);
+    let seat = RigidState::at(place(FIGHTER_SEAT)?, DetQuat::IDENTITY);
     let world = &mut universe.cell_mut(SPACE).ok_or("no space")?.sim_mut().world;
     let mut everybody = world.query::<(bevy_ecs::prelude::Entity, &Id)>();
     let entity = everybody.iter(world).find(|(_, id)| id.0 == pilot);
