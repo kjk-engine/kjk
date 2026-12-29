@@ -411,8 +411,8 @@ fn head_looking() {
     probed("head look", &kjk_game::head_look_probes::probes(), 15);
 }
 
-/// Gait catch-up, scripted fade-in/out blending, and conversation root turns
-/// (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
+/// Gait catch-up, scripted fade-in/out blending, still poses, and conversation
+/// root turns (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
 /// checks run without game files.
 #[test]
 fn transition_blends() {
@@ -423,7 +423,7 @@ fn transition_blends() {
     probed(
         "transition snaps",
         &kjk_game::transition_probes::probes(),
-        12,
+        13,
     );
 }
 
@@ -689,6 +689,32 @@ fn double_blades_sharing_a_name() {
     );
     #[cfg(feature = "rig")]
     probed("saber blades", &kjk_game::weapons::blade_probes(), 6);
+}
+
+/// Lightsaber blades of mods with a texture that is not added to the picture
+/// (`kjk_game::weapons::modded_blade_probes`,
+/// `game_render::spawn::blade_plane_probes`; issue 1409). kjk drew a blade
+/// with a black core as a solid white one. A made-up hilt with a dark core
+/// and a halo is drawn as its own planes, the halo first and the core over
+/// it, for each way that a texture's TXI can say that it covers what is
+/// behind it. The blade is as long as its vertices when its box is empty. A
+/// black blade casts no light. With the games installed, every lightsaber of
+/// theirs keeps its look. Needs `--features rig`, no graphics card (proposed
+/// 2026-12-28, approved 2026-12-29).
+#[test]
+fn modded_saber_blades() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("modded_saber_blades skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    {
+        probed(
+            "modded blades",
+            &kjk_game::weapons::modded_blade_probes(),
+            3,
+        );
+        probed("blade planes", &game_render::spawn::blade_plane_probes(), 1);
+    }
 }
 
 /// How a holstered lightsaber hangs from its belt loop
@@ -1242,6 +1268,22 @@ fn undrawn_creature_named() {
         &kjk::probes::undrawn_creature(),
         2,
     );
+}
+
+/// The order see-through surfaces are drawn in (`kjk::probes::draw_order`),
+/// on materials made in the test. A room's see-through surfaces, such as
+/// water and glass, come after everything solid and before every other
+/// see-through surface, such as a lightsaber's blade and smoke, however near
+/// the middle of the room's mesh is. Before the fix a pool was drawn over the
+/// blades in front of it. Needs `--features rig`; no installs.
+/// (proposed 2026-12-28, approved 2026-12-29)
+#[test]
+fn rooms_drawn_before_blades() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("rooms_drawn_before_blades skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("draw order", &kjk::probes::draw_order(), 3);
 }
 
 /// The rooms a fight's light reaches (`kjk::probes::fight_rooms`), on rooms
@@ -7049,11 +7091,13 @@ fn dialogue_coop() {
 /// script of that conversation hands the lead back from the companion who
 /// started it, and that the screen the script blacked out clears again
 /// (`lead_handed_back_in_talk`, Canderous in the Taris cantina, issue
-/// 1210), awaits approval.
+/// 1210), awaits approval. The check that a body that slides without walking
+/// plays a script's animation on (`loop_survives_a_slide`) was approved
+/// 2026-12-29.
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim_probes::scene_probes::all(), 167);
+    probed("scene", &sim_probes::scene_probes::all(), 168);
 }
 
 /// The party's calls (I31): `sim_probes::party::probes`, among them in combat,

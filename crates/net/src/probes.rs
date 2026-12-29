@@ -1273,6 +1273,19 @@ pub fn handshake() -> Probes {
             == "Your KOTOR 2 files do not match the host's. The override folder, Steam Workshop item 485537937 and later Steam Workshop items differ. Check that you and the host have the same game files, the same mods and the same Steam Workshop items.",
         workshop.clone(),
     );
+    let lent = Refusal::GameData {
+        game: "k1".into(),
+        groups: vec!["kotor2-lent".into()],
+    }
+    .to_string();
+    probes.check(
+        "handshake: what KOTOR 2 lends in words",
+        "a refusal over the powers and feats that KOTOR 2 lends to KOTOR names KOTOR 2's mods, and no folder",
+        lent.contains("Force powers and feats from KOTOR 2")
+            && lent.contains("active KOTOR 2 mods")
+            && !lent.contains("kotor2-lent"),
+        lent.clone(),
+    );
 
     // The join password: with one, only a client that proves it joins.
     let mut open = |_: Peer, _: u64, _: &Credentials| Ok(());

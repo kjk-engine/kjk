@@ -402,7 +402,7 @@ pub struct WeatherModel {
 /// and the models are read from the player's own KOTOR 2. A KOTOR 1 area
 /// a project gives a chance of rain, snow or lightning then has it.
 fn lent_weather() -> Option<Arc<crate::installs::Install>> {
-    crate::installs::open(&crate::discover(), Game::Kotor2)
+    crate::installs::open_played(&crate::discover(), Game::Kotor2)
         .inspect_err(|why| warn!("KOTOR 2's weather is not lent to KOTOR 1: {why}"))
         .ok()
 }
@@ -755,6 +755,10 @@ pub struct BladeSpec {
     /// along the blade as JA's does and reaches as far. Empty for a blade
     /// drawn as JA's.
     pub meshes: Vec<MeshIr>,
+    /// The blade's own planes as the games draw them, in the hilt's space.
+    /// They are drawn in place of JA's glow and core when their textures
+    /// need it (`weapons::blade_planes`), which no blade of the games does.
+    pub planes: Vec<MeshIr>,
     /// How far the shipped blade's core reaches from `origin` along `dir`
     /// (metres; its glow and planes when it has no core): it is drawn
     /// stretched along the blade so the core ends where the blade does.
@@ -802,6 +806,7 @@ impl BladeSpec {
             live: false,
             own: None,
             meshes: Vec::new(),
+            planes: Vec::new(),
             reach: 0.0,
             guard: 0.0,
             follows: None,

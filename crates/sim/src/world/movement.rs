@@ -1973,8 +1973,12 @@ pub(super) fn move_actors(
         // A body its walk carries on plays its walk or run: KOTOR's movement
         // replaces what a script or a line played on it, as reone's creature
         // takes its move clip and plays no other while it moves. A death's
-        // clip and a scene's blow play on.
+        // clip and a scene's blow play on. A body that only slides to a stop,
+        // or that something pushes, does not walk: Darth Malak kneels while
+        // his last run still carries him on.
+        let walks = routed || command.forward != 0 || command.right != 0;
         if fighting.0.alive()
+            && walks
             && math::flat_distance(before, player.0.origin) > WALKED
             && fighting.0.acting.is_some_and(|acting| {
                 acting.playing(clock.time_ms)
