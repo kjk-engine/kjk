@@ -705,7 +705,7 @@ away when the player's sensors reach farther, as for ships that fly on their own
 |---|---|
 | `parent`, `orbit`, `at_km` | Where the place is, as for a station. |
 | `radius_km` | A ship within this distance is at the place and moves along with it. It is 50 without this field. |
-| `what` | A word for what the place is. A crate or a script can look for it. |
+| `what` | A word for what the place is. A crate that decides who comes to the place can look for it (`space_api::EncounterProvider`). |
 | `encounter` | The ships: a record of the kind `encounter` without `ship` and without `replaces`. [`VEHICLES.md`](VEHICLES.md) has all of its fields. |
 | `objects` | The objects, in groups that each have a name of their own. The next table has the fields of a group. |
 | `again_h` | After so many hours without a player at the place, everything is there again as at first. Without this field it happens only once. |
@@ -911,8 +911,10 @@ group `space stage` compares the places of the bodies with a sky that is painted
   of Dantooine, and it moves along with the planet. So two cells are close to each other
   only when they are close to each other in the galaxy. The code that lets cells meet and
   part knows nothing of planets.
-- A host puts its first cells into a zone with `Universe::space_zone`. It says with
-  `Universe::set_home_in_space` where the root of the universe is.
+- A host says with `Universe::set_home_in_space` where the root of the universe is. Its first
+  cells are then in the zone of that place. A host that makes more cells in open space asks
+  `Universe::space_zone` where their origins have to be. The game and `kjk_server` do not need
+  it.
 - A ship on its way has the component `Travel`. It has a cell for itself, its crew and its
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as

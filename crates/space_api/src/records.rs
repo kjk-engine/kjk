@@ -453,7 +453,7 @@ record! {
         name: ShownText,
         /// The body that it goes around.
         parent: String,
-        /// What it is. A mod chooses the words and looks for them.
+        /// What it is. A mod chooses the words, and its `EncounterProvider` can look for them.
         what: String = String::new(),
         /// How it goes around its parent.
         orbit: Option<OrbitRecord> = None,

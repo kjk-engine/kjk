@@ -14,7 +14,7 @@ use vehicle_api::{HardpointDef, VehicleCatalog};
 use crate::SpacePlugins;
 use crate::atlas::Growth;
 use crate::encounters::OwnEncounters;
-use crate::generator::{MadeBy, sector_of};
+use crate::generator::MadeBy;
 use crate::market::{DEFAULT_ECONOMY, EconomyDef, GoodDef, MarketDef};
 use crate::orbit::{Orbit, Spin};
 use crate::records::{
@@ -1251,11 +1251,6 @@ impl UniverseCatalog {
             seed: record.seed,
         };
         Some((&galaxy.name, made_by))
-    }
-
-    /// The systems in one sector of a galaxy.
-    pub fn systems_in(&self, sector: [i32; 3]) -> impl Iterator<Item = &SystemDef> {
-        (self.systems.values()).filter(move |system| sector_of(system.record.galaxy_km) == sector)
     }
 
     pub fn body(&self, id: InternId) -> Option<&BodyDef> {
