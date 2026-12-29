@@ -178,9 +178,17 @@ impl<'c> Pair<'c> {
 
 /// Every ship docks at every other one whose port takes it, with the ships of both games.
 pub(crate) fn every_pair() -> Result<String, String> {
+    pairs_with(of_both_games()?, |_| true)
+}
+
+/// The same for each pair in the `catalogs` with at least one ship that `is_meant`.
+pub(crate) fn pairs_with(
+    catalogs: impl IntoIterator<Item = VehicleCatalog>,
+    is_meant: impl Fn(&VehicleDef) -> bool,
+) -> Result<String, String> {
     let (mut done, mut wrong) = (BTreeSet::new(), Vec::new());
     let mut widest = (0.0, String::new());
-    for catalog in of_both_games()? {
+    for catalog in catalogs {
         let catalog = Arc::new(catalog);
         let flies = |ship: &&VehicleDef| {
             ship.tuning(Medium::Vacuum) != InternId::NONE && ship.pilot_seat().is_some()
@@ -189,7 +197,8 @@ pub(crate) fn every_pair() -> Result<String, String> {
         for ship in catalog.vehicles().filter(flies).flat_map(ports) {
             for other in catalog.vehicles().flat_map(ports) {
                 let names = [ship, other].map(name).join(" at ");
-                if !other.1.takes(&ship.1) || !done.insert(names.clone()) {
+                let is_wanted = other.1.takes(&ship.1) && (is_meant(ship.0) || is_meant(other.0));
+                if !is_wanted || !done.insert(names.clone()) {
                     continue;
                 }
                 match Pair::new(&catalog, ship, other).and_then(Pair::docks) {
