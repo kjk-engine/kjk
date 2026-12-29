@@ -307,11 +307,7 @@ pub(crate) fn allow_of(
     drive: &mut Drive,
     change: impl FnOnce(&mut rules::VehiclesOrdersRules),
 ) -> Result<(), String> {
-    let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
-    let mut rules = cell.sim().rules().clone();
-    change(&mut rules.vehicles.orders);
-    cell.sim_mut().set_rules(Arc::new(rules));
-    Ok(())
+    (drive.change_rules(|rules| change(&mut rules.vehicles.orders))).map(|_| ())
 }
 
 /// What the log says about the last thing that went wrong in the vehicles of the first mod, and

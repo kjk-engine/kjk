@@ -1160,6 +1160,21 @@ impl Spot {
         feet: Vec3,
         player: &crate::motion::MotionState,
     ) -> Spot {
+        let target = (index, kind);
+        let book = &rules::DEFAULTS;
+        Spot::in_snapshot_with_rules(level, snapshot, target, choice, feet, player, book)
+    }
+
+    /// [`Self::in_snapshot`] reading a live [`rules::RuleBook`] for the reach of a ride.
+    pub fn in_snapshot_with_rules(
+        level: &Level,
+        snapshot: &Snapshot,
+        (index, kind): (u32, ObjectKind),
+        choice: Choice,
+        feet: Vec3,
+        player: &crate::motion::MotionState,
+        book: &rules::RuleBook,
+    ) -> Spot {
         let from = feet_of(player);
         let instances = Instances::in_snapshot(level, snapshot);
         let facts = entity(snapshot, index).and_then(|entity| instances.of_entity(entity));
@@ -1186,6 +1201,8 @@ impl Spot {
                 .map(|at| body.body.point(at).map(|metres| metres as f32))
                 .min_by(|a, b| far(a).total_cmp(&far(b)));
             spot.at = beside.unwrap_or(spot.at);
+            spot.reach = ride_reach(book.vehicles.seats.reach_m);
+            spot.within = spot.reach * ARRIVE;
         }
         spot
     }
@@ -1216,6 +1233,14 @@ fn arrival(choice: Choice, kind: ObjectKind) -> f32 {
         Choice::Disarm | Choice::Recover => trap_stand_off() + TRAP_ARRIVE_M,
         _ => reach(choice, kind) * ARRIVE,
     }
+}
+
+/// How far across the floor (metres) a character rides a creature from, when it
+/// reaches `reach` metres. The reach counts from the middle of the character,
+/// which is over the floor.
+fn ride_reach(reach: f32) -> f32 {
+    let high = crate::motion::SOLE_Z * UNIT;
+    (reach * reach - high * high).fmax(0.0).sqrt()
 }
 
 /// Whether `choice` is a skill's use the host breaks off when its user

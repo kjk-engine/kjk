@@ -2734,13 +2734,14 @@ fn target(
             return;
         }
         let walk_state = sim::target::KeptIn::new(level, &with_links, snapshot, walk.object);
-        let walk_spot = sim::target::Spot::in_snapshot(
+        let walk_spot = sim::target::Spot::in_snapshot_with_rules(
             level,
             snapshot,
             (walk.object, walk_kind),
             walk.choice,
             walk_to,
             &ps,
+            book,
         );
         let server_crossing = snapshot
             .link_crossings
@@ -2961,7 +2962,8 @@ fn target(
     // Where the choice is done from: a door's action point on the player's
     // side, else the target's feet.
     let spot = |choice: Choice| {
-        sim::target::Spot::in_snapshot(level, snapshot, (index, kind), choice, to, &ps)
+        let target = (index, kind);
+        sim::target::Spot::in_snapshot_with_rules(level, snapshot, target, choice, to, &ps, book)
     };
     let chosen = match (default_action, pressed) {
         (true, _) => Some(0),

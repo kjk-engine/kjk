@@ -458,6 +458,19 @@ impl Drive {
         self.player
     }
 
+    /// Changes the rules of the first cell, as a project can, and returns all of them.
+    pub fn change_rules(
+        &mut self,
+        change: impl FnOnce(&mut rules::RuleBook),
+    ) -> Result<Arc<rules::RuleBook>, String> {
+        let cell = self.universe.cell_mut(CELL).ok_or("no cell")?;
+        let mut rules = cell.sim().rules().clone();
+        change(&mut rules);
+        let rules = Arc::new(rules);
+        cell.sim_mut().set_rules(Arc::clone(&rules));
+        Ok(rules)
+    }
+
     fn seated(&mut self, seat: u8) -> Result<(), String> {
         match self.seat()? {
             Some(own) if own == seat => Ok(()),

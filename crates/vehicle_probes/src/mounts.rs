@@ -8,6 +8,7 @@ use sim::combat::sheet::{Sheet, factions};
 use sim::module::{ObjectData, Placement, Repute};
 use sim::motion::AnimTable;
 use sim::probe::{Checks, check};
+use sim::target::{Choice, Spot, Stride, Walk};
 use sim::{
     CampaignIntent, Command, Level, StepReason, TickInput, Universe, UniverseHead,
     UniverseLoadPolicy,
@@ -539,6 +540,49 @@ fn tack_of_an_older_record() -> Result<String, String> {
     )
 }
 
+/// A project lets characters reach only 1 m far. "Ride" at the crosshair then walks closer to the
+/// bantha before the player gets on.
+fn walks_to_its_back() -> Result<String, String> {
+    let mut drive = beside(factions::NEUTRAL)?;
+    let book = drive.change_rules(|book| book.vehicles.seats.reach_m = 1.0)?;
+    let level = drive.level.clone();
+    let choice = Choice::Ride { seat: 0 };
+    let ways = |_: u32| sim::ObjectState::default();
+    let mut walk: Option<Walk> = None;
+    let from = soles(&drive.character()?);
+    for _ in 0..5 * TICKS_A_SECOND {
+        let (now, player) = (drive.snapshot()?, drive.character()?);
+        let bantha = now.get(drive.craft).ok_or("no bantha")?;
+        let sim::Kind::Object(kind, index) = bantha.kind else {
+            return Err("the bantha is no object".into());
+        };
+        let feet = bantha.player.as_ref().map(soles).ok_or("no body")?;
+        let target = (index, kind);
+        let spot = Spot::in_snapshot_with_rules(&level, &now, target, choice, feet, &player, &book);
+        if walk.is_none() && Walk::near_on_level(&level, &player, spot, &book) {
+            break;
+        }
+        let walk = walk.get_or_insert_with(|| {
+            Walk::new(&level, &ways, &player, index, spot, choice, now.time_ms)
+        });
+        let stride =
+            walk.stride_with_rules(&level, &ways, &player, spot, now.time_ms, &book, false);
+        match stride {
+            Stride::Steer(command) => drive.step(command, None),
+            Stride::Arrived => break,
+            Stride::Unreachable => return Err("the walk does not get there".into()),
+        };
+    }
+    let to = soles(&drive.character()?);
+    drive.enter(0);
+    let told = drive.notices();
+    drive
+        .seated(0)
+        .map_err(|error| format!("{error}, who was told {told:?}"))?;
+    let way = length(std::array::from_fn(|axis| to[axis] - from[axis]));
+    Ok(format!("the player walks {way:.2} m and gets on"))
+}
+
 /// A saddle that does not fit is named, and so is a place that a creature cannot have.
 fn wrong_tack() -> Result<String, String> {
     let wrong = [
@@ -868,6 +912,10 @@ pub fn probes() -> Checks {
         (
             "a bantha keeps the parts that its record has no place for",
             tack_of_an_older_record(),
+        ),
+        (
+            "a walk to a bantha ends where the player can get on",
+            walks_to_its_back(),
         ),
         (
             "a ride with a saddle goes on the same way",
