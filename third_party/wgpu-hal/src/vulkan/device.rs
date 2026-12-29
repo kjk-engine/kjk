@@ -2622,8 +2622,34 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn pipeline_cache_get_data(&self, cache: &super::PipelineCache) -> Option<Vec<u8>> {
-        let data = unsafe { self.raw_device().get_pipeline_cache_data(cache.raw) };
-        data.ok()
+        // kjk: the data is read into a buffer with room for the header that
+        // wgpu-core puts in front of it. ash returns a buffer that is exactly
+        // full, and the header then made it grow to twice its size, which is
+        // gigabytes for a large cache.
+        const HEADER_ROOM: usize = 256;
+        let read = self.raw_device().fp_v1_0().get_pipeline_cache_data;
+        let device = self.raw_device().handle();
+        // The cache may grow between the two calls. The second one then says
+        // that the buffer was too small.
+        for _ in 0..4 {
+            let mut size = 0;
+            let asked = unsafe { read(device, cache.raw, &mut size, ptr::null_mut()) };
+            if asked != vk::Result::SUCCESS {
+                return None;
+            }
+            let mut data = Vec::<u8>::with_capacity(size + HEADER_ROOM);
+            match unsafe { read(device, cache.raw, &mut size, data.as_mut_ptr().cast()) } {
+                vk::Result::SUCCESS => {
+                    // SAFETY: the driver wrote `size` bytes, which is no more
+                    // than it was told the buffer holds.
+                    unsafe { data.set_len(size) };
+                    return Some(data);
+                }
+                vk::Result::INCOMPLETE => {}
+                _ => return None,
+            }
+        }
+        None
     }
 
     unsafe fn get_acceleration_structure_build_sizes<'a>(

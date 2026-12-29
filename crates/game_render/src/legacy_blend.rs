@@ -1254,9 +1254,31 @@ type DrawnView = (
 
 struct ViewLegacyBlendCache {
     bounds_buf: Buffer,
-    bind_groups: Vec<([TextureViewId; 3], BindGroup)>,
-    half_downsample_bgs: Vec<(TextureViewId, BindGroup)>,
-    half_composite_bgs: Vec<([TextureViewId; 4], BindGroup)>,
+    /// Counts the times the view was drawn.
+    now: u64,
+    /// Each bind group with its textures and when it was last used (`now`).
+    bind_groups: Vec<([TextureViewId; 3], BindGroup, u64)>,
+    half_downsample_bgs: Vec<(TextureViewId, BindGroup, u64)>,
+    half_composite_bgs: Vec<([TextureViewId; 4], BindGroup, u64)>,
+}
+
+/// How many draws of its view a bind group is kept for after its last use. A
+/// bind group keeps its textures on the graphics card, and they are as large
+/// as the screen. New ones are made after every loading screen.
+const UNUSED_DRAWS: u64 = 8;
+
+impl ViewLegacyBlendCache {
+    /// Begins a draw of the view, and lets go of the bind groups that no recent
+    /// one used.
+    fn begin(&mut self) {
+        self.now += 1;
+        let oldest = self.now.saturating_sub(UNUSED_DRAWS);
+        self.bind_groups.retain(|(_, _, used)| *used >= oldest);
+        self.half_downsample_bgs
+            .retain(|(_, _, used)| *used >= oldest);
+        self.half_composite_bgs
+            .retain(|(_, _, used)| *used >= oldest);
+    }
 }
 
 fn get_or_create_half_downsample_bg<'a>(
@@ -1270,12 +1292,13 @@ fn get_or_create_half_downsample_bg<'a>(
     if let Some(pos) = entry
         .half_downsample_bgs
         .iter()
-        .position(|(k, _)| *k == key)
+        .position(|(k, ..)| *k == key)
     {
         let last = entry.half_downsample_bgs.len() - 1;
         if pos != last {
             entry.half_downsample_bgs.swap(pos, last);
         }
+        entry.half_downsample_bgs[last].2 = entry.now;
         return &entry.half_downsample_bgs[last].1;
     }
     if entry.half_downsample_bgs.len() >= 4 {
@@ -1288,6 +1311,7 @@ fn get_or_create_half_downsample_bg<'a>(
             &cache.get_bind_group_layout(layout),
             &BindGroupEntries::single(depth),
         ),
+        entry.now,
     ));
     &entry.half_downsample_bgs[entry.half_downsample_bgs.len() - 1].1
 }
@@ -1304,11 +1328,12 @@ fn get_or_create_half_composite_bg<'a>(
     scene: &bevy::render::render_resource::TextureView,
 ) -> &'a BindGroup {
     let key = [depth.id(), effects.id(), effects_depth.id(), scene.id()];
-    if let Some(pos) = entry.half_composite_bgs.iter().position(|(k, _)| *k == key) {
+    if let Some(pos) = entry.half_composite_bgs.iter().position(|(k, ..)| *k == key) {
         let last = entry.half_composite_bgs.len() - 1;
         if pos != last {
             entry.half_composite_bgs.swap(pos, last);
         }
+        entry.half_composite_bgs[last].2 = entry.now;
         return &entry.half_composite_bgs[last].1;
     }
     if entry.half_composite_bgs.len() >= 8 {
@@ -1327,6 +1352,7 @@ fn get_or_create_half_composite_bg<'a>(
                 entry.bounds_buf.as_entire_binding(),
             )),
         ),
+        entry.now,
     ));
     &entry.half_composite_bgs[entry.half_composite_bgs.len() - 1].1
 }
@@ -1341,11 +1367,12 @@ fn get_or_create_bind_group<'a>(
     trans: &bevy::render::render_resource::TextureView,
 ) -> &'a BindGroup {
     let key = [scene.id(), accum.id(), trans.id()];
-    if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == key) {
+    if let Some(pos) = entry.bind_groups.iter().position(|(k, ..)| *k == key) {
         let last = entry.bind_groups.len() - 1;
         if pos != last {
             entry.bind_groups.swap(pos, last);
         }
+        entry.bind_groups[last].2 = entry.now;
         return &entry.bind_groups[last].1;
     }
     if entry.bind_groups.len() >= 8 {
@@ -1363,6 +1390,7 @@ fn get_or_create_bind_group<'a>(
                 entry.bounds_buf.as_entire_binding(),
             )),
         ),
+        entry.now,
     ));
     &entry.bind_groups[entry.bind_groups.len() - 1].1
 }
@@ -1427,10 +1455,12 @@ fn draw_legacy_blend(
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            now: 0,
             bind_groups: Vec::with_capacity(8),
             half_downsample_bgs: Vec::with_capacity(4),
             half_composite_bgs: Vec::with_capacity(8),
         });
+    entry.begin();
     queue.write_buffer(&entry.bounds_buf, 0, &bound_bytes);
 
     // Runs are drawn in sorted order. Each legacy run starts from cleared

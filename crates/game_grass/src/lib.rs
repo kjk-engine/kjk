@@ -185,6 +185,8 @@ const HANG_ROUGH: u32 = 1024;
 /// 2 = hanging 3D leaf clusters pulled from storage buffers.
 pub const STRAND_MODE_STEM: u8 = 1;
 pub const STRAND_MODE_LEAF: u8 = 2;
+/// Hanging leaves that the cull (`flora_cull`) draws.
+const STRAND_MODE_LEAF_CULLED: u8 = 3;
 /// How far the bounds stand out round the tufts, in quad sizes, at the
 /// least: a top edge 1.2 quads tall.
 const REACH_QUADS: f32 = 1.2;
@@ -414,6 +416,7 @@ impl Plugin for GrassPlugin {
                 count
                     .after(kjk_game::scene_view::AssetsCounted)
                     .before(console::ConsoleQueue),
+                hanging_strands::count::log.run_if(flora_cull::log::on),
             ),
         )
         .add_systems(
@@ -831,7 +834,7 @@ impl Material for GrassMaterial {
                 Mesh::ATTRIBUTE_COLOR.at_shader_location(5),
                 STRAND_INFO.at_shader_location(6),
             ]
-        } else if strand == STRAND_MODE_LEAF {
+        } else if strand == STRAND_MODE_LEAF || strand == STRAND_MODE_LEAF_CULLED {
             for defs in [
                 Some(&mut descriptor.vertex.shader_defs),
                 descriptor.fragment.as_mut().map(|f| &mut f.shader_defs),
@@ -840,6 +843,9 @@ impl Material for GrassMaterial {
             .flatten()
             {
                 defs.push("GRASS_HANG_LEAF".into());
+                if strand == STRAND_MODE_LEAF_CULLED {
+                    defs.push("HANG_CULLED".into());
+                }
             }
             vec![kjk_game::grass_blades::SLOT.at_shader_location(0)]
         } else if shaped {
@@ -902,7 +908,7 @@ impl Material for GrassMaterial {
                 }
             }
         }
-        descriptor.vertex.buffers = if shaped {
+        descriptor.vertex.buffers = if shaped || strand == STRAND_MODE_LEAF_CULLED {
             // A shaped patch's plants come from the cull's lists, one entry
             // a plant (`flora_cull::DrawFloraLists`).
             let _ = layout.0.get_layout(&attrs)?;
@@ -1393,7 +1399,7 @@ fn spawn(
             }
         }
         spawned_cells.insert(cell, (root, enhanced));
-        generation.0 += 1;
+        generation.0[flora_cull::GROUND] += 1;
         let is_active = entry.state == scene::CellRenderState::Active;
         if is_active {
             *lit_for = None;
@@ -1749,8 +1755,12 @@ fn spawn(
                         .map(|(k, _)| k.name.as_str())
                         .collect()
                 });
+                let simple = groups
+                    .get(group)
+                    .and_then(|shapes| shapes.simple())
+                    .map_or(0, |simple| simple.drawn / 3);
                 info!(
-                    "flora group {group} {names:?}: {patches} patches, {lists} lists, {plants} plants, {triangles} triangles ({padded} padded)"
+                    "flora group {group} {names:?}: {patches} patches, {lists} lists, {plants} plants, {triangles} triangles ({padded} padded), {simple} triangles in the simple form of a plant"
                 );
             }
         }
@@ -2041,10 +2051,10 @@ fn twins(
 /// The sway's clock, written to `CLOCK` each frame it moves on, with its
 /// reading the frame before. Nothing is written in an area without grass,
 /// nor while the clock stands still.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn blow(
-    patches: Query<(), With<GrassOf>>,
-    shaped: Query<&GlobalTransform, (With<GrassShaped>, Without<DormantCell>)>,
+    patches: Query<(), Or<(With<GrassOf>, With<flora_cull::FloraCull>)>>,
+    shaped: Query<&GlobalTransform, (With<flora_cull::FloraCull>, Without<DormantCell>)>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     (time, held): (Res<Time>, Res<AnimationTime>),
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,

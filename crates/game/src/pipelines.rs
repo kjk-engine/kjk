@@ -515,7 +515,10 @@ fn watch(
     }
     counts.frames.fetch_add(1, Ordering::Relaxed);
     counts.ready.fetch_add(new, Ordering::Relaxed);
-    if new == 0 && !busy && cleared {
+    // A mesh or a texture that waits for its upload is missing from the picture
+    // (`load_memory::UPLOAD_PER_FRAME`).
+    let uploaded = bevy::render::render_asset::uploads_held() == 0;
+    if new == 0 && !busy && cleared && uploaded {
         counts.quiet.fetch_add(1, Ordering::Relaxed);
     } else {
         counts.quiet.store(0, Ordering::Relaxed);
