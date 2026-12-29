@@ -350,6 +350,7 @@ fn cast_alone(
             id: 1,
             at: time,
             third: 0,
+            subtype: Default::default(),
         };
         theirs.effects.add(lasting, time);
     }
@@ -1229,6 +1230,7 @@ pub fn force(
                 id: id as u32 + 1,
                 at: time,
                 third: 0,
+                subtype: Default::default(),
             };
             theirs.effects.add(lasting, time);
         }

@@ -1072,6 +1072,7 @@ fn f6_force_resistance_k1_and_tsl_table() {
         id: u32::from(spell),
         at: 0,
         third: 0,
+        subtype: Default::default(),
     };
 
     for tsl in [false, true] {

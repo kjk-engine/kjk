@@ -57,7 +57,7 @@ pub(crate) fn int(resolver: &Resolver, table: &str, row: u16, column: &str) -> O
 
 /// The checks, by name.
 pub(crate) type Case = fn(&Data) -> Result<String, String>;
-const CASES: [(&str, Case); 11] = [
+const CASES: [(&str, Case); 12] = [
     ("rows and costs", rows),
     ("names", names),
     ("icons", icons),
@@ -69,6 +69,7 @@ const CASES: [(&str, Case); 11] = [
     ("casts", casts),
     ("kotor2 arena", kotor2_arena),
     ("revitalize", revitalize),
+    ("force enlightenment", force_enlightenment),
 ];
 
 pub fn probes() -> Checks {
@@ -469,4 +470,70 @@ fn revitalize(_: &Data) -> Result<String, String> {
         after.life == Life::Alive && after.hp > 0 && run.replayed,
         format!("the fallen member after 3 s: {:?} at {} HP, replayed {}", after.life, after.hp / 100, run.replayed),
     )
+}
+
+/// Force Enlightenment beside the powers it stands in for, through KOTOR 2's
+/// own script on Telos station. Its script casts the best Speed, Valor and
+/// protection the character knows. KOTOR 2's script does not end those when
+/// one of the powers is cast by itself afterwards, so the effects of both
+/// run. The fight speed and the extra attacks must stay those of Master
+/// Speed alone in every order, with and without Force Armor known.
+fn force_enlightenment(_: &Data) -> Result<String, String> {
+    use sim::combat::spells::{
+        FORCE_POWER_FORCE_ARMOR as ARMOR, FORCE_POWER_FORCE_ENLIGHTENMENT as ENLIGHTENMENT,
+        FORCE_POWER_MASTER_VALOR as VALOR, FORCE_POWER_SPEED_MASTERY as SPEED,
+    };
+    const ORDERS: [&[u16]; 8] = [
+        &[SPEED],
+        &[ENLIGHTENMENT],
+        &[ENLIGHTENMENT, ENLIGHTENMENT],
+        &[SPEED, ENLIGHTENMENT],
+        &[ENLIGHTENMENT, SPEED],
+        &[ENLIGHTENMENT, VALOR],
+        &[VALOR, ENLIGHTENMENT],
+        &[ENLIGHTENMENT, ARMOR],
+    ];
+    /// A cast each so often: longer than the powers' own waits.
+    const EVERY_MS: u64 = 3000;
+    let hostile = ["guard".to_string()];
+    let stage = crate::scenes::Stage::new(&kjk_game::discover(), "tsl", "202tel", &hostile)?;
+    let targets = crate::scenes::tagged(&stage.level, &stage.start, "guard");
+    let book = &rules::DEFAULTS;
+    let mut lines = Vec::new();
+    let mut good = true;
+    for knows_armor in [false, true] {
+        let mut caster = sim::combat::Sheet::dev_jedi();
+        caster.max_fp = 400;
+        caster.powers = [SPEED, VALOR, ENLIGHTENMENT]
+            .into_iter()
+            .chain(knows_armor.then_some(ARMOR))
+            .fold(Default::default(), |known: sim::combat::sheet::Powers, row| known.with(row));
+        let (start, target) = targets
+            .iter()
+            .find_map(|&target| Some((stage.scene(target, 600.0, caster)?, target)))
+            .ok_or("no scene")?;
+        let mut alone = None;
+        for order in ORDERS.iter().filter(|order| knows_armor || !order.contains(&ARMOR)) {
+            let run = stage.run(&start, target, EVERY_MS * order.len() as u64, &mut |ms| {
+                let row = order[((ms / EVERY_MS) as usize).min(order.len() - 1)];
+                (if ms % EVERY_MS < 200 { sim::buttons::FORCE_POWER } else { 0 }, row, 0)
+            });
+            let last = run.snapshots.last().ok_or("no steps")?;
+            let me = crate::scenes::seat0(last);
+            let state = crate::scenes::fighter(last, me);
+            let now = last.time_ms;
+            let speed = last.entities[me].player.map_or(0.0, |body| body.run_speed) / book.movement.ground.base_speed;
+            let extra = sim::combat::effects::extra_attacks(&state.force, &state.effects, now);
+            let sheet = sim::combat::effects::sheet_now(caster, &state, now);
+            let (speed_extra, speed_alone): (i32, f32) = *alone.get_or_insert((extra, speed));
+            good &= extra == speed_extra && (speed - speed_alone).abs() < 0.001 && run.replayed;
+            lines.push(format!(
+                "armour {knows_armor} {order:?}: speed {speed:.2}, extra attacks {extra}, defence +{}, strength +{}, {} effects",
+                sheet.defence - caster.defence,
+                sheet.abilities[0] - caster.abilities[0],
+                state.effects.running(now).count(),
+            ));
+        }
+    }
+    check(good, lines.join("; "))
 }

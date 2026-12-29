@@ -273,6 +273,42 @@ fn wav_mp3() -> Check {
     )
 }
 
+/// Samples whose first bytes look like the header of an MP3 frame are still
+/// samples: a second of 16-bit PCM, and the same bytes declared as IMA
+/// ADPCM.
+fn wav_samples_like_mp3() -> Check {
+    let coding = |tag, bits| {
+        let mut bytes = riff(tag, 1, 22050, bits, 44100);
+        let samples = bytes.len();
+        bytes.extend([0xff, 0xf2, 0x28, 0xed]);
+        bytes.resize(samples + 44100, 0);
+        let wav = Wav::parse(&bytes).ok()?;
+        Some((wav.coding, wav.data.len(), wav.duration_ms()))
+    };
+    let (pcm, ima) = (coding(1, 16), coding(0x11, 4));
+    let ok = matches!(pcm, Some((Coding::Pcm { .. }, 44100, Some(1000))))
+        && matches!(ima, Some((Coding::Ima { .. }, 44100, _)));
+    check("wav_samples_like_mp3", ok, format!("{pcm:?}, {ima:?}"))
+}
+
+/// An MP3 of ten frames without an ID3 tag, behind a RIFF that declares
+/// 16-bit PCM and the MP3's length, is still found as MP3 (261 ms).
+fn wav_mp3_with_length() -> Check {
+    let mut frame = vec![0xff, 0xf3, 0x40, 0xc0];
+    frame.resize(72 * 32000 / 22050, 0);
+    let frames = frame.repeat(10);
+    let mut bytes = riff(1, 1, 22050, 16, frames.len() as u32);
+    bytes.extend(frames);
+    let wav = Wav::parse(&bytes);
+    let coding = wav.as_ref().ok().map(|wav| wav.coding);
+    let ms = wav.as_ref().ok().and_then(Wav::duration_ms);
+    check(
+        "wav_mp3_with_length",
+        coding == Some(Coding::Mp3) && ms == Some(261),
+        format!("{coding:?}, {ms:?} ms"),
+    )
+}
+
 /// Answer bytes: a place taken or pointed at, a leave and a skip read
 /// back, the last places of each; a place past the last is the last; each
 /// answer moves the count, which comes round after four.
@@ -472,7 +508,14 @@ fn holds_world() -> Check {
 
 /// The formats' probes (`dialogue_formats`).
 pub fn formats() -> Vec<Check> {
-    vec![dlg(), lip(), wav_pcm(), wav_mp3()]
+    vec![
+        dlg(),
+        lip(),
+        wav_pcm(),
+        wav_mp3(),
+        wav_samples_like_mp3(),
+        wav_mp3_with_length(),
+    ]
 }
 
 /// What conversations keep (`dialogue_state`).

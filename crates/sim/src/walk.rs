@@ -4277,6 +4277,39 @@ pub fn kotor_step_at_with_rules(
     })
 }
 
+/// Where a step from `at` toward `to` (origins, units) ends on the level's
+/// walkmesh, and whether it slid along the walkmesh's edge. Only the
+/// walkmesh is met: the faces under the objects that `through` refuses, and
+/// the faces that `walled` names, are closed. None when the level has no
+/// walkmesh or `at` is not on it.
+pub(crate) fn along_walkmesh(
+    level: &Level,
+    at: Vec3,
+    to: Vec3,
+    through: &dyn Fn(u32) -> bool,
+    walled: &dyn Fn(u32) -> bool,
+    book: &rules::RuleBook,
+) -> Option<(Vec3, bool)> {
+    let searches = &book.walking.searches;
+    let (stepped, slid) = level.nav()?.clamp_step_profile(
+        soles(at),
+        soles([to[0], to[1], at[2]]),
+        (searches.floor_below_m, searches.floor_above_m),
+        through,
+        walled,
+        collision::nav::NavProfile::Walkmesh,
+    )?;
+    let lift = book.walking.walker.lift - motion::SOLE_Z;
+    Some((
+        [
+            stepped[0] / UNIT,
+            stepped[1] / UNIT,
+            stepped[2] / UNIT + lift,
+        ],
+        slid,
+    ))
+}
+
 /// Steps an idle bystander smoothly toward its yield spot `to` (origin, units)
 /// at `speed_mps` over `msec`, clamped to [`collision::nav::NavProfile::Walkmesh`]
 /// and preserving its facing (`player.view[1]`) so conversation listeners do
@@ -4325,25 +4358,15 @@ pub fn yield_step_walkmesh_with_rules(
     let advance = reach.fmin(far);
     let next_xy = [at[0] + dir[0] * advance, at[1] + dir[1] * advance, to[2]];
     let (origin, slid) = match level.nav() {
-        Some(nav) => match nav.clamp_step_profile(
-            soles(at),
-            soles([next_xy[0], next_xy[1], at[2]]),
-            (
-                book.walking.searches.floor_below_m,
-                book.walking.searches.floor_above_m,
-            ),
+        Some(_) => match along_walkmesh(
+            level,
+            at,
+            next_xy,
             &|index| is_door(level, index) || passable(level, index, ways.door(index)),
             &|face| ways.walls(face),
-            collision::nav::NavProfile::Walkmesh,
+            book,
         ) {
-            Some((stepped_soles, slid)) => (
-                [
-                    stepped_soles[0] / UNIT,
-                    stepped_soles[1] / UNIT,
-                    stepped_soles[2] / UNIT + book.walking.walker.lift - motion::SOLE_Z,
-                ],
-                slid,
-            ),
+            Some(stepped) => stepped,
             None => return (stand, true),
         },
         None => (next_xy, false),
