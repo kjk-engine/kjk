@@ -5561,11 +5561,14 @@ fn blows_on_a_bystander() {
 /// as the swing ends; an attack lights it again; a weapon taken out is out;
 /// a saber a script holds lit stays lit; a foe's saber is lit as it closes
 /// in; a gun away is raised before it fires; the action reads back; two runs end the same. The sim alone.
+/// With every kind of weapon, the legs step as soon as the character moves
+/// off, also when the weapon was still being drawn or put away (added
+/// 2026-12-29, approved 2026-12-29).
 /// (approved 2026-10-11)
 #[test]
 fn holster_weapon() {
     approved_tests::init_stage_plugins();
-    probed("sheath", &sim_probes::strikes::sheath_probes(), 12);
+    probed("sheath", &sim_probes::strikes::sheath_probes(), 24);
 }
 
 /// A pistol in each hand (KOTOR's two pistols, `combat::pair`): the guns
@@ -5579,11 +5582,14 @@ fn holster_weapon() {
 /// the feats only fires plain shots with [Feat attack]; a hostile creature with a pair fires
 /// both, oftener than with one; the pair's state comes back whole from a
 /// snapshot mid-burst; two runs end the same. The sim alone.
+/// With one pistol, two pistols, and one left of two, a character who has
+/// used a Force power stands ready with the gun again (added 2026-12-29,
+/// approved 2026-12-29).
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
     approved_tests::init_stage_plugins();
-    probed("dual pistols", &sim_probes::pair_probes::probes(), 18);
+    probed("dual pistols", &sim_probes::pair_probes::probes(), 21);
 }
 
 /// Hold to aim (`sim_probes::aim_probes`). A player's shots go where the middle of
