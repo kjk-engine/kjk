@@ -1495,6 +1495,18 @@ pub fn participant<T>(
     }
 }
 
+/// The cutscene clip that `line` plays on the stunt of the participant
+/// `tag`: the line's own `AnimList` entry for it, else the camera's clip.
+/// `None` when the line names neither, so the participant stands in the
+/// level as in any other conversation.
+pub fn stunt_clip(line: &Node, tag: &str) -> Option<String> {
+    let own = line.anims.iter().find_map(|(who, animation)| {
+        let clip = fmt_odyssey::dlg::cut_clip(*animation)?;
+        fmt_odyssey::dlg::same_participant(who, tag).then_some(clip.0)
+    });
+    own.or_else(|| crate::script::camera_clip_name(line.camera_animation))
+}
+
 impl View<'_> {
     /// The DLG a script names (any case), else the one `id` speaks.
     fn dialog_or_own(&self, named: &str, id: ObjectId) -> Option<String> {

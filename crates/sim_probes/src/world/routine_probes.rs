@@ -552,6 +552,8 @@ effect GetFirstEffect(object oCreature);
 // 31
 effect GetNextEffect(object oCreature);
 int EFFECT_TYPE_HASTE = 36;
+int EFFECT_TYPE_AC_INCREASE = 46;
+int EFFECT_TYPE_MOVEMENT_SPEED_INCREASE = 48;
 int EFFECT_TYPE_CONCEALMENT = 72;
 int EFFECT_TYPE_SPELL_IMMUNITY = 73;
 "#;
@@ -970,11 +972,12 @@ fn world_checks() -> Checks {
         "spell_immunity_resists",
         check(resist == "2", format!("ResistForce {resist}")),
     ));
-    // Haste's parts walk as its one kind.
+    // Haste's speed and Defense are effects of their own beside it, as both
+    // executables apply them.
     let mut types: Vec<String> = (33..=37).map(|n| read(&ran.after, n)).collect();
     types.sort();
     types.dedup();
-    let want: Vec<String> = [36, 72, 73].map(|t: i32| t.to_string()).to_vec();
+    let want: Vec<String> = [36, 46, 48, 72, 73].map(|t: i32| t.to_string()).to_vec();
     checks.push((
         "effect_types",
         check(types == want, format!("{types:?}, want {want:?}")),
@@ -1070,6 +1073,27 @@ effect EffectDamageReduction(int nAmount, int nDamagePower, int nLimit = 0);
 effect EffectDamageShield(int nDamageAmount, int nRandomAmount, int nDamageType);
 // 17
 int GetIsEffectValid(effect eEffect);
+// 18
+effect EffectMissChance(int nPercentage);
+// 19
+effect EffectAttackDecrease(int nPenalty, int nModifierType = 0);
+// 20
+effect EffectLinkEffects(effect eChildEffect, effect eParentEffect);
+// 21
+effect ExtraordinaryEffect(effect eEffect);
+// 22
+effect SupernaturalEffect(effect eEffect);
+// 23
+effect GetFirstEffect(object oCreature);
+// 24
+effect GetNextEffect(object oCreature);
+// 25
+int GetEffectType(effect eEffect);
+// 26
+int GetEffectSubType(effect eEffect);
+// 27
+void RemoveEffect(object oCreature, effect eEffect);
+int EFFECT_TYPE_CONCEALMENT = 72;
 int INVISIBILITY_TYPE_NORMAL = 1;
 int INVISIBILITY_TYPE_DARKNESS = 2;
 int INVISIBILITY_TYPE_IMPROVED = 4;
@@ -1170,6 +1194,40 @@ fn effects_script() -> Ncs {
     asm.build()
 }
 
+/// `probe_renew`: the leader renews its own effect, as mods with a script
+/// each second do. The script removes the extraordinary concealment on its
+/// caller and all that is linked to it, then applies the same again with an
+/// attack penalty. Tokens 42 to 45 are the subtypes of a plain effect, a
+/// supernatural one, an extraordinary link and a link of extraordinary parts.
+const RENEW: &str = r#"
+void Tell(int nToken, effect eEffect) {
+    SetCustomToken(nToken, IntToString(GetEffectSubType(eEffect)));
+}
+
+void main() {
+    effect eOn = GetFirstEffect(OBJECT_SELF);
+    while (GetIsEffectValid(eOn)) {
+        if (GetEffectType(eOn) == EFFECT_TYPE_CONCEALMENT && GetEffectSubType(eOn) == 24) {
+            RemoveEffect(OBJECT_SELF, eOn);
+        }
+        eOn = GetNextEffect(OBJECT_SELF);
+    }
+    effect eMark = EffectMissChance(1);
+    effect eLink = ExtraordinaryEffect(EffectLinkEffects(eMark, EffectAttackDecrease(6)));
+    Tell(42, eMark);
+    Tell(43, SupernaturalEffect(eMark));
+    Tell(44, eLink);
+    Tell(45, EffectLinkEffects(eLink, eLink));
+    ApplyEffectToObject(2, eLink, OBJECT_SELF);
+}
+"#;
+
+fn renew() -> Ncs {
+    let catalog = script_ncs::catalog::Catalog::parse(LEFT_CATALOG).expect("the catalog parses");
+    script_ncs::compile::compile("probe_renew", RENEW.as_bytes(), &|_| None, &catalog)
+        .expect("probe_renew compiles")
+}
+
 fn screens() -> Ncs {
     let mut asm = Asm::default();
     asm.op(call(8, 0)).op(call(9, 0)).op(Op::Retn);
@@ -1233,6 +1291,7 @@ fn left_world(raised: bool) -> Result<(SimWorld, BTreeMap<&'static str, u32>), S
             ("probe_plr_death", plr_death()),
             ("probe_screens", screens()),
             ("probe_effects", effects_script()),
+            ("probe_renew", renew()),
         ],
     )
     .with_items(Catalog::new([
@@ -1506,6 +1565,92 @@ fn three_effects() -> Result<String, String> {
     )
 }
 
+/// A script that renews its own effect (`RENEW`) five times leaves one copy.
+/// The subtypes read back as nwscript numbers them.
+fn renewed_effect() -> Result<String, String> {
+    use crate::combat::effects::{Modifies, Subtype};
+    let (mut world, ids) = left_world(false)?;
+    let leader = ids[LEADER];
+    let mut last = None;
+    for _ in 0..5 {
+        run_as(&mut world, "probe_renew", leader);
+        last = Some(step(&mut world));
+        step(&mut world);
+    }
+    let on: Vec<(Modifies, i16, Subtype)> = world
+        .world
+        .query::<(&Id, &Fighting)>()
+        .iter(&world.world)
+        .filter(|(id, _)| id.0.0 == leader)
+        .flat_map(|(_, fighting)| fighting.0.effects.lasting.iter().flatten().copied())
+        .map(|l| (l.modifies, l.amount, l.subtype))
+        .collect();
+    let mine = [(Modifies::Concealment, 1), (Modifies::Attack, -6)];
+    let one = on.len() == mine.len()
+        && mine
+            .iter()
+            .all(|&(modifies, amount)| on.contains(&(modifies, amount, Subtype::Extraordinary)));
+    let told: Vec<String> = last
+        .iter()
+        .flat_map(|snapshot| (42..=45).map(|n| read(snapshot, n)))
+        .collect();
+    check(
+        one && told == ["8", "16", "24", "8"],
+        format!("on the leader {on:?}; subtypes {told:?}"),
+    )
+}
+
+/// A save from before effects kept their subtype: each creator's older
+/// permanent concealments go with all that is linked to them, its newest
+/// stays and becomes extraordinary, and every other effect stays as it is.
+fn piled_copies() -> Result<String, String> {
+    use crate::combat::effects::{Effects, Lasting, Modifies, Subtype};
+    let lasting = |modifies, amount, by, id, until, spell| {
+        Some(Lasting {
+            modifies,
+            amount,
+            of: 0,
+            until,
+            spell,
+            by,
+            id,
+            at: u64::from(id),
+            third: 0,
+            subtype: Subtype::Magical,
+        })
+    };
+    let (always, none) = (u64::MAX, u16::MAX);
+    let mut effects = Effects::default();
+    let slots = [
+        lasting(Modifies::Concealment, 1, 0, 9, always, none),
+        lasting(Modifies::Concealment, 1, 0, 1, always, none),
+        lasting(Modifies::Attack, -6, 0, 1, always, none),
+        lasting(Modifies::Attack, -6, 0, 2, always, none),
+        lasting(Modifies::Attacks, 2, 0, 2, always, none),
+        lasting(Modifies::Concealment, 1, 0, 2, always, none),
+        lasting(Modifies::Concealment, 1, 7, 3, always, none),
+        lasting(Modifies::Attack, -2, 0, 4, 90_000, 32),
+        lasting(Modifies::Concealment, 50, 0, 5, 90_000, none),
+    ];
+    effects.lasting[..slots.len()].copy_from_slice(&slots);
+    effects.drop_piled_copies();
+    let left: Vec<(u32, Subtype)> = effects
+        .lasting
+        .iter()
+        .flatten()
+        .map(|l| (l.id, l.subtype))
+        .collect();
+    check(
+        left == [
+            (9, Subtype::Extraordinary),
+            (3, Subtype::Extraordinary),
+            (4, Subtype::Magical),
+            (5, Subtype::Magical),
+        ],
+        format!("left {left:?}"),
+    )
+}
+
 /// The damage reduction's rule (`harm::reduced`): 10 off a physical hit
 /// below power 2, none at power 2 or on another type; a limit of 5 is
 /// drained by a 3-point blow (all taken off) to 2, then a 8-point blow
@@ -1524,6 +1669,7 @@ fn reduction_and_shield() -> Result<String, String> {
         id: 7,
         at: 0,
         third,
+        subtype: Default::default(),
     };
     let mut fighter = crate::combat::Fighter::fresh(20, 0);
     fighter.effects.lasting[0] = Some(lasting(Modifies::DamageReduction, 10, 2, 0));
@@ -1592,6 +1738,8 @@ fn left_checks() -> Checks {
         ("player_died", player_died()),
         ("invisibility_reduction_shield_made", three_effects()),
         ("reduction_and_shield_rules", reduction_and_shield()),
+        ("renewed_effect_replaces_itself", renewed_effect()),
+        ("piled_copies_dropped", piled_copies()),
     ]
 }
 
