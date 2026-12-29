@@ -22,7 +22,8 @@ pub use settings::{Settings, UniverseSettings};
 
 use std::cell::RefCell;
 
-use sim::{CellId, Level, Universe};
+use sim::action::HostOrder;
+use sim::{CellId, DeferredModEvent, Level, Universe, UniverseStep};
 use universe_host::host::Cells;
 
 /// Gives the saved cells of a universe their levels. A cell whose level the world cannot make
@@ -73,4 +74,40 @@ pub trait World {
 
     /// Says what the save of a universe does not have, because it comes from the settings.
     fn settle(&self, _nth: u16, _universe: &mut Universe) {}
+}
+
+/// The part that a server program of a project has in its running universe, for example a log or
+/// the connection to a database ([`run::universe_with`]).
+pub trait Program {
+    /// The universe has finished a tick. `step` has the state of every cell that ran, and
+    /// `events` has everything that happened, before any limit of the mods. A number in an event
+    /// can belong to somebody else later, so a log should have
+    /// [`DeferredModEvent::permanent_ids`].
+    ///
+    /// The program hears of every tick once, in their order. After a crash the universe goes on
+    /// from its last save, so the ticks since then come again.
+    ///
+    /// The answer is what the program changes in the universe
+    /// ([`UniverseHost::order`](universe_host::UniverseHost::order)). A server that stops does
+    /// not carry out the orders after its last tick. The event `vehicle.created` or
+    /// `change.refused` says what became of an order for a ship.
+    ///
+    /// The server waits for this function, so it must not wait for a disk or for another
+    /// computer. A thread of its own can do that.
+    fn after(
+        &mut self,
+        step: &UniverseStep,
+        events: &[DeferredModEvent],
+    ) -> Vec<(Option<CellId>, HostOrder)>;
+}
+
+/// A program that only runs the server.
+impl Program for () {
+    fn after(
+        &mut self,
+        _: &UniverseStep,
+        _: &[DeferredModEvent],
+    ) -> Vec<(Option<CellId>, HostOrder)> {
+        Vec::new()
+    }
 }

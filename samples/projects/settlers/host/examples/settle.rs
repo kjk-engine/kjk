@@ -8,12 +8,13 @@
 //! It starts the program `settlers-server` once as the directory and once for each of the two
 //! universes. Three players connect over UDP. Everybody gets the first credits and pays the tax.
 //! Two of them fly the ferry to the other universe, where the pilot buys an engine. The third one
-//! calls a speeder and sits down in it. Then all processes are killed, and both ledgers get half a
+//! calls a speeder and sits down in it. Then all processes are killed, and the files get half a
 //! line at their end. The processes start again, and the credits are the same as before. At last all
 //! recordings are replayed. Windows is an exception, because a server there is killed before it can
 //! write its last recording.
 //!
-//! The ledgers have to hold every trade once. With the argument `keep` the folder with the saves
+//! The ledgers have to have every trade once. The journals have to have the event of every trade, with
+//! the permanent number of the character. With the argument `keep` the folder with the saves
 //! and the messages of the processes stays.
 
 use std::fs::OpenOptions;
@@ -90,9 +91,10 @@ listen = "127.0.0.1:{second}"
     Ok((file, read))
 }
 
-/// What the ledgers say.
+/// What the ledgers and the journals say.
 struct Books {
     folder: PathBuf,
+    journals: PathBuf,
 }
 
 impl Books {
@@ -100,12 +102,36 @@ impl Books {
         purses(&self.folder).map_or(0, |(trades, _)| trades)
     }
 
-    /// Leaves half a line at the end of each ledger, as a crash in the middle of a write does.
+    /// How many trades of the character `who` are in the journals of both universes. The script of
+    /// the project tells of each one with the event `settlers.traded`.
+    fn told_of(&self, who: SimId) -> Result<usize, String> {
+        let who = UniverseId::of(who).0.to_string();
+        let mut count = 0;
+        for nth in 0..2 {
+            let path = self.journals.join(format!("journal-{nth}.txt"));
+            let journal = std::fs::read_to_string(path).map_err(text)?;
+            let events = journal
+                .lines()
+                .map(|line| line.split('\t').collect::<Vec<_>>());
+            let traded = events.filter(
+                |event| matches!(event[..], [_, _, "settlers.traded", own, _] if own == who),
+            );
+            count += traded.count();
+        }
+        Ok(count)
+    }
+
+    /// Leaves half a line at the end of each ledger and journal, as a crash in the middle of a
+    /// write does.
     fn cut_off(&self) -> Result<(), String> {
         for nth in 0..2 {
-            let path = self.folder.join(format!("ledger-{nth}.txt"));
-            let mut file = OpenOptions::new().append(true).open(path).map_err(text)?;
-            file.write_all(b"9999\tcharacter:1 no").map_err(text)?;
+            for path in [
+                self.folder.join(format!("ledger-{nth}.txt")),
+                self.journals.join(format!("journal-{nth}.txt")),
+            ] {
+                let mut file = OpenOptions::new().append(true).open(path).map_err(text)?;
+                file.write_all(b"9999\tcharacter:1 no").map_err(text)?;
+            }
         }
         Ok(())
     }
@@ -146,6 +172,7 @@ fn plays(folder: &Path) -> Result<String, String> {
     let world = world(&settings, &mod_folder)?;
     let books = Books {
         folder: settings.folder.join("ledgers"),
+        journals: settings.folder.join("journals"),
     };
     let mut processes = Processes::new(program, file)
         .with_words(vec![mod_folder.display().to_string()])
@@ -240,6 +267,13 @@ fn plays(folder: &Path) -> Result<String, String> {
     if !errors.is_empty() {
         return Err(format!("wrong packets: {errors:?}"));
     }
+    let told: Result<Vec<usize>, String> = who.iter().map(|one| books.told_of(*one)).collect();
+    let told = told?;
+    if told != [4, 2, 2] {
+        return Err(format!(
+            "the journals have {told:?} trades of the three characters and not [4, 2, 2]"
+        ));
+    }
     // A server writes its last recording when it stops, and a killed one cannot do that. This check
     // is shorter than one recording.
     let replayed = match stopped {
@@ -250,7 +284,7 @@ fn plays(folder: &Path) -> Result<String, String> {
         }
     };
     Ok(format!(
-        "{flight}. 8 trades are in the ledgers, and the credits are {at_end:?}. Everybody was back {back:.1} s after a crash. {replayed}"
+        "{flight}. 8 trades are in the ledgers and in the journals, and the credits are {at_end:?}. Everybody was back {back:.1} s after a crash. {replayed}"
     ))
 }
 
