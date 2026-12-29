@@ -353,7 +353,7 @@ fn mdl_write_synthetic_roundtrip_k1_and_tsl() {
 /// header names, in both games' layouts: rows 0 and 11 of 22 rows of 8. A
 /// blade whose header names none, as kjk's own tools write it, has none, and
 /// neither has one whose arrays run past the end of the file. The model is
-/// still read (issue 1409; proposed 2026-12-28, awaiting approval).
+/// still read (issue 1409; proposed 2026-12-28, approved 2026-12-29).
 #[test]
 fn saber_blade_vertices_are_read() {
     const TEXTURE: &str = "probe_blade";

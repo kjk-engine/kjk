@@ -700,7 +700,7 @@ fn double_blades_sharing_a_name() {
 /// behind it. The blade is as long as its vertices when its box is empty. A
 /// black blade casts no light. With the games installed, every lightsaber of
 /// theirs keeps its look. Needs `--features rig`, no graphics card (proposed
-/// 2026-12-28, awaiting approval).
+/// 2026-12-28, approved 2026-12-29).
 #[test]
 fn modded_saber_blades() {
     approved_tests::init_stage_plugins();
