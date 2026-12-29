@@ -416,6 +416,17 @@ pub struct Bumper {
 }
 
 impl VehicleDef {
+    /// What happens when the pilot loses the connection. `said` is the first byte of the
+    /// component in `disconnect_by`, or 0.
+    pub fn on_disconnect(&self, said: u8) -> DisconnectPolicy {
+        match said {
+            1 => DisconnectPolicy::Wait,
+            2 => DisconnectPolicy::Ai,
+            3 => DisconnectPolicy::Despawn,
+            _ => self.record.on_disconnect,
+        }
+    }
+
     /// The area of the game that is the inside of this ship, if it is one.
     pub fn inside_area(&self) -> Option<&InsideArea> {
         self.record.inside.as_ref()?.area.as_ref()
@@ -2019,6 +2030,14 @@ pub(crate) fn with_seats(
                 "a crew member without a body can fire guns and repair. The seat needs the channel `repair`, or a channel such as `weapon.0` without the channel `flight`",
             ));
         }
+    }
+    if (record.disconnect_by.as_deref())
+        .is_some_and(|name| crate::docking::component(name).is_none())
+    {
+        return Err(FieldError::new(
+            "disconnect_by",
+            "it is the ID of a mod and the name of its component, such as `my_mod:away`",
+        ));
     }
     if record.on_disconnect == DisconnectPolicy::Ai && record.autopilot.is_none() {
         return Err(FieldError::new(

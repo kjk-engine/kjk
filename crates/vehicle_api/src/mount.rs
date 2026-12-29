@@ -241,6 +241,7 @@ impl MountDef {
                 loadout: record.loadout.clone(),
                 max_mass_kg: record.max_mass_kg,
                 on_disconnect: crate::records::DisconnectPolicy::Wait,
+                disconnect_by: None,
                 autopilot: None,
                 helmsman: None,
                 despawn_after_s: 0,

@@ -28,6 +28,7 @@ use super::scripts::Scripts;
 use super::{Avatar, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, StepReason};
 use super::{craft_minds, craft_systems, craft_travel, craft_turrets, door_states, sheet_of};
 use crate::action::Action;
+use crate::components::ModComponentTables;
 use crate::input::{Command, buttons};
 use crate::math;
 
@@ -153,7 +154,8 @@ enum Takeover {
     Remove,
 }
 
-/// What `vehicle` does now about its pilot (`VehicleRecord::on_disconnect`).
+/// What `vehicle` does now about its pilot with the policy `on_disconnect`
+/// (`VehicleDef::on_disconnect`).
 ///
 /// With the policy `ai` the ship's own pilot flies while the player of the pilot is
 /// away. In space it also flies when the pilot's seat is empty and somebody is in
@@ -166,7 +168,7 @@ enum Takeover {
 ///
 /// A ship that carries out an order goes on with it when its pilot gets up.
 fn takeover(
-    vehicle: &VehicleDef,
+    (vehicle, on_disconnect): (&VehicleDef, DisconnectPolicy),
     (seats, crew): (&Seats, &[Option<&Seated>]),
     (body, floats): (&CraftBody, bool),
     (pilot, helm): (Option<&CraftPilot>, Option<&Helm>),
@@ -176,7 +178,7 @@ fn takeover(
     let steering = vehicle.steering(seats);
     let is_away = steering.is_some_and(|nth| matches!(player(nth), Presence::Away(_)));
     let record = &vehicle.record;
-    match record.on_disconnect {
+    match on_disconnect {
         DisconnectPolicy::Wait => {}
         DisconnectPolicy::Ai => {
             let is_adrift =
@@ -242,16 +244,17 @@ pub(super) fn is_by_hand(control: &ControlFrame) -> bool {
 /// controls of their crafts. Their characters only look around in the
 /// meantime. In an open seat without guns a character also fires its pistol. A creature that
 /// is ridden gets its pace and its direction here. When the player of a pilot is not there, the
-/// vehicle does what its record says ([`takeover`]). An order for the helm ends when somebody
+/// vehicle does what its record or a mod says ([`takeover`]). An order for the helm ends when somebody
 /// steers by hand.
 #[allow(clippy::type_complexity)]
 pub(super) fn vehicle_controls(
-    (level, scripts, clock, rulebook, physics): (
+    (level, scripts, clock, rulebook, physics, components): (
         Res<Static>,
         Res<Scripts>,
         Res<Clock>,
         Res<RuleBookRes>,
         Res<CellPhysics>,
+        Option<Res<ModComponentTables>>,
     ),
     (mut inputs, mut seat_inputs, mut last, late, insides): (
         ResMut<Inputs>,
@@ -427,7 +430,10 @@ pub(super) fn vehicle_controls(
             .collect();
         let own = (&*craft, physics.is_open_space());
         let inside = (insides.has(id.0), insides.is_walked(id.0));
-        match takeover(vehicle, (&*seats, &crew), own, (pilot, helm), inside) {
+        let named = vehicle.record.disconnect_by.as_deref();
+        let said = super::craft_docks::said_of(components.as_deref(), named, id.0);
+        let policy = (vehicle, vehicle.on_disconnect(said));
+        match takeover(policy, (&*seats, &crew), own, (pilot, helm), inside) {
             Some(Takeover::Pilot(pilot)) => {
                 commands.entity(entity).insert(pilot);
             }

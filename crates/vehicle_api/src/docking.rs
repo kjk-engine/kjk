@@ -90,7 +90,8 @@ impl DockPort {
     }
 }
 
-/// The mod and the name of a component such as `my_mod:hatch` (`HardpointRecord::shut_by`).
+/// The mod and the name of a component such as `my_mod:hatch` (`HardpointRecord::shut_by`,
+/// `VehicleRecord::disconnect_by`).
 pub fn component(name: &str) -> Option<(&str, &str)> {
     let (owner, own) = name.split_once(':')?;
     (!owner.is_empty() && !own.is_empty() && !own.contains(':')).then_some((owner, own))

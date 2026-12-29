@@ -327,7 +327,7 @@ forward, the second is to the left and the third is up.
 | `path` | The ID of the path that the vehicle follows. Only vehicles with the handling model `rail` have one. |
 | `hardpoints` | The places for parts, each under its own name. |
 | `loadout` | The part that a new vehicle has in each hardpoint. |
-| `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
+| `autopilot`, `on_disconnect`, `disconnect_by` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `inside` | The inside of a ship. It has rooms with windows and furniture, or it is an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
 | `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
@@ -1656,6 +1656,18 @@ connection. With `wait` the vehicle goes on under its flight assist until the pl
 back. With `ai` the pilot in the field `autopilot` takes over. With `despawn` the vehicle
 is removed after `despawn_after_s` seconds. It stays in space, and a ship stays for as long as it
 has an inside, because nobody could get out of there without the ship.
+
+A mod can choose this for each vehicle, and it can change it at any time. The record names one of the
+mod's components in the field `disconnect_by`, such as `my_mod:away`. The mod writes the choice into the
+row of the vehicle, for example when it hears `vehicle.pilot_left` with the reason `disconnected`. The
+engine reads only the first byte.
+
+| First byte | What the vehicle does |
+|---|---|
+| 0, or no row | What `on_disconnect` in the record says. |
+| 1 | It waits for the player, as with `wait`. |
+| 2 | The pilot in the field `autopilot` takes over, as with `ai`. Without that field nothing happens. |
+| 3 | It is removed after `despawn_after_s` seconds, as with `despawn`. |
 
 When the pilot of a ship gets up, the next person in a seat with the channel `flight` steers,
 such as the copilot. A ship in space without such a person flies by itself when its record has

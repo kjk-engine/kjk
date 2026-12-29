@@ -136,6 +136,11 @@ record! {
         loadout: BTreeMap<String, String> = BTreeMap::new(),
         /// What happens to the vehicle when its pilot loses the connection.
         on_disconnect: DisconnectPolicy = DisconnectPolicy::Wait,
+        /// A component of a mod, such as `my_mod:away`, with which the mod chooses this for each
+        /// vehicle. The first byte of the vehicle's row says what happens. With 0 or without a row
+        /// it is `on_disconnect`. 1 is `wait`, 2 is `ai` and 3 is `despawn`. The vehicle needs
+        /// `autopilot` for `ai`.
+        disconnect_by: Option<String> = None,
         /// The AI pilot who takes over with the policy `ai`: a record of the kind
         /// `pilot`.
         autopilot: Option<String> = None,

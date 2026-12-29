@@ -529,7 +529,7 @@ shut_by = "probe.locks:hatch"
 "#;
 
 /// A mod with the component `hatch` of one byte.
-struct Locks;
+pub(crate) struct Locks;
 
 impl ModHooks for Locks {
     fn hooks(&self) -> Hooks {
@@ -553,14 +553,19 @@ impl ModHooks for Locks {
 
 /// Empty space with a mod that can shut the airlock of `vehicle`.
 pub(crate) fn with_a_lock(vehicle: &str) -> Result<Level, String> {
-    let hatch = format!("schema = 1\nrecord = \"{vehicle}\"\n{HATCH}");
+    void_with(vehicle, HATCH)
+}
+
+/// Empty space with the same mod, which changes the fields `fields` of `vehicle`.
+pub(crate) fn void_with(vehicle: &str, fields: &str) -> Result<Level, String> {
+    let hatch = format!("schema = 1\nrecord = \"{vehicle}\"\n{fields}");
     let own = record::parse_record_toml(&hatch, "hatch.rec.toml")?;
     let records = vehicle_builtin::records()?.with(&[(LOCKS.to_string(), own)])?;
     let catalog = Arc::new(crate::checked(&records)?);
     Ok(level_of("void", BoxWorld::new(), &catalog).with_mods(Some(Arc::new(Locks))))
 }
 
-/// The mod sets the airlock of the player's ship to `state`.
+/// The mod sets its component of the player's ship to `state`.
 pub(crate) fn shuts(drive: &mut Drive, state: u8) -> Result<(), String> {
     let craft = drive.craft;
     let cell = drive.universe.cell_mut(SPACE).ok_or("no cell")?;
