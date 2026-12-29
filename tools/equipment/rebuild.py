@@ -56,10 +56,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# One thread for numpy, set before it is loaded. Several jobs share the processor, and the binding step then takes 65 s instead of 76 s.
-for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
-    os.environ.setdefault(name, "1")
-
+# One thread for numpy, set before it is loaded. Several jobs share the processor, and the binding step then takes 65 s instead of 76 s. The steps also give
+# the same files only with the same number of threads.
+import one_thread  # noqa: F401
 import outfit_file
 
 HERE = Path(__file__).resolve().parent
