@@ -2518,7 +2518,16 @@ impl<'t> Spawner<'t> {
                         (true, Surface::OpaqueAlpha) => texture
                             .and_then(|name| self.irs.get(name))
                             .map_or(0.0, |texture| 1.0 - texture.sort_key().clamp(0.0, 1.0)),
-                        (false, Surface::OpaqueAlpha) => crate::material::OBJECTS_RANK,
+                        (false, Surface::OpaqueAlpha) => {
+                            let key = texture
+                                .and_then(|name| self.irs.get(name))
+                                .map_or(1.0, |texture| texture.sort_key());
+                            if key == asset_odyssey::texture::ON_THE_FLOOR {
+                                crate::material::FLOOR_RANK
+                            } else {
+                                crate::material::OBJECTS_RANK
+                            }
+                        }
                         _ => 0.0,
                     })
                 };
@@ -5840,7 +5849,7 @@ fn flicker(seconds: f32, salt: u32) -> f32 {
 /// exactly one scene camera.
 #[allow(clippy::too_many_arguments)]
 fn draw_blades(
-    (time, held): (Res<Time>, Res<AnimationTime>),
+    (time, held, render_origin): (Res<Time>, Res<AnimationTime>, Option<Res<RenderOrigin>>),
     mut blades: Query<&mut Blade, Without<DormantCell>>,
     lives: Res<LiveBlades>,
     mut drawn: ResMut<DrawnBlades>,
@@ -6065,7 +6074,8 @@ fn draw_blades(
         if blade.live.is_some()
             && let Some(slot) = drawn.0.get_mut(blade.spec)
         {
-            *slot = Some([to_game * origin, to_game * start]);
+            // In the level, wherever the render origin is now.
+            *slot = Some([origin, start].map(|at| to_game_world(at, render_origin.as_deref())));
         }
         // A blade its mod ships: its own meshes, stretched to the length.
         if !blade.shipped.is_empty() {
@@ -6405,6 +6415,10 @@ pub fn visual_probes() -> sim::probe::Checks {
             shipped_blade_unlit_unshadowed_probe(),
         ),
         (
+            "a drawn blade's place in the level does not move with the render origin",
+            drawn_blade_origin_probe(),
+        ),
+        (
             "empty creature weapon model falls back to variation 001",
             creature_weapon_fallback_probe(),
         ),
@@ -6669,6 +6683,96 @@ fn shipped_blade_unlit_unshadowed_probe() -> Result<String, String> {
             "opaque {}, blended {}",
             opaque.is_unlit_unshadowed(),
             blended.is_unlit_unshadowed()
+        ),
+    )
+}
+
+/// One lit blade drawn with the render origin at the level's and with it moved
+/// off, as in a world of several levels: `DrawnBlades` has it at its place in
+/// the level both times.
+#[cfg(feature = "probes")]
+fn drawn_blade_origin_probe() -> Result<String, String> {
+    use bevy::ecs::system::{RunSystemOnce, SystemState};
+
+    let hilt_at = Vec3::new(40.0, -12.0, 1.0);
+    let drawn = |origin_mm: [i64; 3]| -> Result<[Vec3; 2], String> {
+        let origin = RenderOrigin {
+            origin_mm,
+            ..default()
+        };
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<AnimationTime>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<ShaderBuffer>>();
+        world.init_resource::<Assets<OdysseyMaterial>>();
+        world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+        world.init_resource::<BladeLights>();
+        world.init_resource::<DumpFacts>();
+        world.init_resource::<DrawnBlades>();
+        world.insert_resource(origin);
+        world.insert_resource(LiveBlades(vec![LiveBlade {
+            lit: true,
+            trail_ms: 0.0,
+        }]));
+        world.spawn((GlobalTransform::IDENTITY, FlyCamera::default()));
+        let at = kjk_game::scene::to_bevy_world(hilt_at, Some(&origin));
+        let hilt = world.spawn(GlobalTransform::from_translation(at)).id();
+        let mut state: SystemState<crate::quad_list::SprayStores> = SystemState::new(&mut world);
+        let mut quads = {
+            let mut stores = (state.get_mut(&mut world)).map_err(|error| format!("{error:?}"))?;
+            [(); 3].map(|()| {
+                let area = kjk_game::lights::AreaLight::ambient([0.2; 3]);
+                let facts = TextureFacts::default();
+                let look = shipped_odyssey_material(None, &probe_blade_core(), &facts, &area);
+                let (meshes, buffers, materials) = stores.assets();
+                Some(QuadList::new(look, false, (meshes, buffers, materials)))
+            })
+        };
+        let mut quads = || {
+            quads
+                .iter_mut()
+                .find_map(Option::take)
+                .expect("three are made")
+        };
+        world.spawn(Blade {
+            spec: 0,
+            live: Some(Live::default()),
+            trail_only: false,
+            hilt,
+            origin: Vec3::ZERO,
+            dir: Vec3::Y,
+            length: 40.0,
+            radius: 3.0,
+            glow: quads(),
+            core: quads(),
+            extend: Vec::new(),
+            period: 0.0,
+            trail: Vec::new(),
+            trail_quads: quads(),
+            trail_core: None,
+            trail_color: [1.0; 3],
+            shown: Vec::new(),
+            glow_empty: true,
+            trail_empty: true,
+            glow_entities: Vec::new(),
+            trail_entities: Vec::new(),
+            shipped: Vec::new(),
+            reach: 0.0,
+            capsule: Vec::new(),
+        });
+        (world.run_system_once(draw_blades)).map_err(|error| format!("{error:?}"))?;
+        let drawn = world.resource::<DrawnBlades>().0.first().copied();
+        drawn.flatten().ok_or("no blade was drawn".to_string())
+    };
+    let (here, moved) = (drawn([0; 3])?, drawn([144_000, -72_000, 24_000])?);
+    let off = |ends: [Vec3; 2]| ends[0].distance(hilt_at);
+    sim::probe::check(
+        off(here) < 1e-3 && off(moved) < 1e-3 && here[1].distance(moved[1]) < 1e-3,
+        format!(
+            "the hilt is off by {} m, and by {} m",
+            off(here),
+            off(moved)
         ),
     )
 }

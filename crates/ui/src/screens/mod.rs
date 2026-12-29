@@ -267,6 +267,7 @@ pub const SCREENS: &[Registered] = &[
     page("options_interface"),
     page("options_sabers"),
     page("options_sound"),
+    page("options_sound_advanced"),
     page("options_camera"),
     page("options_camera_default"),
     page("options_camera_melee"),

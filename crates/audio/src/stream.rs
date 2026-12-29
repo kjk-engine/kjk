@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use kira::info::Info;
 use kira::sound::{Sound, SoundData};
-use kira::{Decibels, Frame, Parameter, Tween, Value, interpolate_frame};
+use kira::{Decibels, Frame, Panning, Parameter, Tween, Value, interpolate_frame};
 
 use crate::decode::{Coded, Decoder};
 
@@ -113,14 +113,16 @@ impl Feed {
 
 enum Command {
     Volume(Decibels, Tween),
+    Panning(Panning, Tween),
     Stop(Tween),
 }
 
-/// A bed to play (`Mixer::bed`): from its start, at `volume`, faded in
-/// over `fade_in`, looping or played to its end.
+/// A bed to play (`Mixer::bed`): from its start, at `volume`, from the side
+/// `panning`, faded in over `fade_in`, looping or played to its end.
 pub(crate) struct BedData {
     pub stream: Stream,
     pub volume: Decibels,
+    pub panning: Panning,
     pub fade_in: Tween,
     pub looping: bool,
     /// Decoded in the render call (the capture) rather than ahead.
@@ -137,6 +139,10 @@ pub(crate) struct BedHandle {
 impl BedHandle {
     pub fn set_volume(&self, volume: Decibels, tween: Tween) {
         let _ = self.commands.send(Command::Volume(volume, tween));
+    }
+
+    pub fn set_panning(&self, panning: Panning, tween: Tween) {
+        let _ = self.commands.send(Command::Panning(panning, tween));
     }
 
     pub fn stop(&self, tween: Tween) {
@@ -182,6 +188,7 @@ impl SoundData for BedData {
             until_empty: 0,
             fraction: 0.0,
             volume: Parameter::new(Value::Fixed(self.volume), Decibels::IDENTITY),
+            panning: Parameter::new(Value::Fixed(self.panning), Panning::CENTER),
             fade,
             stopping: false,
             commands: received,
@@ -209,6 +216,7 @@ struct BedSound {
     /// How far between `recent[1]` and `recent[2]` the next frame is.
     fraction: f64,
     volume: Parameter<Decibels>,
+    panning: Parameter<Panning>,
     fade: Parameter<Decibels>,
     /// Fading out, to stop at the fade's end.
     stopping: bool,
@@ -266,6 +274,9 @@ impl Sound for BedSound {
         while let Ok(command) = self.commands.try_recv() {
             match command {
                 Command::Volume(volume, tween) => self.volume.set(Value::Fixed(volume), tween),
+                Command::Panning(panning, tween) => {
+                    self.panning.set(Value::Fixed(panning), tween);
+                }
                 Command::Stop(tween) if !self.is_stopped() => {
                     self.stopping = true;
                     self.fade.set(Value::Fixed(Decibels::SILENCE), tween);
@@ -278,6 +289,7 @@ impl Sound for BedSound {
     fn process(&mut self, out: &mut [Frame], dt: f64, info: &Info) {
         let span = dt * out.len() as f64;
         self.volume.update(span, info);
+        self.panning.update(span, info);
         if self.fade.update(span, info) && self.stopping {
             self.stop_now();
         }
@@ -305,7 +317,8 @@ impl Sound for BedSound {
                 self.fraction -= 1.0;
                 self.step();
             }
-            *frame = resampled * fade * volume;
+            let panning = self.panning.interpolated_value(along);
+            *frame = (resampled * fade * volume).panned(panning);
         }
     }
 

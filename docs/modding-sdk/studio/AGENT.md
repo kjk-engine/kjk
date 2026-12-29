@@ -491,6 +491,7 @@ These commands change the whole level. `-` takes a script away.
 - `area wind <power>` (edit): Changes the wind, from 0 to 2.
 - `area indoors on|off` (edit): Says whether the area is indoors.
 - `area dry <room> on|off` (edit): Says whether a room stays dry in the rain.
+- `area echo <room> <kind>` (edit): Changes how a room echoes: a room type from 0 to 23, a row of `soundeax.2da`. `none` for the type removes it, which is the same as type 0. `all` for the room changes every room of the level.
 - `area sky <sky>` (edit): Picks a sky of Jedi Academy. `none` takes it away.
 
 ### Testing
@@ -530,13 +531,24 @@ These commands change what the player sees in the window, and nothing in the pro
 - `markers all|placeable|creature|door|waypoint|trigger|sound|store|encounter on|off` (view): Shows or hides the markers of a kind of object.
 - `nav on|off` (view): Shows or hides the walkable floor.
 - `collision on|off` (view): Shows or hides the collision.
+- `echo on|off` (view): Shows or hides the echo of the rooms, a colour for each kind of room.
+- `carry on|off` (view): Shows or hides how loud the selected sound object is on every part of the floor.
 - `listen stop` (view): Stops the sound that Studio plays.
 - `listen music day|night|battle` (view): Plays the music of the area.
 - `listen ambience day|night` (view): Plays the background sound of the area.
 - `listen sound <template>` (view): Plays a sound object.
 - `listen [selected]` (view): Plays the selected sound object.
+- `listener <x> <y> <z>` (view): Puts a listener in the level, whose ear is at this place.
+- `listener here` (view): Puts the listener where the view's camera is.
+- `listener off` (view): Takes the listener out of the level.
+- `listener doors open|closed` (view): Opens the doors for the listener, or leaves them as the level starts.
+- `listener all on|off` (view): Shows a line from the listener to every sound in earshot.
+- `listener facing <degrees>` (view): Turns the listener this way, as the facing of an object.
+- `listener facing view` (view): Turns the listener as the view turns.
+- `listener play on|off` (view): Plays every sound object as the listener hears it.
+- `listener headphones on|off` (view): Places sounds for headphones, or for speakers.
 - `ui workspace scene|scripts|agent` (view): Picks the workspace.
-- `ui tool select|move|rotate|scale|measure` (view): Picks the tool of the mouse.
+- `ui tool select|move|rotate|scale|measure|listen` (view): Picks the tool of the mouse.
 - `ui tab rooms|placeables|creatures|doors|props|kotor-props|shapes|waypoints|triggers|sounds|stores|encounters|lights|lamps|effects` (view): Picks the tab of the asset list.
 - `ui search [<text...>]` (view): Searches the asset list.
 - `ui elsewhere on|off` (view): Shows the templates of other levels in the asset list.

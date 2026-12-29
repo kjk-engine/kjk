@@ -23,7 +23,7 @@ use ui::vm::KeyRow;
 use crate::camera_tune;
 use crate::display::{Display, DisplayMode};
 use crate::profile_mode::ProfileMode;
-use crate::sound::Volumes;
+use crate::sound::{Headphones, RoomEcho, Volumes};
 use crate::ui_view::{Ui, UiIntents};
 use audio::Bus;
 
@@ -1396,7 +1396,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 94] = [
+const DEFAULTS: [(&str, &str); 96] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1412,6 +1412,8 @@ const DEFAULTS: [(&str, &str); 94] = [
     ("sound.voice", "1.00"),
     ("sound.effects", "1.00"),
     ("sound.movie", "1.00"),
+    (ui::screens::options::ROOM_ECHO, "low"),
+    (ui::screens::options::HEADPHONES, "off"),
     ("display.gamma", "0.50"),
     ("display.grass", "true"),
     ("display.mode", "window"),
@@ -1822,7 +1824,7 @@ fn reset_pages(page: &str) -> Vec<&str> {
 /// Every page `page_keys` names, for the probe that resets each
 /// (`page_resets_probe`). A page added to `page_keys` belongs here too.
 #[cfg(feature = "probes")]
-const RESET_PAGES: [&str; 15] = [
+const RESET_PAGES: [&str; 16] = [
     "options_gameplay",
     "options_sabers",
     "options_mouse",
@@ -1831,6 +1833,7 @@ const RESET_PAGES: [&str; 15] = [
     "options_aim_hip",
     "options_aim_ads",
     "options_sound",
+    "options_sound_advanced",
     "options_graphics_display",
     "options_graphics_quality",
     "options_graphics_lighting",
@@ -1877,6 +1880,10 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
         "options_aim_ads" => &crate::aim_assist_tune::ADS_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
+        "options_sound_advanced" => &[
+            ui::screens::options::ROOM_ECHO,
+            ui::screens::options::HEADPHONES,
+        ],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
         "options_graphics_display" => &[
@@ -2901,6 +2908,28 @@ impl Settings {
         )
     }
 
+    /// How loud a room's echo is. At medium it is as loud as its kind of room
+    /// says (`audio::room::KINDS`).
+    pub fn room_echo(&self) -> RoomEcho {
+        let named = self.values.get(ui::screens::options::ROOM_ECHO);
+        RoomEcho(match named.map_or("", String::as_str) {
+            "off" => 0.0,
+            "medium" => 1.0,
+            "high" => 1.6,
+            _ => 0.5,
+        })
+    }
+
+    /// Whether sounds are placed for headphones.
+    pub fn headphones(&self) -> Headphones {
+        let named = self.values.get(ui::screens::options::HEADPHONES);
+        match named.map_or("", String::as_str) {
+            "on" => Headphones::On,
+            "auto" => Headphones::Automatic,
+            _ => Headphones::Off,
+        }
+    }
+
     /// How the window is shown.
     pub fn display(&self) -> Display {
         let get = |key: &str| self.values.get(key).map_or("", String::as_str);
@@ -3799,6 +3828,8 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.input_devices())
             .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
+            .insert_resource(settings.room_echo())
+            .insert_resource(settings.headphones())
             .insert_resource(settings.display())
             .insert_resource(settings.shadows())
             .insert_resource(settings.duel())
@@ -3883,7 +3914,12 @@ impl Settings {
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
     (mut intents, primary): (ResMut<UiIntents>, crate::scene::PrimaryScene),
-    (mut settings, area_visual): (ResMut<Settings>, Res<crate::visual_settings::AreaVisual>),
+    (mut settings, mut camera, mut visual, area_visual): (
+        ResMut<Settings>,
+        ResMut<camera_tune::CameraTune>,
+        ResMut<crate::visual_settings::VisualSettings>,
+        Res<crate::visual_settings::AreaVisual>,
+    ),
     (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
         ResMut<ModKeyMap>,
@@ -3896,11 +3932,11 @@ pub(crate) fn apply(
         ResMut<ModPadMap>,
         ResMut<crate::aim_assist_tune::AimAssistTune>,
     ),
-    (mut volumes, mut display, mut camera, mut visual): (
+    (mut volumes, mut echo, mut headphones, mut display): (
         ResMut<Volumes>,
+        ResMut<RoomEcho>,
+        ResMut<Headphones>,
         ResMut<Display>,
-        ResMut<camera_tune::CameraTune>,
-        ResMut<crate::visual_settings::VisualSettings>,
     ),
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,
@@ -3936,6 +3972,8 @@ pub(crate) fn apply(
         devices.set_if_neq(settings.input_devices());
         assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
+        echo.set_if_neq(settings.room_echo());
+        headphones.set_if_neq(settings.headphones());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());
