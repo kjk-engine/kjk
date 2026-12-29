@@ -26,8 +26,11 @@ pub(crate) struct Ship {
     pub rot: DetQuat,
     pub vel: Vec3,
     pub travel: Option<Travel>,
-    /// How many times as long as usual its jumps take. It cannot jump without a number.
+    /// How many times as long as usual its jumps take. Without a number it can only go through
+    /// gates.
     pub jump_time: Option<f32>,
+    /// Whether it has a jump drive, also when the drive does not work.
+    pub has_jump_drive: bool,
     /// Whether it can fly at all: it is in one piece and nothing holds it.
     pub is_free: bool,
     /// Whether it can move in air. A ship that cannot does not land anywhere.
@@ -141,6 +144,7 @@ pub(crate) fn ship(world: &mut World, id: SimId) -> Option<Ship> {
         vel: craft.body.vel,
         travel: travel.copied(),
         jump_time: systems.and_then(|systems| catalog.jump_time(systems, &rules)),
+        has_jump_drive: systems.is_some_and(|systems| catalog.has_jump_drive(systems)),
         is_free: on.is_none() && craft.contact.craft().is_none() && !vehicle.is_disabled(systems),
         flies_in_air: vehicle.tuning(Medium::Air).is_some(),
         flies_in_space: vehicle.tuning(Medium::Vacuum).is_some(),

@@ -360,11 +360,11 @@ record! {
 choice! {
     /// What kind of way it is.
     pub enum LaneKind {
-        /// A pair of gates that a ship flies into.
+        /// A pair of gates that a ship flies into. A ship needs no jump drive for it.
         Gate = "gate",
-        /// A lane of hyperspace.
+        /// A lane of hyperspace. A ship can follow it however far its drive reaches.
         Lane = "lane",
-        /// A route for ships that jump on their own.
+        /// A route that ships know. It has to be within the range of the ship's drive.
         Route = "route",
     }
 }

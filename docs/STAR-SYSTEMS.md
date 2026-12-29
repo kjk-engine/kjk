@@ -195,8 +195,8 @@ A ship has two ways to travel far.
   moves along with the planet or the station that is nearest to it, because these go
   around their star at many kilometres per second.
 - A **jump** goes to another star system. The ship needs a part with `jump_drive`, such as
-  `kjk.vehicles:part/hyperdrive`. It cannot begin a jump close to a planet, a moon, a star
-  or a station. Streaks of light fly past the ship during the jump. The crew also sees them
+  `kjk.vehicles:part/hyperdrive`. Only a jump through a gate needs no such part. A ship cannot
+  begin a jump close to a planet, a moon, a star or a station. Streaks of light fly past the ship during the jump. The crew also sees them
   through the windows of the ship's room.
 
 Both begin with a charge of a few seconds. During that time the ship flies as usual, and
@@ -460,7 +460,7 @@ lanes_only = 1
 | `range_by_drive` | 0 | With 1 the range is `range_light_years` divided by the `jump_drive` of the ship's drive. A ship with a drive of 0.5 then jumps twice as far. A damaged drive jumps less far, because its number is higher. |
 | `well_radii` | 0.5 | How far from the surface of a body a jump can begin, in radii of the body. |
 | `well_km` | 5 | How far from every body and every station a jump can begin at least, in kilometres. |
-| `lanes_only` | 0 | With 1 a ship can jump only along lanes. |
+| `lanes_only` | 0 | With 1 a ship can jump only along lanes, routes and gates (see the field `kind` of a lane). |
 | `gate_km` | 50 | How close a ship has to be to a gate to jump through it, in kilometres. |
 | `stages` | 3 | How often something can pull a ship out of its jump. |
 | `danger_thousandths` | 0 | How likely that is each time, in thousandths. The danger of the lane is added to it. |
@@ -519,13 +519,25 @@ count = 2
 |---|---|
 | `from`, `to` | A system, or a body or a station in it. |
 | `one_way` | With `true` the lane leads only from `from` to `to`. |
-| `kind` | A lane of the kind `gate` begins at the body or the station that `from` names. A ship has to fly there first. It comes out at the body or the station that `to` names, also when the pilot chose another place in that system. |
+| `kind` | `lane`, `route` or `gate`. The usual value is `lane`. See below. |
 | `time_s` | How long the jump takes. Without this field the travel rules say it. |
 | `danger_thousandths` | How likely it is at each stage that something pulls the ship out, in thousandths. |
 | `ambush` | The fight that waits then: a record of the kind `encounter` without `ship` and without `replaces`. Its groups come around the ship ([`VEHICLES.md`](VEHICLES.md)). |
 
+The kind of a lane says what a ship needs for it.
+
+- A ship can follow a `lane` even if the other system is farther away than
+  `range_light_years`.
+- A `route` has to be within `range_light_years`. It is of use in a galaxy with
+  `lanes_only = 1`, where a ship can jump only along lanes, routes and gates.
+- A `gate` begins at the body or the station that `from` names. A ship has to fly there first. It
+  comes out at the body or the station that `to` names, also when the pilot chose another place in
+  that system. A ship needs no jump drive for a gate, and the range of a drive does not count.
+
 A ship that was pulled out is between the two systems. It can fight there, and it can
 charge its drive again and jump on.
+A ship that came through a gate without any jump drive can jump on as well. A ship whose
+drive is broken has to repair it first.
 
 ## Trade and traffic
 

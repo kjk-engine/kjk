@@ -437,7 +437,9 @@ impl Sky {
             }
             Goal::Jump(to) => {
                 let to = self.catalog.arrival_at(to).ok_or(Refusal::NoSuchPlace)?;
-                ship.jump_time.ok_or(Refusal::NoDrive)?;
+                if !self.can_jump(ship, spot, to) {
+                    return Err(Refusal::NoDrive);
+                }
                 let rules = self.rules(spot, Some(to)).ok_or(Refusal::NoWay)?;
                 let departure = self.departure(ship, spot, to);
                 let plan = rules.plans(&departure)?;
@@ -452,6 +454,15 @@ impl Sky {
             // The ship is in space already.
             Goal::Launch => Err(Refusal::NotNow),
         }
+    }
+
+    /// Whether a ship at `spot` has what it needs for a jump to `to`. A gate takes along every
+    /// ship. A ship that never had a drive can only be between the stars because something pulled
+    /// it out of the way through a gate, and it goes on from there.
+    fn can_jump(&self, ship: &Ship, spot: Spot, to: InternId) -> bool {
+        ship.jump_time.is_some()
+            || self.departure(ship, spot, to).gate().is_some()
+            || matches!(spot, Spot::Between(_)) && !ship.has_jump_drive
     }
 
     /// The body or the station `to` when it is one of `system`.
@@ -1073,7 +1084,9 @@ impl Universe {
         let is_able = ship.is_free
             && match goal {
                 Goal::Cruise(_) => true,
-                Goal::Jump(_) => ship.jump_time.is_some(),
+                Goal::Jump(to) => {
+                    ship.jump_time.is_some() || self.goes_without_drive(&ship, cell, to)
+                }
                 Goal::Land(_) => ship.flies_in_air,
                 Goal::Launch => ship.flies_in_space,
             };
@@ -1094,6 +1107,12 @@ impl Universe {
             self.stop(cell, id, goal);
             self.refuse(&seats, why);
         }
+    }
+
+    /// Whether the ship in `cell` can jump to `to` although it has no drive that works.
+    fn goes_without_drive(&self, ship: &Ship, cell: CellId, to: InternId) -> bool {
+        let spot = (self.sky(cell)).and_then(|sky| Some((self.spot(cell, ship.at, &sky)?, sky)));
+        spot.is_some_and(|(spot, sky)| sky.can_jump(ship, spot, to))
     }
 
     /// Sends a ship that has charged on its way. It waits as long as a player on board does
