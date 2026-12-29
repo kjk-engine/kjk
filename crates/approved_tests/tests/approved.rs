@@ -561,6 +561,18 @@ fn worker_after_panic() {
     probed("worker thread", &kjk_game::worker::probes(), 1);
 }
 
+/// New meshes over the upload limit of a frame (`kjk_game::load_memory::probes`).
+/// All of them are drawn, in play and behind a loading screen. Needs `--features
+/// rig` and a graphics card; no installs (proposed and approved 2026-12-29).
+#[test]
+fn late_uploads() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("late_uploads skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("late uploads", &kjk_game::load_memory::probes(), 1);
+}
+
 /// Which lines of a computer's conversation show a camera feed
 /// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
 /// placed camera films it (camera angle 6 and still playing or paused by a
