@@ -48,10 +48,8 @@ impl Universe {
     /// cell lets the character sit down in the same tick. Whoever stands at an escape
     /// pod and presses its key leaves in it.
     pub(crate) fn seats_with_insides(&mut self, input: &TickInput) -> Vec<CrossingEntry> {
+        // A pod at a port that leads into an area works without the inside of any ship.
         let insides = self.insides();
-        if insides.is_empty() {
-            return Vec::new();
-        }
         let pressed: Vec<Seat> = (input.iter())
             .filter(|(_, command)| command.buttons & buttons::USE != 0)
             .map(|(seat, _)| seat)

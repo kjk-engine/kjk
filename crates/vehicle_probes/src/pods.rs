@@ -22,7 +22,7 @@ use crate::{
     level_on, soles, vehicles,
 };
 
-const POD: &str = "kjk.vehicles:vehicle/escape_pod";
+pub(crate) const POD: &str = "kjk.vehicles:vehicle/escape_pod";
 const ADRIFT: &str = "kjk.vehicles:object/person_adrift";
 
 /// A mod with a small ship without pods that breaks up, and with a courier that does.
