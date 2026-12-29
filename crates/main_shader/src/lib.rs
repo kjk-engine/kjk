@@ -194,9 +194,12 @@ pub const KEPT_APART: [&str; 4] = [
     "ground_surface_at",
 ];
 
-/// Those of [`KEPT_APART`] that only some variants hold. An area without a
-/// ground has no `ground_surface_at`, and the log reports no error there.
-pub const KEPT_APART_IN_SOME: [&str; 1] = ["ground_surface_at"];
+/// Those of [`KEPT_APART`] that only some variants hold, so the log reports no
+/// error where the first ones lack them. An area without a ground has no
+/// `ground_surface_at`. A variant with `COMPUTE_SHADOW_RAYS` reads shadows that
+/// are traced before the main pass, and one without `SHADOWED_SURFACE` takes
+/// none, so neither has `near_casters` or `room_shadow`.
+pub const KEPT_APART_IN_SOME: [&str; 3] = ["near_casters", "room_shadow", "ground_surface_at"];
 
 /// Text that every variant of the main shader for a surface holds in Metal's
 /// language, and no other shader: a call of the root's `finish_surface`.

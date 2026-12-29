@@ -29,6 +29,7 @@ import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_bindings;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
+import kjk::gusts::gust_at as area_gust;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 @if(!PREPASS_PIPELINE) import kjk::lighting::{flash, fog};
 @if(!PREPASS_PIPELINE) import kjk::tone::{decode_22, encode_22};
@@ -1095,10 +1096,17 @@ const FROND_LAG_S: f32 = 0.35;
 const BLADE_LAG: f32 = 0.8;
 
 /// How strong the wind's gust is at a plant at `base` (game space), `seconds`
-/// into the sway's clock: from 0 in a lull to 1. Two slow waves that never
-/// line up, so the gusts come and go unevenly, and neighbours a few metres
-/// apart take them at different moments.
+/// into the sway's clock: from 0 in a lull to 1. In an area whose plants share
+/// its wind, it is the gust that the trees and the cloth feel too. Elsewhere it
+/// is two slow waves that never line up, so the gusts come and go unevenly, and
+/// neighbours a few metres apart take them at different moments.
 fn gust_at(base: vec3<f32>, seconds: f32) -> f32 {
+    if grass.wind.z > 0.0 {
+        let strength = length(grass.wind.xy);
+        let way = select(vec2<f32>(0.70710678), grass.wind.xy / max(strength, 1e-4), strength > 1e-4);
+        let gust = area_gust(dot(base.xy, way), base.x * way.y - base.y * way.x, seconds, grass.wind.z);
+        return mix(grass.wind.w, 1.0, gust);
+    }
     let a = sin(0.83 * seconds + 0.21 * base.x + 0.17 * base.y);
     let b = sin(0.31 * seconds + 0.13 * base.y - 0.11 * base.x + 1.7);
     return saturate(0.45 + 0.35 * a + 0.3 * b);
