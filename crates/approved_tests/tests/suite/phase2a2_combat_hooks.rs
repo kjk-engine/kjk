@@ -195,6 +195,7 @@ fn lasting(modifies: Modifies, amount: i16, of: u8, id: u32) -> Lasting {
         id,
         at: 0,
         third: 0,
+        subtype: Default::default(),
     }
 }
 
