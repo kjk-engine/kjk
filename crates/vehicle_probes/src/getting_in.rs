@@ -5,9 +5,14 @@ use sim::Command;
 use sim::action::Action;
 use sim::buttons;
 use sim::probe::{Checks, check};
+use sim_core::InternId;
 use sim_world::craft::SeatState;
+use vehicle_api::VehicleCatalog;
 
-use crate::{BIKE, Drive, TICK_MS, ahead, checked, goes_on_from_here, length, soles};
+use crate::{
+    BIKE, Drive, TICK_MS, ahead, checked, goes_on_from_here, ground, length, level_on, orders,
+    soles, vehicles,
+};
 
 impl Drive {
     /// The seat `nth` of the vehicle.
@@ -129,10 +134,106 @@ fn wrong_records() -> Result<String, String> {
     )
 }
 
+/// A mod with a third seat on the bike and with a small ship of its own.
+const MORE_SEATS: &str = r#"
+schema = 1
+
+[[records]]
+record = "kjk.vehicles:vehicle/speeder_bike"
+[records.fields.seats.sidecar]
+order = 2
+kind = "passenger"
+at = [-0.75, 0.9, 0.2]
+
+[[records]]
+record = "probe.seats:vehicle/skiff"
+[records.fields]
+name = "Skiff"
+mass_kg = 5000
+hull = [{ at = [0.0, 0.0, 0.0], half = [2.0, 1.0, 1.0] }]
+tuning = { vacuum = "kjk.vehicles:handling/courier_space" }
+[records.fields.seats.pilot]
+kind = "pilot"
+at = [1.0, 0.0, 0.0]
+channels = ["flight"]
+"#;
+const SKIFF: &str = "probe.seats:vehicle/skiff";
+
+fn with_more_seats() -> Result<VehicleCatalog, String> {
+    let own = parse_record_toml(MORE_SEATS, "seats.rec.toml")?;
+    checked(&vehicle_builtin::records()?.with(&[("probe.seats".to_string(), own)])?)
+}
+
+/// Saves the game and loads it with the vehicles `catalog`.
+fn loaded_with(drive: &mut Drive, catalog: VehicleCatalog) -> Result<(), String> {
+    drive.level = level_on(ground(), catalog)?;
+    orders::reload(drive)
+}
+
+/// Somebody sits in a seat of a mod, and the game is loaded without this mod. The character takes
+/// another seat of the bike. When the whole vehicle is gone, the character stands on the ground,
+/// or drifts in space.
+fn seat_is_gone() -> Result<String, String> {
+    let at = [0.0, 2.0, 0.9];
+    let mut bike = Drive::with(BIKE, at, false, (ground(), with_more_seats()?))?;
+    bike.enter(2);
+    bike.seated(2)?;
+    loaded_with(&mut bike, vehicles()?)?;
+    bike.run(Command::default(), 0.1);
+    let other = bike.seat()?;
+    let press = Command {
+        buttons: buttons::USE,
+        ..Command::default()
+    };
+    bike.step(press, None);
+    bike.finishes();
+    // The character leaves the seat in the tick after that.
+    bike.step(Command::default(), None);
+    let gets_off = bike.seat()?.is_none();
+
+    let mut ground_skiff = Drive::with(SKIFF, at, false, (ground(), with_more_seats()?))?;
+    ground_skiff.enter(0);
+    ground_skiff.seated(0)?;
+    loaded_with(&mut ground_skiff, vehicles()?)?;
+    ground_skiff.run(Command::default(), 0.5);
+    let from = soles(&ground_skiff.character()?);
+    ground_skiff.run(ahead(1.0), 1.0);
+    let to = soles(&ground_skiff.character()?);
+    let walked = length(std::array::from_fn(|axis| to[axis] - from[axis]));
+
+    let mut skiff = Drive::with(SKIFF, at, true, (ground(), with_more_seats()?))?;
+    skiff.enter(0);
+    skiff.seated(0)?;
+    loaded_with(&mut skiff, vehicles()?)?;
+    skiff.run(Command::default(), 0.1);
+    let player = skiff.player;
+    let on = skiff.universe.craft(player).and_then(|own| own.attached);
+    let on = on.and_then(|on| skiff.universe.craft(on.parent)?.body);
+    let adrift = InternId::of("kjk.vehicles:object/person_adrift");
+    let drifts = on.is_some_and(|on| on.class == adrift);
+    check(
+        other == Some(0) && gets_off && walked > 1.0 && drifts,
+        format!(
+            "the player sat in seat {other:?} of the bike and got off: {gets_off}. Without the vehicle the player walked {walked:.1} m on the ground, and drifted in space: {drifts}"
+        ),
+    )
+}
+
+/// A vehicle of an old saved game gets the seats that a mod added to it later.
+fn seat_is_new() -> Result<String, String> {
+    let mut drive = Drive::bike()?;
+    loaded_with(&mut drive, with_more_seats()?)?;
+    drive.enter(2);
+    let seat = drive.seat()?;
+    check(seat == Some(2), format!("the player sits in seat {seat:?}"))
+}
+
 pub fn probes() -> Checks {
     vec![
         ("getting onto a bike takes time", gets_on()),
         ("getting off a bike takes time", gets_off()),
         ("wrong records of seats", wrong_records()),
+        ("a seat of a mod that is gone", seat_is_gone()),
+        ("a new seat in an old saved game", seat_is_new()),
     ]
 }

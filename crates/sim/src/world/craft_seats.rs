@@ -22,8 +22,8 @@ use sim_core::math::{Vec3, add, dot, scale, sub};
 use sim_core::{InternId, Medium, SimId};
 use sim_world::Id;
 use sim_world::craft::{
-    AttachSlot, Attached, CellPhysics, CraftBody, CraftSystems, MAX_SEATS, RigidState, Seats,
-    vehicle_buttons,
+    AttachSlot, Attached, CellPhysics, CraftBody, CraftSystems, MAX_SEATS, RigidState, SeatState,
+    Seats, vehicle_buttons,
 };
 use vehicle_api::{SeatDef, VehicleDef};
 
@@ -190,6 +190,7 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 pub(super) fn vehicle_seats(world: &mut World) {
     super::craft_news::look(world);
     super::craft_mounts::saddle(world);
+    fit_the_seats(world);
     super::craft_pods::from_seats(world);
     let mut people = people(world);
     let mut vehicles = vehicles(world);
@@ -493,6 +494,82 @@ fn vehicles(world: &mut World) -> Vec<Vehicle> {
         .collect();
     vehicles.sort_unstable_by_key(|vehicle| vehicle.id);
     vehicles
+}
+
+/// Gives every craft as many seats as its record has. A saved game can have more or fewer of them,
+/// when a mod was changed or taken away since then. Nobody could get out of a seat without a
+/// record, because only the record has its exits.
+fn fit_the_seats(world: &mut World) {
+    let level = world.resource::<Static>().0.clone();
+    let catalog = level.vehicles();
+    let mut all = world.query::<(Entity, &Id, &CraftBody, Option<&Seats>)>();
+    let mut changed: Vec<(SimId, Entity, InternId, usize)> = (all.iter(world))
+        .filter(|(_, _, craft, _)| catalog.mount(craft.class).is_none())
+        .filter_map(|(entity, id, craft, seats)| {
+            let def = catalog.vehicle(craft.class);
+            let wanted = def.map_or(0, |def| def.seats.len());
+            let has = seats.map_or(0, |seats| seats.0.len());
+            (has != wanted).then_some((id.0, entity, craft.class, wanted))
+        })
+        .collect();
+    changed.sort_unstable_by_key(|(id, ..)| *id);
+    let aim = |class, nth| (catalog.vehicle(class)).map_or([0; 2], |def| def.first_aim(nth));
+    for (id, entity, class, wanted) in changed {
+        let seats = world.get::<Seats>(entity).cloned().unwrap_or_default();
+        for (nth, seat) in seats.0.iter().enumerate().skip(wanted) {
+            if let (Some(who), Ok(nth)) = (seat.occupant, u8::try_from(nth)) {
+                seat_again(world, who, (id, nth));
+            }
+        }
+        let mut seats = world.get::<Seats>(entity).cloned().unwrap_or_default();
+        seats.0.truncate(wanted);
+        let new = (seats.0.len()..wanted).map(|nth| SeatState {
+            aim: aim(class, nth),
+            ..SeatState::default()
+        });
+        seats.0.extend(new.collect::<Vec<SeatState>>());
+        match wanted {
+            0 => world.entity_mut(entity).remove::<Seats>(),
+            _ => world.entity_mut(entity).insert(seats),
+        };
+    }
+}
+
+/// The seat `old` of `craft`, in which the character `who` sits, has no record any more. The
+/// character takes a free seat of the craft. Without one, it drifts in space, or it stands beside
+/// the craft on the ground.
+fn seat_again(world: &mut World, who: SimId, (craft, old): (SimId, u8)) {
+    let mut people = people(world);
+    let mut vehicles = vehicles(world);
+    let at = people.iter().position(|person| {
+        let on = person.on.filter(|on| on.parent == craft);
+        person.id == who && on.is_some_and(|on| on.slot.seat() == Some(old))
+    });
+    let vehicle = vehicles.iter().find(|vehicle| vehicle.id == craft);
+    // `free_the_lost` empties the seat of somebody who is not here.
+    let (Some(at), Some(vehicle)) = (at, vehicle) else {
+        return;
+    };
+    let is_aboard = (people[at].on).is_some_and(|on| matches!(on.slot, AttachSlot::Seat(_)));
+    let level = world.resource::<Static>().0.clone();
+    let def = level.vehicles().vehicle(vehicle.craft.class);
+    let seats = def.map_or(&[][..], |def| &def.seats);
+    let free = (seats.iter().zip(&vehicle.seats.0)).position(|(seat, state)| {
+        let is_open = !seat.is_remote() && !seat.is_locked(state) && seat.entry_check().is_none();
+        is_open && state.occupant.is_none()
+    });
+    if let Some(nth) = free.and_then(|nth| u8::try_from(nth).ok())
+        && is_aboard
+    {
+        let_out(world, who);
+        sit(world, who, (craft, nth), true);
+        return;
+    }
+    let is_in_space = world.resource::<CellPhysics>().medium == Medium::Vacuum;
+    if is_aboard && is_in_space && super::craft_pods::set_adrift(world, who, craft).is_some() {
+        return;
+    }
+    leave(world, &mut people, at, &mut vehicles, true);
 }
 
 /// Empties the seats whose characters are gone, and lets go of the characters
@@ -836,11 +913,14 @@ fn begin_to_leave(
 }
 
 /// Where the soles of a character are that left the seat `nth` of `vehicle`
-/// (`VehicleDef::exits`).
+/// (`VehicleDef::exits`). A seat without a record has those of the first seat.
 fn exits_of(world: &World, vehicle: &Vehicle, nth: u8) -> Vec<Vec3> {
     let level = &world.resource::<Static>().0;
     let def = level.vehicles().vehicle(vehicle.craft.class);
-    def.map_or_else(Vec::new, |def| def.exits(usize::from(nth)))
+    def.map_or_else(Vec::new, |def| {
+        let nth = Some(usize::from(nth)).filter(|nth| *nth < def.seats.len());
+        def.exits(nth.unwrap_or(0))
+    })
 }
 
 /// Puts the character `who` into the seat `seat` of `craft`, or into the first free one when it

@@ -103,35 +103,42 @@ fn is_wreck(world: &mut World, id: SimId) -> bool {
 
 /// The object that somebody becomes who leaves `vehicle` without a pod. There is none when the
 /// records of the game have no such object.
-fn adrift_from<'c>(catalog: &'c VehicleCatalog, vehicle: &VehicleDef) -> Option<&'c VehicleDef> {
-    let name = vehicle.record.adrift.as_deref().unwrap_or(ADRIFT);
+fn adrift_from<'c>(
+    catalog: &'c VehicleCatalog,
+    vehicle: Option<&VehicleDef>,
+) -> Option<&'c VehicleDef> {
+    let own = vehicle.and_then(|vehicle| vehicle.record.adrift.as_deref());
+    let name = own.unwrap_or(ADRIFT);
     let object = catalog.vehicle(sim_core::InternId::of(name))?;
     (object.object.is_some() && !object.seats.is_empty()).then_some(object)
 }
 
 /// The character `who` leaves its seat in the craft `ship` without a pod. It drifts away from the
 /// middle of the craft in an object of its own, whose number is the answer. The craft has to be
-/// in space.
-fn set_adrift(world: &mut World, who: SimId, ship: SimId) -> Option<SimId> {
+/// in space. A seat without a record counts as one in the middle.
+pub(super) fn set_adrift(world: &mut World, who: SimId, ship: SimId) -> Option<SimId> {
     let level = world.resource::<Static>().0.clone();
     let catalog = &**level.vehicles();
     let speed_m_s = (world.resource::<RuleBookRes>().0.vehicles.pods).adrift_m_s;
     let mut all = world.query::<(&Id, &CraftBody, &Seats)>();
     let (_, craft, seats) = (all.iter(world)).find(|(id, ..)| id.0 == ship)?;
-    let (body, vehicle) = (craft.body, catalog.vehicle(craft.class)?);
+    let (body, vehicle) = (craft.body, catalog.vehicle(craft.class));
     let nth = (seats.0.iter()).position(|seat| seat.occupant == Some(who))?;
-    let seat = &vehicle.seats.get(nth)?.record;
+    let seat = vehicle.and_then(|vehicle| vehicle.seats.get(nth));
+    let (at, facing_deg) = seat.map_or(([0.0; 3], 0.0), |seat| {
+        (seat.record.at, seat.record.facing_deg)
+    });
     let object = adrift_from(catalog, vehicle)?;
-    let mut away = seat.at;
+    let mut away = at;
     if normalize(&mut away) == 0.0 {
         // Somebody in the very middle goes up.
         away = [0.0, 0.0, 1.0];
     }
     let away = scale(body.rot.turn_f32(away), speed_m_s);
-    let rot = body.rot.after(turned([seat.facing_deg, 0.0, 0.0]));
-    let pos = body.pos.past(body.rot.turn(seat.at.map(f64::from)))?;
+    let rot = body.rot.after(turned([facing_deg, 0.0, 0.0]));
+    let pos = body.pos.past(body.rot.turn(at.map(f64::from)))?;
     let there = RigidState {
-        vel: add(body.velocity_at(seat.at), away),
+        vel: add(body.velocity_at(at), away),
         ..RigidState::at(pos, rot)
     };
     let craft = catalog.new_craft(object, there, Medium::Vacuum, PartInstanceId::default);
@@ -253,12 +260,15 @@ fn vacate(world: &mut World, who: SimId) {
         let Some((nth, vehicle)) = own.zip(level.vehicles().vehicle(craft.class)) else {
             continue;
         };
-        let is_other = |(at, state): (usize, &sim_world::craft::SeatState)| {
-            at != nth && state.occupant.is_some() && vehicle.seats[at].steers()
+        // A saved game can have seats that the record does not have any more.
+        let Some(own) = vehicle.seats.get(nth) else {
+            return;
         };
-        let was_pilot =
-            has_pilot && vehicle.seats[nth].steers() && !seats.0.iter().enumerate().any(is_other);
-        let had_crew = vehicle.seats[nth].crew(&seats.0[nth]).is_some();
+        let mut all = vehicle.seats.iter().zip(&seats.0).enumerate();
+        let has_other =
+            all.any(|(at, (seat, state))| at != nth && state.occupant.is_some() && seat.steers());
+        let was_pilot = has_pilot && own.steers() && !has_other;
+        let had_crew = own.crew(&seats.0[nth]).is_some();
         let gone = u8::from(was_pilot) + u8::from(had_crew);
         if gone > 0 {
             systems.crew_gone = systems.crew_gone.saturating_add(gone);
