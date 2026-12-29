@@ -2322,11 +2322,17 @@ impl Universe {
             }
             _ => true,
         };
-        if let Some(cell) = self.cells.get_mut(&home) {
-            mod_campaign::carry_out(&mut cell.sim_mut().world, request);
-            if is_shared {
-                self.merge_outside_changes();
-            }
+        let mut others: Vec<(CellId, &mut CellWorld)> = Vec::new();
+        others.extend(self.cells.iter_mut().map(|(id, cell)| (*id, cell)));
+        others.sort_unstable_by_key(|(id, _)| *id);
+        let Some(at) = others.iter().position(|(id, _)| *id == home) else {
+            return;
+        };
+        let (_, cell) = others.remove(at);
+        let others: Vec<_> = others.iter().map(|(_, cell)| &cell.sim().world).collect();
+        mod_campaign::carry_out_among(&mut cell.sim_mut().world, &others, request);
+        if is_shared {
+            self.merge_outside_changes();
         }
     }
 

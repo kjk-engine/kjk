@@ -123,6 +123,14 @@ it to another owner with a trade, and removes the faction when the trade was acc
 The save keeps all of this. A ship that flies to another server takes the memberships, the
 reputation and the marks of the characters on board with it.
 
+### Characters in several areas
+
+A system of a mod works for all areas that run (`campaign.md`). It can ask how two characters in
+different areas stand to each other, and it can start an agreement between them. A bounty, a hunt
+or a war between them counts as soon as they meet. A duel of two characters in different areas
+starts and ends at once, and the reason is `place`. An event handler sees only the area of its
+event, but the agreements that it asks for can also name characters in the other areas.
+
 These are the reasons that only this interface has.
 
 | Word | Meaning |

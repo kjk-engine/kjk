@@ -70,6 +70,7 @@ pub fn probes() -> Checks {
         ("components in two areas", far_components()),
         ("a trade with a store that is away", store_away()),
         ("the money of a removed faction", removed_faction()),
+        ("agreements between two areas", far_agreements()),
         ("a crate decides who fights whom", players_by_a_crate()),
         ("mods for one area", one_area()),
         ("hooks of a crate in native code", native_crate()),
@@ -2937,6 +2938,108 @@ fn removed_faction() -> Result<String, String> {
             && heard == ["faction.created", "faction.removed", "faction.created"],
         format!(
             "The credits of the party and of the guild are {rich:?}, and {during:?} while three trades wait. With a new guild they are {anew:?}, and after the answers {end:?}. The mod heard {heard:?}."
+        ),
+    )
+}
+
+/// A bounty and a war find a creature in another area, and the mod reads how the two stand to
+/// each other. A duel with it starts too, and it ends at once because the two are not in the same
+/// place.
+fn far_agreements() -> Result<String, String> {
+    const GROUPS: [u32; 2] = [5, 6];
+    let run = |order: bool| -> Result<(String, bool, [u8; 32]), String> {
+        let mut all = Areas::new(order, SessionRules::default(), |_| ())?;
+        let (players, creatures) = (all.players, all.creatures);
+        let far = Owner::Holder(creatures[1]);
+        let start = |number, kind, sides| {
+            FactionRequest::Start(Agreement {
+                number,
+                kind,
+                sides,
+                ends: Ends::default(),
+            })
+        };
+        let words = |heard: Vec<(String, String)>| -> Vec<String> {
+            let of = heard.into_iter().filter_map(|(topic, facts)| {
+                let word = topic.strip_prefix("relation.agreement.").or_else(|| {
+                    let is_refusal = topic == "change.refused";
+                    is_refusal.then_some("refused")
+                })?;
+                let reason = facts.split("reason=").nth(1).unwrap_or("");
+                Some(format!("{word} {reason}"))
+            });
+            of.collect()
+        };
+        // How the first player stands to the creature and to the second player, and the other
+        // way round, and whom it can hurt.
+        let look = |all: &mut Areas| {
+            all.does(move |cx| {
+                let factions = cx.factions()?;
+                let pairs = [
+                    (players[0], creatures[1]),
+                    (creatures[1], players[0]),
+                    (players[0], players[1]),
+                    (players[1], players[0]),
+                ];
+                Ok(pairs.map(|(a, b)| (factions.regard(a, b), factions.may_hurt(a, b))))
+            })
+        };
+        let enemy = (Some(Regard::Enemy), Some(true));
+        let friend = (Some(Regard::Friend), Some(false));
+        all.asks([0, 1].map(|nth| FactionRequest::Group {
+            who: players[nth],
+            group: GROUPS[0],
+        }));
+        let before = look(&mut all)?;
+        let me = Owner::Holder(players[0]);
+        let bounty = words(all.asks([start(1, AgreementKind::Bounty, [me, far])]));
+        let hunted = look(&mut all)?;
+        let end = |number| FactionRequest::End { number };
+        let paid = words(all.asks([end(1)]));
+        // The whole group fights the creature, and nobody has to accept that.
+        let mine = Owner::Group(GROUPS[0]);
+        let war = words(all.asks([start(2, AgreementKind::War, [mine, far])]));
+        let fought = look(&mut all)?;
+        all.asks([end(2)]);
+        let duel = words(all.asks([start(3, AgreementKind::Duel, [me, far])]));
+        // The two players are in two groups that fight each other. Both accept it.
+        all.asks([FactionRequest::Group {
+            who: players[1],
+            group: GROUPS[1],
+        }]);
+        let groups = GROUPS.map(Owner::Group);
+        all.asks([start(4, AgreementKind::War, groups)]);
+        for seat in [0, 1] {
+            let answer = Action::AnswerAgreement {
+                number: None,
+                accept: true,
+            };
+            all.step(vec![(seat, answer)]);
+        }
+        all.steps(2);
+        let foes = look(&mut all)?;
+        let is_right = before[2..] == [friend; 2]
+            && before[0].0 != Some(Regard::Enemy)
+            && bounty == [format!("started {MOD}")]
+            && hunted[0].1 == Some(true)
+            && hunted[0] != before[0]
+            && paid == [format!("ended {MOD}")]
+            && war == [format!("started {MOD}")]
+            && fought == [enemy, enemy, friend, friend]
+            && duel == [format!("started {MOD}"), "ended place".to_string()]
+            && foes[2..] == [enemy; 2];
+        let told = format!(
+            "The bounty: {bounty:?}, and then {paid:?}. The war: {war:?}. The duel: {duel:?}. The first player and the creature, and the two players: {before:?} at first, {hunted:?} with the bounty, {fought:?} in the war with the creature, and {foes:?} in the war of the two groups."
+        );
+        Ok((told, is_right, all.hash))
+    };
+    let (told, is_right, hash) = run(false)?;
+    let again = run(true)?;
+    check(
+        is_right && again == (told.clone(), is_right, hash),
+        format!(
+            "{told} The other order of the areas gives the same: {}",
+            again.2 == hash
         ),
     )
 }

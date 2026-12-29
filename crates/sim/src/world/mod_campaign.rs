@@ -751,6 +751,12 @@ fn maker(world: &World, mod_index: u32) -> Option<String> {
 
 /// Carries one request out. What is not possible is refused, and the mod hears of it.
 pub(crate) fn carry_out(world: &mut World, asked: ModRequest) {
+    carry_out_among(world, &[], asked);
+}
+
+/// [`carry_out`] in a universe. `others` are the other areas that run, because the two sides of an
+/// agreement can be in different ones.
+pub(crate) fn carry_out_among(world: &mut World, others: &[&World], asked: ModRequest) {
     let Some(mod_id) = maker(world, asked.mod_index) else {
         return;
     };
@@ -782,7 +788,7 @@ pub(crate) fn carry_out(world: &mut World, asked: ModRequest) {
         }
         Request::Faction(request) => {
             let (word, who) = (request.word(), request.who());
-            if let Err(why) = mod_factions::change(world, &mod_id, request) {
+            if let Err(why) = mod_factions::change(world, others, &mod_id, request) {
                 refuse(world, &mod_id, ("faction", word), who, why);
             }
             return;

@@ -204,16 +204,7 @@ pub(crate) fn work_out(world: &mut World) {
     let result = if is_same {
         Arc::clone(&was.result)
     } else {
-        let allegiances = book(world).allegiances(&present).map(|mut all| {
-            let known = changed.with_allegiances(Some(Arc::new(all.clone())));
-            let table = table_of(world);
-            let party: Vec<Side> = (present.iter().map(|own| own.side))
-                .filter(|side| side.party)
-                .collect();
-            all.find_rivals(|a, b| relation(Some(table.with(&known)), a, b), &party);
-            Arc::new(all)
-        });
-        Arc::new(changed.with_allegiances(allegiances))
+        adjusted(world, &present)
     };
     if result.allegiances != changed.allegiances {
         world.resource_mut::<Scripts>().state.reputation = Arc::clone(&result);
@@ -225,6 +216,22 @@ pub(crate) fn work_out(world: &mut World) {
         system,
         result,
     };
+}
+
+/// How the scripts changed the factions of the game, and what the characters `present` have beside
+/// these factions in the area `world`.
+fn adjusted(world: &World, present: &[Present]) -> Arc<Adjustments> {
+    let changed = &world.resource::<Scripts>().state.reputation;
+    let allegiances = book(world).allegiances(present).map(|mut all| {
+        let known = changed.with_allegiances(Some(Arc::new(all.clone())));
+        let table = table_of(world);
+        let party: Vec<Side> = (present.iter().map(|own| own.side))
+            .filter(|side| side.party)
+            .collect();
+        all.find_rivals(|a, b| relation(Some(table.with(&known)), a, b), &party);
+        Arc::new(all)
+    });
+    Arc::new(changed.with_allegiances(allegiances))
 }
 
 /// The table of the games' factions. An area without one has an empty table, in which each
@@ -478,7 +485,7 @@ pub(crate) fn finish(world: &mut World) {
         }
         for request in asks {
             // Both kinds of request are always possible.
-            let _ = change(world, super::mod_campaign::SCRIPTS_ID, request);
+            let _ = change(world, &[], super::mod_campaign::SCRIPTS_ID, request);
         }
     }
     work_out(world);
@@ -498,11 +505,12 @@ fn players(world: &World) -> Vec<(Seat, SimId)> {
 /// The players' characters who decide for a side of an agreement. For a craft these are the
 /// players aboard, and for a group all of its players. Whoever joins a faction agrees to its
 /// wars, so nobody decides for a faction.
-fn deciders(world: &World, side: Owner) -> BTreeSet<u32> {
+fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
+    let world = reader.worlds[0];
     let players = players(world).into_iter().map(|(_, who)| who);
     match side {
         Owner::Holder(who) => {
-            let crew = Reader::new(vec![world]).crew(who);
+            let crew = reader.crew(who);
             players
                 .filter(|own| *own == who || crew.contains(own))
                 .map(|who| who.0)
@@ -521,13 +529,13 @@ fn deciders(world: &World, side: Owner) -> BTreeSet<u32> {
 
 /// The players' characters who have to accept an agreement before it starts. Nobody has to when
 /// only one side has players.
-fn asks_whom(world: &World, agreement: &Agreement) -> BTreeSet<u32> {
-    let needs = world.resource::<Hooks>().session.needs_consent
+fn asks_whom(reader: &Reader<'_>, agreement: &Agreement) -> BTreeSet<u32> {
+    let needs = reader.worlds[0].resource::<Hooks>().session.needs_consent
         && matches!(agreement.kind, AgreementKind::Duel | AgreementKind::War);
     if !needs {
         return BTreeSet::new();
     }
-    let [a, b] = agreement.sides.map(|side| deciders(world, side));
+    let [a, b] = agreement.sides.map(|side| deciders(reader, side));
     match a.is_empty() || b.is_empty() {
         true => BTreeSet::new(),
         false => &a | &b,
@@ -577,13 +585,14 @@ pub(super) fn give_up(world: &mut World, seat: Seat) {
         let kind = own.agreement.kind;
         matches!(kind, AgreementKind::Duel | AgreementKind::War)
     });
+    let reader = Reader::new(vec![&*world]);
     let mut deeds = Vec::new();
     for (order, own) in fights {
         if let Some(is_second) = own.helpers.get(&who.0) {
             deeds.push((*order, *is_second, None));
             continue;
         }
-        let of = own.agreement.sides.map(|side| deciders(world, side));
+        let of = own.agreement.sides.map(|side| deciders(&reader, side));
         for (side, is_second) in of.into_iter().zip([false, true]) {
             if side.contains(&who.0) {
                 deeds.push((*order, is_second, Some(side)));
@@ -742,9 +751,7 @@ fn withdraw(world: &mut World, order: u64, reason: &str, by: Option<SimId>) {
 fn kept(reader: &Reader<'_>, owner: Owner) -> Result<Owner, Refusal> {
     match owner {
         Owner::Character(who) => who.entity().map(Owner::Holder).ok_or(refusals::HOLDER),
-        Owner::Holder(who) if reader.side(who).is_none() && !reader.is_party(who) => {
-            Err(refusals::HOLDER)
-        }
+        Owner::Holder(who) if reader.known_side(who).is_none() => Err(refusals::HOLDER),
         owner => Ok(owner),
     }
 }
@@ -769,25 +776,19 @@ fn check_rank(
     }
 }
 
-/// Carries out what the mod `mod_id` asked for.
+/// Carries out what the mod `mod_id` asked for. `others` are the other areas of the universe that
+/// run.
 pub(super) fn change(
     world: &mut World,
+    others: &[&World],
     mod_id: &str,
     request: FactionRequest,
 ) -> Result<(), Refusal> {
-    let reader = Reader::new(vec![&*world]);
+    let areas = std::iter::once(&*world).chain(others.iter().copied());
+    let reader = Reader::new(areas.collect());
     let own = book(world);
     let exists = |faction| own.def(faction).map(drop).ok_or(refusals::NAME);
-    let member = |who: SimId| {
-        let party = || {
-            reader.is_party(who).then_some(Side {
-                id: who.0,
-                faction: PLAYER,
-                party: true,
-            })
-        };
-        reader.side(who).or_else(party).ok_or(refusals::HOLDER)
-    };
+    let member = |who: SimId| reader.known_side(who).ok_or(refusals::HOLDER);
     match request {
         FactionRequest::Reputation {
             of,
@@ -895,7 +896,7 @@ pub(super) fn change(
                 helpers: Default::default(),
                 gave_up: BTreeSet::new(),
             };
-            let waits_for = asks_whom(world, &running.agreement);
+            let waits_for = asks_whom(&reader, &running.agreement);
             let ledger = ledger_mut(world);
             let order = ledger.next_agreement;
             ledger.next_agreement = order + 1;
@@ -1217,8 +1218,55 @@ impl Reader<'_> {
         })
     }
 
+    /// The side of a character or a craft that is here, or of a player's character in an area
+    /// that this reader does not see.
+    fn known_side(&self, who: SimId) -> Option<Side> {
+        let party = || {
+            self.is_party(who).then_some(Side {
+                id: who.0,
+                faction: PLAYER,
+                party: true,
+            })
+        };
+        self.side(who).or_else(party)
+    }
+
     fn book(&self) -> FactionBook<'_> {
         book(self.worlds[0])
+    }
+
+    /// Whether two characters or crafts are in the same area.
+    fn are_together(&self, a: SimId, b: SimId) -> bool {
+        let at = |who| self.row(who).map(|row| row.world);
+        at(a) == at(b)
+    }
+
+    /// What `a` and `b` have beside the factions of the game. An area knows that of everybody in
+    /// it. When the two are in different areas, it is worked out here, in the area of `a`.
+    fn adjustments(&self, a: SimId, b: SimId) -> Arc<Adjustments> {
+        let world = self.world_of(a);
+        if self.are_together(a, b) || !has_work(world) && !has_work(self.world_of(b)) {
+            return Arc::clone(&world.resource::<Scripts>().state.reputation);
+        }
+        let mut both: Vec<Present> = Vec::new();
+        for who in [a, b] {
+            let world = self.world_of(who);
+            let reader = Reader::new(vec![world]);
+            let crew = reader.crew(who);
+            for one in crew.iter().copied().chain([who]) {
+                both.extend(reader.side(one).map(|side| Present {
+                    side,
+                    crew: match one == who {
+                        true => crew.iter().map(|who| who.0).collect(),
+                        false => Vec::new(),
+                    },
+                    is_safe: is_safe(world, &reader, one),
+                }));
+            }
+        }
+        both.sort_unstable_by_key(|own| own.side.id);
+        both.dedup_by_key(|own| own.side.id);
+        adjusted(world, &both)
     }
 }
 
@@ -1245,15 +1293,19 @@ impl Factions for Reader<'_> {
     fn regard(&self, a: SimId, b: SimId) -> Option<Regard> {
         let (from, to) = (self.side(a)?, self.side(b)?);
         let world = self.world_of(a);
-        let changed = &world.resource::<Scripts>().state.reputation;
-        let standing = Some(table_of(world).with(changed));
+        let changed = self.adjustments(a, b);
+        let standing = Some(table_of(world).with(&changed));
         let regard = sim_world::factions::regard(standing, from, to);
+        let of_crafts = match self.are_together(a, b) {
+            true => &world.resource::<sim_world::FactionReputation>().0,
+            false => &changed,
+        };
         let is_craft = |who| self.row(who).is_some_and(|row| row.is_craft);
         if regard == Regard::Neutral
             && (is_craft(a) || is_craft(b))
             && sim_world::factions::attacks(
                 world.resource::<sim_world::CombatLevel>().repute.as_ref(),
-                &world.resource::<sim_world::FactionReputation>().0,
+                of_crafts,
                 from,
                 to,
             )
@@ -1266,13 +1318,13 @@ impl Factions for Reader<'_> {
     fn may_hurt(&self, a: SimId, b: SimId) -> Option<bool> {
         let (from, to) = (self.side(a)?, self.side(b)?);
         let world = self.world_of(a);
-        let changed = &world.resource::<Scripts>().state.reputation;
+        let changed = self.adjustments(a, b);
         let is_craft = |who| self.row(who).is_some_and(|row| row.is_craft);
         // The guns of a craft hurt whatever they hit.
         if is_craft(a) || is_craft(b) {
             return Some(!changed.protects(a.0, b.0));
         }
-        let standing = Some(table_of(world).with(changed));
+        let standing = Some(table_of(world).with(&changed));
         Some(sim_world::factions::may_hurt(standing, from, to))
     }
 
