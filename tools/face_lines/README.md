@@ -40,6 +40,29 @@ exist already.
 A step can be repeated. `lines.py` keeps the `moods` and the `acting` of a line
 that has a file already, so a line with a script written by hand stays as it is.
 
+## Words and their sounds
+
+`words.py` turns the text of a line into the words that the actor says, and each
+word into sounds.
+
+- It takes the notes of the writer out, and also noises such as `*sigh*`.
+- It reads numbers aloud. "3000" is "three thousand", and "HK-47" is two words.
+  When a number can be said in several ways, it gives all of them.
+- A stammer is the beginning of the word that follows, so "N-nothing" begins with
+  an N. "One-on-one" and "Ha-ha" are no stammer.
+- `words.txt` has the sounds of about 630 names and noises that the dictionary
+  does not know. Two actors often say the same name differently, so a word can have
+  several ways there. `speech.py` keeps the one that fits the recording best.
+
+`python words.py "the text"` prints the words of a text with their sounds. Add a
+new name to `words.txt` when a line fits its text badly. `fits` in the line file
+says how well it fits, and 0 is perfect.
+
+Every number counts as a word. When a rule for words changes, the numbers of the
+words in a line can change too. `lines.py` then moves the `moods` of the line to
+the new numbers. The directed scenes have numbers of their own, and
+[renumber.py](../scene_direction/renumber.py) moves those.
+
 ## What the agents get
 
 An agent cannot hear the recording. The batch tells it for each phrase how loud,

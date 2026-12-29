@@ -408,10 +408,24 @@ of the shoulders (`shoulders`), and the game moves the body with them.
 `tools/face_lines/laughs.py` finds the laughs. It reads the text ("Ha ha!",
 "Heh.") and the notes of the writer (`*chuckle*`), and a network that knows 527
 kinds of sound looks for laughs that nobody wrote down. The words "he... he" are
-a stammer in both games and never a laugh. In a test with 502 lines it found the
-laugh in 213 of the 214 lines whose text spells one, and none in the 256 lines
+a stammer in both games and never a laugh. In a test with 502 lines it found a
+laugh in 211 of the 214 lines whose text spells one, and none in the 256 lines
 without a word or a note about a laugh. Of 32 lines that have only a note, it
 found a laugh in 12. Most of the others have no laugh that can be heard.
+
+A written laugh has a place in the text, but its sound can lie elsewhere.
+
+- The nearest sound belongs to a written laugh when it is at most 0.15 seconds
+  away from the word.
+- A written laugh that gets less than 0.1 seconds has the wrong place. It moves to
+  the stretch within 2 seconds that sounds most like a laugh. When there is none
+  and its own place is silent, the actor did not say it, and the line has no laugh
+  there.
+- Someone who laughs once in a line often laughs again. So the tool is less strict
+  with a second laugh, when it has at least two "ha".
+- The writer can note another noise beside a laugh, such as a cough. The laugh then
+  begins at most 0.1 seconds before its word and ends at most 0.45 seconds after
+  it, so nobody laughs with the sound of a cough.
 
 The tool also decides how far the mouth is open. A voice that comes through the
 nose is dark and has no hiss. So the tool compares the part of the voice between
@@ -426,8 +440,8 @@ and 700 Hz, and takes the mean of the two.
 - It is `open` above -18 dB.
 
 The limits come from 15 laughs that were judged by ear, and the tool agrees with
-all of them. Of 88 laughs from both games, 13 are `closed`, 12 are `parted` and 63
-are `open`.
+all of them. Of 238 laughs from both games, 20 are `closed`, 30 are `parted` and
+188 are `open`.
 
 A character often gasps after a laugh. The network that names the sounds has no
 name for a gasp and counts it as a part of the next word. The mouth would then

@@ -15,13 +15,14 @@ from typing import NamedTuple
 
 import numpy as np
 
+from words import VOWELS, sounds_of
+
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 NETWORK, TOKENS = "charsiu/en_w2v2_fc_10ms", "charsiu/tokenizer_en_cmu"
 RATE = 16000
 PAUSE = "SIL"
 LIPS_SHUT = "BMP"
-VOWELS = {"AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW"}
 # A recording whose sounds fit its text worse than this says something else, such as words of an alien language.
 FITS = -1.5
 # What a change of the sound costs when the words are not known, so that single hundredths of a second do not flicker.
@@ -58,13 +59,6 @@ def network():
     return Wav2Vec2ForCTC.from_pretrained(NETWORK).eval().to(where), names, where
 
 
-@lru_cache(maxsize=1)
-def dictionary():
-    from g2p_en import G2p
-
-    return G2p()
-
-
 def load(path) -> np.ndarray:
     import librosa
     import soundfile
@@ -84,17 +78,6 @@ def chances(wave: np.ndarray) -> tuple[np.ndarray, float]:
         out = net(torch.from_numpy(even)[None].to(where)).logits[0].float()
     out = torch.log_softmax(out, -1).cpu().numpy()
     return out, len(wave) / RATE / len(out)
-
-
-def sounds_of(text: str) -> list[tuple[str | None, list[str]]]:
-    """The words of a text with their sounds. Punctuation is a word without sounds."""
-    out = []
-    for word in re.findall(r"[A-Za-z']+|[.,!?;:]+", text):
-        if not re.match(r"[A-Za-z']", word):
-            out.append((None, []))
-            continue
-        out.append((word, [re.sub(r"\d", "", p) for p in dictionary()(word) if p.strip() and p[0].isalpha()]))
-    return out
 
 
 def best_way(chance: np.ndarray, order: list[int], may_skip: list[bool]) -> tuple[np.ndarray, float]:
@@ -126,26 +109,56 @@ def best_way(chance: np.ndarray, order: list[int], may_skip: list[bool]) -> tupl
     return np.array(way[::-1]), float(now[way[0]])
 
 
-def align(wave: np.ndarray, text: str) -> Heard | None:
-    """The sounds of a known text. None when the recording is too short for it."""
-    chance, step = chances(wave)
+def in_a_row(words: list[list[str]]) -> tuple[list[int], list[tuple], list[bool]]:
+    """The sounds of several words as `best_way` wants them, with a pause around each word that may be skipped. The second list names the
+    word and the sound."""
     _, names, _ = network()
-    pause = names["[SIL]"]
-    words = sounds_of(text)
-    order, owner, skip = [pause], [(None, PAUSE)], [True]
-    for k, (_, inside) in enumerate(words):
+    order, owner, skip = [names["[SIL]"]], [(None, PAUSE)], [True]
+    for k, inside in enumerate(words):
         for sound in inside:
             order.append(names[sound])
             owner.append((k, sound))
             skip.append(False)
-        if order[-1] != pause:
-            order.append(pause)
+        if inside:
+            order.append(names["[SIL]"])
             owner.append((None, PAUSE))
             skip.append(True)
+    return order, owner, skip
+
+
+def as_said(chance: np.ndarray, words: list[list[list[str]]]) -> list[list[str]]:
+    """The way in which the speaker says each word, of all the ways in which one can say it. A word is compared together with the words
+    before and after it, because its edges move with its sounds."""
+    said = [ways[0] if ways else [] for ways in words]
+    order, owner, skip = in_a_row(said)
+    if len(order) > len(chance):
+        return said
+    way, _ = best_way(chance, order, skip)
+    at = np.array([-1 if owner[n][0] is None else owner[n][0] for n in way])
+    real = [k for k, ways in enumerate(words) if ways]
+    for n, k in enumerate(real):
+        if len(words[k]) < 2:
+            continue
+        before, after = real[n - 1] if n else None, real[n + 1] if n + 1 < len(real) else None
+        begin = 0 if before is None else np.nonzero(at == before)[0][0]
+        end = len(chance) if after is None else np.nonzero(at == after)[0][-1] + 1
+        fits = []
+        for one in words[k]:
+            row, _, free = in_a_row([*([] if before is None else [said[before]]), one, *([] if after is None else [said[after]])])
+            fits.append(best_way(chance[begin:end], row, free)[1] if len(row) <= end - begin else -np.inf)
+        said[k] = words[k][int(np.argmax(fits))]
+    return said
+
+
+def align(wave: np.ndarray, text: str) -> Heard | None:
+    """The sounds of a known text. None when the recording is too short for it."""
+    chance, step = chances(wave)
+    words = sounds_of(text)
+    order, owner, skip = in_a_row(as_said(chance, [ways for _, ways in words]))
     if not 3 <= len(order) <= len(chance):
         return None
     way, _ = best_way(chance, order, skip)
-    fits = np.mean([chance[t, order[n]] - chance[t].max() for t, n in enumerate(way) if order[n] != pause])
+    fits = np.mean([chance[t, order[n]] - chance[t].max() for t, n in enumerate(way) if owner[n][1] != PAUSE])
     found = []
     for n, (word, sound) in enumerate(owner):
         t = np.nonzero(way == n)[0]
