@@ -1,8 +1,10 @@
 //! The server of the sample project Settlers (`samples/projects/settlers`).
 //!
 //! It shows how a project makes a program of its own out of the parts of kjk. [`world`] gives the
-//! server of kjk the mod of the project. [`Ledger`] approves the trades of the players.
+//! server of kjk the mod of the project. [`Ledger`] approves the trades of the players, and
+//! [`Journal`] writes down everything that happens.
 
+mod journal;
 mod ledger;
 
 use std::path::Path;
@@ -12,6 +14,7 @@ use kjk_server::{Mods, Ports, Settings};
 use record::{ModManifest, ModSource, mod_record_files_in, parse_record_toml};
 use rules::RuleBook;
 
+pub use journal::Journal;
 pub use ledger::{Ledger, purses};
 
 /// The world of the server with the mod in the folder `mod_folder`.

@@ -33,6 +33,8 @@ mod forces;
 mod garage;
 mod getting_in;
 pub mod guests;
+#[cfg(feature = "mods")]
+pub mod guide;
 pub mod guns;
 pub mod handoffs;
 pub mod hawk;

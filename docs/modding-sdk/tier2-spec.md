@@ -183,7 +183,7 @@ place 0.
 A script pays one operation for each 16 bytes that it creates or copies. This script changes the
 second number of a row that a module also uses:
 
-```rust
+```rhai
 let row = table_get_binary("prices", "taris");
 let sold = row.read_u32(4);
 let changed = row.slice(0, 4);
@@ -332,7 +332,7 @@ The mod hears `vehicle.arrived` when the vehicle is within 100 m of the place.
 
 `create_craft` takes a map. A mod can create 8 vehicles in a tick.
 
-```rust
+```rhai
 create_craft(#{
     vehicle: "kjk.vehicles:vehicle/courier",
     near: ctx.actors[0],
@@ -368,7 +368,7 @@ The sample project Settlers calls its speeder in this way and lets nobody call a
 `create_object` takes a map too. It works only in open space. A mod can create 16 objects in a tick,
 and a cell can have 512 of them.
 
-```rust
+```rhai
 create_object(#{
     object: "kjk.vehicles:object/cargo_capsule",
     near: ctx.actors[0],

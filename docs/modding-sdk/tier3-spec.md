@@ -340,6 +340,8 @@ crew and its damage change them, and the module gets the changed numbers in `ctx
 The function `kjk_handling` gives the accelerations of one tick, and kjk moves the vehicle.
 
 ```rust
+use mod_abi::vehicle::HandlingOut;
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kjk_handling(input: *const u8, _: u32, output: *mut u8, _: u32) -> i32 {
     // SAFETY: these are the arguments of the host.
@@ -403,6 +405,8 @@ The parts whose turn it is come together. A call has at most 32 of them, and the
 function again in the same tick when there are more.
 
 ```rust
+use mod_abi::vehicle::{part_state, stat, vehicle};
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kjk_part_tick(input: *const u8, _: u32, _: *mut u8, _: u32) -> i32 {
     // SAFETY: this is the argument of the host.
@@ -486,6 +490,9 @@ Everybody of the mod who has a turn comes in one call. `mod_abi::pilots` reads t
 writes the answers.
 
 ```rust
+use mod_abi::pilots::Plan;
+use mod_abi::vehicle::{ContactFacts, contact_level, vehicle};
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kjk_pilot_plan(input: *const u8, _: u32, output: *mut u8, _: u32) -> i32 {
     // SAFETY: these are the arguments of the host.
@@ -633,6 +640,8 @@ reach = 2.0
 vehicles, from 1 to 10. The mod is not asked about vehicles that are farther away than that.
 
 ```rust
+use mod_abi::providers::{refusal, travel};
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kjk_space_travel(input: *const u8, _: u32, output: *mut u8, _: u32) -> i32 {
     // SAFETY: these are the arguments of the host.
@@ -706,8 +715,8 @@ the ID of the mod. The field `galaxy` of each star system has to name the galaxy
 to be a place inside of the sector. kjk refuses the whole sector when one of its records is wrong.
 
 `kjk mod check` lets each generator write 27 sectors around the middle of its galaxies and names
-everything that is wrong with them. `docs/STAR-SYSTEMS.md` explains how a player gets to a generated
-star system.
+everything that is wrong with them. In the game the generator writes the sectors around each ship
+with a player on board (`docs/STAR-SYSTEMS.md`, section "Galaxies that a generator fills").
 
 `docs/WASM.md`, section "Decisions about space", has the inputs, the answers and the limits.
 
@@ -838,6 +847,7 @@ This function lists the enemies that the sensors of the player's ship have ident
 of their hull is left.
 
 ```rust
+use mod_abi::view::host;
 use mod_abi::view_vehicle::{MOST_VIEW_NAME, ViewCraft, view_craft, view_vehicle};
 
 fn enemies() {

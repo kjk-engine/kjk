@@ -1,6 +1,6 @@
 # Vehicles in the scripts of KOTOR mods
 
-A mod for KOTOR 1 or KOTOR 2 can use vehicles and ships in its NWScript files. kjk adds 50
+A mod for KOTOR 1 or KOTOR 2 can use vehicles and ships in its NWScript files. kjk adds 59
 functions for this. They create and remove vehicles, read them, give orders to AI pilots, put
 characters into seats, and send ships to other places. The records of a vehicle can also name
 scripts that run when something happens to it.
@@ -190,9 +190,10 @@ characters walk to those seats inside the ship.
 
 A journey follows the same rules as one that a pilot starts. A ship without a jump drive cannot
 jump, for example. The records of places are explained in [`STAR-SYSTEMS.md`](../STAR-SYSTEMS.md).
-The journeys need a game with travel. That is a server, a session with several places in space, the space
-stage of `kjk play`, or a campaign with flights. In every other game the functions do nothing, and the
-log says so.
+The journeys need a game with travel. That is a server, a session with several places in space, the
+space stage of `kjk play`, or a campaign with flights, also for one player. A mod turns flights on
+with `flight = true` under `[space]` in its `mod.toml` ([`STAR-SYSTEMS.md`](../STAR-SYSTEMS.md),
+section "Flights in a campaign"). In every other game the functions do nothing, and the log says so.
 
 ## Scripts for the events of a vehicle
 

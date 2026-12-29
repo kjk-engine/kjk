@@ -251,8 +251,20 @@ pose = "city:anim/rid"
     notes.end("The seat with a wrong animation is named")
 }
 
+/// Every row of the table of factions of both games (`repute.2da`) has a record, so a mod can name
+/// each faction. KOTOR has the rows 0 to 20, and TSL has the rows 21 to 23 too.
+fn of_the_games() -> Result<String, String> {
+    let factions = faction_builtin::catalog(&faction_builtin::records()?);
+    let factions = factions.map_err(|problems| record::list_problems(&problems))?;
+    let rows: Vec<u8> = factions.of_game().map(|(row, _)| row).collect();
+    let mut notes = Notes::default();
+    notes.same("the rows with a record", rows, (0..=23).collect());
+    notes.end("Each of the 24 factions has a record")
+}
+
 pub fn probes() -> Checks {
     vec![
+        ("the factions of the games", of_the_games()),
         ("seats for members", seats()),
         ("the speeder of the Dock Guild", speeder()),
         ("a dock port for members", ports()),

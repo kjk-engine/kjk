@@ -41,7 +41,7 @@ The branch is large. These parts change code that other work uses too, so a revi
 | 0. Foundations | Cells that turn and move, whole millimetres with a small rest, gravity, a medium and forces for each cell, the kinds of components for characters, crafts and objects, and the rules of a session (`[session]` in `mod.toml`). |
 | 1 and 2. Vehicles on the ground and mounts | Speeders, bikes, wheels, legs and creatures. Riders hold on with hands and feet, get on and off with a movement, and mounts follow the party into another area. Creatures have places for a saddle, a barding and saddlebags. |
 | 3. Universe catalogue | Star systems of both games and of kjk, records for mods, and generated galaxies with markets, traffic and landing places. |
-| 4. Ships | Seven handling models, six assists, docking, walking aboard, rooms with furniture in the large ships, windows, guns, missiles, damage by parts, power, repair, tow lines, escape pods, and pieces of ships that break up. |
+| 4. Ships | Six handling models, six assists, docking, walking aboard, rooms with furniture in the large ships, windows, guns, missiles, damage by parts, power, repair, tow lines, escape pods, and pieces of ships that break up. |
 | 5. Crews and travel | Seats for a crew, orders, fast flights, jumps, landings in the areas of both games, a galaxy map from records, and flights in a campaign. The Ebon Hawk, the Leviathan, the Harbinger and the Ravager have their areas of the games inside. |
 | 6. The universe at scale | 5,000 groups of ships, trade, raids, points of interest, quick fights that nobody sees, and up to 30 days that pass while the game is off. |
 | 7. Mods | Vehicles and space for records, scripts and WASM modules, with providers that a mod can replace. |
@@ -132,6 +132,7 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | 18.5 | Each group of players has a purse. | With `group` all players share one purse. A mod can give each group a purse of its own beside it. |
 | 22 | The times of the event bus, of `relation()` and of a screen. | The limits in the checks are four times those of the design, because the computers of CI are slow. |
 | 23 | The garage sample has a screen in WASM. | The screen is a text file, and a Rhai script fills it. |
+| 28, E20 | No correction of a fight on foot is 25 cm or more. | A blow can move a character by more than that, because a client cannot know that the blow will hit. Such corrections may be as large as in the form with one cell, and there may be a quarter more of them. A pilot's ship is corrected by more than 25 cm in fewer than 1% of the frames. |
 
 ## How to run the checks
 
@@ -151,6 +152,10 @@ cargo run --release -p kjk_server --features probes --example proof
 cargo run --release -p vehicle_probes --features mods --example projects
 cargo build --release -p settlers_host --features checks
 cargo run --release -p settlers_host --features checks --example settle
+
+# The examples in the documents for people who make mods. It needs the target
+# wasm32-unknown-unknown, because it also builds the examples in Rust.
+cargo run --release -p vehicle_probes --features mods --example guide
 ```
 
 The checks of mods need the modules of the samples first. The step "Events, services, campaigns and vehicles of mods" of `.github/workflows/wasm-determinism.yml` has the commands that build them and that run the examples `interop` and `mods`.

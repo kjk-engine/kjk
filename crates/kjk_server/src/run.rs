@@ -22,7 +22,7 @@ use universe_host::keeper::{self, Keeper, Kept, Pace, Writer};
 use universe_host::storage::{Database, Files};
 use universe_host::{HostEvent, Landed, Recorder, UniverseHost};
 
-use crate::{SavedLevels, Settings, World, replay};
+use crate::{Program, SavedLevels, Settings, World, replay};
 
 /// The host waits at most so long for a packet.
 const WAIT: Duration = Duration::from_micros(500);
@@ -63,6 +63,18 @@ pub fn universe(
     settings: &Settings,
     world: &dyn World,
     nth: u16,
+    stops: &AtomicBool,
+    say: Say<'_>,
+) -> Result<(), String> {
+    universe_with(settings, world, nth, &mut (), stops, say)
+}
+
+/// Does the same as [`universe`], and `program` hears of every tick and can change the universe.
+pub fn universe_with(
+    settings: &Settings,
+    world: &dyn World,
+    nth: u16,
+    program: &mut dyn Program,
     stops: &AtomicBool,
     say: Say<'_>,
 ) -> Result<(), String> {
@@ -183,8 +195,9 @@ pub fn universe(
             server.receive(time, datagram.from, &datagram.bytes);
         }
         let landed = host.turn(time, &mut server);
+        show(program, &landed, &mut host);
         if let Some(recorder) = &mut recorder {
-            record(recorder, landed, time, &mut host, &mut server);
+            record(recorder, landed, time, &mut host, &mut server, program);
             while let Some(why) = recorder.poll_trouble() {
                 say(&format!("a recording was not written: {why}"));
             }
@@ -218,6 +231,7 @@ pub fn universe(
     };
     if ended.is_ok() {
         let landed = host.save_now(now(), &mut server);
+        show(program, &landed, &mut host);
         if let Some(recorder) = &mut recorder {
             recorder.note(landed);
         }
@@ -226,6 +240,10 @@ pub fn universe(
         }
     }
     let (_, landed) = host.stop(now(), &mut server);
+    for tick in &landed {
+        // Nothing carries out the orders any more.
+        program.after(&tick.stepped.step, &tick.events);
+    }
     if let Some(recorder) = &mut recorder {
         recorder.note(landed);
     }
@@ -235,19 +253,32 @@ pub fn universe(
     ended
 }
 
+/// Tells the program of the ticks that the host has finished. What the program orders happens in
+/// one of the next ticks.
+fn show(program: &mut dyn Program, landed: &[Landed], host: &mut UniverseHost) {
+    for tick in landed {
+        for (cell, order) in program.after(&tick.stepped.step, &tick.events) {
+            host.order(cell, order);
+        }
+    }
+}
+
 /// Gives the recorder the ticks that the host has finished, and a copy of the universe when
-/// the next recording begins.
+/// the next recording begins. The host can finish more ticks before the copy, and the program
+/// hears of them.
 fn record(
     recorder: &mut Recorder,
     landed: Vec<Landed>,
     now: NetTime,
     host: &mut UniverseHost,
     server: &mut Server,
+    program: &mut dyn Program,
 ) {
     let tick = landed.last().map_or(host.tick(), |last| last.tick);
     recorder.note(landed);
     if recorder.wants(tick) {
         let (copy, landed) = host.with_universe(now, server, Universe::checkpoint);
+        show(program, &landed, host);
         recorder.note(landed);
         if let Some(copy) = copy {
             recorder.begin(copy);

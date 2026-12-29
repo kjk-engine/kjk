@@ -25,12 +25,12 @@ use net::NetTime;
 use net::session::cells_msg::CellPlace;
 use net::session::msg::Message;
 use net::session::server::{CellAbout, CellsStep, GroupMove, Server, limit_waiting};
-use sim::action::Action;
+use sim::action::{Action, HostOrder};
 use sim::interest::{AddedInterest, SeatInterest, Why};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CrossingEntry, InternId, Level, NewCharacter, Seat, SimId, Snapshot,
-    StepReason, TickInput, TickRate, Universe, WorldConfig,
+    CellFrame, CellId, CrossingEntry, DeferredModEvent, InternId, Level, NewCharacter, Seat, SimId,
+    Snapshot, StepReason, TickInput, TickRate, Universe, WorldConfig,
 };
 
 use crate::keeper::{Keeper, Kept};
@@ -231,7 +231,7 @@ pub enum HostEvent {
     NoStore { error: String },
 }
 
-/// A finished tick, for a recording and for measurements.
+/// A finished tick, for a recording, for measurements and for the program around the host.
 pub struct Landed {
     pub tick: u64,
     pub msec: u32,
@@ -240,6 +240,9 @@ pub struct Landed {
     /// Where the cells that run are after the tick. The inside of a ship moves
     /// with the ship.
     pub frames: BTreeMap<CellId, CellFrame>,
+    /// Everything that happened in the tick, before any limit of the mods. The universe keeps it
+    /// from [`UniverseHost::save_with`] on (`Universe::keep_mod_events`).
+    pub events: Vec<DeferredModEvent>,
 }
 
 /// What a tick left, for the server.
@@ -281,6 +284,8 @@ pub struct UniverseHost {
     after_break: Vec<(Seat, Action)>,
     /// What the project says about trades of mods, for the next tick.
     approvals: Vec<Action>,
+    /// What the program changes in the universe with the next tick ([`Self::order`]).
+    orders: Vec<Action>,
     /// The connection of each player (`Server::connection_in`) when the actions
     /// were read last.
     players: BTreeMap<Seat, u64>,
@@ -374,6 +379,7 @@ impl UniverseHost {
             queued: VecDeque::new(),
             after_break: Vec::new(),
             approvals: Vec::new(),
+            orders: Vec::new(),
             players: BTreeMap::new(),
             settled: BTreeMap::new(),
             welcomes_from: 0,
@@ -538,6 +544,19 @@ impl UniverseHost {
         self.events.push_back(HostEvent::Kept(kept));
     }
 
+    /// The universe carries out `order` in the next tick that has not begun. It is a part of the
+    /// input of that tick, so a recording has it. `cell` is where a craft comes into the
+    /// universe. The other orders are about somebody, and the universe knows the cell of that one.
+    ///
+    /// While a player holds the game, the orders wait.
+    pub fn order(&mut self, cell: Option<CellId>, order: HostOrder) {
+        let order = Action::Host(Box::new(order));
+        self.orders.push(match cell {
+            Some(cell) => order.in_cell(cell),
+            None => order,
+        });
+    }
+
     /// The next thing that the caller has to know.
     pub fn poll_event(&mut self) -> Option<HostEvent> {
         self.events.pop_front()
@@ -655,6 +674,11 @@ impl UniverseHost {
         }
         for answer in self.approvals.drain(..) {
             input.act(Seat(0), answer);
+        }
+        if paused.is_none() {
+            for order in self.orders.drain(..) {
+                input.act(Seat(0), order);
+            }
         }
         let seats = seats_of(server);
         self.asks_now |= seats != self.asks.seats;
@@ -781,8 +805,12 @@ impl UniverseHost {
                 continue;
             };
             self.approvals.append(&mut stepped.approvals);
-            let mut frames = BTreeMap::new();
-            if let Some(view) = stepped.view.take() {
+            let (mut frames, mut events) = (BTreeMap::new(), Vec::new());
+            if let Some(mut view) = stepped.view.take() {
+                events = std::mem::take(&mut view.events);
+                if let Some(keeper) = &mut self.keeper {
+                    keeper.hear(&events);
+                }
                 let step = &stepped.step;
                 let moment = Moment {
                     tick: step.tick,
@@ -799,6 +827,7 @@ impl UniverseHost {
                 input,
                 stepped,
                 frames,
+                events,
             });
         }
         for Failure { cell, tried, error } in self.stepper.take_errors() {
@@ -830,11 +859,8 @@ impl UniverseHost {
         moment: &Moment<'_>,
         view: UniverseView,
     ) -> BTreeMap<CellId, CellFrame> {
-        if let Some(keeper) = &mut self.keeper {
-            keeper.hear(&view.events);
-            if let Some(copy) = view.copy {
-                keeper.keep(*copy, players_of(server, self.harbour.as_ref()));
-            }
+        if let (Some(keeper), Some(copy)) = (&mut self.keeper, view.copy) {
+            keeper.keep(*copy, players_of(server, self.harbour.as_ref()));
         }
         self.active = moment.snapshots.keys().copied().collect();
         self.living = view.living;

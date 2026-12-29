@@ -6,6 +6,8 @@ schema = 1
 record = "gatelanes:galaxy/ring"
 [records.fields]
 name = "The Ring"
+# The planets of KOTOR 2 and the star systems of kjk are not in this game.
+replaces_others = true
 travel = "gatelanes:travel/gates"
 
 [[records]]

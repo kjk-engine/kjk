@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kjk_server::{Settings, run};
-use settlers_host::{Ledger, purses, world};
+use settlers_host::{Journal, Ledger, purses, world};
 
 const HELP: &str = "\
 Runs the server of the project Settlers.
@@ -27,6 +27,8 @@ Ctrl+C stops a process. It saves its universe before it ends.";
 
 /// The folder of the ledgers, inside of the folder with everything that the server saves.
 const LEDGERS: &str = "ledgers";
+/// The folder of the journals, at the same place.
+const JOURNALS: &str = "journals";
 
 fn main() -> ExitCode {
     let asked: Vec<String> = std::env::args().skip(1).collect();
@@ -43,7 +45,9 @@ fn main() -> ExitCode {
             // The server asks this one about every trade of the mod.
             let ledger = Ledger::open(&settings.folder.join(LEDGERS), nth)?;
             sim::set_trade_approver(Arc::new(ledger));
-            run::universe(&settings, &world, nth, stops, &say)
+            // It hears of everything that happens in the universe.
+            let mut journal = Journal::open(&settings.folder.join(JOURNALS), nth)?;
+            run::universe_with(&settings, &world, nth, &mut journal, stops, &say)
         }),
         ["check", file, mod_folder] => Settings::read(Path::new(file)).and_then(|settings| {
             world(&settings, Path::new(mod_folder))?;

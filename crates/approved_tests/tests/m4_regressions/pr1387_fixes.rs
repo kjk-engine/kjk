@@ -169,6 +169,16 @@ fn kjk_server_crew_flies_to_another_universe() {
     println!("{}", done.expect("the crew flies"));
 }
 
+/// A project's own server program hears of every tick once, and puts a ship into its universe. The
+/// recording has the ship as well.
+#[test]
+fn kjk_server_program_changes_its_universe() {
+    let folder = std::env::temp_dir().join(format!("kjk-server-program-{}", std::process::id()));
+    let done = kjk_server::probes::a_program_changes_its_universe(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the ship of the program comes"));
+}
+
 /// A player with the game's own network client flies to the other universe of a server. A game
 /// with other records is told so, and does not join.
 #[test]

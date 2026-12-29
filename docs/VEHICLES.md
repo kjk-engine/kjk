@@ -2069,14 +2069,16 @@ key asks for the fastest gait of all, and the brake key for the slowest one. A
 creature that is out of breath can charge again when it has 30% of its stamina back.
 
 A creature has parts in the same way as a vehicle. A saddle, a barding and a saddlebag are
-records of the kind `part`, and each says in `kind` where it fits. This example gives the bantha of
-another mod a place for a saddle and a saddle that makes it 25% faster.
+records of the kind `part`, and each says in `kind` where it fits. This example is for the bantha of
+the sample project Settlers. The mod adds a place for a saddle to it, and a saddle that makes the
+bantha 25% faster. Its `mod.toml` names `settlers` in `mods` under `[requires]`, so the game reads
+the records of Settlers first.
 
 ```toml
 schema = 1
 
 [[records]]
-record = "my_mod:mount/bantha"
+record = "settlers:mount/bantha"
 [records.fields]
 loadout = { saddle = "my_mod:part/racing_saddle" }
 [records.fields.hardpoints.saddle]

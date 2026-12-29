@@ -248,17 +248,31 @@ small program of its own out of the crate `kjk_server`:
 - `sim::set_trade_approver` gives the program the last word about each trade of a mod
   ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.
 - `run::directory` and `run::universe` do everything else.
+- `run::universe_with` does the same as `run::universe`, and a part of the program hears of every
+  tick. That part implements the trait `Program`.
 
 The sample [`samples/projects/settlers`](../samples/projects/settlers/README.md) is such a
 program. The games of the players need the same mods.
 
-A program can read every cell of its universe between two ticks (`Universe::cell`). It can also
-change something with the next tick. It puts an `Action::Host` into the input of the tick, for any
-seat. These are the orders (`sim::action::HostOrder`):
+`Program::after` runs once after every tick. It gets two things:
+
+- The state of every cell that ran in the tick (`UniverseStep::snapshots`).
+- Everything that happened in the tick, before any limit of the mods. An event names at most two
+  characters or vehicles. `DeferredModEvent::permanent_ids` has their permanent numbers. A log needs
+  these, because another character can have the short number later.
+
+The server waits for this function. So it must not wait for a disk or for another computer. The
+sample Settlers has a thread of its own that writes the events into a file, the journal
+(`host/src/journal.rs`). After a crash the universe goes on from its last save, and the ticks since
+then come a second time.
+
+The answer of `Program::after` is a list of orders. The universe carries them out in one of the
+next ticks, and they wait while a player holds the game. A program with a loop of its own uses
+`UniverseHost::order` instead. These are the orders (`sim::action::HostOrder`):
 
 - `Craft` puts a ship or a vehicle into a cell, in a state that the program has, for example out of
   a database. The state has the damage, the shields, the fitted parts and the cargo. Its seats have
-  to be free. `Action::in_cell` names the cell. The event `vehicle.created` has the new number of
+  to be free. The order names the cell. The event `vehicle.created` has the new number of
   the ship and the `key` of the order.
 - `Component` writes or removes the row that somebody has in a component of a mod.
 - `Seat` puts a character into a seat of a ship in the same cell.
@@ -270,7 +284,8 @@ seat. These are the orders (`sim::action::HostOrder`):
 A recording has these orders, so a replay needs no database. No player can send them. When an order
 cannot be carried out, the event `change.refused` has the reason, and its `mod` is `Host`. The
 checks are `the program of a server changes the world` of the group `components of mods` of `kjk sim
-probes`, and `the host keeps a cell without players` of its group `space cells`.
+probes`, and `the host keeps a cell without players` of its group `space cells`. The approved test
+`kjk_server_program_changes_its_universe` runs a whole server with such a program.
 
 A project with another world implements the trait `World` and gives it to `run::universe`.
 `World::begin` makes a new universe. `World::level_of` finds the levels of a saved one, and the
