@@ -64,7 +64,7 @@ When a new version of the bodies is ready, tell the face agent the folder of the
 
 ## Where everything is
 
-The code is on the branch `feat/character-system-slice1-2`. The data is not in the repository. Git ignores the folder `tools/mpfb_mannequin/work_mpfb`, because it holds files that were made from the games' own files, and models that others own. The data exists only on the owner's computer, in the main checkout. Below, `$M` stands for that folder in the main checkout.
+The code is on the branch `feat/character-system-slice1-2`. The data is not in the repository. Git ignores the folder `tools/mpfb_mannequin/work_mpfb`, because it holds files that were made from the games' own files, and models that others own. Since 28 December 2026 the data lies in a private repository of the owner, on the branch `feat/character-bodies`. Its page `README.md` tells how to restore it. On the owner's computer that branch is checked out in `F:/workbench/projects/bodies`. Below, `$M` stands for the folder `body/work_mpfb` there.
 
 | Folder in `$M` | Content |
 |---|---|
@@ -82,9 +82,9 @@ The code is on the branch `feat/character-system-slice1-2`. The data is not in t
 
 ## How to start
 
-Use a checkout of your own. The face agent works in the main checkout, and two agents must not change the same files there.
+Use a worktree of your own, because two agents must not change the same files.
 
-1. Make a worktree with a new branch, for example `git worktree add ../kjk-body -b feat/character-body origin/feat/character-system-slice1-2`.
+1. Make a worktree with a new branch. On the owner's computer that is `git worktree add F:/workbench/worktrees/kjk/bodies -b bodies origin/feat/character-system-slice1-2`. All worktrees and scratch files belong in `F:/workbench` there.
 2. The tools look for their data in `tools/mpfb_mannequin/work_mpfb` of their own checkout. Copy these parts of `$M` to the same places in the new worktree. Together they need about 14 GB.
    - `mhr_body_killtest/v2`, `mhr_v122`, `mannequin_build_tmp` and `mod_mhr_character`. The exporter reads them.
    - `agent_kit` and `head_sources/cache`.
@@ -94,7 +94,7 @@ Use a checkout of your own. The face agent works in the main checkout, and two a
 
    Make real copies and not links, because some tools write over their files.
 3. Run the tools with the Python in `$M/head_sources/venv/Scripts/python.exe`, and set `PYTHONUTF8=1`.
-4. Never write into the folders of the main checkout. The face agent reads them many times a day.
+4. Never write into the folders of another agent.
 
 These settings change where the tools read and write.
 
@@ -167,11 +167,11 @@ Several agents share the computer.
 The most important things come first.
 
 1. **Judge the bodies again.** Take pictures of both bodies from all sides, at rest and in about 20 clips, and compare them with real anatomy. Look at the shoulders with raised arms, the armpits, the knees, the groin, the hips in a deep crouch, the wrists, the hands and the feet. There is no record of a close look at the hands, the feet and the nails after the finger bones were added.
-2. **Faults in motion.** `docs/BODY-MOTION-PLAN.md` lists every clip that passes a limit, with its value and the reason. Most of them are moments in which a clip turns a hilt through the hand, or in which the left hand arrives at a hilt faster than an arm can follow. Another collaborator remasters the swings of the clips, so measure those clips again when the new ones arrive. The engine has no morphs while the game runs, so a correction of the skin must be a bone.
+2. **Faults in motion.** `docs/BODY-MOTION-PLAN.md` lists every clip that passes a limit, with its value and the reason. Its section "Remaining faults" names those that can be seen. The owner decided on 29 December 2026 not to repair them for now. Another collaborator remasters the swings of the clips, so measure those clips again when the new ones arrive. The engine has no morphs while the game runs, so a correction of the skin must be a bone.
 3. **Skin of the body.** The pictures come from `textures/body_skin.py`. The skin of the face has much finer detail now, so the body looks plainer beside it. The body needs pores, fine lines, knuckles, nails, veins and believable colour differences at the same quality. `textures/skin_structure.py` shows how the face does it. It works on the graphics card and needs about 15 seconds.
-4. **Bodies of the extreme sliders in motion.** The height slider of Studio's character creator only makes the head larger or smaller. `body_shape/sliders.py` describes height as a uniform scale of the whole character, and only the older code in `crates/kjk_studio/src/mpfb.rs` applies that scale. The shortest, tallest, thinnest and heaviest bodies were measured in 135 clips each. `docs/BODY-MOTION-PLAN.md` lists what is past a limit. The underwear is fitted to the skin of the normal body, so the belly of the heaviest man lies up to 9 mm over the waistband.
+4. **Bodies of the extreme sliders in motion.** The height slider of Studio's character creator only makes the head larger or smaller. `body_shape/sliders.py` describes height as a uniform scale of the whole character, and only the older code in `crates/kjk_studio/src/mpfb.rs` applies that scale. The shortest, tallest, thinnest and heaviest bodies were measured in 135 clips each. `docs/BODY-MOTION-PLAN.md` lists what is past a limit. The underwear is fitted to the skin of the normal body, so the belly of the heaviest man lies up to 5 mm over the waistband in 3 of the clips. The leg edge of the heaviest woman's briefs looks ragged for a moment in 2 of them.
 5. **Neck bones.** The exporter still needs a repair of the female neck bone. The male body model has no neck bone, so the collars of men stay with the chest when the neck turns. Agree on this with the face agent.
-6. **Smaller models.** The bra shows gaps in the medium model. The underwear in the low model was not checked. In both, the bare skin must stay hidden when the character wears underwear.
+6. **Smaller models.** The underwear in the low model was not checked. The bare skin must stay hidden there when the character wears underwear.
 7. **Clothes in fast poses.** Up to 0.45% of the covered skin and up to 1.64% of the underwear still come through in fast poses. Add a run with the left leg in front and a high kick to the poses of the fitter.
 8. **The outfits of KOTOR.** The test clothes from MakeHuman will never be used in the game, so do not improve them. The next step is the pilot from `docs/EQUIPMENT-PLAN.md`, with a Jedi robe, a heavy armor and one set of clothes. It needs the new rule for stiff plates and the field for loose cloth first. Robes and capes must move with the cloth solver that the engine already has.
 9. **Separate toes.** The feet have no toes of their own, so bare feet look like socks. The owner wants separate toes for bare feet. They need new points on the body, so this is a task of its own, and it starts only after the face agent and the equipment agent agreed to it.
@@ -193,27 +193,22 @@ The unticked entries of the checklist belong to this list as well. Many of them 
 
 ## State of the work on motion
 
-The work on motion is almost finished. `docs/BODY-MOTION-PLAN.md` holds the results. At noon on 28 December 2026 all 7,826 pairs of a clip and a body were measured. 6,137 passed every limit, 1,689 were listed with a reason, and none was open. The code changed again in the afternoon to repair visible faults. That code was measured only with the clips of Jedi Academy and with the modern clips, and 38 pairs of Jedi Academy are open now. The section "What is still open" of the plan names them and the next steps. The exceptions with a reason written by hand stand in `crates/motion_audit/src/looked.tsv`.
+The work on motion is finished, and its code is frozen since 29 December 2026. The bodies and the measuring tool are frozen too. All 7,826 pairs of a clip and a body were measured with the final code on that day. 6,100 pass every limit, 1,726 are listed with a reason, and none is open.
 
-These small faults remain:
+The owner decided that the remaining faults are listed and not repaired. The section "Remaining faults" of `docs/BODY-MOTION-PLAN.md` names each fault that can be seen, with its value and its reason. The most visible one is in the cutscene clip `m45ad_c01_char01/cut004w` of KOTOR 1. There the man's right arm swings across his back and partly through it.
 
-- In some pairs a hilt that the clip turns passes through the left hand for one to four frames.
-- In a few clips of Malak and Nihilus the left hand arrives at the hilt two or three frames late.
-- In the cutscene clip `m45ad_c01_char02/cut005w` of KOTOR 1 the woman's arm goes 3.4 cm into the body, which is 0.4 cm past the limit.
-- When the man holds his hands behind his back, his upper arm lies up to 6.7 cm deeper in the wide muscle of the back than in the clip. It looks like an ordinary fold of skin.
-- On the heaviest woman the edge of the briefs looks ragged in the fold of the hip for a moment. That happens in `BOTH_WALL_RUN_RIGHT` and in the converted clip `ue_roll`.
+The owner approved the changed tests, the buttocks and the knees on 29 December 2026. The owner may want the buttocks a little larger later.
 
 ## State of the tests
 
-The last full run of `approved` with the feature `rig` and the installed games was on 28 December 2026 with the repaired code, before it was put on the newest shared branch. 289 tests passed and 8 failed. The five heavy tests of the network and the simulation were left out (`dialogue_coop`, `duel_rules`, `net_core`, `net_codec` and `session_64p_battle`). GitHub never runs the tests that need the installed games.
+The last full run of `approved` with the feature `rig` and the installed games was on 29 December 2026 at 05:42, a few hours before the code was frozen. 290 tests passed and 7 failed. The five heavy tests of the network and the simulation were left out (`dialogue_coop`, `duel_rules`, `net_core`, `net_codec` and `session_64p_battle`). GitHub never runs the tests that need the installed games. With the frozen code `foot_planting`, `firing_motion` and `saber_styles` were run again, and all three passed.
 
-- Six of the eight failed before the work on motion too: `mod_precedence`, `kotor2_feats_in_kotor1`, `kotor2_powers_in_kotor1`, `sith_bleed`, `weather_in_scenes` and `script_room_clips`.
+- Six of the seven failed before the work on motion too: `mod_precedence`, `kotor2_feats_in_kotor1`, `kotor2_powers_in_kotor1`, `sith_bleed`, `weather_in_scenes` and `script_room_clips`.
 - `sound_device_switches` waited longer than its 3 seconds for a sound device while other programs used the whole processor.
-- `background_shaders_after_stuck` stopped because the renderer's resource `Ahead` did not exist. Nobody has checked yet whether the newest shared branch repairs that.
 
 Before the work on motion, 270 tests passed and 10 failed. The failing ones were `foot_planting`, `mod_precedence`, `kotor2_feats_in_kotor1`, `kotor2_powers_in_kotor1`, `firing_motion`, `saber_styles`, `sith_bleed`, `weather_in_scenes`, `script_room_clips` and `duel_rules`.
 
-Three of them concern movement: `foot_planting`, `firing_motion` and `saber_styles`. All three pass since 25 December 2026 with an installed KOTOR 1 that has no mods in its `Override` folder. They passed again in the run of 28 December 2026. Several checks were changed for that.
+Three of them concern movement: `foot_planting`, `firing_motion` and `saber_styles`. All three pass since 25 December 2026 with an installed KOTOR 1 that has no mods in its `Override` folder. Several checks were changed for that, and the owner approved the changes on 29 December 2026.
 
 - In `saber_styles` the check of the stance set now switches the Advanced rules on first, because the stances of a style play only under those rules.
 - In `firing_motion` the checks `each_gun_raised_on_carth` and `each_gun_raised_on_a_woman` now skip a gun whose model the installed game does not have.
