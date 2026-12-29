@@ -33,8 +33,8 @@
 //! longest for their time go first, so these crafts lose detail before anything else does. After
 //! `MOST_SENDS` a craft goes even when there is no room.
 //!
-//! The client keeps the last place that it knows of each craft and how fast it was there
-//! (`Tracks`). From this it works out where the craft is at each snapshot.
+//! The client keeps the last place that it knows of each craft, how fast it was there, and how its
+//! speed changed (`Tracks`). From this it works out where the craft is at each snapshot.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -451,6 +451,9 @@ pub fn read(bytes: &[u8]) -> Result<Places, WireError> {
 const MOST_AHEAD_MS: i64 = 1_500;
 /// Two places that are closer in time do not tell how fast a craft is, because each is rounded.
 const LEAST_APART_MS: u64 = 40;
+/// A craft goes on to change its speed for so many times the time between its last two places. With
+/// 2 this covers one lost place.
+const PUSH_TIMES: i64 = 2;
 
 const NO_CRAFT: WireError = WireError::Invalid {
     what: "place of no craft",
@@ -473,9 +476,47 @@ struct Track {
     body: RigidState,
     /// The engines, when the place is a rounded one.
     engines: Option<(u8, bool)>,
+    /// How its speed changed until then, in m/s each second, and for how many milliseconds it goes
+    /// on to do so.
+    push: [f64; 3],
+    push_ms: i64,
+    from: Earlier,
+}
+
+/// The place from which the next one of a craft tells how fast it is.
+#[derive(Debug, Clone, Copy)]
+struct Earlier {
+    time_ms: u64,
+    body: RigidState,
+    /// A speed that the craft had, and how many seconds before `time_ms` that was. There is none
+    /// when the client does not know it.
+    speed: Option<([f64; 3], f64)>,
 }
 
 impl Track {
+    /// A craft with the body `body` at `time_ms`, of which nothing else is known.
+    fn new(time_ms: u64, body: RigidState) -> Track {
+        Track {
+            time_ms,
+            body,
+            engines: None,
+            push: [0.0; 3],
+            push_ms: 0,
+            from: Earlier {
+                time_ms,
+                body,
+                speed: None,
+            },
+        }
+    }
+
+    /// The same, when `body` is the one that the craft had at `time_ms`, with its speed.
+    fn exact(time_ms: u64, body: RigidState) -> Track {
+        let mut track = Track::new(time_ms, body);
+        track.from.speed = Some((body.vel.map(f64::from), 0.0));
+        track
+    }
+
     /// Where the craft is at `time_ms`.
     fn at(&self, time_ms: u64) -> RigidState {
         let ahead = i64::try_from(time_ms).unwrap_or(0) - i64::try_from(self.time_ms).unwrap_or(0);
@@ -483,41 +524,55 @@ impl Track {
         if ahead == 0 {
             return self.body;
         }
-        let seconds = ahead.clamp(-MOST_AHEAD_MS, MOST_AHEAD_MS) as f64 / 1_000.0;
+        let seconds = |ms: i64| ahead.clamp(-ms, ms) as f64 / 1_000.0;
+        let (flown, pushed) = (seconds(MOST_AHEAD_MS), seconds(self.push_ms));
         let RigidState {
             pos,
             rot,
             vel,
             spin,
         } = self.body;
-        let way = vel.map(|speed| f64::from(speed) * seconds);
+        let vel = vel.map(f64::from);
+        let way = std::array::from_fn(|axis| {
+            vel[axis] * flown + self.push[axis] * pushed * (flown - 0.5 * pushed)
+        });
         RigidState {
             pos: pos.past(way).unwrap_or(pos),
-            rot: rot.turned(spin.map(f64::from), seconds),
-            vel,
+            rot: rot.turned(spin.map(f64::from), flown),
+            vel: std::array::from_fn(|axis| (vel[axis] + self.push[axis] * pushed) as f32),
             spin,
         }
     }
 
-    /// The craft at a rounded place, with the speed that leads there from this one.
+    /// The craft at a rounded place, with the speed that leads there from the earlier one.
     fn next(&self, time_ms: u64, body: RigidState, engines: (u8, bool)) -> Track {
-        let apart = time_ms.saturating_sub(self.time_ms);
-        let mut body = RigidState {
-            vel: self.body.vel,
-            spin: self.body.spin,
-            ..body
-        };
-        if (LEAST_APART_MS..=MOST_AHEAD_MS as u64).contains(&apart) {
+        let RigidState { vel, spin, .. } = self.at(time_ms);
+        let body = RigidState { vel, spin, ..body };
+        let from = &self.from;
+        let apart = time_ms.saturating_sub(from.time_ms);
+        let mut next = Track::new(time_ms, body);
+        next.engines = Some(engines);
+        if apart < LEAST_APART_MS {
+            let since = i64::try_from(time_ms.saturating_sub(self.time_ms)).unwrap_or(i64::MAX);
+            next.push = self.push;
+            next.push_ms = self.push_ms.saturating_sub(since).max(0);
+            next.from = self.from;
+        } else if apart <= MOST_AHEAD_MS as u64 {
             let seconds = apart as f64 / 1_000.0;
-            let way = body.pos.minus(self.body.pos);
-            body.vel = way.map(|metres| (f64::from(metres) / seconds) as f32);
-            body.spin = turn_between(self.body.rot, body.rot).map(|turn| (turn / seconds) as f32);
+            // The craft had about this speed in the middle between the two places.
+            let speed = (body.pos.minus(from.body.pos)).map(|way| f64::from(way) / seconds);
+            if let Some((before, ago)) = from.speed {
+                let since = 0.5 * seconds + ago;
+                next.push = std::array::from_fn(|axis| (speed[axis] - before[axis]) / since);
+                next.push_ms = PUSH_TIMES * apart as i64;
+            }
+            next.body.vel =
+                std::array::from_fn(|axis| (speed[axis] + next.push[axis] * 0.5 * seconds) as f32);
+            next.body.spin =
+                turn_between(from.body.rot, body.rot).map(|turn| (turn / seconds) as f32);
+            next.from.speed = Some((speed, 0.5 * seconds));
         }
-        Track {
-            time_ms,
-            body,
-            engines: Some(engines),
-        }
+        next
     }
 }
 
@@ -534,13 +589,7 @@ fn turn_between(from: DetQuat, to: DetQuat) -> [f64; 3] {
 impl Tracks {
     /// The crafts as `snapshot` has them, of which the client knows all bodies.
     pub fn of(snapshot: &Snapshot, moved_steps: [i32; 3]) -> Tracks {
-        let track = |craft: &CraftState| {
-            Some(Track {
-                time_ms: snapshot.time_ms,
-                body: craft.body?.body,
-                engines: None,
-            })
-        };
+        let track = |craft: &CraftState| Some(Track::exact(snapshot.time_ms, craft.body?.body));
         Tracks {
             tick: snapshot.tick,
             moved_steps,
@@ -586,11 +635,7 @@ impl Tracks {
                 }
                 continue;
             };
-            let exact = Track {
-                time_ms,
-                body,
-                engines: None,
-            };
+            let exact = Track::exact(time_ms, body);
             let kept = had.filter(|&had| old_rows[had].hot == rows[at].hot);
             let before = (self.known.get(id)).filter(|_| same_frame);
             let track = match (place, kept, before) {
@@ -600,14 +645,20 @@ impl Tracks {
                         rot: place.rot,
                         ..body
                     };
-                    (before.unwrap_or(&exact)).next(time_ms, there, (place.lever, place.boosts))
+                    let engines = (place.lever, place.boosts);
+                    match before {
+                        Some(before) => before.next(time_ms, there, engines),
+                        None => Track {
+                            engines: Some(engines),
+                            ..Track::new(time_ms, there)
+                        },
+                    }
                 }
                 (None, Some(_), Some(before)) => *before,
                 // What the client knew before the first snapshot of this form.
-                (None, Some(_), None) => Track {
-                    time_ms: base.map_or(time_ms, |base| base.snapshot.time_ms),
-                    ..exact
-                },
+                (None, Some(_), None) => {
+                    Track::new(base.map_or(time_ms, |base| base.snapshot.time_ms), body)
+                }
                 (None, None, _) => exact,
             };
             let there = track.at(time_ms);

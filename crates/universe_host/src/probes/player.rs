@@ -309,7 +309,7 @@ impl Player {
     fn compare(&mut self, past: &BTreeMap<CellId, World>) {
         for made in self.client.take_cell_audit() {
             let rebuilt = self.client.cell_snapshot(made.cell, made.tick);
-            self.seen.look(made.cell, rebuilt, past, None);
+            (self.seen).look(self.client.seat(), made.cell, rebuilt, past, None);
             if let Some((rebuilt, seat)) = rebuilt.zip(self.client.seat()) {
                 self.corrections.look_around(rebuilt, seat);
             }

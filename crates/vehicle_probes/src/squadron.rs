@@ -75,14 +75,17 @@ struct Seen {
     tick: u64,
     at: [f64; 3],
     vel: [f64; 3],
+    /// Whether the player's computer has the ship as the host has it, and not a rounded place.
+    is_exact: bool,
 }
 
-fn seen(frame: &CellFrame, craft: &CraftBody, tick: u64) -> Seen {
+fn seen(frame: &CellFrame, craft: &CraftBody, tick: u64, is_exact: bool) -> Seen {
     let at = frame.rot.turn(craft.body.pos.metres());
     Seen {
         tick,
         at: std::array::from_fn(|axis| at[axis] + frame.origin_mm[axis] as f64 / 1_000.0),
         vel: frame.rot.turn(craft.body.vel.map(f64::from)),
+        is_exact,
     }
 }
 
@@ -94,6 +97,11 @@ struct Watched {
     /// The most that a ship was beside the place where its velocity had taken it
     /// since the snapshot before, in metres.
     jump_m: f64,
+    /// The same of the ships that a player only sees: the most, the sum, and how many times.
+    /// Each new place corrects where the player's computer has such a ship.
+    seen_jump_m: f64,
+    seen_jumps_m: f64,
+    seen_jumps: u32,
     /// The longest time for which a player got nothing new of the own ship, in
     /// ticks.
     gap: u64,
@@ -138,7 +146,7 @@ impl Squadron {
         let from = (ships.iter())
             .map(|ship| {
                 let craft = drive.universe.craft(*ship).and_then(|craft| craft.body);
-                Ok(seen(&frame, &craft.ok_or("a ship has no body")?, 0).at)
+                Ok(seen(&frame, &craft.ok_or("a ship has no body")?, 0, true).at)
             })
             .collect::<Result<_, String>>()?;
         let levels = [(SPACE, space)].into();
@@ -161,19 +169,21 @@ impl Squadron {
         })
     }
 
-    /// The cells that the players' computers have, each with its newest snapshot.
-    fn has(&self, player: u8) -> Vec<(CellFrame, Arc<Snapshot>)> {
+    /// The cells that the players' computers have, each with its newest snapshot. The first one is
+    /// what the player is shown, and the second one is what the host sent.
+    fn has(&self, player: u8) -> Vec<(CellFrame, [Arc<Snapshot>; 2])> {
         let client = &self.rig.guests[usize::from(player)].client;
         if !client.switched {
             let newest = client.newest_classic().cloned();
             return newest
-                .map(|snapshot| (CellFrame::root(SPACE), Arc::new(snapshot)))
+                .map(Arc::new)
+                .map(|snapshot| (CellFrame::root(SPACE), [snapshot.clone(), snapshot]))
                 .into_iter()
                 .collect();
         }
         (client.cells.cells.values())
             .filter_map(|cell| cell.ring.newest())
-            .map(|made| (made.frame, made.shown.clone()))
+            .map(|made| (made.frame, [&made.shown, &made.snapshot].map(Arc::clone)))
             .collect()
     }
 
@@ -181,10 +191,10 @@ impl Squadron {
     /// snapshot counts.
     fn sees(&self, player: u8) -> BTreeMap<SimId, (Seen, CraftBody)> {
         let mut all: BTreeMap<SimId, (Seen, CraftBody)> = BTreeMap::new();
-        for (frame, snapshot) in self.has(player) {
-            for (id, craft) in &snapshot.crafts {
+        for (frame, [snapshot, sent]) in self.has(player) {
+            for ((id, craft), (_, sent)) in snapshot.crafts.iter().zip(&sent.crafts) {
                 let Some(body) = craft.body else { continue };
-                let new = seen(&frame, &body, snapshot.tick);
+                let new = seen(&frame, &body, snapshot.tick, craft.body == sent.body);
                 if all.get(id).is_none_or(|(old, _)| old.tick < new.tick) {
                     all.insert(*id, (new, body));
                 }
@@ -250,7 +260,14 @@ impl Squadron {
                         (new.at[axis] - old.at[axis] - flown).powi(2)
                     };
                     let jump = (0..3).map(beside).sum::<f64>().sqrt();
-                    self.watched.jump_m = self.watched.jump_m.max(jump);
+                    let watched = &mut self.watched;
+                    if old.is_exact && new.is_exact {
+                        watched.jump_m = watched.jump_m.max(jump);
+                    } else {
+                        watched.seen_jump_m = watched.seen_jump_m.max(jump);
+                        watched.seen_jumps_m += jump;
+                        watched.seen_jumps += 1;
+                    }
                 }
             }
             let Some(last) = self.watched.last.get(&(seat, own)) else {
@@ -379,9 +396,13 @@ fn plays() -> Result<String, String> {
         "{} changes of cell, {} of them before the player's computer had the cell",
         watched.changes, watched.too_early
     ));
+    let seen_jump_m = watched.seen_jumps_m / f64::from(watched.seen_jumps.max(1));
     said.push(format!(
-        "no ship was more than {:.1} mm beside its way on a screen. The own ship was at most {} ms old, and {} ms after a change",
+        "no exact ship was more than {:.1} mm beside its way on a screen. A ship that the player only sees was {:.1} mm beside it on average and {:.2} m at most, in {} snapshots. The own ship was at most {} ms old, and {} ms after a change",
         watched.jump_m * 1_000.0,
+        seen_jump_m * 1_000.0,
+        watched.seen_jump_m,
+        watched.seen_jumps,
         watched.gap * 8,
         watched.gap_after * 8
     ));
@@ -394,6 +415,8 @@ fn plays() -> Result<String, String> {
     let is_space = |cell: &&CellId| !host.rooms().contains_key(cell);
     let runs = host.active().iter().filter(is_space).count();
     let fine = watched.jump_m < 0.05
+        && seen_jump_m < 0.05
+        && watched.seen_jump_m < 10.0
         && watched.too_early == 0
         && watched.changes >= 11
         && watched.gap_after <= watched.gap
