@@ -260,7 +260,7 @@ pub(crate) fn stuck(
     anims: &AnimTable,
     rules: &rules::RuleBook,
 ) -> bool {
-    let mut ps = ps.clone();
+    let mut ps = *ps;
     let command = Command::default();
     let step = Move::new(&mut ps, &command, 1, 0, (collision, anims), None, rules);
     step.probe_below().all_solid && step.room_nearby().is_none() && step.free_spot().is_none()
