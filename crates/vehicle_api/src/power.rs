@@ -127,6 +127,9 @@ pub enum Effect {
     ShieldOvercharge,
     /// Missiles that follow the craft can lose it, and no new one gets locked on it.
     Chaff,
+    /// The craft jams the seekers around it. Missiles that follow a craft of its side can lose it,
+    /// and the enemies in reach can lock no missile.
+    Ecm,
     /// The sensors of others find the craft only from close by.
     SensorCloak,
     /// The craft pulls another one to its dock port and holds it there.
@@ -139,10 +142,11 @@ pub enum Effect {
 }
 
 /// The effects by their names in a record.
-const EFFECTS: [(&str, Effect); 7] = [
+const EFFECTS: [(&str, Effect); 8] = [
     ("afterburner_burst", Effect::AfterburnerBurst),
     ("shield_overcharge", Effect::ShieldOvercharge),
     ("chaff", Effect::Chaff),
+    ("ecm", Effect::Ecm),
     ("sensor_cloak", Effect::SensorCloak),
     ("tractor_beam", Effect::TractorBeam),
     ("tow_line", Effect::TowLine),
@@ -175,6 +179,8 @@ pub struct ActiveDef {
     pub beam: Option<Beam>,
     /// What a tow line can do. Other effects have none.
     pub line: Option<TowLine>,
+    /// How far a jammer reaches, in metres. Other effects have none.
+    pub jam_m: Option<u16>,
 }
 
 /// What a tractor beam can do.
@@ -241,8 +247,9 @@ impl ActiveDef {
         }
         let is_line = effect.1 == Effect::TowLine;
         let pulls = is_line || effect.1 == Effect::TractorBeam;
+        let jams = effect.1 == Effect::Ecm;
         let numbers = [
-            ("reach_m", record.reach_m.map(u32::from), pulls),
+            ("reach_m", record.reach_m.map(u32::from), pulls || jams),
             ("pull_m_s", record.pull_m_s.map(u32::from), pulls),
             ("length_m", record.length_m.map(u32::from), is_line),
             ("strength_kn", record.strength_kn, is_line),
@@ -250,8 +257,12 @@ impl ActiveDef {
         for (field, value, has) in numbers {
             let says = match value {
                 None | Some(0) if has && is_line => "a tow line needs a number above 0 here",
+                None | Some(0) if has && jams => "a jammer needs a number above 0 here",
                 None | Some(0) if has => "a tractor beam needs a number above 0 here",
                 Some(_) if !has && pulls => "only the effect `tow_line` has this number",
+                Some(_) if !has && field == "reach_m" => {
+                    "only the effects `tractor_beam`, `tow_line` and `ecm` have this number"
+                }
                 Some(_) if !has => {
                     "only the effects `tractor_beam` and `tow_line` have this number"
                 }
@@ -271,6 +282,7 @@ impl ActiveDef {
                     length_m,
                     strength_kn,
                 }),
+            jam_m: record.reach_m.filter(|_| jams),
             effect: effect.1,
             button: slot.1,
             duration_ms: record.duration_ms as u16,
@@ -500,6 +512,13 @@ impl VehicleCatalog {
     /// destroyed has ended.
     pub fn beam(&self, systems: &CraftSystems) -> Option<Beam> {
         self.lasting(systems).find_map(|active| active.beam)
+    }
+
+    /// How far the jammers reach that a craft with these parts has switched on, in metres.
+    pub fn jams(&self, systems: &CraftSystems) -> Option<u16> {
+        self.lasting(systems)
+            .filter_map(|active| active.jam_m)
+            .max()
     }
 
     /// The tow line of a craft with these parts, if it has one that is whole enough and switched

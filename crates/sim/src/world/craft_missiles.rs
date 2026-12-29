@@ -50,8 +50,13 @@ pub(super) type Locking<'w, 's> = Query<
     ),
 >;
 
-/// What `shot` is when it comes out of a launcher.
-pub(super) fn launched(shot: &CraftShot, target: Option<SimId>) -> (CraftBody, CraftMissile) {
+/// What `shot` is when it comes out of a launcher. `part` is the hardpoint of `target` that it
+/// flies to.
+pub(super) fn launched(
+    shot: &CraftShot,
+    target: Option<SimId>,
+    part: Option<InternId>,
+) -> (CraftBody, CraftMissile) {
     let body = RigidState {
         vel: shot.vel,
         ..RigidState::at(shot.from, vehicle_api::along(shot.vel))
@@ -61,6 +66,7 @@ pub(super) fn launched(shot: &CraftShot, target: Option<SimId>) -> (CraftBody, C
         gun: shot.gun,
         gunner: shot.gunner,
         target,
+        part: part.filter(|_| target.is_some()),
         start_ms: shot.start_ms,
     };
     (CraftBody::new(shot.kind, InternId::NONE, body), missile)
@@ -79,13 +85,18 @@ pub(super) fn fly(
     if missiles.is_empty() {
         return hits;
     }
-    let mut bodies: Vec<(SimId, RigidState)> = (crafts.iter())
-        .map(|(id, craft, ..)| (id.0, craft.body))
+    let mut bodies: Vec<(SimId, InternId, RigidState)> = (crafts.iter())
+        .map(|(id, craft, ..)| (id.0, craft.class, craft.body))
         .collect();
-    bodies.sort_unstable_by_key(|(id, _)| *id);
-    let find = |id: SimId| {
-        let at = bodies.binary_search_by_key(&id, |(id, _)| *id).ok()?;
-        Some(bodies[at].1)
+    bodies.sort_unstable_by_key(|(id, ..)| *id);
+    // The craft that a missile follows, at the part that it flies to.
+    let find = |id: SimId, part: Option<InternId>| {
+        let at = bodies.binary_search_by_key(&id, |(id, ..)| *id).ok()?;
+        let (_, class, body) = &bodies[at];
+        match part.and_then(|_| catalog.vehicle(*class)) {
+            Some(vehicle) => Some(vehicle.aimed_at(body, part)),
+            None => Some(*body),
+        }
     };
     let mut flying: Vec<_> = missiles.iter_mut().collect();
     flying.sort_unstable_by_key(|(_, id, ..)| id.0);
@@ -101,7 +112,7 @@ pub(super) fn fly(
             let steers = guidance.filter(|own| age_ms > u64::from(own.straight_ms));
             if let (Some(guided), Some(guidance)) = (guided, steers) {
                 // A target that is gone never comes back.
-                missile.target = missile.target.filter(|target| find(*target).is_some());
+                missile.target = (missile.target).filter(|target| find(*target, None).is_some());
                 match guided {
                     Guided::Toward(way) => {
                         craft.body.vel = guidance.turned(craft.body.vel, way, clock.msec);
@@ -111,7 +122,7 @@ pub(super) fn fly(
                 }
             } else if let (Some(target), Some(guidance)) = (missile.target, steers) {
                 let own = craft.body;
-                let vel = find(target).and_then(|target| {
+                let vel = find(target, missile.part).and_then(|target| {
                     let to = target.pos.minus(own.pos);
                     guidance.steered(own.vel, (to, target.vel), clock.msec)
                 });
@@ -154,11 +165,11 @@ pub(super) fn fly(
 
 /// What the functions of mods say about the missiles `flying`, in their order. A missile that the
 /// engine steers, or that still flies straight out of its launcher, has no answer. `find` gives
-/// the body of a craft.
+/// the body of a craft, at one of its hardpoints.
 fn guided<'a>(
     (clock, catalog): (&Clock, &VehicleCatalog),
     flying: impl Iterator<Item = (SimId, &'a CraftBody, &'a CraftMissile)>,
-    find: impl Fn(SimId) -> Option<RigidState>,
+    find: impl Fn(SimId, Option<InternId>) -> Option<RigidState>,
 ) -> Vec<Option<Guided>> {
     if !catalog.has_guides() {
         return Vec::new();
@@ -182,7 +193,7 @@ fn guided<'a>(
         let own = craft.body;
         let target = missile
             .target
-            .and_then(|target| Some((target, find(target)?)));
+            .and_then(|target| Some((target, find(target, missile.part)?)));
         let (_, places, rows) = of_guides
             .entry(guide.id())
             .or_insert_with(|| (guide, Vec::new(), Vec::new()));
@@ -273,6 +284,9 @@ pub(super) fn lock<'f>(
             });
             let (lock, lock_ms) = taken.unwrap_or((None, 0));
             if (lock, lock_ms) != (seat.lock, seat.lock_ms) {
+                if lock != seat.lock {
+                    seats.0[nth].part = None;
+                }
                 (seats.0[nth].lock, seats.0[nth].lock_ms) = (lock, lock_ms);
             }
         }

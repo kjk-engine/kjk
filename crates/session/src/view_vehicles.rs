@@ -161,6 +161,28 @@ pub fn lock_of(
     ))
 }
 
+/// Whether the jammer of an enemy reaches the craft `own`, so that no seat of it can lock a
+/// missile. `who` is the player's character.
+pub fn is_jammed((snapshot, level): (&Snapshot, &Level), own: SimId, who: Option<SimId>) -> bool {
+    let place = |craft: &CraftState| Some(craft.body.as_ref()?.body.pos);
+    let Some(own_at) = craft(snapshot, own).and_then(place) else {
+        return false;
+    };
+    (snapshot.crafts.iter())
+        .filter(|(id, _)| *id != own)
+        .any(|(id, craft)| {
+            let reaches = || {
+                let vehicle = level.vehicles().vehicle(craft.body.as_ref()?.class)?;
+                let systems = craft.systems.as_ref()?;
+                let jam_m = level.vehicles().jams(systems).map(f32::from)?;
+                let way = place(craft)?.minus(own_at);
+                let is_near = sim_core::math::dot(way, way) <= jam_m * jam_m;
+                (is_near && !vehicle.is_disabled(Some(systems))).then_some(())
+            };
+            reaches().is_some() && is_enemy((snapshot, level), (*id, craft), who)
+        })
+}
+
 /// Where a vehicle is drawn in this frame. The simulation has fewer steps than there are frames.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {

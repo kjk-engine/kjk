@@ -305,7 +305,7 @@ fn part_place(
     }
     Some(PartPlaceView {
         id: place.id.0,
-        name: place_name(around, vehicle, place),
+        name: words(&place_name(vehicle, place, around.resolver)),
         part: part.map_or_else(Vec::new, name),
         condition: own.map_or(0, |own| (own.integrity / 10) as u8),
         changes: (own.zip(part)).map_or_else(Vec::new, |(own, part)| changes(part, own.instance)),
@@ -316,18 +316,20 @@ fn part_place(
 
 /// What the record calls a hardpoint. A place on a part comes after the hardpoint of this part, as
 /// in "Top turret, left".
-fn place_name(around: &Around<'_>, vehicle: &VehicleDef, place: &HardpointDef) -> Vec<u8> {
-    let name = place.record.name.as_ref();
+pub fn place_name(
+    vehicle: &VehicleDef,
+    place: &HardpointDef,
+    resolver: Option<&Resolver>,
+) -> String {
+    let own = (place.record.name.as_ref()).and_then(|name| text_of(name, resolver));
     let Some(on) = &place.on else {
-        return around.place(name, &place.name);
+        return own.unwrap_or_else(|| sentence(&place.name.replace('_', " ")));
     };
     let mut hardpoints = vehicle.hardpoints.iter();
     let below = hardpoints.find(|below| below.id == on.hardpoint);
-    let mut whole = below.map_or_else(Vec::new, |below| place_name(around, vehicle, below));
-    let own = name.and_then(|name| text_of(name, around.resolver));
+    let below = below.map_or_else(String::new, |below| place_name(vehicle, below, resolver));
     let own = own.unwrap_or_else(|| on.own.replace('_', " "));
-    whole.extend(words(&format!(", {own}")));
-    whole
+    format!("{below}, {own}")
 }
 
 /// What the player reads for a number of a vehicle that a part changes.

@@ -596,6 +596,7 @@ fn chaff() -> Result<String, String> {
                 gun: 0,
                 gunner: None,
                 target: Some(target),
+                part: None,
                 start_ms,
             }),
             ..CraftState::default()

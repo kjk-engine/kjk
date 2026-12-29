@@ -8,9 +8,9 @@
 use std::collections::BTreeSet;
 
 use record_types::{CatalogError, FieldError, join, listed};
-use sim_core::InternId;
 use sim_core::math::{Vec3, fmax, sub};
-use sim_world::craft::CraftSystems;
+use sim_core::{CraftPos, InternId};
+use sim_world::craft::{CraftSystems, RigidState};
 
 use crate::catalog::{HardpointDef, POD, PartDef, VehicleCatalog, VehicleDef, size, turned};
 use crate::docking::{BREACH, DOCK, RAMP};
@@ -200,6 +200,35 @@ impl VehicleDef {
             (place.id == id || place.on.as_ref().is_some_and(is_named))
                 && self.has_place(systems, place)
         })
+    }
+
+    /// The hardpoints that somebody can aim at on a craft with these parts. A shot can hit each
+    /// of them on its own, and the part in it is not destroyed yet.
+    pub fn aims<'s>(&'s self, systems: &'s CraftSystems) -> impl Iterator<Item = &'s HardpointDef> {
+        self.targets.iter().filter_map(|(nth, _)| {
+            let place = &self.hardpoints[*nth];
+            let fitted = systems
+                .parts
+                .iter()
+                .find(|part| part.hardpoint == place.id)?;
+            (fitted.integrity > 0).then_some(place)
+        })
+    }
+
+    /// Where the hardpoint `part` of a craft at `body` is, and how it moves. Without one it is the
+    /// middle of the craft.
+    pub fn aimed_at(&self, body: &RigidState, part: Option<InternId>) -> RigidState {
+        let place = part.and_then(|part| self.hardpoints.iter().find(|place| place.id == part));
+        let at = place.map(|place| place.record.at);
+        let pos = at.and_then(|at| CraftPos::from_metres(body.point(at)));
+        match at.zip(pos) {
+            Some((at, pos)) => RigidState {
+                pos,
+                vel: body.velocity_at(at),
+                ..*body
+            },
+            None => *body,
+        }
     }
 
     /// The hardpoint with this name in a vehicle with `parts`.

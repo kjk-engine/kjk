@@ -117,10 +117,11 @@ pub(super) fn seat_actions(
             Action::EnterSeat { .. } | Action::MakeCharacter(_) | Action::BringCharacter(_) => {
                 continue;
             }
-            // The orders for a squad and for a helm are `world::craft_pilots`'.
+            // The orders for a squad, for a helm and for what missiles fly to are
+            // `world::craft_pilots`'.
             Action::OrderWing(_)
             | Action::OrderHelm(_)
-            | Action::OrderCraft(CraftOrder::Ship { .. }) => continue,
+            | Action::OrderCraft(CraftOrder::Ship { .. } | CraftOrder::Aim { .. }) => continue,
             // Companions take their seats in `world::craft_seats`.
             Action::OrderCraft(CraftOrder::Crew { .. }) => continue,
             // The workshops are `world::craft_repairs`'.

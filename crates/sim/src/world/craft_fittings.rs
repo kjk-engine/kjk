@@ -38,6 +38,8 @@ pub(super) struct Fitting {
     pub senses: Senses,
     /// Its chaff still hides it from missiles.
     pub has_chaff: bool,
+    /// How far its jammer reaches now, in metres.
+    pub jam_m: Option<u16>,
     /// How much of its hull is left, from 0 to 1.
     pub hull_share: f32,
     /// What the guns of the pilot's seat can do together.
@@ -63,6 +65,7 @@ impl Fitting {
             is_disabled,
             senses: catalog.senses(vehicle, own, rules),
             has_chaff: systems.is_some_and(|systems| catalog.has_effect(systems, Effect::Chaff)),
+            jam_m: (systems.filter(|_| !is_disabled)).and_then(|systems| catalog.jams(systems)),
             hull_share: match (systems, vehicle.record.hull_points) {
                 (Some(systems), points) if points > 0 => systems.hull as f32 / points as f32,
                 _ => 1.0,

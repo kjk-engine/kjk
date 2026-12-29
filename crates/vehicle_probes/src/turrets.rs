@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use collision::{BoxWorld, Solid};
 use record::parse_record_toml;
+use sim::action::{Action, CraftOrder};
 use sim::moves::view_angles;
+use sim::notice::Notice;
 use sim::probe::{Checks, check};
 use sim::{
     Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, WorldConfig,
@@ -32,6 +34,17 @@ use crate::{
 pub(crate) const FREIGHTER: &str = "kjk.vehicles:vehicle/freighter";
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
 const GUNSHIP: &str = "kjk.vehicles:loadout/freighter_gunship";
+const FRIGATE: &str = "kjk.vehicles:vehicle/frigate";
+
+/// A freighter whose pilot fires missiles.
+const LAUNCHING: &str = r#"
+schema = 1
+
+[[records]]
+record = "kjk.vehicles:vehicle/freighter"
+[records.fields.loadout]
+gun_front = "kjk.vehicles:part/missile_launcher"
+"#;
 
 /// The seats of the freighter, and the places of its guns in the list of its parts.
 const PILOT: u8 = 0;
@@ -214,6 +227,59 @@ fn crew_defends() -> Result<String, String> {
         format!(
             "the enemy was out of action after {:.0} s. {} of {shots} shots hit, {} from the top turret and {} from the bottom one. The ship has {own} points left",
             did.seconds, did.hits, did.fired[0], did.fired[1]
+        ),
+    )
+}
+
+/// The gunners of the crew fire at the part of the enemy that the pilot aims at.
+fn crew_aims_at_a_part() -> Result<String, String> {
+    let own = [(
+        "probe.turrets".to_string(),
+        parse_record_toml(LAUNCHING, "probe.rec.toml")?,
+    )];
+    let records = vehicle_builtin::records()?.with(&own)?;
+    let drive = Drive::on_foot(BoxWorld::new(), checked(&records)?, true)?;
+    let mut fight = aboard_of(drive, PILOT, 0.0)?;
+    let middle = fight.middle()?;
+    // The enemy shows its side, does not move and does not fire. A gunner fires at what is less than
+    // 768 m away.
+    let at = [middle[0] + 600.0, middle[1], middle[2] + 100.0];
+    let foe = put_as(&mut fight.drive, FRIGATE, at, (90.0, [0.0; 3]), |craft| {
+        let pilot = CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1);
+        craft.pilot = Some(pilot);
+        let parts = craft.systems.iter_mut().flat_map(|own| &mut own.parts);
+        parts.for_each(|part| part.on = false);
+    })?;
+    // How far the top turret points away from the middle of the enemy and from its engine.
+    let engine = InternId::of("engine_left");
+    let off = |fight: &mut Fight| -> Result<[f32; 2], String> {
+        let own = fight.drive.body()?.body;
+        let points = aim(fight, TOP)?;
+        let there = fight.drive.universe.craft(foe).and_then(|craft| craft.body);
+        let there = there.ok_or("the enemy is gone")?.body;
+        let frigate = fight.drive.catalog().vehicle(InternId::of(FRIGATE));
+        let frigate = frigate.ok_or("no frigate")?;
+        Ok([None, Some(engine)].map(|part| {
+            let way = frigate.aimed_at(&there, part).pos.minus(own.pos);
+            let way = scale(way, 1.0 / length(way));
+            apart(own.rot.inverse().turn_f32(way), points)
+        }))
+    };
+    fight.wait(4.0);
+    let before = off(&mut fight)?;
+    fight.drive.notices();
+    let order = Action::OrderCraft(CraftOrder::Aim {
+        hardpoint: Some(engine),
+    });
+    fight.drive.step(Command::default(), Some(order));
+    let is_taken = !fight.drive.notices().contains(&Notice::CannotUse);
+    fight.wait(2.0);
+    let after = off(&mut fight)?;
+    check(
+        is_taken && before[0] < 1.5 && before[1] > 3.0 && after[0] > 3.0 && after[1] < 1.5,
+        format!(
+            "the top turret points {:.1} degrees away from the middle of the enemy and {:.1} from its engine. After the order it is {:.1} and {:.1}, and the order was taken: {is_taken}",
+            before[0], before[1], after[0], after[1]
         ),
     )
 }
@@ -619,6 +685,10 @@ pub fn probes() -> Checks {
         ("a turret stays in its arc", stays_in_arc()),
         ("a turret has places for two guns", guns_on_a_turret()),
         ("the crew fires the turrets", crew_defends()),
+        (
+            "the crew fires at the part that the pilot aims at",
+            crew_aims_at_a_part(),
+        ),
         ("a player has a turret alone", player_keeps_turret()),
         ("the ship's own pilot takes over", takes_over()),
         (

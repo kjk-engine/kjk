@@ -40,6 +40,9 @@
 //! A mod can have keys of its own for a seat ([`reaches`]). In every seat
 //! [`crate::vehicle_screen::SCREEN_KEY`] opens the screen for the vehicle.
 //!
+//! The missiles of a seat fly to the middle of the ship that they are locked on. [`AIM_KEY`]
+//! picks a part of that ship for them, and each further press the next part.
+//!
 //! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`]. The keys
 //! of [`HELM_KEYS`] order the ship itself to fly on, or to keep a side to another ship.
 //! While it does so the mouse only turns the view. The ship is steered by hand again as
@@ -62,7 +65,7 @@ use bevy::prelude::*;
 use mod_abi::view_vehicle::{CRAFT_CAMERA_M, CRAFT_CAMERA_REACHES, CraftCamera, camera_axes};
 use session::mod_hooks::ResolvedModInput;
 use session::view_vehicles::Known;
-use sim::action::{Action, HelmOrder, HelmSide, TravelOrder, WingOrder};
+use sim::action::{Action, CraftOrder, HelmOrder, HelmSide, TravelOrder, WingOrder};
 use sim::craft::{Course, CraftBody, CraftState, Helm, Load, vehicle_buttons};
 use sim::travel::Travel;
 use sim::{Command, DetQuat, InternId, SimId, Snapshot, VehicleAxes, buttons};
@@ -111,10 +114,11 @@ const VIEW_FOLLOWS_HZ: f32 = 7.0;
 const VIEW_IS_THERE: f32 = 0.01;
 
 /// The keys that do nothing in a seat.
-const ON_FOOT: [Key; 26] = [
+const ON_FOOT: [Key; 27] = [
     Key::Attack,
     Key::AltAttack,
     Key::Aim,
+    AIM_KEY,
     Key::Block,
     Key::Kick,
     Key::DuelAltAttack,
@@ -190,6 +194,9 @@ pub const OBJECT_KEY: Key = Key::DuelAltAttack;
 
 /// The key that locks the missiles on the ship that is closest to the crosshair.
 pub const TARGET_KEY: Key = Key::Aim;
+
+/// The key that lets the missiles fly to the next part of the ship that they are locked on.
+pub const AIM_KEY: Key = Key::SwapShoulder;
 
 /// The keys that a character with a pistol has in an open seat. The attack keys belong to every
 /// seat.
@@ -465,6 +472,17 @@ impl VehicleUse {
                 self.uses_part_s = LEAVE_HELD_S;
                 Ok(None)
             }
+            ["part"] => {
+                (self.seated).ok_or("You do not sit in a vehicle.")?;
+                Ok(Some(Action::OrderCraft(CraftOrder::Aim {
+                    hardpoint: None,
+                })))
+            }
+            ["part", name] => {
+                (self.seated).ok_or("You do not sit in a vehicle.")?;
+                let hardpoint = Some(InternId::of(name));
+                Ok(Some(Action::OrderCraft(CraftOrder::Aim { hardpoint })))
+            }
             [name] => {
                 let own = self.seated.map(|seated| seated.vehicle);
                 let (vehicle, seat) = (place.seat(own, name))
@@ -639,7 +657,10 @@ fn fact(
     let lock = (used.seated)
         .and_then(|seated| Some((seated, craft_of(snapshot, seated.vehicle)?.seats.as_ref()?)))
         .and_then(|(seated, seats)| seats.0.get(usize::from(seated.seat)))
-        .and_then(|seat| Some(serde_json::json!({ "on": seat.lock?.0, "ms": seat.lock_ms })));
+        .and_then(|seat| {
+            let part = seat.part.map(|part| part.0);
+            Some(serde_json::json!({ "on": seat.lock?.0, "ms": seat.lock_ms, "part": part }))
+        });
     let missiles = (snapshot.crafts.iter()).filter(|(_, craft)| craft.missile.is_some());
     let crafts = crafts.0.iter().map(|(id, craft)| {
         let state = craft_of(snapshot, *id);
@@ -683,6 +704,26 @@ pub fn nearby<'a>(
     let around = around.map(|(id, craft)| (*id, craft));
     let here = snapshot.crafts.iter().map(|(id, craft)| (*id, craft));
     here.chain(around)
+}
+
+/// What the missiles of the player's seat fly to after what they fly to now: the next part of the
+/// ship that they are locked on, or after the last part the whole ship. There is nothing without a
+/// lock, and nothing on a ship whose parts cannot be hit on their own.
+fn next_aim(
+    snapshot: &Snapshot,
+    catalog: &VehicleCatalog,
+    seated: &Seated,
+) -> Option<Option<InternId>> {
+    let seats = craft_of(snapshot, seated.vehicle)?.seats.as_ref()?;
+    let seat = seats.0.get(usize::from(seated.seat))?;
+    let target = craft_of(snapshot, seat.lock?)?;
+    let vehicle = catalog.vehicle(target.body.as_ref()?.class)?;
+    let mut parts = vehicle.aims(target.systems.as_ref()?).map(|place| place.id);
+    let next = match seat.part {
+        None => parts.next(),
+        Some(part) => parts.skip_while(|id| *id != part).nth(1),
+    };
+    (next.is_some() || seat.part.is_some()).then_some(next)
 }
 
 /// Whether other crafts are in a squad that `craft` leads.
@@ -990,6 +1031,7 @@ fn take_keys(
     let ejects = actions.held(EJECT_KEY) || by_script(EJECT_KEY);
     let picked = (SEATS.iter()).position(|key| actions.pressed(*key));
     let told = (WING_KEYS.into_iter()).find(|(key, _)| now.steers && actions.pressed(*key));
+    let aims = actions.pressed(AIM_KEY);
     let ordered = (HELM_KEYS.iter())
         .position(|key| now.commands && actions.pressed(*key))
         .map(|nth| now.told(nth));
@@ -1034,6 +1076,13 @@ fn take_keys(
         && leads_wing(snapshot, now.vehicle)
     {
         outgoing.0.push(Action::OrderWing(order));
+    }
+    if let (true, Some(outgoing)) = (aims, &mut outgoing)
+        && let Some(hardpoint) = next_aim(snapshot, catalog, &now)
+    {
+        outgoing
+            .0
+            .push(Action::OrderCraft(CraftOrder::Aim { hardpoint }));
     }
     let [back, on, go] = TRIP_KEYS;
     if !trips.is_empty() {

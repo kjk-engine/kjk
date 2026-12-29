@@ -1,6 +1,6 @@
 //! What the screen says about vehicles: the key that enters a free seat nearby or repairs
 //! a part, the speed, the shields and the hull for the character who steers, where the
-//! guns point, where the other ships are, which of them the missiles are locked on,
+//! guns point, where the other ships are, which of them the missiles are locked on and at which part,
 //! which missiles follow the own ship, the key that docks, and the values that
 //! layouts and mods read (`core.vehicle.*`). For a creature that can be ridden the
 //! screen says the same things, with its stamina in place of a hull. The lines about
@@ -16,7 +16,8 @@ use kjk_game::hud_api::{
     Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
     OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SCREEN_KEY,
     SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party,
-    is_at_workshop, is_enemy_craft, known, leader_busy, lock_of, nearby, photo_mode_off, text_of,
+    is_at_workshop, is_enemy_craft, is_jammed, known, leader_busy, lock_of, nearby, photo_mode_off,
+    place_name, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
@@ -31,7 +32,9 @@ use sim::travel::{Goal, Travel};
 use sim::{Instances, InternId, Level, SimId, Snapshot};
 use ui::bus::VehicleValues;
 use vehicle_api::records::UsedBy;
-use vehicle_api::{DockPort, MOST_SIDES, PartRules, Riding, VehicleCatalog, VehicleDef};
+use vehicle_api::{
+    DockPort, HardpointDef, MOST_SIDES, PartRules, Riding, VehicleCatalog, VehicleDef,
+};
 use vfs::resolver::Resolver;
 
 use crate::hud_parts;
@@ -471,6 +474,27 @@ fn known_as(craft: &CraftState, (name, whole): (String, i32), level: ContactLeve
     }
 }
 
+/// The part of the craft `target` that the missiles of the seat `nth` of `craft` fly to, and the
+/// record of the craft.
+fn aimed_part<'c>(
+    (snapshot, catalog): (&Snapshot, &'c VehicleCatalog),
+    craft: &CraftState,
+    (nth, target): (u8, SimId),
+) -> Option<(&'c VehicleDef, &'c HardpointDef)> {
+    let part = craft.seats.as_ref()?.0.get(usize::from(nth))?.part?;
+    let (_, craft) = snapshot.crafts.iter().find(|(id, _)| *id == target)?;
+    let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
+    let place = vehicle.hardpoints.iter().find(|place| place.id == part)?;
+    Some((vehicle, place))
+}
+
+/// How whole the part in a hardpoint of `craft` is, in percent.
+fn left_of(craft: &CraftState, place: &HardpointDef) -> Option<u16> {
+    let mut parts = craft.systems.as_ref()?.parts.iter();
+    let part = parts.find(|part| part.hardpoint == place.id)?;
+    Some(part.integrity.div_ceil(10))
+}
+
 /// What the steered ship has to do with dock ports now.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Port {
@@ -753,6 +777,7 @@ pub fn marks(
             lock_of((catalog, &rules_of(book.as_deref())), craft, seated.seat)
         });
         let known = known(snapshot, catalog, Some(seated.vehicle), joined.as_deref());
+        let craft_state = craft.map(|(_, craft)| craft);
         let nth = usize::from(seated.seat);
         // The player's character, which sits in this seat.
         let who = craft.and_then(|(_, craft)| craft.seats.as_ref()?.0.get(nth)?.occupant);
@@ -807,6 +832,21 @@ pub fn marks(
                     Some(done) if done >= 1.0 => words += "\nMissile locked",
                     Some(done) => words += &format!("\nMissile lock {:.0}%", done * 100.0),
                     None => {}
+                }
+                let aimed = (craft_state.filter(|_| locked.is_some()))
+                    .and_then(|own| aimed_part((snapshot, catalog), own, (seated.seat, *id)));
+                if let Some((vehicle, place)) = aimed {
+                    let part = place_name(vehicle, place, swap.resolver.as_deref());
+                    words += &match left_of(state, place) {
+                        Some(left) if level == ContactLevel::Scanned => {
+                            format!("\nAim at: {part}, {left}%")
+                        }
+                        _ => format!("\nAim at: {part}"),
+                    };
+                    let at = craft.rot * Vec3::from_array(place.record.at);
+                    if let Some(share) = on_screen(craft.exact + at.as_dvec3()) {
+                        marks.push((share, "[ ]".into(), color, false));
+                    }
                 }
                 labels.push(Label {
                     at: share,
@@ -1057,6 +1097,31 @@ fn travel_line(travel: &Travel, now_ms: u64, name: impl Fn(InternId) -> String) 
     }
 }
 
+/// Whether the player's seat has a launcher that cannot lock its missiles, because an enemy jams
+/// them.
+fn is_blinded(
+    (snapshot, level): (&Snapshot, &Level),
+    craft: &CraftState,
+    seated: &Seated,
+    rules: &PartRules,
+) -> bool {
+    let catalog = level.vehicles();
+    let nth = usize::from(seated.seat);
+    let seat = craft.seats.as_ref().and_then(|seats| seats.0.get(nth));
+    let has_launcher = || {
+        let vehicle = catalog.vehicle(seated.class)?;
+        let systems = craft.systems.as_ref()?;
+        let supply = catalog.supply(systems, rules);
+        catalog.launcher(vehicle, (systems, &supply), (nth, seat?.aim))
+    };
+    has_launcher().is_some()
+        && is_jammed(
+            (snapshot, level),
+            seated.vehicle,
+            seat.and_then(|seat| seat.occupant),
+        )
+}
+
 /// Shows the speed of the vehicle to the character who steers it, how much of the
 /// hull is left once it was hit, its parts, and the missiles that follow it. The
 /// rider of a creature reads how much of its stamina is left. Somebody else in the
@@ -1166,6 +1231,12 @@ pub fn speed(
                     words += &format!("\nMissiles follow you, the nearest {far:.0} m away")
                 }
             }
+            let state = craft.map(|(_, craft)| craft);
+            if state
+                .is_some_and(|craft| is_blinded((snapshot, &swap.level), craft, &seated, &rules))
+            {
+                words += "\nAn enemy jams your missile locks";
+            }
             let body = craft.and_then(|(_, craft)| craft.body.as_ref());
             if let Some(left) = body.and_then(|body| stamina_of(catalog, body)) {
                 words += &format!("\nStamina {:.0}%", left * 100.0);
@@ -1215,6 +1286,11 @@ pub fn values(
         let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
         Some(name_of(vehicle, swap.resolver.as_deref()))
     });
+    let target_part = lock.and_then(|(target, _)| {
+        let own = (seated.seat, target);
+        let (vehicle, place) = aimed_part((snapshot, catalog), craft, own)?;
+        Some(place_name(vehicle, place, resolver))
+    });
     let target_m = lock.and_then(|(target, _)| {
         Some((crafts.0.get(&target)?.exact).distance(crafts.0.get(&seated.vehicle)?.exact) as f32)
     });
@@ -1236,6 +1312,8 @@ pub fn values(
         lock: lock.map(|(_, done)| done),
         target: target.as_deref(),
         target_m,
+        target_part: target_part.as_deref(),
+        jammed: is_blinded((snapshot, &swap.level), craft, &seated, &rules),
         missiles: followers.len(),
         missile_m: followers.first().copied(),
         power: parts.pips,

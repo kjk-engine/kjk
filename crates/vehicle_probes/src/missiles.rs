@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use collision::BoxWorld;
 use record::{ContentRecords, parse_record_toml};
+use sim::action::{Action, CraftOrder};
+use sim::notice::Notice;
 use sim::probe::{Checks, check};
 use sim::{
     Command, Snapshot, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy,
@@ -29,6 +31,19 @@ use crate::{
 
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
 const MISSILE: &str = "kjk.vehicles:shot/concussion_missile";
+const FRIGATE: &str = "kjk.vehicles:vehicle/frigate";
+const CAPTAIN: &str = "kjk.vehicles:pilot/captain";
+const JAMMER: &str = "kjk.vehicles:part/jammer";
+
+/// A courier with a jammer in the place of its chaff launcher.
+const JAMMING: &str = r#"
+schema = 1
+
+[[records]]
+record = "kjk.vehicles:vehicle/courier"
+[records.fields.loadout]
+utility_1 = "kjk.vehicles:part/jammer"
+"#;
 
 /// The player holds the button of the missiles.
 fn launching() -> Command {
@@ -430,6 +445,7 @@ fn waits_for_room() -> Result<String, String> {
                 gun: 0,
                 gunner: None,
                 target: None,
+                part: None,
                 start_ms,
             };
             let state = CraftState {
@@ -750,6 +766,233 @@ fn origin_moves_in_a_fight() -> Result<String, String> {
     )
 }
 
+/// How whole the part in `hardpoint` of a craft is, in thousandths, and how long it still waits.
+fn part_of(fight: &mut Fight, craft: SimId, hardpoint: &str) -> Result<(u16, u16), String> {
+    let systems = fight.systems(craft)?;
+    let mut parts = systems.parts.iter();
+    let part = parts.find(|part| part.hardpoint == InternId::of(hardpoint));
+    let part = part.ok_or_else(|| format!("there is no part in `{hardpoint}`"))?;
+    Ok((part.integrity, part.wait_ms))
+}
+
+/// A missile flies to the part that the player chose, and no longer when that part is destroyed.
+/// The player can choose only a part that a shot can hit, on a ship that the missiles are locked
+/// on.
+fn aims_at_a_part() -> Result<String, String> {
+    let aims = |fight: &mut Fight, part: Option<&str>| {
+        fight.drive.notices();
+        let hardpoint = part.map(InternId::of);
+        let order = Action::OrderCraft(CraftOrder::Aim { hardpoint });
+        fight.drive.step(Command::default(), Some(order));
+        !fight.drive.notices().contains(&Notice::CannotUse)
+    };
+    let mut said = Vec::new();
+    let mut left = Vec::new();
+    for part in [None, Some("jammer")] {
+        let mut fight = fight(None)?;
+        // The ship shows its side. The jammer is on its hull, 58 m behind its middle.
+        let ship = fight.target(FRIGATE, [1_000.0, 0.0, -100.0], 90.0, [0.0; 3])?;
+        let early = aims(&mut fight, Some("jammer"));
+        locked(&mut fight, 5.0)?.ok_or("there is no lock on the frigate")?;
+        let wrong = ["airlock", "nothing"].map(|part| aims(&mut fight, Some(part)));
+        let right = aims(&mut fight, part);
+        let chosen = seat(&mut fight)?.part;
+        if early || wrong != [false; 2] || !right || chosen != part.map(InternId::of) {
+            return Err(format!(
+                "without a lock the order for the jammer was taken: {early}. With one, the orders for an airlock and for nothing were taken: {wrong:?}, the one for {part:?} was: {right}, and the seat aims at {chosen:?}"
+            ));
+        }
+        let flown = fired(&mut fight, ship, |_, _| Ok(()))?;
+        fight.wait(0.1);
+        let whole = part_of(&mut fight, ship, "jammer")?.0;
+        left.push(whole);
+        said.push(format!(
+            "aimed at {part:?} it did {} points of damage and left {} of 1000 of the jammer, and then the seat aims at {:?}",
+            flown.damage,
+            whole,
+            seat(&mut fight)?.part
+        ));
+        if flown.damage == 0 || seat(&mut fight)?.part.is_some() {
+            return Err(said.join(". "));
+        }
+    }
+    // The engineer of the frigate starts to repair the part at once.
+    check(left[0] == 1_000 && left[1] < 20, said.join(". "))
+}
+
+/// While a jammer works, the enemies in its reach lose their locks and get no new ones.
+fn jams_locks() -> Result<String, String> {
+    let mut fight = fight(Some(JAMMING))?;
+    let own = fight.drive.craft;
+    let catalog = fight.drive.level.vehicles().clone();
+    let reach = (catalog.part(InternId::of(JAMMER)))
+        .and_then(|part| part.active?.jam_m)
+        .map(f32::from)
+        .ok_or("the jammer has no reach")?;
+    let middle = fight.middle()?;
+    // They look at the player's ship, do not move and do not fire.
+    let mut hunters = Vec::new();
+    for (far, up) in [(reach - 500.0, 0.0), (reach + 500.0, 200.0)] {
+        let at = [middle[0] + far, middle[1], middle[2] + up];
+        let still = (180.0, [0.0; 3]);
+        hunters.push(put_as(&mut fight.drive, COURIER, at, still, |craft| {
+            let pilot = CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1);
+            craft.pilot = Some(pilot);
+            for part in craft.systems.iter_mut().flat_map(|own| &mut own.parts) {
+                let gun = catalog.gun(part.part);
+                part.on &= gun.is_some_and(|gun| gun.shot.record.guidance.is_some())
+                    || part.hardpoint == InternId::of("reactor");
+                part.wait_ms = u16::MAX;
+            }
+        })?);
+    }
+    let locks = |fight: &mut Fight| -> Vec<bool> {
+        let mut has_lock = |craft: &SimId| {
+            let seats = fight.drive.universe.craft(*craft)?.seats?;
+            Some(seats.0.first()?.lock == Some(own))
+        };
+        (hunters.iter())
+            .map(|craft| has_lock(craft).unwrap_or(false))
+            .collect()
+    };
+    fight.wait(3.0);
+    let before = locks(&mut fight);
+    let press = holding(Command::default(), vehicle_buttons::COUNTERMEASURES);
+    fight.drive.step(press, None);
+    fight.wait(2.0);
+    let during = locks(&mut fight);
+    fight.wait(6.0);
+    let after = locks(&mut fight);
+    check(
+        before == [true; 2] && during == [false, true] && after == [true; 2],
+        format!(
+            "of two enemies, one inside and one outside of the {reach:.0} m of the jammer, these had a lock: {before:?} before, {during:?} during and {after:?} after the jammer worked"
+        ),
+    )
+}
+
+/// A jammer leads missiles astray that follow a ship of its own side, and no others. The share is
+/// that of the record.
+fn jams_missiles() -> Result<String, String> {
+    const EACH: usize = 60;
+    let mut fight = fight(Some(JAMMING))?;
+    let own = fight.drive.craft;
+    let middle = fight.middle()?;
+    let start_ms = fight.drive.snapshot()?.time_ms;
+    let mut others = Vec::new();
+    for (side, is_friend) in [(500.0, true), (-500.0, false)] {
+        let at = [middle[0], middle[1] + side, middle[2]];
+        others.push(put_as(
+            &mut fight.drive,
+            COURIER,
+            at,
+            (0.0, [0.0; 3]),
+            |craft| {
+                let faction = [factions::HOSTILE_1, factions::PLAYER][usize::from(is_friend)];
+                let pilot = CraftPilot::new(InternId::of(REGULAR), faction);
+                craft.pilot = Some(CraftPilot {
+                    party: is_friend,
+                    ..pilot
+                });
+            },
+        )?);
+    }
+    let kind = InternId::of(MISSILE);
+    for (target, side) in others.iter().zip([500.0, -500.0]) {
+        for nth in 0..EACH {
+            let aside = side + 6.0 * (nth as f32 - EACH as f32 / 2.0);
+            let at = [middle[0] - 3_000.0, middle[1] + aside, middle[2]];
+            let at = CraftPos::from_metres(at.map(f64::from)).ok_or("too far away")?;
+            let body = RigidState {
+                vel: [300.0, 0.0, 0.0],
+                ..RigidState::at(at, vehicle_api::turned([0.0; 3]))
+            };
+            let state = CraftState {
+                body: Some(CraftBody::new(kind, InternId::NONE, body)),
+                missile: Some(CraftMissile {
+                    shooter: own,
+                    gun: 0,
+                    gunner: None,
+                    target: Some(*target),
+                    part: None,
+                    start_ms,
+                }),
+                ..CraftState::default()
+            };
+            (fight.drive.universe.spawn_craft_in_cell(CELL, &state))
+                .ok_or("no number for a missile")?;
+        }
+    }
+    let follow = |fight: &mut Fight| -> Result<Vec<usize>, String> {
+        let snapshot = fight.drive.snapshot()?;
+        let all = missiles(&snapshot);
+        let count = |craft: &SimId| {
+            let targets = all.iter().filter(|(_, own, _)| own.target == Some(*craft));
+            targets.count()
+        };
+        Ok(others.iter().map(count).collect())
+    };
+    fight.drive.step(Command::default(), None);
+    let before = follow(&mut fight)?;
+    let press = holding(Command::default(), vehicle_buttons::COUNTERMEASURES);
+    fight.drive.step(press, None);
+    let after = follow(&mut fight)?;
+    // The dice of 60 missiles with a chance of 40% are between these with a very high
+    // probability.
+    check(
+        before == [EACH; 2] && (22..=50).contains(&after[0]) && after[1] == EACH,
+        format!(
+            "{before:?} missiles followed a ship of the own side and an enemy, and {after:?} still did after the jammer started"
+        ),
+    )
+}
+
+/// The captain of a frigate starts the jammer when a missile comes near.
+fn captain_jams() -> Result<String, String> {
+    let mut fight = fight(None)?;
+    let ship = {
+        let middle = fight.middle()?;
+        let at = [middle[0] + 2_000.0, middle[1], middle[2]];
+        put_as(&mut fight.drive, FRIGATE, at, (90.0, [0.0; 3]), |craft| {
+            let pilot = CraftPilot::new(InternId::of(CAPTAIN), factions::HOSTILE_1);
+            craft.pilot = Some(pilot);
+            // Its guns would end the check early.
+            for part in craft.systems.iter_mut().flat_map(|own| &mut own.parts) {
+                part.wait_ms = match part.part == InternId::of(JAMMER) {
+                    true => 0,
+                    false => u16::MAX,
+                };
+            }
+        })?
+    };
+    locked(&mut fight, 5.0)?.ok_or("there is no lock on the frigate")?;
+    let before = part_of(&mut fight, ship, "jammer")?.1;
+    fight.drive.step(launching(), None);
+    let mut nearest = f32::MAX;
+    let mut started = None;
+    for _ in 0..8 * TICKS_A_SECOND {
+        fight.drive.step(Command::default(), None);
+        let snapshot = fight.drive.snapshot()?;
+        let place = |id: SimId| {
+            let craft = snapshot.crafts.iter().find(|(own, _)| *own == id)?;
+            Some(craft.1.body?.body.pos)
+        };
+        if let Some((id, ..)) = missiles(&snapshot).first()
+            && let (Some(missile), Some(frigate)) = (place(*id), place(ship))
+        {
+            nearest = nearest.min(length(missile.minus(frigate)));
+        }
+        if part_of(&mut fight, ship, "jammer")?.1 > 0 {
+            started = Some(nearest);
+            break;
+        }
+    }
+    check(
+        before == 0 && started.is_some_and(|far| (100.0..=1_000.0).contains(&far)),
+        format!("the jammer started when the missile was {started:?} m away"),
+    )
+}
+
 /// Records of missiles that make no sense are refused with the field in the message.
 fn refuses() -> Result<String, String> {
     let mut said = Vec::new();
@@ -762,6 +1005,8 @@ fn refuses() -> Result<String, String> {
         ("guidance/seeker", "turn_deg_s", "0.0"),
         ("guidance/seeker", "seeker_deg", "200.0"),
         ("guidance/seeker", "pursuit", "\"magic\""),
+        ("guidance/seeker", "jammed_thousandths", "1001"),
+        ("part/jammer", "active.reach_m", "0"),
         ("vehicle/courier", "sensors_m", "-5.0"),
     ] {
         let text = format!(
@@ -806,6 +1051,19 @@ pub fn probes() -> Checks {
             "a move of the origin changes nothing in a whole fight",
             origin_moves_in_a_fight(),
         ),
+        (
+            "a missile flies to the part that the player chose",
+            aims_at_a_part(),
+        ),
+        (
+            "a jammer ends the locks of the enemies in reach",
+            jams_locks(),
+        ),
+        (
+            "a jammer leads missiles astray that follow its side",
+            jams_missiles(),
+        ),
+        ("a captain starts the jammer", captain_jams()),
         ("wrong records are refused", refuses()),
     ]
 }

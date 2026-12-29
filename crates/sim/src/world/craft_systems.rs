@@ -4,7 +4,7 @@
 //! `VehicleCatalog::supply` says which parts work. A client that runs ahead of the
 //! host does the same for the crafts with somebody in them, because the speed of the
 //! own craft depends on it. Only the host charges the shields and decides which
-//! missiles chaff leads astray.
+//! missiles chaff and jammers lead astray.
 
 use bevy_ecs::prelude::{DetectChangesMut, World};
 use sim_core::SimId;
@@ -16,6 +16,7 @@ use sim_world::craft::{
 use sim_world::{Clock, Id};
 use vehicle_api::{Channel, Effect, PartRules, Supply, VehicleCatalog, VehicleDef};
 
+use super::craft_fittings::Fittings;
 use super::{Object, PlayerSheet, RuleBookRes, Static, StepReason, Streams, craft_sky, sheet_of};
 use rules::RuleBook;
 
@@ -64,9 +65,9 @@ pub(super) fn slower_guns(supply: &Supply, rules: &PartRules) -> f32 {
 pub(super) fn run(world: &mut World) {
     let predicts = world.resource::<Clock>().reason == StepReason::Predict;
     let rules = part_rules(&world.resource::<RuleBookRes>().0);
-    let decoys = parts(world, &rules, predicts);
+    let started = parts(world, &rules, predicts);
     if !predicts {
-        lead_astray(world, &decoys);
+        lead_astray(world, &started);
         shields(world, &rules);
     }
     stats(world, &rules, predicts);
@@ -80,14 +81,23 @@ fn asked(vehicle: &VehicleDef, seats: &Seats) -> Option<usize> {
     (triggers::POWER.iter()).position(|bit| seat.fires & bit != 0)
 }
 
+/// The crafts that did something against missiles in this tick, by rising number.
+#[derive(Default)]
+struct Started {
+    /// They dropped chaff.
+    chaff: Vec<SimId>,
+    /// They switched a jammer on.
+    jammers: Vec<SimId>,
+}
+
 /// The crew shares the power, effects start and end, and parts get hot and cool
-/// down. Returns the crafts that dropped chaff in this tick.
-fn parts(world: &mut World, rules: &PartRules, predicts: bool) -> Vec<SimId> {
+/// down.
+fn parts(world: &mut World, rules: &PartRules, predicts: bool) -> Started {
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
     let clock = world.resource::<Clock>();
     let tick = (clock.time_ms, clock.msec);
-    let mut decoys = Vec::new();
+    let mut started = Started::default();
     let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftSystems, Option<&Seats>)>();
     for (id, craft, mut systems, seats) in crafts.iter_mut(world) {
         let has_none = systems.parts.is_empty() && systems.effects.is_empty();
@@ -109,33 +119,52 @@ fn parts(world: &mut World, rules: &PartRules, predicts: bool) -> Vec<SimId> {
             systems.set_changed();
         }
         if ran.started.contains(&Effect::Chaff) {
-            decoys.push(id.0);
+            started.chaff.push(id.0);
+        }
+        if ran.started.contains(&Effect::Ecm) {
+            started.jammers.push(id.0);
         }
     }
-    decoys.sort_unstable();
-    decoys
+    started.chaff.sort_unstable();
+    started.jammers.sort_unstable();
+    started
 }
 
 fn has_crew(seats: Option<&Seats>) -> bool {
     seats.is_some_and(|seats| seats.0.iter().any(|seat| seat.occupant.is_some()))
 }
 
-/// Missiles that follow one of `decoys` can lose it. How likely that is stands in the
-/// guidance record of the missile.
-fn lead_astray(world: &mut World, decoys: &[SimId]) {
-    if decoys.is_empty() {
+/// Missiles can lose a craft that dropped chaff, and one that is close to a jammer of its own
+/// side that was switched on. How likely that is stands in the guidance record of the missile.
+fn lead_astray(world: &mut World, started: &Started) {
+    if started.chaff.is_empty() && started.jammers.is_empty() {
         return;
     }
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
+    let protected = match started.jammers.is_empty() {
+        true => Vec::new(),
+        false => {
+            let mut fittings = Fittings::default();
+            craft_sky::flight_now(world, catalog, &mut fittings).protected(&started.jammers)
+        }
+    };
     let mut missiles = world.query::<(&Id, &CraftBody, &CraftMissile)>();
     let mut fooled: Vec<(SimId, u32)> = (missiles.iter(world))
-        .filter(|(.., missile)| {
-            (missile.target).is_some_and(|target| decoys.binary_search(&target).is_ok())
-        })
-        .filter_map(|(id, craft, _)| {
+        .filter_map(|(id, craft, missile)| {
+            let target = missile.target?;
+            let is_in = |list: &[SimId]| list.binary_search(&target).is_ok();
+            let (by_chaff, by_jammer) = (is_in(&started.chaff), is_in(&protected));
+            if !by_chaff && !by_jammer {
+                return None;
+            }
             let guidance = catalog.guidance(catalog.shot(craft.class)?)?;
-            Some((id.0, u32::from(guidance.decoyed_thousandths)))
+            let keeps = |by: bool, chance: u16| if by { 1_000 - u32::from(chance) } else { 1_000 };
+            // The missile has to get past both.
+            let keeps = keeps(by_chaff, guidance.decoyed_thousandths)
+                * keeps(by_jammer, guidance.jammed_thousandths)
+                / 1_000;
+            Some((id.0, 1_000 - keeps))
         })
         .collect();
     fooled.sort_unstable();
@@ -144,7 +173,7 @@ fn lead_astray(world: &mut World, decoys: &[SimId]) {
     let mut missiles = world.query::<(&Id, &mut CraftMissile)>();
     for (id, mut missile) in missiles.iter_mut(world) {
         if fooled.binary_search_by_key(&id.0, |(id, _)| *id).is_ok() {
-            missile.target = None;
+            (missile.target, missile.part) = (None, None);
         }
     }
 }
