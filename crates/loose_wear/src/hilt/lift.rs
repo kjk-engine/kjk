@@ -16,6 +16,7 @@ use asset_odyssey::model::ModelIr;
 use character_gen::cloth::{WornGuide, WornMesh};
 use glam::{Quat, Vec3};
 use loose::Frame;
+use wide::f32x4;
 
 use super::hang::Pose;
 use super::stand_off::SUNK_BY;
@@ -206,36 +207,55 @@ fn lifts(
     let level = edge / BESIDE;
     let turn = turn.unwrap_or(MOST).min(MOST);
     let mut most = 0.0f32;
-    for &(number, point) in cloth {
-        let side = &mut sides[number as usize];
-        let d = point - pose.top;
-        let aside = d.dot(beside).abs();
-        let (low, out) = (d.dot(pose.along), d.dot(pose.out));
-        let far = low.hypot(out);
-        if !(LEVER * 0.5..below + WIDE).contains(&far) {
-            *side = Side::Away;
+    let same = f32x4::splat;
+    for points in cloth.chunks(4) {
+        let get = |axis: usize| {
+            let d = |k: usize| points[k.min(points.len() - 1)].1[axis] - pose.top[axis];
+            f32x4::new(std::array::from_fn(d))
+        };
+        let d = [get(0), get(1), get(2)];
+        let along = |way: Vec3| d[0] * same(way.x) + d[1] * same(way.y) + d[2] * same(way.z);
+        let aside = along(beside).abs();
+        let (low, out) = (along(pose.along), along(pose.out));
+        let far = (low * low + out * out).sqrt();
+        let near = far.simd_ge(same(LEVER * 0.5)) & far.simd_lt(same(below + WIDE));
+        if near.none() {
+            (points.iter()).for_each(|point| sides[point.0 as usize] = Side::Away);
             continue;
         }
-        let half = if aside < edge {
-            (radius * radius - aside * aside).sqrt()
-        } else {
-            level - (aside - edge) * BESIDE
-        };
-        let half = half - ((LEVER - far).max(0.0) + (far - below).max(0.0)) * BESIDE;
-        // The angle of the point, and the angle between it and the middle line of a hilt that
+        let round = (same(radius * radius) - aside * aside)
+            .fast_max(f32x4::ZERO)
+            .sqrt();
+        let falls = same(level) - (aside - same(edge)) * same(BESIDE);
+        let half = aside.simd_lt(same(edge)).select(round, falls);
+        let beyond =
+            (same(LEVER) - far).fast_max(f32x4::ZERO) + (far - same(below)).fast_max(f32x4::ZERO);
+        let half = half - beyond * same(BESIDE);
+        // The angle of each point, and the angle between it and the middle line of a hilt that
         // lies on it.
-        let at = out.atan2(low);
-        let half = (half / far).clamp(-1.0, 1.0).asin();
-        // Cloth that touches the hilt keeps its side. Cloth over the hilt that has sunk into it
-        // by a quarter of its width comes under it.
-        let stays = *side == Side::Under && aside <= radius && far <= below + radius && at <= MOST;
-        *side = if stays || at - half.max(0.0) * 0.5 <= turn {
-            Side::Under
-        } else {
-            Side::Over
-        };
-        if *side == Side::Under {
-            most = most.max((at + half).min(MOST));
+        let at = out.atan2(low).to_array();
+        let half = (half / far).fast_max(-f32x4::ONE).fast_min(f32x4::ONE);
+        let half = half.asin().to_array();
+        // Cloth that touches the hilt keeps its side.
+        let touches = aside.simd_le(same(radius)) & far.simd_le(same(below + radius));
+        let (near, touches) = (near.to_bitmask(), touches.to_bitmask());
+        for (k, point) in points.iter().enumerate() {
+            let side = &mut sides[point.0 as usize];
+            if near & (1 << k) == 0 {
+                *side = Side::Away;
+                continue;
+            }
+            let (at, half) = (at[k], half[k]);
+            // Cloth over the hilt that has sunk into it by a quarter of its width comes under it.
+            let stays = *side == Side::Under && touches & (1 << k) != 0 && at <= MOST;
+            *side = if stays || at - half.max(0.0) * 0.5 <= turn {
+                Side::Under
+            } else {
+                Side::Over
+            };
+            if *side == Side::Under {
+                most = most.max((at + half).min(MOST));
+            }
         }
     }
     most
