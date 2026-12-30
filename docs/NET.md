@@ -516,7 +516,12 @@ with one module has the same bytes as before.
   message has a list. For each craft it has the number of the craft, its first free seat, its
   record and the record of the port. The client knows from the record of the port where the
   craft is in the area. A player in the rooms of the station gets the same list with only the
-  numbers, because nobody gets into these crafts from the rooms. The host looks every 25 ticks
+  numbers, because nobody gets into these crafts from the rooms. The players in the cell with
+  the craft get a third form when a player sits in it. It has the portal through the port of
+  the craft, which leads into the area or into the rooms of another ship. The places at its
+  first side are measured from the middle of the craft along its axes, so it does not change
+  while the craft flies. The game of the player in the seat draws the doorway from it
+  (`sim::CraftAtPort::looks_out`). The host looks every 25 ticks
   and sends the list only when it changed. The message goes inside message 32 too. After a load
   the host forgets which places and lists it told, and tells both again.
 
@@ -524,6 +529,7 @@ with one module has the same bytes as before.
   |---|---|---|
   | A player in an area with a craft at one of its ports | 18 to 22, and 19 with a usual number | Once when the player comes or the craft docks, and again when the first free seat changes or the craft leaves |
   | A player in the rooms of the station | 2 to 6, and 3 with a usual number | Once when the player comes or the craft docks, and again when it leaves |
+  | A player in the cell with a craft at a port, while a player sits in the craft | About 192 | Once when the craft docks and the cell behind the port runs, and again when it leaves or everybody has got out |
   | Every other player | 0 | Never |
 
   One byte for the length of the list and the head of message 32 come on top of this for each

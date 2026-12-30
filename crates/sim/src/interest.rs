@@ -301,9 +301,20 @@ impl<'a> Doors<'a> {
             set.add(cell, Why::Craft, from);
             set.see_from(from);
         }
-        // Who stands up from the seat is inside at once.
-        if let Some(inside) = craft.and_then(|craft| self.way_in(craft, snapshots)) {
-            set.add(inside, Why::Craft, eye(frames, inside, None));
+        // Who stands up from the seat is inside at once. A craft without an inside has a port, and
+        // the player looks through it.
+        if let Some((craft, inside)) =
+            craft.and_then(|craft| Some((craft, self.way_in(craft, snapshots)?)))
+        {
+            let looks_in = || {
+                let port = self.universe.port_behind(craft);
+                port.or_else(|| from.seen_from(frames, inside))
+            };
+            let there = match self.insides.contains_key(&craft) {
+                true => None,
+                false => looks_in(),
+            };
+            set.add(inside, Why::Craft, eye(frames, inside, there));
         }
         for cell in self.universe.coming_cells(seat) {
             let there = from.seen_from(frames, cell);

@@ -233,7 +233,7 @@ pub struct Kept {
 
 /// What happened, for the caller.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
     /// The host accepted the connection.
     Accepted {

@@ -38,6 +38,7 @@ pub mod guests;
 pub mod guide;
 pub mod guns;
 pub mod handoffs;
+pub mod hatches;
 pub mod hawk;
 pub mod helm;
 pub mod hooks;

@@ -24,7 +24,9 @@
 //!
 //! A craft without an inside, such as a boarding pod, has no portal. A player in the area gets
 //! into it with the key for seats. The snapshot of the area does not have the craft, so the host
-//! tells the player's game of it ([`Universe::crafts_at_ports`]).
+//! tells the player's game of it ([`Universe::crafts_at_ports`]). A player in a seat of the craft
+//! sees through the port. The host tells that player's game where the port leads
+//! ([`CraftAtPort::hatch`]).
 //!
 //! The way back stays open while a player is in the area, also when nobody is aboard of the ship
 //! any more. The cell of the ship keeps running then, and so does the inside of the ship. When
@@ -37,7 +39,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::World;
 use collision::UNIT;
 use sim_core::math::{Vec3, fmin};
-use sim_core::universe::{CrossingEntry, Joint, Portal, PortalSpec, RigidXform};
+use sim_core::universe::{CellFrame, CrossingEntry, Joint, Portal, PortalSpec, RigidXform};
 use sim_core::{CellId, CraftPos, InternId, SimId};
 use sim_world::craft::RigidState;
 use vehicle_api::records::AreaDoor;
@@ -46,6 +48,7 @@ use vehicle_api::{DockPort, VehicleDef, turned};
 use crate::cell_world::CellWorld;
 use crate::universe::Universe;
 use crate::universe_docks::{BAND_M, BOX_M, DOORWAY, is_doorway, way_in};
+use crate::universe_openings::{Opening, opening};
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
 use crate::world::{Level, SimWorld};
@@ -65,7 +68,7 @@ pub(crate) struct Gate {
     /// The one of the two crafts that the other one holds. The doorway has its number.
     pub held: SimId,
     /// The port of the ship.
-    port: DockPort,
+    pub port: DockPort,
     pub station: SimId,
     /// The port of the station.
     of_station: DockPort,
@@ -94,14 +97,33 @@ pub(crate) struct AtGate {
     pub behind: Option<CellId>,
 }
 
-/// A craft without an inside at a port of a station that leads into an area. The games of the
-/// players near it have to know it ([`Universe::crafts_at_ports`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A craft without an inside at a port of a station that leads into an area, or at a port of a ship
+/// with rooms. The games of the players near it have to know it ([`Universe::crafts_at_ports`]).
+#[derive(Debug, Clone, PartialEq)]
 pub struct CraftAtPort {
     pub craft: SimId,
     /// How a player in the area gets into it. There is none for a player in the rooms of the
     /// station. Nobody gets into the craft from there, although it is at a port of these rooms.
     pub entry: Option<PortEntry>,
+    /// Where the port leads, for the players in the cell with the craft. Its first side is the cell
+    /// with the craft, and the places there are measured from the middle of the craft, along its
+    /// axes. Nobody walks through it, because nobody stands in the craft. It is only for looking.
+    /// There is none for the players in the other cells.
+    pub hatch: Option<Portal>,
+}
+
+impl CraftAtPort {
+    /// What somebody in a seat of the craft sees through its port. The way and the opening lead to
+    /// the axes of the craft ([`Opening::seen_with`]).
+    pub fn looks_out(&self) -> Option<Opening> {
+        let hatch = self.hatch.as_ref()?;
+        let (home, other) = (hatch.spec.cell_a, hatch.spec.cell_b);
+        // The portal itself says how its two sides lie to each other. The frames only say that
+        // both cells are known.
+        let frames = [home, other].map(|cell| (cell, CellFrame::root(cell)));
+        let frames = BTreeMap::from(frames);
+        opening(&hatch.placed(&frames)?, &frames, home)
+    }
 }
 
 /// How somebody in an area gets into a craft at a port.
@@ -237,6 +259,20 @@ pub(crate) fn way_between(held: SimId, ends: [End; 2]) -> Option<Portal> {
     Some(portal)
 }
 
+/// The way through the port `own` of the craft `craft`, which has no inside and is in the cell
+/// `home`, to `other` ([`CraftAtPort::hatch`]).
+pub(crate) fn hatch(craft: SimId, (home, own): (CellId, &DockPort), other: End) -> Option<Portal> {
+    let own = End {
+        cell: home,
+        port: *own,
+        is_area: false,
+    };
+    let mut hatch = way_between(craft, [own, other])?;
+    // The craft moves through its cell, so the frames of the two cells do not say the way.
+    hatch.joint = Joint::Opening;
+    Some(hatch)
+}
+
 /// Whether `portal` leads through a port into an area or out of one.
 pub(crate) fn is_gate(portal: &Portal) -> bool {
     is_doorway(portal) && portal.joint == Joint::Opening
@@ -359,6 +395,13 @@ impl Universe {
         self.space.at_ports.get(&ship)?.behind
     }
 
+    /// Where the port of `craft` is in the area behind it, in metres of the area.
+    pub(crate) fn port_behind(&self, craft: SimId) -> Option<Vec3> {
+        let at = self.space.at_ports.get(&craft)?;
+        let area = self.cell(at.behind?)?.sim().level();
+        Some(port_in_area(area, at.port)?.pos.metres_f32())
+    }
+
     /// The ships at a port that leads into an area with a player.
     pub(crate) fn ships_before_players(&mut self) -> Vec<(SimId, AtGate)> {
         if self.space.at_ports.is_empty() {
@@ -388,23 +431,29 @@ impl Universe {
     /// The crafts without an inside at the ports of stations that lead into an area, for the
     /// players in each cell. In the area these are the crafts with a free seat that somebody can
     /// get into there. In the rooms of the station they are the crafts that nobody gets into from
-    /// the rooms. Every list goes by rising number. A game without such a craft has no list.
+    /// the rooms. In the cell of the craft they are the crafts with a player, who looks through the
+    /// port into an area or into the rooms of another ship. Every list goes by rising number. A game
+    /// without such a craft has no list.
     pub fn crafts_at_ports(&mut self) -> BTreeMap<CellId, Vec<CraftAtPort>> {
         let mut all: BTreeMap<CellId, Vec<CraftAtPort>> = BTreeMap::new();
-        if self.space.at_ports.is_empty() {
+        let insides = self.insides();
+        if self.space.at_ports.is_empty() && insides.is_empty() {
             return all;
         }
-        let insides = self.insides();
+        for (home, craft) in self.hatches() {
+            all.entry(home).or_default().push(craft);
+        }
         let decks = self.decks();
         for (craft, at) in self.space.at_ports.clone() {
             if insides.contains_key(&craft) {
                 continue;
             }
             for (deck, _) in decks.iter().filter(|(_, ship)| **ship == at.station) {
-                let entry = None;
-                all.entry(*deck)
-                    .or_default()
-                    .push(CraftAtPort { craft, entry });
+                all.entry(*deck).or_default().push(CraftAtPort {
+                    craft,
+                    entry: None,
+                    hatch: None,
+                });
             }
             let entry = at.behind.and_then(|area| {
                 let state = self.craft(craft)?;
@@ -416,11 +465,15 @@ impl Universe {
                 Some((area, PortEntry { class, port, seat }))
             });
             if let Some((area, entry)) = entry {
-                let entry = Some(entry);
-                all.entry(area)
-                    .or_default()
-                    .push(CraftAtPort { craft, entry });
+                all.entry(area).or_default().push(CraftAtPort {
+                    craft,
+                    entry: Some(entry),
+                    hatch: None,
+                });
             }
+        }
+        for list in all.values_mut() {
+            list.sort_by_key(|at| at.craft);
         }
         all
     }

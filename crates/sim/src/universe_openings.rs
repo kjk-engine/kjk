@@ -4,14 +4,18 @@
 //! ramps of ships are portals ([`Portal`]). Each has an opening with a place and a size. A
 //! player's client works them out from the portals that the host tells ([`opening`]), so the host
 //! sends nothing more for them.
+//!
+//! A craft without an inside, such as an escape pod, has no portal. The port of the craft that a
+//! player sits in has an opening too, which moves with the craft ([`Opening::seen_with`]).
 
 use std::collections::BTreeMap;
 
 use collision::UNIT;
 use sim_core::CellId;
 use sim_core::universe::{CellFrame, Portal, RigidXform, half_turn};
+use sim_world::craft::RigidState;
 
-use crate::universe_docks::is_doorway;
+use crate::universe_docks::{is_doorway, way_in};
 use crate::universe_ramps::{is_ramp, ramp_way};
 
 /// An open doorway, as somebody in one of its two cells sees it.
@@ -29,6 +33,19 @@ pub struct Opening {
     pub at: RigidXform,
     /// Half the width and half the height of the opening, in metres.
     pub half: [f32; 2],
+}
+
+impl Opening {
+    /// This opening of a craft for somebody who sees the craft at `craft`. Its own places are
+    /// measured from the middle of the craft (`crate::CraftAtPort::looks_out`).
+    pub fn seen_with(&self, craft: &RigidState) -> Option<Opening> {
+        let out = way_in(self.cell, craft)?;
+        Some(Opening {
+            way: self.way.then(out)?,
+            at: self.at.then(out)?,
+            ..*self
+        })
+    }
 }
 
 /// The opening of `portal` for somebody in the cell `from`. The portal is where it is in `frames`

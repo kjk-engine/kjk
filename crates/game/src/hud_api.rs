@@ -183,6 +183,7 @@ pub use crate::discover;
 pub use crate::fight_effects::{FightDrawn, gun_muzzle};
 pub use crate::first_person::{Eyes, FLASH_SCALE};
 pub use crate::fp_hands::{pistol_grip, set_pistol_grip};
+pub use crate::hatches::Hatch;
 #[cfg(feature = "probes")]
 pub use crate::hud::Gauges;
 pub use crate::hud::{gauges, item_icon};

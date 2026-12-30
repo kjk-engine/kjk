@@ -69,7 +69,7 @@ pub(crate) fn inside_of(cell: CellId, space: &Level) -> Level {
 }
 
 impl Raid {
-    fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         Self::with_mate(MATE_AT)
     }
 
@@ -208,7 +208,7 @@ impl Raid {
     }
 
     /// The boarders dock and break through the hull. The answer is how long that takes.
-    fn breaks_in(&mut self) -> Result<f32, String> {
+    pub fn breaks_in(&mut self) -> Result<f32, String> {
         self.docks();
         let held = self.craft(self.pod)?.body.map(|body| body.contact);
         if !matches!(held, Some(Contact::Docked(ship, _)) if ship == self.ship) {

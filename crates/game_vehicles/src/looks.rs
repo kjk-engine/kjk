@@ -16,7 +16,8 @@
 //! the list [`FarCrafts`], from which the crate `game_space` draws it.
 //!
 //! While the camera is at the eyes of somebody in a seat ([`Cockpit`]), a vehicle whose record has
-//! an inside shows its room, and its own model is hidden with its parts.
+//! an inside shows its room, and its own model is hidden with its parts. A pod has no inside. It
+//! shows a small cabin while the player looks through its port ([`Hatch`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,7 +30,9 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kjk_game::exterior_sun::{Rooms, SunlitRooms};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
-use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneCamera, SceneSwap};
+use kjk_game::hud_api::{
+    Cockpit, DrawnCrafts, Hatch, OwnView, PresentedSnapshot, SceneCamera, SceneSwap,
+};
 use kjk_game::lights::AreaLight;
 use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
@@ -313,7 +316,8 @@ fn systems_of(snapshot: &Snapshot, id: SimId) -> Option<&CraftSystems> {
 pub fn load<H: RenderHub>(
     mut looks: ResMut<Looks>,
     (crafts, presented): (Res<DrawnCrafts>, Res<PresentedSnapshot>),
-    (swap, joined, cockpit): (Res<SceneSwap>, Option<Res<OwnView>>, Res<Cockpit>),
+    (swap, joined): (Res<SceneSwap>, Option<Res<OwnView>>),
+    (cockpit, hatch): (Res<Cockpit>, Option<Res<Hatch>>),
     primary: PrimaryScene,
     mut models: StaticSystemParam<H::Models>,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
@@ -425,13 +429,17 @@ pub fn load<H: RenderHub>(
         let Some(shown) = looks.crafts.get_mut(id) else {
             continue;
         };
-        let inside = (vehicle.inside.as_ref()).filter(|_| cockpit.0 == Some(*id));
-        match (inside, shown.room.is_some()) {
-            (Some(inside), false) => {
-                let ready = rooms_of(&mut looks.classes, vehicle, inside);
-                shown.room = ready.map(|ready| spawn(ready, true, None));
+        let looks_out = hatch.as_ref().is_some_and(|hatch| hatch.is_open_in(*id));
+        let has_room = cockpit.0 == Some(*id) && (vehicle.inside.is_some() || looks_out);
+        match (has_room, shown.room.is_some()) {
+            (true, false) => {
+                let own = vehicle.inside.clone();
+                if let Some(inside) = own.or_else(|| vehicle.cabin().map(Arc::new)) {
+                    let ready = rooms_of(&mut looks.classes, vehicle, &inside);
+                    shown.room = ready.map(|ready| spawn(ready, true, None));
+                }
             }
-            (None, true) => rooms.extend(shown.room.take()),
+            (false, true) => rooms.extend(shown.room.take()),
             _ => {}
         }
         let systems = systems_now(*id);

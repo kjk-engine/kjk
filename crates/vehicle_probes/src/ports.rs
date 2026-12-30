@@ -204,7 +204,7 @@ impl Trip {
 
     /// A player in a pod that is in front of the port of the station, with the records `text`. No
     /// ship there has a room, because nobody is aboard of the courier.
-    fn in_a_pod(text: &str) -> Result<(Self, SimId), String> {
+    pub(crate) fn in_a_pod(text: &str) -> Result<(Self, SimId), String> {
         // The collar is on the nose of the pod.
         let place = (STATION, [400.0, 0.0, 0.0]);
         Self::flies_a(POD, catalogs(text)?, place, |level| level)?.before_port(COLLAR, 180.0)
@@ -510,6 +510,7 @@ pub fn probes() -> Checks {
     ];
     all.extend(crate::openings::probes());
     all.extend(crate::passages::probes());
+    all.extend(crate::hatches::probes());
     all.extend(crate::port_crews::probes());
     all.extend(crate::game_ports::probes());
     all

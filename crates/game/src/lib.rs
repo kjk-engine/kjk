@@ -140,6 +140,7 @@ mod ground_lean;
 pub mod grunts;
 pub mod gui_scene;
 pub mod hardware_budget;
+pub mod hatches;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;

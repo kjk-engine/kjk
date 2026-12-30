@@ -467,8 +467,10 @@ cells lie to each other (`Portal::way` and `Joint::Opening` in `sim_core`). The 
 and the place with the `door` look at each other there, and both floors are at the same height. The
 frame of the area does not change for this, so two ports of a station can lead into the same area.
 
-An escape pod or a boarding pod has no inside, so there is no way to walk back into it. A player
-who stands close to the place where people come out can take a seat of the pod with the key for
+An escape pod or a boarding pod has no inside. The player in its seat looks through the port into
+the area while the pod is there ([`VEHICLES.md`](VEHICLES.md), "Docking by force"). The use key takes the
+player out into the area. There is no way to walk back into the pod. A player
+who stands close to the opening in the area can take a seat of the pod with the key for
 seats. The game shows the name of the pod and the key there, as beside every other vehicle. The
 player gets the first free seat. The player's computer then loads the space around the station, and
 the player sits down when it has done so. This takes at most 30 seconds, or else nothing happens.
@@ -1033,7 +1035,9 @@ a port shut. A stored cell keeps the names of these areas
 (`universe_space::Asleep`), and it comes back when a player is in one of them.
 
 A craft without an inside gets no portal. `Universe::crafts_at_ports` lists these crafts for the
-players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at ports"). A player who
+players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at ports"). It also lists
+the crafts with a player for the cell that they are in, each with the way through its port
+(`CraftAtPort::hatch`). `crates/game/src/hatches.rs` makes a doorway of it. A player who
 takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
 of the craft, for at most `cells.area_wait_ms`. The checks are the group `ports into areas` of `kjk
 sim probes`.

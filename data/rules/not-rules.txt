@@ -2127,6 +2127,8 @@ crates/vehicle_api/src/docking.rs MOST_RAMPS  # How many ramps a vehicle can hav
 crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of a fight its last group can come, in seconds
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
+crates/vehicle_api/src/inside.rs CABIN_LAMP  # the look of the lamp in the cabin of a pod, which is only drawn
+crates/vehicle_api/src/inside.rs CABIN_WALL_M  # the look of the cabin of a pod, which is only drawn
 crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far from the middle of a ship a box of its room can be
 crates/vehicle_api/src/inside.rs GRAVITY  # record validation bounds: how weak and how strong the gravity inside of a ship can be
 crates/vehicle_api/src/inside.rs FRAME_M  # the look of the frame around a doorway, which stops nobody
