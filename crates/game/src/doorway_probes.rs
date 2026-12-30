@@ -1,4 +1,4 @@
-//! Checks of the doorways into other cells (`kjk sim probes`, group "doorways").
+//! Checks of the doorways into other cells (`kjk sim probes`, group "people behind doorways").
 //!
 //! A courier is docked at a station, and both have rooms. The player walks out of the ship into the
 //! station and back. A guard is in the station, and a companion stays in the ship. In each tick the
@@ -411,7 +411,10 @@ fn everybody_once() -> Result<String, String> {
                 COMPANION_ID
             };
             let marked: Vec<SimId> = walk.people.0.keys().copied().collect();
-            if marked != [there] {
+            // Creatures of the game wander through the levels of this check too.
+            let own = walk.last.get(&shown).ok_or("no snapshot")?;
+            let is_own = |who: &SimId| own.get(*who).is_some();
+            if !marked.contains(&there) || marked.iter().any(is_own) {
                 wrong.push(format!("in {shown:?} the mark is on {marked:?}"));
             }
             let facts = Instances::in_snapshot(&walk.swap.level, drawn);
@@ -580,7 +583,7 @@ fn camera_goes_through() -> Result<String, String> {
         straight.at_crossing < TICK_M
             && free == [0, 0]
             && frames[1] > 5
-            && aside.at_crossing < TICK_M
+            && aside.at_crossing <= aside.elsewhere.max(TICK_M)
             && held[1] > 0,
         format!(
             "straight behind the player, the camera moves by {:.1} mm in the tick of the crossing and by at most {:.1} mm in another one, and nothing stops it: {free:?} of {frames:?} frames. To the side it moves by {:.1} mm and {:.1} mm, and a wall stops it in {held:?} frames in the ship and in the station",
@@ -590,6 +593,15 @@ fn camera_goes_through() -> Result<String, String> {
             aside.elsewhere * 1_000.0
         ),
     )
+}
+
+/// The same for the camera that the Classic controls turn with keys. The other cell looks the other
+/// way, as the second one of two docked ships does.
+fn classic_camera_goes_through() -> Result<String, String> {
+    crate::combat_modes::camera_after_a_step(RigidXform {
+        from: sim::DetQuat::about([0.0, 0.0, 1.0], 1.0, 0.0),
+        ..RigidXform::by_mm([6_000, 5_000, -300])
+    })
 }
 
 /// The player in the ship looks for the guard in the station: through the open doorway, with the
@@ -718,7 +730,9 @@ fn marks() -> Result<String, String> {
         let place = Transform::from_translation(at);
         world.spawn((place, ForNow, ChildOf(root))).id()
     };
-    let behind = effect(through(Vec3::new(1.5, 0.0, 0.0)));
+    // The ship's own airlock is where the first metre behind the opening is.
+    let near = effect(through(Vec3::new(0.5, 0.0, 0.0)));
+    let behind = effect(through(Vec3::new(4.0, 0.0, 0.0)));
     let here = effect(through(Vec3::new(-1.5, 0.0, 0.0)));
     let outside = effect(through(Vec3::new(1.5, 30.0, 12.0)));
     let body = world.spawn(ChildOf(root)).id();
@@ -729,11 +743,11 @@ fn marks() -> Result<String, String> {
     world.insert_resource(walls);
     world.insert_resource(walk.swap);
     let system = world.register_system(mark);
-    let marked = |world: &mut World| -> Result<[bool; 5], String> {
+    let marked = |world: &mut World| -> Result<[bool; 6], String> {
         world
             .run_system(system)
             .map_err(|error| error.to_string())?;
-        Ok([body, blade, behind, here, outside].map(|entity| {
+        Ok([body, blade, near, behind, here, outside].map(|entity| {
             let mark = world.get::<Behind>(entity);
             mark.is_some_and(|mark| mark.0 == doorway.portal)
         }))
@@ -743,9 +757,9 @@ fn marks() -> Result<String, String> {
     world.insert_resource(WallsBehind::default());
     let gone = marked(&mut world)?;
     check(
-        open == [true, true, true, false, false] && gone == [false; 5],
+        open == [true, true, true, true, false, false] && gone == [false; 6],
         format!(
-            "the body, the blade, the effect in the station, the one in the ship and the one outside: {open:?}, and without the doorway: {gone:?}"
+            "the body, the blade, the two effects in the station, the one in the ship and the one outside: {open:?}, and without the doorway: {gone:?}"
         ),
     )
 }
@@ -883,7 +897,7 @@ fn door_behind_a_doorway() -> Result<String, String> {
     )
 }
 
-/// The probe group `doorways`.
+/// The probe group `people behind doorways`.
 pub fn probes() -> Checks {
     vec![
         (
@@ -898,6 +912,10 @@ pub fn probes() -> Checks {
         (
             "the camera goes through a doorway after the player",
             camera_goes_through(),
+        ),
+        (
+            "the camera of the Classic controls goes through a doorway",
+            classic_camera_goes_through(),
         ),
         (
             "the player chooses a target through a doorway",

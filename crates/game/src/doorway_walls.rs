@@ -169,6 +169,16 @@ impl Seeing<'_> {
     }
 }
 
+/// A line that goes through a doorway.
+pub struct Through<'a> {
+    /// How far along the line it goes through the opening, from 0 to 1. It is 1 for a line that
+    /// begins behind the doorway and stays there.
+    pub along: f32,
+    /// Whether the line begins behind the doorway.
+    pub begins_there: bool,
+    pub behind: &'a BehindDoorway,
+}
+
 /// The walls behind the open doorways of the shown cell in this frame.
 #[derive(Resource, Clone, Default)]
 pub struct WallsBehind(Vec<Arc<BehindDoorway>>);
@@ -255,20 +265,30 @@ impl WallsBehind {
         self.iter().find(|behind| behind.doorway.portal == portal)
     }
 
-    /// The first doorway that the line from `from` to `to` (units) goes through, and how far along
-    /// the line it is, from 0 to 1. Somebody who is drawn a little behind the doorway already is
-    /// in the other cell from the start.
-    pub fn through(&self, from: [f32; 3], to: [f32; 3]) -> Option<(f32, &BehindDoorway)> {
+    /// The first doorway that the line from `from` to `to` (units) goes through. Somebody who is
+    /// drawn a little behind the doorway already is in the other cell. A line from there can come
+    /// back through the opening, as the one to a camera behind the character does.
+    pub fn through(&self, from: [f32; 3], to: [f32; 3]) -> Option<Through<'_>> {
         let [from, to] = [from, to].map(|at| Vec3::from_array(at) * UNIT);
-        let far = |behind: &Arc<BehindDoorway>| {
-            let doorway = &behind.doorway;
-            if doorway.has_passed(from, THROUGH_M) {
-                return Some(0.0);
-            }
-            doorway.crossing(from, to)
+        // A line that begins behind a doorway goes through that one first.
+        let first = |found: &Through<'_>| match found.begins_there {
+            true => 0.0,
+            false => found.along,
         };
-        (self.0.iter())
-            .filter_map(|behind| Some((far(behind)?, behind.as_ref())))
-            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        let lines = self.iter().filter_map(|behind| {
+            let doorway = &behind.doorway;
+            let begins_there = doorway.has_passed(from, THROUGH_M);
+            let along = if begins_there {
+                doorway.crossing(to, from).map_or(1.0, |back| 1.0 - back)
+            } else {
+                doorway.crossing(from, to)?
+            };
+            Some(Through {
+                along,
+                begins_there,
+                behind,
+            })
+        });
+        lines.min_by(|a, b| first(a).total_cmp(&first(b)))
     }
 }

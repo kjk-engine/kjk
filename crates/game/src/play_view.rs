@@ -1413,31 +1413,39 @@ fn stop_short_by(
     }
 }
 
-/// The same as [`stop_short_by`] when the way can go through a doorway. It is then stopped by the
-/// shown level up to the doorway, and by the level of the cell behind it from there on.
+/// The same as [`stop_short_by`] when the way can go through a doorway. The level of each of the two
+/// cells then stops it on its own side of the doorway.
 pub(crate) fn stop_short_through(
     (walls, beyond): ((&sim::Level, Option<&[u8]>), &WallsBehind),
     size: f32,
     from: [f32; 3],
     to: [f32; 3],
 ) -> [f32; 3] {
-    let Some((along, behind)) = beyond.through(from, to) else {
+    let Some(through) = beyond.through(from, to) else {
         return stop_short_by(walls, size, from, to);
     };
-    let middle = lerp(from, to, along);
-    if along > 0.0 {
-        let stopped = stop_short_by(walls, size, from, middle);
-        if stopped != middle {
-            return stopped;
+    let behind = through.behind;
+    let trace = |is_there: bool, from: [f32; 3], to: [f32; 3]| {
+        if !is_there {
+            return stop_short_by(walls, size, from, to);
         }
+        let end = behind.there(to);
+        let stopped = stop_short_by(behind.walls(), size, behind.there(from), end);
+        if stopped == end {
+            to
+        } else {
+            behind.here(stopped)
+        }
+    };
+    if through.along >= 1.0 {
+        return trace(through.begins_there, from, to);
     }
-    let end = behind.there(to);
-    let stopped = stop_short_by(behind.walls(), size, behind.there(middle), end);
-    if stopped == end {
-        to
-    } else {
-        behind.here(stopped)
+    let middle = lerp(from, to, through.along);
+    let stopped = trace(through.begins_there, from, middle);
+    if stopped != middle {
+        return stopped;
     }
+    trace(!through.begins_there, middle, to)
 }
 
 /// `d` with its sideways offset from `ideal` taken out: whatever lagged

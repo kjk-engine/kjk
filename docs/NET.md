@@ -867,7 +867,8 @@ are close to the character.
   goes through the opening, and only the walls of the cell in which that part of the line
   is can block it. The people in the seats of a ship are still no targets from its rooms.
 - The camera: the walls of the shown cell stop it up to the opening, and the walls of
-  the other cell stop it behind the opening.
+  the other cell stop it behind the opening. An area can have a camera style of its own. After a
+  step the style changes over one second, and the distance that the player chose stays.
 - Conversations: somebody who talks behind a doorway moves and is heard as they are in their own
   cell. The words are not in the player's dialogue window, there is no music for them, and
   they ask the player nothing. When one of the two people of a conversation goes into
@@ -890,8 +891,8 @@ the new one.
 - A dump has the fact `doorways`. It lists the doorways of the shown cell with their places, and
   it says whether the scene behind each of them is there and who is drawn behind which doorway.
   The log says when a step through a doorway let the views go on.
-- Without a doorway, `bring` changes no snapshot and copies none. The probe group `doorways`
-  measures its time.
+- Without a doorway, `bring` changes no snapshot and copies none. The probe group
+  `people behind doorways` measures its time.
 
 Known limits:
 

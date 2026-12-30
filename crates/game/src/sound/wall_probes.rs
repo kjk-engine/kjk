@@ -115,6 +115,9 @@ fn corner() -> Result<String, String> {
 
 pub(super) const FRAME_MS: f64 = 1000.0 / 60.0;
 
+/// How far a character runs in one frame, in metres.
+const FRAME_M: f32 = 0.08;
+
 /// A sound at `at` (metres) that falls off as most do.
 pub(super) fn near(at: [f32; 3]) -> Place {
     Place {
@@ -301,35 +304,57 @@ fn through_a_doorway() -> Result<String, String> {
         place,
         reach,
     };
-    let ear = [-0.1, 3.0, 1.0];
-    let mut reach = Reach::default();
-    for frame in 0..60 {
-        let now = f64::from(frame) * FRAME_MS;
-        let before = hearing(ear, true);
-        reach = walls
-            .step(Some(&before), (now, false), &[playing(sound, reach)], &[])
+    let over = |at: Vec3| step.place(at).to_array();
+    let [start, corner, end] = [[-2.0, 4.0], [-0.6, 0.4], [3.0, 0.1]];
+    let [start, corner, end] = [start, corner, end].map(|[x, y]: [f32; 2]| Vec3::new(x, y, 1.0));
+    let ears = [(start, corner), (corner, end)]
+        .into_iter()
+        .flat_map(|(from, to)| {
+            let frames = (from.distance(to) / FRAME_M).ceil() as u32;
+            (0..frames).map(move |frame| from.lerp(to, frame as f32 / frames as f32))
+        });
+    // How far the sound moves and how much of it is hidden or comes free from one frame to the next,
+    // at the step and in all the other frames.
+    let (mut moves, mut hides) = ([0.0f32; 2], [0.0f32; 2]);
+    let (mut reach, mut was_inside) = (Reach::default(), false);
+    for (frame, ear) in std::iter::repeat_n(start, 60).chain(ears).enumerate() {
+        let is_inside = ear.x > 0.15;
+        let is_step = is_inside && !was_inside;
+        was_inside = is_inside;
+        if is_step {
+            walls.move_along(&step);
+            reach.heard_at = reach.heard_at.map(|at| step.place(at));
+        }
+        let hears = if is_inside {
+            Hearing {
+                level: Before::Playing(&station),
+                behind: Doorways::default(),
+                ear: over(ear),
+                eye: over(ear),
+                ..hearing(ear.to_array(), true)
+            }
+        } else {
+            hearing(ear.to_array(), true)
+        };
+        let from = if is_inside {
+            near(over(Vec3::from_array(sound.at)))
+        } else {
+            sound
+        };
+        let now = frame as f64 * FRAME_MS;
+        let next = walls
+            .step(Some(&hears), (now, false), &[playing(from, reach)], &[])
             .0[0];
+        let heard_at = |reach: Reach, at: [f32; 3]| reach.heard_at.unwrap_or(Vec3::from_array(at));
+        let was = heard_at(reach, from.at);
+        // The first second is for the sound to come to its place.
+        if frame >= 60 {
+            let side = usize::from(!is_step);
+            moves[side] = moves[side].max(was.distance(heard_at(next, from.at)));
+            hides[side] = hides[side].max((next.wall - reach.wall).abs());
+        }
+        reach = next;
     }
-    walls.move_along(&step);
-    let over = |at: [f32; 3]| step.place(Vec3::from_array(at)).to_array();
-    let after = Hearing {
-        level: Before::Playing(&station),
-        behind: Doorways::default(),
-        ear: over(ear),
-        eye: over(ear),
-        ..hearing(ear, true)
-    };
-    let was = reach.heard_at.map(|at| step.place(at));
-    let sound_there = near(over(sound.at));
-    let next = walls.step(
-        Some(&after),
-        (60.0 * FRAME_MS, false),
-        &[playing(sound_there, reach)],
-        &[],
-    );
-    let now = next.0[0];
-    let jump = was.zip(now.heard_at).map(|(was, now)| was.distance(now));
-    let louder = (now.wall - reach.wall).abs();
     check(
         ahead.wall == 0.0
             && (0.01..1.0).contains(&beside.wall)
@@ -337,11 +362,12 @@ fn through_a_doorway() -> Result<String, String> {
             && shut.wall > beside.wall
             && off_door(front, shut) < 1.0
             && own == 1.0
-            && jump.is_some_and(|jump| jump < 0.8)
-            && louder < 0.1,
+            && was_inside
+            && moves[0] <= moves[1] + 0.01
+            && hides[0] <= hides[1] + 0.01,
         format!(
-            "in front of the doorway {:.2} of the sound is hidden, from the side {:.2} and it comes from {turned:.0} degrees beside the middle of the doorway, and behind the shut door {:.2}. Without the doorway the hull would hide {own:.2}. In the frame of a step the sound moves by {jump:?} m, and what is hidden changes by {louder:.2}",
-            ahead.wall, beside.wall, shut.wall
+            "in front of the doorway {:.2} of the sound is hidden, from the side {:.2} and it comes from {turned:.0} degrees beside the middle of the doorway, and behind the shut door {:.2}. Without the doorway the hull would hide {own:.2}. The listener walks through the doorway. In the frame of the step the sound moves by {:.2} m, and in another frame by at most {:.2} m. What is hidden changes by {:.3}, and in another frame by at most {:.3}",
+            ahead.wall, beside.wall, shut.wall, moves[0], moves[1], hides[0], hides[1]
         ),
     )
 }
