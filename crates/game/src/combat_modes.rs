@@ -870,7 +870,11 @@ pub fn track_mode_generation(
         mode_gen.initialized = true;
         return;
     }
-    mode_gen.scene_changed = scene_gen != mode_gen.scene_generation;
+    // The same people stand around the character after a step through a doorway, so nothing of the
+    // mode starts over.
+    let is_step =
+        (swap.as_deref()).is_some_and(|swap| swap.step_since(mode_gen.scene_generation).is_some());
+    mode_gen.scene_changed = scene_gen != mode_gen.scene_generation && !is_step;
     mode_gen.session_changed = session_gen != mode_gen.session_generation;
     mode_gen.mode_changed = mode_epoch != mode_gen.mode_epoch;
     mode_gen.scene_generation = scene_gen;
@@ -1126,7 +1130,7 @@ pub fn switch_writes_probes() -> sim::probe::Checks {
 
 /// The feedback line shown when a mode switch is delayed by a blocking state.
 fn pending_switch_feedback(snapshot: &sim::Snapshot) -> &'static str {
-    if !snapshot.talk.conversations.is_empty() {
+    if snapshot.talk.here().next().is_some() {
         "The combat mode will change when the conversation ends."
     } else if snapshot.minigame.is_some() {
         "The combat mode will change when the minigame ends."
@@ -1546,6 +1550,7 @@ fn cycle_classic_target(
         Option<Res<crate::sim_host::SceneSwap>>,
         Option<Res<crate::sim_host::OwnView>>,
     ),
+    sights: crate::doorway_walls::Sights,
     mut classic_target: ResMut<ClassicTarget>,
     mut targeted: Option<ResMut<crate::target_view::Targeted>>,
     host_rig: Option<Res<HostCameraRig>>,
@@ -1663,6 +1668,7 @@ fn cycle_classic_target(
     let mut near: Vec<session::view_rig::Selectable> = Vec::new();
     if let Some(lvl) = level {
         let candidates = crate::ship_inside::targets((lvl, snapshot), me.id, own_view.as_deref());
+        let seeing = sights.of(snapshot, (lvl, door_states.as_deref()), eye_m);
         for candidate in &candidates {
             let Some(e) = sim::target::entity(snapshot, candidate.index) else {
                 continue;
@@ -1704,15 +1710,9 @@ fn cycle_classic_target(
             if !session::view_rig::in_selection_range(tsl, marked_hostile, away_m) {
                 continue;
             }
-            let in_sight = [0.5, 1.0].into_iter().any(|share| {
-                sim::target::in_sight_near(
-                    lvl,
-                    door_states.as_deref(),
-                    eye_m,
-                    candidate.up(share),
-                    candidate.index,
-                )
-            });
+            let in_sight = [0.5, 1.0]
+                .into_iter()
+                .any(|share| seeing.sees(eye_m, candidate.up(share), candidate.index));
             if !in_sight {
                 continue;
             }
@@ -1750,8 +1750,13 @@ fn cycle_classic_target(
                 continue;
             }
             let chest_m = [target_feet[0], target_feet[1], target_feet[2] + 1.1];
-            let trace = lvl.line_unremembered(sight_states, eye_m, chest_m);
-            if trace.fraction < 1.0 || trace.start_solid {
+            let elsewhere =
+                sim::target::number(e).and_then(|index| seeing.elsewhere(eye_m, chest_m, index));
+            let is_seen = elsewhere.unwrap_or_else(|| {
+                let trace = lvl.line_unremembered(sight_states, eye_m, chest_m);
+                trace.fraction >= 1.0 && !trace.start_solid
+            });
+            if !is_seen {
                 continue;
             }
             near.push(session::view_rig::Selectable {
@@ -2039,6 +2044,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 level: sim::Level::arena(),
                 scene: false,
                 resolver: None,
+                step: None,
             })
             .insert_resource(PresentedSnapshot(
                 sim::Presented::shared(Arc::new(snap)),
