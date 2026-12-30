@@ -357,7 +357,11 @@ landing place of the area. The crew stays in the ship all the time. The other sh
 squad stay in space, because each ship needs a landing place of its own.
 
 A ship waits above the area until the area is loaded and a landing place is free. So a
-ship that stands on the only landing place keeps others from landing.
+ship that stands on the only landing place keeps others from landing. The players on board read
+that there is no free place. When the area cannot be loaded, they read that. The
+pilot can then stop the landing with the keys for a flight or with `voyage stop` in the console.
+The ship comes out above the planet, on the side of its star, like a ship that took off there. A
+landing cannot be stopped before the ship has arrived above the area.
 
 A ship that stands in such an area can take off from any spot there. It prepares for 4
 seconds and comes out above the planet, on the side of its star.
@@ -488,7 +492,8 @@ without flights does not use the field.
 - The players can fly the ship anywhere. It stays there until the variable gets the number of
   another site, for example because the party chose a planet on the galaxy map. Then the ship is
   docked at that site. A ship in a jump arrives first. When a player sits in a ship that flies, the
-  ship goes to the site after the player has left the seat.
+  ship goes to the site after the player has left the seat. Other ships that fly fast together with
+  it do not go to the site. They stop where they are.
 - A ship that lands on the site where the story has it is docked there again. On every other site it
   lands on a landing place.
 - A flight does not change the variable, so the scripts of the game do not notice it. The door of
@@ -675,12 +680,17 @@ Only the field `model` is required. Its value is `hyperdrive` for the rules of t
 | `launch_charge_s` | 4 | How long a ship prepares before it takes off, in seconds. |
 | `arrive_km`, `arrive_radii` | 15, 0.1 | How far from a surface a ship comes out. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
 
-A ship waits before it comes out of a jump or rises from an area when 300 other ships are
-already close to that place. The rule `space.cells.split_m` says how close. The ship asks again every second and comes out as soon as there
-are fewer. The limit is a number of ships and not the time that the computer needs for them,
+A ship waits before it comes out of a jump or rises from an area while too many other ships are
+near that place. The rule `space.cells.split_m` says how close to the place they count. The ship
+asks again every second and comes out as soon as there are fewer. The rule
+`space.travel.most_ships` in `data/rules/space.toml` is the number of ships, and a project can
+change it. The limit is a number of ships and not the time that the computer needs for them,
 because a recording must have the same result on every computer. Rules of another crate can
-have another limit (`TravelRules::waits`), and a mod can change the answer. The check is `a ship
-waits for room at the end of its jump`.
+have another limit (`TravelRules::waits`), and a mod can change the answer. The checks are `a ship
+waits for room at the end of its jump` and `a project changes how many ships can arrive`.
+
+Ships that arrive at the same place come out 2 km beside each other. When 64 of them are in a row,
+the next ones come out in another row 2 km above it.
 
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.
@@ -1166,8 +1176,11 @@ group `space stage` compares the places of the bodies with a sky that is painted
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as
   soon as the charge begins (a berth). The clients of the players on board have the time of
-  the charge to load it. The ship then waits for them. The rule `space.cells.journey_wait_ms` of
-  `data/rules/space.toml` says how long at most. The same wait is at the end of a journey. When it is over in open space and a player's computer still does not have the place,
+  the charge to load it. The ship flies on during the charge. When it gets more than 131 km away
+  from the new cell, this cell is moved to the ship before the ship goes into it. The ship then
+  waits for the clients. The rule `space.cells.journey_wait_ms` of `data/rules/space.toml` says
+  how long at most. The same wait is at the end of a journey. When it is over in open space and
+  a player's computer still does not have the place,
   the ship goes on without this player. Until the computer is ready, the ship does what it does
   for a player who lost the connection (`on_disconnect` in the record of the ship). With `ai` its
   own pilot flies it. Ships that only fly close to each other wait for a shorter time
@@ -1176,13 +1189,19 @@ group `space stage` compares the places of the bodies with a sky that is painted
   lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
   the host which areas are needed), the clients have it, and a landing place is free. Then
   the ship's cell is moved over that place, and the ship crosses into the area with
-  everybody on board. A ship that takes off gets a cell of open space with the vehicles and
+  everybody on board. The ship also waits while the area has too many visitors to take everybody
+  on board (`sim::visitors::MAX_VISITORS`). A ship that takes off gets a cell of open space with the vehicles and
   the star systems of the area.
 - Only the host asks the travel rules. The random numbers of a jump come from the seed of
   the universe, the number of the ship and the time. A replay gets the same ones.
 - `Universe::interrupt_travel` ends the journey of a ship in the next tick, whatever the
   travel rules say. A charge stops, a fast flight ends where the ship is, and a ship in a
-  jump comes out between the stars. A ship that is landing or taking off cannot be stopped.
+  jump comes out between the stars. It does nothing for a ship that is landing or taking off.
+- `Universe::refuse_module` says that the host cannot load an area. A ship can fly down to this
+  area all the same, because the order of a pilot must have the same result in every replay. It
+  waits above the area then, and its crew is told (`Refusal::NoArea`). When the landing places are
+  taken, the crew is told too (`Refusal::NoRoom`). The pilot stops the landing with the order
+  `TravelOrder::Stop`, and the ship then comes out like one that took off.
 - `Universe::last_travels` says what happened to travelling ships in the last tick.
 
 The checks are the groups `travel` and `landing` of `kjk sim probes`.

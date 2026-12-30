@@ -5,11 +5,12 @@ use std::sync::Arc;
 use collision::BoxWorld;
 use sim::action::Goal;
 use sim::probe::{Checks, check};
+use sim::visitors::MAX_VISITORS;
 use sim::{
     Command, LevelCraft, Seat, TickInput, TravelStep, UniverseRecording, WorldConfig, buttons,
 };
 use sim_core::math::sub;
-use sim_core::{InternId, SimId};
+use sim_core::{CellId, InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{Contact, CraftPilot, CraftState, vehicle_buttons};
 use sim_world::notice::Notice;
@@ -202,6 +203,40 @@ fn from_inside() -> Result<String, String> {
         format!(
             "10 m from the pods the key said {refused:?}. The player inside and the pilot left in two pods, which were {:.0} m to the right and {:.0} m to the left of the ship after 2 s. The ship has {left} pods left",
             -far_from[0], far_from[1]
+        ),
+    )
+}
+
+/// Puts so many creatures into `cell` that nobody else can come into it.
+pub(crate) fn fill(drive: &mut Drive, cell: CellId) -> Result<(), String> {
+    const IN_A_ROW: usize = 64;
+    // A little less than 4 m are between them.
+    const APART: f32 = 150.0;
+    for nth in 0..=MAX_VISITORS {
+        let [x, y] = [nth % IN_A_ROW, nth / IN_A_ROW].map(|own| own as f32 * APART + 4_000.0);
+        let new = (drive.universe).spawn_npc_in_cell(cell, "GUEST", "guest", [x, y, 0.0], 8, 5);
+        if new.is_none() {
+            return Ok(());
+        }
+    }
+    Err("the cell never got full".to_string())
+}
+
+/// The cell in space has no room for one more character. A player inside of the ship stays there,
+/// and the ship keeps its pods.
+fn keeps_its_pod() -> Result<String, String> {
+    let mut raid = Raid::with_mate([6.4, -1.7])?;
+    let before = pods_of(&mut raid.drive, raid.ship)?;
+    let inside = raid.drive.universe.seat_cell(MATE);
+    fill(&mut raid.drive, SPACE)?;
+    raid.press(&[(MATE, ejecting())]);
+    let told = raid.told();
+    let after = pods_of(&mut raid.drive, raid.ship)?;
+    let stays = raid.drive.universe.seat_cell(MATE) == inside;
+    check(
+        before == 2 && after == before && stays && told == [(MATE, Notice::CannotUse)],
+        format!(
+            "the ship had {before} pods before and {after} after the key was pressed. The player stayed inside: {stays}. The player was told {told:?}"
         ),
     )
 }
@@ -683,6 +718,10 @@ pub fn probes() -> Checks {
     vec![
         ("a pilot leaves a ship in a pod", from_the_seat()),
         ("a crew leaves from the inside of a ship", from_inside()),
+        (
+            "a ship keeps its pod when nobody can use it",
+            keeps_its_pod(),
+        ),
         ("a pod docks at a station", at_a_station()),
         ("wrecks break up", breaks_up()),
         ("somebody without a pod drifts in space", drifts()),

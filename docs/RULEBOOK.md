@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `76c02be9a6ebbda5`.
+Edition `2f48518fae8d7888`.
 
 ## Contents
 
@@ -349,7 +349,7 @@ Edition `76c02be9a6ebbda5`.
   - [Rooms Inside of Ships](#space-insides)
   - [Ships on Their Own](#space-traffic)
   - [Fights Between Ships on Their Own](#space-fights)
-  - [Fast Flight](#space-travel)
+  - [Flights Between Places](#space-travel)
   - [Campaign Clock](#space-campaign)
 - [Advanced Combat Rules](#duel)
   - [Stamina](#duel-meters)
@@ -14862,17 +14862,25 @@ When a player comes near a fight, its ships appear with 0.7 times their top spee
 
 <sub>Source: ours. Code: `sim::universe_traffic`.</sub>
 
-### <a id="space-travel"></a>Fast Flight
+### <a id="space-travel"></a>Flights Between Places
 
 A ship on a fast flight through a star system steers around planets, moons and stars
 that lie across its course, keeping at least 1.25 radii clear of
-each body's centre.
+each body's centre. A ship waits before it comes out of a jump or rises from an area while
+300 ships or more are already at that place.
 
 <a id="space-travel-clears-radii"></a>**Body Clearance** = **1.25** · `space.travel.clears_radii`
 
 A ship on a fast flight clears any planet, moon or star along its way by at least 1.25 body radii.
 
 <sub>Source: ours. Code: `sim::universe_travel::way_to`.</sub>
+
+<a id="space-travel-most-ships"></a>**Most Ships Where a Ship Arrives** = **300 ships** · `space.travel.most_ships`
+
+A ship waits before it comes out of a jump or rises from an area while 300 ships
+or more are already within 20000 m of that place. It asks again every second.
+
+<sub>Source: ours. Code: `space_api::TravelRules::waits`.</sub>
 
 ### <a id="space-campaign"></a>Campaign Clock
 
