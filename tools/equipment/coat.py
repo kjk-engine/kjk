@@ -875,7 +875,9 @@ class Shared(Open):
 
     front     the angles of the columns in the open front on one side, 0 in the middle. The other side is their mirror image
     levels    the heights in centimetres of the rows below the belt that all columns have. The columns in front end at the last one. The other
-              rows of the coat lie evenly between it and the hem. The first two rows lie at `top` and at the lower edge of the belt"""
+              rows of the coat lie evenly between it and the hem. The first two rows lie at `top` and at the lower edge of the belt
+    slit      for a skirt that is open in front: the height in centimetres from which the guide is open too, one of `levels`. The opening
+              lies between the two innermost columns of `front`, so there is no column 0. Without it, cloth that nobody sees spans the opening"""
 
     def __init__(self, c: Coat, g: dict, axis, belt: float) -> None:
         super().__init__(c, g, axis)
@@ -900,7 +902,10 @@ class Shared(Open):
             near, far, much = g["slip"]
             self.held[ids[(np.abs(self.front) >= near) & (np.abs(self.front) <= far), 0]] = much
         u = np.r_[1, self.front, -1]
-        self.f = np.r_[self.f, faces(self.bib, u[:-1] + u[1:] > 0)]
+        self.slit, self.gap = g.get("slit", -9) / 100, len(self.front) // 2
+        whole = np.ones((len(self.bib) - 1, deep - 1, 2), bool)
+        whole[self.gap, self.level[1:-1] < self.slit + 1e-6] = False
+        self.f = np.r_[self.f, faces(self.bib, u[:-1] + u[1:] > 0)[whole.ravel()]]
 
     def links(self, x, side):
         u, _, y = self.polar(x)
@@ -921,6 +926,8 @@ class Shared(Open):
         j = np.clip((at >= u[on, None]).sum(1) - 1, 0, at.shape[1] - 2)
         i = np.arange(len(on))
         t[on] = np.clip((at[i, j] - u[on]) / np.maximum(at[i, j] - at[i, j + 1], 1e-6), 0, 1)
+        # Below its upper end each side of the opening hangs on its own column.
+        t[on] = np.where((j == self.gap) & (y[on] < self.slit), u[on] < 0, t[on])
         rows = np.repeat(self.level[None, 1:], len(on), 0)
         r = np.clip((rows > y[on, None]).sum(1) - 1, 0, rows.shape[1] - 2)
         q[on] = np.clip((rows[i, r] - y[on]) / (rows[i, r] - rows[i, r + 1]), 0, 1)
