@@ -170,14 +170,17 @@ fn names_in<'a>(patch: &'a RecordPatch) -> Vec<Named<'a>> {
     found
 }
 
-/// The animations of the game that the seats of a vehicle or a mount in `patch` name, each with its
-/// field, and that are not in `known`. The name of an animation of a mod has a colon, and
-/// `crate::cli_mod_records` looks at those without the game.
+/// The animations of the game that the seats of a vehicle, a mount or an object in `patch` name,
+/// each with its field, and that are not in `known`. The name of an animation of a mod has a
+/// colon, and `crate::cli_mod_records` looks at those without the game.
 pub(crate) fn unknown_animations<'a>(
     patch: &'a RecordPatch,
     known: &BTreeSet<String>,
 ) -> Vec<(&'a str, &'a str)> {
-    if !matches!(patch.record.content_kind(), Some("vehicle" | "mount")) {
+    if !matches!(
+        patch.record.content_kind(),
+        Some("vehicle" | "mount" | "object")
+    ) {
         return Vec::new();
     }
     let mut found = Vec::new();

@@ -1351,18 +1351,6 @@ impl VehicleCatalog {
                     wrong("adrift".into(), says);
                 }
             }
-            for seat in &vehicle.seats {
-                let Some(name) = &seat.record.crew else {
-                    continue;
-                };
-                let id = InternId::of(name);
-                if !there(id, self.gunners.contains_key(&id)) {
-                    wrong(
-                        join(&join("seats", &seat.name), "crew"),
-                        format!("there is no gunner record `{name}`"),
-                    );
-                }
-            }
             for misfit in self.misfits(vehicle, &vehicle.record.loadout) {
                 if !is_faulty(&vehicle.record.loadout, &misfit) {
                     wrong(place_of("loadout", &misfit), misfit.says);
@@ -1375,6 +1363,23 @@ impl VehicleCatalog {
                     errors.push(CatalogError {
                         record: mount.seats.name.clone(),
                         field: FieldError::new(place_of("loadout", &misfit), misfit.says),
+                    });
+                }
+            }
+        }
+        for vehicle in self.with_seats() {
+            for seat in &vehicle.seats {
+                let Some(name) = &seat.record.crew else {
+                    continue;
+                };
+                let id = InternId::of(name);
+                if !there(id, self.gunners.contains_key(&id)) {
+                    errors.push(CatalogError {
+                        record: vehicle.name.clone(),
+                        field: FieldError::new(
+                            join(&join("seats", &seat.name), "crew"),
+                            format!("there is no gunner record `{name}`"),
+                        ),
                     });
                 }
             }

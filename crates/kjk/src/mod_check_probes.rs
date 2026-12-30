@@ -86,11 +86,27 @@ enter_ms = 900
 leave_ms = 800
 "#;
 
+const HERD: &str = r#"
+schema = 1
+record = "rider:faction/herd"
+
+[fields]
+name = "Dewback Herders"
+
+[fields.ranks.herder]
+rank = 0
+title = "Herder"
+"#;
+
 /// The names in the seats of a mount are checked like those in the seats of a vehicle.
 fn seats_of_mounts() -> Result<String, String> {
     const FILE: &str = "records/dewback.rec.toml";
-    let with = |dewback: &str| checked(&[("mod.toml", RIDER), (FILE, dewback)]);
+    const FACTION_FILE: &str = "records/herd.rec.toml";
+    let with =
+        |dewback: &str| checked(&[("mod.toml", RIDER), (FACTION_FILE, HERD), (FILE, dewback)]);
     with(DEWBACK)?;
+    let with_rank = format!("{DEWBACK}faction = \"rider:faction/herd\"\nrank = \"herder\"\n");
+    with(&with_rank)?;
     let other_channel = DEWBACK.replace("rider:reins", "rider:rains");
     refused(
         with(&other_channel),
@@ -103,29 +119,60 @@ fn seats_of_mounts() -> Result<String, String> {
         ("pose", "rider:anim/ride"),
         ("enter", "rider:anim/mount"),
         ("leave", "rider:anim/dismount"),
-        ("faction", "rider:faction/herd"),
+        ("faction", "rider:faction/missing"),
     ] {
         let wrong = format!("{DEWBACK}{field} = \"{value}\"\n");
         let path = format!("seats.passenger.{field}");
         refused(with(&wrong), &[&path, value])?;
     }
-    Ok("A wrong channel, animation and faction are named".to_string())
+    let wrong_rank = format!("{DEWBACK}faction = \"rider:faction/herd\"\nrank = \"herdre\"\n");
+    refused(with(&wrong_rank), &["seats.passenger.rank", "herdre"])?;
+    let wrong_crew = format!("{DEWBACK}channels = [\"weapon.0\"]\ncrew = \"rider:gunner/none\"\n");
+    refused(
+        with(&wrong_crew),
+        &["seats.passenger.crew", "rider:gunner/none"],
+    )?;
+    Ok("A wrong channel, animation, faction, rank and crew gunner are named".to_string())
 }
 
 /// When the game is there, the check also looks for the animations of the game that seats name.
 fn animations_of_the_game() -> Result<String, String> {
-    let known = ["sit", "animloop01"].map(str::to_string).into();
+    let known = ["sit", "animloop01", "choke"].map(str::to_string).into();
     let seats = format!(
         "{DEWBACK}pose = \"Sit\"\nenter = \"sitt\"\nleave = \"rider:anim/off\"\n[fields.seats.boy]\npose = \"speeder_ride\"\n"
     );
-    let patches = parse_record_toml(&seats, "dewback.rec.toml")?;
+    const POD_OBJECT: &str = r#"
+schema = 1
+record = "rider:object/adrift"
+[fields]
+name = "Adrift"
+use_m = 20.0
+[fields.seats.body]
+kind = "passenger"
+at = [0.0, 0.0, 0.0]
+pose = "choke"
+enter = "chokee"
+enter_ms = 500
+leave = "driftt"
+leave_ms = 500
+"#;
+    let mut patches = parse_record_toml(&seats, "dewback.rec.toml")?;
+    patches.extend(parse_record_toml(POD_OBJECT, "adrift.rec.toml")?);
     let found: Vec<_> = (patches.iter())
         .flat_map(|patch| unknown_animations(patch, &known))
         .collect();
     let mut sorted = found.clone();
     sorted.sort_unstable();
-    match sorted == [("enter", "sitt"), ("pose", "speeder_ride")] {
-        true => Ok("Two names are wrong, and four are right".to_string()),
+    let wanted = [
+        ("enter", "chokee"),
+        ("enter", "sitt"),
+        ("leave", "driftt"),
+        ("pose", "speeder_ride"),
+    ];
+    match sorted == wanted {
+        true => {
+            Ok("Four names are wrong across mounts and objects, and five are right".to_string())
+        }
         false => Err(format!("{found:?}")),
     }
 }
@@ -328,11 +375,55 @@ fn short_paths() -> Result<String, String> {
     Ok("The mods beside a mod and the module in its folder are found".to_string())
 }
 
+/// `kjk bake collision` and `room_export` write to a bare file name in the current folder as well
+/// as to a file inside a new subfolder.
+fn bare_output_files() -> Result<String, String> {
+    let scratch = scratch("bake-bare");
+    let folder = scratch.path();
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let mesh = kjk_game::model_glb::GlbMesh {
+        name: "hull".to_string(),
+        positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 1.0]],
+        indices: vec![0, 1, 2],
+        ..kjk_game::model_glb::GlbMesh::default()
+    };
+    let glb = kjk_game::model_glb::write_glb(&[mesh], serde_json::json!({}));
+    std::fs::write(folder.join("ship.glb"), glb).map_err(|error| error.to_string())?;
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    for out in ["ship.kjkcol", "shapes/ship.kjkcol"] {
+        let done = std::process::Command::new(&program)
+            .args(["bake", "collision", "ship.glb", "--out", out])
+            .current_dir(folder)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !done.status.success() {
+            let text = [done.stdout, done.stderr].concat();
+            return Err(format!(
+                "`kjk bake collision --out {out}` failed: {}",
+                String::from_utf8_lossy(&text)
+            ));
+        }
+        let bytes = std::fs::read(folder.join(out)).map_err(|error| error.to_string())?;
+        let tree = collision::BoxTree::read(&bytes)?;
+        if tree.is_empty() {
+            return Err(format!("{out} has no boxes"));
+        }
+    }
+    crate::room_export::ensure_parent(Path::new("room.glb"))?;
+    let nested = folder.join("exported/room.glb");
+    crate::room_export::ensure_parent(&nested)?;
+    if !folder.join("exported").is_dir() {
+        return Err("ensure_parent did not create the subfolder".to_string());
+    }
+    Ok("`kjk bake collision` and `room_export` write bare file names and subfolders".to_string())
+}
+
 pub fn probes() -> Checks {
     vec![
         ("seats of mounts", seats_of_mounts()),
         ("animations of the game", animations_of_the_game()),
         ("notices of scripts", notices_of_scripts()),
         ("short paths", short_paths()),
+        ("bare output files", bare_output_files()),
     ]
 }
