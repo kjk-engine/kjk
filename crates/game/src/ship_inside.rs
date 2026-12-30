@@ -106,9 +106,24 @@ pub fn cockpit(vehicle: InternId, inside: &Inside) -> (ModelIr, BTreeMap<String,
 
 /// How the entity `id` of `picture` is at the moment that is drawn, in the cell of the picture.
 fn craft_at(picture: &CellPicture, catalog: &VehicleCatalog, id: SimId) -> Option<DrawnCraft> {
-    let shown = &picture.shown;
-    let moment = (shown.previous(), shown.current(), shown.alpha());
-    vehicle_use::between(catalog, moment, id)
+    drawn_at(&picture.shown, catalog, id)
+}
+
+/// How the craft `id` is at the moment that is drawn.
+///
+/// A ship that has just come into the cell is only in the later one of the two snapshots. It is
+/// moved back by the way that it still flies until then. The room inside of the ship is drawn
+/// where the ship is at this moment, so without this a fast ship would be too far away from it.
+fn drawn_at(shown: &Presented, catalog: &VehicleCatalog, id: SimId) -> Option<DrawnCraft> {
+    let (from, to) = (shown.previous(), shown.current());
+    let mut craft = vehicle_use::between(catalog, (from, to, shown.alpha()), id)?;
+    if own_craft(from, id).is_none() {
+        let between_ms = to.time_ms.saturating_sub(from.time_ms) as f32;
+        let left_s = between_ms * (1.0 - shown.alpha()) / 1_000.0;
+        craft.exact -= (craft.vel * left_s).as_dvec3();
+        craft.at = craft.exact.as_vec3();
+    }
+    Some(craft)
 }
 
 /// A place in metres after the way `way`.
@@ -385,8 +400,7 @@ fn room_in<'a, 'l>(
     (shown, catalog, ship): (&Presented, &VehicleCatalog, SimId),
     level_of: impl Fn(CellId) -> Option<&'l Level>,
 ) -> Option<(&'l Level, &'a CellPicture)> {
-    let moment = (shown.previous(), shown.current(), shown.alpha());
-    let ship = vehicle_use::between(catalog, moment, ship)?;
+    let ship = drawn_at(shown, catalog, ship)?;
     let near = own.others.iter().filter_map(|picture| {
         let level = level_of(picture.cell).filter(|room| room.ship_around() == Some(ship.class))?;
         let away = moved(picture.way, DVec3::ZERO)?.distance(ship.exact);

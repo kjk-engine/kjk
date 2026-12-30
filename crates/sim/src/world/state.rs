@@ -2288,9 +2288,7 @@ fn settle_mods(world: &mut World) {
     if !requests.is_empty() || !super::mod_campaign::late(world).is_empty() {
         super::mod_campaign::settle(world);
     }
-    if super::mod_factions::has_work(world) {
-        super::mod_factions::finish(world);
-    }
+    super::mod_factions::finish(world);
 }
 
 /// Gives the events that wait to the mods.

@@ -44,7 +44,7 @@ pub(crate) struct Worked {
 }
 
 /// The crafts that hit somebody in this tick, each with the craft that it hit. It is empty
-/// between two ticks.
+/// between two ticks, because [`finish`] takes the whole list at the end of every tick.
 #[derive(Resource, Default)]
 pub(crate) struct CraftAttacks(pub Vec<(SimId, SimId)>);
 
@@ -169,7 +169,7 @@ fn present(world: &World) -> Vec<Present> {
 }
 
 /// Whether the area has to do anything with factions.
-pub(crate) fn has_work(world: &World) -> bool {
+fn has_work(world: &World) -> bool {
     let state = &world.resource::<Scripts>().state;
     !state.mods.factions.is_blank()
         || state.reputation.allegiances.is_some()
@@ -242,10 +242,9 @@ fn table_of(world: &World) -> &Repute {
     level.repute().unwrap_or(&NONE)
 }
 
-/// The attacks of this tick, each with the attacker and the victim. A project without a rule about
-/// them has none.
-fn attacks(world: &mut World) -> Vec<(SimId, SimId)> {
-    let by_craft = std::mem::take(&mut world.resource_mut::<CraftAttacks>().0);
+/// The attacks of this tick, each with the attacker and the victim. `by_craft` are those of the
+/// crafts. A project without a rule about attacks has none.
+fn attacks(world: &World, by_craft: Vec<(SimId, SimId)>) -> Vec<(SimId, SimId)> {
     let session = world.resource::<Hooks>().session;
     if session.attack_mark_ms.is_none() && session.helpers != HelperRule::Joins {
         return Vec::new();
@@ -452,9 +451,16 @@ fn broken(world: &World) -> Vec<(u64, &'static str, Option<bool>)> {
     broken
 }
 
-/// The work of an area at the end of its tick, after the requests of the mods.
+/// The work of an area at the end of its tick, after the requests of the mods. It is called in
+/// every tick, also when there is nothing to do.
 pub(crate) fn finish(world: &mut World) {
-    let mut attacks = attacks(world);
+    // An attack counts only in its own tick. So the list is emptied before anything else, also
+    // in an area that does nothing with it.
+    let by_craft = std::mem::take(&mut world.resource_mut::<CraftAttacks>().0);
+    if !has_work(world) {
+        return;
+    }
+    let mut attacks = attacks(world, by_craft);
     let mut asks = joiners(world, &attacks);
     // Whoever joined a side by an attack is an enemy by that.
     let joined: Vec<SimId> = asks.iter().filter_map(FactionRequest::who).collect();

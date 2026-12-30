@@ -90,10 +90,11 @@ the server therefore does not send these things to a player who is in a ship in 
 
 Some ships are sent all the same. These are ships so close that the player sees them without
 sensors, which is 200 times their radius. A courier is seen from about 2 km away. The others are
-missiles, ships that are about to touch the player's ship, and ships with somebody of the player's
-group. The sensors keep a list of 64 ships at most. When this list is full, ships behind the
-farthest one in the list are sent too, because the server does not know whether the sensors have
-found them.
+missiles, ships that are about to touch the player's ship, ships with somebody of the player's
+group, and the ships of the player's squad. When somebody ordered the helm to keep a distance to a
+ship, that ship is sent too. The goods of the ships in the squad are also sent. The sensors keep a
+list of 64 ships at most. When this list is full, ships behind the farthest one in the list are
+sent too, because the server does not know whether the sensors have found them.
 
 A ship that is not sent is not on the screen either. A ship with a cloak disappears from the
 screen, and a player without sensors sees only what is close. A ship with heavy goods still speeds

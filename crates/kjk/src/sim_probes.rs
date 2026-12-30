@@ -334,6 +334,7 @@ const GROUPS: &[Group] = &[
     ("helm", vehicle_probes::helm::probes),
     ("travel", vehicle_probes::travel::probes),
     ("landing", vehicle_probes::landing::probes),
+    ("duels between ships", vehicle_probes::duels::probes),
     ("decks", vehicle_probes::decks::probes),
     ("ramps", vehicle_probes::ramps::probes),
     ("ports into areas", vehicle_probes::ports::probes),
