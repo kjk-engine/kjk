@@ -17,6 +17,7 @@ use sim::{
     TickInput, TravelStep, Universe, UniverseHead, UniverseLoadPolicy, UniverseRecording,
     UniverseStep, WorldConfig,
 };
+use sim_core::quat::DVec3;
 use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::craft::{CraftSystems, RigidState};
@@ -32,6 +33,7 @@ use crate::boarding::stand_in;
 use crate::crew::turn_to;
 use crate::docks::{ABOARD, STATION, frame_of, level_at, level_of};
 use crate::guns::{WHOLE, put, put_as};
+use crate::landing::SITE;
 use crate::{
     CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, checked, soles, traffic,
 };
@@ -1049,13 +1051,75 @@ impl Trip {
     }
 }
 
+impl Trip {
+    /// The place where a ship comes out that arrives at `to`, in millimetres from the middle of
+    /// `to`, and the direction in which that is.
+    fn way_out(&self, to: InternId) -> Result<([i64; 3], DVec3), String> {
+        let (catalog, galaxy_ms) = (&self.catalog, self.drive.universe.galaxy_ms());
+        let system = catalog.place(to).ok_or("no such place")?.system;
+        let rules = catalog.travel_in(system).ok_or("no travel rules")?;
+        let way = catalog.way_out(to, galaxy_ms).ok_or("no way out")?;
+        let far_m = rules.arrives_m(&Arrival {
+            catalog,
+            ship: id(COURIER),
+            galaxy_ms,
+            at: to,
+            ships_there: 0,
+            most_ships: usize::MAX,
+        });
+        let far_mm = catalog.radius_mm(to) as f64 + far_m * 1_000.0;
+        Ok((way.map(|part| (part * far_mm).round() as i64), way))
+    }
+
+    /// Puts couriers into a new cell `cell`, close to where a ship comes out that arrives at `to`.
+    /// `places` are in metres from there.
+    fn crowd(
+        &mut self,
+        to: InternId,
+        cell: CellId,
+        places: impl IntoIterator<Item = [f64; 3]>,
+    ) -> Result<Vec<SimId>, String> {
+        let (out, _) = self.way_out(to)?;
+        let drive = &mut self.drive;
+        let planet = drive.universe.space_zone(Origin::At(to));
+        let mut frame = CellFrame::root(cell).of_kind(CellKind::Space);
+        (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
+        frame.origin_mm = std::array::from_fn(|axis| planet[axis] + out[axis]);
+        let level = level_for(cell, &drive.level);
+        (drive.universe).activate_cell(cell, frame, level, WorldConfig::one_seat())?;
+        let vehicles = Arc::clone(drive.level.vehicles());
+        let def = vehicles.vehicle(id(COURIER)).ok_or("there is no courier")?;
+        let mut all = Vec::new();
+        for at in places {
+            let at = CraftPos::from_metres(at).ok_or("the place is out of reach")?;
+            let body = RigidState::at(at, DetQuat::IDENTITY);
+            let craft = vehicles.new_craft(def, body, Medium::Vacuum, PartInstanceId::default);
+            let new = drive.universe.spawn_craft_in_cell(cell, &craft);
+            all.push(new.ok_or("no number is left")?);
+        }
+        Ok(all)
+    }
+
+    /// So many ships can be at a place before others wait.
+    fn set_room(&mut self, most_ships: u32) -> Result<(), String> {
+        let universe = &mut self.drive.universe;
+        for cell in universe.active_cell_ids() {
+            let cell = universe.cell_mut(cell).ok_or("no cell")?;
+            let mut rules = cell.sim().rules().clone();
+            rules.space.travel.most_ships = most_ships;
+            cell.sim_mut().set_rules(Arc::new(rules));
+        }
+        Ok(())
+    }
+}
+
 /// 300 ships are already where the jump ends. The ship waits as long as all of them are there, and
 /// it comes out when one of them is gone.
 fn waits_for_room() -> Result<String, String> {
     const GROUP: CellId = CellId(30);
     const LAST: CellId = CellId(31);
     const IN_A_ROW: usize = 23;
-    let (to, to_system) = (id(TATOOINE), id(TATOO_SYSTEM));
+    let to = id(TATOOINE);
     let (entered, exited) = (TravelStep::Entered(to), TravelStep::Exited(to));
     let mut trip = Trip::new(true)?;
     trip.enters_jump()?;
@@ -1070,41 +1134,14 @@ fn waits_for_room() -> Result<String, String> {
         return Err(format!("the ship is not in its jump: {:?}", trip.told));
     };
 
-    let (drive, catalog) = (&mut trip.drive, &trip.catalog);
-    let galaxy_ms = drive.universe.galaxy_ms();
-    let rules = catalog.travel_in(to_system).ok_or("no travel rules")?;
-    let way = catalog.way_out(to, galaxy_ms).ok_or("no way out")?;
-    let far_m = rules.arrives_m(&Arrival {
-        catalog,
-        ship: id(COURIER),
-        galaxy_ms,
-        at: to,
-        ships_there: 0,
-    });
-    let far_mm = catalog.radius_mm(to) as f64 + far_m * 1_000.0;
-    let planet = drive.universe.space_zone(Origin::At(to));
-    let vehicles = Arc::clone(drive.level.vehicles());
-    let def = vehicles.vehicle(id(COURIER)).ok_or("there is no courier")?;
     // 299 ships stand in rows below the place, and the last one is far above it.
     let rows = (0..IN_A_ROW * 13).map(|nth| {
         let (column, row) = ((nth % IN_A_ROW) as f64, (nth / IN_A_ROW) as f64);
         [column * 200.0 - 2_200.0, row * 200.0 - 1_200.0, -3_000.0]
     });
     let last = std::iter::once([0.0, 0.0, 14_000.0]);
-    for (cell, places) in [(GROUP, rows.collect::<Vec<_>>()), (LAST, last.collect())] {
-        let mut frame = CellFrame::root(cell).of_kind(CellKind::Space);
-        (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
-        frame.origin_mm =
-            std::array::from_fn(|axis| planet[axis] + (way[axis] * far_mm).round() as i64);
-        let level = level_for(cell, &drive.level);
-        (drive.universe).activate_cell(cell, frame, level, WorldConfig::one_seat())?;
-        for at in places {
-            let at = CraftPos::from_metres(at).ok_or("the place is out of reach")?;
-            let body = RigidState::at(at, DetQuat::IDENTITY);
-            let craft = vehicles.new_craft(def, body, Medium::Vacuum, PartInstanceId::default);
-            (drive.universe.spawn_craft_in_cell(cell, &craft)).ok_or("no number is left")?;
-        }
-    }
+    trip.crowd(to, GROUP, rows)?;
+    trip.crowd(to, LAST, last)?;
 
     // Nobody is there, so both cells are stored soon. Their ships count all the same.
     let now_ms = trip.drive.universe.campaign().clock.time_ms;
@@ -1120,6 +1157,35 @@ fn waits_for_room() -> Result<String, String> {
         waits && after_s < 1.5,
         format!(
             "whether the ship still waited 12 s after its jump was over, with 300 ships there: {waits}. It came out {after_s:.1} s after one of them was gone"
+        ),
+    )
+}
+
+/// A project changes how many ships can be at a place before others wait. A ship takes off to a
+/// planet where another ship is.
+fn changed_room() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    trip.open_field()?;
+    trip.goes(Goal::Land(id(SITE)))?;
+    trip.until_told(20.0, TravelStep::Landed(id(SITE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    // One courier is where the ship will come out.
+    let to = id(DANTOOINE);
+    trip.crowd(to, CellId(30), [[0.0, 0.0, 3_000.0]])?;
+
+    trip.set_room(1)?;
+    trip.goes(Goal::Launch)?;
+    trip.until_told(15.0, TravelStep::Launched(id(SITE)))?;
+    trip.fly(Command::default(), 8.0)?;
+    let waits = matches!(trip.travel()?, Some(Travel::Descent(_)));
+    trip.set_room(2)?;
+    let from = trip.drive.tick;
+    trip.until_told(5.0, TravelStep::Risen(to))?;
+    let after_s = (trip.drive.tick - from) as f32 / TICKS_A_SECOND as f32;
+    check(
+        waits && after_s < 1.5,
+        format!(
+            "one ship was above the planet. Whether another ship waited 8 s after it took off, with room for one ship: {waits}. It came out {after_s:.1} s after there was room for two"
         ),
     )
 }
@@ -1253,6 +1319,10 @@ pub fn probes() -> Checks {
         (
             "a ship waits for room at the end of its jump",
             waits_for_room(),
+        ),
+        (
+            "a project changes how many ships can arrive",
+            changed_room(),
         ),
         ("a mod ends the journey of a ship", interrupted()),
         ("a ship flies to the sun", to_the_sun()),

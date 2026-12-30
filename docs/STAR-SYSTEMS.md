@@ -582,12 +582,13 @@ lanes_only = 1
 | `launch_charge_s` | 4 | How long a ship prepares before it takes off, in seconds. |
 | `arrive_km`, `arrive_radii` | 15, 0.1 | How far from a surface a ship comes out. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
 
-A ship waits before it comes out of a jump or rises from an area when 300 other ships are
-already within 20 km of that place. It asks again every second and comes out as soon as there
-are fewer. The limit is a number of ships and not the time that the computer needs for them,
+A ship waits before it comes out of a jump or rises from an area while too many other ships are
+near that place. It asks again every second and comes out as soon as there are fewer. The rule
+`space.travel.most_ships` in `data/rules/space.toml` is the number of ships, and a project can
+change it. The limit is a number of ships and not the time that the computer needs for them,
 because a recording must have the same result on every computer. Rules of another crate can
-have another limit (`TravelRules::waits`), and a mod can change the answer. The check is `a ship
-waits for room at the end of its jump`.
+have another limit (`TravelRules::waits`), and a mod can change the answer. The checks are `a ship
+waits for room at the end of its jump` and `a project changes how many ships can arrive`.
 
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.

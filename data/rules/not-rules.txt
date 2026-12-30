@@ -2024,7 +2024,6 @@ crates/space_builtin/src/frontier.rs YEAR_AT  # A planet at this distance from a
 crates/space_builtin/src/lib.rs FILES  # The record files of this crate, each with its name
 crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built-in hyperdrive travel model
 crates/space_core/src/hyperdrive.rs LEAST_DRIVE  # keeps the range of a very good drive finite
-crates/space_core/src/hyperdrive.rs MOST_SHIPS  # So many ships are the most that one place in space can have at full detail
 crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
 crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the rooms of the Ebon Hawk that have another name in KOTOR 2

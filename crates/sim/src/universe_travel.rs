@@ -358,6 +358,8 @@ fn zone_of(at: Place) -> Option<(u32, Place)> {
 pub(crate) struct Sky {
     pub catalog: Arc<UniverseCatalog>,
     galaxy_ms: u64,
+    /// The rule `space.travel.most_ships`.
+    most_ships: u32,
 }
 
 impl Sky {
@@ -407,6 +409,7 @@ impl Sky {
             galaxy_ms: self.galaxy_ms,
             at,
             ships_there,
+            most_ships: self.most_ships as usize,
         }
     }
 
@@ -717,6 +720,7 @@ impl Universe {
         Some(Sky {
             catalog: Arc::clone(self.cell(cell)?.sim().level().universe()),
             galaxy_ms: self.galaxy_ms(),
+            most_ships: self.rules().space.travel.most_ships,
         })
     }
 
