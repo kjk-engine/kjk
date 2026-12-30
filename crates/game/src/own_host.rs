@@ -175,6 +175,17 @@ impl Joins<'_> {
             Joins::Players { seats, .. } => *seats,
         }
     }
+
+    /// Whether the players may use mods that change only what they see and hear. A player who is
+    /// alone always may, as in a game without a host.
+    pub fn allow_client_mods(&self, level: &Level) -> bool {
+        match self {
+            Joins::Nobody => true,
+            Joins::Players {
+                allow_client_mods, ..
+            } => allow_client_mods.unwrap_or_else(|| crate::default_allow_client_mods(level)),
+        }
+    }
 }
 
 /// What a host needs.
@@ -638,13 +649,7 @@ impl Begins<'_> {
         games.dedup();
         let (mut data, client_mods) =
             crate::world_data_and_client_mods(discovery, &games, profile, spec.status)?;
-        let allows = match spec.joins {
-            Joins::Players {
-                allow_client_mods: Some(allows),
-                ..
-            } => allows,
-            _ => crate::default_allow_client_mods(self.level),
-        };
+        let allows = spec.joins.allow_client_mods(self.level);
         let shown = if allows { client_mods } else { Vec::new() };
         let sets =
             (self.level.anims().stances()).filter(|sets| self.has_stances && !sets.is_empty());

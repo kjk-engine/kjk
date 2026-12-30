@@ -627,6 +627,37 @@ fn asks_for_cheats() -> Result<String, String> {
     console_view::probes::asks_its_own_host(joining, pad, start)
 }
 
+/// Mods that change only what a player sees are off where players fight each other, but a player who
+/// is alone there may use them.
+fn view_mods() -> Result<String, String> {
+    let level = level(&ports()?).with_friendly_fire(sim::combat::FriendlyFire::Full);
+    let others = |allow_client_mods| Joins::Players {
+        seats: 2,
+        address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        password: None,
+        steam: false,
+        relay: false,
+        relay_url: None,
+        allow_client_mods,
+    };
+    let may = [
+        Joins::Nobody,
+        others(None),
+        others(Some(true)),
+        others(Some(false)),
+    ]
+    .map(|joins| joins.allow_client_mods(&level));
+    check(
+        may == [true, false, true, false],
+        format!(
+            "alone {}, with other players {}, and as the host wants {:?}",
+            may[0],
+            may[1],
+            &may[2..]
+        ),
+    )
+}
+
 /// The player who hosts the space stage has a character before anybody joins, with the things that
 /// a player of the arena has and those that the command line names.
 fn outfit() -> Result<String, String> {
@@ -679,6 +710,10 @@ pub fn probes() -> Checks {
         (
             "a player alone on the space stage may cheat",
             asks_for_cheats(),
+        ),
+        (
+            "the view mods of a player alone on the space stage",
+            view_mods(),
         ),
         ("getting out of a ship beside the pad", gets_out()),
         ("a player alone flies to another planet", planet),
