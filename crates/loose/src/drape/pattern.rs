@@ -13,6 +13,7 @@ use wide::f32x4;
 use super::bent::Bones as Bent;
 use super::cut::{Cut, Dress, Hangs, LIMBS, NONE, PATCH, Part, Skinned, WORN, ball};
 use super::gown::{Strut, open, struts};
+use super::hinge::Hinge;
 use super::limb::smooth;
 use super::limb::{BENT, PIECES, across};
 use super::orthogonal;
@@ -192,6 +193,11 @@ pub struct Rules {
     /// A skirt that falls down over a hilt or a blade lies on it like a tent. It would be pushed
     /// through the weapon to the body otherwise.
     pub hilt: bool,
+    /// A skirt stays open where a leg would gather it below the belt: it does not fold shut, and
+    /// the points of a short one keep a distance from the belt. A soft skirt with a few wide
+    /// columns of guide points comes through itself there otherwise. Under a coat, or in stiff
+    /// leather, this can hold a skirt on the wrong side of a leg.
+    pub spread: bool,
 }
 
 /// The cloth of a dressed body: made once for each setting of the sliders,
@@ -250,6 +256,8 @@ pub struct Pattern {
     /// where pleats can open.
     pub(super) closed: Vec<f32x4>,
     pub(super) flats: Vec<f32x4>,
+    /// How open the cloth has to stay at each entry of `Cut::hinges`.
+    pub(super) hinges: Vec<Hinge>,
     pub(super) tethers: Vec<f32>,
     /// The length of the cloth between each guide point and its `Cut::root`, in metres.
     pub(super) hang: Vec<f32>,
@@ -434,6 +442,9 @@ impl Pattern {
             fours: Vec::new(),
             closed: Vec::new(),
             flats: Vec::new(),
+            hinges: (cut.hinges.iter())
+                .map(|&ends| Hinge::new(ends, &guide, &cut.held))
+                .collect(),
             ring: Vec::with_capacity(cut.ring.len()),
             guide_normal: Vec::new(),
             guide_size: Vec::with_capacity(guide.len()),
@@ -608,6 +619,12 @@ impl Pattern {
     /// How much the body holds each guide point.
     pub fn held(&self) -> &[f32] {
         &self.cut.held
+    }
+
+    /// Whether a guide hangs around the hips, as a skirt and the lower part of a coat do. It
+    /// does not feel a hilt on the belt, so the hilt has to lie on it.
+    pub fn is_skirt(&self, guide: usize) -> bool {
+        self.cut.skirt[guide]
     }
 
     /// The room between the triangles of the guides and the lines through the
@@ -1289,17 +1306,17 @@ pub(super) fn walk(near: &[[u16; 8]], place: &[Vec3A], start: u16, p: Vec3A, mos
     let mut at = start;
     let mut far = place[usize::from(at)].distance_squared(p);
     for _ in 0..most {
-        let mut best = at;
         let ids = &near[usize::from(at)];
-        for (&k, d) in ids.iter().zip(far_squared(place, ids, p)) {
-            if d < far {
-                (far, best) = (d, k);
-            }
-        }
-        if best == at {
+        let [a, b] = far_squared(place, ids, p);
+        // Most walks end here at once.
+        if a.fast_min(b).simd_ge(f32x4::splat(far)).all() {
             break;
         }
-        at = best;
+        for (&k, d) in ids.iter().zip([a, b].iter().flat_map(|d| d.to_array())) {
+            if d < far {
+                (far, at) = (d, k);
+            }
+        }
     }
     at
 }

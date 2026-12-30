@@ -47,6 +47,11 @@ const ALL: u32 = 4;
 pub(super) const LAST: u32 = 80;
 pub(super) const LONGEST: f32 = 1.045;
 
+/// These passes make an edge that is longer than `LONGEST` this much shorter than that, as a
+/// share of the length at rest. Without it, edges that pull at each other only creep toward the
+/// greatest length, and the passes go on for no visible difference.
+pub(super) const UNDER: f32 = 0.002;
+
 /// Four pairs of guide points without a common point.
 #[derive(Debug, Clone)]
 pub(super) struct Four {
@@ -249,17 +254,18 @@ fn straighten(
 
 /// Shortens the edges that are too long. `down` has the shares of `Cut::fours_down`, with
 /// which only the lower end of an edge moves, so that the edges above it keep their
-/// lengths. Without it, both ends move. The answer is the greatest length that an edge
-/// had, as a share of its length at rest, or 0 when none was too long.
+/// lengths. Without it, both ends move. An edge longer than `most` becomes as long as `most`
+/// less `under`, all of them as a share of its length at rest. The answer is the greatest length
+/// that an edge had, as such a share, or 0 when none was too long.
 pub(super) fn strain(
     place: &mut [Vec3A],
     edges: &[Four],
     down: Option<&[[f32x4; 2]]>,
     rest: &[f32x4],
-    most: f32,
+    [most, under]: [f32; 2],
 ) -> f32 {
     let mut longest = f32x4::ZERO;
-    let (none, most) = (f32x4::ZERO, f32x4::splat(most));
+    let [none, most, under] = [0.0, most, under].map(f32x4::splat);
     for (k, (four, rest)) in edges.iter().zip(rest).enumerate() {
         let way = four.way(place);
         let (far, most) = (dot(way, way), *rest * most);
@@ -271,7 +277,9 @@ pub(super) fn strain(
         // The body alone sets the length between two held points.
         let moves = (shares[0] + shares[1]).simd_gt(none);
         let over = (far - most).fast_max(none);
-        longest = longest.fast_max((moves & over.simd_gt(none)).select(far / *rest, none));
+        let long = over.simd_gt(none);
+        let over = over + (long & (*rest * under));
+        longest = longest.fast_max((moves & long).select(far / *rest, none));
         four.close(place, way, over / far, shares);
     }
     longest.to_array().into_iter().fold(0.0, f32::max)
@@ -283,6 +291,10 @@ impl Drape {
     pub(super) fn relax(&mut self, pattern: &Pattern, part: &Part, passes: u32, floor: f32) {
         let cut = &pattern.cut;
         let wool = self.wool;
+        let guide = usize::from(part.guide);
+        let spread = pattern.rules[guide].spread;
+        // Without this rule, the struts of a short skirt give way everywhere, as in the lap.
+        let lap = if spread { self.lap(cut, guide) } else { 1.0 };
         let mut place = std::mem::take(&mut self.work);
         place.clear();
         place.extend_from_slice(&self.place);
@@ -308,10 +320,15 @@ impl Drape {
         };
         let folds = part.flats.clone();
         let folds = (&cut.flats[folds.clone()], &pattern.flats[folds]);
+        let hinges = if spread {
+            &pattern.hinges[part.hinges.clone()]
+        } else {
+            &[]
+        };
         let most = 1.0 + wool.stretch;
         for pass in 0..passes {
             if pass % 2 == 1 {
-                hold_out(struts, &mut place, floor);
+                hold_out(struts, &mut place, floor, lap);
             }
             // The tethers carry the weight up to the held points at once. They
             // change little after that.
@@ -338,6 +355,9 @@ impl Drape {
                 (&[][..], &[][..])
             };
             straighten(&mut place, (edges, short, closed), folds, &wool);
+            if pass % 2 == 1 {
+                hinges.iter().for_each(|hinge| hinge.open(&mut place));
+            }
             // The passes at the start only bring the sheet together.
             if pass > 0 || passes < 3 {
                 if pass <= 1 {
@@ -353,7 +373,7 @@ impl Drape {
         let mut before = [(f32::MAX, f32::MAX); 2];
         for round in 0..ENDS {
             let way = (round % 2 == 0).then_some(down);
-            let long = strain(&mut place, edges, way, short, most);
+            let long = strain(&mut place, edges, way, short, [most, 0.0]);
             let all = round.is_multiple_of(ALL);
             let deep = if all {
                 push_out(presses, &mut place, pushed, Some(close))
@@ -377,7 +397,7 @@ impl Drape {
         }
         for pass in 0..LAST {
             let way = (pass % 2 == 0).then_some(down);
-            if strain(&mut place, edges, way, short, LONGEST) == 0.0 {
+            if strain(&mut place, edges, way, short, [LONGEST, UNDER]) == 0.0 {
                 break;
             }
         }

@@ -2257,7 +2257,11 @@ pub(super) fn walk_side(near: &[[u16; 8]], skin: &Field, start: u16, p: Vec3A, w
     for _ in 0..8 {
         let mut best = at;
         let ids = &near[usize::from(at)];
-        for (&k, d) in ids.iter().zip(far_squared(&skin.place, ids, p)) {
+        let [a, b] = far_squared(&skin.place, ids, p);
+        if a.fast_min(b).simd_ge(f32x4::splat(far)).all() {
+            break;
+        }
+        for (&k, d) in ids.iter().zip([a, b].iter().flat_map(|d| d.to_array())) {
             if d < far && skin.normal[usize::from(k)].dot(way) > 0.1 {
                 (far, best) = (d, k);
             }

@@ -22,11 +22,16 @@ The outfit file says in `layers.skirt.guide` how the guide looks:
     soft      over how many millimetres below the belt the points of the light meshes go over from the bones to the guide
     fold      how firmly the cloth keeps itself flat, from 0 to 1. Without this key it is soft wool with 0.06. Leather that lies on
               a raised heel crumples below about 0.35
+    test_gap  the distance between two test points of the cloth, in metres. Without this key it is 0.052, and 0.070 for a coat over a
+              skirt. Fewer test points save time, about 0.33 ms per frame for each 100, but a leg comes through sooner. The part of a
+              skirt that a coat hides has 0.080 or this distance, whichever is larger. Try it with `cloth-check`
     arm       true when the arms are obstacles like any other for a skirt that a flip or a fall has turned over the waist. Without
               this key they press it against the body, and they come through it then
     crease    true when the drawn cloth comes all the way out of the crease between two parts of the body that meet, such as the
               calf and the seat of a kneeling character
     hilt      true when a skirt that falls down over a hilt or a blade lies on it like a tent
+    spread    true when a skirt stays open where a leg would gather it below the belt. Without this key, a soft skirt with a few wide
+              columns folds shut there and comes through itself. Some skirts get worse with it, so try it with `cloth-check`
 """
 from __future__ import annotations
 
@@ -41,12 +46,13 @@ from common import BUILD, core, save, say
 STEP = core.smoothstep
 ABOVE = -1               # The share of a point that lies on the cloth. The bones carry it, as with the share 0.
 MOST = 250               # The game allows this many points for one outfit.
-RULES = ("arm", "crease", "hilt")  # The rules of the solver that a garment can ask for.
+RULES = ("arm", "crease", "hilt", "spread")  # The rules of the solver that a garment can ask for.
+NUMBERS = ("fold", "test_gap")               # The numbers of the solver that a garment can set.
 
 
 def wool(g: dict) -> dict:
-    """The keys `fold`, `arm`, `crease` and `hilt` of a guide for its file. Every program that writes a guide adds them."""
-    return ({"fold": np.array(g["fold"], np.float32)} if "fold" in g else {}) | {k: np.array(True) for k in RULES if g.get(k)}
+    """The keys in `NUMBERS` and `RULES` that a guide has, for its file. Every program that writes a guide adds them."""
+    return {k: np.array(g[k], np.float32) for k in NUMBERS if k in g} | {k: np.array(True) for k in RULES if g.get(k)}
 
 
 def lower_edge(p: dict, u):
@@ -265,7 +271,7 @@ def entry(name: str, c: dict, rows: list, joints: dict, gear) -> dict:
             meshes.append({"mesh": mesh, "points": count, "links": gear.add(c["links"][at], "<u4"), "weights": gear.add(c["link_weights"][at], "<f4"), "share": gear.add(c["share"][at], "<f4")})
     return {"name": str(c["name"]), "kind": str(c["kind"]), "points": gear.add(c["points"], "<f4"), "triangles": gear.add(c["triangles"], "<u4"), "held": gear.add(c["held"], "<f4"),
             "bones": sorted(joints, key=joints.get), "joints": gear.add(j, "<u4"), "weights": gear.add(w, "<f4"), "channels": [str(x) for x in c["channels"]],
-            "moves": gear.add(c["moves"], "<f4"), "thickness": float(c["thickness"]), **({"fold": float(c["fold"])} if "fold" in c else {}), **{k: True for k in RULES if k in c}, "meshes": meshes}
+            "moves": gear.add(c["moves"], "<f4"), "thickness": float(c["thickness"]), **{k: float(c[k]) for k in NUMBERS if k in c}, **{k: True for k in RULES if k in c}, "meshes": meshes}
 
 
 def lost(head: dict, gear, sheets: list, rows: list) -> list:

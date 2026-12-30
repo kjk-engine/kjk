@@ -311,15 +311,14 @@ pub(super) fn four(list: &[Vec3A], ids: &[u16], none: Vec3A) -> [f32x4; 3] {
 /// The squares of the distances from a place to eight points of a list. A point that is
 /// missing lies very far away.
 #[inline]
-pub(super) fn far_squared(place: &[Vec3A], ids: &[u16; 8], p: Vec3A) -> [f32; 8] {
+pub(super) fn far_squared(place: &[Vec3A], ids: &[u16; 8], p: Vec3A) -> [f32x4; 2] {
     let at = [p.x, p.y, p.z].map(f32x4::splat);
     let row = |ids: &[u16]| {
         let [x, y, z] = four(place, ids, Vec3A::splat(AWAY));
         let way = [x - at[0], y - at[1], z - at[2]];
-        dot(way, way).to_array()
+        dot(way, way)
     };
-    let ([a, b, c, d], [e, f, g, h]) = (row(&ids[..4]), row(&ids[4..]));
-    [a, b, c, d, e, f, g, h]
+    [row(&ids[..4]), row(&ids[4..])]
 }
 
 #[inline]

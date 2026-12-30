@@ -9,7 +9,7 @@
 //! meshes of a dressed body that follow them.
 
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use asset_odyssey::model::ModelIr;
@@ -24,6 +24,9 @@ pub const MOST_POINTS: usize = 250;
 
 /// The largest half thickness of cloth that a file may have, in metres.
 const MOST_THICKNESS: f32 = 0.05;
+
+/// The distances between two test points of the cloth that a file may ask for, in metres.
+const TEST_GAP: RangeInclusive<f32> = 0.03..=0.12;
 
 /// How a loose part hangs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -65,11 +68,15 @@ pub(crate) struct GuideHead {
     #[serde(default)]
     fold: Option<f32>,
     #[serde(default)]
+    test_gap: Option<f32>,
+    #[serde(default)]
     arm: bool,
     #[serde(default)]
     crease: bool,
     #[serde(default)]
     hilt: bool,
+    #[serde(default)]
+    spread: bool,
     meshes: Vec<FollowHead>,
 }
 
@@ -115,10 +122,14 @@ pub struct Guide {
     pub thickness: f32,
     /// How firmly the cloth keeps itself flat, from 0 to 1. `None` stands for soft wool.
     pub fold: Option<f32>,
+    /// The distance between two test points of the cloth, in metres. `None` stands for the
+    /// usual one.
+    pub test_gap: Option<f32>,
     /// The rules of the solver that the garment asks for, see `loose::drape::Rules`.
     pub arm: bool,
     pub crease: bool,
     pub hilt: bool,
+    pub spread: bool,
     pub meshes: Vec<Follower>,
 }
 
@@ -231,6 +242,13 @@ impl Guide {
         {
             return Err(format!("the stiffness {fold} is not usable"));
         }
+        if let Some(gap) = head.test_gap
+            && !TEST_GAP.contains(&gap)
+        {
+            return Err(format!(
+                "the distance {gap} between test points is not usable"
+            ));
+        }
         let meshes = (head.meshes.iter())
             .map(|mesh| {
                 Follower::read(mesh, data, n)
@@ -249,9 +267,11 @@ impl Guide {
             moves,
             thickness: head.thickness,
             fold: head.fold,
+            test_gap: head.test_gap,
             arm: head.arm,
             crease: head.crease,
             hilt: head.hilt,
+            spread: head.spread,
             meshes,
         })
     }

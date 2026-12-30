@@ -55,6 +55,8 @@ pub struct Guide {
     pub held: Vec<f32>,
     /// Half of the thickness of the cloth, in metres.
     pub thickness: f32,
+    /// The distance between two samples, in metres. `None` stands for the usual one.
+    pub test_gap: Option<f32>,
 }
 
 /// A fine mesh that follows the guides.
@@ -216,6 +218,7 @@ pub(super) struct Part {
     /// The same edges and folds in `Cut::fours` and `Cut::flats`.
     pub fours: Range<usize>,
     pub flats: Range<usize>,
+    pub hinges: Range<usize>,
     pub tethers: Range<usize>,
     pub samples: Range<usize>,
     /// The first entry of the guide's samples in `Drape::below`.
@@ -272,6 +275,9 @@ pub struct Cut {
     pub(super) fours: Vec<Four>,
     pub(super) fours_down: Vec<[f32x4; 2]>,
     pub(super) flats: Vec<Four>,
+    /// The two ends of each edge between two triangles of a skirt, and the far corners of the
+    /// two.
+    pub(super) hinges: Vec<[u16; 4]>,
     pub(super) tethers: Vec<Tether>,
     /// The held point closest to each point along the edges. A point without one, and a held
     /// point, has itself here.
@@ -281,6 +287,8 @@ pub struct Cut {
     pub(super) ring: Vec<u16>,
     pub(super) skin: Skin,
     pub(super) samples: Vec<Sample>,
+    /// The greatest distance between two samples, in metres.
+    pub(super) apart: f32,
     /// The samples as a surface that other cloth lies on.
     pub(super) sample_near: Vec<[u16; 8]>,
     pub(super) sample_patch: Vec<[u16; PATCH]>,
@@ -334,13 +342,13 @@ const SIDES: f32 = 2.1;
 /// Two sides of a thin rim can cross by this much, in metres.
 const LIES: f32 = 0.0003;
 
-/// The distance between the samples, in metres.
+/// The distance between the samples of a guide that asks for no other one, in metres.
 pub(super) const SAMPLE: f32 = 0.052;
 
 /// The same for cloth that hangs behind another sheet, at least `BEHIND` metres away from the
 /// edge of that sheet. Nobody sees there how exactly it lies on the body. Its leading points
 /// also stand `RARER` times as far apart.
-pub(super) const COVERED: f32 = 0.080;
+const COVERED: f32 = 0.080;
 const BEHIND: f32 = 0.05;
 const RARER: f32 = 2.0;
 
@@ -505,11 +513,17 @@ impl Cut {
             if let &[c, d] = tops.as_slice()
                 && c != d
             {
+                let ends = [a, b, c, d];
+                let free = ends.iter().any(|&k| self.held[usize::from(k)] < 1.0);
+                if free && self.hangs[usize::from(self.of[usize::from(a)])] == Hangs::Skirt {
+                    self.hinges.push(ends);
+                }
                 self.folds.push([c.min(d), c.max(d)]);
             }
         }
         self.folds.sort_unstable();
         self.folds.dedup();
+        self.hinges.sort_unstable();
         for near in ring {
             let start = self.ring.len() as u32;
             self.ring.extend(near);
@@ -1090,6 +1104,10 @@ impl Cut {
         for (guide, members) in members.iter().enumerate() {
             let start = self.samples.len();
             let coat = self.skirt[guide] && self.hangs[guide] == Hangs::Cape;
+            let usual = if coat { COAT } else { SAMPLE };
+            let open = dress.guides[guide].test_gap.unwrap_or(usual);
+            let covered = open.max(COVERED);
+            self.apart = self.apart.max(covered);
             // The points farthest down the cloth come first, so that hems and
             // corners get samples.
             let first = usize::from(self.first[guide]);
@@ -1114,14 +1132,8 @@ impl Cut {
             let mut taken: HashMap<[i32; 3], Vec<Taken>> = HashMap::new();
             for (_, k) in order {
                 let (p, _, outer, main) = place(&self.prime[k as usize]);
-                let apart = if hides[k as usize] {
-                    COVERED
-                } else if coat {
-                    COAT
-                } else {
-                    SAMPLE
-                };
-                let cell = (p / COVERED).floor().as_ivec3().to_array();
+                let apart = if hides[k as usize] { covered } else { open };
+                let cell = (p / covered).floor().as_ivec3().to_array();
                 let close =
                     cube(cell)
                         .filter_map(|key| taken.get(&key))
@@ -1331,6 +1343,7 @@ impl Cut {
                 folds: range(&mut self.folds.iter().map(|f| of(f[0])), guide),
                 fours: 0..0,
                 flats: 0..0,
+                hinges: range(&mut self.hinges.iter().map(|h| of(h[0])), guide),
                 tethers: range(&mut self.tethers.iter().map(|t| of(t.free)), guide),
                 below,
                 above,

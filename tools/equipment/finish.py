@@ -31,7 +31,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import parts as pt
 import to_game
-from common import BUILD, EQ, GENDER, WORK, read_json, run, say, write_json
+from common import BUILD, EQ, GENDER, REPO, WORK, read_json, run, say, write_json
 from rebuild import LEVELS, MOD, QUEUE, WEAPONS
 
 DONE, TMP = EQ / "finished", EQ / "tmp"
@@ -66,7 +66,8 @@ def shoot(mod: Path | None, side: str, shots: dict, out: Path, game: str = "k1")
     """Studio takes pictures. `shots` has the line and the commands for each picture."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "list.lst").write_text("\n".join(x for name, (l, more) in shots.items() for x in (name, l, *(f"> {c}" for c in more))) + "\n", encoding="utf-8")
-    r = subprocess.run([str(QUEUE), "--gb", "3", "--", sys.executable, str(WORK / "agent_kit/shoot3.py"), str(mod or "-"), GENDER[side], str(out / "list.lst"), str(out), "--game", game], capture_output=True, text=True)
+    env = os.environ | {"CARGO_MANIFEST_DIR": str(REPO / "crates/ui")}          # a Studio from `cargo studio-dev` reads its shaders from a checkout
+    r = subprocess.run([str(QUEUE), "--gb", "3", "--", sys.executable, str(WORK / "agent_kit/shoot3.py"), str(mod or "-"), GENDER[side], str(out / "list.lst"), str(out), "--game", game], capture_output=True, text=True, env=env)
     if r.returncode or "NOT OK" in r.stdout or not all((out / f"{n}.png").is_file() for n in shots):
         raise SystemExit(f"Studio did not take the pictures: {(r.stdout + r.stderr)[-800:]}")
 

@@ -2,6 +2,41 @@
 
 The new female and male bodies must move, fight and hold weapons without visible faults, in Studio and in the game. This page holds the plan, the limits, the measurements of every clip group and the list of exceptions. The command that writes the table is in the section "How to measure".
 
+## For the next person
+
+The work stopped on 29 December 2026 at a finished state. The owner froze the motion code, the bodies and the measuring tool on that day, and decided that the remaining faults are listed and not repaired. Ask the owner before you change one of the three.
+
+The motion code was frozen in commit `80787b7d5`, and the reasons written by hand are complete since `28e4eac17`. The frozen files are `crates/body_motion`, `crates/body_fit`, `crates/motion_audit` and `crates/game/src/settled.rs`. The numbers on this page are valid as long as these files, the bodies and the clips stay the same. `git diff 28e4eac17 -- crates/body_motion crates/body_fit crates/motion_audit crates/game/src/settled.rs` shows whether they have changed.
+
+### What to measure again
+
+| When this changes | Do this |
+|---|---|
+| A clip, for example a remastered swing | Measure that clip on both bodies with `only=<clip>=`. A value more than 8% above the one in `crates/motion_audit/src/looked.tsv` counts as open again. Remove the lines of faults that are gone. |
+| The model of a weapon | Run `motion_audit armoury` for that game. When its lines are the same as before, the results of the clips stay valid. |
+| The shape or the skin weights of a body | Run the checks of the sliders in `HANDOVER-CHARACTER-BODIES.md`, then measure all clips. |
+| The motion code | Measure all clips, and compare pictures of the clips that changed. Then film the fights. |
+
+### Where to begin when the faults may be repaired
+
+1. **Teach the tool what the game adds.** The most visible fault in play is the woman's upper arm in her breast while she aims a rifle at a near, lower target. The tool cannot find it, because it does not turn the chest toward a target. It also has no value for the left hand on a gun in the clips of Jedi Academy. Add both first. Without them, nobody can tell whether a repair worked in all clips.
+2. **Repair the arm behind the back.** The faults of `cut004w` and `BOTH_SABERKILLEE1` come from the correction itself. It takes the wrong way out of the body when an arm is behind the back.
+3. **Look for the cause of the four faults without one.** These are the bulge at the neck, the square left shoulder of the man, the spots of skin at the guard of the short sword, and single points at a raised shoulder.
+
+Most of the other faults come from clips that lead an arm close past the head or the body. New clips can remove them, so wait for the remastered swings before you spend time on them.
+
+### Traps that cost time
+
+- **Good numbers are not enough.** With the sword `w_vbroswrd_006` every value was within its limit while the guard ran between the fingers. Nine arms in the body had been accepted because of their number, and pictures showed that they were visible faults.
+- **Film guns from close by.** Still frames from 3 metres did not show the arm in the breast or the bulge at the neck. Films from 1.5 metres did. `KJK_SIDE_CAM` sets the distance.
+- **Compare with the game's own body first.** Many faults in the fight films come from the game or from the clip. Film the same fight with the old body before you look for the cause in the new one. `kjk play --audit-log <file>` writes the clips and the joints of each frame.
+- **Mods change the results.** Measure with a KOTOR 1 whose `Override` folder is empty, and set `KJK_KOTOR1` to it.
+- **Do not measure time on a busy computer.** The cost of a frame then reads far too high or far too low, and a film may start after the fight is over.
+- **GitHub does not test the motion on real clips.** The approved tests that need the installed games run only on a computer that has them. The most important ones are `foot_planting`, `firing_motion` and `saber_styles`.
+- **Do not try the rejected rule again.** The section "A rule that was rejected" describes it.
+
+The films, the pictures, the results of each clip and the scripts are in the private repository of the owner, on the branch `feat/character-bodies`. Its `README.md` tells how to use them.
+
 ## Stages
 
 | Stage | What it holds | State |
@@ -11,7 +46,7 @@ The new female and male bodies must move, fight and hold weapons without visible
 | 3. Hands | A fitted grip for each weapon type | Every weapon type has one. The owner found hands on 25 December 2026 that touched a hilt with the back of the fingers or held air beside it. Those hands were repaired, and two new checks find such hands. In 629 of the 2,566 pairs that hold a weapon outside of cutscenes, a hand opens by more than 1.5 cm for a moment. The clip takes, leaves, throws or turns the weapon in each of these moments. In some pairs a hilt that the clip turns still passes through the left hand for one to four frames. |
 | 4. Feet and movement | No sliding, no floating, right height over the floor | Done. All 46 pairs of running clips of the three games pass. Of the 158 pairs of walking and standing clips, 147 pass and 11 are listed with a reason. In the 28 pairs of falls and rolls, the body floats or sinks by at most 1.03 cm. |
 | 5. Modern clips | `kjk anim retarget`, at least 30 clips | 52 clips from 9 sources were turned into KOTOR clips and measured on both bodies. Of these 104 pairs, 85 pass and 19 are listed with a reason. A walk, a run and a stance with folded arms were also played by both bodies in the game. |
-| 6. Game | The new bodies in real fights | Done. The same corrections run in Studio and in the game. One fight for each of eleven weapon types was filmed again on 29 December 2026 with the final code, from the front, the side and the back, and all 33 films were looked at. None shows a visible fault of a body. In some of the films from the side and the back a wall of the room hides the last seconds. The weapon types are one, two and double-bladed lightsabers, one pistol, two pistols, a blaster rifle in two stances, a heavy blaster, a vibrosword, a stun baton and fists. In the cuts of these fights the drawn blade of one lightsaber is at most 6.9 cm to the side of the blade that hits. With two lightsabers it is at most 4.7 cm, and with the double-bladed lightsaber 6.1 cm. The drawn blade is 7 cm longer at the end of the hilt. A bolt that hits a character turns the chest and the arms by up to 6° for 0.3 seconds. When that happened during a cut, the tip of a blade was up to 15.1 cm away from the blade that hits. The fitted hands do not take that turn back. A new body therefore does not turn from a bolt while its blade cuts (`steady_share` in `crates/game/src/cast.rs`). A test with a bolt every 0.4 second measured 16.5 cm without this rule and 4.9 cm with it, for two lightsabers. The pain clip and the flash still show the hit, and between two cuts the body turns as before. The bodies of KOTOR still turn. `foot_planting`, `firing_motion` and `saber_styles` pass. An attack shows on the body after 22 ms, a jump after 12 ms and a dodge after 8 ms. |
+| 6. Game | The new bodies in real fights | Done. The same corrections run in Studio and in the game. One fight for each of eleven weapon types was filmed again on 29 December 2026 with the final code, from the front, the side and the back, and all 33 films were looked at. Gemini Neon checked all 33 films and reported 133 findings. Each finding was then compared with the frames, with the clips or with the same fights of the game's own bodies. Three faults were confirmed: a bulge at the neck of both bodies, a left hand that does not touch a rifle or a heavy blaster, and an angular shoulder of the man in `BOTH_A2__R__L`. Closer films of the blasters then showed a fourth fault, the woman's left arm in her breast while she aims a rifle at a near target. All four are in the section "Faults that can be seen". The other things that look wrong in the films are in the section "Faults of the game in the fight films". In some of the films from the side and the back a wall of the room hides the last seconds. The weapon types are one, two and double-bladed lightsabers, one pistol, two pistols, a blaster rifle in two stances, a heavy blaster, a vibrosword, a stun baton and fists. In the cuts of these fights the drawn blade of one lightsaber is at most 6.9 cm to the side of the blade that hits. With two lightsabers it is at most 4.7 cm, and with the double-bladed lightsaber 6.1 cm. The drawn blade is 7 cm longer at the end of the hilt. A bolt that hits a character turns the chest and the arms by up to 6° for 0.3 seconds. When that happened during a cut, the tip of a blade was up to 15.1 cm away from the blade that hits. The fitted hands do not take that turn back. A new body therefore does not turn from a bolt while its blade cuts (`steady_share` in `crates/game/src/cast.rs`). A test with a bolt every 0.4 second measured 16.5 cm without this rule and 4.9 cm with it, for two lightsabers. The pain clip and the flash still show the hit, and between two cuts the body turns as before. The bodies of KOTOR still turn. `foot_planting`, `firing_motion` and `saber_styles` pass. An attack shows on the body after 22 ms, a jump after 12 ms and a dodge after 8 ms. |
 
 The motion code, the bodies and the measuring tool are frozen since 29 December 2026. The last measurement of all clips was made with them on the same day. It holds 7,826 pairs of a clip and a body. Of these, 6,100 pass every limit, and 1,726 are on the list of exceptions with a reason. None is open. The tool found the reason of 1,309 pairs on its own. The other 417 pairs were looked at in pictures.
 
@@ -36,10 +71,13 @@ The owner decided on 29 December 2026 that these faults are listed and not repai
 
 ### Faults that can be seen
 
-Each clip in this table shows a fault in pictures. The first five are the most visible ones.
+Each row of this table shows a fault in pictures. The first five are the most visible ones.
+
+The measuring tool does not find the first fault. It measures every clip as it is, but the game also turns the chest toward the target while a character aims a gun. The tool also has no value for the left hand on a gun in the clips of Jedi Academy. These two things can therefore be judged only in films of the game.
 
 | Clip | Body | What can be seen | Value | Reason |
 |---|---|---|---|---|
+| `BOTH_ATTACK3` and `TORSO_WEAPONREADY3` with a rifle, while the target is near and lower | woman | The left upper arm sinks into the left breast for about 1 second. The man does not show it with a rifle or a heavy blaster, and the woman does not show it with one or two pistols. | not measured | The game turns the chest toward the target, and the left arm on the rifle then lies across the breast, which is fuller than the original's. The fault is there without the correction too, and the correction does not free the arm. |
 | `m45ad_c01_char01/cut004w`, a cutscene of KOTOR 1 | man | The right arm swings across the back and partly through it, from 0.55 to 1.3 seconds. | 10.0 cm deeper than in the original | The clip moves both hands behind the back and crosses them there. The correction looks for a way out of the body and takes the wrong one. |
 | `crushdamage` of KOTOR 2 | man | The arms fold into the shoulders, and the right upper arm goes into the chest, from 1.6 to 2.1 seconds. | 6.0 cm deeper than in the original | The clip bends the arms that far. The arm of KOTOR's own body is already 4.3 cm deep in the chest there, and the new body is fuller. |
 | `BOTH_T7__L_TR` | man | The left upper arm goes into the head, from 0.48 to 0.55 seconds. The shoulder looks stretched. | 6.5 cm deeper than in the original | The clip swings the left arm close over the head. The correction brings the arm lower, back to the hilt, and the new arm is thicker than the original's. |
@@ -53,9 +91,27 @@ Each clip in this table shows a fault in pictures. The first five are the most v
 | `p_juhani/pausetrd` | woman | The right elbow turns fast in the first 0.1 second, while the arm is stretched to the side. | 10.6 cm farther than allowed | The clip starts with an arm that is twisted for the skeleton of Juhani, and the correction moves the elbow to its place there. |
 | `p_juhani/pause2` | woman | A little skin shows beside one strap at the neck. | 9.3 mm | The clip pulls the neck and the shoulders of Juhani's own skeleton far forward. |
 | Every clip with the short sword `w_shortswrd_001` | man | The thumb comes through the thin guard, and a spot of skin shows on the other side. It is about 2 cm wide in the right hand of KOTOR 2. | 5.1 mm deep | The hand is closed close under the guard, and the man's thumb has no room there. The cause was not examined further. |
+| `BOTH_P1_S1_TR` and `BOTH_P1_S1_TL`, parries over the head, on the woman. `BOTH_A2_T__B_` and the start of `BOTH_R2_B__S1`, a swing down to a deep crouch, on the man | both | A bulge at the back or the side of the neck, above the strap of the bra on the woman. The man's is a small step. | not measured | The head bends far against the trunk there, and the skin at the base of the neck is pushed out. The cause was not examined further. |
+| `BOTH_ATTACK3` and `TORSO_WEAPONREADY3` with a rifle or a heavy blaster | both | The left hand is open or a loose fist under the weapon, with a gap of a few centimetres. On the carbine `w_blstrcrbn_001`, one or two fingers go through the block on its side. | not measured | The clip has one pose for all long guns. The left hand of the game's own body is at the same place. |
+| `BOTH_A2__R__L`, the first swing with one blade | man | The left shoulder has a square corner when it is seen from behind, for about 0.1 seconds. | | The left arm lies across the chest there, and the skin of the shoulder does not follow it smoothly. The cause was not examined further. |
 | `n_wookief/pause2` | man | One finger goes through the edge of the neck, at 1.5 seconds. | | The hand strokes the chin, and the original's hand reaches into the neck there too. The clip belongs to the Wookiee model. |
 
 A raised shoulder has single points that stand out of the skin by up to 9 mm. This can be seen only from close by.
+
+### Faults of the game in the fight films
+
+The bodies of the game show the same in the same fights, or the game's own skeleton makes the same move. The new bodies do not cause these faults, and nothing was changed.
+
+| What can be seen | When | How it was checked |
+|---|---|---|
+| The whole body turns to the target in one frame. | At the start of an attack from the standing pose, and while the player runs past the target with a blaster | In a log of the same fights, the hands of the game's own bodies jump by 38 to 102 cm in these frames. |
+| The legs move by 20 to 30 cm to another pose and back within 0.2 seconds. | At the start of `BOTH_R2_B__S1`, the return from a swing from top to bottom | The game's own skeleton makes the move, in 6 of 8 repeated fights with one lightsaber. |
+| Both arms jump back to the aiming pose in one frame. | At the landing after a somersault with a blaster | The hands of the game's own bodies jump by 32 to 42 cm there, with a rifle and with a heavy blaster. Pistols were not compared. |
+| The weapon goes through the tucked body for up to 0.3 seconds. | In the somersault `BOTH_FLIP_F` with any weapon | Films of the game's own bodies show the same with one lightsaber, the vibrosword, the stun baton, the rifle and the heavy blaster. The other weapons were not compared. The measurement of this clip has no weapon in the hand, so the table of results does not hold this case. |
+| The blade passes the hip so closely that it seems to go through it. | In the spin at the start of a fight, while a lightsaber, a vibrosword or a stun baton is drawn | Films of the game's own bodies from the side show the same with all three weapons. |
+| A foot sinks into the floor up to the ankle. | Where a raised plate lies on the floor of the test room | The boots of the trooper sink into the same plate. The plate that is drawn lies above the floor on which the game lets characters walk. |
+| The right arm points straight back and past the middle of the back, for about 0.2 seconds. | At the change from `BOTH_R6_BR_S6` to the stance with two lightsabers | The blade that hits is there too, at most 4.5 cm from the drawn blade, so the hand has to be there. |
+| The right foot moves over the floor during a swing. | In the first swing with one blade, `BOTH_S2_S1__R` | The foot of the game's own skeleton makes the same move. The difference is at most 2 cm in each frame. |
 
 ### Reasons that the tool found
 

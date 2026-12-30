@@ -267,6 +267,7 @@ impl BodySurface {
                     },
                     held: guide.held.clone(),
                     thickness: guide.thickness,
+                    test_gap: guide.test_gap,
                 })
             })
             .collect::<Result<Vec<Guide>, String>>()?;
@@ -290,9 +291,19 @@ impl BodySurface {
                 pattern.stiffen(at, fold);
             }
             let &character_gen::cloth::Guide {
-                arm, crease, hilt, ..
+                arm,
+                crease,
+                hilt,
+                spread,
+                ..
             } = &*worn.guide;
-            pattern.follow(at, Rules { arm, crease, hilt });
+            let rules = Rules {
+                arm,
+                crease,
+                hilt,
+                spread,
+            };
+            pattern.follow(at, rules);
         }
         let pattern = Arc::new(pattern);
         let meshes: Vec<ClothMesh> = (self.fine.iter().enumerate())
@@ -303,10 +314,12 @@ impl BodySurface {
                 points: pattern.drawn(k).collect(),
             })
             .collect();
+        let skirts = (guides.iter().enumerate()).filter(|(at, _)| pattern.is_skirt(*at));
+        let hips = Hips::of(ir, skirts.map(|(_, worn)| worn), &meshes);
         Ok(Garments {
             pattern,
             wool: Wool::default(),
-            hips: Hips::of(ir, guides, &meshes),
+            hips,
             meshes,
             smaller: Vec::new(),
         })

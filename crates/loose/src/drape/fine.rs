@@ -14,7 +14,7 @@ use wide::f32x4;
 use super::cut::{Hangs, LIMBS, NONE};
 use super::limb::smooth;
 use super::pattern::{Carried, Pattern, Rest, SOFT, walk};
-use super::relax::{LAST, LONGEST, strain};
+use super::relax::{LAST, LONGEST, UNDER, strain};
 use super::skin::{
     Field, Found, Patch, Seen, Wide, at_least, bend, dot, measure, out, spread, unit, widen,
 };
@@ -677,7 +677,7 @@ fn turned(own: &Carried, carry: &[Affine3A]) -> Mat3A {
     )
 }
 
-/// The drawn cloth of a coat on the floor. When a roll puts the body a few centimetres below the floor,
+/// The drawn cloth on the floor. When a roll puts the body a few centimetres below the floor,
 /// the cloth follows it there, but the player sees the floor. So the cloth is pressed into a
 /// thin layer on the floor, in which all sheets keep their order.
 struct Flat {
@@ -832,13 +832,20 @@ impl Drape {
             for pass in 0..PASSES {
                 let down = (pass % 2 == 0).then_some(&cut.fours_down[..]);
                 let apart = self.lift_layers(pattern, &mut shown.guide);
-                let long = strain(&mut shown.guide, &cut.fours, down, &shown.lengths, most);
+                let long = strain(
+                    &mut shown.guide,
+                    &cut.fours,
+                    down,
+                    &shown.lengths,
+                    [most, 0.0],
+                );
                 if apart && long == 0.0 {
                     break;
                 }
             }
             for pass in 0..LAST {
                 let down = (pass % 2 == 0).then_some(&cut.fours_down[..]);
+                let most = [most, UNDER];
                 if strain(&mut shown.guide, &cut.fours, down, &shown.lengths, most) == 0.0 {
                     break;
                 }
@@ -918,8 +925,12 @@ impl Drape {
         let rods = self.rods(pattern, (bones, skin), world);
         let ground = self.ground(floor) + 0.002;
         // A skirt lies on the body, and the layer would push it into a trunk that lies below the
-        // floor.
-        let [skirt, coat] = [ground, floor + 0.002].map(|floor| Flat::new(ground, floor));
+        // floor. So its layer lies no higher than the lowest point of the trunk.
+        let trunk = (cut.skin.groups.iter().zip(&self.middles))
+            .filter(|((k, _), _)| cut.skin.limb[usize::from(*k)] == 0)
+            .fold(floor + 0.002, |low, (_, p)| low.min(p.z));
+        let [skirt, coat] =
+            [trunk.max(ground), floor + 0.002].map(|floor| Flat::new(ground, floor));
         shown.hits.clear();
         shown.pinches.clear();
         shown.open.clear();

@@ -419,11 +419,14 @@ fn skin_through_walls(own: vec3<f32>, cavity: f32) -> vec3<f32> {
 
 // The light that the teeth and the lower lip throw on the underside of the upper
 // lip, as a stored value. Without it a black band lies above the teeth in a smile.
-// Lips are told from other skin by their colour, which has little green.
+// Lips are told from other skin by their colour, which has little green, and by
+// how thin they are. The colour alone also finds red skin below a jaw, and all
+// of a dark skin. `thin` is the green of the skin's `_rm` map. Lips have about
+// 0.16 there and a jaw has 0. A skin without such a map has only its colour.
 const FROM_TEETH: f32 = 0.30;
 
-fn skin_from_teeth(own: vec3<f32>, open: f32) -> f32 {
-    let lip = skin_dry() * (1.0 - smoothstep(0.64, 0.73, own.g / max(own.r, 1e-3)));
+fn skin_from_teeth(own: vec3<f32>, open: f32, thin: f32) -> f32 {
+    let lip = skin_dry() * (1.0 - smoothstep(0.64, 0.73, own.g / max(own.r, 1e-3))) * smoothstep(0.02, 0.10, thin);
     return FROM_TEETH * lip * open * smoothstep(0.25, 0.95, -skin_geom_n.y);
 }
 
