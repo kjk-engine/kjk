@@ -1442,6 +1442,10 @@ pub fn probes() -> Checks {
             "the camera on foot stays out of the hull of a ship",
             camera_beside_a_ship(),
         ),
+        (
+            "the default camera and the cameras of mods stay out of the hull of a ship",
+            crate::play_view::camera_at_a_hull(),
+        ),
         ("the camera around a vehicle does not steer it", around()),
         ("the camera on a path stays on it", on_rail()),
         ("a program has a camera of its own", own_cameras()),

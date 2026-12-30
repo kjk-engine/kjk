@@ -885,7 +885,7 @@ place that an arm or a leg cannot reach is as far away as it goes.
 - A vehicle without a path has the camera `rail` at a fixed place behind it.
 - A mod can move the camera further (`docs/modding-sdk/tier3-spec.md`).
 - The camera of a character on foot stops in front of the hull of a ship that stands still, as it
-  does at a wall. This is so in the classic combat mode.
+  does at a wall. This is so in every combat mode, and also with the camera of a mod.
 
 The console command `seat` shows the cameras without a change to the record. `seat pilot` gets the
 player's character into the seat with the name `pilot`, and `seat 2` into the second one.

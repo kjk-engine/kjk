@@ -1487,21 +1487,32 @@ pub(crate) fn stopped_by_hulls(
     let still = crafts
         .values()
         .filter(|craft| craft.vel.length() < STANDS_M_S);
+    let (start, end) = (Vec3::from_array(from), Vec3::from_array(to));
+    let long = start.distance(end) + CAMERA_M;
     let first = still
         .filter_map(|craft| {
             let vehicle = catalog.vehicle(craft.class)?;
+            if vehicle.reach < SMALL_M || craft.at.distance(start) > vehicle.reach + long {
+                return None;
+            }
             let seen = |at: [f32; 3]| {
                 let way = Vec3::from_array(at) - craft.at;
                 (craft.rot.inverse() * way).to_array()
             };
             let from = seen(from);
-            if vehicle.reach < SMALL_M || vehicle.holds(from, CAMERA_M) {
+            // A camera that was stopped before starts right at the hull, and must not go in from
+            // there.
+            if vehicle.holds(from, CAMERA_M / 2.0) {
                 return None;
             }
             Some(vehicle.met(from, seen(to), CAMERA_M)?.fraction)
         })
         .fold(1.0, f32::min);
-    (Vec3::from_array(from).lerp(Vec3::from_array(to), first)).to_array()
+    if first < 1.0 {
+        start.lerp(end, first).to_array()
+    } else {
+        to
+    }
 }
 
 /// The craft `id` between two snapshots. A craft that is new in the second one
