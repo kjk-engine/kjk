@@ -243,6 +243,10 @@ fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescrip
     }
     let target = fragment.targets.first().and_then(|t| t.as_ref())?;
     let (accum_blend, trans_blend, is_modulate) = mrt_blend(target.blend?)?;
+    let one = drawing() == Drawing::One;
+    if one && is_modulate {
+        return None;
+    }
 
     let mut copy = original.clone();
     copy.label = Some("legacy_blend_mrt".into());
@@ -252,28 +256,49 @@ fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescrip
     if is_modulate {
         copy_fragment.shader_defs.push("LEGACY_MODULATE".into());
     }
-    copy_fragment.targets = vec![
-        Some(ColorTargetState {
-            format: TARGET_FORMAT,
-            blend: Some(accum_blend),
-            write_mask: ColorWrites::ALL,
-        }),
-        Some(ColorTargetState {
-            format: TARGET_FORMAT,
-            blend: Some(trans_blend),
-            write_mask: ColorWrites::ALL,
-        }),
-    ];
+    copy_fragment.targets = if one {
+        one_target(accum_blend, trans_blend)
+    } else {
+        [accum_blend, trans_blend]
+            .map(|blend| {
+                Some(ColorTargetState {
+                    format: TARGET_FORMAT,
+                    blend: Some(blend),
+                    write_mask: ColorWrites::ALL,
+                })
+            })
+            .to_vec()
+    };
     if let Some(depth) = copy.depth_stencil.as_mut() {
         depth.format = CORE_3D_DEPTH_FORMAT;
+        if drawing() == Drawing::Through {
+            depth.depth_compare = Some(CompareFunction::Always);
+        }
     }
     Some(copy)
 }
 
+/// The one target that holds what the two targets blended by `accum` and
+/// `trans` hold: its colour is blended as the first one's, and its alpha as
+/// the second one's colour.
+fn one_target(accum: BlendState, trans: BlendState) -> Vec<Option<ColorTargetState>> {
+    vec![Some(ColorTargetState {
+        format: TARGET_FORMAT,
+        blend: Some(BlendState {
+            color: accum.color,
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: trans.color.dst_factor,
+                operation: BlendOperation::Add,
+            },
+        }),
+        write_mask: ColorWrites::ALL,
+    })]
+}
+
 /// The half-size copy of a legacy particle pipeline (see the module docs):
-/// its two-target copy drawn into one texture, the colour blended as the
-/// first target blends it and the alpha as the second target blends its
-/// colour. `None` for a pipeline that stays full size.
+/// its two-target copy drawn into one texture (`one_target`). `None` for a
+/// pipeline that stays full size.
 fn half_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescriptor> {
     let particles = original.vertex.shader.id() == crate::material::PARTICLES_SHADER.id();
     let on_top = original
@@ -297,18 +322,7 @@ fn half_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescri
         .push(crate::effects_quality::HALF_SIZE_DEF.into());
     let accum = fragment.targets.first().cloned().flatten()?.blend?;
     let trans = fragment.targets.get(1).cloned().flatten()?.blend?;
-    fragment.targets = vec![Some(ColorTargetState {
-        format: TARGET_FORMAT,
-        blend: Some(BlendState {
-            color: accum.color,
-            alpha: BlendComponent {
-                src_factor: BlendFactor::Zero,
-                dst_factor: trans.color.dst_factor,
-                operation: BlendOperation::Add,
-            },
-        }),
-        write_mask: ColorWrites::ALL,
-    })];
+    fragment.targets = one_target(accum, trans);
     Some(copy)
 }
 
@@ -543,6 +557,11 @@ fn make_composite(
             ),
         ),
     );
+    let shader_defs: Vec<ShaderDefVal> = if drawing() == Drawing::One {
+        vec!["ONE_TARGET".into()]
+    } else {
+        Vec::new()
+    };
     let make = |label: &'static str, entry: &'static str, target_format: TextureFormat| {
         cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: Some(label.into()),
@@ -550,6 +569,7 @@ fn make_composite(
             vertex: fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: SHADER,
+                shader_defs: shader_defs.clone(),
                 entry_point: Some(entry.into()),
                 targets: vec![Some(ColorTargetState {
                     format: target_format,
@@ -580,6 +600,7 @@ fn make_composite(
             vertex: fullscreen.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: SHADER,
+                shader_defs: shader_defs.clone(),
                 entry_point: Some(entry.into()),
                 targets: vec![
                     Some(ColorTargetState {
@@ -749,6 +770,20 @@ enum Drawing {
     /// `off`: the runs are not drawn on their own. Their items blend
     /// straight into the linear frame, so their colours are wrong.
     Off,
+    /// `one`: a run is drawn into one texture, as a half run is, with how
+    /// much of the frame shows through in its alpha. Modulated items need
+    /// three such numbers, so they blend straight into the linear frame.
+    One,
+    /// `barrier`: before and after each run's draws, the graphics card
+    /// finishes everything it was given and empties its caches (Vulkan
+    /// only, `kjk_game::passes::full_barrier`).
+    Barrier,
+    /// `storage`: the two targets can also be written by compute shaders,
+    /// which makes some drivers keep them uncompressed.
+    Storage,
+    /// `through`: the items are drawn without a depth test, so they show
+    /// through walls.
+    Through,
 }
 
 fn drawing() -> Drawing {
@@ -759,6 +794,10 @@ fn drawing() -> Drawing {
             Some("full") => Drawing::Full,
             Some("clear") => Drawing::Clear,
             Some("off") => Drawing::Off,
+            Some("one") => Drawing::One,
+            Some("barrier") => Drawing::Barrier,
+            Some("storage") => Drawing::Storage,
+            Some("through") => Drawing::Through,
             _ => Drawing::Normal,
         };
         info!(target: "display", "legacy blend: {drawing:?}, KJK_LEGACY_BLEND is {asked:?}");
@@ -1106,17 +1145,15 @@ fn hold_back(
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     };
-    let (accum, trans) = if has_legacy {
-        (
-            Some(textures.get(&device, make_tex("legacy_blend_accum", TARGET_FORMAT))),
-            Some(textures.get(
-                &device,
-                make_tex("legacy_blend_transmittance", TARGET_FORMAT),
-            )),
-        )
-    } else {
-        (None, None)
+    let mut make_target = |label: &'static str| {
+        let mut descriptor = make_tex(label, TARGET_FORMAT);
+        if drawing() == Drawing::Storage {
+            descriptor.usage |= TextureUsages::STORAGE_BINDING;
+        }
+        has_legacy.then(|| textures.get(&device, descriptor))
     };
+    let accum = make_target("legacy_blend_accum");
+    let trans = make_target("legacy_blend_transmittance");
     let bg_copy = textures.get(&device, make_tex("legacy_blend_bg_copy", format));
     let reactive = wants_mask.then(|| {
         textures.get(
@@ -1589,9 +1626,12 @@ fn draw_legacy_blend(
         // `composite_inplace`, avoiding both the 133 MB 4K clear and full-screen
         // `ViewTarget` copies.
         let use_full_ping_pong = ping_pongs(scissor, vp_area, run.has_particles);
-        let scissored_clear =
-            scissor.filter(|_| !use_full_ping_pong && drawing() != Drawing::Clear);
+        let scissored_clear = scissor
+            .filter(|_| !use_full_ping_pong && !matches!(drawing(), Drawing::Clear | Drawing::One));
 
+        if drawing() == Drawing::Barrier {
+            kjk_game::passes::full_barrier(&mut ctx);
+        }
         {
             let (accum_load, trans_load) = if scissored_clear.is_some() {
                 (LoadOp::Load, LoadOp::Load)
@@ -1601,28 +1641,25 @@ fn draw_legacy_blend(
                     LoadOp::Clear(LinearRgba::WHITE.into()),
                 )
             };
+            let targets =
+                [(accum_tex, accum_load), (trans_tex, trans_load)].map(|(texture, load)| {
+                    Some(RenderPassColorAttachment {
+                        view: &texture.default_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load,
+                            store: StoreOp::Store,
+                        },
+                    })
+                });
             let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
                 label: Some("legacy_blend_mrt"),
-                color_attachments: &[
-                    Some(RenderPassColorAttachment {
-                        view: &accum_tex.default_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: accum_load,
-                            store: StoreOp::Store,
-                        },
-                    }),
-                    Some(RenderPassColorAttachment {
-                        view: &trans_tex.default_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: trans_load,
-                            store: StoreOp::Store,
-                        },
-                    }),
-                ],
+                color_attachments: if drawing() == Drawing::One {
+                    &targets[..1]
+                } else {
+                    &targets
+                },
                 depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -1642,6 +1679,9 @@ fn draw_legacy_blend(
             {
                 error!("drawing legacy transparents: {err:?}");
             }
+        }
+        if drawing() == Drawing::Barrier {
+            kjk_game::passes::full_barrier(&mut ctx);
         }
 
         if use_full_ping_pong {

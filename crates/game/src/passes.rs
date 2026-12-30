@@ -127,3 +127,49 @@ impl LegacyTransparencyMasks {
             .map(|t| wgpu::Texture::clone(t))
     }
 }
+
+/// Makes the graphics card finish every command before this one, and empty
+/// its caches, before it starts any command after it. wgpu's own barriers
+/// name only the textures and buffers that change their use. Only Vulkan
+/// needs it, so it does nothing on the other backends.
+pub fn full_barrier(ctx: &mut bevy::render::renderer::RenderContext) {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        use ash::vk::{AccessFlags, DependencyFlags, MemoryBarrier, PipelineStageFlags};
+        use wgpu::hal::api::Vulkan;
+
+        let device = ctx.render_device().wgpu_device().clone();
+        // SAFETY: the device is only used to record a command, while `device`
+        // keeps it alive.
+        let Some(raw) = (unsafe { device.as_hal::<Vulkan>() }).map(|hal| hal.raw_device().clone())
+        else {
+            return;
+        };
+        // wgpu does not allow raw commands in an encoder that also has its own.
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("full_barrier"),
+        });
+        let access = AccessFlags::MEMORY_READ | AccessFlags::MEMORY_WRITE;
+        // SAFETY: the encoder is fresh and outside a render pass, and a memory
+        // barrier names no resource.
+        unsafe {
+            encoder.as_hal_mut::<Vulkan, _, _>(|encoder| {
+                let Some(encoder) = encoder else { return };
+                raw.cmd_pipeline_barrier(
+                    encoder.raw_handle(),
+                    PipelineStageFlags::ALL_COMMANDS,
+                    PipelineStageFlags::ALL_COMMANDS,
+                    DependencyFlags::empty(),
+                    &[MemoryBarrier::default()
+                        .src_access_mask(access)
+                        .dst_access_mask(access)],
+                    &[],
+                    &[],
+                );
+            });
+        }
+        ctx.add_command_buffer(encoder.finish());
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = ctx;
+}

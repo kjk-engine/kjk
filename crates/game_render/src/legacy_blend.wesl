@@ -10,6 +10,17 @@ import kjk::lighting::{legacy_over, legacy_reactivity};
 @group(0) @binding(2) var transmittance: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> bounds: vec4<u32>;
 
+// How much of the frame shows through at `pixel`. With `ONE_TARGET` the
+// alpha of the accumulated light holds it, as one number for the three
+// channels.
+fn shows_through(pixel: vec2<u32>) -> vec3<f32> {
+@if(ONE_TARGET) {
+    return textureLoad(accum_colour, pixel, 0).aaa;
+} @else {
+    return textureLoad(transmittance, pixel, 0).rgb;
+}
+}
+
 struct CompositeReactiveOut {
     @location(0) color: vec4<f32>,
     @location(1) mask: vec4<f32>,
@@ -30,7 +41,7 @@ fn copy_touched(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(in.position.xy);
     let accum = textureLoad(accum_colour, pixel, 0).rgb;
     if all(accum == vec3<f32>(0.0)) {
-        let trans = textureLoad(transmittance, pixel, 0).rgb;
+        let trans = shows_through(pixel);
         if all(trans == vec3<f32>(1.0)) {
             discard;
         }
@@ -45,7 +56,7 @@ fn composite_inplace(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let accum = textureLoad(accum_colour, pixel, 0).rgb;
-    let trans = textureLoad(transmittance, pixel, 0).rgb;
+    let trans = shows_through(pixel);
     if all(accum == vec3<f32>(0.0)) && all(trans == vec3<f32>(1.0)) {
         discard;
     }
@@ -61,7 +72,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return bg;
     }
     let accum = textureLoad(accum_colour, pixel, 0).rgb;
-    let trans = textureLoad(transmittance, pixel, 0).rgb;
+    let trans = shows_through(pixel);
     if all(accum == vec3<f32>(0.0)) && all(trans == vec3<f32>(1.0)) {
         return bg;
     }
@@ -75,7 +86,7 @@ fn composite_inplace_reactive(in: FullscreenVertexOutput) -> CompositeReactiveOu
         discard;
     }
     let accum = textureLoad(accum_colour, pixel, 0).rgb;
-    let trans = textureLoad(transmittance, pixel, 0).rgb;
+    let trans = shows_through(pixel);
     if all(accum == vec3<f32>(0.0)) && all(trans == vec3<f32>(1.0)) {
         discard;
     }
@@ -95,7 +106,7 @@ fn fragment_reactive(in: FullscreenVertexOutput) -> CompositeReactiveOut {
         return CompositeReactiveOut(bg, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     }
     let accum = textureLoad(accum_colour, pixel, 0).rgb;
-    let trans = textureLoad(transmittance, pixel, 0).rgb;
+    let trans = shows_through(pixel);
     if all(accum == vec3<f32>(0.0)) && all(trans == vec3<f32>(1.0)) {
         return CompositeReactiveOut(bg, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     }
