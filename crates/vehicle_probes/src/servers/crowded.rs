@@ -1,8 +1,44 @@
-//! Checks of ships that come to a server whose seats have the characters of players who are gone.
+//! Checks of ships that another server cannot take at once. Its seats have the characters of
+//! players who are gone, it does not know the ship, or somebody on board does not let the ship
+//! leave.
 
 use sim::{NewCharacter, Seat};
+use universe_host::probes::rig::change_world;
 
 use super::*;
+
+/// How long a ship tries to leave in these checks. By the usual rules it tries for longer, and
+/// then the pirates on the way would end the jump first, 28 s after the order.
+const TRIES_MS: u64 = 12_000;
+const PIRATES_S: f64 = 28.0;
+
+/// Two servers whose ships try to leave for [`TRIES_MS`].
+fn impatient(knows_ships: bool) -> Result<Servers, String> {
+    let mut servers = Servers::begin(knows_ships)?;
+    let mut book = RuleBook::defaults();
+    book.space.cells.leave_wait_ms = TRIES_MS;
+    let book = Arc::new(book);
+    servers.rigs[0].change(|universe| {
+        for cell in universe.active_cell_ids() {
+            if let Some(cell) = universe.cell_mut(cell) {
+                cell.sim_mut().set_rules(Arc::clone(&book));
+            }
+        }
+    });
+    Ok(servers)
+}
+
+/// Runs both servers until the ship of the first one gives up. The answer is how many seconds
+/// after the order that is.
+fn until_it_gives_up(servers: &mut Servers) -> Result<f64, String> {
+    let gave_up_s = servers.until("the ship gives up", PIRATES_S, |servers| {
+        servers.passages(0).last() == Some(&Passage::GaveUp { to: 1 })
+    })?;
+    servers.until("the players see the ship out of its jump", 5.0, |servers| {
+        servers.is_in_jump(0) == Some(false) && servers.players(0) == 2
+    })?;
+    Ok(gave_up_s)
+}
 
 /// The characters in the stored cells of `universe`.
 fn stored_in(universe: &Universe) -> Result<Vec<SimId>, String> {
@@ -60,9 +96,72 @@ fn takes_the_seats_of_others() -> Result<String, String> {
     )
 }
 
+/// The guest attacks without an end while the ship jumps. After a while the ship comes out of the
+/// jump on its own server.
+fn a_passenger_who_fights() -> Result<String, String> {
+    let mut servers = impatient(true)?;
+    let fights = servers.rigs[0].change(|universe| {
+        let mut fights = false;
+        change_world(universe, ABOARD, |snapshot| {
+            let own = (snapshot.entities.iter_mut())
+                .find(|entity| entity.kind == sim::snapshot::Kind::Avatar(GUEST));
+            if let Some(fighter) = own.and_then(|own| own.fighter.as_mut()) {
+                fighter.swung_at = snapshot.time_ms + 3_600_000;
+                fights = true;
+            }
+        });
+        fights
+    });
+    servers.jump();
+    let gave_up_s = until_it_gives_up(&mut servers)?;
+    let passages = servers.passages(0);
+    let (is_right, detail) = servers.judge();
+    let stays = servers.rigs[1].guests.is_empty() && servers.passages(1).is_empty();
+    check(
+        is_right && fights && stays && passages.len() == 1,
+        format!(
+            "the guest fought: {fights}. The ship came out of its jump {gave_up_s:.1} s after the order: {passages:?}. The other server never heard of it: {stays}. {detail}"
+        ),
+    )
+}
+
+/// The second server turns the ship down. The time that this took counts too, so the ship does not
+/// try it a second time but comes out of its jump on its own server.
+fn a_ship_that_nobody_takes() -> Result<String, String> {
+    let mut servers = impatient(false)?;
+    servers.jump();
+    let gave_up_s = until_it_gives_up(&mut servers)?;
+    let passages = servers.passages(0);
+    let (is_right, detail) = servers.judge();
+    let is_once = matches!(
+        passages[..],
+        [
+            Passage::Left { .. },
+            Passage::Returned,
+            Passage::GaveUp { .. }
+        ]
+    );
+    check(
+        is_right && is_once,
+        format!(
+            "the ship came out of its jump {gave_up_s:.1} s after the order: {passages:?}. {detail}"
+        ),
+    )
+}
+
 pub(super) fn probes() -> Checks {
-    vec![(
-        "two servers and seats whose players are gone",
-        takes_the_seats_of_others(),
-    )]
+    vec![
+        (
+            "two servers and seats whose players are gone",
+            takes_the_seats_of_others(),
+        ),
+        (
+            "two servers and a passenger who fights",
+            a_passenger_who_fights(),
+        ),
+        (
+            "two servers and a ship that nobody takes",
+            a_ship_that_nobody_takes(),
+        ),
+    ]
 }

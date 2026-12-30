@@ -70,6 +70,16 @@ summary = "When the goal of a jump is on another server, the ship stays in hyper
 source = "ours"
 see = "sim::universe_travel"
 
+[cells.leave_wait_ms]
+name = "Longest Try to Change the Server"
+type = "u64"
+value = 30_000
+unit = "ms"
+range = [0, 300000]
+summary = "A ship cannot change the server while somebody on board fights, trades, talks or plays pazaak. It cannot change it either when the other server has no room. It tries for {space.cells.leave_wait_ms:s}. Then it comes out of its jump, and a ship that was about to land or to take off turns around."
+source = "ours"
+see = "sim::universe_travel::Universe::gives_up"
+
 [cells.area_wait_ms]
 name = "Longest Wait for an Area"
 type = "u64"

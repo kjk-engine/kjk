@@ -356,6 +356,9 @@ player begins.
 - A ship from another universe can arrive when every free seat has the character of a player who is
   gone. Its players then get such seats. The characters that were there are stored, and nobody can
   play them again. A universe keeps as many of them as it has seats, and removes the oldest ones.
+- A ship cannot change the universe while somebody aboard fights, trades, talks or plays pazaak. After
+  30 seconds (`cells.leave_wait_ms` in `data/rules/space.toml`) its journey ends, so one player
+  cannot keep the others in a jump for ever. The pilot can start again.
 - The messages between the processes have a checksum but are not encrypted. Do not put the
   address of the directory on the public internet.
 

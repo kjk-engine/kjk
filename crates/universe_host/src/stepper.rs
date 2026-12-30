@@ -29,8 +29,13 @@ use crate::view::{Asks, UniverseView, Viewer};
 /// What the worker does with ships that go to another universe or come from one, between
 /// two ticks.
 pub enum Sail {
-    /// The ship `lead` leaves for the universe `to` (`Universe::hand_off`).
-    Leave { lead: SimId, to: u16 },
+    /// The ship `lead` leaves for the universe `to` (`Universe::hand_off`). It has tried that
+    /// for `waited_ms`, and gives up when this is too long (`Universe::gives_up`).
+    Leave {
+        lead: SimId,
+        to: u16,
+        waited_ms: u64,
+    },
     /// The ship comes from another universe (`Universe::take_in`). Its players get the seats
     /// `seats`, by those that they had. Of these, only the seats `left` can have a character.
     /// Their players are gone. `levels` are those of its insides.
@@ -59,6 +64,11 @@ pub enum Sailed {
     Stayed {
         lead: SimId,
         why: HandoffRefused,
+    },
+    /// The ship has tried for too long. Its journey ends in this universe.
+    GaveUp {
+        lead: SimId,
+        to: u16,
     },
     /// The ship is in the universe at `arrival`. `insides` are the frames of its insides.
     Came {
@@ -630,7 +640,15 @@ fn sail_on(
     lifecycle: &mut Vec<RecordedCellLifecycle>,
 ) -> Sailed {
     match sail {
-        Sail::Leave { lead, to } => match universe.hand_off(lead, to) {
+        Sail::Leave {
+            lead,
+            to,
+            waited_ms,
+        } if universe.gives_up(lead, waited_ms) => {
+            lifecycle.push(RecordedCellLifecycle::InterruptTravel { ship: lead });
+            Sailed::GaveUp { lead, to }
+        }
+        Sail::Leave { lead, to, .. } => match universe.hand_off(lead, to) {
             Ok(handoff) => {
                 for inside in &handoff.left.insides {
                     let _ = events.send(UniverseWorkerEvent::Demoted(*inside));

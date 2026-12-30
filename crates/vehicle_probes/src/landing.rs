@@ -3,6 +3,7 @@
 //! The area is a flat field on Dantooine with two landing places. A courier stands on the
 //! first one from the beginning.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use collision::UNIT;
@@ -289,6 +290,32 @@ fn keeps_one_berth() -> Result<String, String> {
         most == before + 1 && after == before,
         format!(
             "{before} cells were active before the orders, at most {most} meanwhile, and {after} after them"
+        ),
+    )
+}
+
+/// A ship flies down to an area of another server that never takes it in. When the host ends the way
+/// down, the ship turns round and comes back into space.
+fn turns_round() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let (ship, site) = (trip.ship, id(SITE));
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(10.0, TravelStep::Descending(site))?;
+    let ends_here = trip.drive.universe.interrupt_travel(ship);
+    (trip.drive.universe).set_elsewhere(BTreeMap::from([(site, 1)]));
+    trip.fly(Command::default(), 5.0)?;
+    let waits = matches!(trip.travel()?, Some(Travel::Descent(_)));
+    let ends = trip.drive.universe.interrupt_travel(ship);
+    trip.until_told(5.0, TravelStep::Launched(site))?;
+    trip.until_told(15.0, TravelStep::Risen(id(DANTOOINE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    trip.is_steered()?;
+    let (high_km, nose_deg) = trip.above_planet()?;
+    let left = trip.travel()?;
+    check(
+        !ends_here && waits && ends && left.is_none(),
+        format!(
+            "the host could end the way down to an area of its own: {ends_here}, and to an area of another server: {ends}. The ship had waited there for 5 seconds: {waits}. It came out {high_km:.1} km above Dantooine with its nose {nose_deg:.1} degrees away from the sky, and then {left:?}"
         ),
     )
 }
@@ -601,6 +628,10 @@ pub fn probes() -> Checks {
         (
             "starts that a pilot stops at once use one cell",
             keeps_one_berth(),
+        ),
+        (
+            "a ship that no other server takes in turns round",
+            turns_round(),
         ),
         ("ships that cannot land", refuses()),
         (

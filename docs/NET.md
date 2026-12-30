@@ -1096,6 +1096,12 @@ such a character. `Universe::take_in` then stores this character in a cell of it
 everything that it has. Nobody can play it again. A universe keeps as many of these characters as
 it has seats. When there is one more, the one that was stored first is removed for good.
 
+A ship cannot leave while somebody aboard fights, trades or talks, and it can be turned down again
+and again. The host counts from the first try. After `cells.leave_wait_ms` in
+`data/rules/space.toml` it ends the journey (`Universe::gives_up`). A ship in a jump comes out between
+the stars. A ship on its way down to an area flies up again, and one on its way up flies down again.
+The host reports this as `Passage::GaveUp`.
+
 The host changes its universe first, and the ferry writes the change afterwards. In between,
 the host does not copy the universe for the database, and no other ship leaves or comes. A
 server that stops in this moment starts again as if the change had not happened. A ship that

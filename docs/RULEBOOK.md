@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `aa73ef4553e781ce`.
+Edition `476685c9dc46f021`.
 
 ## Contents
 
@@ -14682,6 +14682,12 @@ A ship that sets out, comes out of a jump, lands or takes off waits until the co
 When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most 30 seconds and arrives then.
 
 <sub>Source: ours. Code: `sim::universe_travel`.</sub>
+
+<a id="space-cells-leave-wait-ms"></a>**Longest Try to Change the Server** = **30 seconds** (`30000 ms`) · `space.cells.leave_wait_ms`
+
+A ship cannot change the server while somebody on board fights, trades, talks or plays pazaak. It cannot change it either when the other server has no room. It tries for 30 seconds. Then it comes out of its jump, and a ship that was about to land or to take off turns around.
+
+<sub>Source: ours. Code: `sim::universe_travel::Universe::gives_up`.</sub>
 
 <a id="space-cells-area-wait-ms"></a>**Longest Wait for an Area** = **30 seconds** (`30000 ms`) · `space.cells.area_wait_ms`
 
