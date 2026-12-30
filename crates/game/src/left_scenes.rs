@@ -99,20 +99,26 @@ impl<'a> TakenAlong<'a> {
             {
                 *place = moved(by, *place);
             }
-            let mut below = vec![entity];
-            while let Some(entity) = below.pop() {
-                let Ok(mut one) = world.get_entity_mut(entity) else {
-                    continue;
-                };
-                one.remove::<DormantCell>();
-                if let Some(mut member) = one.get_mut::<CellMember>() {
-                    member.0 = cell;
-                }
-                if let Some(children) = one.get::<Children>() {
-                    below.extend(children.iter());
-                }
-            }
+            join(world, entity, cell);
         });
+    }
+}
+
+/// `entity` and all below it belong to the scene of `cell` from now on. The renderer draws them with
+/// that scene, and they stay when the scene before is taken away.
+pub fn join(world: &mut World, entity: Entity, cell: RenderCell) {
+    let mut below = vec![entity];
+    while let Some(entity) = below.pop() {
+        let Ok(mut one) = world.get_entity_mut(entity) else {
+            continue;
+        };
+        one.remove::<DormantCell>();
+        if let Some(mut member) = one.get_mut::<CellMember>() {
+            member.0 = cell;
+        }
+        if let Some(children) = one.get::<Children>() {
+            below.extend(children.iter());
+        }
     }
 }
 

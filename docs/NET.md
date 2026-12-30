@@ -879,7 +879,9 @@ are close to the character.
   on the entity above all hulls. The renderer can leave them out in the whole opening, so that the
   hull of a docked ship is no wall in the doorway.
 - The ship that is not drawn is the one that the camera is in. After a step the camera can be in
-  the ship before for a moment. The ships outside of the windows keep their models at a step.
+  the ship before for a moment. The ships outside of the windows keep their models at a step. They
+  belong to the cell that is shown now (`left_scenes::join`), so the opening does not cut them as things
+  of the other cell.
 - Targets: the player can choose somebody behind an open doorway as a target. The line to them
   goes through the opening, and only the walls of the cell in which that part of the line
   is can block it. The people in the seats of a ship are still no targets from its rooms.

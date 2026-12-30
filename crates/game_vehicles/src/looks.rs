@@ -31,6 +31,7 @@ use kjk_game::exterior_sun::{Rooms, SunlitRooms};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneCamera, SceneSwap};
+use kjk_game::left_scenes::join;
 use kjk_game::lights::AreaLight;
 use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
@@ -332,6 +333,8 @@ pub fn load<H: RenderHub>(
         if !goes_on {
             looks.classes.clear();
             gone.extend(std::mem::take(&mut looks.crafts).into_values());
+        } else if let (Some(space), Some(cell)) = (looks.space, primary.cell()) {
+            commands.queue(move |world: &mut World| join(world, space, cell));
         }
     }
     let catalog = swap.level.vehicles();
