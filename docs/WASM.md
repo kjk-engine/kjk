@@ -660,8 +660,8 @@ the host calls it.
   keeps its plan. The log names the mod.
 - When a call fails, the host undoes everything that it did, and the pilots carry out their orders.
 - A plan with an unknown number, or a plan to hold or to go to a place that is out of reach, counts
-  as a fault of the mod. Only the pilot of this plan carries out its order then. The other plans of
-  the call count, and what the function changed stays.
+  as a fault of the mod. The pilot of this plan then carries out its order instead. The other plans
+  of the call still count, and what the function changed in the world stays changed.
 
 **`kjk_pilot_decide`** says what an AI pilot does about a fight as a whole. It gets the pilots whose
 record names a function of the list `[vehicle].choices` in the field `choices`.

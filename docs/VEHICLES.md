@@ -585,8 +585,10 @@ Then three things pull at them:
 - When the ship turns, they are pushed away from the axis about which it turns.
 - When they walk or jump while the ship turns, they are pushed to the side (the Coriolis force).
 
-The rule `space.insides.most_push_m_s2` says how hard all three together can push at most. A character that stands on the floor holds on against a push of up to about 15 m/s² along
-the floor. A stronger push moves the character. A character that jumps is moved by every push. A
+The rule `space.insides.most_push_m_s2` says how hard all three together can push at most. Friction
+keeps a character that stands on the floor in its place until the push along the floor is too strong.
+This limit is the product of the rules `movement.ground.friction` and `movement.ground.stop_speed`. A
+stronger push moves the character. A character that jumps is moved by every push. A
 push upwards that is stronger than the gravity lifts a character off the floor.
 
 In a wheel the floor is on the inside of the rim, below the axis. People stand with their feet
