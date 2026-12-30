@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 
 use serde_json::json;
+use sim::Engine;
 use sim::probe::{Checks, check};
-use studio_core::records::{ContentMod, Entry};
+use studio_core::records::{ContentMod, Entry, KINDS};
 
 const MANIFEST: &str = r#"[mod]
 id = "probe_ships"
@@ -110,6 +111,11 @@ pub fn probes() -> Checks {
         ("the check says at once what is wrong", problems()),
         ("a ship gets a room inside", room()),
         ("the editor saves what it changed and nothing else", saves()),
+        (
+            "the editor knows the ships of the mod's game",
+            ships_of_a_game(),
+        ),
+        ("every kind of record is in the list", kinds()),
     ]
 }
 
@@ -120,6 +126,51 @@ fn open(folder: &Folder, id: &str) -> Result<(ContentMod, Entry), String> {
         .find(|entry| entry.id == id)
         .ok_or_else(|| format!("{id} is not in the list"))?;
     Ok((held, entry))
+}
+
+/// A mod for each game changes a ship that only this game has.
+fn ships_of_a_game() -> Result<String, String> {
+    let parts = [
+        vehicle_builtin::register,
+        space_builtin::register,
+        space_kotor::register,
+    ];
+    let engine = Engine::of(parts).map_err(|why| why.to_string())?;
+    let mut found = Vec::new();
+    for (game, ship) in [("k1", "leviathan"), ("tsl", "ravager")] {
+        let folder = Folder::new(game)?;
+        folder.write(
+            "mod.toml",
+            &MANIFEST.replace("\"k1\"", &format!("\"{game}\"")),
+        )?;
+        let id = format!("kjk.space:vehicle/{ship}");
+        let change = COURIER.replace("kjk.vehicles:vehicle/courier", &id);
+        folder.write("records/ship.rec.toml", &change)?;
+        let held = ContentMod::open_in(&engine, &folder.0, &[], vehicle_builtin::models())?;
+        let entry = (held.entries().into_iter())
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| format!("{id} is not in the list"))?;
+        let problems = held.checked.problems.len();
+        let points = held.get(&entry, "hull_points").and_then(|own| own.as_f64());
+        if problems > 0 || points != Some(2500.0) || held.get(&entry, "name").is_none() {
+            return Err(format!(
+                "{id} has {points:?} hull points in the editor, and there are {problems} problems"
+            ));
+        }
+        found.push(ship);
+    }
+    Ok(format!("the mods change {found:?}"))
+}
+
+fn kinds() -> Result<String, String> {
+    let kinds = vehicle_api::records::schemas().map(|(kind, _)| kind);
+    let missing: Vec<&str> = (kinds.into_iter())
+        .filter(|kind| KINDS.iter().all(|(listed, _)| listed != kind))
+        .collect();
+    check(
+        missing.is_empty() && KINDS.len() == kinds.len(),
+        format!("{} kinds are in the list, without {missing:?}", KINDS.len()),
+    )
 }
 
 const TUG: &str = "probe_ships:vehicle/tug";
