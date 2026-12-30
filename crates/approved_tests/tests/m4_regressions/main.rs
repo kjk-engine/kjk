@@ -31,6 +31,7 @@ mod scripts;
 mod seams;
 mod server_stops;
 mod ship_rooms;
+mod ships_taken;
 mod stops;
 mod threads;
 mod trades;
