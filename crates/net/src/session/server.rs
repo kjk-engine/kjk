@@ -16,9 +16,10 @@
 //! for it (`SeatState::take_late`): a button that was pressed in it is
 //! pressed in the next one, and it is the one that is repeated. So a press
 //! counts once, also when the button stays down over several late commands.
-//! What comes more than `PRESS_US` late is dropped. What `commands_for`
-//! returns is what the authority applied, substitutes and these presses
-//! included: the recorder records exactly it.
+//! Packets can change their order, so each late command is compared with the
+//! commands before and after it. What comes more than `PRESS_US` late is
+//! dropped. What `commands_for` returns is what the authority applied,
+//! substitutes and these presses included: the recorder records exactly it.
 //!
 //! **Slack and the clock (D9).** Each command's slack is how long before
 //! its tick was stepped it came, measured at the step (`stepped`); a late
@@ -417,8 +418,17 @@ struct SeatState {
     missing: u32,
     /// Presses of late commands, for the next command applied.
     pressed: Buttons,
-    /// The tick of the newest command that came, and what was down in it.
-    heard: Option<(u64, Buttons)>,
+    /// What was down in each command that came, with its tick, by tick modulo
+    /// `SEAT_BUFFER`.
+    heard: Vec<Option<(u64, Buttons)>>,
+}
+
+/// What a late command changes (`SeatState::hear`).
+#[derive(Debug, Clone, Copy)]
+struct Late {
+    pressed: Buttons,
+    /// No command for a later tick came before it.
+    is_newest: bool,
 }
 
 /// The buttons that are down in a command.
@@ -483,7 +493,7 @@ impl SeatState {
             idle: None,
             missing: 0,
             pressed: Buttons::default(),
-            heard: None,
+            heard: vec![None; SEAT_BUFFER],
         }
     }
 
@@ -494,33 +504,59 @@ impl SeatState {
         self.last = None;
         self.missing = 0;
         self.pressed = Buttons::default();
-        self.heard = None;
+        self.heard.fill(None);
     }
 
-    /// Notes that the seat's command for `tick` came. What was pressed in it,
-    /// so what is down in it and was not in the one before. `None` when it or a
-    /// newer one came before.
-    fn hear(&mut self, tick: u64, command: &Command) -> Option<Buttons> {
-        let before = match self.heard {
-            Some((heard, _)) if tick <= heard => return None,
-            Some((_, down)) => down,
-            None => Buttons::default(),
+    /// Notes that the seat's command for `tick` came. No when it came before.
+    fn note(&mut self, tick: u64, command: &Command) -> bool {
+        let heard = &mut self.heard[(tick % SEAT_BUFFER as u64) as usize];
+        if heard.is_some_and(|(heard, _)| tick <= heard) {
+            return false;
+        }
+        *heard = Some((tick, Buttons::of(command)));
+        true
+    }
+
+    /// Notes a command that came after the step of its tick began. `None` when
+    /// it came before.
+    ///
+    /// What was pressed in it is down in it and not in the command before it.
+    /// Packets can change their order, so the command after it can be here
+    /// already. What is down there too was pressed when that one came.
+    fn hear(&mut self, tick: u64, command: &Command) -> Option<Late> {
+        if !self.note(tick, command) {
+            return None;
+        }
+        let down_in = |tick: u64| {
+            let heard = self.heard[(tick % SEAT_BUFFER as u64) as usize];
+            heard
+                .filter(|(heard, _)| *heard == tick)
+                .map(|(_, down)| down)
         };
-        let down = Buttons::of(command);
-        self.heard = Some((tick, down));
-        Some(down.since(before))
+        let span = SEAT_BUFFER as u64;
+        let before = (tick.saturating_sub(span - 1)..tick)
+            .rev()
+            .find_map(down_in);
+        let after = (tick + 1..tick + span).find_map(down_in);
+        let known = [before, after].map(|down| down.unwrap_or_else(Buttons::default));
+        Some(Late {
+            pressed: Buttons::of(command).since(known[0]).since(known[1]),
+            is_newest: after.is_none(),
+        })
     }
 
-    /// Takes a command that came after the step of its tick began. `pressed` is
-    /// what was pressed in it. The next command applied has these presses too,
-    /// also when a later one in the same packet let the button go. Until a
-    /// command comes in time, this one is repeated. So a button that stays
-    /// down is down without a gap and is not pressed a second time.
-    fn take_late(&mut self, command: &Command, lag: u16, pressed: Buttons) {
-        self.pressed.press(pressed);
-        self.last = Some((*command, lag));
-        self.idle = Some(command.idle());
-        self.missing = 0;
+    /// Takes a command that came after the step of its tick began. The next
+    /// command applied has its presses too, also when a later one in the same
+    /// packet let the button go. Until a command comes in time, the newest late
+    /// one is repeated. So a button that stays down is down without a gap and is
+    /// not pressed a second time.
+    fn take_late(&mut self, command: &Command, lag: u16, late: Late) {
+        self.pressed.press(late.pressed);
+        if late.is_newest {
+            self.last = Some((*command, lag));
+            self.idle = Some(command.idle());
+            self.missing = 0;
+        }
     }
 
     /// Forgets every command, the idle one too, for `occupant` (a new one,
@@ -2394,11 +2430,11 @@ impl Server {
                     applied.missed = false;
                     applied.stepped_at
                 });
-                let pressed = seat.hear(tick, command);
+                let late = seat.hear(tick, command);
                 if let Some(stepped_at) = missed {
                     let late_us = stepped_at.map_or(0, |at| now.since(at));
-                    if let Some(pressed) = pressed.filter(|_| late_us <= PRESS_US) {
-                        seat.take_late(command, lag, pressed);
+                    if let Some(late) = late.filter(|_| late_us <= PRESS_US) {
+                        seat.take_late(command, lag, late);
                     }
                     connection.stats.late += 1;
                     connection.report.late += 1;
@@ -2415,7 +2451,7 @@ impl Server {
                 connection.stats.dropped += 1;
                 continue;
             }
-            seat.hear(tick, command);
+            seat.note(tick, command);
             if seat.waiting[slot].is_some_and(|waiting| waiting.tick == tick) {
                 continue;
             }
