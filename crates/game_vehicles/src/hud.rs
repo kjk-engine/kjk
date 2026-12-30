@@ -63,6 +63,23 @@ pub struct SpeedLine;
 #[derive(Component)]
 pub struct DockLine;
 
+/// A place in the column of lines for somebody in a seat. The column has one of each, and they never
+/// cover each other.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// The [`DockLine`], above the other one.
+    Dock,
+    /// The [`SpeedLine`].
+    Speed,
+}
+
+/// Where a line is.
+enum Spot {
+    /// This far over the lower edge.
+    Over(Val),
+    In(Slot),
+}
+
 /// A mark over the picture: where the guns point, or another vehicle.
 #[derive(Component)]
 pub struct Mark(usize);
@@ -70,9 +87,11 @@ pub struct Mark(usize);
 /// Where the lines are over the lower edge, in percent of the height. The bars and the items of
 /// the character are at the lower left, and they reach up to 10 percent.
 const OVER_BARS: i32 = 11;
-/// The line about ports, objects and escape pods, over the lines that begin with the speed. In a
-/// picture that is 720 pixels high there is room for six lines between them.
-const OVER_SPEED: i32 = 34;
+/// The least height of the lines that begin with the speed, in percent of the height. The line
+/// about ports, objects and escape pods is above them, so it stays in its place while there are
+/// few of them. In a picture that is 720 pixels high there is room for six lines. More lines push
+/// it up.
+const SPEED_LINES: f32 = 23.0;
 /// The line at a free seat. The lines with the speed are only there for somebody in a seat.
 const AT_SEAT: i32 = 24;
 
@@ -161,16 +180,36 @@ pub fn screen(
             commands.entity(screen).insert(UiTargetCamera(camera));
         }
         None => {
-            commands.spawn((
-                Screen,
-                UiTargetCamera(camera),
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: percent(100),
-                    height: percent(100),
+            let screen = Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                ..default()
+            };
+            let column = Node {
+                position_type: PositionType::Absolute,
+                left: percent(0),
+                right: percent(0),
+                bottom: percent(OVER_BARS),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            };
+            let slot = |slot: Slot| {
+                let least = match slot {
+                    Slot::Dock => Val::Auto,
+                    Slot::Speed => Val::Vh(SPEED_LINES),
+                };
+                let node = Node {
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::FlexEnd,
+                    min_height: least,
                     ..default()
-                },
-            ));
+                };
+                (slot, node)
+            };
+            commands
+                .spawn((Screen, UiTargetCamera(camera), screen))
+                .with_child((column, children![slot(Slot::Dock), slot(Slot::Speed)]));
         }
     }
 }
@@ -180,13 +219,13 @@ pub fn screen(
 pub struct Line<'w, 's, T: Component> {
     texts: Query<'w, 's, (&'static mut Text, &'static mut Visibility), With<T>>,
     screens: Query<'w, 's, Entity, With<Screen>>,
+    slots: Query<'w, 's, (Entity, &'static Slot)>,
     commands: Commands<'w, 's>,
 }
 
 impl<T: Component> Line<'_, '_, T> {
-    /// Shows `words` on the line, or hides it. A new line gets `mark` and is
-    /// `bottom` over the lower edge.
-    fn say(&mut self, mark: T, bottom: Val, words: Option<String>) {
+    /// Shows `words` on the line, or hides it. A new line gets `mark` and is at `spot`.
+    fn say(&mut self, mark: T, spot: Spot, words: Option<String>) {
         if let Some((mut text, mut shown)) = self.texts.iter_mut().next() {
             let wanted = if words.is_some() {
                 Visibility::Inherited
@@ -194,29 +233,43 @@ impl<T: Component> Line<'_, '_, T> {
                 Visibility::Hidden
             };
             shown.set_if_neq(wanted);
-            if let Some(words) = words.filter(|words| *words != text.0) {
+            // A hidden line has no words, so that it takes no room from the line above it.
+            let words = words.unwrap_or_else(String::new);
+            if words != text.0 {
                 text.0 = words;
             }
             return;
         }
-        let (Some(words), Some(screen)) = (words, self.screens.iter().next()) else {
+        let Some(words) = words else {
             return;
         };
-        let place = Node {
-            position_type: PositionType::Absolute,
-            left: percent(0),
-            right: percent(0),
-            bottom,
-            justify_content: JustifyContent::Center,
-            ..default()
+        let place = match spot {
+            Spot::Over(bottom) => self.screens.iter().next().map(|screen| {
+                let node = Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(0),
+                    right: percent(0),
+                    bottom,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                };
+                self.commands.spawn((node, ChildOf(screen))).id()
+            }),
+            Spot::In(wanted) => (self.slots.iter())
+                .find(|(_, slot)| **slot == wanted)
+                .map(|(slot, _)| slot),
         };
-        self.commands.spawn((place, ChildOf(screen))).with_child((
+        let Some(place) = place else {
+            return;
+        };
+        self.commands.spawn((
             mark,
             Text::new(words),
             TextFont::from_font_size(20.0),
             TextColor(PLAIN),
             TextShadow::default(),
             Visibility::Inherited,
+            ChildOf(place),
         ));
     }
 }
@@ -386,7 +439,7 @@ pub fn enter(
     if let Some((part, left)) = damage {
         let key = key_name(&prompts, KeyAction::Use, "Use");
         let words = format!("Hold {key}: Repair the {part} ({left}%)");
-        line.say(EnterLine, percent(AT_SEAT), Some(words));
+        line.say(EnterLine, Spot::Over(percent(AT_SEAT)), Some(words));
         if let Some(used) = &mut used {
             used.offers = true;
         }
@@ -425,7 +478,7 @@ pub fn enter(
         };
         format!("{key}: {does} the {name}")
     });
-    line.say(EnterLine, percent(AT_SEAT), words);
+    line.say(EnterLine, Spot::Over(percent(AT_SEAT)), words);
 }
 
 /// How far away each missile is that follows the craft `own`, in metres. The
@@ -678,7 +731,7 @@ pub fn dock(
             let lines: Vec<String> = lines.collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
         });
-    line.say(DockLine, percent(OVER_SPEED), words);
+    line.say(DockLine, Spot::In(Slot::Dock), words);
 }
 
 /// The words over a ship.
@@ -1238,7 +1291,7 @@ pub fn speed(
             }
             Some(words)
         });
-    line.say(SpeedLine, percent(OVER_BARS), words);
+    line.say(SpeedLine, Spot::In(Slot::Speed), words);
 }
 
 /// Writes the values of the player's vehicle for layouts and mods.

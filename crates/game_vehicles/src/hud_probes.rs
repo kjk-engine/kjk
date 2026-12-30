@@ -197,6 +197,46 @@ fn journey_keys() -> Result<String, String> {
     )
 }
 
+/// The line about ports and escape pods is in the same column as the lines that begin with the
+/// speed, and it comes before them. However many lines there are, it is above them.
+fn over_the_speed() -> Result<String, String> {
+    let mut world = World::new();
+    let failed = |error: bevy::ecs::system::RunSystemError| error.to_string();
+    world.run_system_once(screen).map_err(failed)?;
+    let speed = |mut line: Line<SpeedLine>| {
+        let lines = vec!["one line"; 9].join("\n");
+        line.say(SpeedLine, Spot::In(Slot::Speed), Some(lines));
+    };
+    let dock = |mut line: Line<DockLine>| {
+        line.say(DockLine, Spot::In(Slot::Dock), Some("a pod".into()));
+    };
+    world.run_system_once(speed).map_err(failed)?;
+    world.run_system_once(dock).map_err(failed)?;
+    let slot = |entity: Entity, world: &World| {
+        let place = world.get::<ChildOf>(entity)?.parent();
+        let column = world.get::<ChildOf>(place)?.parent();
+        let nth = (world.get::<Children>(column)?.iter()).position(|child| child == place)?;
+        let runs_down = world.get::<Node>(column)?.flex_direction == FlexDirection::Column;
+        Some((column, nth, runs_down))
+    };
+    let speed = world
+        .query_filtered::<Entity, With<SpeedLine>>()
+        .single(&world);
+    let dock = world
+        .query_filtered::<Entity, With<DockLine>>()
+        .single(&world);
+    let (speed, dock) = speed.ok().zip(dock.ok()).ok_or("a line is missing")?;
+    let places = slot(speed, &world).zip(slot(dock, &world));
+    let ((below, last, runs_down), (above, first, _)) = places.ok_or("a line has no column")?;
+    check(
+        below == above && first < last && runs_down,
+        format!(
+            "one column: {}, the line about the pod is number {first} and the speed number {last}",
+            below == above
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("the key for a seat follows the rule", seat_in_reach()),
@@ -204,5 +244,6 @@ pub fn probes() -> Checks {
         ("a boarder gets back into the pod", pod_at_the_port()),
         ("the key for a pod at an area", pod_at_an_area()),
         ("the names of the keys for a journey", journey_keys()),
+        ("the line over the speed", over_the_speed()),
     ]
 }
