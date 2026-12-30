@@ -18,6 +18,7 @@ pub mod timing;
 pub use script::flee_probes;
 pub use world::academy_surrender_probes;
 pub use world::aim_probes;
+pub use world::area_walk_probes;
 pub use world::arena_probes;
 pub use world::armour_force_probes;
 pub use world::arrival_probes;
@@ -223,6 +224,7 @@ pub mod world {
         reason = "checks and traces set up their own cases on one machine"
     )]
     pub mod aim_probes;
+    pub mod area_walk_probes;
     pub mod armour_force_probes;
     pub mod arrival_probes;
 
