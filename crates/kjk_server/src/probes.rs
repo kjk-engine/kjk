@@ -705,6 +705,11 @@ listen = "127.0.0.1:7401"
         (format!("seats = 65\n{right}"), "`seats`"),
         (format!("cells = 17\n{right}"), "`cells`"),
         (format!("player_kb_s = -1\n{right}"), "`player_kb_s`"),
+        // The network does not go below its own lowest limit.
+        (
+            format!("player_kb_s = 9\n{right}"),
+            "`player_kb_s` has to be 0 or a number from 10 to 100000",
+        ),
         (format!("seat = 5\n{right}"), "`seat`"),
         (format!("{right}{second}"), "two universes"),
         (right.replace("127.0.0.1:7401", "0.0.0.0:7401"), "`address`"),
@@ -715,6 +720,9 @@ listen = "127.0.0.1:7401"
         let why = read(&text).expect_err(names);
         assert!(why.contains(names), "{why:?} does not name {names}");
     }
+    let slowest = format!("player_kb_s = 10\n{right}");
+    let slowest = read(&slowest).expect("the lowest limit");
+    assert_eq!(slowest.player_kb_s, 10);
     let one_game = format!("kotor1 = \"one\"\n{right}");
     let why = read(&one_game).expect_err("KOTOR 2 is missing");
     assert!(why.contains("`kotor2`"), "{why}");

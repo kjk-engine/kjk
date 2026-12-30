@@ -56,7 +56,7 @@ universe is saved before its process ends.
 | `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in the port where new players begin. |
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
-| `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. The lowest limit is 10. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
+| `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. A limit is a number from 10 to 100,000. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
 | `hide_unknown_ships` | false | With `true` a player in space is sent only the ships that the sensors of the player's ship have found, so a changed game cannot show the others. See "Ships that the sensors have not found" below. |
 | `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
 | `kotor1`, `kotor2` | none | The folders of KOTOR 1 and KOTOR 2. With them ships can land in areas of KOTOR 1. A server needs both folders or none. The section about the world says more. |
