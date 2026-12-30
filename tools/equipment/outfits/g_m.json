@@ -62,7 +62,7 @@
  ],
  "looks": [
   {"name": "k1_01", "label": "White", "items": [["k1", 1], ["tsl", 1]], "texture": "pmbg01",
-   "shine_painted_over": true, "flush": {"tsl_07": {"back": ["back_panel"]}},
+   "shine_painted_over": true, "flush": {"k1_03": {"back": ["back_panel"]}, "k1_05": {"back": ["back_panel"]}, "k1_06": {"back": ["back_panel"]}, "tsl_07": {"back": ["back_panel"]}},
    "unpainted_in": {"k1_03": ["side_patch"], "k1_04": ["back_panel"], "k1_05": ["pocket", "pocket_flap"], "k1_06": ["pocket", "pocket_flap", "side_patch"], "tsl_07": ["pocket", "pocket_flap"]},
    "by_hand": {"k1_03": {"side_patch/vest": [0.275, 0.25, 0.2]}, "k1_04": {"back_panel/trim": [0.58, 0.545, 0.53], "back_panel/plate": [0.15, 0.165, 0.23]}, "k1_06": {"side_patch/vest": [0.13, 0.1, 0.12]}},
    "materials": {

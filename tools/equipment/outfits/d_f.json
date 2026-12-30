@@ -57,7 +57,7 @@
     {"in": "shield", "do": "groove", "inset": 7, "width": 2.2, "depth": 0.8},
     {"in": "chest", "do": "slot", "outline": [[-6, 93], [17, 93], [13, 86.2], [-6, 85.6]], "depth": 2.4, "corner": 2, "material": "housing"},
     {"in": "chest", "do": "groove", "line": [[21, 84.4], [36, 83.2], [50, 80.4], [56, 77], [51, 72], [42, 68.4], [34, 66.4]], "width": 2.6, "depth": 1.4, "round": 2},
-    {"in": "chest", "do": "groove", "line": [[44, 91.6], [52, 87.4], [58.4, 82], [60.6, 76.4]], "width": 2.6, "depth": 1.2, "round": 2},
+    {"in": "chest", "do": "groove", "line": [[44, 91.6], [52, 87.4], [58.4, 82], [60.6, 76.4]], "width": 2.6, "depth": 1.2, "round": 2, "looks": ["k1_01", "tsl_09"]},
     {"in": "belly", "do": "groove", "line": [[36, 62], [37.6, 56], [39.4, 48], [37.4, 40]], "width": 2.6, "depth": 1.4, "round": 1},
     {"in": "belly", "do": "groove", "line": [[31, 61], [31, 57], [14, 51], [10, 45], [10, 39.6]], "width": 2.6, "depth": 1.4},
     {"in": "belly", "do": "groove", "line": [[-6, 57], [7, 57], [11, 61.4]], "width": 2.4, "depth": 1.2},
