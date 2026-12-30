@@ -1,16 +1,20 @@
 //! Checks of the screens of mods in the running game (`mod_screens`): the pages of the host, and
 //! what a view module does with the tables of its mod. They need no game files and no window.
 
+use bevy::prelude::*;
+use bevy::window::{CursorOptions, PrimaryWindow};
 use mod_abi::screens::{Cell, PageWriter, TableState};
 use sim::action::{Action, ScreenUse, TableRow as RowOfTable};
 use sim::probe::{Checks, check};
 use ui::intent::ScreenAct;
 use ui::screen::Stack;
+use ui::screen_files::Cursor;
+use ui::screens::mod_screen::ModScreen;
 use ui::tables::TableCell;
-use ui::vm::ViewModel;
+use ui::vm::{ConsoleView, ViewModel};
 use wasm_host::{TableWrite, ViewCell, ViewScreenCommand};
 
-use crate::mod_screens::{ModScreens, Wish, carry_out, seen, take_page, used};
+use crate::mod_screens::{ModScreens, Wish, carry_out, note_closed, seen, take_page, used};
 use crate::ui_view::Ui;
 
 const MOD: &str = "my-mod";
@@ -20,6 +24,7 @@ pub fn probes() -> Checks {
         ("a page of the host", page()),
         ("a view module fills a table", filled()),
         ("what the host hears", heard()),
+        ("the pointer in front of a screen", pointer()),
     ]
 }
 
@@ -29,6 +34,46 @@ fn interface() -> Ui {
         None,
         ViewModel::default(),
         true,
+    )
+}
+
+/// The screen of a mod hides the pointer. The options and the console need it, so it is there while
+/// one of them is in front of that screen. It is hidden again when they are closed.
+fn pointer() -> Result<String, String> {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .insert_resource(crate::scene::Headless(false))
+        .insert_resource(crate::ui_view::UiOpen(true))
+        .init_resource::<crate::swallow::Swallowed>()
+        .init_resource::<crate::dialogue_view::ReplyInput>()
+        .init_resource::<crate::sim_host::CursorState>()
+        .init_resource::<crate::loot::Outgoing>()
+        .insert_resource(ModScreens::with_open(Cursor::Locked))
+        .insert_resource(interface())
+        .add_systems(Update, (note_closed, crate::sim_host::grab_cursor).chain());
+    let window = (CursorOptions::default(), PrimaryWindow);
+    let window = app.world_mut().spawn(window).id();
+    let mut is_shown = Vec::new();
+    for in_front in ["", "options_in_game", "", "console", ""] {
+        let ui = &mut *app.world_mut().resource_mut::<Ui>();
+        ui.stack.clear();
+        let mut names = vec![ModScreen::NAME];
+        ui.vm.console = (in_front == "console").then(ConsoleView::default);
+        names.extend(Some(in_front).filter(|name| !name.is_empty() && *name != "console"));
+        for name in names {
+            if !ui.stack.open(name, &ui.vm) {
+                return Err(format!("the screen {name} does not open"));
+            }
+        }
+        app.update();
+        let cursor = app.world().get::<CursorOptions>(window);
+        is_shown.push(cursor.ok_or("the window is gone")?.visible);
+    }
+    check(
+        is_shown == [false, true, false, true, false],
+        format!(
+            "the pointer is there with the screen alone, behind the options, alone, behind the console and alone: {is_shown:?}"
+        ),
     )
 }
 

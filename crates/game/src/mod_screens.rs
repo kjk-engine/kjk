@@ -12,6 +12,7 @@ use sim::action::{Action, ScreenUse, TableRow as RowOfTable};
 use sim::notice::ModScreen as News;
 use ui::bus::BusValue;
 use ui::intent::ScreenAct;
+use ui::screen::ScreenId;
 use ui::screen_files::{Cursor, Pause, ScreenFile};
 use ui::screens::mod_screen::{ModScreen, ModScreenView};
 use ui::tables::{Table, TableCell, TableRow};
@@ -56,6 +57,8 @@ struct Open {
     values: Vec<(String, String)>,
     /// This player called a break as the screen opened (`Pause::HostPause`).
     is_on_break: bool,
+    /// Another screen or the console is in front of it. The mouse belongs to that one.
+    is_covered: bool,
 }
 
 impl ModScreens {
@@ -76,9 +79,10 @@ impl ModScreens {
         is_one
     }
 
-    /// What the mouse does while the screen of a mod is open.
+    /// What the mouse does while the screen of a mod is open and no other screen is in front of it.
     fn cursor(&self) -> Option<Cursor> {
-        self.open.as_ref().map(|open| open.cursor)
+        let open = self.open.as_ref().filter(|open| !open.is_covered);
+        open.map(|open| open.cursor)
     }
 
     /// Whether the mouse is hidden and held, and whether it turns the camera meanwhile. The
@@ -88,6 +92,22 @@ impl ModScreens {
             Some(Cursor::Locked) => (true, false),
             Some(Cursor::FreeRmbLook) => (is_right_held, is_right_held),
             Some(Cursor::Free) | None => (false, false),
+        }
+    }
+
+    /// The screen `my-mod:market` is open, and the mouse does what `cursor` says.
+    #[cfg(all(feature = "probes", feature = "wasm-mods"))]
+    pub(crate) fn with_open(cursor: Cursor) -> Self {
+        let open = Open {
+            id: "my-mod:market".to_string(),
+            cursor,
+            values: Vec::new(),
+            is_on_break: false,
+            is_covered: false,
+        };
+        Self {
+            open: Some(open),
+            ..Self::default()
         }
     }
 
@@ -214,6 +234,7 @@ fn open(ui: &mut Ui, screens: &mut ModScreens, id: &str) -> Option<Pause> {
         cursor,
         values,
         is_on_break: before.is_some_and(|open| open.is_on_break),
+        is_covered: false,
     });
     Some(pause)
 }
@@ -333,14 +354,20 @@ fn end_break(
     }
 }
 
-/// Tells the host that the player closed the screen of a mod.
-fn note_closed(
+/// Tells the host that the player closed the screen of a mod, and notes whether another screen is in
+/// front of it.
+pub(crate) fn note_closed(
     mut screens: ResMut<ModScreens>,
     mut ui: ResMut<Ui>,
     mut outgoing: ResMut<Outgoing>,
     (own, presented): (Option<Res<OwnSeat>>, Option<Res<PresentedSnapshot>>),
 ) {
-    if screens.open.is_none() || ui.stack.has(ModScreen::NAME) {
+    if ui.stack.has(ModScreen::NAME) {
+        let is_top = ui.stack.top() == Some(ScreenId(ModScreen::NAME));
+        let is_covered = !is_top || ui.vm.console.is_some();
+        if let Some(open) = &mut screens.open {
+            open.is_covered = is_covered;
+        }
         return;
     }
     if let Some(open) = screens.open.take() {
