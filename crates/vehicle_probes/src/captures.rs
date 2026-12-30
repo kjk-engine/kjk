@@ -54,9 +54,14 @@ const GAP_M: f64 = 2.0;
 /// How far a dock port is over the floor of its doorway, in metres.
 const PORT_UP_M: f32 = 1.25;
 
-/// The hit points of a member of the crew who loses, and of one who wins.
-const WEAK: i32 = 40;
-const STRONG: i32 = 2_000;
+/// The hit points of a member of the crew who loses, and of one who wins. A fighter has them in
+/// hundredths.
+const WEAK: i32 = 3 * POINT;
+const STRONG: i32 = 2_000 * POINT;
+const POINT: i32 = 100;
+
+/// How long nobody sits at the controls of a ship that was taken.
+const EMPTY_S: f32 = 10.0;
 
 /// How close somebody has to be to hit somebody else with bare hands, in metres.
 const REACH_M: f32 = 1.3;
@@ -302,6 +307,12 @@ impl Crews {
         self.room(ship).ok_or("the room is gone".into())
     }
 
+    /// The hit points of some characters as a player reads them.
+    fn points_of(&mut self, who: &[SimId]) -> Vec<f32> {
+        let points = |who: &SimId| self.hit_points(*who) as f32 / POINT as f32;
+        who.iter().map(points).collect()
+    }
+
     /// A member of the crew of the enemy who stands at `place` in the room of `ship`.
     fn mans(&mut self, ship: SimId, place: [f32; 3], points: i32) -> Result<SimId, String> {
         let room = self.needs_room(ship)?;
@@ -484,10 +495,13 @@ impl Crews {
         Err(format!("{seat:?} stops at {at:.1?} on the way to {goal:?}"))
     }
 
-    /// A player walks through the doorway from the ship that they are in to the ship `to`.
-    fn goes_over(&mut self, seat: Seat, to: SimId) -> Result<(), String> {
-        let there = self.needs_room(to)?;
-        let here = self.person(seat)?.0;
+    /// The place on the floor of the room `here` that is `back_m` in front of the doorway to the
+    /// room `there`, and the way through this doorway.
+    fn doorway(
+        &mut self,
+        (here, there): (CellId, CellId),
+        back_m: f32,
+    ) -> Result<([f32; 3], Vec3), String> {
         self.until("the doorway", 20, |crews| {
             let openings = seen(&crews.drive.universe, here);
             Ok(openings.iter().any(|one| one.cell == there))
@@ -497,7 +511,16 @@ impl Crews {
         let opening = opening.ok_or("there is no doorway")?;
         let (at, out) = (middle(opening), axes(opening)[0]);
         let floor = at[2] - PORT_UP_M;
-        self.walks(seat, [at[0] - 1.3 * out[0], at[1] - 1.3 * out[1], floor])?;
+        let place = [at[0] - back_m * out[0], at[1] - back_m * out[1], floor];
+        Ok((place, out))
+    }
+
+    /// A player walks through the doorway from the ship that they are in to the ship `to`.
+    fn goes_over(&mut self, seat: Seat, to: SimId) -> Result<(), String> {
+        let there = self.needs_room(to)?;
+        let here = self.person(seat)?.0;
+        let (place, out) = self.doorway((here, there), 1.3)?;
+        self.walks(seat, place)?;
         for _ in 0..5 * TICKS_A_SECOND {
             let (cell, state) = self.person(seat)?;
             if cell == there {
@@ -574,10 +597,9 @@ impl Crews {
             }
             self.does(&commands);
         }
-        let points: Vec<i32> = foes.iter().map(|foe| self.hit_points(*foe)).collect();
-        let own: Vec<i32> = (fighters.iter())
-            .map(|(seat, _)| self.hit_points(self.id(*seat)))
-            .collect();
+        let points = self.points_of(foes);
+        let own: Vec<SimId> = fighters.iter().map(|(seat, _)| self.id(*seat)).collect();
+        let own = self.points_of(&own);
         Err(format!(
             "the fight goes on after {most_s} s. The players have {own:?} hit points, and the others {points:?}"
         ))
@@ -661,15 +683,30 @@ fn shot_and_taken() -> Result<String, String> {
     })?;
     let mut shots_s = 0.0;
     while !crews.is_disabled(prize)? {
-        if shots_s > 60.0 {
+        if shots_s > 20.0 {
+            let systems = crews.craft(prize)?.systems.ok_or("no parts")?;
+            let parts = systems.parts.iter().map(|part| part.integrity);
             return Err(format!(
-                "the frigate still works: {:?}",
-                crews.craft(prize)?.systems
+                "the frigate still works. It has {} hull points and the shields {:?}, and its parts have {:?}",
+                systems.hull,
+                systems.shields,
+                parts.collect::<Vec<_>>()
             ));
         }
         // The courier stays behind the left engine, which is the last part that works.
         crews.puts_behind(own, prize, [-150.0, 9.0, 1.2])?;
-        crews.run(&[(CAPTAIN, firing())], 0.25);
+        for _ in 0..TICKS_A_SECOND / 4 {
+            // The engineer of the frigate repairs the part that is damaged the most, and one ship
+            // hits one part at a time. Two more ships would keep these parts down.
+            crews.change(prize, |craft| {
+                for at in ["reactor", "engine_right"] {
+                    if let Some(part) = part(craft, at) {
+                        part.integrity = 0;
+                    }
+                }
+            })?;
+            crews.does(&[(CAPTAIN, firing())]);
+        }
         shots_s += 0.25;
     }
     let port = crews.port(prize, false)?;
@@ -688,8 +725,8 @@ fn shot_and_taken() -> Result<String, String> {
     crews.goes_over(MATE, prize)?;
     let both = [(CAPTAIN, 0), (MATE, 0)];
     let then_s = crews.fights(&both, &foes[1..], 180)?;
-    let points = [CAPTAIN, MATE].map(|seat| crews.hit_points(crews.id(seat)));
-    wrong.expect("a player fell", points.iter().all(|points| *points > 0));
+    let points = crews.points_of(&[crews.id(CAPTAIN), crews.id(MATE)]);
+    wrong.expect("a player fell", points.iter().all(|points| *points > 0.0));
 
     // The captain sits down at the controls, and the mate repairs the ship.
     crews.walks(CAPTAIN, [-34.0, 1.2, 14.0])?;
@@ -717,7 +754,7 @@ fn shot_and_taken() -> Result<String, String> {
     // Nobody is at the controls any more. The old crew does not come back.
     let whole = crews.strength(own)?;
     crews.gets_up(CAPTAIN, prize)?;
-    crews.waits(20.0);
+    crews.waits(EMPTY_S);
     let lost = whole - crews.strength(own)?;
     wrong.expect(
         "the taken ship belongs to the enemy again after the captain got up",
@@ -780,8 +817,8 @@ fn boarded_and_taken() -> Result<String, String> {
         Ok(took) => took,
         Err(_) => alone_s as f32 + crews.fights(&[(CAPTAIN, 0), (MATE, 0)], &crew, 90)?,
     };
-    let points = [CAPTAIN, MATE].map(|seat| crews.hit_points(crews.id(seat)));
-    wrong.expect("a player fell", points.iter().all(|points| *points > 0));
+    let points = crews.points_of(&[crews.id(CAPTAIN), crews.id(MATE)]);
+    wrong.expect("a player fell", points.iter().all(|points| *points > 0.0));
 
     crews.walks(CAPTAIN, [5.4, 0.6, FLOOR_M])?;
     crews.sits_down(CAPTAIN, ship, PILOT)?;
@@ -800,7 +837,7 @@ fn boarded_and_taken() -> Result<String, String> {
 
     // Nobody is at the controls any more. The old pilot does not come back.
     crews.gets_up(CAPTAIN, ship)?;
-    crews.waits(20.0);
+    crews.waits(EMPTY_S);
     wrong.expect(
         "the taken ship belongs to the enemy again after the captain got up",
         !crews.is_the_enemys(ship)?,
@@ -823,7 +860,7 @@ fn boarded_and_taken() -> Result<String, String> {
     check(
         wrong.0.is_empty(),
         format!(
-            "Two players beat the crew of the courier in {fight_s:.1} s and had {points:?} hit points then. The ship flew with {fast:.1} m/s. In 20 s without anybody at the controls it moved {drifts:.0} m, and the pod lost {lost} points and moved {far:.0} m. Wrong: {:?}",
+            "Two players beat the crew of the courier in {fight_s:.1} s and had {points:?} hit points then. The ship flew with {fast:.1} m/s. In {EMPTY_S} s without anybody at the controls it moved {drifts:.0} m, and the pod lost {lost} points and moved {far:.0} m. Wrong: {:?}",
             wrong.0
         ),
     )
@@ -856,12 +893,13 @@ fn crew_wins() -> Result<String, String> {
     let boardings = &crews.drive.universe.campaign().scripts.reputation.boardings;
     wrong.expect("the boarding is over", boardings.is_empty());
     wrong.expect("the room of the ship stays", crews.room(ship) == Some(room));
-    let after = crews.hit_points(captain);
-    let left: Vec<i32> = crew.iter().map(|one| crews.hit_points(*one)).collect();
+    let after = crews.points_of(&[captain]);
+    let left = crews.points_of(&crew);
     check(
         wrong.0.is_empty(),
         format!(
-            "The captain fell after {fight_s:.1} s in the ship. The mate got away with the pod. The captain has {after} hit points at the end, and the crew {left:?} of {STRONG}. Wrong: {:?}",
+            "The captain fell after {fight_s:.1} s in the ship. The mate got away with the pod. The captain has {after:?} hit points at the end, and the crew {left:?} of {}. Wrong: {:?}",
+            STRONG / POINT,
             wrong.0
         ),
     )
@@ -900,7 +938,7 @@ fn owner_comes_back() -> Result<String, String> {
     let changes = crews.asks_for(MATE, pod, PILOT)?;
     wrong.expect("the mate changes to the seat of the pilot", changes);
     crews.undocks(MATE, pod)?;
-    crews.run(&[(MATE, ahead(1.0))], 3.0);
+    crews.puts_behind(pod, ship, [0.0, -150.0, 0.0])?;
 
     crews.docks(OWNER, own_pod, (ship, breach))?;
     crews.until("the way back in", 10, |crews| {
@@ -931,8 +969,8 @@ fn owner_comes_back() -> Result<String, String> {
     )
 }
 
-/// A frigate of the enemy pulls the courier of two players to its port. Its crew comes through the
-/// doorway. The players beat it, go over and take the frigate.
+/// A frigate of the enemy pulls the courier of two players to its port. One of its crew comes
+/// through the doorway to a player. The players beat it, go over and take the frigate.
 fn pulled_and_boarded() -> Result<String, String> {
     let mut wrong = Wrong::default();
     let mut crews = Crews::new(2)?;
@@ -962,15 +1000,19 @@ fn pulled_and_boarded() -> Result<String, String> {
             .map(|room| seen(&crews.drive.universe, room).len());
         Ok(matches!(contact, Some(Contact::Docked(by, _)) if by == captor) && doorways > Some(0))
     })?;
+    // The first of the crew stands in the doorway, and the other one waits in the frigate.
+    let room = crews.room(own).ok_or("the room is gone")?;
+    let there = crews.needs_room(captor)?;
+    let (place, _) = crews.doorway((there, room), 0.6)?;
     let foes = [
-        crews.mans(captor, [40.0, 9.0, FLOOR_M], WEAK)?,
-        crews.mans(captor, [42.0, 6.0, FLOOR_M], WEAK)?,
+        crews.mans(captor, place, WEAK)?,
+        crews.mans(captor, [42.0, 3.0, FLOOR_M], WEAK)?,
     ];
+    // A player goes to the doorway, and the enemy there comes into the courier.
     crews.gets_up(CAPTAIN, own)?;
     crews.gets_up(MATE, own)?;
-    // The players wait in the middle of their own ship.
-    crews.walks(CAPTAIN, [3.0, 1.0, FLOOR_M])?;
-    let room = crews.room(own).ok_or("the room is gone")?;
+    let (place, _) = crews.doorway((room, there), 1.0)?;
+    crews.walks(CAPTAIN, place)?;
     let came = crews.until("the crew of the frigate in the courier", 30, |crews| {
         let homes = foes.map(|foe| crews.drive.universe.entity_cell(foe));
         Ok(homes.contains(&Some(room)))
@@ -990,8 +1032,8 @@ fn pulled_and_boarded() -> Result<String, String> {
     crews.goes_over(CAPTAIN, captor)?;
     crews.goes_over(MATE, captor)?;
     crews.fights(&both, &foes, 90)?;
-    let points = [CAPTAIN, MATE].map(|seat| crews.hit_points(crews.id(seat)));
-    wrong.expect("a player fell", points.iter().all(|points| *points > 0));
+    let points = crews.points_of(&[crews.id(CAPTAIN), crews.id(MATE)]);
+    wrong.expect("a player fell", points.iter().all(|points| *points > 0.0));
 
     // The captain of the frigate lets the courier go, and the mate flies it.
     crews.walks(CAPTAIN, [-34.0, 1.2, 14.0])?;
@@ -1007,7 +1049,7 @@ fn pulled_and_boarded() -> Result<String, String> {
     crews.run(&[(MATE, ahead(1.0))], 3.0);
     let whole = crews.strength(own)?;
     crews.gets_up(CAPTAIN, captor)?;
-    crews.waits(20.0);
+    crews.waits(EMPTY_S);
     let lost = whole - crews.strength(own)?;
     wrong.expect(
         "the taken frigate belongs to the enemy again after the captain got up",
