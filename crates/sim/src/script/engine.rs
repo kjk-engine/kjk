@@ -1715,6 +1715,44 @@ impl Engine<'_> {
         }
     }
 
+    /// Lets a `GetNextObjectInShape` of `caller` go on from its
+    /// `GetFirstObjectInArea`, when it has begun no shape since. KOTOR keeps
+    /// one place in the area's list of objects for the two routines, so the
+    /// search takes up the things in its own shape after the last one that the
+    /// area gave. TSL's repaired protocol droids blow up with such a loop: it
+    /// begins with the area and goes on with a sphere round the droid.
+    fn shape_from_area(&mut self, args: &[Value], caller: ObjectId) {
+        if self.iterators.contains_key(&(caller.0, walk::SHAPE)) {
+            return;
+        }
+        let last = (self.iterators.get(&(caller.0, walk::AREA)))
+            .and_then(|(objects, at)| objects.get(at.checked_sub(1)?).copied())
+            .and_then(|id| self.view.thing(id));
+        let Some(last) = last else {
+            return;
+        };
+        let (shape, filter) = (self.shape(args, caller), int(args, 4));
+        let things = (self.view.things.iter())
+            .filter(|t| !t.away && self.of_type(t, filter))
+            .filter(|t| super::shapes::x_order(last, t).is_lt());
+        let rest = shape.of(things);
+        self.iterators.insert((caller.0, walk::SHAPE), (rest, 0));
+    }
+
+    /// The shape that `args` of `GetFirstObjectInShape` or
+    /// `GetNextObjectInShape` name.
+    fn shape(&self, args: &[Value], caller: ObjectId) -> Shape<'_> {
+        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
+        Shape::new(
+            self.library,
+            int(args, 0),
+            float(args, 1),
+            at,
+            (self.position(caller).unwrap_or(at), vector(args, 5)),
+            self.book,
+        )
+    }
+
     /// The things within a `SHAPE_*` of `size` (metres) at `at`, nearest
     /// first: a sphere, a cube (half its side), a cylinder (across the
     /// floor), or a cone from `origin` toward `at` (within `size` of its
@@ -3963,17 +4001,21 @@ impl Engine<'_> {
             ),
             GetFirstObjectInArea | GetFirstInPersistentObject | GetFirstObjectInShape => {
                 let (kind, objects) = match bound {
-                    // The area's objects of the type, but the dead for good
+                    // The area's objects of the type in the order both games
+                    // keep them, by X coordinate, but the dead for good
                     // [verify in the exe]: TSL's battle of Khoonda ends when
                     // a mercenary's death script, counting the area's
                     // hostile creatures, finds none (`k_battle_death`), its
                     // own dying body among them otherwise.
                     GetFirstObjectInArea => {
                         let filter = int(args, 1);
-                        let all = view.things.iter().filter(|t| {
+                        let all = super::shapes::along_x(view.things.iter().filter(|t| {
                             self.of_type(t, filter) && !(t.character.is_some() && t.dead_for_good())
-                        });
-                        (walk::AREA, all.map(|t| t.id).collect())
+                        }));
+                        // This walk is the caller's place in the area from
+                        // here on (`shape_from_area`).
+                        self.iterators.remove(&(caller.0, walk::SHAPE));
+                        (walk::AREA, all)
                     }
                     // An encounter's: the area's objects of the type over
                     // its outline (`GetInActivateArea`).
@@ -4025,19 +4067,10 @@ impl Engine<'_> {
                         .spell
                         .is_some_and(|cast| cast.delivery == CastDelivery::Script) =>
                     {
-                        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
                         let filter = int(args, 4);
-                        let shape = Shape::new(
-                            self.library,
-                            int(args, 0),
-                            float(args, 1),
-                            at,
-                            (self.position(caller).unwrap_or(at), vector(args, 5)),
-                            self.book,
-                        );
                         let things =
                             (view.things.iter()).filter(|t| !t.away && self.of_type(t, filter));
-                        (walk::SHAPE, shape.of(things))
+                        (walk::SHAPE, self.shape(args, caller).of(things))
                     }
                     _ => {
                         let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
@@ -4057,7 +4090,10 @@ impl Engine<'_> {
             }
             GetNextObjectInArea => self.next(caller, walk::AREA),
             GetNextInPersistentObject => self.next(caller, walk::PERSISTENT),
-            GetNextObjectInShape => self.next(caller, walk::SHAPE),
+            GetNextObjectInShape => {
+                self.shape_from_area(args, caller);
+                self.next(caller, walk::SHAPE)
+            }
             GetNearestObject => {
                 let (filter, target) = (int(args, 0), object(args, 1));
                 let Some(from) = self.position(target) else {
