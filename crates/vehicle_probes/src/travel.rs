@@ -256,7 +256,12 @@ pub(crate) struct Trip {
     pub hash: SnapshotHash,
     /// Looks at the universe after each tick.
     pub after: Option<Watch>,
+    /// The level of each cell besides open space.
+    pub levels: LevelFor,
 }
+
+/// The level of a cell. The other level is that of open space.
+pub(crate) type LevelFor = fn(CellId, &Level) -> Level;
 
 pub(crate) type Watch = Box<dyn FnMut(&mut Universe, &UniverseStep) -> Result<(), String>>;
 
@@ -265,6 +270,7 @@ pub(crate) fn level_for(cell: CellId, space: &Level) -> Level {
     match cell {
         FIELD => crate::landing::field(space),
         crate::ports::HALL => crate::ports::hall(space),
+        crate::passages::LOUNGE => crate::passages::lounge(space),
         crate::ship_areas::DECK | crate::ship_areas::HOLD => crate::ship_areas::deck(space, cell),
         _ => level_at(cell, space, space.vehicles()),
     }
@@ -372,9 +378,20 @@ impl Trip {
         (ship, home): (SimId, &str),
         lives: bool,
     ) -> Result<Self, String> {
+        Self::with_levels(drive, universe, (ship, home), (lives, level_for))
+    }
+
+    /// The same with the levels that `levels` says.
+    pub fn with_levels(
+        drive: Drive,
+        universe: Arc<UniverseCatalog>,
+        (ship, home): (SimId, &str),
+        (lives, levels): (bool, LevelFor),
+    ) -> Result<Self, String> {
         let mut trip = Self::over(drive, universe, (ship, home), lives);
+        trip.levels = levels;
         let drive = &mut trip.drive;
-        let inside = level_for(ABOARD, &drive.level);
+        let inside = levels(ABOARD, &drive.level);
         let (frame, config) = (frame_of(ABOARD, ship), WorldConfig::one_seat());
         (drive.universe).activate_cell(ABOARD, frame, inside, config)?;
         stand_in(&mut trip.drive, GUEST, GUEST_AT)?;
@@ -414,6 +431,7 @@ impl Trip {
             backwards: false,
             hash: SnapshotHash([0; 32]),
             after: None,
+            levels: level_for,
         }
     }
 
@@ -649,7 +667,7 @@ impl Trip {
         let head = self.drive.universe.to_head();
         let head = UniverseHead::decode(&head.encode()).map_err(|error| error.to_string())?;
         let level = self.drive.level.clone();
-        let levels = |cell| level_for(cell, &level);
+        let levels = |cell| (self.levels)(cell, &level);
         self.drive.universe = Universe::from_head(&head, levels, UniverseLoadPolicy::default())
             .map_err(|error| error.to_string())?
             .universe;

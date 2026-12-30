@@ -2,10 +2,15 @@
 //!
 //! A record of the kind `port` names a dock port of a station and one of the station's areas.
 //! Whoever leaves a ship through this port comes into that area, and not into the inside of the
-//! station. The area is a cell of its own, and it is not where the station is. So the way through
-//! the port is a portal like a ramp to a door at another place (`crate::universe_ramps`). People
-//! come out at the door or the waypoint that the record names, and nobody looks or shoots
-//! through. The way back to the ship begins behind that place.
+//! station. The area is a cell of its own, and it is not where the station is. So the portal itself
+//! says how the ship and the area lie to each other (`Joint::Opening`), and no frame does. Two
+//! ships at two ports of a station can have ways into the same area.
+//!
+//! The opening in the area is at the door or the waypoint that the record names, and its floor is
+//! as high as the one in the ship. People walk, look, shoot and fight through it as through the
+//! doorway between two ships. Whoever goes through comes out where they went in, with the same
+//! speed. Behind the opening the area needs a free space of 0.9 m. Whoever is in this space is in
+//! the ship in the next tick, and a bolt flies less than that in one tick.
 //!
 //! The inside of a ship can be an area of the game too (`InsideArea`). Its record says at which
 //! door of the area people come in who come through a port or over a ramp of the ship.
@@ -29,30 +34,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use bevy_ecs::prelude::World;
 use collision::UNIT;
 use sim_core::math::{Vec3, fmin};
-use sim_core::universe::{CrossingEntry, Joint, Portal, PortalSpec};
+use sim_core::universe::{CrossingEntry, Joint, Portal, PortalSpec, RigidXform};
 use sim_core::{CellId, CraftPos, InternId, SimId};
 use sim_world::craft::RigidState;
 use vehicle_api::records::AreaDoor;
 use vehicle_api::{DockPort, VehicleDef, turned};
 
+use crate::cell_world::CellWorld;
 use crate::universe::Universe;
-use crate::universe_boarding::BEHIND_M;
 use crate::universe_docks::{BAND_M, BOX_M, DOORWAY, is_doorway, way_in};
-use crate::world::Level;
+use crate::world::{Level, SimWorld};
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
 
-/// How far behind the place where people come out the way back begins and ends, in metres.
-/// Whoever comes out is in front of it, so nobody goes back in the next tick.
-pub(crate) const BACK_M: [f32; 2] = [0.1, 1.6];
-
-/// How far the way back reaches below and above the floor of the area, in metres.
-pub(crate) const HIGH_M: [f32; 2] = [BELOW_M, 2.5];
-
 /// How far the opening of a port in an area reaches below the floor, in metres.
 const BELOW_M: f32 = 0.5;
+
+/// How much higher somebody comes out of an opening when something low is in the way, in
+/// millimetres.
+const LIFTS_MM: [i64; 4] = [0, 5, 100, 300];
 
 /// A port of a station with an area behind it, and the ship that is there.
 pub(crate) struct Gate {
@@ -145,10 +148,10 @@ impl End {
     /// opening. It has half the width `side` and half the height `up`, and its middle is `middle`
     /// metres above the floor.
     fn way_out(&self, [side, up]: [f32; 2], middle: f32) -> [Vec3; 2] {
-        let units = |metres: f32| metres / UNIT;
-        let ([near, far], low) = match self.is_area {
-            true => (BACK_M.map(units), units(middle + BELOW_M)),
-            false => (BOX_M.map(units), up),
+        let [near, far] = BOX_M.map(|metres| metres / UNIT);
+        let low = match self.is_area {
+            true => (middle + BELOW_M) / UNIT,
+            false => up,
         };
         [[near, -side, -low], [far, side, up]]
     }
@@ -215,10 +218,7 @@ pub(crate) fn way_between(held: SimId, ends: [End; 2]) -> Option<Portal> {
         a_to_b_max_units: a_max,
         b_to_a_min_units: b_min,
         b_to_a_max_units: b_max,
-        band_half_depth_units: match is_area {
-            true => 0.0,
-            false => BAND_M / UNIT,
-        },
+        band_half_depth_units: BAND_M / UNIT,
         open: true,
     });
     if is_area {
@@ -234,7 +234,25 @@ pub(crate) fn way_between(held: SimId, ends: [End; 2]) -> Option<Portal> {
 
 /// Whether `portal` leads through a port into an area or out of one.
 pub(crate) fn is_gate(portal: &Portal) -> bool {
-    is_doorway(portal) && !portal.is_seamless()
+    is_doorway(portal) && portal.joint == Joint::Opening
+}
+
+/// The way of a character who goes through an opening along `way` into the cell with the world
+/// `there`. `at` is where the character is before, in metres. When something low is in the way
+/// there, they come out a little higher. There is no way when a wall or a closed door is in the
+/// way. The client of a player asks this too, so it expects the same as the host.
+pub fn way_with_room(there: &mut SimWorld, way: RigidXform, at: Vec3) -> Option<RigidXform> {
+    way_to_room(&mut there.world, way, at)
+}
+
+fn way_to_room(there: &mut World, way: RigidXform, at: Vec3) -> Option<RigidXform> {
+    let [x, y, z] = way.apply_metres(at);
+    let mut fits = |lift: &i64| {
+        let higher = *lift as f32 / 1000.0;
+        craft_seats::fits(there, [x, y, z + higher])
+    };
+    let lift = LIFTS_MM.into_iter().find(|lift| fits(lift))?;
+    way.then(RigidXform::by_mm([0, 0, lift]))
 }
 
 impl Universe {
@@ -447,41 +465,24 @@ impl Universe {
         (self.portals().iter()).any(|portal| portal.spec.id == id && is_gate(portal))
     }
 
-    /// Lets somebody go through a port into the area behind it or back, together with all who are
-    /// attached to them. The result is who went. Nobody does when there is no
-    /// room on the other side.
+    /// Lets somebody or a shot go through a port into the area behind it or back, together with
+    /// all who are attached to them. They come out where they went in, as the opening says. The
+    /// result is who went. A character does not go when there is no room on the other side.
     pub(crate) fn go_through_gate(&mut self, over: &CrossingEntry) -> Vec<SimId> {
         let (from, to) = (over.source_cell, over.target_cell);
         let portal = (self.portals().iter()).find(|portal| portal.spec.id == over.portal_id);
-        let Some(portal) = portal else {
+        let Some(mut way) = portal.and_then(|portal| portal.own_way(from)) else {
             return Vec::new();
         };
-        let [a, b] = portal.rest;
-        let (way, low) = match to == portal.spec.cell_b {
-            true => (b, portal.spec.b_to_a_min_units[2]),
-            false => (a, portal.spec.a_to_b_min_units[2]),
-        };
-        // The box reaches down to the floor of a room, and below that of an area.
-        let is_area = (self.cell(to)).is_some_and(|cell| cell.sim().level().module().is_some());
-        let floor = match is_area {
-            true => low * UNIT + BELOW_M,
-            false => low * UNIT,
-        };
-        let places: Vec<Vec3> = (BEHIND_M.iter())
-            .map(|&[back, side]| way.apply_metres([-back, side, floor]))
-            .map(craft_seats::origin_over)
-            .collect();
-        let place = (self.cell_mut(to))
-            .and_then(|cell| craft_seats::room_at(cell.peek(), over.sim_id, &places));
-        let Some(place) = place else {
-            return Vec::new();
-        };
-        let went = self.rehome_with_riders(over.sim_id, from, to);
-        if !went.is_empty()
-            && let Some(cell) = self.cell_mut(to)
-        {
-            craft_seats::put_beside(&mut cell.sim_mut().world, over.sim_id, place);
+        let state = self.cell_mut(from).and_then(|cell| cell.entity(over.sim_id));
+        if let Some(character) = state.filter(|state| state.player.is_some()) {
+            let there = self.cell_mut(to).map(CellWorld::peek);
+            let with_room = there.and_then(|there| way_to_room(there, way, character.position));
+            let Some(higher) = with_room else {
+                return Vec::new();
+            };
+            way = higher;
         }
-        went
+        self.go_with_riders(over.sim_id, (from, to), Some(way))
     }
 }

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use sim_core::universe::{CellFrame, FrameMotion, frame_and_parents, frame_xform};
+use sim_core::universe::{CellFrame, FrameMotion, RigidXform, frame_and_parents, frame_xform};
 use sim_core::{CellId, SimId};
 use sim_world::craft::{AttachSlot, Attached, CraftBody};
 use sim_world::{Fighting, Id};
@@ -82,23 +82,45 @@ impl Universe {
         from: CellId,
         to: CellId,
     ) -> Vec<SimId> {
+        self.go_with_riders(sim_id, (from, to), None)
+    }
+
+    /// The same along `way`, which the opening says that they go through (`Portal::own_way`).
+    /// Without one the frames of the two cells say how they go.
+    pub(crate) fn go_with_riders(
+        &mut self,
+        sim_id: SimId,
+        (from, to): (CellId, CellId),
+        way: Option<RigidXform>,
+    ) -> Vec<SimId> {
         let all = self.with_riders(sim_id, from);
-        if !self.all_can_go(&all, from, to) {
+        if is_measured_from(self.frames(), to, &all) || !self.all_have_room(&all, (from, to), way) {
             return Vec::new();
         }
-        self.rehome_all(all, from, to)
+        self.rehome_all(all, (from, to), way)
     }
 
     /// The same for somebody from whom the cell `to` can be measured. That cell then stays
     /// where it is. The result is whether anybody went.
-    pub(crate) fn rehome_anchor_too(&mut self, sim_id: SimId, from: CellId, to: CellId) -> bool {
+    pub(crate) fn rehome_anchor_too(
+        &mut self,
+        sim_id: SimId,
+        (from, to): (CellId, CellId),
+        way: Option<RigidXform>,
+    ) -> bool {
         let all = self.with_riders(sim_id, from);
-        self.all_have_room(&all, from, to) && !self.rehome_all(all, from, to).is_empty()
+        self.all_have_room(&all, (from, to), way)
+            && !self.rehome_all(all, (from, to), way).is_empty()
     }
 
-    fn rehome_all(&mut self, mut all: Vec<SimId>, from: CellId, to: CellId) -> Vec<SimId> {
+    fn rehome_all(
+        &mut self,
+        mut all: Vec<SimId>,
+        (from, to): (CellId, CellId),
+        way: Option<RigidXform>,
+    ) -> Vec<SimId> {
         for (nth, id) in all.iter().enumerate() {
-            if !self.rehome_one(*id, from, to) {
+            if !self.rehome_along(*id, (from, to), way) {
                 debug_assert!(nth == 0, "{id:?} could go and did not");
                 all.truncate(nth);
                 break;
@@ -126,11 +148,16 @@ impl Universe {
     /// cell that is measured from one of them, such as a ship into its own
     /// inside.
     fn all_can_go(&mut self, all: &[SimId], from: CellId, to: CellId) -> bool {
-        !is_measured_from(self.frames(), to, all) && self.all_have_room(all, from, to)
+        !is_measured_from(self.frames(), to, all) && self.all_have_room(all, (from, to), None)
     }
 
-    fn all_have_room(&mut self, all: &[SimId], from: CellId, to: CellId) -> bool {
-        let Some(way) = frame_xform(self.frames(), from, to) else {
+    fn all_have_room(
+        &mut self,
+        all: &[SimId],
+        (from, to): (CellId, CellId),
+        way: Option<RigidXform>,
+    ) -> bool {
+        let Some(way) = way.or_else(|| frame_xform(self.frames(), from, to)) else {
             return false;
         };
         let room = self.cell(to).is_some_and(|cell| {

@@ -118,6 +118,9 @@ pub struct Drawn {
     /// then.
     last: BTreeMap<SimId, (Place, Place)>,
     pub seen: Seen,
+    /// How often an open doorway led into a cell that was drawn too, and how far the middle of the
+    /// doorway was at most from the same place in the picture of that cell, in metres.
+    pub doorways: (u32, f64),
     pub faults: BTreeMap<&'static str, u32>,
 }
 
@@ -153,6 +156,20 @@ impl Drawn {
         self.own.frames += 1;
         let correction = away(correction.map(f64::from), [0.0; 3]);
         self.own.correction_m = self.own.correction_m.max(correction);
+    }
+
+    /// Looks at the doorways in a frame of the cell form.
+    pub fn look_at_doorways(&mut self, frame: &Frame<'_>) {
+        for doorway in frame.doorways {
+            let mut cells = frame.cells.iter();
+            let Some(there) = cells.find(|one| one.cell == doorway.cell) else {
+                continue;
+            };
+            let here = doorway.at.apply_metres([0.0; 3]);
+            let drawn = (there.way).apply_metres(doorway.way.inverse().apply_metres(here));
+            let off = away(here.map(f64::from), drawn.map(f64::from));
+            self.doorways = (self.doorways.0 + 1, self.doorways.1.max(off));
+        }
     }
 
     /// Looks at the watched entities in a frame of the cell form.

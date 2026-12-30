@@ -595,6 +595,10 @@ needs (`Server::set_interest`).
   4 m.
 - Bolts: a bolt goes through a portal when it flies towards the other cell. It
   stays while somebody who stays in the doorway is in front of it.
+- The port of a station leads into an area that is somewhere else in the universe. The
+  portal has the way between its two cells itself (`sim::Joint::Opening`), and everything
+  above works in the same way there. Only the space of 8 m behind the box does not count
+  at the end in the area, because the area goes on behind the opening.
 - Which form: a session starts in the classic form. A session in open space changes to
   the cell form after its first step. In every other session, after the first step with two
   active cells the host tells every loaded player that its module is now a cell.
@@ -740,7 +744,9 @@ field `cell` says which cell it shows.
   restores the players, everything that touches the own character, and the 6
   nearest others within 12 m. The rest of the cell does not move in the predicted
   world. `kjk net pilot SPACE INTERIOR` measures it with recordings of two modules,
-  once for corrections in one cell and once for those that go through a portal.
+  once for corrections in one cell and once for those that go through a portal. The
+  port of a station that leads into an area is predicted too. The client uses the way of
+  the portal and the host's rule for the room behind it (`sim::interest::way_with_room`).
 - Not predicted: a portal of the new cell that the host has not named yet, a
   character that a power throws or that is on a link, and the rule that takes a
   fighter at a portal into the cell of its enemy.

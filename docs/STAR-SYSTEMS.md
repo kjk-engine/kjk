@@ -445,11 +445,20 @@ door = "wp_airlock"
 | `station` | The station. It needs the field `vehicle`, because only a vehicle has dock ports. |
 | `hardpoint` | The name of the dock port in the record of that vehicle. |
 | `site` | The area. It has to be in the list `sites` of the station. |
-| `door` | The tag of a door or a waypoint in the area. People come out there and look in the direction of the door or the waypoint. Without this field they come out where the area begins. |
+| `door` | The tag of a door or a waypoint in the area. The doorway is there, and people come out of it in the direction of the door or the waypoint. Without this field it is where the area begins. |
 
-The game loads the area when a ship with a player on board is at the port. The way back into
-the ship begins 60 cm behind the place where people come out, and it is open as long as the ship
-is there. Whoever is in the area when the ship leaves stays there.
+The game loads the area when a ship with a player on board is at the port. The doorway is open as
+long as the ship is there. Whoever is in the area when the ship leaves stays there.
+
+People walk through this doorway in both directions as through the one between two docked ships. A
+character comes out as far to the side as it went in. It keeps its speed, and it walks and looks
+in the same direction through the doorway. Blaster bolts fly through, and people fight each other
+through the doorway. When something low is in the way behind it, a character comes out up to 30 cm
+higher. A character who has no room there stays on its own side.
+
+The area needs 90 cm of free space behind the opening. Whoever is in this space is in the ship in the
+next step of the simulation. The fastest bolt flies 71 cm in one step, so it does not hit what is
+behind the free space.
 
 The area is not at the place of the station in the universe. So the doorway itself says how the two
 cells lie to each other (`Portal::way` and `Joint::Opening` in `sim_core`). The dock port of the ship
@@ -1005,7 +1014,9 @@ The checks are the groups `travel` and `landing` of `kjk sim probes`.
 
 `crates/sim/src/universe_ports.rs` makes the way from a docked ship into the area behind a port.
 It is a portal between the cell inside of the ship and the cell of the area. The area is not where
-the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names
+the station is, so the portal itself has the way between its two cells (`Joint::Opening`). Whatever
+goes through it is moved along this way (`Universe::go_through_gate`), and the client moves its own
+character in the same way before the host says so. `Universe::wanted_sites` also names
 the areas behind ports. The cell with the station keeps running while a player is in such an area,
 also when nobody is on board of a ship there. `Universe::story_opens` says whether the story keeps
 a port shut. A stored cell keeps the names of these areas

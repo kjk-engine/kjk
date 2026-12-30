@@ -1871,10 +1871,11 @@ crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when 
 crates/sim/src/script/vehicles.rs PARTY  # the number of the party among the factions (`VEHICLE_FACTION_PARTY`)
 crates/sim/src/snapshot.rs HAS_BOARDINGS  # set in the number of standings when the boardings follow them
 crates/sim/src/universe_boarding.rs BEHIND_M  # where somebody comes out behind a port: how far behind it and how far to the side, in metres
-crates/sim/src/universe_ports.rs BACK_M  # how far behind the place where people come out of a port into an area the way back begins and ends, in metres
 crates/sim/src/universe_ports.rs BELOW_M  # how far the opening of a port in an area reaches below the floor, in metres
-crates/sim/src/universe_ports.rs HIGH_M  # how far the way back to a port reaches below and above the floor of the area, in metres
+crates/sim/src/universe_ports.rs LIFTS_MM  # how much higher somebody comes out of an opening when something low is in the way, in millimetres
 crates/sim/src/universe_ramps.rs ASIDE_M  # how far beside the ramp somebody is put when another one stands in front of it: along the way out and to the left, in metres
+crates/sim/src/universe_ramps.rs BACK_M  # how far behind the door of a ramp in an area of the game the way out begins and ends, in metres
+crates/sim/src/universe_ramps.rs HIGH_M  # how far the way out to a ramp reaches below and above the floor of the area, in metres
 crates/sim/src/universe_ramps.rs LIFTS_M  # how much higher somebody is put when the ground is in the way, in metres
 crates/sim/src/universe_ramps.rs RAMP  # the bit that the number of every ramp has
 crates/sim/src/universe_ramps.rs UNEVEN_M  # how far the ground at the foot of a ramp can be lower and higher than where the ship expects it, in metres

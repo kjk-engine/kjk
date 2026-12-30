@@ -294,7 +294,7 @@ impl Trip {
     /// The host loads the area with the number `cell`.
     pub(crate) fn opens(&mut self, cell: CellId) -> Result<(), String> {
         let frame = CellFrame::root(cell);
-        let level = level_for(cell, &self.drive.level);
+        let level = (self.levels)(cell, &self.drive.level);
         let digest = level.id().digest;
         let config = WorldConfig::one_seat();
         (self.drive.universe).activate_cell(cell, frame, level, config)?;
@@ -328,10 +328,11 @@ impl Trip {
     }
 }
 
-/// Where somebody comes out who goes into the hall, and who goes back into the ship.
+/// Where somebody comes out who goes into the hall, and who goes back into the ship. It is right
+/// behind the opening.
 const COMES_OUT: [Place; 2] = [
-    (HALL, [AIRLOCK_AT[0], AIRLOCK_AT[1] + 1.0, 0.0]),
-    (ABOARD, [3.0, 2.0, FLOOR_M]),
+    (HALL, [AIRLOCK_AT[0], AIRLOCK_AT[1] + 0.1, 0.0]),
+    (ABOARD, [3.0, 2.9, FLOOR_M]),
 ];
 
 fn there_and_back() -> Result<String, String> {
@@ -508,6 +509,7 @@ pub fn probes() -> Checks {
         ),
     ];
     all.extend(crate::openings::probes());
+    all.extend(crate::passages::probes());
     all.extend(crate::port_crews::probes());
     all.extend(crate::game_ports::probes());
     all

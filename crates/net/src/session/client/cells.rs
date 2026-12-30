@@ -49,7 +49,7 @@ use super::super::doorways::{Doorways, REST, Room};
 use super::super::drawn::{self, Tracks};
 use super::super::msg::{CommandRun, Commands, Message, Payload};
 use super::super::parts::{Assembly, CellPart, MAX_PARTS, PART};
-use super::super::spots::{Framed, FramesAhead, Spot, moved};
+use super::super::spots::{Framed, FramesAhead, Joints, Spot, moved};
 use super::openings::openings;
 use super::pictures::{CellPicture, Known, Pictures};
 use super::{
@@ -436,6 +436,8 @@ pub(super) struct CellSet {
     active: bool,
     records: Vec<Record>,
     pub(super) crossings: ClientCrossings,
+    /// The ways through the openings between two cells of the set.
+    joints: Joints,
     /// The host's word on the whole session in the newest datagram.
     pub(super) universe: UniversePart,
     home: Option<Home>,
@@ -602,6 +604,7 @@ impl CellSet {
             rate,
             rings: rings(&self.records),
             crossings: &self.crossings,
+            joints: &self.joints,
         };
         self.pictures.draw(&known, self.news, us, view);
         self.openings = openings(&self.records, &known, us, view);
@@ -749,7 +752,7 @@ impl Session {
         }
         let set = self.cells()?;
         let [from, to] = [from, to].map(|spot| set.known_spot(spot));
-        FramesAhead::of(self.rate, &rings(&set.records)).way(from, to, tick)
+        FramesAhead::of(self.rate, &rings(&set.records), &set.joints).way(from, to, tick)
     }
 
     /// Shows everything in the frame `spot` from now on, and converts what is
@@ -847,7 +850,7 @@ impl Session {
         let crossed = own.and_then(|own| set.crossings.last(own, home.made.state.tick));
         Some(Box::new(Doorways {
             own,
-            ahead: FramesAhead::of(self.rate, &rings(&set.records)),
+            ahead: FramesAhead::of(self.rate, &rings(&set.records), &set.joints),
             rooms,
             here,
             rests_until: crossed.map_or(0, |tick| tick + REST),
@@ -1046,6 +1049,9 @@ impl Session {
         let level = self.level.clone();
         let set = self.cells.get_or_insert_default();
         let fits = told.frame.id == cell && set.believes(tick) && !(adopt && set.active);
+        if fits {
+            set.joints.learn(&told.portals);
+        }
         let Some(record) = set.record_or_new(cell).filter(|_| fits) else {
             return false;
         };
@@ -1098,6 +1104,7 @@ impl Session {
             return false;
         };
         set.records.remove(at);
+        set.joints.forget(gone.cell);
         set.news += 1;
         set.changed = true;
         self.control_queue.retain(|message| {

@@ -62,6 +62,7 @@ mod openings;
 pub mod orders;
 pub mod parallel;
 pub mod parts;
+mod passages;
 pub mod pilots;
 pub mod places;
 pub mod plans;

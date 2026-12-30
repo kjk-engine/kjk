@@ -998,10 +998,27 @@ impl Portal {
     /// and not the frames. A cell can be at another place in the universe than its opening.
     pub fn way(&self, frames: &BTreeMap<CellId, CellFrame>, cell: CellId) -> Option<RigidXform> {
         let other = self.other_side(cell)?;
-        if self.joint == Joint::Frames {
-            return frame_xform(frames, cell, other);
+        match self.joint {
+            Joint::Frames => frame_xform(frames, cell, other),
+            Joint::Opening => self.own_way(cell),
         }
-        let [a, b] = self.moved;
+    }
+
+    /// The same way when the portal itself says it ([`Joint::Opening`]), and nothing when the
+    /// frames do.
+    pub fn own_way(&self, cell: CellId) -> Option<RigidXform> {
+        self.way_through_opening(self.moved, cell)
+    }
+
+    /// The same for a portal that a host told ([`Portal::at_rest`]). The way leads between the
+    /// two frames as they were before their origins ever moved.
+    pub fn own_way_at_rest(&self, cell: CellId) -> Option<RigidXform> {
+        self.way_through_opening(self.rest, cell)
+    }
+
+    fn way_through_opening(&self, [a, b]: [RigidXform; 2], cell: CellId) -> Option<RigidXform> {
+        self.other_side(cell)
+            .filter(|_| self.joint == Joint::Opening)?;
         let way = a.inverse().then(half_turn())?.then(b)?;
         Some(match cell == self.spec.cell_a {
             true => way,

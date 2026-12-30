@@ -24,6 +24,7 @@ use crate::universe::Universe;
 pub use crate::universe_band::goes_through;
 use crate::universe_band::{Band, Combatant, Place, leads_on};
 pub use crate::universe_near::near;
+pub use crate::universe_ports::way_with_room;
 pub use crate::universe_traveller::take_through;
 use crate::universe_waits::with_locked;
 
@@ -318,7 +319,9 @@ impl<'a> Doors<'a> {
         });
         let add_near = |set: &mut Set, near: &[(&Portal, CellId)]| {
             for (portal, other) in near {
-                let there = (from.seen_from(frames, *other))
+                let through = portal.own_way(home).map(|way| way.apply_metres(from.at));
+                let there = through
+                    .or_else(|| from.seen_from(frames, *other))
                     .or_else(|| Some(portal.middle(*other)?.map(|units| units * UNIT)));
                 set.add(*other, Why::Portal, eye(frames, *other, there));
             }

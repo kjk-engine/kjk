@@ -27,7 +27,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::Without;
 use collision::UNIT;
 use sim_core::math::{dot, sub};
-use sim_core::universe::{CellFrame, FrameMotion, Portal, RigidXform, frame_xform};
+use sim_core::universe::{CellFrame, FrameMotion, Joint, Portal, RigidXform};
 use sim_core::{CellId, CrossingEntry, SimId};
 use sim_world::craft::Attached;
 use sim_world::object::{Adjustments, Side, party_faction, relation};
@@ -134,7 +134,7 @@ impl<'a> Band<'a> {
         portal.spec.open.then_some(())?;
         let owner = portal.spec.band_owner();
         let other = portal.other_side(owner)?;
-        let way = frame_xform(frames, other, owner)?;
+        let way = portal.way(frames, other)?;
         let near = fighters
             .filter(|one| one.fighter.alive() && portal.in_seam_band(owner, one.at))
             .map(|one| (one.at, one.side))
@@ -280,9 +280,16 @@ pub(crate) fn leads_on(
     at: [f32; 3],
 ) -> Option<CellId> {
     let sees = |door| level.sees(None, door, at);
-    let passed = || portal.passed(frames, cell, at);
+    let passed = || (portal.passed(frames, cell, at)).filter(|_| !is_shallow(portal, level));
     (portal.crossing_target(cell, at))
         .or_else(|| passed().filter(|_| portal.nearest(cell, at).is_some_and(sees)))
+}
+
+/// Whether `portal` is an opening in an area of the game with the level `level`. A wall of the
+/// area is close behind it. Whoever is behind this wall is in another room, and did not go
+/// through the opening.
+fn is_shallow(portal: &Portal, level: &Level) -> bool {
+    portal.joint == Joint::Opening && level.module().is_some()
 }
 
 fn metres(at: [f32; 3]) -> [f32; 3] {
@@ -412,7 +419,8 @@ impl Universe {
     }
 
     /// Whether nothing is between the doorway and `one`, who has left its box on
-    /// the far side, in either of the two cells.
+    /// the far side, in either of the two cells. Nobody is behind an opening in an
+    /// area ([`is_shallow`]).
     fn is_behind(&self, portal: &Portal, one: &Candidate) -> bool {
         let CrossingEntry {
             source_cell,
@@ -422,7 +430,7 @@ impl Universe {
         let Some(door) = portal.nearest(source_cell, one.at) else {
             return false;
         };
-        let Some(way) = frame_xform(self.frames(), source_cell, target_cell) else {
+        let Some(way) = portal.way(self.frames(), source_cell) else {
             return false;
         };
         let sees = |cell: CellId, from: [f32; 3], to: [f32; 3]| {

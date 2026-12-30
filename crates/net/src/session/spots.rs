@@ -8,6 +8,9 @@
 //! tick. The client knows it for the ticks of the host's snapshots. For later
 //! ticks it moves each cell on as fast as the cell's anchor flew, and turns it as
 //! fast as the anchor turned ([`FramesAhead`]).
+//!
+//! An area behind the port of a station is not where the station is. There the
+//! portal itself says how the two cells lie to each other ([`Joints`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,7 +18,8 @@ use std::sync::Arc;
 use sim::interest::{Moving, moving_with};
 use sim::math::Vec3;
 use sim::{
-    CellFrame, CellId, FrameMotion, Rebase, RigidXform, SimId, Snapshot, TickRate, frame_xform,
+    CellFrame, CellId, FrameMotion, Portal, Rebase, RigidXform, SimId, Snapshot, TickRate,
+    frame_xform,
 };
 
 use super::clock::time_us;
@@ -46,6 +50,53 @@ impl Spot {
             ..CellFrame::root(CellId::ROOT)
         };
         frame.since(then)
+    }
+}
+
+/// The ways between cells that an opening joins (`sim::Joint::Opening`), each between the two
+/// frames as they were before their origins ever moved. The first cell of a pair has the smaller
+/// number.
+///
+/// A way stays known after its portal is gone, as long as the client has both cells. The pictures
+/// show an older time than the portals, and somebody can still be on the way through.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Joints(BTreeMap<[CellId; 2], RigidXform>);
+
+impl Joints {
+    /// Learns the ways of `portals`, which are at rest (`Portal::at_rest`).
+    pub fn learn(&mut self, portals: &[Portal]) {
+        for portal in portals {
+            let (a, b) = (portal.spec.cell_a, portal.spec.cell_b);
+            let pair = [a.min(b), a.max(b)];
+            if let Some(way) = portal.own_way_at_rest(pair[0]) {
+                self.0.insert(pair, way);
+            }
+        }
+    }
+
+    /// The client does not have `cell` any more.
+    pub fn forget(&mut self, cell: CellId) {
+        self.0.retain(|pair, _| !pair.contains(&cell));
+    }
+
+    /// The way from the cell `from` to the cell `to`, if an opening joins them.
+    pub fn way(&self, from: CellId, to: CellId) -> Option<RigidXform> {
+        let way = *self.0.get(&[from.min(to), from.max(to)])?;
+        Some(match from < to {
+            true => way,
+            false => way.inverse(),
+        })
+    }
+
+    fn between(&self, from: Spot, to: Spot) -> Option<RigidXform> {
+        let way = self.way(from.cell?, to.cell?)?;
+        let first = |cell| Spot {
+            cell,
+            moved_steps: [0; 3],
+        };
+        (first(from.cell).since(from.moved_steps))
+            .then(way)?
+            .then(to.since([0; 3]))
     }
 }
 
@@ -127,11 +178,16 @@ fn moves(there: &CellRebuilt, frame: &CellFrame, entity: SimId) -> Option<Moving
 pub(super) struct FramesAhead {
     rate: TickRate,
     cells: Vec<Ahead>,
+    joints: Joints,
 }
 
 impl FramesAhead {
-    /// `rings` are the snapshots of the cells.
-    pub fn of(rate: TickRate, rings: &[(CellId, &ClientRing<CellRebuilt>)]) -> FramesAhead {
+    /// `rings` are the snapshots of the cells, and `joints` the ways of the openings between them.
+    pub fn of(
+        rate: TickRate,
+        rings: &[(CellId, &ClientRing<CellRebuilt>)],
+        joints: &Joints,
+    ) -> FramesAhead {
         let ring = |cell| {
             let mut rings = rings.iter();
             rings.find(|(id, _)| *id == cell).map(|(_, ring)| *ring)
@@ -168,6 +224,7 @@ impl FramesAhead {
         FramesAhead {
             rate,
             cells: cells.collect(),
+            joints: joints.clone(),
         }
     }
 
@@ -193,6 +250,9 @@ impl FramesAhead {
     pub fn way(&self, from: Spot, to: Spot, tick: u64) -> Option<RigidXform> {
         if from.cell == to.cell {
             return Some(to.since(from.moved_steps));
+        }
+        if let Some(way) = self.joints.between(from, to) {
+            return Some(way);
         }
         let frames = self.at(tick);
         let newest = |spot: Spot| Some(frames.get(&spot.cell?)?.since(spot.moved_steps));
