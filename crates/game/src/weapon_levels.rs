@@ -110,8 +110,8 @@ fn read(resolver: &Resolver, ir: &ModelIr) -> Vec<ModelIr> {
             continue;
         }
         let mut smaller = without_blades(ir, (*smaller).clone());
-        if !crate::mask_fit::same_band(&ir.name, &mut smaller) {
-            warn!(target: "viewer", "{}: the band of the smaller model {name} did not move", ir.name);
+        if !crate::mask_fit::same_shape(&ir.name, &mut smaller) {
+            warn!(target: "viewer", "{}: the smaller model {name} did not get the shape of the mask", ir.name);
             continue;
         }
         found.push(smaller);

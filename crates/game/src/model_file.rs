@@ -144,12 +144,15 @@ pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
 }
 
 /// How a mask lies on the head of a hero (`mask_fit`), from the table `[wear]` of
-/// its settings file. Both gaps are in millimetres there and in metres here.
+/// its settings file. The gaps are in millimetres there and in metres here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct MaskWear {
     /// The key `face_gap`: how far the nearest place of the mask lies from the
     /// skin. None for a mask that stays where it hangs.
     pub(crate) face_gap: Option<f32>,
+    /// The key `side_gap`: how near the sides of the mask come to a narrow head. None
+    /// for a mask that keeps its width there.
+    pub(crate) side_gap: Option<f32>,
     /// The keys `band` and `band_gap`: the mesh node of the band around the back
     /// of the head, and how far the band lies from the skin.
     pub(crate) band: Option<(String, f32)>,
@@ -170,6 +173,7 @@ pub(crate) fn mask_wear(resolver: &Resolver, model: &str) -> MaskWear {
         let band = wear.get("band").and_then(|band| band.as_str());
         Some(MaskWear {
             face_gap: gap("face_gap"),
+            side_gap: gap("side_gap"),
             band: band
                 .zip(gap("band_gap"))
                 .map(|(band, gap)| (band.to_string(), gap)),

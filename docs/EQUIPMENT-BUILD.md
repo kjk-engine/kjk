@@ -490,7 +490,19 @@ A mask hangs at the node `gogglehook` of the head. The faces of two heroes diffe
 face_gap = 0.3
 ```
 
-The game then measures the front of the face and the inner side of the mask. It moves the mask forward or back until the nearest place of the mask is 0.3 mm from the skin. It moves a mask by at most 10 mm. A mask without this key stays where it hangs. A helmet or a hood that does not rest on the face should not have the key.
+The game then measures the front of the face and the inner side of the mask. It moves the mask forward or back until the nearest place of the mask is 0.3 mm from the skin. It moves a mask by at most 10 mm. Only skin that faces the front counts for this. Skin that falls back to the side by more than 45 degrees belongs to a temple or a cheek, and it does not push the mask forward. The lashes count too, so a visor does not touch them. A mask without this key stays where it hangs. A helmet or a hood that does not rest on the face should not have the key.
+
+**Wide heads.** The sliders of the head can make the temples, the cheeks and the ears up to 3 cm wider than a mask. The game does this for every mask, and it needs no key. It measures the skin and the mask along 100,000 lines that go outward from the middle of the head. Where skin would come through the mask, that place of the mask moves out until it is 0.3 mm from the skin. The mask within 12 cm of this place bends along, by less the farther away it is, so nobody sees a dent. The front of a mask therefore keeps its form when only the temples are wide. A thick cushion may take the skin in, because nobody sees that. It moves only until 5 mm of it are above the skin, so the ear pieces do not stand off the head because of an ear below them. A mask moves out by at most 30 mm. The two smaller models get the same shape.
+
+**Narrow heads.** The side pieces of a mask would float beside a narrow head. The settings file can say how near they come.
+
+```toml
+# models/i_mask_008.toml
+[wear]
+side_gap = 3.5
+```
+
+The game then makes the whole mask narrower until its nearest place is 3.5 mm from the skin. It makes a mask at most 20% narrower, and never wider. The key is for masks that hold on to the sides of the head. A mask that lies on the face does not need it. Take the distance that the mask has on the head for which it was made, so that nothing changes there. These are 3.5 for 008 and 009, 1.0 for 011, and 2.0 for 014.
 
 **The band around the back of the head.** The backs of two heads differ by up to a centimetre too. The settings file can name the mesh node of a band, and how far the band lies from the skin.
 
@@ -503,7 +515,7 @@ band_gap = 0.3
 
 The game measures the skin and the inner side of the band at 180 angles around the head. At each angle, it moves the band out or in until it is 0.3 mm from the skin. The band keeps its thickness and its height. It moves by at most 30 mm. From the back of the head to each side, the game measures only until the ear begins. In front of that, the band moves as far as it does just behind the ear, so it does not jump over the rim of the ear. The ends of the band should therefore lie inside the ear pieces of the mask, where nobody sees them slide.
 
-The band of the two smaller models moves by the same distances as the band of the full model. The node of the band has to be the same one in all three models. Each head gives the mask a name of its own, such as `i_mask_008#5f0c91d2a1b3c4d5`, because characters share the meshes of models with the same name.
+The band of the two smaller models moves by the same distances as the band of the full model. The node of the band has to be the same one in all three models. Each head that changes the shape of a mask gives it a name of its own, such as `i_mask_008#5f0c91d2a1b3c4d5`, because characters share the meshes of models with the same name.
 
 **The size of the head.** The slider `head_size` makes a head up to 8% larger or smaller, and the sliders of the body change the size of the head a little too. A mask gets the same size as the head. It grows around the node `gogglehook`, which moves with the face. The face file of the head carries this number as `larger`, also for a head that kjk Studio bakes.
 

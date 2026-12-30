@@ -1,12 +1,16 @@
 //! How a mask lies on the head of a hero.
 //!
 //! The faces of two heroes differ by up to a centimetre, and their hair can
-//! reach farther out than a mask does. Three things happen when a hero head
+//! reach farther out than a mask does. These things happen when a hero head
 //! (`docs/HERO-CHARACTERS-PLAN.md`) wears a mask:
 //!
 //! - A mask whose settings file has `[wear] face_gap` moves forward or back
 //!   until its nearest place is that far from the skin (`place`). It is also as
 //!   much larger or smaller as the sliders of the person make the head.
+//! - A mask with `[wear] side_gap` gets narrower on a narrow head, until its nearest
+//!   place is that far from the skin (`narrow`).
+//! - Where the head is wider than a mask, that part of the mask moves out, and the mask
+//!   around it bends along (`Wide`). No skin comes through a mask then.
 //! - The band around the back of the head, whose mesh node the settings file
 //!   names in `[wear] band`, moves out or in until it lies `band_gap` from the
 //!   skin at each angle around the head (`Band`).
@@ -35,9 +39,10 @@ use crate::model_file::MaskWear;
 use crate::remade::Kept;
 use crate::scene::to_mat4;
 
-/// What the names of the nodes of a hero head start with, for the skin and for
-/// the parts of the hair.
+/// What the names of the nodes of a hero head start with, for the skin, for the
+/// lashes and for the parts of the hair.
 const SKIN: &str = "hd_face";
+const LASHES: &str = "hd_lash";
 const HAIR: [&str; 4] = ["hd_hair", "hd_loose", "hd_gold", "hd_beard"];
 
 /// The front of the face is measured on squares of this size, in metres, up to
@@ -52,6 +57,11 @@ const BEHIND: f32 = 0.060;
 /// This share of the squares may lie nearer to the skin than the wanted gap,
 /// because a single screw does not hold a mask off the face.
 const NEARER: f32 = 0.003;
+
+/// Skin that falls back to the side by more than this, in metres for each metre, is a
+/// temple or a cheek and not the front of the face. The mask moves out there (`Wide`)
+/// and not forward.
+const STEEP: f32 = 1.0;
 
 /// The distances between the mask and the skin that count, in metres.
 const GAPS: std::ops::Range<f32> = -0.020..0.060;
@@ -84,6 +94,32 @@ const COARSE: Cube = Cube(32);
 /// The directions in which the skin is measured below the pressed hair. The rim of
 /// an ear is 4 mm wide, and two directions are about 1.3 mm apart here.
 const FINE: Cube = Cube(128);
+
+/// Where a head reaches farther out than the inner side of a mask, the mask moves out
+/// until it is `CLEAR` from the skin, in metres. A thick cushion may take the skin in,
+/// because nobody sees that. It moves only until its outer side is `COVER` above the skin.
+/// A mask that lies less deep in the skin than `TOUCH` stays as it is.
+const CLEAR: f32 = 0.0003;
+const COVER: f32 = 0.0050;
+const TOUCH: f32 = 0.0002;
+
+/// A place that moves out takes the mask around it along, up to this far away, in
+/// metres. The mask then bends over a long way, and nobody sees a dent.
+const ALONG: f32 = 0.120;
+
+/// A mask gets at most this much wider at a place, in metres. Skin that lies farther
+/// out than this above a part of the mask is not above it but beside it.
+const WIDE_MOST: f32 = 0.030;
+
+/// On a narrow head, a mask with a `side_gap` gets narrower by at most this share of its
+/// width. The game finds the share in this many steps, on the lines of `SIDES`.
+const NARROW_MOST: f32 = 0.20;
+const NARROW_STEPS: usize = 6;
+const SIDES: Cube = Cube(64);
+
+/// Moving a mask out can bring other places of it into the head, such as a strap below
+/// the rim of an ear. This is how often the game looks again.
+const ROUNDS: usize = 4;
 
 /// The hair stays this far below the inner side of the mask, and at least this
 /// far above the skin, in metres.
@@ -143,15 +179,16 @@ const HEADS_KEPT: usize = 12;
 const MASKS_KEPT: usize = 24;
 
 static HEADS: Kept<Option<ModelIr>> = Kept::new(HEADS_KEPT);
-static MASKS: Kept<Option<Moved>> = Kept::new(MASKS_KEPT);
+static MASKS: Kept<Moved> = Kept::new(MASKS_KEPT);
 
-/// A mask whose band was moved to a head, and the band.
+/// A mask as it lies on a head. It has a name of its own when its shape changed.
 struct Moved {
     full: ModelIr,
-    band: Band,
-    /// The place of the mask on the hook, and the name of the band's node.
+    /// The place of the mask on the hook.
     place: Mat4,
-    node: String,
+    wide: Option<Wide>,
+    /// The band, and the name of its node.
+    band: Option<(Band, String)>,
 }
 
 fn part_of(ir: &ModelIr, mesh: &MeshIr, names: &[&str]) -> bool {
@@ -179,10 +216,10 @@ impl Shell {
             .extend(triangles.map(|corners| corners.map(|corner| first + corner)));
     }
 
-    /// The skin of the head `ir`.
-    fn skin(ir: &ModelIr, from_model: Mat4) -> Self {
+    /// The parts of the head `ir` whose nodes have names that start with one of `names`.
+    fn head(ir: &ModelIr, from_model: Mat4, names: &[&str]) -> Self {
         let mut shell = Self::default();
-        for mesh in ir.meshes.iter().filter(|mesh| part_of(ir, mesh, &[SKIN])) {
+        for mesh in ir.meshes.iter().filter(|mesh| part_of(ir, mesh, names)) {
             shell.add(mesh, from_model * to_mat4(&ir.nodes[mesh.node].world));
         }
         shell
@@ -275,11 +312,19 @@ fn front(shell: &Shell, inner: bool) -> Vec<f32> {
     relief(flat, (across, high), inner)
 }
 
-/// How far forward the mask has to move so that its nearest place is `gap` metres
-/// from the skin.
+/// How far forward the mask has to move so that its nearest place in front of the face
+/// is `gap` metres from the skin.
 fn forward(skin: &Shell, mask: &Shell, gap: f32) -> f32 {
-    let mut gaps: Vec<f32> = (front(skin, false).iter().zip(front(mask, true)))
-        .map(|(skin, mask)| mask - skin)
+    let skin = front(skin, false);
+    let high = ((FRONT.1 + FRONT.2) / SQUARE).round() as usize + 1;
+    let level = |at: usize| {
+        let beside = |at: Option<usize>| at.and_then(|at| skin.get(at)).copied();
+        let sides = beside(at.checked_sub(high)).zip(beside(at.checked_add(high)));
+        sides.is_some_and(|(a, b)| (a - b).abs() <= STEEP * 2.0 * SQUARE)
+    };
+    let mut gaps: Vec<f32> = (skin.iter().zip(front(mask, true)).enumerate())
+        .filter(|(at, _)| level(*at))
+        .map(|(_, (skin, mask))| mask - skin)
         .filter(|gap| GAPS.contains(gap))
         .collect();
     if gaps.is_empty() {
@@ -290,9 +335,9 @@ fn forward(skin: &Shell, mask: &Shell, gap: f32) -> f32 {
     (gap - *nearest).clamp(-MOST, MOST)
 }
 
-/// Where a mask lies on the skin `skin` of a head, in the space of the hook. The
-/// head has `size` times the size that the mask was made for, and the mask gets the
-/// same size. The hook moves with the face when the head grows, so the mask grows
+/// Where a mask lies on the skin and the lashes `skin` of a head, in the space of the
+/// hook. The head has `size` times the size that the mask was made for, and the mask gets
+/// the same size. The hook moves with the face when the head grows, so the mask grows
 /// around the hook. `firm` gives the mask without its band at a place, and `gap` is
 /// the `face_gap` of its settings file.
 fn place(skin: &Shell, size: f32, gap: Option<f32>, firm: impl Fn(Mat4) -> Shell) -> Mat4 {
@@ -431,58 +476,231 @@ impl Band {
     }
 }
 
+/// Where the lines out of the middle of a head meet its skin.
+struct Lines {
+    middle: Vec3,
+    cube: Cube,
+    /// The number of the line, the distance, and whether the line leaves the head there.
+    /// The list goes from the inside to the outside.
+    met: Vec<(usize, f32, bool)>,
+}
+
+impl Lines {
+    fn new(skin: &Shell, cube: Cube) -> Option<Self> {
+        let middle = middle_of(skin)?;
+        let mut met = Vec::new();
+        rays(skin, middle, cube, |at, far, leaves| {
+            met.push((at, far, leaves))
+        });
+        met.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        Some(Self { middle, cube, met })
+    }
+
+    /// The places where the lines meet a mask: the number of the line, how far out the
+    /// place is, and how far out the mask reaches on that line.
+    fn on(&self, mask: &Shell) -> Vec<(usize, f32, f32)> {
+        let mut all = Vec::new();
+        let mut outer = vec![0.0f32; self.cube.directions()];
+        rays(mask, self.middle, self.cube, |at, far, _| {
+            all.push((at, far, 0.0));
+            outer[at] = outer[at].max(far);
+        });
+        for (at, _, most) in &mut all {
+            *most = outer[*at];
+        }
+        all
+    }
+
+    /// How far a place of a mask on the line `at` has to move out so that no skin comes
+    /// through it. The mask reaches as far as `outer` there. None when nothing comes
+    /// through.
+    fn missing(&self, at: usize, far: f32, outer: f32) -> Option<f32> {
+        let next = (self.met).partition_point(|met| (met.0, met.1) <= (at, far));
+        let &(line, skin, leaves) = self.met.get(next)?;
+        let deep = skin - far;
+        let missing = (deep + CLEAR).min(skin + COVER - outer);
+        let inside = line == at && leaves && (TOUCH..WIDE_MOST).contains(&deep);
+        (inside && missing > TOUCH).then_some(missing)
+    }
+}
+
+/// The width that a mask gets on a narrow head, as a share of its own width. Its nearest
+/// place is then `gap` metres from the skin. `firm` gives the mask without its band at a
+/// place.
+fn narrow(skin: &Shell, place: Mat4, gap: f32, firm: impl Fn(Mat4) -> Shell) -> f32 {
+    let Some(lines) = Lines::new(skin, SIDES) else {
+        return 1.0;
+    };
+    let free = |share: f32| {
+        let mask = lines.on(&firm(Mat4::from_scale(Vec3::new(share, 1.0, 1.0)) * place));
+        let through = (mask.iter())
+            .filter(|&&(at, far, outer)| lines.missing(at, far - gap, outer - gap).is_some())
+            .count();
+        through as f32 <= mask.len() as f32 * NEARER
+    };
+    if !free(1.0) {
+        return 1.0;
+    }
+    let (mut low, mut high) = (1.0 - NARROW_MOST, 1.0);
+    for _ in 0..NARROW_STEPS {
+        let share = f32::midpoint(low, high);
+        if free(share) {
+            high = share;
+        } else {
+            low = share;
+        }
+    }
+    high
+}
+
+/// How far a mask has to move out in each direction, so that a wide head does not come
+/// through its sides. Lines out are those of `outward`.
+struct Wide {
+    middle: Vec3,
+    shift: Around,
+}
+
+impl Wide {
+    /// None when the head comes through no part of the mask.
+    fn new(skin: &Shell, mask: &Shell) -> Option<Self> {
+        let skin = Lines::new(skin, FINE)?;
+        let mask = skin.on(mask);
+        let all = || 0..COARSE.directions();
+        let lines: Vec<(Vec3, f32)> = all().map(|at| line(COARSE.direction(at))).collect();
+        let mut shift = Around {
+            cube: COARSE,
+            values: vec![0.0; COARSE.directions()],
+        };
+        for _ in 0..ROUNDS {
+            // How far each direction still has to move, and how far out the mask is there.
+            let mut more = vec![(0.0f32, 0.0f32); COARSE.directions()];
+            for &(at, far, outer) in &mask {
+                let way = FINE.direction(at);
+                let moved = shift.at(way);
+                let Some(missing) = skin.missing(at, far + moved, outer + moved) else {
+                    continue;
+                };
+                for (near, _) in COARSE.around(way) {
+                    if missing > more[near].0 {
+                        more[near] = (missing, far);
+                    }
+                }
+            }
+            for (at, (more, _)) in more.iter_mut().enumerate().filter(|(_, more)| more.0 > 0.0) {
+                *more += shift.values[at];
+            }
+            let mut done = true;
+            for (from, &(whole, far)) in more.iter().enumerate().filter(|(_, more)| more.0 > 0.0) {
+                done = false;
+                for at in all() {
+                    let ((a, high), (b, low)) = (lines[at], lines[from]);
+                    let way = ((a - b) * far + Vec3::Z * (high - low)).length_squared();
+                    let left = (1.0 - way / (ALONG * ALONG)).max(0.0);
+                    let shift = &mut shift.values[at];
+                    *shift = shift.max((whole * left * left).min(WIDE_MOST));
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        let middle = skin.middle;
+        (shift.values.iter().any(|shift| *shift > 0.0)).then_some(Self { middle, shift })
+    }
+
+    /// Where the point `point` of the mask lies, and by how much it moved out.
+    fn point(&self, point: Vec3) -> Vec3 {
+        let (way, _) = outward(point - self.middle);
+        point + line(way).0 * self.shift.at(way)
+    }
+
+    /// Moves the mask `mask`, which lies at the place `on_hook` in the space of the
+    /// hook.
+    fn apply(&self, mask: &mut ModelIr, on_hook: Mat4) {
+        for mesh in &mut mask.meshes {
+            let place = on_hook * to_mat4(&mask.nodes[mesh.node].world);
+            let back = place.inverse();
+            for at in &mut mesh.positions {
+                let now = self.point(place.transform_point3(Vec3::from_array(*at)));
+                *at = back.transform_point3(now).to_array();
+            }
+        }
+    }
+}
+
 /// The mask `mask` as it lies on the head `head` with the skin `skin`, and its
-/// place in the space of the hook. A mask whose band moved has a name of its own.
+/// place in the space of the hook. A mask whose shape changed has a name of its own.
+/// `from_model` goes from the space of the head to that of the hook.
 fn fit(
     resolver: &Resolver,
-    (head, skin): (&ModelIr, &Shell),
+    (head, from_model, skin): (&ModelIr, Mat4, &Shell),
     mask: ModelIr,
 ) -> Result<(ModelIr, Mat4), String> {
     if skin.points.is_empty() {
         return Ok((mask, Mat4::IDENTITY));
     }
-    let MaskWear { face_gap, band } = crate::model_file::mask_wear(resolver, &mask.name);
+    let MaskWear {
+        face_gap,
+        side_gap,
+        band,
+    } = crate::model_file::mask_wear(resolver, &mask.name);
     let size = head.face.as_ref().map_or(1.0, |face| face.file.size());
     let is_band = |mesh: &MeshIr| (band.iter()).any(|(band, _)| part_of(&mask, mesh, &[band]));
-    let place = place(skin, size, face_gap, |place| {
-        Shell::mask(&mask, place, |mesh| !is_band(mesh))
-    });
-    let Some((node, gap)) = band else {
-        return Ok((mask, place));
-    };
+    // The visor of a mask stays in front of the lashes too.
+    let face = Shell::head(head, from_model, &[SKIN, LASHES]);
     let mut sum = FixedHasher.build_hasher();
-    skin.sum(&mut sum);
-    Shell::mask(&mask, place, |_| true).sum(&mut sum);
-    sum.write_u32(gap.to_bits());
-    sum.write(node.as_bytes());
+    face.sum(&mut sum);
+    Shell::mask(&mask, Mat4::IDENTITY, |_| true).sum(&mut sum);
+    let band_gap = band.as_ref().map(|band| band.1);
+    for number in [Some(size), face_gap, side_gap, band_gap] {
+        sum.write_u32(number.map_or(u32::MAX, f32::to_bits));
+    }
+    sum.write(band.as_ref().map_or("", |band| &band.0).as_bytes());
     let name = format!("{}{MADE}{:016x}", mask.name, sum.finish());
     let moved = MASKS.get(name.clone(), || {
-        let shell = Shell::mask(&mask, place, |mesh| part_of(&mask, mesh, &[&node]));
-        let Some(band) = Band::new(skin, &shell, gap) else {
-            bevy::log::warn!("{}: no band {node} around the head", mask.name);
-            return Ok(None);
-        };
-        let ends = band.shifts.iter().map(|shift| shift * 1000.0);
-        bevy::log::debug!(
-            "{name}: the band moves by {:.1} mm at the back and by {:.1} to {:.1} mm around the head",
-            band.shifts[ANGLES / 2] * 1000.0,
-            ends.clone().fold(f32::INFINITY, f32::min),
-            ends.fold(f32::NEG_INFINITY, f32::max),
-        );
+        let start = Instant::now();
+        let firm = |place: Mat4| Shell::mask(&mask, place, |mesh| !is_band(mesh));
+        let place = place(&face, size, face_gap, firm);
+        let share = side_gap.map_or(1.0, |gap| narrow(skin, place, gap, firm));
+        let place = Mat4::from_scale(Vec3::new(share, 1.0, 1.0)) * place;
         let mut full = mask.clone();
-        band.apply(&mut full, &node, place);
-        full.name.clone_from(&name);
-        Ok(Some(Moved {
+        let wide = Wide::new(skin, &firm(place));
+        if let Some(wide) = &wide {
+            wide.apply(&mut full, place);
+        }
+        bevy::log::debug!(
+            "{name}: the mask is {:.1}% narrower and moves out by up to {:.1} mm, found in {} ms",
+            (1.0 - share) * 100.0,
+            (wide.iter().flat_map(|wide| &wide.shift.values)).fold(0.0, |a, b| f32::max(a, *b)) * 1000.0,
+            start.elapsed().as_millis()
+        );
+        let band = band.as_ref().and_then(|(node, gap)| {
+            let shell = Shell::mask(&full, place, is_band);
+            let Some(band) = Band::new(skin, &shell, *gap) else {
+                bevy::log::warn!("{}: no band {node} around the head", mask.name);
+                return None;
+            };
+            let ends = band.shifts.iter().map(|shift| shift * 1000.0);
+            bevy::log::debug!(
+                "{name}: the band moves by {:.1} mm at the back and by {:.1} to {:.1} mm around the head",
+                band.shifts[ANGLES / 2] * 1000.0,
+                ends.clone().fold(f32::INFINITY, f32::min),
+                ends.fold(f32::NEG_INFINITY, f32::max),
+            );
+            band.apply(&mut full, node, place);
+            Some((band, node.clone()))
+        });
+        if wide.is_some() || band.is_some() {
+            full.name.clone_from(&name);
+        }
+        Ok(Moved {
             full,
-            band,
             place,
-            node: node.clone(),
-        }))
+            wide,
+            band,
+        })
     })?;
-    Ok(match moved.as_ref() {
-        Some(moved) => (moved.full.clone(), place),
-        None => (mask, place),
-    })
+    Ok((moved.full.clone(), moved.place))
 }
 
 /// The mask `mask` as it lies on the head `head`, and its place in the space of
@@ -492,22 +710,28 @@ pub(crate) fn on_head(
     (head, hook): (&ModelIr, usize),
     mask: ModelIr,
 ) -> Result<(ModelIr, Option<Mat4>), String> {
-    let skin = Shell::skin(head, to_mat4(&head.nodes[hook].world).inverse());
-    let (mask, place) = fit(resolver, (head, &skin), mask)?;
+    let from_model = to_mat4(&head.nodes[hook].world).inverse();
+    let skin = Shell::head(head, from_model, &[SKIN]);
+    let (mask, place) = fit(resolver, (head, from_model, &skin), mask)?;
     Ok((mask, (place != Mat4::IDENTITY).then_some(place)))
 }
 
-/// Moves the band of `smaller`, a smaller model of the mask `full`, by the same
-/// shift as the band of `full`. The answer is whether it fits to `full` now.
-pub(crate) fn same_band(full: &str, smaller: &mut ModelIr) -> bool {
+/// Gives `smaller`, a smaller model of the mask `full`, the same shape as `full` has on
+/// a head. The answer is whether it fits to `full` now.
+pub(crate) fn same_shape(full: &str, smaller: &mut ModelIr) -> bool {
     if !full.contains(MADE) {
         return true;
     }
     let moved = MASKS.find(full);
-    let Some(moved) = moved.as_deref().and_then(Option::as_ref) else {
+    let Some(moved) = moved.as_deref() else {
         return false;
     };
-    moved.band.apply(smaller, &moved.node, moved.place);
+    if let Some(wide) = &moved.wide {
+        wide.apply(smaller, moved.place);
+    }
+    if let Some((band, node)) = &moved.band {
+        band.apply(smaller, node, moved.place);
+    }
     true
 }
 
@@ -603,7 +827,7 @@ impl Cube {
     /// How far out `shell` reaches in each direction, and 0 where it does not.
     fn farthest(self, shell: &Shell, middle: Vec3) -> Vec<f32> {
         let mut farthest = vec![0.0f32; self.directions()];
-        rays(shell, middle, self, |at, far| {
+        rays(shell, middle, self, |at, far, _| {
             farthest[at] = farthest[at].max(far);
         });
         farthest
@@ -619,8 +843,9 @@ impl Around {
 }
 
 /// Calls `hit` for each direction of `cube` from `middle` that meets a triangle of
-/// `shell`, with the number of the direction and the distance.
-fn rays(shell: &Shell, middle: Vec3, cube: Cube, mut hit: impl FnMut(usize, f32)) {
+/// `shell`, with the number of the direction, the distance and whether the line meets the
+/// back of the triangle, so that it leaves what is inside of the shell.
+fn rays(shell: &Shell, middle: Vec3, cube: Cube, mut hit: impl FnMut(usize, f32, bool)) {
     let count = cube.corners();
     let mut open: Vec<[Vec3; 3]> = (shell.corners())
         .map(|corners| corners.map(|corner| corner - middle))
@@ -681,7 +906,7 @@ fn rays(shell: &Shell, middle: Vec3, cube: Cube, mut hit: impl FnMut(usize, f32)
                     edge.cross(at - corners[a]).dot(normal) >= -1e-4 * normal.length_squared()
                 });
                 if along.is_finite() && along > 0.0 && inside {
-                    hit(number, at.length());
+                    hit(number, at.length(), height > 0.0);
                 }
             }
         }
@@ -706,7 +931,7 @@ impl Press {
         let middle = middle_of(skin)?;
         let surface = COARSE.farthest(skin, middle);
         let mut inner = vec![FAR; COARSE.directions()];
-        rays(mask, middle, COARSE, |at, far| {
+        rays(mask, middle, COARSE, |at, far, _| {
             if far > surface[at] - IN_SKIN {
                 inner[at] = inner[at].min(far);
             }
@@ -1096,8 +1321,8 @@ pub(crate) fn wear(
         && let Some(mask) = crate::viewer::cached(cache, resolver, name)?
     {
         let from_model = to_mat4(&head.nodes[hook].world).inverse();
-        let skin = Shell::skin(head, from_model);
-        let (mask, place) = fit(resolver, (head, &skin), mask)?;
+        let skin = Shell::head(head, from_model, &[SKIN]);
+        let (mask, place) = fit(resolver, (head, from_model, &skin), mask)?;
         let mask_shell = Shell::mask(&mask, place, |_| true);
         let mut sum = FixedHasher.build_hasher();
         mask_shell.sum(&mut sum);
