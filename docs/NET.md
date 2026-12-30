@@ -56,9 +56,11 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   still be stepping this tick on a thread beside the network. What the player
   pressed in a late command is pressed in the next command of the seat, and the
   late command is repeated until one comes in time. So a press counts once, also
-  when the key stays down over several late commands. A press does not count when
-  its command comes more than 250 ms late (`PRESS_US`). Two presses of the same
-  key in one late packet count as one.
+  when the key stays down over several late commands. Packets can change their
+  order, so the host compares a late command with the commands before and after
+  its tick, and not with the newest one. A press does not count when its command
+  comes more than 250 ms late (`PRESS_US`). Two presses of the same key in one
+  late packet count as one.
 - Client lead: slack + loss margin; remote view D = interval + p95 jitter
   + 4 ms behind arriving snapshots. The host measures each command's slack
   when its tick is stepped (a late one's too, negative); the loss margin

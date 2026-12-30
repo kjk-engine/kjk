@@ -2220,7 +2220,8 @@ A character in an open seat can fire a blaster pistol, or one in each hand, whil
 Both seats of the speeder bike are open. The seat must not have guns of its own, because the attack
 key fires those. The attack key first takes the pistol out and then fires it. The key that takes a
 weapon out and puts it away works in the seat too. The bolt goes to the crosshair and has the speed of
-the vehicle on top of its own speed. Feats for blasters work as on foot. Rifles, lightsabers,
+the vehicle on top of its own speed. The shots spread like those of a character who stands on the
+ground, also when the vehicle is fast. Feats for blasters work as on foot. Rifles, lightsabers,
 grenades and Force powers do not work in a seat.
 
 A companion in an open seat fires its pistol at the enemies that it sees. The right arm of a
