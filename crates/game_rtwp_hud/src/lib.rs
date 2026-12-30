@@ -395,7 +395,7 @@ pub(crate) fn step_classic_hud(
     hud_events.wanted = true;
 
     let ui_open = ui.as_deref().is_some_and(|u| u.stack.is_open());
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     let held_by_mod = sample_held_view_inputs(
         mod_keys.as_deref(),
         mod_actions.as_deref(),

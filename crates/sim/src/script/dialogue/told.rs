@@ -24,9 +24,48 @@ pub struct Told {
     pub picked: Option<PickedReply>,
     /// The place stands still while any of its players talks (`Conversations::StopPlace`).
     pub stops_place: bool,
+    /// The dialogues of other cells whose conversations are seen too. Only a view has any.
+    pub elsewhere: Elsewhere,
+}
+
+/// The script libraries of the cells of which a part is seen, in the order in which
+/// [`crate::SeenPeople::with`] got the cells. They are never sent or saved.
+#[derive(Clone, Default)]
+pub struct Elsewhere(pub(crate) Vec<Option<Arc<crate::script::Library>>>);
+
+impl PartialEq for Elsewhere {
+    fn eq(&self, other: &Elsewhere) -> bool {
+        let is_same = |(a, b): (&Option<Arc<_>>, &Option<Arc<_>>)| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(is_same)
+    }
+}
+
+impl std::fmt::Debug for Elsewhere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Elsewhere").field(&self.0.len()).finish()
+    }
 }
 
 impl Told {
+    /// The conversations of the cell itself. A view also has those that are seen behind a doorway.
+    pub fn here(&self) -> impl Iterator<Item = &Conversation> {
+        self.conversations
+            .iter()
+            .filter(|talk| talk.elsewhere().is_none())
+    }
+
+    /// The dialogue of `talk`. That of a conversation in the cell itself is in `level`.
+    pub fn dialogue<'a>(&'a self, talk: &Conversation, level: &'a crate::Level) -> Option<&'a Dlg> {
+        let library = match talk.elsewhere() {
+            Some(cell) => self.elsewhere.0.get(cell)?.as_ref(),
+            None => level.scripts(),
+        };
+        library?.dialogue(&talk.dialog)
+    }
+
     /// The conversation `body` stands in (listener or joined), if any.
     pub fn holding(&self, body: ObjectId) -> Option<&Conversation> {
         self.conversations.iter().find(|c| c.holds(body))

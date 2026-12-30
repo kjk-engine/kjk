@@ -99,8 +99,10 @@ use sim::combat::{Fighter, Sheath};
 use sim::skeleton::Hand;
 use vfs::resolver::Resolver;
 
+use crate::doorways::Twins;
 use crate::hilt_stow::swing::{self, Swing};
 use crate::hilt_stow::{HiltStowShape, HipMount};
+use crate::left_scenes::Away;
 use crate::scene::LiveBlades;
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::viewer_ja::{self, Files};
@@ -2492,6 +2494,8 @@ struct Wield {
     /// It was just put on the belt from the hand: its swing starts by
     /// settling against the leg.
     settle: bool,
+    /// It was hung again in the frame of a step through a doorway (`go_on`).
+    hung_again: bool,
 }
 
 impl Wield {
@@ -2505,6 +2509,16 @@ impl Wield {
             _ => true,
         }
     }
+
+    /// The node that it hangs from as `hung` says, and its place under it.
+    fn place(&self, hung: Hung) -> (Entity, Transform) {
+        match hung {
+            Hung::Belt => self.belt,
+            Hung::Rest => self.rest,
+            Hung::Hand => None,
+        }
+        .unwrap_or((self.hand, self.local))
+    }
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -2514,6 +2528,14 @@ enum Hung {
     Hand,
     Belt,
     Rest,
+}
+
+/// How a character's weapons were drawn in the scene before a step through a
+/// doorway: the slot of the hand out, and for each slot the model's root, its
+/// blades and where it hung.
+pub struct Carried {
+    out: usize,
+    slots: [Option<(Entity, Vec<usize>, Hung)>; 2],
 }
 
 /// What a character's weapons drew last frame.
@@ -2879,6 +2901,7 @@ impl Wielded {
                 hip,
                 swing: None,
                 settle: false,
+                hung_again: false,
             })
         });
         Wielded {
@@ -2980,6 +3003,39 @@ impl Wielded {
         });
         let [right_kept, left_kept] = self.unhung;
         [right.or(right_kept), left.or(left_kept)]
+    }
+
+    /// How it was drawn last, for [`Wielded::go_on`].
+    pub fn carried(&self) -> Carried {
+        Carried {
+            out: self.out,
+            slots: self.slots.each_ref().map(|wield| {
+                let wield = wield.as_ref()?;
+                Some((wield.root, wield.blades.clone(), wield.hung))
+            }),
+        }
+    }
+
+    /// Goes on where `before` was, the same weapons in another scene. So a
+    /// hilt on the belt does not fall onto the leg again. The blades go into
+    /// `twins`.
+    pub fn go_on(&mut self, before: &Carried, twins: &mut Twins, commands: &mut Commands) {
+        self.out = before.out;
+        for (wield, before) in self.slots.iter_mut().zip(&before.slots) {
+            let (Some(wield), Some((root, blades, hung))) = (wield, before) else {
+                continue;
+            };
+            wield.hung = *hung;
+            // `new` hangs it from the hand after this frame's `draw` has looked
+            // where it hangs, so it is hung here again.
+            let (to, local) = wield.place(*hung);
+            hang(commands, wield.root, to, Some(local));
+            wield.hung_again = true;
+            twins.pair([*root], [wield.root]);
+            if blades.len() == wield.blades.len() {
+                twins.pair_blades(blades, &wield.blades);
+            }
+        }
     }
 
     /// The gun in the hand out as last drawn, if it is one with a muzzle:
@@ -3197,6 +3253,7 @@ impl Wielded {
                 (Some((thrown, units)), Some(root)) => {
                     if !wield.away || parent != Some(root) {
                         hang(props.commands, wield.root, root, None);
+                        props.commands.entity(wield.root).try_insert(Away);
                     }
                     wield.away = true;
                     wield.hung = hung;
@@ -3212,12 +3269,7 @@ impl Wielded {
                 _ => {
                     let returned = std::mem::take(&mut wield.away);
                     let changed = hung != wield.hung;
-                    let (to, local) = match hung {
-                        Hung::Belt => wield.belt,
-                        Hung::Rest => wield.rest,
-                        Hung::Hand => None,
-                    }
-                    .unwrap_or((wield.hand, wield.local));
+                    let (to, local) = wield.place(hung);
                     let local = Transform {
                         scale: local.scale * scale,
                         ..local
@@ -3239,6 +3291,9 @@ impl Wielded {
                         let place_local =
                             (hung != Hung::Belt || wield.hip.is_none()).then_some(local);
                         hang(props.commands, wield.root, to, place_local);
+                        if returned {
+                            props.commands.entity(wield.root).try_remove::<Away>();
+                        }
                         if returned
                             && let Some(local) = place_local
                             && let Ok(mut transform) = transforms.get_mut(wield.root)
@@ -3307,6 +3362,7 @@ impl Wielded {
         transforms: &mut Query<&mut Transform>,
         globals: &Query<&GlobalTransform>,
         world_down: Vec3,
+        commands: &mut Commands,
     ) {
         for (slot, wield) in self.slots.iter_mut().enumerate() {
             let Some(wield) = wield else { continue };
@@ -3350,8 +3406,13 @@ impl Wielded {
                     pose
                 }
             };
+            let placed = pose.transform(&shape, hip.rig);
             if let Ok(mut transform) = transforms.get_mut(wield.root) {
-                *transform = pose.transform(&shape, hip.rig);
+                *transform = placed;
+            }
+            // The commands of `go_on` run after this and put it elsewhere.
+            if std::mem::take(&mut wield.hung_again) {
+                commands.entity(wield.root).try_insert(placed);
             }
         }
     }

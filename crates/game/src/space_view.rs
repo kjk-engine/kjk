@@ -195,8 +195,6 @@ struct Painter {
     of: Option<(RenderCell, InGalaxy)>,
     bodies: Bodies,
     job: Option<Mutex<Receiver<Painted>>>,
-    /// The sun that lights the scene.
-    sun: Option<Sun>,
 }
 
 impl Painter {
@@ -235,8 +233,12 @@ impl Plugin for SpaceViewPlugin {
             .add_systems(
                 Update,
                 (
+                    // A scene that is shown from this frame on brings its own lights. They have
+                    // the star as it was when the scene was made.
                     renew
                         .after(crate::charts::follow)
+                        .after(crate::scene::SceneSpawn)
+                        .before(crate::scene::LightsPicked)
                         .run_if(resource_exists::<SceneSwap>)
                         .run_if(resource_exists::<ActiveScenes>),
                     clear.run_if(not(resource_exists::<SceneSwap>)),
@@ -353,30 +355,28 @@ fn renew(
     };
     let mut sun = sun.unwrap_or(NO_SUN);
     sun.at = (turn * Vec3::from_array(sun.at)).to_array();
-    if (painter.sun.as_ref()).is_none_or(|had| is_other_light(had, &sun))
-        && let Some(mut lights) = lights
-    {
-        shine(&mut lights, &sun);
-        painter.sun = Some(sun);
+    if let Some(lights) = lights {
+        shine(lights, &sun);
     }
 }
 
-/// Whether `new` lights the scene in a way that a player sees.
-fn is_other_light(had: &Sun, new: &Sun) -> bool {
-    let way = |sun: &Sun| Vec3::from_array(sun.at).normalize();
-    let is_same = had.colour == new.colour && had.multiplier == new.multiplier;
-    !is_same || way(had).dot(way(new)) < SAME_LIGHT
-}
-
-/// The light of the scene's sun is that of `sun` now.
-fn shine(lights: &mut SceneLights, sun: &Sun) {
+/// The light of the scene's sun is that of `sun` now, unless a player would not see the change.
+pub(crate) fn shine(mut lights: ResMut<SceneLights>, sun: &Sun) {
     let is_sun = |light: &crate::lights::GpuLight| {
         light.kind.x == 0 && light.position_radius.w >= crate::shadows::SUN_RADIUS
     };
-    if let Some(light) = lights.all.iter_mut().find(|light| is_sun(light)) {
-        light.position_radius = (game_to_bevy() * Vec3::from_array(sun.at)).extend(sun.radius);
-        light.color_multiplier = Vec3::from_array(sun.colour).extend(sun.multiplier);
-        // The shader's list is made again.
-        lights.active = None;
+    let Some(place) = lights.all.iter().position(is_sun) else {
+        return;
+    };
+    let at = game_to_bevy() * Vec3::from_array(sun.at);
+    let color = Vec3::from_array(sun.colour).extend(sun.multiplier);
+    let had = &lights.all[place];
+    let had_way = had.position_radius.truncate().normalize_or_zero();
+    if had.color_multiplier == color && had_way.dot(at.normalize_or_zero()) >= SAME_LIGHT {
+        return;
     }
+    let light = &mut lights.all[place];
+    (light.position_radius, light.color_multiplier) = (at.extend(sun.radius), color);
+    // The shader's list is made again.
+    lights.active = None;
 }

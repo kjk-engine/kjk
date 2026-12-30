@@ -93,8 +93,10 @@ use sim::module::ObjectKind;
 use sim::{SimId, Snapshot};
 
 use crate::cast::BodyRoots;
+use crate::doorways::Twins;
 use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
+use crate::left_scenes::TakenAlong;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx;
@@ -754,6 +756,39 @@ pub struct ScriptFx {
 }
 
 impl ScriptFx {
+    /// The effects go on in the scene after a step through a doorway, on the
+    /// bodies that the characters have there. One on somebody who has none yet
+    /// ends.
+    fn go_on(&mut self, along: &TakenAlong<'_>, commands: &mut Commands) {
+        let point = |anchor: &mut Anchor| {
+            if let Anchor::At(at) = anchor {
+                *at = along.by.transform_point3(*at);
+            }
+        };
+        self.asked
+            .iter_mut()
+            .for_each(|asked| point(&mut asked.anchor));
+        self.held
+            .iter_mut()
+            .for_each(|held| point(&mut held.anchor));
+        self.live.retain_mut(|live| {
+            point(&mut live.anchor);
+            if live.hung {
+                return live.spawned.go_on_hung(along, commands);
+            }
+            let twin = |was: Option<Entity>| match was {
+                Some(was) => along.twin(was).map(Some),
+                None => Some(None),
+            };
+            let (Some(follows), Some(aims_at)) = (twin(live.follows), twin(live.aims_at)) else {
+                return false;
+            };
+            (live.follows, live.aims_at) = (follows, aims_at);
+            live.spawned.go_on(along, commands);
+            true
+        });
+    }
+
     /// The glows on characters and objects, for their drawing.
     pub fn glows_mut(&mut self) -> &mut [LiveGlow] {
         &mut self.glows
@@ -1557,6 +1592,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         Query<&Children>,
         Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
+        Option<Res<Twins>>,
     ),
     requested_hooked: (
         ResMut<console::VfxRequests>,
@@ -1596,12 +1632,13 @@ fn spawn_with(
         ResMut<Cues>,
     ),
     (hitboxes, ambience): (Res<crate::cast::Hitboxes>, Res<crate::ambience::Ambience>),
-    (bodies, made, children, placed, globals): (
+    (bodies, made, children, placed, globals, twins): (
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
         Query<&Children>,
         Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
+        Option<Res<Twins>>,
     ),
     (mut requested, mut hooked, origin): (
         ResMut<console::VfxRequests>,
@@ -1612,6 +1649,13 @@ fn spawn_with(
 ) {
     let view = &mut *view;
     let hooked = std::mem::take(&mut hooked.0);
+    if let Some(step) = swap.step_since(view.generation)
+        && let Some((root, cell)) = roots.iter().next().zip(primary.cell())
+    {
+        view.generation = swap.generation;
+        let along = TakenAlong::new(step, (root, cell), twins.as_deref());
+        view.go_on(&along, &mut commands);
+    }
     if swap.generation != view.generation {
         // Their models went with the old scene; their sounds leave the bank.
         view.generation = swap.generation;
@@ -2585,7 +2629,7 @@ fn glow(
     view.screens.retain(|live| now < live.until);
     // The speed powers' widening and blur are not drawn over a
     // conversation.
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     let mine = || {
         view.screens
             .iter()

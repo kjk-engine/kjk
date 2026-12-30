@@ -20,7 +20,7 @@ KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's
 KJK_SHADER_DIR=crates/game_render/src kjk …  # the shaders in that folder read from it instead of the copies built in, and compiled again while kjk runs when a file changes (`game::shader_checks`). The main shader and the rendering hub's shaders are in crates/game_render/src. `src` names this checkout's crates/game/src, which holds the game's own shaders; kjk warns when that folder is named, since it holds none of the hub's
 KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
 KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
-KJK_CAMERA_CSV=cam.csv kjk …          # writes the scene camera every frame to cam.csv, to find snaps and jitters. Columns `t,dt,x,y,z,fx,fy,fz,fov`: the game's seconds, the frame's length in seconds, the camera's place (y up), its forward direction, and `fov`, the vertical field of view in degrees. Under a `roll` each row is one filmed frame, in order. A path that cannot be created is warned about in the log
+KJK_CAMERA_CSV=cam.csv kjk …          # writes the scene camera every frame to cam.csv, to find snaps and jitters. Columns `t,dt,x,y,z,fx,fy,fz,fov,bx,by,bz,scene`: the game's seconds, the frame's length in seconds, the camera's place (y up), its forward direction, `fov`, the vertical field of view in degrees, `bx,by,bz`, the place of the player's own body as it is drawn, and `scene`, the number of the shown scene. It goes up when the player comes into another area or another ship. The places then count from the origin of that one. Under a `roll` each row is one filmed frame, in order. A path that cannot be created is warned about in the log
 KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game_render::fog_grid`)
 KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game_render::fog_beams`)
 KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game_render::sky_haze`)
@@ -484,6 +484,16 @@ frames of each film. `docs/EXPERIMENTS.md` describes them as E12, E13 and E14.
 runs only the films with TAA, and `--keep` keeps the films. The pictures that show
 the most are in `kjk-artifacts/space-pictures`. A film takes 1.5 MB for each frame
 on the disk while it is measured.
+
+`kjk doorway-pictures` takes pictures of doorways through which the player sees
+another cell, without a window. Each picture is taken without the doorway, with
+the door open and with the door shut. The verb fails when a pixel changes that is
+outside of the opening. `--only ships` shows two docked ships from one of them,
+`--only back` shows them from the other one, and `--only area` shows an area of
+KOTOR 2 from a ship. The pictures are in `kjk-artifacts/doorway-pictures`. A build
+with the feature `probes` can also put a doorway into any stage by hand. The
+variable `KJK_DOORWAY` names the two places, and the comment of
+`crates/game_render/src/doorway_view/by_hand.rs` describes its form.
 
 `kjk compare-pictures` tells how far two pictures of one size differ. It
 prints the largest and the mean difference of a colour channel, in steps

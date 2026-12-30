@@ -919,12 +919,48 @@ impl PortalSpec {
     }
 }
 
+/// What tells how the places on the two sides of a portal lie to each other. The numbers are
+/// saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Joint {
+    /// The frames of the two cells do. Both cells are where the portal is.
+    #[default]
+    Frames = 0,
+    /// The portal itself does. One of its cells is at another place in the universe, such as an
+    /// area of the game behind the port of a station. Both boxes are given along the axes of
+    /// the same opening, and its X axis leads out of the cell that the box is in. So two ports
+    /// of a station can lead into the same area.
+    Opening = 1,
+}
+
+impl Joint {
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Frames),
+            1 => Some(Self::Opening),
+            _ => None,
+        }
+    }
+}
+
+/// The way from the axes of an opening, as somebody in one cell sees it, to its axes for
+/// somebody in the other cell. Each of them looks out of the own cell along the X axis.
+pub fn half_turn() -> RigidXform {
+    RigidXform {
+        from: DetQuat::about([0.0, 0.0, 1.0], 1.0, 0.0),
+        ..RigidXform::IDENTITY
+    }
+}
+
 /// A portal in a universe. Its boxes stay as they were given. Where each is now
 /// stands beside them, so a box that moves often is never rounded more than
 /// once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Portal {
     pub spec: PortalSpec,
+    /// How the places on both sides lie to each other ([`Portal::way`]).
+    pub joint: Joint,
     /// The way of the box in `cell_a` and of the one in `cell_b` to where they
     /// rest. A box in the hull of a ship rests in the frame of the ship's
     /// inside, and any other in the frame of its cell as it was at first. These
@@ -949,9 +985,50 @@ impl Portal {
     pub const fn new(spec: PortalSpec) -> Self {
         Self {
             spec,
+            joint: Joint::Frames,
             rest: [RigidXform::IDENTITY; 2],
             moved: [RigidXform::IDENTITY; 2],
         }
+    }
+
+    /// The way from the frame of `cell` to that of the cell on the other side, as somebody goes
+    /// who walks through. It is none for a cell that the portal does not lead out of.
+    ///
+    /// Whatever goes through a portal, looks through it or measures through it has to ask this,
+    /// and not the frames. A cell can be at another place in the universe than its opening.
+    pub fn way(&self, frames: &BTreeMap<CellId, CellFrame>, cell: CellId) -> Option<RigidXform> {
+        let other = self.other_side(cell)?;
+        match self.joint {
+            Joint::Frames => frame_xform(frames, cell, other),
+            Joint::Opening => self.own_way(cell),
+        }
+    }
+
+    /// The same way when the portal itself says it ([`Joint::Opening`]), and nothing when the
+    /// frames do.
+    pub fn own_way(&self, cell: CellId) -> Option<RigidXform> {
+        self.way_through_opening(self.moved, cell)
+    }
+
+    /// The same for a portal that a host told ([`Portal::at_rest`]). The way leads between the
+    /// two frames as they were before their origins ever moved.
+    pub fn own_way_at_rest(&self, cell: CellId) -> Option<RigidXform> {
+        self.way_through_opening(self.rest, cell)
+    }
+
+    fn way_through_opening(&self, [a, b]: [RigidXform; 2], cell: CellId) -> Option<RigidXform> {
+        self.other_side(cell)
+            .filter(|_| self.joint == Joint::Opening)?;
+        let way = a.inverse().then(half_turn())?.then(b)?;
+        Some(match cell == self.spec.cell_a {
+            true => way,
+            false => way.inverse(),
+        })
+    }
+
+    /// The way from the axes in which the portal's box in `cell` was given to those of the cell.
+    pub fn axes(&self, cell: CellId) -> Option<RigidXform> {
+        Some(self.side(cell)?.moved)
     }
 
     /// The portal itself, if its boxes are within [`MAX_ORIGIN_MM`] of the
@@ -1095,6 +1172,7 @@ impl Portal {
     pub fn at_rest(&self, frames: &BTreeMap<CellId, CellFrame>) -> Option<Self> {
         self.is_known(frames).then(|| Self {
             spec: self.spec.clone(),
+            joint: self.joint,
             rest: self.rest,
             moved: [RigidXform::IDENTITY; 2],
         })
@@ -1200,7 +1278,7 @@ impl Portal {
         let side = self.side(cell)?;
         let from = self.side(side.other)?;
         let way = (from.moved)
-            .then(frame_xform(frames, side.other, cell)?)?
+            .then(self.way(frames, side.other)?)?
             .then(side.moved.inverse())?;
         let entry = way.enclose_units([from.min, from.max]);
         let exit = [side.min, side.max];

@@ -118,6 +118,19 @@ impl CameraStyle {
         }
     }
 
+    /// The style that is `part` of the way from this one to `to`, from 0 to 1.
+    pub fn toward(self, to: Self, part: f32) -> Self {
+        let mix = |from: f32, to: f32| from + (to - from) * part;
+        Self {
+            distance_m: mix(self.distance_m, to.distance_m),
+            pitch_deg: mix(self.pitch_deg, to.pitch_deg),
+            height_m: mix(self.height_m, to.height_m),
+            fov_deg: mix(self.fov_deg, to.fov_deg),
+            rotation_deg_per_sec: mix(self.rotation_deg_per_sec, to.rotation_deg_per_sec),
+            speed: mix(self.speed, to.speed),
+        }
+    }
+
     /// Parses one row of `camerastyle.2da`, clamping to safe bounds.
     pub fn from_twoda(table: &fmt_odyssey::twoda::TwoDa, row: usize) -> Option<Self> {
         if row >= table.cells.len() {
@@ -344,6 +357,15 @@ impl CameraRig {
             if changed {
                 self.manual_zoom = false;
             }
+        }
+    }
+
+    /// Changes the style by a little, on the way to that of another area. The distance and the pitch
+    /// that the player chose stay.
+    pub fn blend_style(&mut self, style: CameraStyle) {
+        self.style = style;
+        if !self.manual_zoom {
+            self.target_distance_m = style.distance_m;
         }
     }
 

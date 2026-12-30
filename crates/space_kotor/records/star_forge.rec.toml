@@ -88,12 +88,12 @@ size = 3
 at = [335.0, 0.0, 0.25]
 half = [0.5, 0.8, 1.25]
 
-# The port leads to the place where people come who leave the Ebon Hawk on the first deck. The site
-# has `story_ships` and no `landings`, so the port is shut until the story has the ship there.
+# The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
 [[records]]
 record = "kjk.space:port/star_forge_dock"
 [records.fields]
 station = "kjk.space:station/star_forge"
 hardpoint = "dock"
 site = "kjk.space:site/star_forge_deck_1"
-door = "k_sta_ebon_hawk_transition"
+at = [45.6, 157.9, 36.36]
+facing_deg = 45.0

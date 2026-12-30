@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use asset_odyssey::model::{MeshIr, ModelIr};
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
-use bevy::math::{Quat, Vec2, Vec3};
+use bevy::math::{Affine3A, Quat, Vec2, Vec3};
 use vehicle_api::records::{RoomBox, ShapeAxis, ShapeKind};
 use vehicle_api::{Inside, Piece, PlacedShape};
 
@@ -43,6 +43,20 @@ pub const SHUTTERS: &str = "ship_inside_shutters";
 const SHUTTER: [f32; 3] = [0.3, 0.32, 0.36];
 /// A shutter goes this far around the glass on each side, in metres.
 const SHUTTER_OVER_M: f32 = 0.02;
+/// The name of the model with one half of a door in front of another cell.
+pub const DOOR_LEAF: &str = "ship_door_leaf";
+/// The name of the model with the parts of a ship that are behind its ports.
+const BEHIND_PORTS: &str = "ship_behind_ports";
+/// A side of a wall is behind a port when a corner is more than this behind it, in metres.
+const BEHIND_PORT_M: f32 = 0.001;
+/// Half the thickness of such a door, in metres.
+const DOOR_M: f32 = 0.05;
+/// The edges of the door stick out of it on each side by so much, in metres.
+const DOOR_EDGE_OUT_M: f32 = 0.02;
+/// How wide the edges of the door are, in metres.
+const DOOR_EDGE_M: f32 = 0.07;
+/// The colour of such a door. The doors of the airlocks look like it.
+const DOOR: [f32; 3] = [0.85, 0.5, 0.16];
 /// The colour of the frames around the doorways.
 const FRAME: [f32; 3] = [0.3, 0.31, 0.35];
 
@@ -131,6 +145,27 @@ struct Chart {
 /// The rooms of the ship `name` as a model, with its pictures. Every ship has a lightmap of its
 /// own.
 pub fn model(name: &str, inside: &Inside) -> (ModelIr, BTreeMap<String, TextureIr>) {
+    let ([rooms, _], pictures) = split_at_ports(name, inside, &[]);
+    (rooms, pictures)
+}
+
+/// The same in two models. The second one has each side with a corner behind one of `ports`, such
+/// as the walls of an airlock. A port leads from its opening to the ship, and its first axis goes
+/// out of the ship. Only the second model has to be cut while a player looks through a port into
+/// another ship (`doorway_cut::Walls`). It has no meshes when nothing is behind the ports.
+pub fn split_at_ports(
+    name: &str,
+    inside: &Inside,
+    ports: &[Affine3A],
+) -> ([ModelIr; 2], BTreeMap<String, TextureIr>) {
+    let to_ports: Vec<Affine3A> = ports.iter().map(Affine3A::inverse).collect();
+    let is_behind = |corners: &[Vec3]| {
+        let mut all = to_ports.iter().flat_map(|port| {
+            let corners = corners.iter();
+            corners.map(|corner| port.transform_point3(*corner).x)
+        });
+        all.any(|behind| behind > BEHIND_PORT_M)
+    };
     let faces = faces(inside);
     let light = format!("kjk_ship_light_{name}");
     let lit: Vec<&Face> = (faces.iter())
@@ -138,60 +173,77 @@ pub fn model(name: &str, inside: &Inside) -> (ModelIr, BTreeMap<String, TextureI
         .collect();
     let (charts, height) = charts(&lit);
     let picture = lightmap(inside, &lit, &charts, height);
-    let mut meshes: Vec<MeshIr> = [(Paint::Plates, PLATES), (Paint::Plain, PLAIN)]
-        .into_iter()
-        .map(|(paint, texture)| {
-            let mut mesh = MeshIr {
-                lightmap: Some(light.clone()),
-                ambient: [0.0; 3],
-                // The star shines in through the windows (`exterior_sun`).
-                diffuse: [1.0; 3],
-                shadow: true,
-                ..course::mesh(texture)
-            };
-            for (face, chart) in lit.iter().zip(&charts) {
-                if face.paint == paint {
-                    add(&mut mesh, face, Some((chart, height)));
+    let models = [("ship_inside", false), (BEHIND_PORTS, true)].map(|(name, behind)| {
+        let mut meshes: Vec<MeshIr> = [(Paint::Plates, PLATES), (Paint::Plain, PLAIN)]
+            .into_iter()
+            .map(|(paint, texture)| {
+                let mut mesh = MeshIr {
+                    lightmap: Some(light.clone()),
+                    ambient: [0.0; 3],
+                    // The star shines in through the windows (`exterior_sun`).
+                    diffuse: [1.0; 3],
+                    shadow: true,
+                    ..course::mesh(texture)
+                };
+                for (face, chart) in lit.iter().zip(&charts) {
+                    if face.paint == paint && is_behind(&face.corners) == behind {
+                        add(&mut mesh, face, Some((chart, height)));
+                    }
                 }
+                mesh
+            })
+            .collect();
+        let mut glows: BTreeMap<[u32; 3], MeshIr> = BTreeMap::new();
+        for face in faces.iter().filter(|face| face.paint == Paint::Glow) {
+            if is_behind(&face.corners) != behind {
+                continue;
+            }
+            let mesh = glows.entry(face.color.map(f32::to_bits));
+            let mesh = mesh.or_insert_with(|| MeshIr {
+                self_illum: face.color,
+                ambient: [0.0; 3],
+                diffuse: [0.0; 3],
+                ..course::mesh(PLAIN)
+            });
+            add(mesh, face, None);
+        }
+        meshes.extend(glows.into_values());
+        let windows = inside.windows.iter().filter(|window| {
+            let corners = [window.from, window.to].map(Vec3::from_array);
+            is_behind(&corners) == behind
+        });
+        meshes.extend(windows.map(|window| {
+            let color = window.color.unwrap_or(GLASS);
+            let mut mesh = MeshIr {
+                self_illum: color.map(|part| part * 0.5),
+                ambient: [0.0; 3],
+                diffuse: [0.0; 3],
+                alpha: GLASS_HIDES,
+                ..course::mesh(PLAIN)
+            };
+            for face in of_box(window, Paint::Plain, color) {
+                add(&mut mesh, &face, None);
             }
             mesh
-        })
-        .collect();
-    let mut glows: BTreeMap<[u32; 3], MeshIr> = BTreeMap::new();
-    for face in faces.iter().filter(|face| face.paint == Paint::Glow) {
-        let mesh = glows.entry(face.color.map(f32::to_bits));
-        let mesh = mesh.or_insert_with(|| MeshIr {
-            self_illum: face.color,
-            ambient: [0.0; 3],
-            diffuse: [0.0; 3],
-            ..course::mesh(PLAIN)
-        });
-        add(mesh, face, None);
-    }
-    meshes.extend(glows.into_values());
-    meshes.extend(inside.windows.iter().map(|window| {
-        let color = window.color.unwrap_or(GLASS);
-        let mut mesh = MeshIr {
-            self_illum: color.map(|part| part * 0.5),
-            ambient: [0.0; 3],
-            diffuse: [0.0; 3],
-            alpha: GLASS_HIDES,
-            ..course::mesh(PLAIN)
-        };
-        for face in of_box(window, Paint::Plain, color) {
-            add(&mut mesh, &face, None);
+        }));
+        if behind {
+            meshes.retain(|mesh| !mesh.positions.is_empty());
         }
-        mesh
-    }));
+        course::model_of(name, meshes)
+    });
     let pictures = [
         (PLATES.to_string(), plates()),
         (PLAIN.to_string(), plain()),
         (light, picture),
     ];
-    (
-        course::model_of("ship_inside", meshes),
-        pictures.into_iter().collect(),
-    )
+    (models, pictures.into_iter().collect())
+}
+
+/// The way from the port of a ship at `at` to the ship, in metres.
+pub fn of_port(at: &sim::craft::RigidState) -> Affine3A {
+    let turn = Quat::from_array(at.rot.unit().map(|part| part as f32));
+    let middle = Vec3::from_array(at.pos.metres_f32());
+    Affine3A::from_rotation_translation(turn.normalize(), middle)
 }
 
 /// The shutters of all windows, which are closed while the ship is on the ground.
@@ -213,6 +265,47 @@ pub fn shutters(inside: &Inside) -> ModelIr {
         }
     }
     course::model_of(SHUTTERS, vec![mesh])
+}
+
+/// One half of a sliding door for an opening with half the width and half the height `half`, and
+/// its pictures. The first axis goes through the opening. The door closes at the second
+/// coordinate 0, and the side of the opening is at `half.x`.
+pub fn door_leaf(half: Vec2) -> (ModelIr, BTreeMap<String, TextureIr>) {
+    let part = |[from_y, to_y]: [f32; 2], [from_z, to_z]: [f32; 2], thick: f32| RoomBox {
+        from: [-thick, from_y, from_z],
+        to: [thick, to_y, to_z],
+        color: None,
+    };
+    let edge = DOOR_EDGE_M.min(half.x * 0.5).min(half.y * 0.5);
+    let out = DOOR_M + DOOR_EDGE_OUT_M;
+    let whole = [-half.y, half.y];
+    let edges = [
+        part([0.0, edge], whole, out),
+        part([edge, half.x], [half.y - edge, half.y], out),
+        part([edge, half.x], [-edge * 0.5, edge * 0.5], out),
+        part([edge, half.x], [-half.y, edge - half.y], out),
+    ];
+    let mesh_of = |boxes: &[RoomBox], color: [f32; 3]| {
+        let mut mesh = MeshIr {
+            ambient: color,
+            diffuse: color,
+            shadow: true,
+            ..course::mesh(PLAIN)
+        };
+        let faces = boxes
+            .iter()
+            .flat_map(|part| of_box(part, Paint::Plain, color));
+        for face in faces {
+            add(&mut mesh, &face, None);
+        }
+        mesh
+    };
+    let plate = part([edge, half.x], whole, DOOR_M);
+    let meshes = vec![mesh_of(&[plate], DOOR), mesh_of(&edges, FRAME)];
+    (
+        course::model_of(DOOR_LEAF, meshes),
+        BTreeMap::from([(PLAIN.to_string(), plain())]),
+    )
 }
 
 fn picture(side: [u32; 2], texels: Vec<u8>) -> TextureIr {
@@ -731,7 +824,46 @@ fn lit_rooms() -> Result<String, String> {
     sim::probe::check(is_right && lines.len() == 4, lines.join(". "))
 }
 
+/// Each side of the rooms is in one of the two models. The ones behind a port are in the second
+/// one, and the first one has nothing there.
+#[cfg(feature = "probes")]
+fn split_rooms() -> Result<String, String> {
+    let drive = vehicle_probes::Drive::flying()?;
+    let mut lines = Vec::new();
+    let mut is_right = true;
+    for vehicle in drive.catalog().vehicles() {
+        let Some(inside) = &vehicle.inside else {
+            continue;
+        };
+        let ports: Vec<Affine3A> = vehicle.docks().map(|port| of_port(&port.at)).collect();
+        let (whole, _) = model("probe", inside);
+        let ([front, behind], _) = split_at_ports("probe", inside, &ports);
+        let [whole, front, behind] = [whole, front, behind].map(|one| {
+            let corners = one.meshes.iter().flat_map(|mesh| mesh.positions.clone());
+            corners.map(Vec3::from_array).collect::<Vec<_>>()
+        });
+        let is_behind = |corner: &Vec3| {
+            let mut all = ports.iter();
+            all.any(|port| port.inverse().transform_point3(*corner).x > BEHIND_PORT_M)
+        };
+        is_right &= whole.len() == front.len() + behind.len()
+            && !front.iter().any(is_behind)
+            && behind.is_empty() != behind.iter().any(is_behind);
+        lines.push(format!(
+            "{} has {} ports and {} of {} corners behind them",
+            vehicle.name,
+            ports.len(),
+            behind.len(),
+            whole.len()
+        ));
+    }
+    sim::probe::check(is_right && lines.len() == 4, lines.join(". "))
+}
+
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
-    vec![("the lamps light the rooms of ships", lit_rooms())]
+    vec![
+        ("the lamps light the rooms of ships", lit_rooms()),
+        ("the parts of ships behind their ports", split_rooms()),
+    ]
 }

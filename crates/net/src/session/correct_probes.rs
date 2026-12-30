@@ -7,7 +7,7 @@ use sim::{CellId, EntityState, Level, Portal, RuleBook, Seat, SimId, TickInput, 
 
 use super::doorways::{Doorways, Room};
 use super::rebase::{Job, Live, run};
-use super::spots::{Framed, FramesAhead, Spot};
+use super::spots::{Framed, FramesAhead, Joints, Spot};
 use crate::codec::{CellRebuilt, ClientRing};
 use crate::probes::worked_us;
 
@@ -84,7 +84,7 @@ impl Corrections {
             level: level.clone(),
             doorways: Some(Box::new(Doorways {
                 own: Some(plan.own),
-                ahead: FramesAhead::of(rate, &rings),
+                ahead: FramesAhead::of(rate, &rings, &Joints::default()),
                 rooms: rooms.into(),
                 here: 0,
                 rests_until,

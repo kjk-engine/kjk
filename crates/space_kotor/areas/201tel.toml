@@ -1,0 +1,98 @@
+# The airlock at the port of Citadel Station. It is there only in a world with flights.
+#
+# The middle of its opening is on the floor at [-3.85, 11.6, 13.14], and people come out of it in
+# the direction 180 degrees. The record of the port has the same numbers
+# (`records/citadel_station.rec.toml`). The opening is 1.6 m wide and 2.5 m high, like the
+# dock ports. The hatch closes the airlock while no ship is there. It is 0.95 m or more behind the
+# opening, because the fastest shot flies 0.71 m in one step of the simulation. A shot that
+# goes into the ship must not hit the hatch.
+schema_version = 1
+module = "201tel"
+
+[[panel]]
+name = "kjk.space.airlock-left"
+texture = "tel_hw1"
+position = [-3.395, 10.575, 13.14]
+size = [0.45, 1.15, 2.95]
+yaw = 90.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-right"
+texture = "tel_hw1"
+position = [-3.395, 12.625, 13.14]
+size = [0.45, 1.15, 2.95]
+yaw = 90.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-top"
+texture = "tel_hw1"
+position = [-3.395, 11.6, 15.64]
+size = [1.6, 1.15, 0.45]
+yaw = 90.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-hatch"
+texture = "tel_hcl2"
+position = [-2.86, 11.6, 13.14]
+size = [1.6, 0.08, 2.5]
+yaw = 90.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-trim-left"
+texture = "tel_hw7"
+position = [-3.99, 10.7, 13.14]
+size = [0.2, 0.04, 2.7]
+yaw = 90.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-trim-right"
+texture = "tel_hw7"
+position = [-3.99, 12.5, 13.14]
+size = [0.2, 0.04, 2.7]
+yaw = 90.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-trim-top"
+texture = "tel_hw7"
+position = [-3.99, 11.6, 15.64]
+size = [1.6, 0.04, 0.2]
+yaw = 90.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-lamp"
+texture = "tel_stl3"
+position = [-4.0, 11.6, 15.88]
+size = [1.0, 0.06, 0.14]
+yaw = 90.0
+scale = 1.0
+tile = 0.5
+offset = [0.0, 0.0]
+solid = false

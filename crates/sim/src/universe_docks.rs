@@ -56,6 +56,7 @@ impl Universe {
             let mut all = joined.iter();
             all.any(|(_, pair)| pair.craft == held && pair.is_shut)
         };
+        self.tell_of_shut_ports(&gates, &insides);
         let gate_doors = self.gate_doors(&gates, &insides, is_shut);
         if insides.len() < 2 && had_none && gate_doors.is_empty() {
             return;

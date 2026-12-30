@@ -13,6 +13,7 @@ pub mod atmosphere;
 pub mod bake_swap;
 mod blade_debug;
 pub mod cell_streamer;
+pub mod doorway_view;
 pub mod effects_quality;
 mod entity_cull;
 pub mod extract_gates;

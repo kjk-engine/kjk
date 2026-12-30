@@ -52,6 +52,7 @@ use sim::{
     SimWorld, Snapshot, StepReason, TickInput, TickRate, buttons, step,
 };
 
+use crate::doorways::Step;
 use crate::lifecycle::{HintAsk, Installer, Prepared};
 use crate::pad::Actions;
 use crate::play::BodyScene;
@@ -416,6 +417,18 @@ impl OwnView {
     pub fn forget_contacts(&mut self, epoch: u16) {
         self.contacts.take_if(|contacts| contacts.epoch != epoch);
     }
+
+    /// Where the feet of the body of `seat` are drawn (metres). The client works this out ahead of
+    /// the host. The place in the host's snapshots is a moment older.
+    pub fn drawn_feet(&self, seat: Seat) -> Option<Vec3> {
+        let feet = |snapshot: &Snapshot| {
+            let at = crate::script_fx::feet(snapshot, snapshot.body(seat)?.id)?;
+            Some(at + Vec3::from_array(self.correction) * collision::UNIT)
+        };
+        let now = feet(self.presented.current())?;
+        let before = feet(self.presented.previous()).unwrap_or(now);
+        Some(before.lerp(now, self.presented.alpha()))
+    }
 }
 
 pub struct SimHostPlugin(Mutex<Option<SimSetup>>);
@@ -646,9 +659,18 @@ pub struct SceneSwap {
     /// Module archive resolver already opened off-thread by `Installer::prepare`,
     /// handed straight to `dialogue_view` to avoid main-thread archive opens.
     pub resolver: Option<Arc<vfs::resolver::Resolver>>,
+    /// The step through a doorway that led to this scene (`doorways`).
+    pub step: Option<Step>,
 }
 
 impl SceneSwap {
+    /// The step through a doorway that led from the scene with this `generation`
+    /// to the shown one. A view that drew that scene goes on, and moves what it
+    /// keeps along `Step::way`. Without a step it starts over.
+    pub fn step_since(&self, generation: u32) -> Option<Step> {
+        self.step.filter(|step| step.before == generation)
+    }
+
     /// Seamlessly updates `level` and bumps `cell_rev` without incrementing `generation`.
     pub fn promote_primary_cell(&mut self, level: Level) {
         self.level = level;
@@ -1548,6 +1570,8 @@ impl Plugin for SimHostPlugin {
                             crate::net_join::advance,
                             crate::net_cells::follow_origin,
                             crate::net_cells::follow,
+                            crate::behind::bring
+                                .run_if(resource_exists::<crate::behind::Expected>),
                             crate::campaign_view::systems(),
                             crate::own_character::choose,
                             crate::net_join::leave_ended,
@@ -1844,6 +1868,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             level: world.level().clone(),
             scene: false,
             resolver,
+            step: None,
         });
         app.init_resource::<crate::presented_universe::PresentedUniverse>();
         app.init_resource::<crate::presented_universe::ActiveLevels>();
@@ -4593,6 +4618,7 @@ fn advance(
                     level: authority.world.level().clone(),
                     scene,
                     resolver: prepared.resolver,
+                    step: None,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());
@@ -4900,8 +4926,11 @@ fn advance(
     if is_steer_protected && let Some(steer) = mod_look_steer.as_deref_mut() {
         steer.0 = None;
     }
+    // The camera of a combat mode still has its place on the frame in which the player sits down.
+    // The view belongs to the vehicle from then on.
     let rig_yaw = (!autopilot_active
         && !is_steer_protected
+        && !crate::vehicle_use::sits(input.vehicle())
         && matches!(authority.driver, Driver::Player(None)))
     .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
     .flatten();

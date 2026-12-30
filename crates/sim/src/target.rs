@@ -493,23 +493,16 @@ pub fn in_sight_near_with_rules(
 /// player with its feet at `user`: the line to its middle or its top
 /// (`in_sight_near`, Peragus' consoles), or the line a use looks along
 /// (`seen_at_action_point`).
-fn seen(
-    level: &Level,
-    states: Option<&[u8]>,
-    from: Vec3,
-    user: Vec3,
-    candidate: &Candidate,
-) -> bool {
-    body_seen(level, states, from, candidate)
-        || seen_at_action_point(level, states, from, user, candidate)
+fn seen(sight: &Sight<'_>, from: Vec3, user: Vec3, candidate: &Candidate) -> bool {
+    body_seen(sight, from, candidate) || seen_at_action_point(sight, from, user, candidate)
 }
 
 /// Whether the line from `from` (metres) to `candidate`'s middle or its top
 /// is clear (`in_sight_near`).
-fn body_seen(level: &Level, states: Option<&[u8]>, from: Vec3, candidate: &Candidate) -> bool {
+fn body_seen(sight: &Sight<'_>, from: Vec3, candidate: &Candidate) -> bool {
     [0.5, 1.0]
         .into_iter()
-        .any(|share| in_sight_near(level, states, from, candidate.up(share), candidate.index))
+        .any(|share| sight.sees(from, candidate.up(share), candidate.index))
 }
 
 /// Whether the line from `from` to where a use by a player with its feet at
@@ -519,16 +512,10 @@ fn body_seen(level: &Level, states: Option<&[u8]>, from: Vec3, candidate: &Candi
 /// force cage round Lonna Vash's body on Korriban, which a player could
 /// search only by jumping over the cage. One with its action point behind
 /// a wall stays hidden.
-fn seen_at_action_point(
-    level: &Level,
-    states: Option<&[u8]>,
-    from: Vec3,
-    user: Vec3,
-    candidate: &Candidate,
-) -> bool {
+fn seen_at_action_point(sight: &Sight<'_>, from: Vec3, user: Vec3, candidate: &Candidate) -> bool {
     candidate
         .action_sight(user)
-        .is_some_and(|to| in_sight_near(level, states, from, to, candidate.index))
+        .is_some_and(|to| sight.sees(from, to, candidate.index))
 }
 
 /// Where along `look` (metres from its start) it enters `candidate`'s
@@ -564,6 +551,36 @@ fn enters(look: &Look, candidate: &Candidate) -> Option<f32> {
         .find(|&t| t >= 0.0 && inside_z(t))
 }
 
+/// What the player can see: the level with its doors as `states` has them, and whoever is seen
+/// through a doorway into another cell.
+///
+/// `elsewhere` answers for a line from one place to another (metres) that ends at the object with
+/// this number, when one of its ends is in another cell. It says whether the line gets there, and
+/// `None` for a line that stays in this level.
+#[derive(Clone, Copy)]
+pub struct Sight<'a> {
+    pub level: &'a Level,
+    pub states: Option<&'a [u8]>,
+    pub elsewhere: &'a dyn Fn(Vec3, Vec3, u32) -> Option<bool>,
+}
+
+impl<'a> Sight<'a> {
+    /// In this level alone.
+    pub fn here(level: &'a Level, states: Option<&'a [u8]>) -> Self {
+        Sight {
+            level,
+            states,
+            elsewhere: &|_, _, _| None,
+        }
+    }
+
+    /// `in_sight_near`, also from one cell into another.
+    pub fn sees(&self, from: Vec3, to: Vec3, index: u32) -> bool {
+        (self.elsewhere)(from, to, index)
+            .unwrap_or_else(|| in_sight_near(self.level, self.states, from, to, index))
+    }
+}
+
 /// The object `look` picks among `candidates` (see the module
 /// documentation), by its number.
 pub fn pick(
@@ -573,6 +590,17 @@ pub fn pick(
     looker: &Looker,
     candidates: &[Candidate],
 ) -> Option<u32> {
+    pick_in_sight(&Sight::here(level, states), look, looker, candidates)
+}
+
+/// `pick` with whoever is seen through a doorway.
+pub fn pick_in_sight(
+    sight: &Sight<'_>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Option<u32> {
+    let (level, states) = (sight.level, sight.states);
     // Clear of the player's body where it must be (`Candidate::ahead`).
     let clear = |candidate: &&Candidate| {
         let (dx, dy) = (
@@ -594,8 +622,13 @@ pub fn pick(
     // The ray as it meets objects (a placeable is picked by its own body),
     // and as far as the player sees along it, past every placeable.
     let trace = ray(states);
-    let sight = level.sight_states(states, None);
-    let solid = ray(sight.as_deref().or(states)).fraction * length;
+    let past = level.sight_states(states, None);
+    let solid = ray(past.as_deref().or(states)).fraction * length;
+    // Whether the ray gets as far as `t` to a candidate in another cell, or from one.
+    let elsewhere = |t: f32, index: u32| {
+        let at = math::mad(look.from, t, look.forward);
+        (sight.elsewhere)(look.from, at, index).map(|reaches| reaches && t <= length)
+    };
     // The nearest of all hits along the ray wins, as in KOTOR: a creature
     // before a placeable's drawn mesh is picked, one behind it is not.
     let hit = candidates
@@ -608,15 +641,17 @@ pub fn pick(
                 // A volume poking through a wall is not hit through it, but
                 // one used from an action point in sight is.
                 let volume = enters(look, candidate).filter(|t| {
-                    (*t <= solid && body_seen(level, states, look.from, candidate))
-                        || seen_at_action_point(level, states, look.from, looker.feet, candidate)
+                    elsewhere(*t, candidate.index).unwrap_or_else(|| {
+                        (*t <= solid && body_seen(sight, look.from, candidate))
+                            || seen_at_action_point(sight, look.from, looker.feet, candidate)
+                    })
                 });
                 // A drawn mesh is hit where the ray meets it before a wall.
                 let drawn = candidate
                     .drawn
                     .as_ref()
                     .and_then(|drawn| drawn.entered(look))
-                    .filter(|t| *t <= solid.fmin(length));
+                    .filter(|t| elsewhere(*t, candidate.index).unwrap_or(*t <= solid.fmin(length)));
                 volume.into_iter().chain(drawn).reduce(fmin)?
             };
             Some((at, candidate.index))
@@ -633,7 +668,7 @@ pub fn pick(
         .filter_map(|candidate| {
             let to = math::sub(candidate.middle(), look.from);
             let cos = math::dot(to, look.forward) / math::length(to).fmax(1e-6);
-            (cos >= cone && seen(level, states, look.from, looker.feet, candidate))
+            (cos >= cone && seen(sight, look.from, looker.feet, candidate))
                 .then_some((cos, candidate.index))
         })
         .max_by(|a, b| a.0.total_cmp(&b.0));
@@ -646,7 +681,7 @@ pub fn pick(
     candidates
         .iter()
         .filter(clear)
-        .filter(|candidate| seen(level, states, eyes, looker.feet, candidate))
+        .filter(|candidate| seen(sight, eyes, looker.feet, candidate))
         .filter_map(|candidate| {
             crate::containers::ahead(looker.feet, looker.facing, candidate.feet)
                 .map(|distance| (distance, candidate.index))
@@ -671,7 +706,7 @@ pub fn stepping(
     looker: &Looker,
     candidates: &[Candidate],
 ) -> Vec<(f32, u32)> {
-    stepping_placed(level, states, look, looker, candidates)
+    stepping_in_sight(&Sight::here(level, states), look, looker, candidates)
 }
 
 /// The objects of `stepping`'s list, by their numbers, in its order.
@@ -689,11 +724,9 @@ pub fn nearest_step(placed: &[(f32, u32)]) -> Option<u32> {
         .map(|(_, index)| *index)
 }
 
-/// `stepping`'s objects in its order, each with its bearing from the way
-/// the view faces (degrees across the floor, to the right above 0).
-fn stepping_placed(
-    level: &Level,
-    states: Option<&[u8]>,
+/// `stepping` with whoever is seen through a doorway.
+pub fn stepping_in_sight(
+    sight: &Sight<'_>,
     look: &Look,
     looker: &Looker,
     candidates: &[Candidate],
@@ -708,7 +741,7 @@ fn stepping_placed(
     let mut placed: Vec<(f32, u32)> = candidates
         .iter()
         .filter(|candidate| candidate.flat_distance(looker.feet) <= RANGE)
-        .filter(|candidate| seen(level, states, eyes, looker.feet, candidate))
+        .filter(|candidate| seen(sight, eyes, looker.feet, candidate))
         .map(|candidate| {
             let to = math::sub(candidate.middle(), looker.feet);
             let along = to[0] * ahead[0] + to[1] * ahead[1];

@@ -46,6 +46,8 @@ use console::{DumpDue, DumpFacts};
 use sim::module::ObjectKind;
 use sim::target::Candidate;
 
+use kjk_game::doorway_walls::{Seeing, Sights};
+use kjk_game::doorways::Step;
 use kjk_game::hud_api::{
     ActionLockState, Actions, Aim, CameraSteered, Hands, KeyAction as Action, LookTurn,
     MovieShowing as Showing, Orbit, OwnSeat, PadSampled, Picked, PresentedDoors, PresentedSnapshot,
@@ -268,6 +270,19 @@ impl LockOn {
     /// have found it still an enemy (`LockOn::point` is set only then).
     pub(crate) fn object(&self) -> Option<u32> {
         self.point.and(self.locked).map(|locked| locked.object)
+    }
+
+    /// The character went through a doorway. The lock stays on the same enemy, and the camera keeps
+    /// its angle in the world.
+    fn move_along(&mut self, step: &Step) {
+        let turn = kjk_game::cast::yaw_of(step.way);
+        let turned = |yaw: f32| sim::combat::mind::turn(yaw + turn, 0.0);
+        self.aim = self.aim.map(|aim| Vec2::new(aim.x, turned(aim.y)));
+        self.camera_yaw = self.camera_yaw.map(turned);
+        if let Some((from, ..)) = &mut self.camera_turn {
+            *from = turned(*from);
+        }
+        self.point = self.point.map(|at| step.way.apply_metres(at));
     }
 
     fn release(&mut self) {
@@ -578,15 +593,14 @@ fn lift(distance_m: f32) -> f32 {
 /// `object` itself (`sim::target::in_sight_near`). Both are tried, so the
 /// camera pushed against a wall does not lose an enemy the player sees.
 fn in_sight(
-    level: &sim::Level,
-    states: Option<&[u8]>,
+    seeing: &Seeing<'_>,
     (camera, eyes): ([f32; 3], [f32; 3]),
     at: [f32; 3],
     object: u32,
 ) -> bool {
     [camera, eyes]
         .into_iter()
-        .any(|from| sim::target::in_sight_near(level, states, from, at, object))
+        .any(|from| seeing.sees(from, at, object))
 }
 
 /// The input lock-on reads.
@@ -608,6 +622,7 @@ pub(crate) struct LockWorld<'w, 's> {
     swap: Option<Res<'w, SceneSwap>>,
     doors: Option<Res<'w, PresentedDoors>>,
     origin: Option<Res<'w, RenderOrigin>>,
+    sights: Sights<'w>,
     cameras: Query<'w, 's, (&'static GlobalTransform, &'static Camera), SceneCamera>,
 }
 
@@ -690,6 +705,10 @@ fn steer_inner(
         lock.release();
         return;
     };
+    if let Some(step) = lock.generation.and_then(|shown| swap.step_since(shown)) {
+        lock.generation = Some(swap.generation);
+        lock.move_along(&step);
+    }
     if lock.generation != Some(swap.generation) {
         lock.generation = Some(swap.generation);
         lock.release();
@@ -741,15 +760,9 @@ fn steer_inner(
     let foes = foes(level, snapshot, me.id);
     let points = all_points(&foes);
     let away = |at: [f32; 3]| sim::math::length(sim::math::sub(at, feet));
-    let sight = |point: &Point| {
-        in_sight(
-            level,
-            states.as_deref(),
-            (eye.from.to_array(), eyes),
-            point.at,
-            point.object,
-        )
-    };
+    let seeing = (world.sights).of(snapshot, (level, states.as_deref()), eyes);
+    let sight =
+        |point: &Point| in_sight(&seeing, (eye.from.to_array(), eyes), point.at, point.object);
     if toggled && !gun && !lock.on() {
         let seen: Vec<(Point, f32, f32)> = points
             .iter()

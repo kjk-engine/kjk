@@ -11,6 +11,7 @@ use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::{SystemParam, SystemParamItem};
 use bevy::prelude::*;
 
+use crate::active_scenes::RenderCell;
 use crate::heat_haze::HeatHazeMaterial;
 use crate::lights::AreaLight;
 use crate::model_fx::{Chunk, FxLooks, ModelFx, Spray};
@@ -51,6 +52,9 @@ pub struct Batch {
     /// entities receive no `CellMember`, so world cell hiding and teardown
     /// never touch them.
     pub standalone: bool,
+    /// The hidden cell for whose scene they are spawned. They are for the scene
+    /// that is shown when there is none.
+    pub hidden: Option<RenderCell>,
 }
 
 /// Spawns models: their meshes, materials and images made, their entities

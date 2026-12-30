@@ -57,11 +57,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use sim::{
-    CellId, Command, EntityState, Level, Parts, Presented, RigidXform, Seat, SimId, SimWorld,
-    Snapshot, SnapshotHash, TickInput, TickRate,
+    CellId, Command, EntityState, Level, Opening, Parts, Presented, RigidXform, Seat, SimId,
+    SimWorld, Snapshot, SnapshotHash, TickInput, TickRate,
 };
 
 pub mod cells;
+mod openings;
 pub(super) mod pictures;
 
 use self::cells::{CellAudit, CellSet, MAX_TICK};
@@ -232,7 +233,7 @@ pub struct Kept {
 
 /// What happened, for the caller.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
     /// The host accepted the connection.
     Accepted {
@@ -527,6 +528,11 @@ pub struct Frame<'a> {
     /// The other cells at remote time, in a session with several active cells.
     /// `remote` and these together have each entity once.
     pub cells: &'a [CellPicture],
+    /// The open doorways out of `cell` at remote time, by rising number of their portals. The
+    /// player looks through them into the other cells.
+    pub doorways: &'a [Opening],
+    /// The same for the doorways that are shut. The player does not look through them.
+    pub shut_doorways: &'a [Opening],
     /// Added to this seat's avatar and the camera as drawn (units).
     pub correction: [f32; 3],
     /// Ticks this frame made commands for (stepped beside it).
@@ -2782,11 +2788,14 @@ impl Session {
     /// What a frame shows that made commands for `stepped` ticks.
     fn shown(&self, stepped: u64) -> Option<Frame<'_>> {
         let play = self.play.as_ref()?;
+        let [doorways, shut_doorways] = self.openings();
         Some(Frame {
             predicted: &play.predicted,
             remote: &play.remote,
             cell: self.view().cell,
             cells: self.other_pictures(),
+            doorways,
+            shut_doorways,
             correction: play.correction,
             stepped,
         })

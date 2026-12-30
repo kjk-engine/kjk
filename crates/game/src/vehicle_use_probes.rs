@@ -866,6 +866,7 @@ fn generated_goals() -> Result<String, String> {
         level,
         scene: true,
         resolver: None,
+        step: None,
     });
     let jumps = |world: &World| {
         let level = &world.resource::<SceneSwap>().level;
@@ -930,6 +931,7 @@ fn stars_of_a_room() -> Result<String, String> {
         level,
         scene: true,
         resolver: None,
+        step: None,
     });
     let mut systems = |has_ship: bool| {
         if !has_ship {

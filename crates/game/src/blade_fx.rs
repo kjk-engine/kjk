@@ -350,6 +350,16 @@ fn sound(
     let kotor = kotor.as_deref();
     let seat = seat.map_or(Seat(0), |seat| seat.0);
     let blades = &mut *blades;
+    if let Some(step) = swap.step_since(blades.generation) {
+        blades.generation = swap.generation;
+        let moved = |at: Vec3| Vec3::from_array(step.way.apply_units(at.to_array()));
+        for wall in blades.walls.values_mut() {
+            wall.met = wall.met.map(moved);
+        }
+        if let Some((at, ..)) = &mut blades.flash {
+            *at = moved(*at);
+        }
+    }
     if swap.generation != blades.generation {
         blades.generation = swap.generation;
         blades.seen.clear();

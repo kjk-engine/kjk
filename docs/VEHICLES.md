@@ -665,7 +665,7 @@ These rules apply to such a ship.
 | `open` | With `true`, the character sits in the open. Bolts, shots and characters outside of the vehicle can hit the character there, and the character can use a pistol. Without this field the seat is closed. See "Pistols from open seats". |
 | `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
 | `camera` | Where the camera is. It is `chase`, `chase_low`, `turret`, `cockpit`, `orbit` or `rail`. See "The cameras of a seat". |
-| `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
+| `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. In a pod the player looks through the port from there. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
 | `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. A mod or a script can choose another gunner for one vehicle (`set_craft_gunner`, `SetVehicleGunner`). |
 | `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. This crew member repairs nothing while the vehicle is out of action. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
 | `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
@@ -1305,8 +1305,14 @@ A port of a station can also lead straight into an area of the game. [`STAR-SYST
 "Ports that lead into an area", describes this. Whoever leaves an escape pod or a boarding pod at
 such a port stands in the area, and gets back into the pod from there with the key for seats.
 
-While two ships are docked, people walk through the doorway between their insides. A mod can shut
-this doorway. Its record names one of its components in the field `shut_by` of the port.
+While two ships are docked, people walk through the doorway between their insides. The player sees
+the rooms and the people of the other ship through it, hears the people, and can aim at them. A door
+of two halves is in the opening until those rooms can be drawn. The camera, the animations and the
+sounds go on when the player's character walks through ([`NET.md`](NET.md), "People behind a
+doorway").
+
+A mod can shut this doorway. Its record names one of its components in the field `shut_by` of the
+port.
 
 ```toml
 schema = 1
@@ -1387,7 +1393,29 @@ aboard the other one. That is also so for players of one session, who are friend
 other time. It ends when the ships part. Somebody who comes aboard later stands to the
 others as the factions do.
 
-A pod has no inside. Who gets up from a seat in it comes out behind the port of the other
+A pod has no inside. While it is at a port of a ship with rooms, or at a port of a station that
+leads into an area, the player in its seat looks through the port. The camera is at the eyes of
+the character then, and the view turns to the port once. It stops turning when the player turns the
+view by more than 5 degrees. The player sees the rooms and the people in them as through the doorway
+between two ships. Nobody sees the player from there, because the people in the rooms see no
+opening. When a mod has shut the port, the seat keeps its usual camera. Another camera that the
+console asked for stays too. The code is in `crates/game/src/hatches.rs`.
+
+The game draws a small cabin around the player in this time, and not the model of the pod. The cabin is
+as large as the first box in `hull`. It has a lamp, and it has a hole of the size of the first dock
+port (`VehicleDef::cabin`). A pod of a mod gets one without any new field. The port has to be on a side
+of this box, and the box must not be turned.
+
+A ship and a station have their rooms only in open space (`STAR-SYSTEMS.md`). A pod that docks beside
+the landing pad of the stage `space` therefore keeps its usual camera. To see the view in the game,
+start the game with this command. The pod is then in open space, and the waystation is about 15 km
+away. The key for docking (`H`) brings the pod to a port of the station when it is in front of it.
+
+```
+kjk play --stage space --cmds "wait 3s; vehicle boarding_pod; wait 1s; seat pilot; wait 2s; voyage launch"
+```
+
+Who gets up from a seat in a pod comes out behind the port of the other
 ship, when that ship has an inside. From there the way back is to take a seat of the pod.
 The use key does that while the character is within `vehicles.seats.reach_m` of the port, and the
 screen names the key there.
@@ -1598,8 +1626,10 @@ There are two ways to connect the ramp to the inside.
 - The inside of the ship has the ramp in it. People then walk down on the ramp and step onto
   the ground without a jump. They also see and fight through the doorway.
 - The inside has a door at another place. The field `door_at` is then the middle of this
-  door. Whoever walks through the door comes out at the foot of the ramp and looks the same
-  way as before. Nobody sees or shoots through such a door.
+  door. People see the ground at the foot of the ramp through the door, and they see the inside
+  of the ship from the foot of the ramp. Whoever walks through the door comes out at the foot of
+  the ramp. They walk and look on in the direction in which they saw the ground through the
+  door. Shots and blows do not go through such a door.
 
 ```toml
 [fields.hardpoints.ramp]
@@ -1611,7 +1641,8 @@ door_at = [3.0, 3.0, 0.25]
 ```
 
 When the inside is an area of the game, the record names the door in `inside.area.doors`, and
-`door_at` is not used.
+`door_at` is not used. Such a door can look into another direction than the ramp. The door of the
+Ebon Hawk is turned by 90 degrees against its ramp, for example.
 
 When something stands at the foot of the ramp, a character comes out beside it. A character
 for whom there is no room stays where it is.
@@ -2343,6 +2374,8 @@ run into (`world/craft_around.rs`). It also has the doorways between docked ship
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
 `crates/vehicle_api/src/inside.rs` makes the boxes of the rooms from the record.
 `crates/game/src/ship_rooms.rs` makes the model of the rooms and works out the light of the lamps.
+It also makes the door in front of the rooms of another ship. `crates/game_render/src/doorway_view.rs`
+draws what is behind a dock port, and `crates/game/src/doorway_cut.rs` works out which points are seen there.
 `crates/game/src/exterior_sun.rs` tells the main shader the windows, the walls and the furniture that
 the light of the star meets, and `odyssey_exterior_sun.wesl` works out the light of each point from
 them. The groups `light in rooms` and `sunlight in rooms` of `kjk sim probes` check both.

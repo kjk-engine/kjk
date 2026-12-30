@@ -935,6 +935,12 @@ fn show(
         return;
     };
     let snapshot = authority_or_presented(authority.as_deref(), &presented);
+    if logged_pick
+        .generation
+        .is_some_and(|shown| swap.step_since(shown).is_some())
+    {
+        logged_pick.generation = Some(swap.generation);
+    }
     if logged_pick.generation != Some(swap.generation) {
         logged_pick.generation = Some(swap.generation);
         logged_pick.seq = snapshot.talk.picked.as_ref().map_or(0, |picked| picked.seq);

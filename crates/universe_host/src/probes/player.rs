@@ -122,6 +122,8 @@ pub struct Player {
     pub corrections: Corrections,
     /// The player flies a craft with its view, and its character stands.
     pub flies: bool,
+    /// The keys and the mouse of the player, if a check steers the character itself.
+    pub steers: Option<Command>,
     /// What the client had after each frame, if a session needs it.
     pub log: Option<Vec<Frame>>,
     pub levels: BTreeMap<CellId, Level>,
@@ -167,6 +169,7 @@ impl Player {
             drawn: Drawn::default(),
             corrections: Corrections::default(),
             flies: false,
+            steers: None,
             log: None,
             levels,
             known: Vec::new(),
@@ -220,7 +223,9 @@ impl Player {
             // A grab turns the character's view, and the game's camera follows.
             let body = self.client.predicted().zip(seat);
             let body = body.and_then(|(world, seat)| world.body(seat)?.player.as_ref());
-            if let Some(body) = body.filter(|_| !self.flies) {
+            if let Some(steers) = self.steers {
+                command = steers;
+            } else if let Some(body) = body.filter(|_| !self.flies) {
                 let offset = body.view_offset.into_iter();
                 for (angle, offset) in command.angles.iter_mut().zip(offset) {
                     *angle = angle.wrapping_sub(offset);
@@ -236,6 +241,7 @@ impl Player {
             self.busy_us += worked_us() - begun;
             if let Some((frame, seat)) = frame.zip(seat) {
                 self.drawn.look(&frame, past);
+                self.drawn.look_at_doorways(&frame);
                 self.drawn.look_at_own(&frame, past, seat);
                 self.corrections.look(&mut self.client, past);
                 let host = self.client.authority().map(|newest| newest.tick);

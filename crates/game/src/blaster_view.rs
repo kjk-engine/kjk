@@ -37,6 +37,7 @@ use sim::minigame::Anim;
 use crate::cast::Guns;
 use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
+use crate::left_scenes::TakenAlong;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::{GpuLight, LIGHT_COMBAT, fight_kind};
@@ -294,6 +295,31 @@ pub struct BlasterView {
     shown: [usize; 3],
 }
 
+impl BlasterView {
+    /// The shots and flashes go on in the scene after a step through a doorway.
+    fn go_on(&mut self, along: &TakenAlong<'_>, commands: &mut Commands) {
+        for pooled in self.pools.values_mut().flatten() {
+            pooled.spawned.go_on(along, commands);
+        }
+        let point = |at: &mut Vec3| *at = along.by.transform_point3(*at);
+        for live in &mut self.live {
+            match &mut live.kind {
+                LiveKind::Flash { at, way, .. } => {
+                    point(at);
+                    *way = along.by.transform_vector3(*way);
+                }
+                LiveKind::Tracer { from, to } => {
+                    point(from);
+                    point(to);
+                }
+            }
+        }
+        for pulse in &mut self.pulses {
+            point(&mut pulse.at);
+        }
+    }
+}
+
 /// A session's blaster fire, its models read from `installer`.
 pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     world.insert_resource(BlasterView {
@@ -471,6 +497,12 @@ fn spawn_with(
     mut commands: Commands,
 ) {
     let view = &mut *view;
+    if let Some(step) = swap.step_since(view.generation)
+        && let Some((root, cell)) = roots.iter().next().zip(primary.cell())
+    {
+        view.generation = swap.generation;
+        view.go_on(&TakenAlong::new(step, (root, cell), None), &mut commands);
+    }
     if swap.generation != view.generation {
         // Their copies went with the old scene.
         view.generation = swap.generation;

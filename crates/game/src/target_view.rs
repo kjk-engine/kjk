@@ -1982,6 +1982,7 @@ fn target(
         Option<Res<crate::shots::OwnFire>>,
         Option<Res<crate::sim_host::OwnView>>,
     ),
+    sights: crate::doorway_walls::Sights,
     mut ui: ResMut<Ui>,
     (mut wheel, actions, picking, power_wheel, pad_map): (
         MessageReader<MouseWheel>,
@@ -2187,6 +2188,14 @@ fn target(
         facing: [yaw.cos(), yaw.sin()],
     };
     let states = doors.of(&presented.0, swap);
+    let head = [feet[0], feet[1], feet[2] + sim::target::EYES];
+    let seeing = sights.of(snapshot, (level, states.as_deref()), head);
+    let elsewhere = |from, to, index| seeing.elsewhere(from, to, index);
+    let sight = sim::target::Sight {
+        level,
+        states: states.as_deref(),
+        elsewhere: &elsewhere,
+    };
     // A click on the selected object in the Classic mode.
     let mut default_action = false;
     let picked = match pinned.0.as_deref() {
@@ -2224,15 +2233,9 @@ fn target(
             // visible to hover/click while enemies behind closed doors or walls
             // remain blocked.
             let cand_visible = |candidate: &sim::target::Candidate| {
-                [0.5, 1.0].into_iter().any(|share| {
-                    sim::target::in_sight_near(
-                        level,
-                        states.as_deref(),
-                        eye,
-                        candidate.up(share),
-                        candidate.index,
-                    )
-                })
+                [0.5, 1.0]
+                    .into_iter()
+                    .any(|share| seeing.sees(eye, candidate.up(share), candidate.index))
             };
             let dist_of = |candidate: &sim::target::Candidate| {
                 sim::math::length(sim::math::sub(candidate.feet, feet))
@@ -2389,15 +2392,8 @@ fn target(
             let visible = |id: u32| match candidate_by_sim_id(id) {
                 Some((_, candidate)) => cand_visible(candidate),
                 None => snapshot.get(sim::SimId(id)).is_some_and(|entity| {
-                    sim::target::number(entity).is_some_and(|index| {
-                        sim::target::in_sight_near(
-                            level,
-                            states.as_deref(),
-                            eye,
-                            entity.position,
-                            index,
-                        )
-                    })
+                    sim::target::number(entity)
+                        .is_some_and(|index| seeing.sees(eye, entity.position, index))
                 }),
             };
             let chosen = session::view_rig::classic_select(
@@ -2421,7 +2417,7 @@ fn target(
         }
         None => {
             let weighed = sim::target::weighed(&candidates, &looker);
-            sim::target::pick(level, states.as_deref(), &look, &looker, &weighed)
+            sim::target::pick_in_sight(&sight, &look, &looker, &weighed)
         }
     };
     let now = time.elapsed().as_millis() as u64;
@@ -2485,7 +2481,7 @@ fn target(
     // to right (`steppable`: only enemies while a hostile creature is in
     // reach).
     let steps = || {
-        let placed = sim::target::stepping(level, states.as_deref(), &look, &looker, &candidates);
+        let placed = sim::target::stepping_in_sight(&sight, &look, &looker, &candidates);
         steppable(placed, |index| {
             let Some(entity) = entity_of(index) else {
                 return (false, false);
@@ -2640,10 +2636,20 @@ fn target(
         };
         Some((facts.kind, name, hp, choices, hostile))
     });
+    // Somebody behind a doorway is an object of another cell. The player sees who it is, and has
+    // to go through the doorway before they can talk to them.
+    let is_elsewhere =
+        |index: u32| entity_of(index).is_some_and(|entity| sights.portal_of(entity.id).is_some());
+    let shown = shown.map(|mut shown| {
+        if object.is_some_and(is_elsewhere) {
+            shown.3.clear();
+        }
+        shown
+    });
     // A foe: the items the body wears that it may use on one (a droid's).
     let worn = worn_on_foes(snapshot, level, me);
     let shown = shown.map(|(kind, name, hp, mut choices, hostile)| {
-        if hostile && kind == ObjectKind::Creature {
+        if hostile && kind == ObjectKind::Creature && !object.is_some_and(is_elsewhere) {
             choices.extend(worn.iter().map(|(choice, _)| *choice));
         }
         (kind, name, hp, choices, hostile)
@@ -2656,6 +2662,9 @@ fn target(
             .or_else(|| entity_of(idx).map(session::view_rig::soles_of))
     };
     let choices_of = |idx: u32| -> Option<(ObjectKind, Vec<Choice>, [f32; 3])> {
+        if is_elsewhere(idx) {
+            return None;
+        }
         let entity = entity_of(idx)?;
         let to = feet_of(idx)?;
         if sim::target::revivable(entity) {

@@ -40,6 +40,8 @@ use net::session::{Cause, Client, ClientConfig, ClientEvent, InstallRequest, Lev
 use net::{NetTime, Peer, Transport};
 use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
+use crate::doorways::{self, SeenDoorways, ShutDoorways};
+use crate::hatches::Hatch;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
 use crate::own_character::Turn;
@@ -1065,6 +1067,9 @@ pub fn install(
         moved: None,
         walkers: None,
     });
+    app.insert_resource(SeenDoorways::default());
+    app.insert_resource(ShutDoorways::default());
+    app.insert_resource(Hatch::default());
     app.insert_resource(OwnSeat(seat));
     if joining.has_campaign() {
         // This player can save and load, because the campaign runs in this program.
@@ -1079,6 +1084,7 @@ pub fn install(
         level: level.clone(),
         scene: false,
         resolver: (lifecycle.as_ref()).and_then(|own| own.files_of(&level)),
+        step: None,
     });
     app.get_resource_or_insert_with(States::default)
         .0
@@ -1250,7 +1256,12 @@ pub(crate) fn advance(
         Local<crate::ship_inside::Crew>,
         Option<Res<crate::vehicle_use::Cockpit>>,
     ),
-    mut own: ResMut<OwnView>,
+    (mut own, mut doorways, mut hatch, mut shut): (
+        ResMut<OwnView>,
+        ResMut<SeenDoorways>,
+        ResMut<Hatch>,
+        ResMut<ShutDoorways>,
+    ),
     mut facts: ResMut<DumpFacts>,
     (mut loading, mut states, mut swap, mut commands, mut selected, mut replies): (
         ResMut<Loading>,
@@ -1488,6 +1499,7 @@ pub(crate) fn advance(
                     level: joined.level.clone(),
                     scene: false,
                     resolver: swap.resolver.take(),
+                    step: None,
                 };
             }
             ClientEvent::Rejoining { .. } => {
@@ -1656,6 +1668,7 @@ pub(crate) fn advance(
                     level: joined.level.clone(),
                     scene,
                     resolver: prepared.resolver,
+                    step: None,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());
@@ -1695,10 +1708,14 @@ pub(crate) fn advance(
     if is_steer_protected && let Some(steer) = mod_look_steer.as_deref_mut() {
         steer.0 = None;
     }
-    let rig_yaw =
-        (!autopilot_active && !is_steer_protected && matches!(joined.driver, Driver::Player(None)))
-            .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
-            .flatten();
+    // The camera of a combat mode still has its place on the frame in which the player sits down.
+    // The view belongs to the vehicle from then on.
+    let rig_yaw = (!autopilot_active
+        && !is_steer_protected
+        && !crate::vehicle_use::sits(input.vehicle())
+        && matches!(joined.driver, Driver::Player(None)))
+    .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
+    .flatten();
     let mod_steer = mod_look_steer.as_deref().and_then(|s| s.0);
     let suppress_look = rig_yaw.is_some()
         || (matches!(joined.driver, Driver::Player(None))
@@ -1837,6 +1854,14 @@ pub(crate) fn advance(
         own.correction = frame.correction;
         own.others.clear();
         own.others.extend_from_slice(frame.cells);
+        doorways::show(
+            (&mut *doorways, frame.doorways),
+            (&mut *shut, frame.shut_doorways),
+        );
+        let seated = input.vehicle().and_then(|used| used.seated.as_ref());
+        let catalog: &vehicle_api::VehicleCatalog = swap.level.vehicles();
+        let doorways = &mut *doorways;
+        hatch.show((&*own, &*presented), seated, (catalog, doorways));
     }
     if let Some(snap) = client.authority_arc().filter(|_| shows) {
         authority.0 = snap;
@@ -2082,6 +2107,9 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     world.remove_resource::<Joined>();
     world.remove_resource::<OwnView>();
+    world.insert_resource(SeenDoorways::default());
+    world.insert_resource(ShutDoorways::default());
+    world.insert_resource(Hatch::default());
 }
 
 /// The run ends: the host is told this player left (straight through the

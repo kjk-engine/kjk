@@ -1117,6 +1117,7 @@ fn occlude_and_swap_probe() -> Result<String, String> {
             level: sim::Level::arena(),
             scene: true,
             resolver: None,
+            step: None,
         })
         .add_systems(PostUpdate, (fade, sync_copies).chain());
 

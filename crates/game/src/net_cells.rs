@@ -4,15 +4,23 @@
 //! when the player's character is in the cell.
 //!
 //! **What is drawn.** The render world lights one area at a time, so the game
-//! draws only the cell with the player's own character. A crossing puts another
-//! scene in and starts every view over, as a module change does. It needs no
-//! loading screen when the scene is already spawned.
+//! draws the cell with the player's own character. The cell behind a doorway is
+//! drawn with it while the camera sees through the doorway
+//! (`game_render::doorway_view`). A crossing puts another scene in. The views
+//! go on when the player saw the cell through the doorway (`behind`), and they
+//! start over otherwise, as after a module change. A crossing needs no loading
+//! screen when the scene is already spawned.
 //!
 //! **The scene that was left** stays, hidden, with the creatures and the clothes
 //! that the views put into it (`left_scenes`). A player who turns round, or whom
 //! the host puts back, sees it again at once. When there is no room for it, it
 //! is taken down, and the cell is loaded once more. A cell for which a character
 //! waits takes the place of a hidden scene that nobody waits for.
+//!
+//! **A cell behind a doorway** near the character can be seen before anybody goes
+//! into it (`doorways`). It gets its entities before the other cells for which
+//! nobody waits, and it takes the place of their scenes ([`NetCells::look_into`]).
+//! The nearest one may also be one scene more than there are otherwise.
 //!
 //! **When video memory is short**, no hidden scene is spawned, and those that are
 //! there are turned away (`ActiveScenes::turn_away`). A scene that was turned away
@@ -47,11 +55,13 @@ use crate::cell_frames::{CellFrames, Crossing};
 use crate::cell_loader::{
     DressedScene, LoadedModule, LoadsModules, ModuleLoader, SpaceLevel, SpaceRequest,
 };
+use crate::doorways::{SeenDoorway, SeenDoorways};
 use crate::hardware_budget::HardwareBudget;
 use crate::lifecycle::LoadingScreen;
 use crate::made::Forecast;
 use crate::net_join::{Joined, log_built};
 use crate::play::Wear;
+use crate::scene::ControlledAt;
 use crate::sim_host::{Lifecycle, Loading, OwnView, PlaceTold, SceneSwap};
 use crate::stream_loader::{StreamPriority, drop_off_thread};
 use crate::video_memory::{self, Pressure};
@@ -59,6 +69,13 @@ use crate::video_memory::{self, Pressure};
 /// How long a character waits at a closed portal before the player sees the
 /// loading screen.
 pub const PATIENCE: Duration = Duration::from_secs(4);
+
+/// The scene of the cell behind a doorway comes before others when the character
+/// is no further away from the doorway than this, in metres.
+pub const NEAR_M: f32 = 30.0;
+
+/// More scenes than this never have entities at the same time (`ActiveScenes::can_admit_hidden`).
+const MOST_SCENES: usize = 1 + crate::preload::MAX_STANDBY_CELLS;
 
 /// How often the scene of a cell whose level is here may fail to load.
 pub const TRIES: u32 = 3;
@@ -144,6 +161,17 @@ enum Need {
     Home,
 }
 
+/// How much the scene of a cell is needed, the most needed one first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// A character waits for the cell.
+    Urgent,
+    /// It is behind the doorway with this number, counted from the character.
+    Near(usize),
+    /// Nobody waits for it, and nobody can look into it.
+    Idle,
+}
+
 struct Cell {
     place: CellPlace,
     /// Where it is in the galaxy, if the host has told it.
@@ -214,6 +242,11 @@ impl Cell {
             self.place,
             CellPlace::Space { .. } | CellPlace::Inside { .. }
         )
+    }
+
+    /// Whether it is the room inside of a ship.
+    fn is_inside(&self) -> bool {
+        matches!(self.place, CellPlace::Inside { .. })
     }
 
     /// Whether `level` is the level of its place. No run begins in open space or in the room
@@ -369,6 +402,10 @@ pub struct NetCells {
     /// The cell that is shown. None in the classic form, and when the level on
     /// the screen is that of no cell in the set.
     shown: Option<CellId>,
+    /// The cells behind the doorways near the character, the nearest one first.
+    near: Vec<CellId>,
+    /// The last place in the galaxy that the host told of the cell that is shown.
+    last_place: Option<InGalaxy>,
     /// The scenes whose entities are taken away next.
     gone: Vec<RenderCell>,
     /// What the loading screen is up for.
@@ -397,6 +434,8 @@ impl NetCells {
             cells: BTreeMap::new(),
             spaces: BTreeMap::new(),
             shown: None,
+            near: Vec::new(),
+            last_place: None,
             gone: Vec::new(),
             waits_for: None,
             counts: Counts::default(),
@@ -566,6 +605,25 @@ impl NetCells {
         }
     }
 
+    /// The character at `at` can look through `doorways` of the cell that is shown.
+    pub fn look_into(&mut self, doorways: &SeenDoorways, at: Option<Vec3>) {
+        self.near.clear();
+        let Some(at) = at.filter(|_| !doorways.0.is_empty()) else {
+            return;
+        };
+        let away = |doorway: &SeenDoorway| Vec3::from(doorway.at.translation).distance(at);
+        let mut all: Vec<(f32, CellId)> = (doorways.0.iter())
+            .map(|doorway| (away(doorway), doorway.cell))
+            .filter(|(away, _)| *away <= NEAR_M)
+            .collect();
+        all.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        for (_, cell) in all {
+            if !self.near.contains(&cell) {
+                self.near.push(cell);
+            }
+        }
+    }
+
     /// Goes on with every cell, without waiting for anything. `views` are the
     /// cells that the client knows, `home` is the one with the player's
     /// character, and `here` is the level that is shown at `now`. Returns what the
@@ -674,6 +732,7 @@ impl NetCells {
 
     /// Takes what is loaded, and starts to load what is missing.
     fn load(&mut self, home: Option<CellId>, now: Instant) {
+        self.last_place = self.in_galaxy().or(self.last_place);
         let Some(loader) = &mut self.loader else {
             for cell in self.cells.values_mut() {
                 cell.level
@@ -740,44 +799,74 @@ impl NetCells {
                     continue;
                 }
             };
-            let at = had.in_galaxy;
+            // The host tells the place only of the cell with the character. The rooms of two
+            // docked ships and the space around them are at one place, so the sky of such a cell
+            // is right before the character comes into it.
+            let at = had.in_galaxy.or(self.last_place);
             let space = SpaceRequest { level, inside, at };
             loader.start_space(*cell, &space, priority);
         }
     }
 
     /// Spawns the scenes for which there is room, hidden. Those that a character
-    /// waits for come first. None is spawned while video memory is short. The
-    /// character then goes into the cell behind a loading screen.
+    /// waits for come first, and then those behind the doorways near the character.
+    /// None is spawned while video memory is short. The character then goes into the
+    /// cell behind a loading screen.
     fn spawn_waiting(&mut self, scenes: &mut ActiveScenes, now: Instant) {
         if video_memory::pressure() != Pressure::Normal {
             return;
         }
-        for urgent in [true, false] {
-            let waits = |(cell, had): (&CellId, &Cell)| {
-                let waits = had.urgent == urgent && matches!(had.scene, Scene::Loaded(_));
-                (waits && had.may_have_room(now)).then_some(*cell)
-            };
-            let waiting: Vec<CellId> = self.cells.iter().filter_map(waits).collect();
-            for cell in waiting {
-                let has_room = scenes.can_admit_hidden(self.most_scenes).unwrap_or(false);
-                if !has_room && !(urgent && self.make_room(scenes)) {
-                    return;
-                }
-                if let Some(had) = self.cells.get_mut(&cell)
-                    && let Scene::Loaded(scene) = std::mem::take(&mut had.scene)
-                {
-                    had.scene = Scene::Spawned(spawn(scenes, cell, scene));
-                }
+        let waits = |cell: &CellId| {
+            let had = self.cells.get(cell)?;
+            let waits = matches!(had.scene, Scene::Loaded(_)) && had.may_have_room(now);
+            waits.then_some((self.rank(*cell, had), *cell))
+        };
+        let mut waiting: Vec<(Rank, CellId)> = self.cells.keys().filter_map(waits).collect();
+        waiting.sort();
+        for (rank, cell) in waiting {
+            let most = self.most_with(rank);
+            let has_room = scenes.can_admit_hidden(most).unwrap_or(false);
+            if !has_room && !self.make_room(scenes, rank) {
+                return;
+            }
+            if let Some(had) = self.cells.get_mut(&cell)
+                && let Scene::Loaded(scene) = std::mem::take(&mut had.scene)
+            {
+                had.scene = Scene::Spawned(spawn(scenes, cell, scene));
             }
         }
     }
 
-    /// Takes down a hidden scene that no character waits for. Returns whether
-    /// there was one.
-    fn make_room(&mut self, scenes: &mut ActiveScenes) -> bool {
-        let mut idle = (self.cells.values_mut()).filter(|had| !had.urgent);
-        let Some(had) = idle.find(|had| matches!(had.scene, Scene::Spawned(_))) else {
+    /// The most scenes that have entities at the same time when one of the rank `rank` is among
+    /// them. The scene behind the nearest doorway comes on top of the others. Open space around the
+    /// own ship keeps its scene then, because the player needs it when the character sits down at
+    /// the controls. A computer that draws one scene alone has no scene behind a doorway.
+    fn most_with(&self, rank: Rank) -> usize {
+        match rank {
+            Rank::Near(0) if self.most_scenes > 1 => (self.most_scenes + 1).min(MOST_SCENES),
+            _ => self.most_scenes,
+        }
+    }
+
+    /// How much the scene of `cell` is needed.
+    fn rank(&self, cell: CellId, had: &Cell) -> Rank {
+        if had.urgent {
+            return Rank::Urgent;
+        }
+        let near = self.near.iter().position(|near| *near == cell);
+        near.map_or(Rank::Idle, Rank::Near)
+    }
+
+    /// Takes down a hidden scene that is needed less than one of the rank `rank`.
+    /// Returns whether there was one.
+    fn make_room(&mut self, scenes: &mut ActiveScenes, rank: Rank) -> bool {
+        let idle = (self.cells.iter())
+            .filter(|(_, had)| matches!(had.scene, Scene::Spawned(_)))
+            .map(|(cell, had)| (self.rank(*cell, had), *cell))
+            .filter(|(own, _)| *own > rank);
+        // Of the scenes that nobody needs, the first one goes.
+        let last = idle.max_by_key(|(rank, cell)| (*rank, std::cmp::Reverse(*cell)));
+        let Some(had) = last.and_then(|(_, cell)| self.cells.get_mut(&cell)) else {
             return false;
         };
         if let Scene::Spawned(spawned) = std::mem::take(&mut had.scene) {
@@ -833,11 +922,28 @@ impl NetCells {
             left,
             was_spawned,
         };
+        self.stay_in_place(left, home);
         self.shown = Some(home);
         self.frames.enter(home.0);
         self.counts.entered += 1;
         self.counts.were_spawned += u32::from(was_spawned);
         Some(entered)
+    }
+
+    /// The character goes from the cell `left` into `home`. When one of them is the room inside of
+    /// a ship and the other one is another such room or the space around it, both are at one place
+    /// of the galaxy. The sky then stays as it is until the host tells the place of `home`.
+    fn stay_in_place(&mut self, left: Option<CellId>, home: CellId) {
+        let Some(left) = left.and_then(|left| self.cells.get(&left)) else {
+            return;
+        };
+        let (place, was_inside) = (left.in_galaxy, left.is_inside());
+        let flew = left.is_made();
+        if let Some(had) = self.cells.get_mut(&home)
+            && ((flew && had.is_inside()) || (was_inside && had.is_made()))
+        {
+            had.in_galaxy = place.or(had.in_galaxy);
+        }
     }
 
     /// Shows the scene `render` of `home`. The scene of the cell `left` stays,
@@ -848,10 +954,16 @@ impl NetCells {
         (home, left): (CellId, Option<CellId>),
         scenes: &mut ActiveScenes,
     ) {
+        // The cell that the character left through a doorway is still seen through it.
+        let is_near = |cell: &CellId| self.near.contains(cell);
+        let most = match is_near(&home) || left.as_ref().is_some_and(is_near) {
+            true => self.most_with(Rank::Near(0)),
+            false => self.most_scenes,
+        };
         // The new scene is counted already.
-        let has_room = |scenes: &ActiveScenes| scenes.resident_count() <= self.most_scenes;
+        let has_room = |scenes: &ActiveScenes| scenes.resident_count() <= most;
         let left = left.filter(|left| !self.cells[left].has_left);
-        let stays = left.is_some() && (has_room(scenes) || self.make_room(scenes));
+        let stays = left.is_some() && (has_room(scenes) || self.make_room(scenes, Rank::Near(0)));
         let old = scenes.promote_primary(render, Some(home), stays, false);
         if let Some((left, render)) = left.zip(old).filter(|_| stays)
             && let Some(had) = self.cells.get_mut(&left)
@@ -876,6 +988,15 @@ impl NetCells {
         (had.resolver, had.made) = (resolver, made);
         if let Scene::Spawned(spawned) = &mut had.scene {
             spawned.seated.wears = wears;
+        }
+    }
+
+    /// What each player wears in the hidden scene of `cell`. The wardrobe changes it when it
+    /// dresses them there.
+    pub fn wears_in(&mut self, cell: CellId) -> Option<&mut Vec<Wear>> {
+        match &mut self.cells.get_mut(&cell)?.scene {
+            Scene::Spawned(spawned) => Some(&mut spawned.seated.wears),
+            Scene::None | Scene::Loaded(_) => None,
         }
     }
 
@@ -999,12 +1120,17 @@ pub(crate) fn follow(
     mut scenes: Option<ResMut<ActiveScenes>>,
     forecast: Option<ResMut<Forecast>>,
     (mut notices, mut own): (Option<ResMut<crate::loot::Told>>, ResMut<OwnView>),
+    (doorways, character): (Option<Res<SeenDoorways>>, Option<Res<ControlledAt>>),
     mut commands: Commands,
 ) {
     if joined.cells.is_idle() {
         return;
     }
     let joined = &mut *joined;
+    if let Some(doorways) = doorways {
+        let at = character.and_then(|character| character.0);
+        joined.cells.look_into(&doorways, at);
+    }
     let now = joined.joining.now();
     let mut client = joined.joining.client();
     let (views, home) = (client.cells(), client.home_cell());
@@ -1100,6 +1226,7 @@ pub(crate) fn follow(
         body: bodies,
         level: entered.level,
         resolver: entered.resolver,
+        step: None,
     };
     let was = std::mem::replace(&mut *swap, now);
     if let Some(left) = entered.left {

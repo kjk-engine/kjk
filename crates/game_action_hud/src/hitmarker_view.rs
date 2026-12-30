@@ -40,7 +40,12 @@ fn show(
         *marks = Marks::default();
     }
     let snapshot = presented.0.current();
+    let goes_on = (swap.as_deref().zip(marks.generation))
+        .is_some_and(|(swap, shown)| swap.step_since(shown).is_some());
     let generation = swap.map(|swap| swap.generation);
+    if goes_on {
+        marks.generation = generation;
+    }
     if marks.generation != generation {
         *marks = Marks {
             generation,

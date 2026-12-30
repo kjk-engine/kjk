@@ -18,6 +18,9 @@ use vfs::profile::{CleanManifest, InstallPurity, LayerKind, ProfileMount};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
+/// The owner of what the crates of the program put into an area, beside the ids of the mods.
+const OF_PROGRAM: &str = "kjk";
+
 /// One install, opened.
 pub struct Install {
     pub game: Game,
@@ -66,6 +69,8 @@ pub struct Install {
     /// Merged Studio level data (`areas/`, `lighting/`, `bakes/`) built once
     /// from the profile's layers through `ModSource` (plan section 5.6).
     level_data: Arc<crate::level_data::LevelData>,
+    /// The same with the airlocks of the stations (`level_data_in_space`).
+    level_data_in_space: OnceLock<Arc<crate::level_data::LevelData>>,
     /// The profile's mods as its levels carry them, loaded by the first plan
     /// that succeeds (`mods`). A load that fails is not kept, so the next
     /// plan tries again.
@@ -860,6 +865,7 @@ fn opened(
         wasm_mods,
         interop,
         level_data,
+        level_data_in_space: OnceLock::new(),
         mods: OnceLock::new(),
         purity,
         fingerprint: OnceLock::new(),
@@ -1892,6 +1898,22 @@ impl Install {
         &self.level_data
     }
 
+    /// The same for a world with flights. The crates of the program put more into the areas there,
+    /// such as the airlocks at the ports of the stations (`record::SpaceAreas`).
+    pub fn level_data_in_space(&self) -> &Arc<crate::level_data::LevelData> {
+        self.level_data_in_space.get_or_init(|| {
+            let areas = engine().registry::<record::SpaceAreas>();
+            let mut own = areas.into_iter().flat_map(|areas| areas.of(self.game));
+            match own.next() {
+                Some(first) => {
+                    let own = std::iter::once(first).chain(own);
+                    Arc::new(self.level_data.with_first(OF_PROGRAM, own))
+                }
+                None => Arc::clone(&self.level_data),
+            }
+        })
+    }
+
     /// Lazy [`map_build::MapProvider`] serving this install's recipe maps, if
     /// the profile defines any `maps/<module>.toml`.
     pub fn map_provider(&self) -> Option<&Arc<map_build::MapProvider>> {
@@ -2068,6 +2090,7 @@ impl Install {
             wasm_mods: self.wasm_mods.clone(),
             interop: self.interop.clone(),
             level_data: Arc::clone(&self.level_data),
+            level_data_in_space: self.level_data_in_space.clone(),
             mods: OnceLock::new(),
             purity: self.purity.clone(),
             fingerprint: OnceLock::new(),

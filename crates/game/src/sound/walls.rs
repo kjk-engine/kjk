@@ -11,7 +11,9 @@ use bevy::math::Vec3;
 use collision::nav::NavMesh;
 use collision::{CollisionWorld, Contents, Extents};
 
-use super::round::{Reached, Round, Rounds, reached};
+use super::round::{Reached, Round, Rounds, TURNS, reached, turns};
+use crate::doorway_walls::WallsBehind;
+use crate::doorways::{SeenDoorway, Step};
 
 /// Surfaces within this distance (metres) of a sound do not hide it: it lies
 /// on them.
@@ -195,7 +197,43 @@ pub(super) struct Hearing<'a> {
     pub rounds: Option<Rounds<'a>>,
     pub ear: [f32; 3],
     pub eye: [f32; 3],
+    pub behind: Doorways<'a>,
 }
+
+/// The doorways into other cells, for the sounds that are made there.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Doorways<'a> {
+    pub open: Option<&'a WallsBehind>,
+    pub shut: &'a [SeenDoorway],
+}
+
+/// The doors behind one doorway as they stand. The doorway itself can be shut.
+#[derive(PartialEq)]
+struct DoorsBehind {
+    portal: u32,
+    is_shut: bool,
+    doors: Option<Vec<u8>>,
+}
+
+impl Doorways<'_> {
+    fn doors(&self) -> Vec<DoorsBehind> {
+        let open = self.open.iter().flat_map(|open| open.iter());
+        let open = open.map(|behind| DoorsBehind {
+            portal: behind.doorway().portal,
+            is_shut: false,
+            doors: behind.walls().1.map(<[u8]>::to_vec),
+        });
+        let shut = self.shut.iter().map(|doorway| DoorsBehind {
+            portal: doorway.portal,
+            is_shut: true,
+            doors: None,
+        });
+        open.chain(shut).collect()
+    }
+}
+
+/// How much of a sound is hidden, and the way round.
+type Drawing = (f32, Option<Round>);
 
 impl Hearing<'_> {
     /// What `of` says of the level as it stands.
@@ -207,13 +245,72 @@ impl Hearing<'_> {
         }
     }
 
-    /// How much of a sound at `at` (metres) is hidden, and the way round.
-    fn draw(&self, at: [f32; 3]) -> (f32, Option<Round>) {
+    /// How much of the sound at `place` is hidden, and the way round.
+    ///
+    /// The sound of somebody in another cell comes through the doorway. Nobody says of a sound
+    /// without an owner, such as the one of a bolt that hits a wall, in which cell it is. It comes
+    /// the way on which less of it is hidden.
+    fn draw(&self, place: &Place) -> Drawing {
+        let at = place.core;
+        if let Some(portal) = place.behind {
+            return self.through(portal, at);
+        }
+        let own = self.draw_here(at);
+        let is_heard_less = own.0 > 0.0;
+        let open = self.behind.open.iter().flat_map(|open| open.iter());
+        (open.map(|behind| behind.doorway()))
+            .filter(|doorway| is_heard_less && doorway.is_beyond(Vec3::from_array(at)))
+            .map(|doorway| self.through(doorway.portal, at))
+            .fold(
+                own,
+                |least, other| {
+                    if other.0 < least.0 { other } else { least }
+                },
+            )
+    }
+
+    /// The same for a sound in the cell of the listener.
+    fn draw_here(&self, at: [f32; 3]) -> Drawing {
         self.world(|world| {
             let hidden = hidden(&lines(world, self.ear, at));
             let rounds = self.rounds.as_ref().filter(|_| hidden > 0.0);
             (hidden, rounds.and_then(|rounds| rounds.to(world, at)))
         })
+    }
+
+    /// The same for a sound at `at` (metres) behind the doorway `portal`.
+    ///
+    /// The lines go from the ear to the opening through this cell, and from the opening to the
+    /// sound through the other one. A sound beside the straight line through the opening comes
+    /// round its edge. A shut door hides the sound like a wall, and the sound comes from the door.
+    fn through(&self, portal: u32, at: [f32; 3]) -> Drawing {
+        let (ear, sound) = (Vec3::from_array(self.ear), Vec3::from_array(at));
+        let open = self.behind.open.and_then(|open| open.get(portal));
+        let shut = self.behind.shut.iter().find(|shut| shut.portal == portal);
+        let Some(doorway) = open.map(|open| open.doorway()).or(shut) else {
+            return (1.0, None);
+        };
+        let (opening, beside) = doorway.nearest_in_opening(ear, sound);
+        let through = Vec3::from(doorway.at.matrix3.x_axis) * SKIN_M;
+        let (hidden_here, round) = self.draw_here((opening - through).to_array());
+        let hidden_there = open.map_or(1.0, |open| {
+            let (level, doors) = open.walls();
+            let [from, to] = [opening + through, sound].map(|at| open.there_metres(at));
+            level.with_unremembered(doors, |world| hidden(&lines(world, from, to)))
+        });
+        let is_beside = (beside / AROUND_M).min(1.0);
+        let in_clear = (1.0 - hidden_here) * (1.0 - hidden_there) * (1.0 - is_beside);
+        // Nobody looks for a way round the walls of the other cell. A sound behind one of them is
+        // as dull as behind a wall.
+        let without_way = if round.is_none() { hidden_here } else { 0.0 };
+        let mut points = round.map_or_else(|| vec![opening], |round| round.points);
+        points.push(sound);
+        let turned = turns(ear, &points) + (hidden_there + without_way) * TURNS;
+        let round = Round {
+            points,
+            turns: turned,
+        };
+        (1.0 - in_clear, Some(round))
     }
 
     /// Where a sound object is open (`open_side`); where it stands with no floor.
@@ -227,13 +324,13 @@ impl Hearing<'_> {
     /// How much of a sound at `at` (metres) is hidden.
     #[cfg(feature = "probes")]
     pub fn hides(&self, at: [f32; 3]) -> f32 {
-        self.draw(at).0
+        self.draw_here(at).0
     }
 
     /// How a sound that begins now is heard.
     pub fn begins(&self, place: Place) -> Reach {
         let mut hidden = Hidden::new(Reach::default());
-        hidden.draw(self, place.core, 0);
+        hidden.draw(self, &place, 0);
         hidden.arrive(Vec3::from_array(self.eye), place);
         hidden.now
     }
@@ -248,12 +345,13 @@ pub(super) struct Reach {
 }
 
 /// Where a sound is and where the lines to it go (metres), and how it falls
-/// off.
+/// off. `behind` is the doorway behind which its owner is.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Place {
     pub at: [f32; 3],
     pub core: [f32; 3],
     pub falloff: Falloff,
+    pub behind: Option<u32>,
 }
 
 /// A sound already playing: its number in the mixer, where it is, and how it
@@ -322,6 +420,8 @@ pub(super) struct Walls {
     doors: Option<Vec<u8>>,
     shut: std::collections::BTreeSet<u32>,
     doors_changed: u32,
+    /// The same for the doorways into other cells.
+    doors_behind: Vec<DoorsBehind>,
     /// Where each sound object of a level is open (`open_side`), by where it
     /// stands (centimetres), and which level that is.
     sides: BTreeMap<[i32; 3], [f32; 3]>,
@@ -340,6 +440,19 @@ impl Walls {
     /// Forgets every sound (a new session).
     pub fn clear(&mut self) {
         *self = Walls::default();
+    }
+
+    /// The character went through a doorway. Every sound is heard from the same place in the world
+    /// as before.
+    pub fn move_along(&mut self, step: &Step) {
+        let place = |at: [f32; 3]| step.place(Vec3::from_array(at)).to_array();
+        for held in self.loops.values_mut().flatten() {
+            held.at = place(held.at);
+            held.hidden.move_along(step);
+        }
+        for hidden in self.playing.values_mut() {
+            hidden.move_along(step);
+        }
     }
 
     /// The sounds are in `level` from now on.
@@ -408,6 +521,11 @@ impl Walls {
             self.shut.clone_from(shut);
             self.doors_changed += 1;
         }
+        let behind = hearing.behind.doors();
+        if self.doors_behind != behind {
+            self.doors_behind = behind;
+            self.doors_changed += 1;
+        }
         let doors = self.doors_changed;
 
         // Who is who, and the sounds whose lines are due, with since when.
@@ -444,7 +562,7 @@ impl Walls {
             }
             if hidden.drawn.is_none() {
                 // It begins now.
-                hidden.draw(hearing, held.place.core, doors);
+                hidden.draw(hearing, &held.place, doors);
                 hidden.arrive(eye, held.place);
             } else {
                 look(hidden, held.place.core, Which::Held(at));
@@ -456,17 +574,14 @@ impl Walls {
         self.most = self.most.max(due.len());
         for (since, which) in due {
             self.waited = self.waited.max(frame - since);
-            let (hidden, at) = match which {
-                Which::Playing(at) => (
-                    self.playing.get_mut(&playing[at].id),
-                    playing[at].place.core,
-                ),
+            let (hidden, place) = match which {
+                Which::Playing(at) => (self.playing.get_mut(&playing[at].id), &playing[at].place),
                 Which::Held(at) => (
                     (self.loops.get_mut(loops[at].name)).map(|same| &mut same[places[at]].hidden),
-                    loops[at].place.core,
+                    &loops[at].place,
                 ),
             };
-            (hidden.expect("looked at above")).draw(hearing, at, doors);
+            (hidden.expect("looked at above")).draw(hearing, place, doors);
         }
 
         let walls = playing.iter().map(|sound| {
@@ -531,14 +646,28 @@ impl Hidden {
     }
 
     /// Draws its lines, and looks for the way round.
-    fn draw(&mut self, hearing: &Hearing, at: [f32; 3], doors: u32) {
-        (self.hidden, self.round) = hearing.draw(at);
+    fn draw(&mut self, hearing: &Hearing, place: &Place, doors: u32) {
+        (self.hidden, self.round) = hearing.draw(place);
         self.due = None;
         self.drawn = Some(Drawn {
             ear: hearing.ear,
-            at,
+            at: place.core,
             doors,
         });
+    }
+
+    /// The character went through a doorway. The lines are drawn again, because the walls around
+    /// the listener are other ones now.
+    fn move_along(&mut self, step: &Step) {
+        let place = |at: Vec3| step.place(at);
+        self.now.heard_at = self.now.heard_at.map(place);
+        self.stood = self.stood.map(place);
+        for point in self.round.iter_mut().flat_map(|round| &mut round.points) {
+            *point = place(*point);
+        }
+        if let Some(drawn) = &mut self.drawn {
+            drawn.doors = u32::MAX;
+        }
     }
 
     /// What its lines say of it for an ear at `ear` (metres).

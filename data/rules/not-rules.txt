@@ -457,7 +457,8 @@ crates/sim/src/interest.rs MOST_TOUCHING  # what a co-op client is sent, not wha
 crates/sim/src/interest.rs PORTAL_M  # what a co-op client is sent, not what happens: how near a portal is when the cell behind it goes to the player's client
 crates/sim/src/interest.rs SEEN_RADII  # what a co-op client is sent, not what happens: from how many of its radii away a player sees a ship without sensors
 crates/sim/src/interest.rs TOUCH_S  # what a co-op client is sent, not what happens: in how many seconds a ship that goes as it is could touch the own one
-crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables a thread keeps
+crates/sim/src/instance.rs KEPT_LEVELS  # a buffer's size: of how many levels a thread keeps instance tables
+crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables of one level that a thread keeps
 crates/sim/src/inventory.rs BELT  # an equipment slot number
 crates/sim/src/inventory.rs BODY  # an equipment slot number
 crates/sim/src/inventory.rs COUNT  # the slot numbers' count
@@ -936,6 +937,9 @@ crates/sim/src/action.rs DIALOG_PICK  # a player action's wire tag
 crates/sim/src/script/party.rs NPC_AISTYLE_MELEE_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
 crates/sim/src/script/party.rs NPC_AISTYLE_DEFAULT_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
 crates/sim/src/script/party.rs OFFERED_AI_STYLES  # the scripts' own AI style numbers that the Character Sheet's selector lists
+crates/sim/src/seen_cells.rs FREE  # so many object numbers stay free for the shown cell before those of people from other cells
+crates/sim/src/seen_cells.rs TALK_CELL  # the bits of such a number that say from which of the seen cells the conversation is
+crates/sim/src/seen_cells.rs TALK_ELSEWHERE  # the bit that the number of a conversation of another cell has while a view shows it
 crates/sim_world/src/combat/picks.rs SINGLE_BLADE_BIT  # a bit flag in Picks::player for a single blade's style, no number the game plays by
 crates/mod_abi/src/lib.rs MAX_MOD_ACTION_PAYLOAD  # mod action wire payload cap (bytes), an ABI limit, not a game rule
 crates/mod_abi/src/lib.rs MOD_INPUT_BIT_OFFSET  # first bit of Command::extra reserved for mods, an ABI layout constant
@@ -1462,6 +1466,7 @@ crates/sim/src/universe_docks.rs BAND_M  # in which of two cells a fight at the 
 crates/sim/src/universe_docks.rs BOX_M  # how far behind a doorway a character is in the other cell
 crates/sim/src/universe_docks.rs DOORWAY  # a bit flag in the number of a portal
 crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a portal is, not what happens in it: how much farther an enemy is when it no longer keeps a character
+crates/sim/src/universe_band.rs ROOM_M  # how far a character needs room behind an opening in an area, in metres, so that a fight there takes it or keeps it
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs IS_OPEN  # a bit flag of a stored move to another module: when its cell opened is stored too
 crates/sim/src/universe_io.rs MOVES_PLAYERS  # a bit flag beside the stored rule about whom a script moves to another module
@@ -1871,12 +1876,16 @@ crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when 
 crates/sim/src/script/vehicles.rs PARTY  # the number of the party among the factions (`VEHICLE_FACTION_PARTY`)
 crates/sim/src/snapshot.rs HAS_BOARDINGS  # set in the number of standings when the boardings follow them
 crates/sim/src/universe_boarding.rs BEHIND_M  # where somebody comes out behind a port: how far behind it and how far to the side, in metres
-crates/sim/src/universe_ports.rs BACK_M  # how far behind the place where people come out of a port into an area the way back begins and ends, in metres
-crates/sim/src/universe_ports.rs HIGH_M  # how far the way back to a port reaches below and above the floor of the area, in metres
+crates/sim/src/universe_ports.rs BELOW_M  # how far the opening of a port in an area reaches below the floor, in metres
+crates/sim/src/universe_ports.rs LIFTS_MM  # how much higher somebody comes out of an opening when something low is in the way, in millimetres
 crates/sim/src/universe_ramps.rs ASIDE_M  # how far beside the ramp somebody is put when another one stands in front of it: along the way out and to the left, in metres
+crates/sim/src/universe_ramps.rs BACK_M  # how far behind the door of a ramp in an area of the game the way out begins and ends, in metres
+crates/sim/src/universe_ramps.rs HIGH_M  # how far the way out to a ramp reaches below and above the floor of the area, in metres
 crates/sim/src/universe_ramps.rs LIFTS_M  # how much higher somebody is put when the ground is in the way, in metres
 crates/sim/src/universe_ramps.rs RAMP  # the bit that the number of every ramp has
 crates/sim/src/universe_ramps.rs UNEVEN_M  # how far the ground at the foot of a ramp can be lower and higher than where the ship expects it, in metres
+crates/sim/src/universe_shut_ports.rs AWAY_M  # how far a player has to go away from a port that the story keeps shut to be told so again, in metres
+crates/sim/src/universe_shut_ports.rs NEAR_M  # how close to a port that the story keeps shut a player is told so, in metres
 crates/sim/src/universe_traffic.rs FIGHT_M  # the ships of a fight that becomes real are at most so far from the middle of it along each axis, in metres
 crates/sim/src/universe_traffic.rs FLED_M  # a ship that has fled from this fight already is so far away, in metres
 crates/sim/src/universe_traffic.rs MM_PER_M  # unit conversion, millimetres in a metre
@@ -2027,6 +2036,7 @@ crates/space_kotor/src/lib.rs STAR_FORGE  # embedded built-in K1 record file ent
 crates/space_kotor/src/lib.rs YAVIN_STATION  # embedded built-in K1 record file entry of Yavin Station
 crates/space_kotor/src/lib.rs PERAGUS_MINE  # embedded built-in TSL record file entry of the mine of Peragus
 crates/space_kotor/src/lib.rs CITADEL_STATION  # embedded built-in TSL record file entry of Citadel Station
+crates/space_kotor/src/lib.rs AREAS  # embedded built-in files with the airlocks in the areas of both games
 crates/space_kotor/src/lib.rs CAPITAL_SPACE  # embedded built-in record file entry of how a capital ship handles in space
 crates/space_kotor/src/lib.rs LEVIATHAN  # embedded built-in K1 record file entry of the Leviathan
 crates/space_kotor/src/lib.rs HARBINGER  # embedded built-in TSL record file entry of the Harbinger
@@ -2124,6 +2134,8 @@ crates/vehicle_api/src/docking.rs MOST_RAMPS  # How many ramps a vehicle can hav
 crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of a fight its last group can come, in seconds
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
+crates/vehicle_api/src/inside.rs CABIN_LAMP  # the look of the lamp in the cabin of a pod, which is only drawn
+crates/vehicle_api/src/inside.rs CABIN_WALL_M  # the look of the cabin of a pod, which is only drawn
 crates/vehicle_api/src/inside.rs FAR_M  # record validation upper bound: how far from the middle of a ship a box of its room can be
 crates/vehicle_api/src/inside.rs GRAVITY  # record validation bounds: how weak and how strong the gravity inside of a ship can be
 crates/vehicle_api/src/inside.rs FRAME_M  # the look of the frame around a doorway, which stops nobody

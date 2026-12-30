@@ -259,6 +259,8 @@ impl Plugin for PortSkyPlugin {
             Update,
             renew
                 .after(crate::charts::follow)
+                .after(crate::scene::SceneSpawn)
+                .before(crate::scene::LightsPicked)
                 .run_if(resource_exists::<PresentedSnapshot>)
                 .run_if(resource_exists::<SceneSwap>)
                 .run_if(resource_exists::<ActiveScenes>),

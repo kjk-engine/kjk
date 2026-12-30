@@ -43,7 +43,7 @@ use sim::module::ObjectKind;
 use sim::motion;
 use sim::{Instances, SimId, Snapshot};
 
-use crate::active_scenes::CellRenderState;
+use crate::active_scenes::{CellRenderState, CellSceneEntry};
 use crate::anim_audit_log::{self, AuditLog};
 use crate::armory::Rearms;
 use crate::blade_fx::ClashShake;
@@ -51,6 +51,8 @@ use crate::camera_tune::Glide;
 use crate::cast::{
     self, BodyHeads, BodyHeights, BodyRig, BodyRoots, Cast, Guns, Hitboxes, Own, Rig,
 };
+use crate::doorway_walls::WallsBehind;
+use crate::doorways::{Step, Twins};
 use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
@@ -219,6 +221,15 @@ struct ThirdPerson {
 }
 
 impl ThirdPerson {
+    /// The same camera, seen from another cell. `way` leads there.
+    fn move_along(&mut self, way: sim::RigidXform) {
+        for at in [&mut self.target, &mut self.location, &mut self.shown] {
+            *at = way.apply_units(*at);
+        }
+        self.last_yaw += cast::yaw_of(way);
+        self.searched = None;
+    }
+
     /// Where the camera looks: from its place at its aim point, keeping its
     /// heading when straight over or under it, and its pitch and heading when
     /// collapsed onto it.
@@ -833,6 +844,8 @@ pub struct View {
     trace: Option<(std::io::BufWriter<std::fs::File>, Vec<usize>)>,
     /// The doors' collision states in the latest snapshot.
     doors: Option<Vec<u8>>,
+    /// The levels behind the doorways, as the camera's walls.
+    walls_behind: WallsBehind,
     /// The scene swap this view was built for.
     generation: u32,
     /// The scene's models by index: root and node entities.
@@ -892,7 +905,19 @@ struct InScene {
     retired: Vec<usize>,
     /// Its seats dressed again whose new bodies are not hung yet.
     redressed: Vec<crate::wardrobe::Redress>,
+    /// The bodies of the people of a scene behind a doorway (`behind`). They are
+    /// not shown, because the scene that is shown has a body for everybody.
+    concealed: BTreeSet<Entity>,
+    /// The `CellSceneEntry::content_rev` that `models` is of.
+    rev: u64,
 }
+
+/// What the armory and the wardrobe made for the hidden scenes.
+type MadeBehind<'w> = (
+    Option<Res<'w, crate::behind::Expected>>,
+    Option<ResMut<'w, crate::armory::Armory>>,
+    Option<ResMut<'w, crate::wardrobe::Wardrobe>>,
+);
 
 impl View {
     /// Returns the active scene's character cast.
@@ -1230,6 +1255,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             fixed: false,
             trace,
             doors: None,
+            walls_behind: WallsBehind::default(),
             generation: 0,
             models: Vec::new(),
             me: None,
@@ -1385,6 +1411,41 @@ fn stop_short_by(
     } else {
         to
     }
+}
+
+/// The same as [`stop_short_by`] when the way can go through a doorway. The level of each of the two
+/// cells then stops it on its own side of the doorway.
+pub(crate) fn stop_short_through(
+    (walls, beyond): ((&sim::Level, Option<&[u8]>), &WallsBehind),
+    size: f32,
+    from: [f32; 3],
+    to: [f32; 3],
+) -> [f32; 3] {
+    let Some(through) = beyond.through(from, to) else {
+        return stop_short_by(walls, size, from, to);
+    };
+    let behind = through.behind;
+    let trace = |is_there: bool, from: [f32; 3], to: [f32; 3]| {
+        if !is_there {
+            return stop_short_by(walls, size, from, to);
+        }
+        let end = behind.there(to);
+        let stopped = stop_short_by(behind.walls(), size, behind.there(from), end);
+        if stopped == end {
+            to
+        } else {
+            behind.here(stopped)
+        }
+    };
+    if through.along >= 1.0 {
+        return trace(through.begins_there, from, to);
+    }
+    let middle = lerp(from, to, through.along);
+    let stopped = trace(through.begins_there, from, middle);
+    if stopped != middle {
+        return stopped;
+    }
+    trace(!through.begins_there, middle, to)
 }
 
 /// `d` with its sideways offset from `ideal` taken out: whatever lagged
@@ -1985,8 +2046,8 @@ impl View {
             at.view = sim::motion::view_of(at.state.command_angles, at.state.view_offset);
         }
         self.pay_owed(at.view, frame_ms);
-        let walls = (&self.level, self.doors.as_deref());
-        let trace = |from, to| stop_short(walls, from, to);
+        let walls = ((&self.level, self.doors.as_deref()), &self.walls_behind);
+        let trace = |from, to| stop_short_through(walls, CAMERA_BOX, from, to);
         // The steady glide (Camera Glide Steady, and Off without its glides;
         // Camera Glide On frames by its own glide, below): a weapon readied
         // in the watched hand (drawn for a fight, not only carried), or the
@@ -2348,31 +2409,10 @@ impl View {
         commands.insert_resource(crate::temporal::TemporalCut(true));
         let kept = !swap.scene || self.elsewhere.stays(scenes);
         let mut retired = self.cast.reset(kept, commands);
-        let departed = std::mem::take(&mut self.departed);
         if swap.scene {
-            // Those still gone when the player comes back are hidden anew.
-            for root in departed.into_values().flatten() {
-                commands.entity(root).try_insert(Visibility::Inherited);
-            }
-            let (old, new) = (std::mem::take(redressed).into_iter())
-                .partition(|redress: &crate::wardrobe::Redress| redress.generation == was);
-            let mut scene = InScene {
-                cast: self.cast.leave(),
-                models: Vec::new(),
-                retired: std::mem::take(&mut retired),
-                redressed: old,
-            };
-            self.elsewhere.turn(&mut scene, scenes);
-            self.cast.enter(scene.cast, swap.body.as_deref());
-            retired = scene.retired;
-            *redressed = new;
-            let generation = swap.generation;
-            redressed.extend((scene.redressed.into_iter()).map(|redress| {
-                crate::wardrobe::Redress {
-                    generation,
-                    ..redress
-                }
-            }));
+            retired = self.turn_scene((was, swap), scenes, redressed, retired, commands);
+        } else {
+            self.departed.clear();
         }
         self.level = swap.level.clone();
         self.history.clear();
@@ -2409,6 +2449,154 @@ impl View {
         self.free_heading = None;
         self.looked = 0.0;
         self.free_orbit = None;
+        retired
+    }
+
+    /// Goes on after the character's step through a doorway (`doorways`). Another
+    /// scene is shown, in which the same people are around the player, and every
+    /// place counts from another origin. `before` are the last snapshots as they
+    /// are seen from the new cell. Blades' indices returned to retire.
+    fn go_on(
+        &mut self,
+        step: Step,
+        (swap, before): (&SceneSwap, &[Arc<Snapshot>]),
+        scenes: Option<&ActiveScenes>,
+        redressed: &mut Vec<crate::wardrobe::Redress>,
+        commands: &mut Commands,
+    ) -> Vec<usize> {
+        let was = std::mem::replace(&mut self.generation, swap.generation);
+        // Every body is another entity than in the frame before, and the camera
+        // counts from another origin. No picture of before fits to this one.
+        commands.insert_resource(crate::temporal::TemporalCut(true));
+        let way = step.way;
+        let retired = self.cast.step(way, commands);
+        self.cast.twins = Twins::new(swap.generation);
+        let retired = self.turn_scene((was, swap), scenes, redressed, retired, commands);
+        self.level = swap.level.clone();
+        self.history = before.to_vec();
+        crate::presented_universe::follow_origin(&mut self.own.history, way);
+        let yaw = cast::yaw_of(way);
+        self.camera.move_along(way);
+        self.first.turn(yaw);
+        self.lock_yaw = self.lock_yaw.map(|own| own + yaw);
+        self.lock_point = self.lock_point.map(|at| way.apply_units(at));
+        self.free_heading = self
+            .free_heading
+            .map(|own| crate::camera_tune::around(own + yaw));
+        if let Some((held, _)) = &mut self.hold {
+            held[0] += yaw;
+        }
+        if let Some((seen, _)) = &mut self.seen_view {
+            seen[0] += yaw;
+        }
+        for (_, (_, at, _)) in &mut self.keyed {
+            *at = Vec3::from_array(way.apply_metres(at.to_array()));
+        }
+        retired
+    }
+
+    /// The characters in the scenes behind the doorways take the weapons and the
+    /// clothes that were made for them there. Nobody sees their bodies before the
+    /// player steps through, because everybody has a body in the shown scene.
+    fn equip_behind(
+        &mut self,
+        (scenes, expected): (&ActiveScenes, &crate::behind::Expected),
+        (armory, wardrobe): (
+            Option<&mut crate::armory::Armory>,
+            Option<&mut crate::wardrobe::Wardrobe>,
+        ),
+        models: &Query<(Entity, &SceneModel)>,
+        commands: &mut Commands,
+    ) {
+        let mut rearms = armory.map_or_else(Vec::new, |armory| std::mem::take(&mut armory.behind));
+        let mut redressed = wardrobe
+            .map(|wardrobe| &mut wardrobe.done_behind)
+            .filter(|done| !done.is_empty());
+        for (cell, _, _) in expected.scenes(scenes) {
+            let Some(entry) = scenes.entry(cell) else {
+                continue;
+            };
+            let hidden = self.elsewhere.of(cell);
+            let scene = &entry.scene;
+            hidden.index_models(entry, models);
+            hidden.cast.seed(scene, &hidden.models);
+            for (_, rearm) in rearms.extract_if(.., |(of, _)| *of == cell) {
+                let retired = (hidden.cast).rearm(rearm.owner, &rearm.sheet, rearm.arms, commands);
+                hidden.retired.extend(retired);
+            }
+            let is_spawned = |body: usize| hidden.models.get(body).is_some_and(Option::is_some);
+            let ready: Vec<_> = (redressed.as_deref_mut())
+                .map(|done| {
+                    done.extract_if(.., |(of, redress)| *of == cell && is_spawned(redress.body))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (_, redress) in ready {
+                // Nobody sees the body from before again.
+                let seat = usize::from(redress.seat);
+                let was = hidden.cast.seat_bodies(&entry.bodies).get(seat).copied();
+                if let Some((root, _)) = was.and_then(|was| hidden.models.get(was)?.clone()) {
+                    hidden.concealed.remove(&root);
+                    commands.entity(root).try_insert(Visibility::Hidden);
+                }
+                let rig = rig_for(&redress, scene, &self.cast.rig);
+                self.cast.dress_hidden(
+                    &mut hidden.cast,
+                    (sim::Seat(redress.seat), redress.body, rig),
+                    (scene, &entry.bodies),
+                    &hidden.models,
+                    commands,
+                );
+            }
+            let creatures = scene.creature_views.iter().map(|view| view.body);
+            let seats = hidden.cast.seat_bodies(&entry.bodies);
+            for body in creatures.chain(seats) {
+                if let Some(Some((root, _))) = hidden.models.get(body)
+                    && hidden.concealed.insert(*root)
+                {
+                    commands.entity(*root).try_insert(Visibility::Hidden);
+                }
+            }
+        }
+    }
+
+    /// The scene of `swap` is drawn from now on, not the one of the swap `was`.
+    /// What the characters have in each scene stays there (`left_scenes`).
+    fn turn_scene(
+        &mut self,
+        (was, swap): (u32, &SceneSwap),
+        scenes: Option<&ActiveScenes>,
+        redressed: &mut Vec<crate::wardrobe::Redress>,
+        mut retired: Vec<usize>,
+        commands: &mut Commands,
+    ) -> Vec<usize> {
+        // Those still gone when the player comes back are hidden anew.
+        for root in std::mem::take(&mut self.departed).into_values().flatten() {
+            commands.entity(root).try_insert(Visibility::Inherited);
+        }
+        let (old, new) = (std::mem::take(redressed).into_iter())
+            .partition(|redress: &crate::wardrobe::Redress| redress.generation == was);
+        let mut scene = InScene {
+            cast: self.cast.leave(),
+            models: Vec::new(),
+            retired: std::mem::take(&mut retired),
+            redressed: old,
+            ..InScene::default()
+        };
+        self.elsewhere.turn(&mut scene, scenes);
+        for root in std::mem::take(&mut scene.concealed) {
+            commands.entity(root).try_insert(Visibility::Inherited);
+        }
+        self.cast.enter(scene.cast, swap.body.as_deref());
+        retired = scene.retired;
+        *redressed = new;
+        let generation = swap.generation;
+        redressed.extend(
+            (scene.redressed.into_iter()).map(|redress| crate::wardrobe::Redress {
+                generation,
+                ..redress
+            }),
+        );
         retired
     }
 
@@ -2740,6 +2928,40 @@ type Pace<'w> = (
     Option<Res<'w, WeaponSounds>>,
 );
 
+impl InScene {
+    /// Finds the models of this scene, if it has others than before.
+    fn index_models(&mut self, entry: &CellSceneEntry, models: &Query<(Entity, &SceneModel)>) {
+        let count = entry.scene.models.len();
+        if self.models.len() != count || self.rev != entry.content_rev {
+            self.models = cast::model_index(models, entry.cell, count);
+            self.rev = entry.content_rev;
+        }
+    }
+}
+
+/// The rig of the body that a seat puts on in `scene`.
+fn rig_for(
+    redress: &crate::wardrobe::Redress,
+    scene: &crate::viewer::LoadedScene,
+    base: &cast::Rig,
+) -> Arc<cast::BodyRig> {
+    let ir = &scene.models[redress.body].ir;
+    let rig = cast::BodyRig::new(ir, base, redress.hold.clone())
+        .walking(redress.gait.clone())
+        .with_acted(redress.acted.clone())
+        .wearing(redress.loose.clone())
+        .with_head_arc_v(redress.head_arc_v)
+        .holding_head(redress.head_rigid.clone());
+    Arc::new(rig)
+}
+
+/// What [`draw`] knows of the doorways (`doorways`).
+type ThroughDoorways<'w> = (
+    Option<Res<'w, crate::behind::Before>>,
+    Option<Res<'w, WallsBehind>>,
+    Option<ResMut<'w, Twins>>,
+);
+
 /// Makes the bodies of the characters in hidden scenes, a few in each frame.
 /// The frame that shows such a scene is short then.
 fn prepare_hidden(
@@ -2747,9 +2969,18 @@ fn prepare_hidden(
     swap: Res<SceneSwap>,
     models: Query<(Entity, &SceneModel)>,
     blasters: Option<Res<crate::blaster_view::BlasterView>>,
+    (expected, mut armory, mut wardrobe): MadeBehind,
     mut view: ResMut<View>,
     mut commands: Commands,
 ) {
+    if let Some(scenes) = scenes.as_deref()
+        && let Some(expected) = expected
+            .as_deref()
+            .filter(|expected| !expected.0.is_empty())
+    {
+        let made = (armory.as_deref_mut(), wardrobe.as_deref_mut());
+        view.equip_behind((scenes, expected), made, &models, &mut commands);
+    }
     // The frame that shows another scene has enough to do, and so do those after
     // it that make the models of the shots.
     let is_busy = swap.is_changed() || blasters.is_some_and(|blasters| blasters.is_making);
@@ -2771,9 +3002,7 @@ fn prepare_hidden(
         }
         let hidden = elsewhere.of(cell);
         let scene = &entry.scene;
-        if hidden.models.len() != scene.models.len() {
-            hidden.models = cast::model_index(&models, cell, scene.models.len());
-        }
+        hidden.index_models(entry, &models);
         let seats = &entry.bodies;
         while cast.make_ready(
             &mut hidden.cast,
@@ -2799,11 +3028,12 @@ pub(crate) fn draw(
         Option<Res<crate::bolt_hits::BoltHits>>,
     ),
     (mut rearms, mut retired, mut fire, mut made, mut wardrobe, mut fading): Handovers,
-    (swap, mut request, primary, origin): (
+    (swap, mut request, primary, origin, (before, walls_behind, mut twins)): (
         Res<SceneSwap>,
         ResMut<CameraRequest>,
         PrimaryScene,
         Option<Res<crate::scene::RenderOrigin>>,
+        ThroughDoorways,
     ),
     (time, (screen, clash, hull), kotor): Pace,
     mut view: ResMut<View>,
@@ -2927,12 +3157,37 @@ pub(crate) fn draw(
     // host's): the view starts over from the snapshot it arrived in.
     if swap.generation != view.generation {
         let redressed = &mut wardrobe.done;
-        let blades = view.reset(&swap, primary.scenes(), redressed, &mut commands);
+        let scenes = primary.scenes();
+        // After a step through a doorway it goes on, when the bodies of the
+        // scene before are still there.
+        let step = swap.step_since(view.generation);
+        let step = step.filter(|_| view.elsewhere.stays(scenes));
+        let blades = match step {
+            Some(step) => {
+                let before = before.as_deref().map_or(&[][..], |before| &before.0);
+                view.go_on(step, (&swap, before), scenes, redressed, &mut commands)
+            }
+            None => view.reset(&swap, scenes, redressed, &mut commands),
+        };
         retired.0.extend(blades);
         hitboxes.0.clear();
+        // Clothes that came for this scene while it was behind the doorway.
+        let shown = primary.cell();
+        let generation = swap.generation;
+        let late = (wardrobe.done_behind).extract_if(.., |(cell, _)| Some(*cell) == shown);
+        let late: Vec<_> = late
+            .map(|(_, redress)| crate::wardrobe::Redress {
+                generation,
+                ..redress
+            })
+            .collect();
+        wardrobe.done.extend(late);
+    }
+    if let Some(walls_behind) = walls_behind {
+        view.walls_behind.clone_from(&walls_behind);
     }
     view.elsewhere.note(primary.scenes());
-    fading.starts(swap.generation);
+    fading.starts(&swap);
     for lying in fading.left_lying.drain(..) {
         if let Leaves::Made(gone) = lying.leaves {
             commands.entity(gone.root).try_despawn();
@@ -3041,14 +3296,7 @@ pub(crate) fn draw(
         {
             *shown = Visibility::Hidden;
         }
-        let ir = &scene.models[redress.body].ir;
-        let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
-            .walking(redress.gait)
-            .with_acted(redress.acted)
-            .wearing(redress.loose)
-            .with_head_arc_v(redress.head_arc_v)
-            .holding_head(redress.head_rigid);
-        let rig = Arc::new(rig);
+        let rig = rig_for(&redress, scene, &view.cast.rig);
         let id = newest.own(seat).map(|entity| entity.id);
         retired.0.extend(
             view.cast
@@ -3072,6 +3320,9 @@ pub(crate) fn draw(
         (&mut hitboxes, &mut visibility),
         &mut commands,
     );
+    if let Some(twins) = twins.as_deref_mut() {
+        twins.take(&mut view.cast.twins);
+    }
     // A creature the module placed is drawn while the snapshot has it, in
     // the world or departing: one destroyed (a companion made again from
     // its template, a script's `DestroyObject`) leaves with its weapons, as
@@ -3281,8 +3532,8 @@ pub(crate) fn draw(
         // The eye keeps far enough from a wall that the corners of the
         // view's near plane stay out of it (`first_person_box`).
         let from = planning.eye_height / UNIT;
-        let eye = stop_short_by(
-            (&view.level, view.doors.as_deref()),
+        let eye = stop_short_through(
+            ((&view.level, view.doors.as_deref()), &view.walls_behind),
             first_person_box(view.first.near()),
             from.to_array(),
             (from + shown / UNIT).to_array(),
@@ -3381,8 +3632,13 @@ pub(crate) fn draw(
     );
     // The hilts on the belts hang from the bodies as posed, a cutscene's
     // stunts too.
-    view.cast
-        .hang_hilts(ms, &mut transforms, &globals, root.iter().next());
+    view.cast.hang_hilts(
+        ms,
+        &mut transforms,
+        &globals,
+        root.iter().next(),
+        &mut commands,
+    );
     // A cutscene's next staged line is a cut, which puts every robe back on
     // its target.
     let line = staged_line(view);
@@ -3570,8 +3826,8 @@ pub(crate) fn draw(
         if planned {
             return Some((eye.to_array(), angles));
         }
-        let eye = stop_short_by(
-            (&view.level, view.doors.as_deref()),
+        let eye = stop_short_through(
+            ((&view.level, view.doors.as_deref()), &view.walls_behind),
             first_person_box(view.first.near()),
             eye_height,
             (eye / UNIT).to_array(),
@@ -3702,8 +3958,9 @@ pub(crate) fn draw(
     taken.0 = talk.is_some() || view.fixed || watching || minigame || photo.is_some();
     let mod_pose = mod_cam_cmd.as_deref().and_then(|c| c.0);
     let wall_trace = |from_m: [f32; 3], to_m: [f32; 3]| {
-        stop_short(
-            (&view.level, view.doors.as_deref()),
+        stop_short_through(
+            ((&view.level, view.doors.as_deref()), &view.walls_behind),
+            CAMERA_BOX,
             from_m.map(|x| x / UNIT),
             to_m.map(|x| x / UNIT),
         )

@@ -7,9 +7,11 @@
 //! that the character would have had in the cell that it left. The ship's own
 //! exact place says where that is in the other cell.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use collision::{BoxWorld, UNIT};
+use fmt_odyssey::ncs::Ncs;
 use serde_json::json;
 use sim_core::math::fmax_f64;
 use sim_core::quat::{DVec3, dot};
@@ -21,8 +23,10 @@ use sim_world::craft::{
 use sim_world::{Id, Player};
 use vehicle_api::{Shapes, VehicleCatalog, VehicleModels};
 
+use crate::module::{ObjectData, Placement};
 use crate::motion::{AnimTable, MotionState};
 use crate::probe::Checks;
+use crate::script::dialogue_probes::talking;
 use crate::world::{Level, StepReason, WorldConfig};
 use crate::{Command, Seat, TickInput, Universe, UniverseHead, UniverseLoadPolicy, math, moves};
 
@@ -493,6 +497,125 @@ fn carrier() -> Result<String, String> {
     }
 }
 
+/// Two cells that are open to each other. The player and somebody to talk to stand in the first one.
+/// The answer has the universe, the player and the other one.
+fn talkers() -> Result<(Universe, [SimId; 2]), String> {
+    let ground = crate::determinism::proving_ground();
+    let mut module = (**ground.module().ok_or("the ground has no module")?).clone();
+    let talker = ObjectData {
+        tag: "talker".into(),
+        name: "talker".into(),
+        useable: true,
+        conversation: "probe_talk".into(),
+        ..ObjectData::unknown("", [1.0, 0.0, 0.0], 180.0)
+    };
+    module.placements = vec![Placement::Own(talker)];
+    (module.entry.position, module.entry.yaw) = ([0.0; 3], 0.0);
+    let talk = ("probe_talk".to_string(), talking(2, ""));
+    let library = crate::probe::library("", std::iter::empty::<(String, Ncs)>())
+        .with_dialogues([talk].into(), BTreeMap::new());
+    let hall = deck().with_module(module).with_scripts(library);
+    let (frame, config) = (CellFrame::root(SPACE), WorldConfig::one_seat());
+    let mut universe = Universe::new_multi_cell(3, SPACE, frame, config, hall)
+        .map_err(|error| format!("{error:?}"))?;
+    (universe.activate_cell(SHIP, CellFrame::root(SHIP), deck(), config))
+        .map_err(|error| format!("{error:?}"))?;
+    let door = PortalSpec {
+        id: 1,
+        cell_a: SPACE,
+        cell_b: SHIP,
+        a_to_b_min_units: [DOOR + 5.0, -60.0, -10.0],
+        a_to_b_max_units: [DOOR + 45.0, 60.0, 100.0],
+        b_to_a_min_units: [DOOR - 45.0, -60.0, -10.0],
+        b_to_a_max_units: [DOOR - 5.0, 60.0, 100.0],
+        band_half_depth_units: 160.0,
+        open: true,
+    };
+    (universe.add_portal(door)).map_err(|error| format!("{error:?}"))?;
+    let snapshot = universe.cell_mut(SPACE).ok_or("no cell")?.snapshot();
+    let who = |is_it: fn(&crate::Kind) -> bool| {
+        let found = snapshot.entities.iter().find(|entity| is_it(&entity.kind));
+        found.map(|entity| entity.id).ok_or("somebody is missing")
+    };
+    let player = who(|kind| matches!(kind, crate::Kind::Avatar(_)))?;
+    let talker = who(|kind| matches!(kind, crate::Kind::Object(..)))?;
+    Ok((universe, [player, talker]))
+}
+
+/// The player talks to somebody, and one of the two comes through the doorway into the other cell.
+/// The conversation then ends, and the player can walk again.
+fn talk_ends() -> Result<String, String> {
+    let mut told = Vec::new();
+    for (name, goes) in [("the player", 0), ("the other one", 1)] {
+        let (mut universe, both) = talkers()?;
+        let mut tick = 0;
+        let mut step = |universe: &mut Universe, command: Command| {
+            tick += 1;
+            let mut input = TickInput::default();
+            input.insert(Seat(0), command);
+            universe.step(tick, &input, TICK_MS, StepReason::Authority);
+        };
+        let talks = |universe: &mut Universe| {
+            [SPACE, SHIP].map(|cell| {
+                let cell = universe.cell_mut(cell).map(|cell| cell.snapshot());
+                cell.map_or(0, |snapshot| snapshot.talk.conversations.len())
+            })
+        };
+        let heading = |universe: &mut Universe| -> Result<[i16; 3], String> {
+            let (_, state) = Walker::body(universe, both[0])?;
+            let mut angles = moves::view_angles(0.0, 0.0);
+            angles[1] = angles[1].wrapping_sub(state.view_offset[1]);
+            Ok(angles)
+        };
+        for held in [false, true] {
+            let command = Command {
+                angles: heading(&mut universe)?,
+                buttons: if held { crate::buttons::USE } else { 0 },
+                ..Command::default()
+            };
+            step(&mut universe, command);
+        }
+        for _ in 0..10 {
+            step(&mut universe, Command::default());
+        }
+        let before = talks(&mut universe);
+        let world = &mut (universe.cell_mut(SPACE).ok_or("no cell")?.sim_mut()).world;
+        let mut bodies = world.query::<(&Id, &mut Player)>();
+        for (id, mut player) in bodies.iter_mut(world) {
+            if id.0 == both[goes] {
+                player.0.origin[0] = DOOR + 25.0;
+            }
+        }
+        let mut ticks = 0;
+        while talks(&mut universe) != [0, 0] && ticks < 100 {
+            step(&mut universe, Command::default());
+            ticks += 1;
+        }
+        let homes = both.map(|id| universe.entity_cell(id));
+        let (_, stood) = Walker::body(&mut universe, both[0])?;
+        for _ in 0..125 {
+            let command = Command {
+                angles: heading(&mut universe)?,
+                forward: 127,
+                ..Command::default()
+            };
+            step(&mut universe, command);
+        }
+        let (_, state) = Walker::body(&mut universe, both[0])?;
+        let walked = math::length(math::sub(state.origin, stood.origin)) * UNIT;
+        let mut wanted = [Some(SPACE); 2];
+        wanted[goes] = Some(SHIP);
+        let line = format!(
+            "{name} goes: {before:?} conversations before, none {ticks} ticks later, the two in {homes:?}, and the player walks {walked:.1} m"
+        );
+        if before != [1, 0] || ticks > 3 || homes != wanted || walked < 1.0 {
+            return Err(line);
+        }
+        told.push(line);
+    }
+    Ok(told.join("; "))
+}
+
 pub fn probes() -> Checks {
     let check = |flight| {
         let walked = walk(flight, PROBE_WALKS)?;
@@ -505,5 +628,9 @@ pub fn probes() -> Checks {
         ("an airlock of a ship that turns", check(NEAR)),
         ("the same airlock 3.5 km from the origin", check(FAR)),
         ("a carrier crosses with a fighter and its pilot", carrier()),
+        (
+            "a conversation ends when one of the two goes into another cell",
+            talk_ends(),
+        ),
     ]
 }

@@ -513,6 +513,33 @@ struct ExteriorSun {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(44) var<storage, read> exterior_sun: ExteriorSun;
 }
+// The doorways that a surface is cut at (`kjk_game::doorway_cut::Cut`).
+// Only a surface near a doorway into another cell, or in that cell, has it.
+@if(DOORWAY) {
+// An opening. A point of the drawn world is at `dot(xyz, point) + w` along
+// each of its axes. The first axis goes through it, the second one to its
+// side, and the third one up.
+struct DoorwayOpening {
+    to_x: vec4<f32>,
+    to_y: vec4<f32>,
+    to_z: vec4<f32>,
+    // xy half of its width and height. z how far before and behind it a
+    // point is always drawn, and w how much wider than it that is.
+    half: vec4<f32>,
+}
+struct Doorway {
+    openings: array<DoorwayOpening, 4>,
+    // x how many openings there are of which the line from the camera has
+    // to go through one, y how many there are after them through which it
+    // must not go.
+    counts: vec4<u32>,
+    // How a point of the drawn world becomes one of the surface's cell.
+    own_x: vec4<f32>,
+    own_y: vec4<f32>,
+    own_z: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(45) var<storage, read> doorway: Doorway;
+}
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
 // (`fitted_lights::NO_GRID`). A grid whose first word is 0 holds no light,

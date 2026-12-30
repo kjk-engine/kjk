@@ -42,6 +42,7 @@ use crate::motion::{self, Anim};
 use crate::notice::{Notice, Notices};
 use crate::script::mods::{Refusal, refusals};
 use crate::script::vehicles::SeatAsk;
+use crate::world::Level;
 
 /// How far under an exit the ground is looked for. A character that finds none
 /// falls.
@@ -1611,8 +1612,14 @@ pub(crate) fn fits(world: &mut World, origin: Vec3) -> bool {
             .iter(world)
             .map(|object| (object.index, &object.state)),
     );
+    is_free(&level, states.as_deref(), origin)
+}
+
+/// The same in an area with the level `level`, whose doors stand as `states` says
+/// (`Level::states`).
+pub(crate) fn is_free(level: &Level, states: Option<&[u8]>, origin: Vec3) -> bool {
     let body = Shape::Upright(motion::body_box(motion::STAND_HEIGHT));
-    level.with(states.as_deref(), |collision| {
+    level.with(states, |collision| {
         let hit = collision.sweep(origin, origin, &body, Contents::PLAYER_SOLID);
         !hit.start_solid
     })

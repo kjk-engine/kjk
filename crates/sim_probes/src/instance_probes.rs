@@ -3,6 +3,8 @@
 //! 800 objects made in play stands for a much visited Ebon Hawk:
 //! - the table asked for 100 times, each from a fresh copy of the list,
 //!   is made once;
+//! - three levels asked for in turn, as a client does it that sees two other
+//!   cells through doorways, make one table each;
 //! - a table kept answers as one made anew does, for every instance;
 //! - a list one longer, a level with other companions' templates and a
 //!   level of its own are each made anew;
@@ -32,6 +34,7 @@ const GIZKA: &str = "g_gizka016";
 pub fn probes() -> Checks {
     vec![
         ("asked_again_made_once", asked_again()),
+        ("levels_in_turn_made_once", levels_in_turn()),
         ("kept_table_answers_as_made", kept_answers()),
         ("changed_sources_made_anew", made_anew()),
         ("making_leaves_kept_alone", making_apart()),
@@ -79,6 +82,28 @@ fn asked_again() -> Result<String, String> {
     check(
         made == 1,
         format!("100 asks for a table of {MADE} objects made {made} tables"),
+    )
+}
+
+fn levels_in_turn() -> Result<String, String> {
+    let ask = |levels: &[Level]| {
+        for _ in 0..100 {
+            for level in levels {
+                Instances::of(level, &list());
+            }
+        }
+    };
+    let mut levels = vec![level(), level(), level()];
+    let made = tables_made(|| ask(&levels));
+    // The player goes on. One of these levels is let go for a new one.
+    levels.remove(0);
+    levels.push(level());
+    let later = tables_made(|| ask(&levels));
+    check(
+        made == 3 && later == 1,
+        format!(
+            "100 asks for the tables of three levels in turn made {made} tables, and another 100 with one new level made {later}"
+        ),
     )
 }
 

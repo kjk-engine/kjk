@@ -516,7 +516,12 @@ with one module has the same bytes as before.
   message has a list. For each craft it has the number of the craft, its first free seat, its
   record and the record of the port. The client knows from the record of the port where the
   craft is in the area. A player in the rooms of the station gets the same list with only the
-  numbers, because nobody gets into these crafts from the rooms. The host looks every 25 ticks
+  numbers, because nobody gets into these crafts from the rooms. The players in the cell with
+  the craft get a third form when a player sits in it. It has the portal through the port of
+  the craft, which leads into the area or into the rooms of another ship. The places at its
+  first side are measured from the middle of the craft along its axes, so it does not change
+  while the craft flies. The game of the player in the seat draws the doorway from it
+  (`sim::CraftAtPort::looks_out`). The host looks every 25 ticks
   and sends the list only when it changed. The message goes inside message 32 too. After a load
   the host forgets which places and lists it told, and tells both again.
 
@@ -524,6 +529,7 @@ with one module has the same bytes as before.
   |---|---|---|
   | A player in an area with a craft at one of its ports | 18 to 22, and 19 with a usual number | Once when the player comes or the craft docks, and again when the first free seat changes or the craft leaves |
   | A player in the rooms of the station | 2 to 6, and 3 with a usual number | Once when the player comes or the craft docks, and again when it leaves |
+  | A player in the cell with a craft at a port, while a player sits in the craft | About 192 | Once when the craft docks and the cell behind the port runs, and again when it leaves or everybody has got out |
   | Every other player | 0 | Never |
 
   One byte for the length of the list and the head of message 32 come on top of this for each
@@ -595,6 +601,25 @@ needs (`Server::set_interest`).
   4 m.
 - Bolts: a bolt goes through a portal when it flies towards the other cell. It
   stays while somebody who stays in the doorway is in front of it.
+- The port of a station leads into an area that is somewhere else in the universe. The
+  portal has the way between its two cells itself (`sim::Joint::Opening`), and everything
+  above works in the same way there. Only the space of 8 m behind the box does not count
+  at the end in the area, because the area goes on behind the opening.
+- What an area behind a port adds: a player within 30 m of an open port is sent the people
+  in the area, as with the doorway between two ships. Each send then has up to 300 bytes for
+  the people whose rows changed, 1 byte for each one that waits, and less than 100 bytes for
+  the rest of the cell. The table is for 64 players in front of one doorway who are each sent
+  the world 62 times in a second. It was measured with the session "64 players see a full
+  area through a doorway" (`universe_host::probes::crowds`).
+
+  | Doorway | Bytes for each player in a second | Bytes until the player has the area |
+  |---|---|---|
+  | Shut | 9,743 | 0 |
+  | Open, with 60 creatures behind it | 35,930 | 4,242 in 0.21 s |
+  | Open, with 200 creatures behind it, which is the most a cell can have | 45,223 | 8,256 in 0.21 s |
+
+  The host sends 23 Mbit/s to all 64 players together in the last case. The oldest state of a
+  creature that a player had was 102 ticks old.
 - Which form: a session starts in the classic form. A session in open space changes to
   the cell form after its first step. In every other session, after the first step with two
   active cells the host tells every loaded player that its module is now a cell.
@@ -740,7 +765,9 @@ field `cell` says which cell it shows.
   restores the players, everything that touches the own character, and the 6
   nearest others within 12 m. The rest of the cell does not move in the predicted
   world. `kjk net pilot SPACE INTERIOR` measures it with recordings of two modules,
-  once for corrections in one cell and once for those that go through a portal.
+  once for corrections in one cell and once for those that go through a portal. The
+  port of a station that leads into an area is predicted too. The client uses the way of
+  the portal and the host's rule for the room behind it (`sim::interest::way_with_room`).
 - Not predicted: a portal of the new cell that the host has not named yet, a
   character that a power throws or that is on a link, and the rule that takes a
   fighter at a portal into the cell of its enemy.
@@ -776,8 +803,9 @@ session in the classic form does not run this code.
 - Which scenes: the hardware tier allows 1 to 3 scenes with entities
   (`HardwareBudget::max_resident_render_cells`). The scene of a cell that has no
   room is loaded, and is spawned at the crossing behind the loading screen.
-- A crossing puts the other scene in and starts the views over, as a module change
-  does. The scene that was left stays, hidden, with the creatures, clothes and
+- A crossing puts the other scene in. It starts the views over, as a module change
+  does, unless the player saw the cell through the doorway (the next section).
+  The scene that was left stays, hidden, with the creatures, clothes and
   weapons that the views put into it (`game::left_scenes`). A player who turns
   round sees it again without a loading screen. When there is no room for it, it is
   taken down, and its cell is loaded once more. A cell for which a character waits
@@ -789,9 +817,37 @@ session in the classic form does not run this code.
   fit. The pause doubles each time, up to 64 seconds, and starts over when the
   player was in the cell. Until then the player comes into the cell behind the
   loading screen.
-- What is drawn: only the cell with the player's own character. The level and the
-  creatures behind a doorway are not drawn yet, and the sounds and explosions of
-  other cells are not played.
+- What is drawn: the cell with the player's own character, and the part of another cell
+  that the player sees through a doorway. `game::doorways::SeenDoorways` lists the
+  doorways of each frame. The renderer puts the hidden scene of the other cell where the
+  doorway leads and draws it in the same picture (`game_render::doorway_view`). It
+  leaves out each point that the camera does not see through the opening. The other cell
+  has its own lights, light probes, ambient light and fog. The two cells can be turned
+  against each other by any angle.
+- The camera and the character can be on different sides of a doorway. The renderer then
+  draws what the camera sees through the opening from the other side. The picture stays
+  the same when the shown cell changes.
+- A door is in the opening while the other cell cannot be drawn. That is so while its
+  scene is loading, while its pipelines are being compiled, on a hardware tier with one
+  scene, and while video memory is short. The two halves of the door slide aside when the
+  cell is ready. They also open 10 seconds after the scene came, and surfaces whose
+  pipelines are missing then appear later. A player who comes through a doorway finds it
+  open behind them. `game::doorways::DrawnOpen` names the doorways whose door was open in
+  the last picture.
+- The scene of a cell behind a doorway that is at most 30 m away from the character is
+  spawned before the scenes of other cells for which nobody waits. It also takes the place
+  of such a scene (`NetCells::look_into`).
+- The doorways of the shown cell (`SeenDoorways` in `kjk_game::doorways`): the client works
+  them out in each frame from the portals that the host told with the cell
+  (`net::session::client::Frame::doorways`). The host sends nothing more for them. Each
+  doorway has the number of its portal, the cell behind it, the way from that cell to the
+  shown one, and the place and the size of its opening. The ways are those of the pictures of
+  the other cells at the same moment. A portal that is shut is not in this list. It is in a
+  second one (`ShutDoorways`, from `Frame::shut_doorways`), as long as the client has the cell
+  behind it. Nobody sees through a shut doorway, but the game can play the sounds behind it more
+  quietly. The host does not send a cell because of a shut doorway alone. A doorway into
+  a cell that the client does not have yet is only there when the portal itself says how the
+  two cells lie to each other (`sim::Joint::Opening`).
 - The loading screen: when a cell for which the character waits is not ready after
   4 seconds, the player sees the loading screen of its module. The same happens
   when the character is in a cell whose scene is not there.
@@ -804,7 +860,10 @@ session in the classic form does not run this code.
   star systems the cell has, which is the one that its ship left. The game takes the level of
   that area and removes everything that has a place. It loads the area for this only when it
   has never had it. The scene has nothing but the sky. The sky is painted for the place that
-  message 34 tells, and it is painted again when the host tells another place.
+  message 34 tells, and it is painted again when the host tells another place. The host tells the
+  place only of the cell with the player's character. The game makes the scene of another cell for
+  the last place that it heard. This is the right one for a docked ship, so its stars do not change when
+  the player steps into it.
 - The room inside of a ship (`CellPlace::Inside`): the host names the record of the ship, and
   the area as for a cell of open space. The game makes the walls and the windows from the
   record. The scene also has the sky and the light of the star. The player also gets the
@@ -841,6 +900,95 @@ players' snapshots with the host's worlds, and it measures the work of each tick
 the replay of the host's recording. It fails when a player saw a loading screen,
 when a scene was not spawned before its crossing, and when a frame around a
 crossing was too long.
+
+## People behind a doorway (`game::behind`)
+A player sees the people of another cell through an open doorway, and hears them. The
+host sends nothing more for this. The client already has the snapshots of the cells that
+are close to the character.
+
+- People: `bring` puts the people behind the doorways of `SeenDoorways` into the snapshots
+  that are drawn, at the places where they are seen from here (`sim::SeenPeople`). It takes
+  the snapshot of the same tick. Every view then draws them like the people of the shown
+  cell, with their clothes, their weapons, their wounds, their names, their shots and
+  their sounds. Only the view has these snapshots. The snapshots of the sim, of a save and
+  of the network never have them.
+- Whoever is in the snapshots of both cells for a tick is drawn once, by the shown cell.
+- The snapshots of the host can still have the own character in the cell before for up to 0.4
+  seconds after a step. The own character is always drawn as somebody of the shown cell
+  (`People::came_through`), so the opening does not cut it.
+- `bring` takes the people that it added out again before it adds those of the next frame. So a
+  frame without a new snapshot, for example while the client joins again, has nobody twice.
+- A doorway can have a shut door in the picture although the way through it is open. This is so while
+  the scene behind it is loading. `DrawnOpen` has the doorways that are open in the picture. `bring`
+  treats all others as shut. Nobody behind them can be chosen as a target, and their sounds are
+  quieter and duller.
+- Object numbers: an object has another number in each cell. A person from another cell gets
+  a number that is at least 64 above those of the shown cell, and keeps it as long as
+  possible, because a view finds the models of a body by this number.
+- Doors, containers and dropped things there belong to the hidden scene of their cell. The
+  views move them in that scene, from the snapshot of that cell.
+- `Behind` is on each body, blade, shot, blast and effect that is in the other cell. The
+  renderer draws such a thing only where the camera sees it through the opening. The mark
+  follows the place of the thing, so a shot loses it when it comes through the doorway. A
+  mesh with `OnBothSides` has things of both cells and is drawn without a cut.
+- The hull of a ship ends in the plane of its port, and a part of it can stand out there. `Hulls` is
+  on the entity above all hulls. The renderer can leave them out in the whole opening, so that the
+  hull of a docked ship is no wall in the doorway.
+- The ship that is not drawn is the one that the camera is in. After a step the camera can be in
+  the ship before for a moment. The ships outside of the windows keep their models at a step. They
+  belong to the cell that is shown now (`left_scenes::join`), so the opening does not cut them as things
+  of the other cell.
+- Targets: the player can choose somebody behind an open doorway as a target. The line to them
+  goes through the opening, and only the walls of the cell in which that part of the line
+  is can block it. The people in the seats of a ship are still no targets from its rooms.
+- The camera: the walls of the shown cell stop it up to the opening, and the walls of
+  the other cell stop it behind the opening. An area can have a camera style of its own. After a
+  step the style changes over one second, and the distance that the player chose stays.
+- Conversations: somebody who talks behind a doorway moves and is heard as they are in their own
+  cell. The words are not in the player's dialogue window, there is no music for them, and
+  they ask the player nothing. When one of the two people of a conversation goes into
+  another cell, the conversation ends there, and its script for a broken conversation runs.
+
+**The step through the doorway.** `SceneSwap::step` says that the character went through a
+doorway which the player saw. It has the way from the places of the old cell to those of
+the new one.
+
+- A view that keeps something of the scene asks `SceneSwap::step_since`. With a step it
+  moves what it keeps along the way and goes on. The camera, the animations, the lightsabers, the
+  target, the shots, the effects and the sounds do this. Without a step it starts over. This is so
+  after a loading screen, and after a crossing through a doorway that was not seen.
+- Each scene has its own bodies. The people who can be seen after a step get their bodies,
+  clothes and weapons in the hidden scene in advance (`Expected`). At the step the body in the
+  new scene takes over the pose of the one in the old scene, and `Twins` says which entity takes
+  the place of which.
+- The camera can still be in the cell that the character has left. The doorway is then seen
+  from its other side.
+- With the Classic controls, the body turns separately from the heading of the player's keys. The
+  sim turns both at a crossing (`MotionState::heading`), so a character who runs towards the camera
+  goes on in the same direction.
+- The scene of a ship has its own lights, with the star as it was when the scene was made. Two docked
+  ships do not look the same way. So `space_view` turns the star for the shown ship after the lights
+  of a new scene are there and before the shader gets them.
+- The client works out the own character ahead of the host (`OwnView::presented`), and the
+  snapshots of the host are up to 0.4 seconds older. After a step they still have the character in the old
+  cell. The camera, the cut at the opening and the choice of the ship that is not drawn need the place
+  where the character is drawn. They take it from `OwnView::drawn_feet` while the shown cell has a
+  doorway.
+- A dump has the fact `doorways`. It lists the doorways of the shown cell with their places, and
+  it says whether the scene behind each of them is there and who is drawn behind which doorway.
+  The log says when a step through a doorway let the views go on.
+- Without a doorway, `bring` changes no snapshot and copies none. The probe group
+  `people behind doorways` measures its time.
+
+Known limits:
+
+- A cape and a hilt on a belt start their movement again at a step. The marks on a body and the
+  cut of a severed body are gone after it. A body that stays on the floor after the sim has
+  removed it is gone too.
+- The host tells sounds of scripts and explosions of mines only for the cell of the player's
+  character. Those behind a doorway are neither seen nor heard.
+- The player can talk to somebody behind a doorway, or use an item on them, only after the step.
+- The mods with a screen of their own hear of a step as of every other change of the scene.
 
 ## Several universes of one server (`sim::handoff`, `universe_host::ferry`)
 

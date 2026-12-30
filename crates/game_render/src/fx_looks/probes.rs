@@ -69,7 +69,7 @@ fn field_model() -> ModelIr {
 }
 
 /// An opaque material, as a door's mesh is spawned with.
-fn opaque() -> OdysseyMaterial {
+pub(crate) fn opaque() -> OdysseyMaterial {
     made(kjk_game::surface::Surface::Opaque, 1.0)
 }
 

@@ -11,14 +11,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asset_odyssey::anim::{AnimationIr, sample_orientation, sample_position};
+use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use sim::minigame::Anim;
 use vfs::resolver::Resolver;
 
+use crate::doorways::GoesWith;
 use crate::heat_haze::HeatHazeMaterial;
-use crate::left_scenes::ForNow;
+use crate::left_scenes::{ForNow, TakenAlong};
 use crate::model_fx::{self, Chunk, FxLooks, Lit, ModelFx, Spray};
 use crate::model_spawn::SpawnModel;
 use crate::scene::SceneModel;
@@ -41,6 +44,19 @@ pub struct Model {
 }
 
 impl Model {
+    /// A model without clips and particles that can be drawn.
+    pub fn still(ir: ModelIr) -> Model {
+        Model {
+            placed: Placed::at(ir, [0.0; 3]),
+            rotating: true,
+            clips: BTreeMap::new(),
+            bound: Arc::default(),
+            fx: Arc::new(ModelFx::default()),
+            chunks: Arc::default(),
+            floor: 0.0,
+        }
+    }
+
     /// Another copy of it, to spawn again (a bolt's pool).
     pub fn copy(&self) -> Model {
         Model {
@@ -125,6 +141,8 @@ pub fn texture_names(model: &Model) -> impl Iterator<Item = &str> {
 pub struct Spawned {
     pub model: Model,
     pub root: Entity,
+    /// What it was spawned under: the scene's root, or a node of a body.
+    under: Entity,
     pub nodes: Vec<Entity>,
     pub lit: Option<Vec<Lit>>,
     pub sprays: Vec<Spray>,
@@ -212,6 +230,34 @@ impl Spawned {
         }
     }
 
+    /// Goes on in the scene that is shown after a step through a doorway, where it
+    /// was under the root of the scene before.
+    pub fn go_on(&mut self, along: &TakenAlong<'_>, commands: &mut Commands) {
+        self.under = along.root();
+        along.take(self.root, commands);
+        let model = &self.model;
+        for spray in &mut self.sprays {
+            along.take(spray.entity, commands);
+            spray.go_on(&model.fx, along.root(), along.by);
+        }
+    }
+
+    /// The same for one that hung on the node `was` of a body. It hangs on the
+    /// same node of the body in this scene. Returns whether there is one.
+    pub fn go_on_hung(&mut self, along: &TakenAlong<'_>, commands: &mut Commands) -> bool {
+        let Some(twin) = along.twin(self.under) else {
+            return false;
+        };
+        self.under = twin;
+        along.hang(self.root, twin, None, commands);
+        let model = &self.model;
+        for spray in &mut self.sprays {
+            along.hang(spray.entity, twin, None, commands);
+            spray.go_on(&model.fx, twin, Affine3A::IDENTITY);
+        }
+        true
+    }
+
     /// Hidden whole: its model and its sprays, which hang from the root it
     /// was spawned under. `Drawing::effects` shows the sprays again while
     /// the model shows.
@@ -274,7 +320,7 @@ impl Spawning<'_, '_, '_> {
         // copies' sprays is drawn every frame (`Spawned::hide`).
         for spray in &sprays {
             let mut spray = self.commands.entity(spray.entity);
-            spray.insert(ForNow);
+            spray.insert((ForNow, GoesWith(entity)));
             if hidden {
                 spray.insert(Visibility::Hidden);
             }
@@ -284,6 +330,7 @@ impl Spawning<'_, '_, '_> {
         Spawned {
             model,
             root: entity,
+            under: self.root,
             nodes,
             lit: None,
             sprays,

@@ -69,6 +69,7 @@ pub mod replay;
 pub mod rng;
 pub mod save;
 pub mod script;
+mod seen_cells;
 pub mod since;
 pub mod skeleton;
 pub mod snapshot;
@@ -102,9 +103,11 @@ mod universe_modules;
 mod universe_near;
 mod universe_newcomer;
 mod universe_news;
+mod universe_openings;
 mod universe_ports;
 mod universe_ramps;
 mod universe_riders;
+mod universe_shut_ports;
 mod universe_space;
 pub mod universe_stash;
 mod universe_story_ships;
@@ -137,6 +140,7 @@ pub use save::{
     FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, SaveLoadError, SaveLoadPolicy, SaveModDiff,
     SaveModUpgrade, ScriptVmState, StoredVersions,
 };
+pub use seen_cells::{SeenCell, SeenPeople};
 pub use sim_core::campaign::{GuestPlays, PauseRule, SessionRules};
 pub use sim_core::cold_cx::{
     ColdCx, ColdCxBackend, DeferredModEvent, KvError, KvNamespaceSpec, KvSync, KvValue,
@@ -147,7 +151,7 @@ pub use sim_core::{
     CampaignIdAllocator, CellFrame, CellId, CellIds, CellKind, CraftPos, CrossingEntry,
     DEFAULT_ACTIVE_CELLS, DecodeError, DetQuat, EffectIds, EntityIds, FRAME_STEP_MM, FrameMotion,
     FramePos, GravityField, ID_BLOCK, IdKind, IdShare, IdSpan, IdsExhausted, InternId, ItemIds,
-    LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, OutOfLimits,
+    Joint, LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, OutOfLimits,
     PartInstanceId, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng, SnapshotHash, Tier,
     TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams, frame_and_parents,
     frame_xform, id_space, within, world_origin_mm,
@@ -180,6 +184,7 @@ pub use universe_io::{
     read_portals,
 };
 pub use universe_newcomer::NewCharacter;
+pub use universe_openings::{Opening, opening, shut_opening};
 pub use universe_ports::{CraftAtPort, PortEntry, port_in_area, port_inside};
 pub use universe_space::{FIRST_OWN_CELL, SpaceLife, THROUGH_SPACE};
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
