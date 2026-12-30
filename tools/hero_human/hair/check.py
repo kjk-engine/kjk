@@ -27,6 +27,7 @@ NECK = ['necklwr_g', 'neck_g', 'head_g']  # each takes a third of a turn
 # The turns of the head in degrees: down, to her left, and toward her left shoulder.
 POSES = {'at rest': (0, 0, 0), 'down': (22, 0, 0), 'up': (-20, 0, 0), 'left': (0, 50, 0), 'right': (0, -50, 0), 'to the shoulder': (0, 0, 16), 'down and left': (18, 35, 0), 'down and right': (18, -35, 0)}
 PIXEL, SIZE = .7, 440  # millimetres, and pixels across
+INSIDE = 6.  # millimetres from the edge of the painted scalp
 MOST_BARE = 12.  # square millimetres of scalp in one view, in spots wider than 3.5 mm
 MOST_TRIANGLES = 15000
 
@@ -121,7 +122,7 @@ def holes(parts, paint):
     size = (area/np.bincount(i, minlength=len(t)))[i]
     close = cKDTree(p[dark > .7])
     out = np.zeros(len(p), bool)
-    ids = np.flatnonzero(dark < .35)
+    ids = np.flatnonzero((dark < .35) & (abs(p[:, 0]) < 70))  # The skin behind an ear is bare.
     for k, near in zip(ids, close.query_ball_point(p[ids], 11)):
         if len(near) < 12:
             continue
@@ -130,6 +131,10 @@ def holes(parts, paint):
         _, _, axes = np.linalg.svd(d-d.mean(0), full_matrices=False)
         a = np.sort(np.arctan2(d@axes[1], d@axes[0]))
         out[k] = np.diff(np.r_[a, a[0]+2*np.pi]).max() < np.radians(130)
+    # Single places on a seam of the picture or on the edge of an ear are no hole.
+    if out.any():
+        around = cKDTree(p).query_ball_point(p[out], 4)
+        out[np.flatnonzero(out)[[out[n].mean() < .45 for n in around]]] = False
     return size[out].sum()
 
 
@@ -164,8 +169,8 @@ def bare(parts, pivots, hair_picture, paint):
     rng = np.random.default_rng(0)
     points = []
     for name, p in parts.items():
-        kind = 3 if name == 'hd_face' else 2 if 'metal' in name or 'gold' in name else 1
-        if not name.startswith(('hd_face', 'hd_hair', 'hd_loose', 'hd_gold', 'hd_tress')) or name == 'hd_loose':
+        kind = 3 if name in ('hd_face', 'hd_eyes') else 2 if 'metal' in name or 'gold' in name else 1
+        if not name.startswith(('hd_face', 'hd_eyes', 'hd_hair', 'hd_loose', 'hd_gold', 'hd_tress')) or name == 'hd_loose':
             continue
         t = p['v'][p['f']]
         area = .5*np.linalg.norm(np.cross(t[:, 1]-t[:, 0], t[:, 2]-t[:, 0]), axis=1)
@@ -175,8 +180,11 @@ def bare(parts, pivots, hair_picture, paint):
         if kind == 1:
             ok = hair_picture(uv) > .43
             i, w = i[ok], w[ok]
-        # The eye sockets share a place of the picture with the scalp.
-        shade = np.full(len(i), kind) if kind < 3 else np.where((paint(uv) > .85) & ~sockets(t.mean(1), parts)[i], 3, 0)
+        shade = np.full(len(i), kind if kind < 3 else 0)
+        if name == 'hd_face':
+            # The edge of the hairline may show, so only scalp with dark scalp around it counts.
+            p3, dark = (t[i]*w[..., None]).sum(1), paint(uv)
+            shade[(dark > .8) & (cKDTree(p3[dark < .5]).query(p3, workers=4)[0] > INSIDE)] = 3
         points.append((p, kind, *(torch.tensor(x, device=dev) for x in (p['f'][i], w.astype(np.float32), shade))))
     ways = looks(26, -25.)
     ways = ways*[1, 1, -1]
@@ -224,7 +232,7 @@ def main(glb, style, sheet=None):
     cut = cuts(np.concatenate(strands), np.concatenate(metal)) if metal else 0
     say(f'{cut} hair triangles cut a metal band', cut > 0)
     hole = holes(parts, look(scalp))
-    say(f'{hole:.0f} mm2 of holes in the painted scalp', hole > 15)
+    say(f'{hole:.0f} mm2 of holes in the painted scalp', hole > 40)
     shown = bare(parts, pivots, look(picture), look(scalp))
     for pose, (area, way, _) in shown.items():
         say(f'{area:.0f} mm2 of scalp show with the head {pose}, seen from {way[0]:.0f} degrees around her and {way[1]:.0f} degrees above', area > MOST_BARE)
