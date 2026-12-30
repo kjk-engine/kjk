@@ -51,6 +51,9 @@
 //!                of the player's craft have found, `contacts`)
 //!  34 SeatPlace  place                (host to client: where the cell of the
 //!                player's character is in the galaxy, `places`)
+//!  35 SeatPorts  ports                (host to client: which crafts are at
+//!                the ports that lead into the cell of the player's
+//!                character, `ports`)
 //!  29 CellSnapshot cell varint, epoch u16, tick varint, part varint,
 //!                parts varint, bytes   (host to client: a snapshot too
 //!                large for 3, in parts: `parts`)
@@ -129,6 +132,7 @@ const CELL_ACTION: u8 = 31;
 const CELL_NOTICE: u8 = 32;
 const SEAT_CONTACTS: u8 = 33;
 const SEAT_PLACE: u8 = 34;
+const SEAT_PORTS: u8 = 35;
 
 /// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -385,13 +389,16 @@ pub enum Message<'a> {
     CellDeactivate(CellDeactivate),
     /// Something the player asks of a cell (client to host).
     CellAction(CellAction),
-    /// A screen, a sound, an explosion, a batch of mod notices or the contacts
-    /// of the player's craft in a cell (host to client).
+    /// A screen, a sound, an explosion, a batch of mod notices, the contacts of
+    /// the player's craft, the place or the crafts at the ports in a cell (host
+    /// to client).
     CellNotice(CellNotice<'a>),
     /// What the sensors of the player's craft have found (host to client).
     SeatContacts(SeatContacts),
     /// Where the cell of the player's character is in the galaxy (host to client).
     SeatPlace(sim::InGalaxy),
+    /// The crafts at the ports that lead into the cell of the player's character (host to client).
+    SeatPorts(Vec<sim::CraftAtPort>),
 }
 
 impl Message<'_> {
@@ -567,6 +574,10 @@ impl Message<'_> {
                 out.push(SEAT_PLACE);
                 super::places::put(place, out);
             }
+            Message::SeatPorts(crafts) => {
+                out.push(SEAT_PORTS);
+                super::ports::put(crafts, out);
+            }
         }
     }
 
@@ -720,6 +731,7 @@ impl Message<'_> {
             CELL_NOTICE => Message::CellNotice(CellNotice::read(&mut input)?),
             SEAT_CONTACTS => Message::SeatContacts(SeatContacts::read(&mut input)?),
             SEAT_PLACE => Message::SeatPlace(super::places::read(&mut input)?),
+            SEAT_PORTS => Message::SeatPorts(super::ports::read(&mut input)?),
             got => {
                 return Err(WireError::Kind {
                     what: "message",
@@ -736,7 +748,7 @@ impl Message<'_> {
 pub(super) fn can_be_of_a_cell(kind: u8) -> bool {
     matches!(
         kind,
-        SCREEN | SOUND | EXPLOSION | MOD_NOTICES | SEAT_CONTACTS | SEAT_PLACE
+        SCREEN | SOUND | EXPLOSION | MOD_NOTICES | SEAT_CONTACTS | SEAT_PLACE | SEAT_PORTS
     )
 }
 

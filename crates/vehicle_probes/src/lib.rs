@@ -29,6 +29,7 @@ pub mod fair;
 pub mod far_ships;
 pub mod forced;
 mod forces;
+mod game_ports;
 #[cfg(feature = "mods")]
 mod garage;
 mod getting_in;
@@ -64,6 +65,7 @@ pub mod pilots;
 pub mod places;
 pub mod plans;
 pub mod pods;
+pub mod port_crews;
 pub mod ports;
 #[cfg(feature = "mods")]
 pub mod projects;

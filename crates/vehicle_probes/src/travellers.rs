@@ -142,13 +142,30 @@ fn door(nth: usize) -> PortalSpec {
     }
 }
 
-/// The cells of the game: the ship, the field when a ship wants to land there, and the houses.
-struct Planet {
+/// The cells of a game besides open space. A cell runs while a player needs it, or while a ship
+/// wants to come to its site.
+pub(crate) struct Planet {
     cells: BTreeMap<CellId, (CellFrame, Level)>,
-    /// Whether a ship waits above the field.
-    is_wanted: bool,
+    /// The cells that are the areas of sites.
+    sites: BTreeMap<InternId, CellId>,
+    /// The cells of the sites that a ship waits for.
+    wanted: BTreeSet<CellId>,
     /// Since when no player uses a cell that runs.
     unused: BTreeMap<CellId, u64>,
+}
+
+impl Planet {
+    pub(crate) fn new<const SITES: usize>(
+        cells: BTreeMap<CellId, (CellFrame, Level)>,
+        sites: [(&str, CellId); SITES],
+    ) -> Box<Self> {
+        Box::new(Self {
+            cells,
+            sites: sites.map(|(site, cell)| (id(site), cell)).into(),
+            wanted: BTreeSet::new(),
+            unused: BTreeMap::new(),
+        })
+    }
 }
 
 impl Cells for Planet {
@@ -166,7 +183,7 @@ impl Cells for Planet {
         used: &BTreeMap<CellId, Used>,
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange> {
-        let wanted = std::mem::take(&mut self.is_wanted).then_some(FIELD);
+        let wanted = std::mem::take(&mut self.wanted);
         let needed: BTreeSet<CellId> = used.keys().copied().chain(wanted).collect();
         let mut changes: Vec<CellChange> = (needed.difference(active))
             .filter_map(|cell| {
@@ -194,7 +211,8 @@ impl Cells for Planet {
     }
 
     fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
-        self.is_wanted = sites.iter().any(|(site, _)| *site == id(SITE));
+        let wanted = sites.iter().filter_map(|(site, _)| self.sites.get(site));
+        self.wanted = wanted.copied().collect();
     }
 
     fn failed(&mut self, cell: CellId, _: &str) {
@@ -252,11 +270,7 @@ fn gather() -> Result<Crew, String> {
         link: line(),
         universe: drive.universe,
         levels: levels.clone(),
-        cells: Box::new(Planet {
-            cells,
-            is_wanted: false,
-            unused: BTreeMap::new(),
-        }),
+        cells: Planet::new(cells, [(SITE, FIELD)]),
         added: AddedInterest::default(),
     });
     rig.gather(PLAYERS);
@@ -417,6 +431,12 @@ fn plays() -> Result<String, String> {
     let end = homes(&crew);
     let others = end[1..].iter().all(|home| *home == Some(ABOARD));
     expect("somebody is not in the ship in space", others);
+    let mut guests = crew.rig.guests.iter();
+    let told_nothing = guests.all(|guest| guest.client.port_news.is_empty());
+    expect(
+        "the host told the players of crafts at ports, and there are none",
+        told_nothing,
+    );
     let left: Vec<u32> = crew.rig.host.active().iter().map(|cell| cell.0).collect();
 
     let detail = format!(

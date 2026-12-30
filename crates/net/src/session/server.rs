@@ -63,6 +63,7 @@ mod cells_job;
 mod contacts;
 mod jobs;
 mod places;
+mod ports;
 mod throttle;
 mod view;
 
@@ -815,6 +816,8 @@ struct Connection {
     contacts: Option<(Option<CellId>, SeatContacts)>,
     /// The cell, its epoch, and where in the galaxy the player was told that it is.
     place: Option<(CellId, u16, sim::InGalaxy)>,
+    /// The cell, its epoch, and the crafts at its ports that the player was told last.
+    ports: Option<(CellId, u16, Vec<sim::CraftAtPort>)>,
     throttle: Throttle,
 }
 
@@ -2043,6 +2046,7 @@ impl Server {
             view: self.first_view(seat).map(Arc::new),
             contacts: None,
             place: None,
+            ports: None,
             throttle: self.throttle_of(peer, seat),
         };
         // In the lobby the welcome waits for `begin`. A player who joins

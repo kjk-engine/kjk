@@ -61,6 +61,9 @@ impl Universe {
             })
             .collect();
         let sitting: Vec<Seat> = asked.iter().map(|(seat, ..)| *seat).collect();
+        // Those who asked before and still wait. A player who asks for another seat now does not
+        // wait for the old one any longer.
+        let waited = self.seats_waited_for(&sitting);
         let mut went = Vec::new();
         for (&craft, &inside) in &insides {
             went.extend(self.stand_up((craft, inside), &pressed, &sitting));
@@ -83,7 +86,10 @@ impl Universe {
                 }
             }
         }
-        for (seat, craft, nth) in asked {
+        let asked = asked.into_iter().map(|ask| (ask, false));
+        for ((seat, craft, nth), has_waited) in
+            asked.chain(waited.into_iter().map(|ask| (ask, true)))
+        {
             let Some(here) = self.seat_cell(seat) else {
                 continue;
             };
@@ -91,12 +97,25 @@ impl Universe {
                 Some(&inside) if inside == here => self.way_to_seat(seat, (craft, inside), nth),
                 Some(_) => continue,
                 None => match self.way_through_port(seat, (craft, nth)) {
+                    Some(Ok(way)) if self.waits_for_seat(seat, &way, (craft, nth)) => continue,
                     Some(way) => way,
                     None => continue,
                 },
             };
-            match way.and_then(|way| self.go_or_ask(way, (craft, nth), seat)) {
-                Ok(entry) => went.extend(entry),
+            let gone = way.and_then(|way| Ok((way, self.go_or_ask(way, (craft, nth), seat)?)));
+            match gone {
+                Ok((way, entry)) => {
+                    // The cell of the craft lets somebody sit down who asks in this tick. Whoever
+                    // waited asked in an earlier one.
+                    if has_waited
+                        && entry.is_some()
+                        && let Some(cell) = self.cell_mut(way.cells.1)
+                    {
+                        let world = &mut cell.sim_mut().world;
+                        craft_seats::sit(world, way.who, (craft, nth), false);
+                    }
+                    went.extend(entry);
+                }
                 Err(notice) => self.tell(here, seat, notice),
             }
         }
@@ -104,7 +123,7 @@ impl Universe {
     }
 
     /// Tells the player `seat`, who is in the cell `cell`, why something does not work.
-    fn tell(&mut self, cell: CellId, seat: Seat, notice: Notice) {
+    pub(crate) fn tell(&mut self, cell: CellId, seat: Seat, notice: Notice) {
         if let Some(cell) = self.cell_mut(cell) {
             let world = &mut cell.sim_mut().world;
             world.resource_mut::<Notices>().0.push((seat, notice));
@@ -279,7 +298,11 @@ impl Universe {
             self.way_to_seat(player, (craft, inside), nth)?
         } else {
             let way = self.way_through_port(player, (craft, nth));
-            way.ok_or(Notice::CannotUse)??
+            let way = way.ok_or(Notice::CannotUse)??;
+            if self.is_held_back(Some(player), way.cells.1) {
+                return Err(Notice::CannotUse);
+            }
+            way
         };
         let went = self.carry_over(way.who, way.cells, way.place);
         if let Some(cell) = self.cell_mut(way.cells.1) {

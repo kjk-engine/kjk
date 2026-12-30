@@ -13,8 +13,20 @@
 //! The portal of a station is there as long as a ship is at the port and the area runs. The host loads the
 //! area when a ship with a player aboard is at the port ([`Universe::wanted_sites`]). Like the
 //! doorway between two ships, the portal follows from the crafts alone.
+//!
+//! The story of a game can keep a port shut (`Universe::story_opens`). A ship can dock there, but
+//! the host does not load the area, and nobody gets into it.
+//!
+//! A craft without an inside, such as a boarding pod, has no portal. A player in the area gets
+//! into it with the key for seats. The snapshot of the area does not have the craft, so the host
+//! tells the player's game of it ([`Universe::crafts_at_ports`]).
+//!
+//! The way back stays open while a player is in the area, also when nobody is aboard of the ship
+//! any more. The cell of the ship keeps running then, and so does the inside of the ship. When
+//! the players go on to another area, the cell is stored. It comes back when one of them comes
+//! back into the area.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collision::UNIT;
@@ -48,13 +60,53 @@ pub(crate) struct Gate {
     pub held: SimId,
     /// The port of the ship.
     port: DockPort,
+    pub station: SimId,
     /// The port of the station.
     of_station: DockPort,
+    /// The record of that port.
+    record: InternId,
     pub site: InternId,
     /// The name of the area.
     pub area: String,
     /// The tag of the door or the waypoint where people come out.
     door: Option<String>,
+    /// Whether the story keeps the port shut now.
+    pub is_shut: bool,
+}
+
+/// What the universe remembers from one tick to the next of a ship at such a port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AtGate {
+    /// The cell that the ship and the station are in.
+    pub home: CellId,
+    pub station: SimId,
+    /// The record of the port.
+    port: InternId,
+    /// The name of the area behind the port.
+    pub area: String,
+    /// The cell of the area, while it runs.
+    pub behind: Option<CellId>,
+}
+
+/// A craft without an inside at a port of a station that leads into an area. The games of the
+/// players near it have to know it ([`Universe::crafts_at_ports`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CraftAtPort {
+    pub craft: SimId,
+    /// How a player in the area gets into it. There is none for a player in the rooms of the
+    /// station. Nobody gets into the craft from there, although it is at a port of these rooms.
+    pub entry: Option<PortEntry>,
+}
+
+/// How somebody in an area gets into a craft at a port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortEntry {
+    /// The record of the craft.
+    pub class: InternId,
+    /// The record of the port. It says where the craft is in the area ([`port_in_area`]).
+    pub port: InternId,
+    /// The first free seat of the craft.
+    pub seat: u8,
 }
 
 /// One end of the way through a port.
@@ -104,6 +156,13 @@ fn door_in(level: &Level, tag: Option<&str>) -> Option<RigidState> {
     let (place, _) = level.module()?.entry_for(tag);
     let at = CraftPos::from_metres(place.position.map(f64::from))?;
     Some(RigidState::at(at, turned([place.yaw + 180.0, 0.0, 0.0])))
+}
+
+/// Where somebody in `area` gets into a craft at the port of a station with the record `port`.
+/// There is no place when the game does not have this record.
+pub fn port_in_area(area: &Level, port: InternId) -> Option<RigidState> {
+    let port = area.universe().port(port)?;
+    door_in(area, port.record.door.as_deref())
 }
 
 /// Where somebody in `inside` sees the dock port `port` of the ship around them, which has the
@@ -172,8 +231,8 @@ impl Universe {
             let other = (pair.parent, pair.parent_port, pair.craft, pair.port);
             [(*home, pair.craft, one), (*home, pair.craft, other)]
         });
-        ends.filter_map(|(home, held, (ship, port, station, of_station))| {
-            let station = *stations.get(&station)?;
+        ends.filter_map(|(home, held, (ship, port, craft, of_station))| {
+            let station = *stations.get(&craft)?;
             let level = self.cell(home)?.sim().level();
             let catalog = level.universe();
             let vehicle = catalog.station(station)?.record.vehicle.as_deref()?;
@@ -182,24 +241,31 @@ impl Universe {
                 .get(usize::from(of_station.number))?
                 .name;
             let mut ports = catalog.ports_of(station);
-            let record = &ports.find(|port| port.record.hardpoint == *name)?.record;
-            let site = catalog.site(InternId::of(record.site.as_deref()?))?;
+            let own = ports.find(|port| port.record.hardpoint == *name)?;
+            let site = catalog.site(InternId::of(own.record.site.as_deref()?))?;
             Some(Gate {
                 home,
                 ship,
                 held,
                 port,
+                station: craft,
                 of_station,
+                record: own.id,
                 site: site.id,
                 area: site.area.clone(),
-                door: record.door.clone(),
+                door: own.record.door.clone(),
+                is_shut: !self.story_opens(site),
             })
         })
         .collect()
     }
 
-    /// The end of the way through `gate` in the area behind it, when the area runs.
+    /// The end of the way through `gate` in the area behind it, when the port is open and the area
+    /// runs.
     pub(crate) fn behind_gate(&self, gate: &Gate) -> Option<End> {
+        if gate.is_shut {
+            return None;
+        }
         let area = self.area_of(&gate.area)?;
         let place = self.door_of_area(area, gate.door.as_deref())?;
         Some(End::in_area(area, place, &gate.of_station))
@@ -247,23 +313,101 @@ impl Universe {
 
     /// The area into which people come who leave the ship `ship` through the port that it is at.
     pub(crate) fn area_at_port(&self, ship: SimId) -> Option<CellId> {
-        self.space.at_ports.get(&ship).copied()
+        self.space.at_ports.get(&ship)?.behind
     }
 
-    /// The portals through `gates` for the ships that have an inside. This also notes which
+    /// The ships at a port that leads into an area with a player.
+    pub(crate) fn ships_before_players(&mut self) -> Vec<(SimId, AtGate)> {
+        if self.space.at_ports.is_empty() {
+            return Vec::new();
+        }
+        let homes = self.seat_cells();
+        let has_player = |at: &AtGate| {
+            let area = at.behind;
+            area.is_some_and(|area| homes.values().any(|home| *home == area))
+        };
+        (self.space.at_ports.iter())
+            .filter(|(_, at)| has_player(at))
+            .map(|(ship, at)| (*ship, at.clone()))
+            .collect()
+    }
+
+    /// The names of the areas behind the ports in the cell `home` where a ship is.
+    pub(crate) fn areas_at_ports(&self, home: CellId) -> BTreeSet<String> {
+        // Two cells can have become one since the ports were looked at.
+        let is_here = |ship: &SimId| self.entity_cell(*ship) == Some(home);
+        (self.space.at_ports.iter())
+            .filter(|(ship, _)| is_here(ship))
+            .map(|(_, at)| at.area.clone())
+            .collect()
+    }
+
+    /// The crafts without an inside at the ports of stations that lead into an area, for the
+    /// players in each cell. In the area these are the crafts with a free seat that somebody can
+    /// get into there. In the rooms of the station they are the crafts that nobody gets into from
+    /// the rooms. Every list goes by rising number. A game without such a craft has no list.
+    pub fn crafts_at_ports(&mut self) -> BTreeMap<CellId, Vec<CraftAtPort>> {
+        let mut all: BTreeMap<CellId, Vec<CraftAtPort>> = BTreeMap::new();
+        if self.space.at_ports.is_empty() {
+            return all;
+        }
+        let insides = self.insides();
+        let decks = self.decks();
+        for (craft, at) in self.space.at_ports.clone() {
+            if insides.contains_key(&craft) {
+                continue;
+            }
+            for (deck, _) in decks.iter().filter(|(_, ship)| **ship == at.station) {
+                let entry = None;
+                all.entry(*deck)
+                    .or_default()
+                    .push(CraftAtPort { craft, entry });
+            }
+            let entry = at.behind.and_then(|area| {
+                let state = self.craft(craft)?;
+                let class = state.body?.class;
+                let catalog = self.cell(at.home)?.sim().level().vehicles();
+                let seat = (catalog.vehicle(class)?).first_free(&state.seats?, |_| true)?;
+                let seat = u8::try_from(seat).ok()?;
+                let port = at.port;
+                Some((area, PortEntry { class, port, seat }))
+            });
+            if let Some((area, entry)) = entry {
+                let entry = Some(entry);
+                all.entry(area)
+                    .or_default()
+                    .push(CraftAtPort { craft, entry });
+            }
+        }
+        all
+    }
+
+    /// The portals through `gates` for the ships that have an inside. `is_shut` says whether a
+    /// mod has shut the port at which the craft with this number is held. This also notes which
     /// ships have an area at their ports.
     pub(crate) fn gate_doors(
         &mut self,
         gates: &[Gate],
         insides: &BTreeMap<SimId, CellId>,
+        is_shut: impl Fn(SimId) -> bool,
     ) -> Vec<Portal> {
         let mut at_ports = BTreeMap::new();
         let mut doors = Vec::new();
         for gate in gates {
-            let Some(end) = self.behind_gate(gate) else {
+            let end = self.behind_gate(gate);
+            at_ports.insert(
+                gate.ship,
+                AtGate {
+                    home: gate.home,
+                    station: gate.station,
+                    port: gate.record,
+                    area: gate.area.clone(),
+                    behind: end.map(|end| end.cell),
+                },
+            );
+            let Some(end) = end.filter(|_| !is_shut(gate.held)) else {
                 continue;
             };
-            at_ports.insert(gate.ship, end.cell);
             let inside = insides.get(&gate.ship);
             let own = inside
                 .and_then(|inside| self.end_inside((gate.home, gate.ship), *inside, &gate.port));

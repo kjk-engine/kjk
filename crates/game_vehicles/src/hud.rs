@@ -26,7 +26,7 @@ use sim::action::{Action, HelmSide, TravelOrder, WingOrder};
 use sim::contacts::ContactLevel;
 use sim::craft::{
     AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order, RigidState,
-    Seats, vehicle_buttons,
+    vehicle_buttons,
 };
 use sim::travel::{Goal, Travel};
 use sim::{Instances, InternId, Level, SimId, Snapshot};
@@ -261,12 +261,13 @@ fn shields_of(
 }
 
 /// The first free seat that the character `who` reaches, of the vehicle that is the nearest.
-/// `around` is the ship that the character is inside of, and `ports` are the crafts at its dock
-/// ports that have no inside, such as a boarding pod. The character reaches the seats of such a
+/// `around` is the ship that the character is inside of, and `ports` are the crafts without an
+/// inside, such as a boarding pod, at its dock ports or at the ports that lead into the area with
+/// the character. The character reaches the seats of such a
 /// craft from the port. `reach` is how far the character reaches, in metres.
 fn free_seat<'c>(
     snapshot: &Snapshot,
-    (around, ports): (Option<&(SimId, CraftState)>, &[AtPort<'_>]),
+    (around, ports): (Option<&(SimId, CraftState)>, &[AtPort]),
     level: &'c Level,
     (who, reach): (SimId, f32),
 ) -> Option<(SimId, u8, &'c VehicleDef)> {
@@ -288,7 +289,7 @@ fn free_seat<'c>(
             true => vehicle.in_reach_inside(nth, &craft.body, from, reach),
             false => vehicle.in_reach(nth, &craft.body, from, reach),
         };
-        let Some(seat) = first_free(vehicle, seats, reaches) else {
+        let Some(seat) = vehicle.first_free(seats, reaches) else {
             continue;
         };
         let far = |at: [f64; 3]| {
@@ -311,33 +312,14 @@ fn free_seat<'c>(
     }
     for at in ports {
         let away = at.port.distance_squared(Vec3::from_array(from));
-        let (Some(craft), Some(seats)) = (&at.craft.body, &at.craft.seats) else {
+        let Some((seat, vehicle)) = at.free.zip(catalog.vehicle(at.class)) else {
             continue;
         };
-        let Some(vehicle) = catalog.vehicle(craft.class) else {
-            continue;
-        };
-        if let Some(seat) = first_free(vehicle, seats, |_| away <= reach * reach)
-            && nearest.is_none_or(|(least, ..)| away < least)
-        {
-            nearest = Some((away, at.id, seat as u8, vehicle));
+        if away <= reach * reach && nearest.is_none_or(|(least, ..)| away < least) {
+            nearest = Some((away, at.id, seat, vehicle));
         }
     }
     nearest.map(|(_, id, seat, vehicle)| (id, seat, vehicle))
-}
-
-/// The first seat of `vehicle` that is free and not locked, and that the character `reaches`.
-fn first_free(
-    vehicle: &VehicleDef,
-    seats: &Seats,
-    reaches: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    (vehicle.seats.iter().zip(&seats.0))
-        .enumerate()
-        .find(|(nth, (seat, taken))| {
-            taken.occupant.is_none() && !seat.is_locked(taken) && reaches(*nth)
-        })
-        .map(|(nth, _)| nth)
 }
 
 /// The name of the button that `action` is on.
@@ -367,7 +349,8 @@ fn damage_of<'a>(
 /// pressed. When the crosshair is on something that can be used or talked to, that
 /// goes first. A damaged part that the character is close enough to for a repair goes
 /// before the seats. In the room inside of a ship these are the seats and the parts of that
-/// ship, and the seats of a pod at one of its dock ports.
+/// ship, and the seats of a pod at one of its dock ports. In an area they are also the seats of a
+/// pod at a port of a station that leads into this area.
 #[allow(clippy::too_many_arguments)]
 pub fn enter(
     (presented, seat, swap): (Res<PresentedSnapshot>, Option<Res<OwnSeat>>, Res<SceneSwap>),
@@ -401,7 +384,8 @@ pub fn enter(
     let reach = book.map_or(rules::vehicles::seats::REACH_M, |book| {
         book.0.vehicles.seats.reach_m
     });
-    let found = (seat.filter(|_| !busy && crafts().next().is_some()))
+    let is_there = !ports.is_empty() || crafts().next().is_some();
+    let found = (seat.filter(|_| !busy && is_there))
         .and_then(|seat| snapshot.standing(seat.0))
         .and_then(|me| {
             let ships = (around.as_ref(), &ports[..]);

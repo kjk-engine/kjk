@@ -29,6 +29,9 @@ crates" on, is for people who work on kjk.
 - The landing ports on planets and moons have day and night (`docs/SERVER.md`, "The world").
 - A generator makes up star systems around Halvane. A ship can jump to them as to any
   other star system.
+- Citadel Station, the mine of Peragus, Yavin Station and the Star Forge have a hull in space. A
+  ship can dock at them, and the port leads into an area of the game ("Ports that lead into an
+  area").
 - `kjk mod check` checks every record and names each mistake.
 
 "What is not built yet" at the end of this page says what is missing.
@@ -448,8 +451,47 @@ The game loads the area when a ship with a player on board is at the port. The w
 the ship begins 60 cm behind the place where people come out, and it is open as long as the ship
 is there. Whoever is in the area when the ship leaves stays there.
 
+An escape pod or a boarding pod has no inside, so there is no way to walk back into it. A player
+who stands close to the place where people come out can take a seat of the pod with the key for
+seats. The game shows the name of the pod and the key there, as beside every other vehicle. The
+player gets the first free seat. The player's computer then loads the space around the station, and
+the player sits down when it has done so. This takes at most 30 seconds, or else nothing happens.
+In an area with two ports each pod is at the door of its own port.
+
+The ship or the pod stays as it is while a player is in the area. When all players go on to another
+area, the game stores the space around the station. It brings that space back when one of them comes
+back into the area. An escape pod breaks up 10 seconds after nobody is in it any more
+([`VEHICLES.md`](VEHICLES.md), "Escape pods and wrecks"), so a player has to be quick to use it
+again. A boarding pod stays.
+
 A port works only at a station that the game itself puts into space. It does this in a campaign
 with flights and in the space stage.
+
+These stations of the games have a hull and a port. The hulls consist of simple shapes, because the
+games have no model of the stations. Shots do not damage them.
+
+| Game | Station | The port leads to | People come out at |
+|---|---|---|---|
+| KOTOR | Yavin Station | The station's only area, `liv_m99aa` | `k_live1_ebon_hawk_transition` |
+| KOTOR | Star Forge | The first deck, `sta_m45aa` | `k_sta_ebon_hawk_transition` |
+| KOTOR 2 | Citadel Station | The docks, `201tel` | `wp_from_ebonhawk` |
+| KOTOR 2 | Peragus Mining Facility | The administration level, `101per` | `From_151HAR` |
+
+These are the waypoints where the games themselves put the party when it comes out of a ship. At
+Peragus that ship is the Harbinger, and at the other three it is the Ebon Hawk.
+
+The story can keep a port shut. The rule uses the two fields of the site that also decide about
+landings and about the ships of the story.
+
+| The site has | The port is open |
+|---|---|
+| no `story_ships` | always |
+| `story_ships` and `landings` | always, because a ship can land there at any time too |
+| `story_ships` and no `landings` | while a variable of the scripts says that one of these ships is there |
+
+Of the four stations only the Star Forge is of the last kind. Its port is open while the story has
+the Ebon Hawk there. A ship can dock at a shut port, but the game does not load the area, and the
+people stay in the ship. No message says why.
 
 ### Rules for travel
 
@@ -958,8 +1000,17 @@ The checks are the groups `travel` and `landing` of `kjk sim probes`.
 
 `crates/sim/src/universe_ports.rs` makes the way from a docked ship into the area behind a port.
 It is a portal between the cell inside of the ship and the cell of the area. The area is not where
-the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names the areas behind ports. The checks are the
-group `ports into areas`.
+the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names
+the areas behind ports. The cell with the station keeps running while a player is in such an area,
+also when nobody is on board of a ship there. `Universe::story_opens` says whether the story keeps
+a port shut. A stored cell keeps the names of these areas
+(`universe_space::Asleep`), and it comes back when a player is in one of them.
+
+A craft without an inside gets no portal. `Universe::crafts_at_ports` lists these crafts for the
+players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at ports"). A player who
+takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
+of the craft, for at most `cells.area_wait_ms`. The checks are the group `ports into areas` of `kjk
+sim probes`.
 
 `crates/sim/src/universe_story_ships.rs` has the ships of the story. A docked one rests in a cell of
 its own with the state `Travel::Moored`, like a ship that waits above an area. The universe looks

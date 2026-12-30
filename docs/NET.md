@@ -496,8 +496,9 @@ with one module has the same bytes as before.
   can have at most 256 visitors with 1 MiB of facts. The host logs a cell with
   more and does not send it. `Instances::in_snapshot` finds the facts, so all code
   that reads a snapshot has them.
-- Notices: the messages 11, 12, 15, 24 and 33 (a screen, a sound, an explosion, a
-  mod's notices and the contacts of the player's craft) do not name a cell. In
+- Notices: the messages 11, 12, 15, 24, 33, 34 and 35 (a screen, a sound, an explosion, a
+  mod's notices, the contacts of the player's craft, the place in the galaxy and the crafts at
+  ports) do not name a cell. In
   this form each goes inside message 32, which names the cell and its epoch. A client that does not have the cell with
   that epoch drops the message (`CellNotice::admit`).
 - Place: message 34 tells a player where the own cell is in the galaxy
@@ -508,6 +509,27 @@ with one module has the same bytes as before.
   after a turn, and after a minute. The message goes inside message 32 too. For the room
   inside of a ship, the host tells the place of the cell in which the ship flies. The game
   turns the sky itself while the ship turns.
+- Crafts at ports: message 35 tells a player which crafts are at the ports of the own area
+  (`session::ports`). It is only for ports of a station that lead into an area of the game, and
+  only for crafts without an inside, such as an escape pod or a boarding pod. The snapshot of
+  the area has neither the craft nor its seats, so the key for seats could not find them. The
+  message has a list. For each craft it has the number of the craft, its first free seat, its
+  record and the record of the port. The client knows from the record of the port where the
+  craft is in the area. A player in the rooms of the station gets the same list with only the
+  numbers, because nobody gets into these crafts from the rooms. The host looks every 25 ticks
+  and sends the list only when it changed. The message goes inside message 32 too. After a load
+  the host forgets which places and lists it told, and tells both again.
+
+  | Who | Bytes of the list for each craft | How often |
+  |---|---|---|
+  | A player in an area with a craft at one of its ports | 18 to 22, and 19 with a usual number | Once when the player comes or the craft docks, and again when the first free seat changes or the craft leaves |
+  | A player in the rooms of the station | 2 to 6, and 3 with a usual number | Once when the player comes or the craft docks, and again when it leaves |
+  | Every other player | 0 | Never |
+
+  One byte for the length of the list and the head of message 32 come on top of this for each
+  message. While nothing changes the message needs 0 bytes for each player and tick. When the
+  first free seat changes at every look, which is the most that can happen, one craft needs
+  less than 1 byte for each player and tick. A game without such ports sends nothing.
 - Hold: message 14 stops the world. In a session with one module it has the whole
   last snapshot. In this form it has only the tick (`msg::cells_hold`), and
   each reader refuses the other form. The host first sends the last state of every

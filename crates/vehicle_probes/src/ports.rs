@@ -16,6 +16,7 @@ use sim_core::universe::CellFrame;
 use sim_core::{CellId, CraftPos, SimId};
 use sim_world::craft::{Contact, RigidState, vehicle_buttons};
 use sim_world::notice::Notice;
+use space_api::UniverseCatalog;
 use vehicle_api::turned;
 
 use crate::docks::{ABOARD, AIRLOCK, DOCK_FRONT, FLOOR_M, level_of, port_of};
@@ -91,7 +92,7 @@ int StartingConditional()
 "#;
 
 /// The port of the pod.
-const COLLAR: u8 = 0;
+pub(crate) const COLLAR: u8 = 0;
 
 pub(crate) const SITE: &str = "probe.trade:site/hall";
 
@@ -110,23 +111,27 @@ const GAP_M: f64 = 1.5;
 
 /// The level of the hall, with the vehicles and the star systems of `space`.
 pub(crate) fn hall(space: &Level) -> Level {
-    area(space, "hall", ("wp_airlock", AIRLOCK_AT, 90.0))
+    area(space, "hall", &[("wp_airlock", AIRLOCK_AT, 90.0)])
 }
 
-/// An area with a flat floor and one waypoint. The waypoint has a tag, a place and the direction
-/// in which people come in there.
-pub(crate) fn area(space: &Level, name: &str, (tag, at, facing): (&str, [f32; 2], f32)) -> Level {
+/// A waypoint: its tag, its place and the direction in which people come in there.
+pub(crate) type Waypoint<'a> = (&'a str, [f32; 2], f32);
+
+/// An area with a flat floor and with `waypoints`.
+pub(crate) fn area(space: &Level, name: &str, waypoints: &[Waypoint<'_>]) -> Level {
     let level = level_of(name, BoxWorld::floor(1_000.0, 0.0, 1.0), space.vehicles())
         .with_universe(Arc::clone(space.universe()));
     let Ok(mut module) = crate::empty_module() else {
         return level;
     };
-    let [x, y] = at;
-    module.placements.push(Placement::Own(ObjectData {
-        kind: ObjectKind::Waypoint,
-        tag: tag.to_string(),
-        ..ObjectData::unknown(tag, [x, y, 0.0], facing)
-    }));
+    let placed = waypoints.iter().map(|&(tag, [x, y], facing)| {
+        Placement::Own(ObjectData {
+            kind: ObjectKind::Waypoint,
+            tag: tag.to_string(),
+            ..ObjectData::unknown(tag, [x, y, 0.0], facing)
+        })
+    });
+    module.placements.extend(placed);
     let library = sim::probe::library_of([], sim::inventory::Catalog::default());
     level.with_module(module).with_scripts(library)
 }
@@ -134,7 +139,14 @@ pub(crate) fn area(space: &Level, name: &str, (tag, at, facing): (&str, [f32; 2]
 impl Trip {
     /// Two players in a courier that is in front of the port of the station.
     fn at_station() -> Result<(Self, SimId), String> {
-        let mut trip = Self::in_traffic(catalogs(TEXT)?, STATION, [400.0, 0.0, 0.0])?;
+        Self::at_station_with(catalogs(TEXT)?)
+    }
+
+    /// The same with the vehicles and the star systems `catalogs`.
+    pub(crate) fn at_station_with(
+        catalogs: (vehicle_api::VehicleCatalog, UniverseCatalog),
+    ) -> Result<(Self, SimId), String> {
+        let mut trip = Self::in_traffic(catalogs, STATION, [400.0, 0.0, 0.0])?;
         trip.stood = None;
         trip.beside_station()
     }
@@ -149,24 +161,36 @@ impl Trip {
     /// by `yaw` degrees against the station.
     fn before_port(self, own: u8, yaw: f32) -> Result<(Self, SimId), String> {
         let mut trip = self;
-        let vehicles = Arc::clone(trip.drive.level.vehicles());
-        let ship = trip.ship;
-        let universe = &mut trip.drive.universe;
-        let station = (universe.station_craft(id(STATION))).ok_or("the station is not there")?;
+        let station = trip.puts_before(trip.ship, (STATION, DOCK_FRONT), (own, yaw))?;
+        Ok((trip, station))
+    }
+
+    /// Puts `ship` in front of the port `theirs` of the station with this name. The port `own` of
+    /// the ship looks at the port of the station when the ship is turned by `yaw` degrees against
+    /// the station.
+    pub(crate) fn puts_before(
+        &mut self,
+        ship: SimId,
+        (station, theirs): (&str, u8),
+        (own, yaw): (u8, f32),
+    ) -> Result<SimId, String> {
+        let vehicles = Arc::clone(self.drive.level.vehicles());
+        let universe = &mut self.drive.universe;
+        let station = (universe.station_craft(id(station))).ok_or("the station is not there")?;
         let home = universe.entity_cell(station);
         if home != universe.entity_cell(ship) {
             return Err("the ship and the station are in different cells".into());
         }
-        let theirs = (universe.craft(station).and_then(|craft| craft.body)).ok_or("no station")?;
-        let (at, out) = port_of(&vehicles, &theirs, DOCK_FRONT)?;
-        let nose = theirs.body.rot.after(turned([yaw, 0.0, 0.0]));
+        let hub = (universe.craft(station).and_then(|craft| craft.body)).ok_or("no station")?;
+        let (at, out) = port_of(&vehicles, &hub, theirs)?;
+        let nose = hub.body.rot.after(turned([yaw, 0.0, 0.0]));
         let class = (universe.craft(ship).and_then(|craft| craft.body)).map(|body| body.class);
         let vehicle = class.and_then(|class| vehicles.vehicle(class));
         let port = (vehicle.and_then(|vehicle| vehicle.dock(own))).ok_or("the ship has no port")?;
         let to_port = nose.turn(port.at.pos.metres());
         let middle = std::array::from_fn(|axis| at[axis] + out[axis] * GAP_M - to_port[axis]);
         let body = RigidState {
-            vel: theirs.body.vel,
+            vel: hub.body.vel,
             ..RigidState::at(CraftPos::from_metres(middle).ok_or("too far")?, nose)
         };
         let cell = home.and_then(|home| universe.cell_mut(home));
@@ -175,14 +199,27 @@ impl Trip {
                 own.body = body;
             }
         });
-        Ok((trip, station))
+        Ok(station)
     }
 
     /// A player in a pod that is in front of the port of the station, with the records `text`. No
     /// ship there has a room, because nobody is aboard of the courier.
     fn in_a_pod(text: &str) -> Result<(Self, SimId), String> {
-        let (mut drive, universe, courier) =
-            Self::begin_in_traffic(catalogs(text)?, [400.0, 0.0, 0.0], |level| level)?;
+        // The collar is on the nose of the pod.
+        let place = (STATION, [400.0, 0.0, 0.0]);
+        Self::flies_a(POD, catalogs(text)?, place, |level| level)?.before_port(COLLAR, 180.0)
+    }
+
+    /// A player in a craft without rooms, such as a pod. It is `away_m` metres away from the middle
+    /// of `place`. The courier is 300 m beside it, and nobody is aboard. `change` changes the level
+    /// of open space.
+    pub(crate) fn flies_a(
+        pod: &str,
+        catalogs: (vehicle_api::VehicleCatalog, UniverseCatalog),
+        (place, away_m): (&str, [f64; 3]),
+        change: impl FnOnce(Level) -> Level,
+    ) -> Result<Self, String> {
+        let (mut drive, universe, courier) = Self::begin_in_traffic(catalogs, away_m, change)?;
         let aside = CraftPos::from_metres([0.0, -300.0, 0.0]).ok_or("too far")?;
         let cell = drive.universe.cell_mut(SPACE).ok_or("no space")?;
         cell.sim_mut().change_craft(courier, |craft| {
@@ -192,17 +229,16 @@ impl Trip {
         });
         let [x, y, z] = soles(&drive.character()?);
         let beside = [x, y - 2.0, z + 1.0];
-        let pod = put_as(&mut drive, POD, beside, (0.0, [0.0; 3]), |_| {})?;
-        let mut trip = Self::over(drive, universe, (pod, STATION), true);
+        let pod = put_as(&mut drive, pod, beside, (0.0, [0.0; 3]), |_| {})?;
+        let mut trip = Self::over(drive, universe, (pod, place), true);
         trip.pilot_sits_down()?;
         trip.fly(Command::default(), 1.0)?;
         trip.is_steered()?;
-        // The collar is on the nose of the pod.
-        trip.before_port(COLLAR, 180.0)
+        Ok(trip)
     }
 
     /// The first player wants to sit down in the ship.
-    fn pilot_sits_down(&mut self) -> Result<(), String> {
+    pub(crate) fn pilot_sits_down(&mut self) -> Result<(), String> {
         let mut input = TickInput::default();
         let (vehicle, seat) = (self.ship, 0);
         input.act(PILOT, Action::EnterSeat { vehicle, seat });
@@ -210,7 +246,7 @@ impl Trip {
     }
 
     /// The first player presses the use key. The answer is the cell that they are in after that.
-    fn gets_out(&mut self) -> Result<CellId, String> {
+    pub(crate) fn gets_out(&mut self) -> Result<CellId, String> {
         let mut input = TickInput::default();
         let buttons = buttons::USE;
         input.insert(
@@ -225,12 +261,12 @@ impl Trip {
         self.pilot_cell()
     }
 
-    fn pilot_cell(&self) -> Result<CellId, String> {
+    pub(crate) fn pilot_cell(&self) -> Result<CellId, String> {
         let home = self.drive.universe.seat_cell(PILOT);
         home.ok_or_else(|| "the player is in no cell".to_string())
     }
 
-    fn presses_dock(&mut self) -> Result<(), String> {
+    pub(crate) fn presses_dock(&mut self) -> Result<(), String> {
         let mut input = TickInput::default();
         input.insert(PILOT, holding(Command::default(), vehicle_buttons::DOCK));
         self.tick(&input).map(drop)
@@ -251,7 +287,7 @@ impl Trip {
     }
 
     /// The host loads the hall.
-    fn opens_hall(&mut self) -> Result<(), String> {
+    pub(crate) fn opens_hall(&mut self) -> Result<(), String> {
         self.opens(HALL)
     }
 
@@ -452,7 +488,7 @@ fn into_a_guarded_pod() -> Result<String, String> {
 }
 
 pub fn probes() -> Checks {
-    vec![
+    let mut all: Checks = vec![
         (
             "people walk from a docked ship into the area of a station and back",
             there_and_back(),
@@ -470,5 +506,8 @@ pub fn probes() -> Checks {
             "a check for people in the area behind a port",
             into_a_guarded_pod(),
         ),
-    ]
+    ];
+    all.extend(crate::port_crews::probes());
+    all.extend(crate::game_ports::probes());
+    all
 }

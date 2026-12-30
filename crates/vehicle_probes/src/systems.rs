@@ -15,6 +15,7 @@ use space_api::{
     UniverseCatalog, sector_of,
 };
 use space_builtin::FrontierV1;
+use vehicle_api::VehicleCatalog;
 
 use crate::vehicles;
 
@@ -259,6 +260,13 @@ fn catalog(records: &ContentRecords) -> Result<UniverseCatalog, String> {
     grown(records, &plugins()?, &GeneratedGalaxies::default())
 }
 
+/// The vehicles of kjk with those of `records`, such as the hulls of stations.
+fn with_vehicles_of(records: &ContentRecords) -> Result<VehicleCatalog, String> {
+    let mut all = vehicle_builtin::records()?;
+    all.add(records.clone())?;
+    crate::checked(&all)
+}
+
 /// The star systems of `records` with those that `plugins` make for a game that
 /// keeps `kept`.
 fn grown(
@@ -266,7 +274,7 @@ fn grown(
     plugins: &SpacePlugins,
     kept: &GeneratedGalaxies,
 ) -> Result<UniverseCatalog, String> {
-    space_builtin::catalog(records, &vehicles()?, plugins, kept)
+    space_builtin::catalog(records, &with_vehicles_of(records)?, plugins, kept)
         .map_err(|problems| list_problems(&problems))
 }
 
@@ -466,7 +474,8 @@ icon = "my_icon"
     records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
     let rows = |records: &ContentRecords| -> Result<Vec<(u8, space_api::MapRow)>, String> {
         let kept = GeneratedGalaxies::default();
-        let catalog = content_catalog::universe(records, &vehicles()?, &plugins()?, &kept)
+        let vehicles = with_vehicles_of(records)?;
+        let catalog = content_catalog::universe(records, &vehicles, &plugins()?, &kept)
             .map_err(|problems| list_problems(&problems))?;
         Ok((0..=u8::MAX)
             .filter_map(|row| Some((row, catalog.map_row(row)?.clone())))

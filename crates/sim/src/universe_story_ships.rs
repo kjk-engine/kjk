@@ -10,6 +10,10 @@
 //! that waits above an area, because the area shows it already. The people in its inside walk
 //! about and take the seats as in every other ship, and the pilot can take off. When the story
 //! names another site, the ship goes there. Until then it stays wherever the players fly it.
+//!
+//! The same variables decide about the ports of stations. A site such as the Star Forge names a
+//! ship of the story and has no landing place. A port into it is open only while the story has the
+//! ship there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +21,8 @@ use sim_core::universe::CrossingEntry;
 use sim_core::{CellId, CellKind, CraftPos, DetQuat, InternId, SimId};
 use sim_world::craft::RigidState;
 use sim_world::travel::{Descent, Goal, Refusal, Travel};
+use space_api::SiteDef;
+use space_api::records::StoryShipRecord;
 
 use crate::action::TravelOrder;
 use crate::input::Seat;
@@ -54,19 +60,31 @@ impl Universe {
         let Some(cell) = cell else {
             return found;
         };
-        let numbers = &self.campaign().scripts.numbers;
         let level = cell.sim().level();
         let sites = level.universe().sites();
         for site in sites.filter(|site| site.of.is_some()) {
             for story in &site.record.story_ships {
                 let ship = InternId::of(&story.ship);
-                let is_here = global(numbers, &story.global) == Some(&story.is);
-                if is_here && level.vehicles().vehicle(ship).is_some() {
+                if self.story_has(story) && level.vehicles().vehicle(ship).is_some() {
                     found.entry(ship).or_insert(site.id);
                 }
             }
         }
         found
+    }
+
+    /// Whether the variables of the scripts say that the ship of `story` is at its site.
+    fn story_has(&self, story: &StoryShipRecord) -> bool {
+        global(&self.campaign().scripts.numbers, &story.global) == Some(&story.is)
+    }
+
+    /// Whether people can go through a port of a station into `site`. A site with ships of the
+    /// story and without a landing place is open only while one of these ships is there. Every
+    /// other site is always open.
+    pub(crate) fn story_opens(&self, site: &SiteDef) -> bool {
+        let (ships, landings) = (&site.record.story_ships, &site.record.landings);
+        let waits = !ships.is_empty() && landings.is_empty();
+        !waits || ships.iter().any(|story| self.story_has(story))
     }
 
     /// Moors the ships of the story where its variables say. The answer is who came into another

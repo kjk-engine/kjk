@@ -75,6 +75,7 @@ second_color = [0.28, 0.25, 0.23]
 record = "kjk.space:station/peragus_mine"
 [records.fields]
 name = "Peragus Mining Facility"
+vehicle = "kjk.space:vehicle/peragus_mine"
 parent = "kjk.space:body/peragus_2"
 orbit = { radius_km = 26_000, period_days = 1.5, phase_deg = 30 }
 sites = ["kjk.space:site/peragus_administration", "kjk.space:site/peragus_fuel_depot", "kjk.space:site/peragus_hangar"]
@@ -199,6 +200,7 @@ story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_D
 record = "kjk.space:station/citadel_station"
 [records.fields]
 name = { strref = 125862 }
+vehicle = "kjk.space:vehicle/citadel_station"
 parent = "kjk.space:body/telos"
 orbit = { radius_km = 14_500, period_days = 1, phase_deg = 75 }
 sites = ["kjk.space:site/citadel_docks", "kjk.space:site/citadel_entertainment"]

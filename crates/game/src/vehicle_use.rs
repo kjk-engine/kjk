@@ -83,7 +83,7 @@ use crate::pad::Actions;
 use crate::profile::ActiveRules;
 use crate::scripted_input::ScriptedPlayInput;
 use crate::settings::Action as Key;
-use crate::ship_inside;
+use crate::ship_inside::{self, AtPort};
 use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
 use crate::space_trips;
 use crate::vehicle_shots::DrawnShots;
@@ -399,6 +399,8 @@ pub fn sits(used: Option<&VehicleUse>) -> bool {
 /// The vehicles around the player's character, for a `seat` command of the console.
 struct Place<'a> {
     crafts: Vec<(SimId, &'a CraftState)>,
+    /// The crafts that the character gets into through a port, such as a boarding pod.
+    ports: Vec<AtPort>,
     catalog: &'a VehicleCatalog,
     /// Where the character is, in metres.
     at: Vec3,
@@ -412,18 +414,22 @@ impl Place<'_> {
             .parse::<usize>()
             .ok()
             .and_then(|nth| nth.checked_sub(1));
+        let here = self.crafts.iter().filter_map(|(id, craft)| {
+            let body = craft.body.as_ref()?;
+            let at = DVec3::from_array(body.body.pos.metres());
+            Some((*id, body.class, at))
+        });
+        let behind = (self.ports.iter()).map(|at| (at.id, at.class, at.port.as_dvec3()));
         let mut found = Vec::new();
-        for (id, craft) in &self.crafts {
-            let Some((body, def)) = (craft.body.as_ref())
-                .and_then(|body| Some((body, self.catalog.vehicle(body.class)?)))
-            else {
+        for (id, class, at) in here.chain(behind) {
+            let Some(def) = self.catalog.vehicle(class) else {
                 continue;
             };
             let named = def.seats.iter().position(|seat| seat.name == name);
             let nth = named.or(number).filter(|nth| *nth < def.seats.len());
-            let away = DVec3::from_array(body.body.pos.metres()).distance(self.at.as_dvec3());
-            let away = if own == Some(*id) { -1.0 } else { away };
-            found.extend(nth.map(|nth| (away, *id, nth as u8)));
+            let away = at.distance(self.at.as_dvec3());
+            let away = if own == Some(id) { -1.0 } else { away };
+            found.extend(nth.map(|nth| (away, id, nth as u8)));
         }
         let nearest = found.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
         nearest.map(|(_, id, nth)| (id, nth))
@@ -973,6 +979,8 @@ fn take_keys(
         let who = snapshot.standing(seat.0);
         let place = Place {
             crafts: nearby(snapshot, around.as_ref()).collect(),
+            ports: (own.as_ref())
+                .map_or_else(Vec::new, |own| ship_inside::at_ports(own, &swap.level)),
             catalog,
             at: who.map_or(Vec3::ZERO, |who| Vec3::from_array(who.position)),
         };

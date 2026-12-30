@@ -1060,6 +1060,7 @@ pub fn install(
         followed: None,
         contacts: None,
         place: None,
+        ports: Arc::default(),
         others: Vec::new(),
         moved: None,
         walkers: None,

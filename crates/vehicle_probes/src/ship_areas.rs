@@ -67,8 +67,8 @@ const UP_RAMP: [f32; 2] = [23.0, 3.5];
 /// The level of the area `cell` of the ship.
 pub(crate) fn deck(space: &Level, cell: CellId) -> Level {
     match cell {
-        HOLD => area(space, "hold", ("wp_lock", LOCK_AT, 0.0)),
-        _ => area(space, "deck", ("wp_other", [0.0, 0.0], 0.0)),
+        HOLD => area(space, "hold", &[("wp_lock", LOCK_AT, 0.0)]),
+        _ => area(space, "deck", &[("wp_other", [0.0, 0.0], 0.0)]),
     }
 }
 

@@ -1380,6 +1380,14 @@ impl UniverseCatalog {
         self.look(self.bodies.get(&site.of)?.record.look.as_deref())
     }
 
+    pub fn port(&self, id: InternId) -> Option<&PortDef> {
+        self.ports.get(&id)
+    }
+
+    pub fn ports(&self) -> impl Iterator<Item = &PortDef> {
+        self.ports.values()
+    }
+
     /// The ports of a station.
     pub fn ports_of(&self, station: InternId) -> impl Iterator<Item = &PortDef> {
         (self.ports.values()).filter(move |port| InternId::of(&port.record.station) == station)

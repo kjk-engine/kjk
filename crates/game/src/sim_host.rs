@@ -378,6 +378,9 @@ pub struct OwnView {
     /// Where the cell that is shown is in the galaxy. Only the host knows it. For the room
     /// inside of a ship it is where the cell is in which the ship flies.
     pub place: Option<PlaceTold>,
+    /// The crafts at the ports of a station that lead into the cell that is shown. The host tells
+    /// them, because the snapshots of this cell do not have them.
+    pub ports: Arc<[sim::CraftAtPort]>,
     /// The other cells that the client has, such as the one in which the ship around the
     /// player's character flies.
     pub others: Vec<net::session::client::CellPicture>,

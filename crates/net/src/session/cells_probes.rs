@@ -266,9 +266,26 @@ fn spot(rng: &mut SimRng) -> sim::InGalaxy {
     }
 }
 
-/// A message that can be inside message 32: type 11, 12, 15, 24, 33 or 34.
+/// The crafts at the ports of a cell.
+fn ports(rng: &mut SimRng) -> Vec<sim::CraftAtPort> {
+    let mut crafts: Vec<sim::CraftAtPort> = (0..rng.below(5))
+        .map(|_| sim::CraftAtPort {
+            craft: SimId(number32(rng)),
+            entry: yes(rng).then(|| sim::PortEntry {
+                class: sim::InternId(number(rng)),
+                port: sim::InternId(number(rng)),
+                seat: rng.below(255) as u8,
+            }),
+        })
+        .collect();
+    crafts.sort_unstable_by_key(|at| at.craft);
+    crafts.dedup_by_key(|at| at.craft);
+    crafts
+}
+
+/// A message that can be inside message 32: type 11, 12, 15, 24, 33, 34 or 35.
 fn notice(rng: &mut SimRng) -> Message<'static> {
-    match rng.below(6) {
+    match rng.below(7) {
         0 => Message::Screen(sim::notice::Screen::MessageBox {
             strref: number32(rng) as i32,
         }),
@@ -280,6 +297,7 @@ fn notice(rng: &mut SimRng) -> Message<'static> {
         )),
         3 => Message::SeatContacts(contacts(rng)),
         4 => Message::SeatPlace(spot(rng)),
+        5 => Message::SeatPorts(ports(rng)),
         _ => Message::ModNotices {
             tick: number(rng),
             epoch: epoch(rng),
@@ -817,6 +835,7 @@ fn can_be_inside(message: &Message<'_>) -> bool {
             | Message::ModNotices { .. }
             | Message::SeatContacts(_)
             | Message::SeatPlace(_)
+            | Message::SeatPorts(_)
     )
 }
 

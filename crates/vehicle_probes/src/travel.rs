@@ -206,9 +206,18 @@ pub(crate) fn catalogs_with(
     mod_id: &str,
     own: &[(&str, &str)],
 ) -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
+    catalogs_of(vfs::Game::Kotor1, mod_id, own)
+}
+
+/// The same with the star systems of `game`.
+pub(crate) fn catalogs_of(
+    game: vfs::Game,
+    mod_id: &str,
+    own: &[(&str, &str)],
+) -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
     let mut records: ContentRecords = vehicle_builtin::records()?;
     records.add(space_builtin::records()?)?;
-    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
+    records.add(space_kotor::records(game)?)?;
     let mut all = Vec::new();
     for (file, text) in own {
         all.extend(parse_record_toml(text, file).map_err(|error| error.to_string())?);
