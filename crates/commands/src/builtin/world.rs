@@ -111,7 +111,7 @@ pub static SPECS: &[Spec] = &[
             Arg::new("ORDER", ArgKind::OneOf(&TRAVEL)),
             Arg::optional("PLACE", ArgKind::SpacePlace),
         ],
-        help: "Let the ship that you sit in travel through the galaxy. \"cruise\" is a fast flight through the star system. With PLACE, such as dantooine, the ship flies there by itself. Without it the ship flies to where its nose points. \"jump\" brings the ship to a PLACE in another star system. \"land\" brings the ship down to a PLACE where ships can land, such as dantooine_courtyard. With the name of a planet or a station it lands at the first such place there. The ship has to be close to the planet or to the station that has the place. \"launch\" brings a ship that stands in such a place back into space. \"stop\" ends the flight, or the charge before it. A jump cannot be stopped.",
+        help: "Let the ship that you sit in travel through the galaxy. \"cruise\" is a fast flight through the star system. With PLACE, such as dantooine, the ship flies there by itself. Without it the ship flies to where its nose points. \"jump\" brings the ship to a PLACE in another star system. PLACE can also be the star system itself. \"land\" brings the ship down to a PLACE where ships can land, such as dantooine_courtyard. With the name of a planet or a station it lands at the first such place there. The ship has to be close to the planet or to the station that has the place. \"launch\" brings a ship that stands in such a place back into space. \"stop\" ends the flight, or the charge before it. A jump cannot be stopped.",
         example: "voyage jump tatooine",
         group: Group::World,
         place: Place::Game,

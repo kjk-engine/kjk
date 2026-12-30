@@ -210,9 +210,9 @@ pub(super) fn combatants<'a>(
 
 /// The in-combat test's rules for `level` as `scripts` left the factions.
 pub(super) fn rules<'a>(level: &'a Level, scripts: &'a super::scripts::Scripts) -> Rules<'a> {
-    let module = level.module();
+    let module = level.script_module();
     Rules {
-        repute: module.map(|module| module.repute.with(&scripts.state.reputation)),
+        repute: level.standing(&scripts.state.reputation),
         friendly_fire: level.friendly_fire(),
         reach: module.map_or(Rules::REACH, |module| module.ranges.party_combat_m / UNIT),
     }

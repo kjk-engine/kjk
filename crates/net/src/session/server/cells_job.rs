@@ -158,6 +158,8 @@ pub(super) struct TargetCell {
     pub own: bool,
     pub eye: FramePos,
     pub always: Vec<SimId>,
+    /// The cell is in this send also when nothing changes in it.
+    pub with_idle: bool,
     /// The crafts that the player only sees.
     pub drawn: Vec<Drawn>,
     pub skips: Skips,
@@ -449,7 +451,7 @@ impl<'a> Choice<'a> {
         let (sent, mut rows): (Vec<_>, Vec<CellRows>) = (target.cells.iter().zip(waited))
             .enumerate()
             .filter(|(_, (cell, _))| {
-                let waits = cell.goal == Goal::Send && !target.with_idle;
+                let waits = cell.goal == Goal::Send && !target.with_idle && !cell.with_idle;
                 let idle = |base| self.cells[cell.now].idle_for(base);
                 !(waits && cell.base.as_ref().is_some_and(idle))
             })

@@ -69,6 +69,16 @@ pub struct SceneCameraFeatures<'w> {
     scenes: Option<Res<'w, ActiveScenes>>,
 }
 
+/// What [`SceneCameraFeatures`] reads, for a check without a window.
+#[cfg(feature = "probes")]
+pub fn insert_features_for_probe(world: &mut World) {
+    world.init_resource::<crate::temporal::Temporal>();
+    world.init_resource::<crate::ambient_occlusion::AmbientOcclusion>();
+    world.init_resource::<crate::ambient_occlusion::Supported>();
+    world.insert_resource(crate::prepasses::Forced(None));
+    world.init_resource::<crate::prepasses::LoadCheck>();
+}
+
 struct DerivedCameraFlags {
     msaa: Msaa,
     hdr: bool,

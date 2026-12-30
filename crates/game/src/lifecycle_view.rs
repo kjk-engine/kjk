@@ -1063,6 +1063,7 @@ fn bind_doors<'a>(
 impl DoorAnim {
     /// Poses the door as `states` has it at `now` (sim ms), and keys its meshes. `nodes` finds the
     /// nodes of its model in the scene.
+    #[allow(clippy::type_complexity)]
     fn animate<'a>(
         &mut self,
         (scene, nodes): (

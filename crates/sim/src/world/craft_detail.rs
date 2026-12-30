@@ -38,7 +38,9 @@ impl SimpleCrafts {
 
 /// What the crews of a large battle pressed in the last tick. The controls of a craft start
 /// from nothing in every tick, and a simple crew that does not move them in this one keeps
-/// to these. The list is made again in every tick, so no snapshot has it.
+/// to these. Every tick begins by making the list again from the controls of the crafts and the
+/// triggers of their seats. A snapshot has both, so the list itself is in no snapshot and in no
+/// `RewindPoint`.
 #[derive(Debug, Clone, Default, Resource)]
 pub(super) struct LastPressed {
     controls: Vec<(SimId, ControlFrame)>,

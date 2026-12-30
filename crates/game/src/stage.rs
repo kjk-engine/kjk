@@ -64,7 +64,7 @@ struct View<'a> {
 impl<'a> View<'a> {
     fn parse(text: &'a str) -> Result<Self, String> {
         let mut words = text.split('@');
-        let body = words.next().unwrap_or_default();
+        let body = words.next().unwrap_or("");
         let mut number = |usual: f64| match words.next() {
             Some(word) => (word.parse::<f64>()).map_err(|_| format!("`{word}` is no number")),
             None => Ok(usual),
@@ -785,8 +785,14 @@ impl Stage {
             None => (place, None),
         };
         let installer = Arc::new(
-            Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
-                .with_combat_modes(combat_modes.clone()),
+            Installer::open_with_profile(
+                discovery,
+                space_game(discovery, profile),
+                anims,
+                true,
+                profile,
+            )?
+            .with_combat_modes(combat_modes.clone()),
         );
         let level = server_ports::on(&installer, planet)?;
         let galaxy_ms = match hour {

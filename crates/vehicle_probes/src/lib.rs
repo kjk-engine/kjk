@@ -5,6 +5,7 @@ pub mod air;
 pub mod baked;
 pub mod battle;
 pub mod boarding;
+pub mod captures;
 pub mod charts;
 pub mod choices;
 pub mod components;
@@ -20,6 +21,7 @@ pub mod detail;
 mod display;
 mod dock_pairs;
 pub mod docks;
+pub mod duels;
 pub mod dunes;
 pub mod editor;
 pub mod emplacements;
@@ -48,6 +50,7 @@ mod keys;
 pub mod landing;
 pub mod large_battles;
 pub mod liars;
+pub mod limits;
 pub mod locks;
 pub mod matchups;
 pub mod members;
@@ -186,7 +189,15 @@ pub fn of_both_games() -> Result<[VehicleCatalog; 2], String> {
 
 /// The vehicles of kjk with the `records` of the mod `owner`, which are in the form of a file.
 pub fn with_a_mod(owner: &str, records: &str) -> Result<VehicleCatalog, String> {
-    let ours = record::parse_record_toml(records, "mod.rec.toml")?;
+    with_files(owner, &[records])
+}
+
+/// The same for a mod with several files.
+fn with_files(owner: &str, files: &[&str]) -> Result<VehicleCatalog, String> {
+    let mut ours = Vec::new();
+    for file in files {
+        ours.extend(record::parse_record_toml(file, "mod.rec.toml")?);
+    }
     checked(&vehicle_builtin::records()?.with(&[(owner.into(), ours)])?)
 }
 
@@ -1101,6 +1112,32 @@ fn any_tick_of(catalog: &VehicleCatalog, vehicle: &str, medium: Medium) -> Resul
     )
 }
 
+/// The pilot of a ship is knocked out in open space. There is nothing to fall onto, so the
+/// character stays in the seat. The ship does nothing until the character gets up.
+fn faints_in_space() -> Result<String, String> {
+    let mut drive = Drive::flying()?;
+    drive.run(ahead(1.0), 1.0);
+    let mut seen = vec![(drive.seat()?, drive.body()?.control.throttle)];
+    let player = drive.player;
+    let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
+    if !cell.sim_mut().knock_out(player, 2_000) {
+        return Err("the player is gone".into());
+    }
+    for seconds in [1.0, 3.0] {
+        drive.run(ahead(1.0), seconds);
+        seen.push((drive.seat()?, drive.body()?.control.throttle));
+    }
+    let [before, during, after] = seen[..] else {
+        return Err("something is missing".into());
+    };
+    check(
+        before.0 == Some(0) && before.1 > 0 && during == (Some(0), 0) && after == before,
+        format!(
+            "the seat and the throttle were {before:?} before that, {during:?} while the pilot was knocked out and {after:?} after that"
+        ),
+    )
+}
+
 /// The probe group `seats`.
 pub fn seats() -> Checks {
     let mut checks: Checks = vec![
@@ -1113,6 +1150,7 @@ pub fn seats() -> Checks {
             "a character jumps off a moving bike",
             leaves_while_driving(),
         ),
+        ("a pilot is knocked out in open space", faints_in_space()),
     ];
     checks.extend(getting_in::probes());
     checks

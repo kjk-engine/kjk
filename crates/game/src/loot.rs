@@ -418,10 +418,9 @@ fn show(
     let (Some(presented), Some(own), Some(swap)) = (presented, own, swap) else {
         return;
     };
-    let Some(module) = swap.level.module() else {
-        return;
-    };
-    if let Some(assets) = ui.assets.as_mut() {
+    // Open space and the rooms of ships have no module. The items and the
+    // credits of a player who is there are shown all the same.
+    if let (Some(assets), Some(module)) = (ui.assets.as_mut(), swap.level.module()) {
         assets.enter_module(&module.name);
         if let Some(joined) = joined {
             assets.expect_modules(&joined.cells.next_modules());
@@ -697,6 +696,41 @@ pub(crate) fn park_pointer(
     }
 }
 
+/// What a dump tells about the items of the first player, who is in the area
+/// `level` at the moment `snapshot`.
+#[cfg(feature = "probes")]
+pub fn dumped(level: sim::Level, snapshot: sim::Snapshot) -> Result<serde_json::Value, String> {
+    use bevy::ecs::system::RunSystemOnce;
+    let presented = sim::Presented::shared(std::sync::Arc::new(snapshot));
+    let mut world = World::new();
+    world.insert_resource(PresentedSnapshot(presented, Vec::new()));
+    world.insert_resource(OwnSeat(sim::Seat(0)));
+    world.insert_resource(Ui::new(
+        ui::screen::Stack::new(ui::screens::open),
+        None,
+        ui::vm::ViewModel::default(),
+        true,
+    ));
+    world.insert_resource(SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level,
+        scene: true,
+        resolver: None,
+        step: None,
+    });
+    world.init_resource::<Told>();
+    world.init_resource::<Pending>();
+    world.init_resource::<Given>();
+    world.init_resource::<Closing>();
+    world.init_resource::<console::DumpFacts>();
+    (world.run_system_once(show)).map_err(|why| why.to_string())?;
+    let mut facts = world.resource_mut::<console::DumpFacts>();
+    (facts.0.remove("loot")).ok_or_else(|| "the dump says nothing about items".to_string())
+}
+
 /// Finding 5 of the real-time regression review. The container screen moves
 /// the pointer only in the Classic mode.
 ///
@@ -941,6 +975,10 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         Notice::PortShut => {
             "This port is shut. It opens only while the story of the game is at this station.".into()
         }
+        Notice::PortLocked => "This port is shut, so nobody can get through it.".into(),
+        Notice::StaysAboard => {
+            "Nobody can leave the ship while it is landing or taking off.".into()
+        }
         Notice::NoWorkshop => {
             "The parts of a vehicle can only be changed at a workshop. It has to be docked at a station with a workshop, or stand beside a workshop on the ground."
                 .into()
@@ -1115,5 +1153,11 @@ fn cannot_travel(why: sim::travel::Refusal) -> &'static str {
         Refusal::NoWay => "No way leads there from here.",
         Refusal::NoDrive => "The ship has no hyperdrive that works.",
         Refusal::NotNow => "The ship cannot leave now.",
+        Refusal::NoRoom => {
+            "The ship cannot land, because the area has no free place for it. It waits for one. The pilot can stop the landing."
+        }
+        Refusal::NoArea => {
+            "The ship cannot land, because the area cannot be loaded. The pilot has to stop the landing."
+        }
     }
 }

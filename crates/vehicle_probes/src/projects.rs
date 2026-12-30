@@ -199,7 +199,7 @@ impl Play {
                 let costs = cell.sim().mod_costs();
                 let bad = costs.into_iter().find(|cost| cost.cost.faults > 0);
                 let why = |cost: sim::events::ModCost| {
-                    let why = cost.events.last_fault.unwrap_or_default();
+                    let why = cost.events.last_fault.unwrap_or_else(String::new);
                     format!("{}: {why}", cost.mod_id)
                 };
                 self.fault = bad.map(why);
@@ -1055,6 +1055,10 @@ pub fn probes(only: &[String]) -> Checks {
         ("gate lanes carrier", carrier),
         ("ships of the projects dock", ships_dock),
     ];
+    let is_known = |word: &str| all.iter().any(|(name, _)| name.contains(word));
+    if let Err(why) = sim::probe::all_fit(only, is_known) {
+        return vec![("the words that choose checks", Err(why))];
+    }
     let is_wanted = |name: &str| only.is_empty() || only.iter().any(|word| name.contains(word));
     (all.into_iter())
         .filter(|(name, _)| is_wanted(name))

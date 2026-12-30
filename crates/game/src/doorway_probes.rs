@@ -37,6 +37,7 @@ use vehicle_probes::docks::{ABOARD, FLOOR_M, GAP_M, INSIDE, Voyage, level_at};
 use crate::active_scenes::{ActiveScenes, CellRenderState, DormantCell, set_primary_scene_world};
 use crate::ambience::TalkMusic;
 use crate::behind::{Before, Brought, Cells, Expected, Kept, People, bring_into, mark};
+use crate::campaign_view;
 use crate::cast::BodyRoots;
 use crate::cell_loader::{DressedScene, LoadedModule, LoadsModules, Progress, SpaceRequest};
 use crate::doorway_walls::{Sights, WallsBehind};
@@ -51,6 +52,7 @@ use crate::scene::{
 };
 use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 use crate::stream_loader::StreamPriority;
+use crate::vehicle_use::{DrawnCrafts, VehicleUse};
 use crate::viewer::{DoorView, LoadedScene, Placed};
 
 /// The records of the two people. Only the library of the cell that they are in has theirs.
@@ -395,7 +397,7 @@ impl Walk {
     }
 
     /// The way from the places of the ship to those of the shown cell.
-    fn from_ship(&self) -> Result<RigidXform, String> {
+    fn out_of_ship(&self) -> Result<RigidXform, String> {
         if self.cells.shown == ABOARD {
             return Ok(RigidXform::IDENTITY);
         }
@@ -596,7 +598,8 @@ fn nothing_without_a_doorway() -> Result<String, String> {
     let time = |is_alone: bool| -> Result<(f64, bool), String> {
         let mut walk = Walk::new()?;
         walk.is_alone = is_alone;
-        (walk.frame()?, walk.frame()?);
+        walk.frame()?;
+        walk.frame()?;
         let own = Arc::clone(&walk.last[&ABOARD]);
         let is_same = Arc::ptr_eq(walk.presented.0.current_shared(), &own);
         let is_empty = walk.people == People::default() && walk.walls.is_empty();
@@ -649,7 +652,7 @@ fn camera(aside: f32) -> Result<(Most, [usize; 2], [usize; 2]), String> {
     let mut last: Option<(CellId, Vec3)> = None;
     let back = Quat::from_rotation_z(aside.to_radians()) * Vec3::NEG_Y * CAMERA_M;
     let mut look = |walk: &Walk| -> Result<(), String> {
-        let from_ship = walk.from_ship()?;
+        let from_ship = walk.out_of_ship()?;
         let head = walk.place(walk.me)? + Vec3::Z * 0.8;
         let behind = Vec3::from_array(from_ship.turn((back + Vec3::Z * 0.2).to_array()));
         let ends = [head, head + behind].map(|at| (at / UNIT).to_array());
@@ -969,6 +972,73 @@ fn marks() -> Result<String, String> {
         open == [true, true, true, true, false, false] && gone == [false; 6],
         format!(
             "the body, the blade, the two effects in the station, the one in the ship and the one outside: {open:?}, and without the doorway: {gone:?}"
+        ),
+    )
+}
+
+/// The player leaves the game while the doorway into the station is open, and begins an ordinary game
+/// after that. Nobody fills the lists about doorways in an ordinary game, and nobody empties them.
+/// Somebody there has the number of the guard. They have no mark, so they are drawn everywhere, and
+/// the camera meets no walls of the station. Nothing else is left of the session: not the seat of
+/// the player, not what the views drew, and not the autosave that a script asked for.
+fn next_game() -> Result<String, String> {
+    let mut walk = Walk::new()?;
+    let doorway = *walk.doors.first().ok_or("there is no doorway")?;
+    let station = walk.voyage.station;
+    let craft = walk.voyage.universe().craft(station);
+    let craft = craft.and_then(|craft| craft.body).ok_or("no station")?;
+    let mut app = App::new();
+    app.add_plugins((
+        crate::behind::BehindPlugin,
+        crate::sim_host::SimHostPlugin::dormant(),
+        crate::hull_shake::HullShakePlugin,
+    ));
+    crate::system_probes::vehicles(&mut app);
+    let world = app.world_mut();
+    crate::session_flow::begin_for_probe(world);
+
+    let presented = || PresentedSnapshot(walk.presented.0.clone(), Vec::new());
+    // The body of the guard, or of somebody with the same number.
+    let come = |world: &mut World| {
+        let body = world.spawn_empty().id();
+        world.insert_resource(BodyRoots([(GUARD_ID, body)].into()));
+        world.insert_resource(presented());
+        body
+    };
+    let [from, to] = [-1.0, 3.0].map(|x| doorway.at.transform_point3(Vec3::X * x) / UNIT);
+    let look = |world: &mut World, body: Entity| -> Result<[bool; 7], String> {
+        (world.run_system_cached(mark)).map_err(|error| error.to_string())?;
+        let walls = world.resource::<WallsBehind>();
+        Ok([
+            world.get::<Behind>(body).is_some(),
+            walls.through(from.to_array(), to.to_array()).is_some(),
+            !world.resource::<SeenDoorways>().0.is_empty(),
+            !world.resource::<Expected>().0.is_empty(),
+            world.resource::<VehicleUse>().looks_out,
+            !world.resource::<DrawnCrafts>().0.is_empty(),
+            world.resource::<campaign_view::Asked>().autosave,
+        ])
+    };
+
+    let guard = come(world);
+    world.insert_resource(walk.people.clone());
+    world.insert_resource(walk.walls.clone());
+    world.insert_resource(walk.expected);
+    world.insert_resource(SeenDoorways(walk.doors.clone()));
+    world.resource_mut::<VehicleUse>().looks_out = true;
+    let craft = crate::vehicle_use::DrawnCraft::around(&craft);
+    (world.resource_mut::<DrawnCrafts>().0).insert(station, craft);
+    world.resource_mut::<campaign_view::Asked>().autosave = true;
+    let before = look(world, guard)?;
+
+    crate::session_flow::uninstall(world, None);
+    set_primary_scene_world(world, Box::<LoadedScene>::default());
+    let somebody = come(world);
+    let after = look(world, somebody)?;
+    check(
+        before == [true; 7] && after == [false; 7],
+        format!(
+            "the mark, a wall behind the doorway, the doorway, the scene behind it, the look out of a port, a drawn ship and an autosave that is asked for: {before:?} in the game with the doorway, and {after:?} in the next one"
         ),
     )
 }
@@ -1434,5 +1504,6 @@ pub fn probes() -> Checks {
             door_behind_a_doorway(),
         ),
         ("what is behind a doorway has its mark", marks()),
+        ("nothing is left of a doorway in the next game", next_game()),
     ]
 }

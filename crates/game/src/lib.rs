@@ -168,6 +168,8 @@ mod landing_fx;
 mod landing_view;
 #[cfg(feature = "probes")]
 pub use landing_view::probes as landing_view_probes;
+#[cfg(feature = "probes")]
+pub use space_view::probes as space_view_probes;
 pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
@@ -193,7 +195,7 @@ mod loot;
 pub mod model_file;
 pub mod speech;
 #[cfg(feature = "probes")]
-pub use loot::pointer_probes as loot_pointer_probes;
+pub use loot::{dumped as dumped_loot, pointer_probes as loot_pointer_probes};
 pub mod made;
 mod map_view;
 pub mod material_maps;

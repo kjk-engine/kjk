@@ -383,7 +383,7 @@ impl TravelRules for Hyperdrive {
     }
 
     fn waits(&self, _: &[f32], ask: &Arrival<'_>) -> bool {
-        ask.ships_there >= MOST_SHIPS
+        ask.ships_there >= ask.most_ships
     }
 
     fn lands(&self, numbers: &[f32], ship: &Cruising<'_>, of: InternId) -> Result<u32, Refusal> {
@@ -401,6 +401,3 @@ impl TravelRules for Hyperdrive {
         Numbers(numbers).launch_charge_ms()
     }
 }
-
-/// So many ships are the most that one place in space can have at full detail.
-const MOST_SHIPS: usize = 300;

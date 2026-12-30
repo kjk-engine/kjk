@@ -16,6 +16,7 @@
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
+@if(DOORWAY) import kjk::odyssey_doorway::hidden_by_doorway;
 import kjk::tone::{decode_22, encode_22};
 
 struct SkyBody {
@@ -425,6 +426,12 @@ fn hull_seen(b: SkyBody, way: vec3<f32>) -> vec4<f32> {
 
 @fragment
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
+@if(DOORWAY) {
+    // It is in the sky on the other side of a doorway.
+    if hidden_by_doorway(in.world) {
+        discard;
+    }
+}
     let linear = skies.options.x > 0.5;
     var seen: Seen;
 @if(BELT) {

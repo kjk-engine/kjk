@@ -40,6 +40,7 @@ use crate::left_scenes::{Away, ForNow};
 use crate::net_join::Joined;
 use crate::scene::Culling;
 use crate::sim_host::{Loading, OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
+use crate::teardown::SessionResources;
 use crate::viewer::LoadedScene;
 
 /// So many snapshots of each cell are kept, so that those of the same tick are found.
@@ -217,7 +218,7 @@ impl Shown {
 }
 
 /// What [`bring`] keeps between two frames.
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub(crate) struct Kept {
     cells: BTreeMap<CellId, Shown>,
     /// The last snapshots of the shown cell and of each cell behind a doorway, by rising tick.
@@ -403,7 +404,8 @@ pub(crate) fn bring_into(
         // Nothing here takes time in a cell without a doorway.
         let had = !kept.cells.is_empty();
         if had {
-            (kept.cells.clear(), kept.seen.clear());
+            kept.cells.clear();
+            kept.seen.clear();
             *to.people = People::default();
             to.expected.0.clear();
             to.walls.clear();
@@ -459,7 +461,7 @@ pub(crate) fn bring_into(
         finest.map(|picture| picture.cell),
         now,
     );
-    let mut here = kept.cells.remove(&shown).unwrap_or_default();
+    let mut here = kept.cells.remove(&shown).unwrap_or_else(Default::default);
     let mut with_people = |own: &Arc<Snapshot>, at: Moment| {
         let others: Vec<(SeenDoorway, &Level, Arc<Snapshot>)> = (doors.iter())
             .filter_map(|door| {
@@ -557,7 +559,7 @@ pub(crate) fn bring(
     mut presented: ResMut<PresentedSnapshot>,
     (mut people, mut expected): (ResMut<People>, ResMut<Expected>),
     (mut walls, mut before): (ResMut<WallsBehind>, ResMut<Before>),
-    mut kept: Local<Kept>,
+    mut kept: ResMut<Kept>,
 ) {
     let (open, shut) = open_and_shut(&seen, &shut, drawn.as_deref());
     let mut step = None;
@@ -738,13 +740,14 @@ pub struct BehindPlugin;
 
 impl Plugin for BehindPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SeenDoorways>()
-            .init_resource::<ShutDoorways>()
-            .init_resource::<People>()
-            .init_resource::<Expected>()
-            .init_resource::<Before>()
-            .init_resource::<WallsBehind>()
-            .init_resource::<Twins>()
+        app.init_session_resource::<SeenDoorways>()
+            .init_session_resource::<ShutDoorways>()
+            .init_session_resource::<People>()
+            .init_session_resource::<Expected>()
+            .init_session_resource::<Before>()
+            .init_session_resource::<WallsBehind>()
+            .init_session_resource::<Twins>()
+            .init_session_resource::<Kept>()
             .add_systems(
                 PostUpdate,
                 (

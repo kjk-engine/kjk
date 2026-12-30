@@ -23,6 +23,8 @@ use bevy::prelude::{Resource, SystemSet, Transform};
 use sim::{InGalaxy, InternId, SimId};
 use space_api::{Spot, UniverseCatalog};
 
+use crate::active_scenes::RenderCell;
+use crate::lights::GpuLight;
 use crate::space_sky::{Body, Look};
 
 /// How many bodies and far ships are drawn at most.
@@ -42,7 +44,8 @@ pub const TINY: f32 = 0.003;
 const EASE: f32 = 6.0;
 const EASE_FAST: f32 = 0.08;
 
-/// How the box of the stars is turned, by the name of its model. `game_render::sky_box` turns it.
+/// How each box of the stars is turned, by the name of its model. `game_render::sky_box` turns the
+/// one of the shown cell, and `game_render::doorway_view` those behind the doorways.
 #[derive(Resource, Default)]
 pub struct SkyBodies(pub BTreeMap<String, Transform>);
 
@@ -62,6 +65,21 @@ pub struct SpaceSky {
     pub bodies: Vec<Shown>,
     /// The way to the star that lights the place, and the colour of its light.
     pub star: Option<(Vec3, Vec3)>,
+    /// What is seen through the windows of the ships behind the doorways. It is empty when the
+    /// shown cell is in space, because such a ship is at the same place then.
+    pub behind: Vec<SkyBehind>,
+}
+
+/// What is in the sky around the rooms of a ship behind a doorway. All directions are along the
+/// axes of the shown cell.
+pub struct SkyBehind {
+    pub cell: RenderCell,
+    /// The nearest body comes first. The station at which the ship is docked is not among them.
+    pub bodies: Vec<Shown>,
+    /// The same as in [`SpaceSky::star`].
+    pub star: Option<(Vec3, Vec3)>,
+    /// The star as a light of a scene. It has no strength at a place without a star.
+    pub light: GpuLight,
 }
 
 /// A ship that is seen too small for its model.
@@ -117,21 +135,22 @@ pub fn seen(universe: &UniverseCatalog, at: &InGalaxy) -> Vec<Body> {
         return Vec::new();
     };
     let lean = crate::space_view::lean(at);
-    let bodies = Body::all(universe, system, at_mm, at.galaxy_ms).unwrap_or_default();
+    let bodies = Body::all(universe, system, at_mm, at.galaxy_ms);
     let leaning = |body: Body| Body {
         look: body.look.leaning(lean),
         ..body
     };
-    bodies.into_iter().map(leaning).collect()
+    bodies.into_iter().flatten().map(leaning).collect()
 }
 
 /// A body on its way to the place where it is now.
 struct Moving {
     look: Look,
+    /// How far away it is, in millimetres.
     distance: f64,
 }
 
-/// The bodies in the sky of the scene that is shown.
+/// The bodies in the sky of a scene.
 #[derive(Default)]
 pub struct Bodies(BTreeMap<InternId, Moving>);
 
@@ -161,7 +180,20 @@ impl Bodies {
 
     /// The bodies for a viewer who is turned by `turn`. The nearest one comes first.
     pub fn shown(&self, turn: Quat) -> Vec<Shown> {
-        let mut order: Vec<_> = self.0.iter().collect();
+        self.list(turn, |_| true)
+    }
+
+    /// The same without the stations that are so near that a ship there sees their hulls.
+    pub fn without_near_stations(&self, turn: Quat) -> Vec<Shown> {
+        self.list(turn, |body| {
+            let is_near = body.distance <= f64::from(MODELS_M) * 1e3;
+            !(is_near && matches!(body.look, Look::Station { .. }))
+        })
+    }
+
+    fn list(&self, turn: Quat, is_seen: impl Fn(&Moving) -> bool) -> Vec<Shown> {
+        let seen = self.0.iter().filter(|(_, body)| is_seen(body));
+        let mut order: Vec<_> = seen.collect();
         order.sort_by(|(_, one), (_, other)| one.distance.total_cmp(&other.distance));
         let shown = |(id, body): (&InternId, &Moving)| Shown {
             id: *id,

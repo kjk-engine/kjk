@@ -13,8 +13,8 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::query::Allow;
 use script_ncs::vm::ObjectId;
 use sim_core::campaign::{
-    Approval, Campaign, ClockRule, Good, Leg, MOST_CREATURES, MOST_LEGS, ModRequest, Owner,
-    PurseId, Request, Stack, Trade, Whereabouts, credits,
+    Approval, Campaign, ClockRule, Good, Leg, MOST_CREATURES, MOST_LEGS, MOST_QUESTS, ModRequest,
+    Owner, PurseId, Request, Stack, Trade, Whereabouts, credits,
 };
 use sim_core::cold_cx::{ColdCxBackend, DeferredModEvent, KvError, KvSync, KvValue, Moment};
 use sim_core::craft::CraftRequest;
@@ -942,8 +942,12 @@ fn begin_trade(
         (trade, purse)
     };
     let now = world.resource::<Clock>().time_ms;
-    let reserved = reserve(world, &trade.legs)?;
     let approval_ms = world.resource::<Hooks>().session.approval_ms;
+    let mods = &world.resource::<Scripts>().state.mods;
+    if approval_ms.is_some() && !mods.has_room_for_trade(mod_id) {
+        return Err(refusals::FULL);
+    }
+    let reserved = reserve(world, &trade.legs)?;
     let state = &mut world.resource_mut::<Scripts>().state;
     if let Some(waits) = approval_ms {
         let next = state.mods.next_trade;
@@ -1152,7 +1156,7 @@ fn wait(world: &mut World, seat: Seat, seconds: u32) {
 /// Otherwise a set is everybody in one area. A cell alone needs nobody else.
 fn who_agrees(world: &mut World, clock: ClockRule) -> Vec<BTreeSet<Seat>> {
     let facts = world.get_resource::<sim_world::UniversePartyView>();
-    let facts = facts.cloned().unwrap_or_default();
+    let facts = (facts.cloned()).unwrap_or_else(sim_world::UniversePartyView::default);
     let mut sets: BTreeMap<(u32, u32), BTreeSet<Seat>> = BTreeMap::new();
     if clock != ClockRule::Agreed {
         for (seat, cell) in &facts.seat_cells {
@@ -1203,6 +1207,12 @@ fn advance_quest(world: &mut World, quest: &str, stage: u32) -> Result<(), Refus
     let run = calls::queued(&[vec![int(stage), text(quest), call]]);
     let run = run.map_err(|_| refusals::NAME)?;
     with_library(world, |scripts, _| {
+        // A name that no journal has is a quest of its own too.
+        let journal = &scripts.state.journal;
+        let is_there = |(of, _): &(String, i32)| of.eq_ignore_ascii_case(quest);
+        if journal.len() >= MOST_QUESTS && !journal.iter().any(is_there) {
+            return Err(refusals::FULL);
+        }
         let pending = crate::script::Pending::new(&run, crate::script::MODULE);
         scripts.state.pending.push_back(pending);
         Ok(())

@@ -65,11 +65,12 @@ description = "A quiet harbour on a cold sea."
 left edge at 0 to the right edge at 1. The second number goes from the top edge at 0
 to the bottom edge at 1.
 
-A site is on the map from the start of the game. Three fields of `galaxy_map` change
-that.
+A site is on the map from the start of the game. The table `galaxy_map` needs only the field
+`at`. It has four more fields.
 
 | Field | What it does |
 |---|---|
+| `description` | The text that the map shows under the name. |
 | `needs_global` | The name of a global variable of the game's scripts. The map offers the site only when the variable is true, or a number other than 0. A script of the mod can set the variable when the party learns of the planet. |
 | `script` | The name of a script. It runs when the host chooses the site, and the area is not loaded. The script then decides what happens. |
 | `movies` | The names of the movies that play before the area is loaded. A site with a script cannot have movies here, because the script plays them. |
@@ -107,12 +108,70 @@ text editor show the fields of every kind.
 
 - A place goes around its `parent`. A star that a system lists needs no parent.
 - `orbit` is a circle around the parent. `radius_km` is its size and `period_days`
-  is how long one round takes. A place without an orbit stays at `at_km`.
+  is how long one round takes. A place without an orbit stays at `at_km`. A place cannot
+  have both.
 - Distances are in kilometres. A place can be up to 9,000,000,000 km from the middle
   of its system, which is about 60 times the distance from the Earth to the Sun.
 - `space_radius_km` says how close a ship has to be to move along with the place.
 - A place in a galaxy (`galaxy_km`) is in kilometres too. One light year is
   9,460,730,472,581 km.
+
+A `system` needs the fields `name`, `galaxy_km` and `stars`.
+
+| Field of a `system` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `galaxy_km` | Where the system is in its galaxy, as three whole numbers in kilometres. |
+| `stars` | The bodies of the kind `star` that the system has. It needs at least one, and the first one lights the system. A star can be in only one system. |
+| `galaxy` | The galaxy that the system is in. |
+| `look` | The sky of the system. |
+
+A `body` needs the fields `name`, `kind` and `radius_km`. Every body but a star that a system lists
+needs `parent` too.
+
+| Field of a `body` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `kind` | `star`, `planet`, `moon`, `belt` or `ring`. |
+| `radius_km` | How far the surface is from the middle, in kilometres. "Belts and rings" says what it is for these two kinds. |
+| `parent` | The body that it goes around. It cannot be a belt or a ring. |
+| `orbit` | The circle around the parent. The table below has its fields. |
+| `at_km` | Where a body without an orbit is, as three numbers in kilometres from the middle of its parent. It is `[0, 0, 0]` without this field. |
+| `spin` | How the body turns around itself. The table below has its fields. A body without this field does not turn. |
+| `space_radius_km` | A ship within this distance of the middle of the body moves along with it, in kilometres. It is 0 without this field, and then no ship does this. |
+| `width_km` | How wide a belt or a ring is, in kilometres. |
+| `sites` | The areas on the body. A site can be in the list of only one place. A belt and a ring have none. |
+| `map_rows` | The rows of `planetary.2da` that the body has ("The games' own planets on the galaxy map"). |
+| `look` | How the body looks. |
+
+A `station` needs the fields `name` and `parent`. Its fields `orbit`, `at_km`, `sites` and `map_rows`
+are those of a body.
+
+| Field of a `station` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `parent` | The body that the station goes around. |
+| `vehicle` | The record of the vehicle that the station is in space. Nobody can see or reach a station without this field in space. |
+| `space_radius_km` | A ship within this distance moves along with the station, in kilometres. It is 100 without this field. |
+| `turn_deg` | How the station is turned, as yaw, pitch and roll in degrees. |
+
+An `orbit` needs the field `radius_km`. All of its other numbers are 0 when they are left out.
+
+| Field of an `orbit` | Meaning |
+|---|---|
+| `radius_km` | How far the place is from the middle of its parent, in kilometres. |
+| `period_days` | How long one round takes, in days of 24 hours. With 0 the place stands still on its orbit. |
+| `phase_deg` | Where on the circle the place starts, in degrees. |
+| `tilt_deg` | How far the circle leans out of the plane of the system, in degrees. |
+| `node_deg` | The direction around which the circle leans, in degrees from the X axis. |
+
+No field of a `spin` is required.
+
+| Field of a `spin` | Meaning |
+|---|---|
+| `period_h` | How long one turn takes, in hours. With 0 the body does not turn. |
+| `tilt_deg` | How far the axis leans, in degrees. |
+| `phase_deg` | How far the body has turned at the start, in degrees. |
 
 ### Belts and rings
 
@@ -127,7 +186,7 @@ rings without a hit, because kjk only draws them.
   its planet.
 - `color` of the look is the colour of the rocks.
 
-This gives the planet Orsk of kjk a ring.
+This record adds a ring to kjk's moon Orsk.
 
 ```toml
 schema = 1
@@ -149,6 +208,21 @@ look = "my.mod:look/orsk_ring"
 ```
 
 ### How a body looks from space
+
+A record of the kind `look` describes a body or the sky of a system. None of its fields is required.
+Each colour is a list of red, green and blue, from 0 to 1.
+
+| Field of a `look` | Without the field | Meaning |
+|---|---|---|
+| `color` | `[1, 1, 1]` | The colour of the surface, of the rocks, or of the light of a star. |
+| `second_color` | `[1, 1, 1]` | A second colour of the surface. A planet with a radius of more than 20,000 km has bands of both colours. The continents of a smaller one have this colour. |
+| `light` | 1 | How strong the light of a star is. With 1 a planet that people live on is as bright as the Earth. |
+| `air_color` | `[0, 0, 0]` | The colour of the air. |
+| `air_km` | 0 | How high the air reaches above the surface, in kilometres. With 0 the body has no air and no clouds. |
+| `haze_color` | `[0, 0, 0]` | The colour of the clouds of gas between the stars, in the sky of a system. |
+| `stars` | 4,000 | How many stars the sky of a system has. The most is 20,000. |
+| `model`, `icon` | none | The model and the picture that the galaxy map of the games shows for the body. They count only when the body has `map_rows`. |
+| `texture` | none | The record can have this field, but kjk does not use it yet. |
 
 `kjk play --stage sky:grand_ammar` shows a body without a flight. The name behind the colon is the ID of
 the record of the body, or the last part of it. The body is over the horizon, and a free camera that looks
@@ -193,7 +267,9 @@ A ship has two ways to travel far.
   star or a station, and the ship flies there by itself. Without a choice it flies to
   where its nose points. While the ship flies to a goal, the player's view turns along with
   it. The pilot can steer by hand on the way. When the pilot lets go of the controls, the
-  ship turns to its goal again. The ship is slower the closer it is to something, so it does not
+  ship turns to its goal again. While the ship still flies past its goal on one side, its
+  nose points as far to the other side, so the ship arrives with its nose pointing to its
+  goal. The ship is slower the closer it is to something, so it does not
   fly past its goal. It returns to its usual speed when it is close. On its way the ship
   moves along with the planet or the station that is nearest to it, because these go
   around their star at many kilometres per second.
@@ -204,8 +280,9 @@ A ship has two ways to travel far.
 
 Both begin with a charge of a few seconds. During that time the ship flies as usual, and
 others can shoot at it. The charge ends early when the ship docks, when it is out of
-action, or when its drive breaks. The ships of its squad come along when they are within
-10 km. The crew can walk around in the ship all the time, and it can repair parts.
+action, or when its drive breaks. The ships of its squad come along when they are close
+enough. The rule `space.cells.merge_m` of `data/rules/space.toml` says how close. The crew can
+walk around in the ship all the time, and it can repair parts.
 
 Mods can send ships on journeys too, and they hear when a journey begins and ends. The rules
 are the same for them. `docs/modding-sdk/tier2-spec.md` has the function `start_travel` in its
@@ -240,9 +317,9 @@ With it the game keeps running while it loads another area. These are the differ
   needs it any more, the game stores it as it is. When somebody comes back, everything is as
   it was left.
 - When players go to another area through a door or because a script says so, they stand still
-  until all of their computers have loaded it. They wait for at most 30 seconds. This number
-  is `area_wait_ms` in the section `cells` of `data/rules/space.toml`. The time stands still
-  in an area whose players all wait. The game goes on in all other areas.
+  until all of their computers have loaded it. The rule `space.cells.area_wait_ms` says how long
+  they wait at most. The time stands still in an area whose players all wait. The game goes on in
+  all other areas.
 - The session rule `new_module` says who goes to the other area. It can be all players, the
   players in the same area as the caller, or only the group of the caller. The caller is the
   player who went through the door, or the player for whom the script ran.
@@ -258,6 +335,10 @@ The game saves such a campaign like any other. The save has the area of the play
 in the same form as every other save. The file `universe.kjku` beside it has all other areas,
 the ships and open space. If the game cannot use this file, it goes on from the one area and
 says so. This happens when the file is damaged, or when the save was made with other records.
+
+The player can also save while the ship is in space, or from inside of the ship. The list of
+saves then shows the name of the planet nearby, such as "Dantooine - Space". The game makes
+autosaves only while the player is in an area.
 
 A save that was made in space needs the mod that turns flights on. Without such a mod the game does
 not load it. The message says that the save was made in space and that the mod has to be turned on
@@ -276,7 +357,11 @@ landing place of the area. The crew stays in the ship all the time. The other sh
 squad stay in space, because each ship needs a landing place of its own.
 
 A ship waits above the area until the area is loaded and a landing place is free. So a
-ship that stands on the only landing place keeps others from landing.
+ship that stands on the only landing place keeps others from landing. The players on board read
+that there is no free place. When the area cannot be loaded, they read that. The
+pilot can then stop the landing with the keys for a flight or with `voyage stop` in the console.
+The ship comes out above the planet, on the side of its star, like a ship that took off there. A
+landing cannot be stopped before the ship has arrived above the area.
 
 A ship that stands in such an area can take off from any spot there. It prepares for 4
 seconds and comes out above the planet, on the side of its star.
@@ -287,7 +372,8 @@ A ship with a ramp lets it down when it stands still on the ground, and everybod
 in and out. The ramp goes up when the ship prepares to take off. Whoever is outside then
 stays in the area. `docs/VEHICLES.md` describes the ramps.
 
-The landing places belong to the record of the area.
+The landing places belong to the record of the area. Only the field `module` is required in a record
+of the kind `site`.
 
 ```toml
 [[records]]
@@ -301,13 +387,21 @@ landings = [
 ]
 ```
 
-| Field | Meaning |
+| Field of a `site` | Meaning |
 |---|---|
-| `at` | The ground under the middle of the ship, in metres of the area. A ship is put higher when the ground around it is higher. |
-| `facing_deg` | Where the nose points, in degrees to the left of the area's X axis. |
-| `least_ms` | How long the way down or up takes at least, in milliseconds. |
-| `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
-| `copy` | A short name of small letters and digits. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
+| `module` | The name of the area. It has at most 16 letters for a module of the game and at most 12 for a map. |
+| `kind` | `module` for a module of the game or of a mod, and `map` for a map of kjk Studio. It is `module` without this field. |
+| `name` | The name that the player reads. A site without it shows the name of its body or its station. |
+| `waypoint` | The tag of the waypoint where the party arrives from the galaxy map. Without it the party arrives where the area begins. |
+| `landings` | The landing places, at most 256. Each of them needs the field `at`. |
+| `at` | A field of a landing place. It is the ground under the middle of the ship, in metres of the area. Each of the three numbers is at most 100,000. A ship is put higher when the ground around it is higher. |
+| `facing_deg` | A field of a landing place. It says where the nose points, in degrees to the left of the area's X axis. It is 0 without this field. |
+| `least_ms` | How long the way down or up takes at least, in milliseconds. It is 0 without this field. |
+| `transition` | What the crew sees on the way. `loading` shows the loading screen of the area, and it is the default. `masked` shows the planet coming closer. |
+| `copy` | A short name of 1 to 32 letters, digits and underscores. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
+| `at_deg` | Where the site is on the body, as its latitude and its longitude in degrees. The landing ports of a server use it for the time of day. It is `[0, 0]` without this field. |
+| `story_ships` | The ships that the story has at the site ("The ships of the story"). |
+| `galaxy_map` | How the galaxy map offers the site ("Adding a planet to the galaxy map"). |
 | `gravity` | How strong the gravity of the area is, from 0.1 to 3. The default is 1, which is the gravity of the KOTOR games. |
 | `medium` | What the area is filled with. It is `air` (the default), `vacuum` for a moon without air, or `water` for the bottom of a sea. |
 
@@ -337,7 +431,7 @@ all of them need the same `gravity` and the same `medium`.
 
 With `transition = "masked"` the crew sees the planet come closer, and then the air of the
 planet covers the view. The area loads during this time. The way takes as long as `least_ms`
-says, so such a site needs this number. When the area needs more than 1.5 seconds longer than
+says, so such a site needs a number above 0 there. When the area needs more than 1.5 seconds longer than
 that, the crew sees its loading screen. The areas of both games use `masked` with 8 seconds.
 
 These areas of the games have landing places.
@@ -377,6 +471,8 @@ record = "kjk.space:site/tatooine_docking_bay"
 story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 35 }]
 ```
 
+All three fields are required.
+
 | Field | Meaning |
 |---|---|
 | `ship` | The ship. It is a record of the kind `vehicle`. Without this record the site has no such ship, so a project can use the star systems of a game without its ships. |
@@ -396,7 +492,8 @@ without flights does not use the field.
 - The players can fly the ship anywhere. It stays there until the variable gets the number of
   another site, for example because the party chose a planet on the galaxy map. Then the ship is
   docked at that site. A ship in a jump arrives first. When a player sits in a ship that flies, the
-  ship goes to the site after the player has left the seat.
+  ship goes to the site after the player has left the seat. Other ships that fly fast together with
+  it do not go to the site. They stop where they are.
 - A ship that lands on the site where the story has it is docked there again. On every other site it
   lands on a landing place.
 - A flight does not change the variable, so the scripts of the game do not notice it. The door of
@@ -440,14 +537,16 @@ site = "my_mod:site/hall"
 door = "wp_airlock"
 ```
 
+A `port` needs the fields `station` and `hardpoint`.
+
 | Field | Meaning |
 |---|---|
 | `station` | The station. It needs the field `vehicle`, because only a vehicle has dock ports. |
 | `hardpoint` | The name of the dock port in the record of that vehicle. |
-| `site` | The area. It has to be in the list `sites` of the station. |
+| `site` | The area. It has to be in the list `sites` of the station. A port without this field leads to no area. |
 | `door` | The tag of a door or a waypoint in the area. The doorway is there, and people come out of it in the direction of the door or the waypoint. Without this field and without `at` it is where the area begins. |
 | `at` | The place of the doorway on the floor of the area, in metres. A port has either `door` or `at`. |
-| `facing_deg` | The direction in which people come out at `at`, in degrees. 0 is along the X axis of the area, and 90 is along its Y axis. |
+| `facing_deg` | The direction in which people come out at `at`, in degrees from -360 to 360. 0 is along the X axis of the area, and 90 is along its Y axis. It is 0 without this field. |
 
 The game loads the area when a ship with a player on board is at the port. The doorway is open as
 long as the ship is there. Whoever is in the area when the ship leaves stays there.
@@ -483,7 +582,8 @@ player out into the area. There is no way to walk back into the pod. A player
 who stands close to the opening in the area can take a seat of the pod with the key for
 seats. The game shows the name of the pod and the key there, as beside every other vehicle. The
 player gets the first free seat. The player's computer then loads the space around the station, and
-the player sits down when it has done so. This takes at most 30 seconds, or else nothing happens.
+the player sits down when it has done so. When this takes longer than the rule
+`space.cells.area_wait_ms` allows, nothing happens.
 In an area with two ports each pod is at the door of its own port.
 
 The ship or the pod stays as it is while a player is in the area. When all players go on to another
@@ -555,6 +655,8 @@ most_s = 600
 lanes_only = 1
 ```
 
+Only the field `model` is required. Its value is `hyperdrive` for the rules of this table.
+
 | Field | Usual value | Meaning |
 |---|---|---|
 | `charge_s` | 6 | How long the drive charges before a jump, in seconds. |
@@ -578,12 +680,17 @@ lanes_only = 1
 | `launch_charge_s` | 4 | How long a ship prepares before it takes off, in seconds. |
 | `arrive_km`, `arrive_radii` | 15, 0.1 | How far from a surface a ship comes out. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
 
-A ship waits before it comes out of a jump or rises from an area when 300 other ships are
-already within 20 km of that place. It asks again every second and comes out as soon as there
-are fewer. The limit is a number of ships and not the time that the computer needs for them,
+A ship waits before it comes out of a jump or rises from an area while too many other ships are
+near that place. The rule `space.cells.split_m` says how close to the place they count. The ship
+asks again every second and comes out as soon as there are fewer. The rule
+`space.travel.most_ships` in `data/rules/space.toml` is the number of ships, and a project can
+change it. The limit is a number of ships and not the time that the computer needs for them,
 because a recording must have the same result on every computer. Rules of another crate can
-have another limit (`TravelRules::waits`), and a mod can change the answer. The check is `a ship
-waits for room at the end of its jump`.
+have another limit (`TravelRules::waits`), and a mod can change the answer. The checks are `a ship
+waits for room at the end of its jump` and `a project changes how many ships can arrive`.
+
+Ships that arrive at the same place come out 2 km beside each other. When 64 of them are in a row,
+the next ones come out in another row 2 km above it.
 
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.
@@ -619,13 +726,16 @@ pilot = "kjk.vehicles:pilot/regular"
 count = 2
 ```
 
+A `lane` needs the fields `from` and `to`.
+
 | Field | Meaning |
 |---|---|
-| `from`, `to` | A system, or a body or a station in it. |
-| `one_way` | With `true` the lane leads only from `from` to `to`. |
+| `from`, `to` | A system, or a body or a station in it. The two have to be in different systems. |
+| `name` | The name that the player reads. |
+| `one_way` | With `true` the lane leads only from `from` to `to`. It is `false` without this field. |
 | `kind` | `lane`, `route` or `gate`. The usual value is `lane`. See below. |
-| `time_s` | How long the jump takes. Without this field the travel rules say it. |
-| `danger_thousandths` | How likely it is at each stage that something pulls the ship out, in thousandths. |
+| `time_s` | How long the jump takes, in whole seconds. With 0 or without this field the travel rules say it. |
+| `danger_thousandths` | How likely it is at each stage that something pulls the ship out, from 0 to 1,000 thousandths. It is 0 without this field. |
 | `ambush` | The fight that waits then: a record of the kind `encounter` without `ship` and without `replaces`. Its groups come around the ship ([`VEHICLES.md`](VEHICLES.md)). |
 
 The kind of a lane says what a ship needs for it.
@@ -698,46 +808,77 @@ A market asks more for a good when it has little of it, and less when it has muc
 economy `kjk.space:economy/market` has the numbers for this. A `galaxy` record can name
 another one with `economy`.
 
-These are the fields of a `market`.
+This record makes prices that change half as much as usual.
+
+```toml
+[[records]]
+record = "my_mod:economy/calm"
+[records.fields]
+model = "market"
+spread = 0.25
+```
+
+Only the field `model` of an `economy` is required. Its value is `market` for the rules of this
+table.
+
+| Field | Usual value | Meaning |
+|---|---|---|
+| `spread` | 0.5 | How far the price of a market goes above and below the usual price, from 0 to 1. With 0.5 a full market asks half of the usual price. An empty one asks one and a half times the usual price. |
+| `least_gain` | 0.05 | What a trade has to bring in, from 0 to 10. With 0.05 a trader carries goods only when the profit is more than 5% of what the goods cost. |
+| `misjudged` | 0.25 | How far a trader is wrong about the profit of a trip, from 0 to 1. With 0.25 the trader's guess is up to 25% too high or too low. Each guess is random, so traders do not all fly the same way. |
+
+A `good` needs both of its fields. `name` is the name that the player reads. `price` is what one unit
+usually costs, as a whole number of credits.
+
+These are the fields of a `market`. It needs `at` and `goods`. A place can have only one market, and a
+market can have each good only once.
 
 | Field | Meaning |
 |---|---|
 | `at` | The body or the station. |
-| `goods` | The goods. Each one has a name that the market chooses. |
+| `goods` | The goods. Each one has a name that the market chooses. Each one needs the fields `good` and `most`. |
 | `good` | A record of the kind `good`. |
-| `stock`, `most` | How many units there are at the start, and for how many the market has room. |
-| `per_hour` | How many units the place makes in an hour. With a number below 0 it uses so many up. |
+| `most` | For how many units the market has room, from 1 to 1,000,000,000. |
+| `stock` | How many units there are at the start. It is 0 without this field, and it cannot be more than `most`. |
+| `per_hour` | How many units the place makes in an hour. With a number below 0 it uses so many up. It is 0 without this field. |
 
-These are the fields of a `traffic` record.
+These are the fields of a `traffic` record. It needs `name`, `fleets`, `ship` and `places`.
 
 | Field | Meaning |
 |---|---|
+| `name` | The name of the ships that the player reads. |
 | `does` | `trade` ships carry goods from market to market. `patrol` ships fly from place to place. `raid` ships wait outside of a place for others. |
-| `fleets`, `count` | How many groups there are, and how many ships are in each of them. |
-| `ship`, `pilot`, `formation`, `faction` | The ships, their AI pilots, how they fly together, and their row in `repute.2da`. |
-| `places` | The bodies and the stations between which they fly. A trader needs a market at each of them. |
-| `hold`, `credits` | How many units each ship carries at most, and how many credits a group has at the start. |
-| `stay_s` | How long a group stays at a place, in seconds. Each time it is between half as long and half as long again. |
-| `again_s` | How long it takes until a new group comes for one that was lost, in seconds. A group that lost only some of its ships gets one of them again after about as long at a place. With 0 no ship comes. |
-| `meets` | How likely it is that a waiting group attacks an enemy that comes past, from 0 to 1. |
-| `repair_h` | How many hours a crew needs to repair a hull of which nothing was left. |
+| `fleets` | How many groups there are, from 1 to 10,000. |
+| `ship` | The ships of a group. It is a record of the kind `vehicle` or `loadout`. |
+| `count` | How many ships are in each group, from 1 to 32. It is 1 without this field. |
+| `places` | The bodies and the stations between which they fly. A trader needs a market at each of them. `trade` and `patrol` need at least two places, and `raid` needs at least one. |
+| `pilot` | The AI pilot of each ship. It is `kjk.vehicles:pilot/regular` without this field. |
+| `formation` | How the ships of a group fly together. It is `kjk.vehicles:formation/arrowhead` without this field. |
+| `faction` | The faction of the ships, which is a row of `repute.2da`. It is 5 without this field. |
+| `hold` | How many units of goods each ship carries at most. It is 100 without this field. |
+| `credits` | How many credits each group has at the start. It is 5,000 without this field. |
+| `stay_s` | How long a group stays at a place, from 1 to 86,400 seconds. It is 120 without this field. Each time it is between half as long and half as long again. |
+| `again_s` | How long it takes until a new group comes for one that was lost, in seconds. It is 1,800 without this field. A group that lost only some of its ships gets one of them again after about as long at a place. With 0 no ship comes. |
+| `meets` | How likely it is that a waiting group attacks an enemy that comes past, from 0 to 1. It is 0.5 without this field. Traders attack nobody. |
+| `repair_h` | How many hours a crew needs to repair a hull of which nothing was left. It is 6 without this field. With 0 the crew repairs nothing. |
 | `always` | With `true` the ships fly from the start of the game on. Otherwise they begin when a player comes into one of their star systems for the first time. |
 
-A group that comes within 9 km of a player becomes real ships with AI pilots. The ships go
-on without being seen when they are more than 12 km away from every player. At most 24 such
-ships are in one cell. The section `traffic` of the rulebook for open space has these
-numbers.
+A group that comes close to a player becomes real ships with AI pilots. The rule
+`space.traffic.near_m` says how close. The ships go on without being seen when they are farther
+than `space.traffic.far_m` away from every player. The rule `space.traffic.most` says how many such
+ships are in one cell at most. These rules are in the section `traffic` of `data/rules/space.toml`.
 
-Some sensors find a ship from more than 9 km away. The sensors of a frigate reach 12 km, for
-example, and they find a ship with a signature of 1.2 from 14.4 km away. Such a ship becomes
-real at that distance, so the sensors of a player never miss a group. It goes on without being
-seen when it is 3 km farther away than that. A ship becomes real at most 17 km away, because
-ships that are more than 20 km apart are in different cells. Damage, the use of power and the
-parts of the player's ship change the reach of its sensors, and the distance changes with it.
+Some sensors find a ship from farther away than `space.traffic.near_m`. The sensors of a frigate reach
+12 km, for example, and they find a ship with a signature of 1.2 from 14.4 km away. Such a ship becomes
+real at that distance, so the sensors of a player never miss a group. The distance at which it goes on
+without being seen then grows by the same number of metres. That distance is never larger than
+`space.cells.split_m`, because ships that are farther apart are in different cells. Damage, the use of
+power and the parts of the player's ship change the reach of its sensors, and the distance changes with
+it.
 
 Groups whose factions are enemies fight. A group attacks nobody while one of its ships has
-less than half of its hull. This number and the others for these fights are in the section
-`fights` of `data/rules/space.toml`. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
+less of its hull than the rule `space.fights.fit` says. This rule and the others for these fights are
+in the section `fights` of `data/rules/space.toml`. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
 how. A player who comes to a fight finds the ships as they are at that moment. The fight goes
 on without real ships when the last player leaves.
 
@@ -778,17 +919,20 @@ faction = 5
 ```
 
 Two raiders attack a trader there, and a second trader is out of action already. The fight
-begins at the moment when a player comes within 9 km of one of the ships. It begins farther
-away when the player's sensors reach farther, as for ships that fly on their own.
+begins at the moment when a player comes within `space.traffic.near_m` of one of the ships. It
+begins farther away when the player's sensors reach farther, as for ships that fly on their own.
+
+A `poi` needs the fields `name` and `parent`.
 
 | Field of a `poi` | Meaning |
 |---|---|
+| `name` | The name that the player reads. |
 | `parent`, `orbit`, `at_km` | Where the place is, as for a station. |
 | `radius_km` | A ship within this distance is at the place and moves along with it. It is 50 without this field. |
 | `what` | A word for what the place is. A crate that decides who comes to the place can look for it (`space_api::EncounterProvider`). |
 | `encounter` | The ships: a record of the kind `encounter` without `ship` and without `replaces`. [`VEHICLES.md`](VEHICLES.md) has all of its fields. |
 | `objects` | The objects, in groups that each have a name of their own. The next table has the fields of a group. |
-| `again_h` | After so many hours without a player at the place, everything is there again as at first. Without this field it happens only once. |
+| `again_h` | After so many hours without a player at the place, everything is there again as at first. The number has to be above 0. Without this field it happens only once. |
 
 This place has five cargo capsules that are scattered over 600 m.
 
@@ -800,16 +944,18 @@ at_m = [200, 0, 0]
 spread_m = 300
 ```
 
+A group of objects needs only the field `object`.
+
 | Field of a group of objects | Meaning |
 |---|---|
 | `object` | A record of the kind `object` ([`VEHICLES.md`](VEHICLES.md), section "Objects in space"). |
 | `count` | How many there are, from 1 to 128. All groups of a place together can have 128. It is 1 without this field. |
-| `at_m` | Where they are, in metres from the middle of the place. |
-| `spread_m` | How far they are scattered around that point along each axis, in metres. More than one object needs this number. |
+| `at_m` | Where they are, in metres from the middle of the place. Each of the three numbers is from -100,000 to 100,000. It is the middle without this field. |
+| `spread_m` | How far they are scattered around that point along each axis, from 0 to 100,000 metres. More than one object needs a number above 0 here. |
 | `turn_deg` | How they are turned, as yaw, pitch and roll in degrees. |
 
-When all players are more than 12 km away, the ships and objects are taken away. This distance
-grows with the reach of the players' sensors too. The game keeps where
+When all players are farther than `space.traffic.far_m` away, the ships and objects are taken away.
+This distance grows with the reach of the players' sensors too. The game keeps where
 each of them was and how much of its hull was left. Nothing moves there until a player
 comes back. Ships that are enemies still fight. The engine works out such a fight without real
 ships, as it does for the traffic. It takes as long as it would take with a player near. A player
@@ -833,6 +979,19 @@ person wrote and records of a generator can be mixed.
 The galaxy of kjk is `kjk.space:galaxy/frontier`. Halvane is in it. About 170 generated
 star systems are close to Halvane. The planets of KOTOR and TSL are in no such galaxy, so
 nothing was added around them.
+
+Only the field `name` of a `galaxy` is required.
+
+| Field of a `galaxy` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `generator` | The generator that fills the galaxy. A galaxy without this field has only the systems that a person wrote. |
+| `generator_version` | The version of the generator. It is 1 without this field. |
+| `seed` | The number from which the generator starts, from 0 to 4,294,967,295. Another number makes other systems. It is 0 without this field. |
+| `travel` | The record of the kind `travel` for the ships of the galaxy. It is `kjk.space:travel/hyperdrive` without this field. |
+| `economy` | The record of the kind `economy` for its markets. It is `kjk.space:economy/market` without this field. |
+| `settled` | What people have in the generated systems. See below. |
+| `replaces_others` | With `true` the game leaves out every star system that is in no galaxy with this field. See below. |
 
 A star system that a person wrote belongs to a galaxy when its field `galaxy` names one.
 This is how a mod makes a galaxy of its own.
@@ -870,6 +1029,12 @@ stays when the project writes its own galaxy into the field `galaxy` of that sys
 star system that stays to one that is left out is an error, and `kjk mod check` names it. The
 sample projects `samples/projects/frontier` and `samples/projects/gatelanes` have such a galaxy.
 
+`kjk play --stage space` starts beside a station of this galaxy. It is the waystation
+(`kjk.vehicles:vehicle/waystation`) whose star system is closest to the place `[0, 0, 0]` of the
+galaxy. So a project writes `galaxy_km = [0, 0, 0]` into the star system where its players begin,
+and puts a waystation into that system. When the galaxy has no waystation, the stage is beside the
+closest other station.
+
 A galaxy has far more star systems than a computer can hold. The game therefore makes only
 those that a ship can reach. A ship with a player on board has charts. They name the sector
 of the star system in which the ship is. The game knows every star system in that sector and
@@ -884,8 +1049,8 @@ generated systems. It can have areas for landings, markets, and ships that fly o
 works with every generator, and it changes nothing in the systems that a person wrote.
 
 In kjk's galaxy every generated station has a market. A quarter of the planets have one too, and
-so do 15% of the moons. Six traders, a patrol of two ships and two raiders fly in every sector that has two
-or more markets. The galaxy has no landing areas, because kjk brings no area of its own. A mod can
+so do 15% of the moons. Six traders and a patrol of two ships fly in every sector that has two or more
+markets. Two raiders fly in every sector that has at least one market. The galaxy has no landing areas, because kjk brings no area of its own. A mod can
 add them. This record puts the area `my_mine` on half of the planets and moons.
 
 ```toml
@@ -906,17 +1071,17 @@ names add their entries to those that are there. These are the kinds of entries.
 |---|---|
 | `areas` | `site` has the fields of a record of the kind `site`. Every place gets the area for itself, so `copy` cannot be used here. |
 | `markets` | `goods` is the same table as in a record of the kind `market`. |
-| `traffic` | The fields of a record of the kind `traffic` without `places` and `always`. The ships fly between all markets of one sector. |
+| `traffic` | The fields of a record of the kind `traffic` without `places` and `always`. The ships fly between all markets of one sector. A sector with fewer than two markets has no ships that trade or patrol, and a sector without a market has no raiders. |
 
-Two more fields say which places get an area or a market.
+`site`, `goods` and the required fields of a `traffic` record are required here too. Two more fields say which places get an area or a market.
 
 | Field | Meaning |
 |---|---|
 | `on` | A list with one or more of `planet`, `moon` and `station`. Without this field, areas are on planets and moons, and markets are at stations. |
 | `share` | How many of these places get one, from 0 to 1. Without this field it is 0.2 for areas and 1 for markets. |
 
-A place can have several areas but only one market. When several entries would give it a market, it gets
-the one whose name comes first in the alphabet. The same place always gets the same things,
+A place can have several areas but only one market. When several entries choose the same place for a
+market, the place has the one whose name comes first in the alphabet. The same place always gets the same things,
 and a new entry does not change which places the other entries of areas have.
 
 The ships of a sector begin to fly when a player comes into one of its generated systems for the
@@ -943,7 +1108,7 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 | `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and of the Ebon Hawk and three large ships. It also has their registration with `EngineBuilder`. Each game gets its own ones. |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of star systems that is made from them. |
 
-None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
+None of the five depends on `sim`. `Level::with_universe` gives a level its catalogue.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the stars, and the whole sky of a port. In open space
@@ -990,6 +1155,9 @@ the square.
   game runs.
 - **Belts.** A belt is one mesh with 3,600 rocks. No rock is smaller on the screen than about one pixel.
   Rocks that are very close to the camera fade away.
+- **Doorways.** Somebody at the port of a station can look into a docked ship and out of its windows.
+  The planets around the ship are then drawn only in the opening, and those of the area only beside it.
+  Two docked ships have one sky, and it is drawn whole.
 - **Cost.** A scene without space has none of these meshes. At most 96 bodies and far ships are drawn at
   once, and the nearest ones come first.
 
@@ -1014,24 +1182,32 @@ group `space stage` compares the places of the bodies with a sky that is painted
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as
   soon as the charge begins (a berth). The clients of the players on board have the time of
-  the charge to load it. The ship then waits for them for at most 30 seconds
-  (`cells.journey_wait_ms` in `data/rules/space.toml`). The same wait is at the end of a
-  journey. When it is over in open space and a player's computer still does not have the place,
+  the charge to load it. The ship flies on during the charge. When it gets more than 131 km away
+  from the new cell, this cell is moved to the ship before the ship goes into it. The ship then
+  waits for the clients. The rule `space.cells.journey_wait_ms` of `data/rules/space.toml` says
+  how long at most. The same wait is at the end of a journey. When it is over in open space and
+  a player's computer still does not have the place,
   the ship goes on without this player. Until the computer is ready, the ship does what it does
   for a player who lost the connection (`on_disconnect` in the record of the ship). With `ai` its
-  own pilot flies it. Ships that only fly close to each other wait for at most 4 seconds,
-  because they would otherwise not see each other in the meantime (`cells.client_wait_ms`).
+  own pilot flies it. Ships that only fly close to each other wait for a shorter time
+  (`space.cells.client_wait_ms`), because they do not see each other in the meantime.
 - `crates/sim/src/universe_landing.rs` moves ships between space and an area. A ship that
   lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
   the host which areas are needed), the clients have it, and a landing place is free. Then
   the ship's cell is moved over that place, and the ship crosses into the area with
-  everybody on board. A ship that takes off gets a cell of open space with the vehicles and
+  everybody on board. The ship also waits while the area has too many visitors to take everybody
+  on board (`sim::visitors::MAX_VISITORS`). A ship that takes off gets a cell of open space with the vehicles and
   the star systems of the area.
 - Only the host asks the travel rules. The random numbers of a jump come from the seed of
   the universe, the number of the ship and the time. A replay gets the same ones.
 - `Universe::interrupt_travel` ends the journey of a ship in the next tick, whatever the
   travel rules say. A charge stops, a fast flight ends where the ship is, and a ship in a
-  jump comes out between the stars. A ship that is landing or taking off cannot be stopped.
+  jump comes out between the stars. It does nothing for a ship that is landing or taking off.
+- `Universe::refuse_module` says that the host cannot load an area. A ship can fly down to this
+  area all the same, because the order of a pilot must have the same result in every replay. It
+  waits above the area then, and its crew is told (`Refusal::NoArea`). When the landing places are
+  taken, the crew is told too (`Refusal::NoRoom`). The pilot stops the landing with the order
+  `TravelOrder::Stop`, and the ship then comes out like one that took off.
 - `Universe::last_travels` says what happened to travelling ships in the last tick.
 
 The checks are the groups `travel` and `landing` of `kjk sim probes`.
@@ -1047,11 +1223,11 @@ a port shut. A stored cell keeps the names of these areas
 (`universe_space::Asleep`), and it comes back when a player is in one of them.
 
 A craft without an inside gets no portal. `Universe::crafts_at_ports` lists these crafts for the
-players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at ports"). It also lists
+players in the area, and message 35 tells them ([`NET.md`](NET.md), "Several active cells"). It also lists
 the crafts with a player for the cell that they are in, each with the way through its port
 (`CraftAtPort::hatch`). `crates/game/src/hatches.rs` makes a doorway of it. A player who
 takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
-of the craft, for at most `cells.area_wait_ms`. The checks are the group `ports into areas` of `kjk
+of the craft, for at most `space.cells.area_wait_ms`. The checks are the group `ports into areas` of `kjk
 sim probes`.
 
 `crates/sim/src/universe_story_ships.rs` has the ships of the story. A docked one rests in a cell of

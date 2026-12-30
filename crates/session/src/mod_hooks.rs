@@ -1162,8 +1162,12 @@ pub fn opened(
 ) -> Result<ProfileMods, String> {
     let entries = (roots.iter().enumerate())
         .map(|(nth, root)| {
+            let manifest = match root.is_file() {
+                true => record::ModSource::open(root)?.manifest()?,
+                false => record::ModManifest::from_file(&root.join("mod.toml"))?,
+            };
             Ok(record::ModEntry {
-                manifest: record::ModManifest::from_file(&root.join("mod.toml"))?,
+                manifest,
                 root: root.clone(),
                 profile_index: Some(nth),
             })

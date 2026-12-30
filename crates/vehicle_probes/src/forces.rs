@@ -192,7 +192,7 @@ fn in_the_air(drive: &mut Drive, room: CellId) -> Result<[[f32; 3]; 2], String> 
         let physics = CellPhysics::of(&frame_of(drive, room)?);
         let place = body.origin.map(|units| f64::from(units * UNIT));
         let velocity = body.velocity.map(|units| units * UNIT);
-        let pull = felt(physics, place, velocity).unwrap_or_default();
+        let pull = felt(physics, place, velocity).unwrap_or([0.0; 3]);
         let falls = [pull[0], pull[1], pull[2] - full()];
         for (sum, part) in wanted.iter_mut().zip(falls) {
             *sum += part * TICK_MS as f32 / 1_000.0;

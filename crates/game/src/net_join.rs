@@ -1067,9 +1067,6 @@ pub fn install(
         moved: None,
         walkers: None,
     });
-    app.insert_resource(SeenDoorways::default());
-    app.insert_resource(ShutDoorways::default());
-    app.insert_resource(Hatch::default());
     app.insert_resource(OwnSeat(seat));
     if joining.has_campaign() {
         // This player can save and load, because the campaign runs in this program.
@@ -1174,6 +1171,14 @@ impl Joined {
         self.joining.has_campaign()
     }
 
+    /// Whether nobody else plays with the host in this program. There is no answer when the player
+    /// is in the session of another program, also after a jump to its server.
+    pub(crate) fn hosts_alone(&self) -> Option<bool> {
+        (self.joining.own_host.as_ref())
+            .filter(|own| self.joining.host == Peer::Addr(own.address()))
+            .map(crate::own_host::OwnHost::is_alone)
+    }
+
     /// The host in this program, when it plays a campaign.
     pub(crate) fn campaign(&mut self) -> Option<&mut crate::own_host::OwnHost> {
         let host = self.joining.own_host.as_mut();
@@ -1253,7 +1258,7 @@ pub(crate) fn advance(
     (mut presented, mut authority, mut crew, cockpit): (
         ResMut<PresentedSnapshot>,
         ResMut<crate::sim_host::AuthoritySnapshot>,
-        Local<crate::ship_inside::Crew>,
+        ResMut<crate::ship_inside::Crew>,
         Option<Res<crate::vehicle_use::Cockpit>>,
     ),
     (mut own, mut doorways, mut hatch, mut shut): (
@@ -2108,9 +2113,6 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     world.remove_resource::<Joined>();
     world.remove_resource::<OwnView>();
-    world.insert_resource(SeenDoorways::default());
-    world.insert_resource(ShutDoorways::default());
-    world.insert_resource(Hatch::default());
 }
 
 /// The run ends: the host is told this player left (straight through the

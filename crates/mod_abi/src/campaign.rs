@@ -103,6 +103,17 @@ pub const MOST_ENCOUNTER_RANGE_M: f32 = 100.0;
 
 /// The most parts of one trade.
 pub const MOST_LEGS: usize = 16;
+/// The most trades of one mod that wait for an answer at the same time.
+pub const MOST_WAITING_TRADES: usize = 256;
+/// The most purses that a campaign has beside those of KOTOR.
+pub const MOST_PURSES: usize = 16_384;
+/// The most items that one part of a trade can make when these items do not stack.
+pub const MOST_NEW_ITEMS: usize = 1024;
+/// The most items of a campaign with which mods can still make new ones. Items that stack count
+/// once for each stack.
+pub const MOST_ITEMS: usize = 65_536;
+/// The most quests of the journal with which mods can still begin another one.
+pub const MOST_QUESTS: usize = 4096;
 /// The most prices of one call of `kjk_price_quote`.
 pub const MOST_PRICES: usize = 64;
 
@@ -718,7 +729,8 @@ pub mod economy {
     }
 
     /// Reads what an owner has into `rows`, sorted by the names of the items, without the first
-    /// `skip` kinds. Gives how many rows it wrote.
+    /// `skip` kinds. Gives how many rows it wrote. Each call uses fuel for all kinds that the owner
+    /// has ([`super::FUEL_ROW`]), so a call with many rows uses less than many calls with a few.
     pub fn items(owner: Owner, skip: u32, rows: &mut [ItemRow]) -> Result<usize, i32> {
         let (kind, which) = owner.numbers();
         // SAFETY: the host defines the import with this signature and writes at most

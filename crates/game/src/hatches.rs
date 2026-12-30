@@ -135,7 +135,7 @@ pub(crate) fn follow(
 }
 
 /// How the view turns to a port that has just opened.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Resource, Debug, Default, PartialEq)]
 pub(crate) struct Turning {
     /// The craft whose port the view has turned to, or turns to now.
     craft: Option<SimId>,
@@ -184,7 +184,7 @@ impl Hands<'_, '_> {
         let mouse = mouse_look(
             self.motion.as_deref(),
             self.feel.as_deref(),
-            grabbed(&self.windows),
+            grabbed(self.windows),
         );
         let pad = self.actions.as_deref();
         mouse + pad.map_or(Vec2::ZERO, |actions| actions.turn + actions.look)
@@ -198,7 +198,7 @@ pub(crate) fn look(
     (own, seat, time): (Res<OwnView>, Res<OwnSeat>, Res<Time>),
     hands: Hands,
     mut used: ResMut<VehicleUse>,
-    mut turning: Local<Turning>,
+    mut turning: ResMut<Turning>,
 ) {
     let vehicle = used.seated.map(|seated| seated.vehicle);
     let open = hatch.0.filter(|open| Some(open.craft) == vehicle);

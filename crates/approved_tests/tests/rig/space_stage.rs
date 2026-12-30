@@ -3,7 +3,7 @@
 #[test]
 fn a_ship_leaves_the_space_stage_and_lands_on_it() {
     let checks = kjk::probes::space_stage();
-    assert_eq!(checks.len(), 9);
+    assert_eq!(checks.len(), 14);
     for (name, result) in checks {
         println!("{name}: {result:?}");
         assert!(result.is_ok(), "{name}: {result:?}");

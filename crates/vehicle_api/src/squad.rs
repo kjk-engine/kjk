@@ -81,6 +81,12 @@ impl FormationRecord {
         if record.attackers == 0 {
             return wrong("attackers", "it is 0 and must be more than 0".into());
         }
+        if record.row_m < 0.0 {
+            return wrong(
+                "row_m",
+                format!("it is {} and cannot be less than 0", record.row_m),
+            );
+        }
         if record.engage_m <= 0.0 {
             return wrong(
                 "engage_m",

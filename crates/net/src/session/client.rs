@@ -67,6 +67,7 @@ pub(super) mod pictures;
 
 use self::cells::{CellAudit, CellSet, MAX_TICK};
 pub use self::pictures::CellPicture;
+use super::PRESS_US;
 use super::cells_msg::CellPlace;
 use super::clock::{Clocks, Margins, tick_at, time_us};
 use super::msg::{
@@ -792,6 +793,10 @@ struct Session {
     last_commands_made: Option<u64>,
     last_idle_cmd: Option<Command>,
     idle_cmds: u32,
+    /// What the player pressed in frames that made no command, and when the
+    /// first of these frames was (`predict`). Only the bits of the buttons
+    /// count. The next command has them.
+    unmade: Option<(NetTime, Command)>,
     /// Every command up to this tick reached the host.
     acked_through: u64,
     /// Ticks the host reported missed.
@@ -1285,6 +1290,7 @@ impl Client {
             last_commands_made: None,
             last_idle_cmd: None,
             idle_cmds: 0,
+            unmade: None,
             acked_through: 0,
             misses: VecDeque::new(),
             confirmed_sent: None,
@@ -2277,8 +2283,9 @@ impl Client {
     /// One frame at `now` with the input sampled for it: the last frame's
     /// steps land, the clocks move on, a rewind lands or starts (`rebase`),
     /// the ticks the predicted clock passed get their commands (each
-    /// `input`), queued, and go to be stepped beside the frame. `None`
-    /// until playing.
+    /// `input`), queued, and go to be stepped beside the frame. When it
+    /// passed no tick, the next frame's commands also have the buttons of
+    /// this `input`. `None` until playing.
     pub fn frame(&mut self, now: NetTime, input: Command) -> Option<Frame<'_>> {
         self.land_rebuild(true);
         self.work_cells(now);
@@ -2316,6 +2323,8 @@ impl Client {
             stepped = predict(session, now, input);
             send_beside(session, now);
             present(session, now, elapsed);
+        } else {
+            session.unmade = None;
         }
         session.shown(stepped)
     }
@@ -3692,7 +3701,23 @@ fn predict(session: &mut Session, now: NetTime, input: Command) -> u64 {
     let skip_to = target.saturating_sub(MAX_CATCH_UP);
     let offset = session.clocks.predicted;
     let remote = session.clocks.remote_at(now);
+    // A frame can be shorter than a tick, and the clock can stand still for a
+    // moment. A key that was down only in such a frame still counts.
+    let unmade = (session.unmade.take()).filter(|(since, _)| now.since(*since) <= PRESS_US);
+    let (since, input) = unmade.map_or((now, input), |(since, unmade)| {
+        let input = Command {
+            buttons: input.buttons | unmade.buttons,
+            holds: input.holds | unmade.holds,
+            extra: input.extra | unmade.extra,
+            ..input
+        };
+        (since, input)
+    });
+    let commands = session.stats.commands;
     let made = make(session, target, skip_to, input, offset, Some(remote));
+    if session.stats.commands == commands {
+        session.unmade = Some((since, input));
+    }
     // A frame that made no command (the clock held at the horizon) still
     // confirms a newer snapshot, with the commands not acked yet. The host
     // deltas against the snapshot confirmed last, and one confirmed long

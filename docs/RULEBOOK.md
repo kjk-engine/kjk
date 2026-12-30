@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `097d9814c3c24f7a`.
+Edition `6aceb5f41b12e9b7`.
 
 ## Contents
 
@@ -349,7 +349,7 @@ Edition `097d9814c3c24f7a`.
   - [Rooms Inside of Ships](#space-insides)
   - [Ships on Their Own](#space-traffic)
   - [Fights Between Ships on Their Own](#space-fights)
-  - [Fast Flight](#space-travel)
+  - [Flights Between Places](#space-travel)
   - [Campaign Clock](#space-campaign)
 - [Advanced Combat Rules](#duel)
   - [Stamina](#duel-meters)
@@ -9843,8 +9843,8 @@ When a player walks into an exit, the party is asked to leave the area. A
 player counts as ready after walking into the exit, using it, standing at it
 or choosing Ready. A player with no character always counts as ready. The
 party leaves when every player is ready. The host can also force the party
-to leave 5 seconds after the request. Nobody can do that on
-a server without a host. The party cannot leave during combat.
+to leave 5 seconds after the request. The party cannot
+leave during combat.
 
 <a id="party-exits-force-after-ms"></a>**Force Exit** = **5 seconds** (`5000 ms`) · `party.exits.force_after_ms`
 
@@ -14028,7 +14028,7 @@ A shot damages a part that is up to 1 m behind the place where the shot hits the
 
 <a id="vehicles-guns-worn-at"></a>**Worn Part** = **50%** (`500 ‰`) · `vehicles.guns.worn_at`
 
-A part works normally until it has fewer than 500 ‰ of its points left. A part without points does not work at all.
+A part works normally until it has fewer than 50% of its points left. A part without points does not work at all.
 
 <sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
 
@@ -14037,6 +14037,12 @@ A part works normally until it has fewer than 500 ‰ of its points left. A part
 A gun that is about to break needs 2 times as long between two shots. A gun that is less worn needs less time.
 
 <sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+<a id="vehicles-guns-worn-jump"></a>**Jump Time of a Worn Jump Drive** = **2** · `vehicles.guns.worn_jump`
+
+A ship whose jump drive is about to break needs 2 times as long for a jump to another star system. A ship with a less worn drive needs less time.
+
+<sub>Source: ours. Code: `vehicle_api::VehicleCatalog::jump_time`.</sub>
 
 ### <a id="vehicles-sensors"></a>Sensors
 
@@ -14060,7 +14066,7 @@ Sensors scan a ship from 0.15 of their range on.
 
 <a id="vehicles-sensors-scan-ms"></a>**Length of a Scan** = **5 seconds** (`5000 ms`) · `vehicles.sensors.scan_ms`
 
-A ship has to stay within the range of a scan for 5000 ms until the scan is complete.
+A ship has to stay within the range of a scan for 5 seconds until the scan is complete.
 
 <sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
 
@@ -14072,7 +14078,7 @@ Sensors lose a ship that they have found only when it is more than 1.1 times the
 
 <a id="vehicles-sensors-forget-ms"></a>**Memory of the Sensors** = **3 seconds** (`3000 ms`) · `vehicles.sensors.forget_ms`
 
-A ship that the sensors do not see any more stays in their list for 3000 ms.
+A ship that the sensors do not see any more stays in their list for 3 seconds.
 
 <sub>Source: ours. Code: `sim::world::craft_sensors::look_around`.</sub>
 
@@ -14146,18 +14152,18 @@ With 8 points of power for the systems the sensors reach further by 0.25 of thei
 ### <a id="vehicles-heat"></a>Heat
 
 Some parts get hot while they work. A part that is as hot as it can get stops and
-has to cool down before it works again. A part has 100 ‰ of
-the heat that it can take less after each second.
+has to cool down before it works again. In each second a part loses
+10% of the heat that it can take.
 
 <a id="vehicles-heat-cool-per-s"></a>**Cooling** = **10%** (`100 ‰`) · `vehicles.heat.cool_per_s`
 
-In a second a part gets rid of 100 ‰ of the heat that it can take.
+In a second a part gets rid of 10% of the heat that it can take.
 
 <sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::run_parts`.</sub>
 
 <a id="vehicles-heat-cooled-at"></a>**Restart of a Hot Part** = **50%** (`500 ‰`) · `vehicles.heat.cooled_at`
 
-A part that got too hot works again when it has no more than 500 ‰ of the heat that it can take.
+A part that got too hot works again when it has no more than 50% of the heat that it can take.
 
 <sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::run_parts`.</sub>
 
@@ -14313,10 +14319,10 @@ Dexterity and Awareness take away at most 0.6 of the mistake in a companion's ai
 
 A character repairs a damaged part of a ship at the repair spot of the part, while
 the use key is held within 1.5 m of the spot. A crew member in an
-engineer's seat repairs the part that is damaged the most and needs no key. Every part
-has 1000‰ of its strength when it is whole. A character gives back
-10 ‰ in a second, and 2 ‰ more for each
-point of Repair. In flight a part can be repaired up to 750 ‰.
+engineer's seat repairs the part that is damaged the most and needs no key. In a second a
+character without the Repair skill restores 1% of the full strength
+of a part. Each point of Repair adds 0.2%. In flight a part can be
+repaired up to 75% of its full strength.
 A station with a workshop repairs a docked ship completely, its hull too. A workshop on the
 ground does the same for a vehicle that stands beside it.
 
@@ -14328,25 +14334,25 @@ A character has to be within 1.5 m of a repair spot to repair the part.
 
 <a id="vehicles-repair-per-s"></a>**Repair Speed** = **1%** (`10 ‰`) · `vehicles.repair.per_s`
 
-A character without the Repair skill gives a part 10 ‰ of its strength back in a second.
+A character without the Repair skill restores 1% of the full strength of a part in a second.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::speed`.</sub>
 
 <a id="vehicles-repair-per-rank"></a>**Repair Speed of a Rank** = **0.2%** (`2 ‰`) · `vehicles.repair.per_rank`
 
-Each point of Repair, with the Intelligence modifier, adds 2 ‰ in a second.
+Each point of Repair, with the Intelligence modifier, adds 0.2% of the full strength of a part in a second.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::speed`.</sub>
 
 <a id="vehicles-repair-field-most"></a>**Limit of Repairs in Flight** = **75%** (`750 ‰`) · `vehicles.repair.field_most`
 
-A crew can repair a part up to 750 ‰ of its strength. The rest needs a station.
+A crew can repair a part up to 75% of its full strength. The rest needs a station.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
 
 <a id="vehicles-repair-station-per-s"></a>**Repair Speed of a Workshop** = **2.5%** (`25 ‰`) · `vehicles.repair.station_per_s`
 
-A workshop gives the hull and each part of a vehicle 25 ‰ of their strength back in a second.
+A workshop restores 2.5% of the full strength of the hull and of each part of a vehicle in a second.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
 
@@ -14354,11 +14360,8 @@ A workshop gives the hull and each part of a vehicle 25 ‰ of their strength ba
 
 A player can change the parts of a vehicle that is docked at a station with a workshop, or that
 stands beside a workshop on the ground. There the vehicle has to be slower than
-0.5 m/s. Only a player in a seat that steers the vehicle or commands it can
-change its parts. The player pays the price of the new part. This price covers the usual parts on
-it, such as the guns of a turret. The workshop takes the old part for ×0.5
-of its price. It pays less when the part is damaged. A part and its usual parts are together worth
-the price of the part, also when they are sold one after the other.
+0.5 m/s. The player pays the price of the new part. The workshop takes the
+old part for ×0.5 of its price. It pays less when the part is damaged.
 
 <a id="vehicles-workshop-stands-m-s"></a>**Speed at a Workshop** = **0.5 m/s** · `vehicles.workshop.stands_m_s`
 
@@ -14376,8 +14379,9 @@ A workshop takes an old part for ×0.5 of its price.
 
 The console's vehicle command puts a vehicle in front of the player's
 character. When something is in the way there, the vehicle appears on another
-side of the character. When there is no room on any side, no vehicle appears and
-the console says so.
+side of the character. When the character sits in a ship and there is no room on
+any side of the character, the vehicle appears beside that ship. When there is no
+room there either, no vehicle appears and the console says so.
 
 <a id="vehicles-console-gap-m"></a>**Distance of a New Vehicle** = **0.8 m** · `vehicles.console.gap_m`
 
@@ -14485,13 +14489,26 @@ An automatic space object checks for nearby ships once every 4 ticks.
 ### <a id="vehicles-pilots"></a>AI Pilots
 
 An AI pilot updates its target plan and sensor scan once every
-10 ticks, staggered across crafts by entity ID.
+10 ticks, staggered across crafts by entity ID. It flies around the
+ships in its way, and it slows down to turn to a target behind it.
 
 <a id="vehicles-pilots-plan-ticks"></a>**AI Pilot Planning Interval** = **10** · `vehicles.pilots.plan_ticks`
 
 An AI pilot updates its plan and sensors once every 10 ticks.
 
 <sub>Source: ours. Code: `sim::world::craft_pilots::vehicle_pilots`.</sub>
+
+<a id="vehicles-pilots-room"></a>**Room between Ships** = **1.5** · `vehicles.pilots.room`
+
+An AI pilot flies around another ship when their middles would come closer than 1.5 times the size of both hulls. It comes closer to its own target, up to the size of both hulls.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::steer`.</sub>
+
+<a id="vehicles-pilots-turns-at"></a>**Speed while Turning Around** = **0.5** · `vehicles.pilots.turns_at`
+
+An AI pilot whose target is behind the ship flies at 0.5 times the speed that it otherwise has, until the ship has turned.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::steer`.</sub>
 
 ### <a id="vehicles-run-over"></a>Running People Over
 
@@ -14598,6 +14615,12 @@ A character runs away from an enemy vehicle with guns that is within 25 m when i
 
 <sub>Source: ours. Code: `sim::world::craft_minds::Traffic::flight`.</sub>
 
+<a id="vehicles-minds-flee-turn-deg"></a>**Ways Around an Obstacle** = **40°** · `vehicles.minds.flee_turn_deg`
+
+A character that runs away from a vehicle runs straight away from it. When a wall is in the way, the character turns 40° to one side or to the other, and then twice as far.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
+
 <a id="vehicles-minds-board-m"></a>**Distance to a Seat with Guns** = **15 m** · `vehicles.minds.board_m`
 
 A character that sees an enemy vehicle gets into a free seat with guns within 15 m. With 0 nobody does.
@@ -14661,7 +14684,7 @@ Two groups of ships come into one cell when they are within 10000 m of each othe
 
 <a id="space-cells-tell-m"></a>**Distance to Tell Clients** = **14000 m** · `space.cells.tell_m`
 
-In a session, the clients of the players get the other cell when two groups are within 14000 m of each other.
+In a session, the clients of the players get the other cell when two groups of small ships are within 14000 m of each other. This is earlier than the groups come into one cell, which happens at 10000 m. With a big ship the groups come into one cell at 40000 m, and the clients get the other cell the same distance earlier.
 
 <sub>Source: ours. Code: `sim::universe_space`.</sub>
 
@@ -14682,12 +14705,6 @@ A ship that sets out, comes out of a jump, lands or takes off waits until the co
 When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most 30 seconds and arrives then.
 
 <sub>Source: ours. Code: `sim::universe_travel`.</sub>
-
-<a id="space-cells-leave-wait-ms"></a>**Longest Try to Change the Server** = **30 seconds** (`30000 ms`) · `space.cells.leave_wait_ms`
-
-A ship cannot change the server while somebody on board fights, trades, talks or plays pazaak. It cannot change it either when the other server has no room. It tries for 30 seconds. Then it comes out of its jump, and a ship that was about to land or to take off turns around.
-
-<sub>Source: ours. Code: `sim::universe_travel::Universe::gives_up`.</sub>
 
 <a id="space-cells-area-wait-ms"></a>**Longest Wait for an Area** = **30 seconds** (`30000 ms`) · `space.cells.area_wait_ms`
 
@@ -14845,17 +14862,25 @@ When a player comes near a fight, its ships appear with 0.7 times their top spee
 
 <sub>Source: ours. Code: `sim::universe_traffic`.</sub>
 
-### <a id="space-travel"></a>Fast Flight
+### <a id="space-travel"></a>Flights Between Places
 
 A ship on a fast flight through a star system steers around planets, moons and stars
 that lie across its course, keeping at least 1.25 radii clear of
-each body's centre.
+each body's centre. A ship waits before it comes out of a jump or rises from an area while
+300 ships or more are already at that place.
 
 <a id="space-travel-clears-radii"></a>**Body Clearance** = **1.25** · `space.travel.clears_radii`
 
 A ship on a fast flight clears any planet, moon or star along its way by at least 1.25 body radii.
 
 <sub>Source: ours. Code: `sim::universe_travel::way_to`.</sub>
+
+<a id="space-travel-most-ships"></a>**Most Ships Where a Ship Arrives** = **300 ships** · `space.travel.most_ships`
+
+A ship waits before it comes out of a jump or rises from an area while 300 ships
+or more are already within 20000 m of that place. It asks again every second.
+
+<sub>Source: ours. Code: `space_api::TravelRules::waits`.</sub>
 
 ### <a id="space-campaign"></a>Campaign Clock
 

@@ -1893,8 +1893,8 @@ crates/sim/src/universe_traffic.rs PAST_M  # a ship that leaves aims at a point 
 crates/sim/src/universe_traffic.rs THERE_M  # a ship has come to the end of its way when it is this close to it, in metres
 crates/sim/src/universe_travel.rs BESIDE_MM  # ships that arrive at the same place come out this far beside each other, in millimetres
 crates/sim/src/universe_travel.rs CLEARS_MM  # how much farther away from everything that way is, in millimetres
+crates/sim/src/universe_travel.rs IN_A_ROW  # ships that arrive at the same place come out in rows of so many
 crates/sim/src/universe_travel.rs MM_PER_KM  # unit conversion, millimetres in a kilometre
-crates/sim/src/universe_travel.rs MOST_BESIDE  # so many places beside each other are looked at for a ship that arrives
 crates/sim/src/universe_travel.rs ROW  # so many zones are beside each other along X, and as many along Y
 crates/sim/src/universe_travel.rs SHARED_MM  # a ship far from every planet comes out in the zone of an earlier one when it is at most this far away from its middle, in millimetres
 crates/sim/src/universe_travel.rs ZONE_MM  # how wide a zone is, in millimetres
@@ -2024,7 +2024,6 @@ crates/space_builtin/src/frontier.rs YEAR_AT  # A planet at this distance from a
 crates/space_builtin/src/lib.rs FILES  # The record files of this crate, each with its name
 crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built-in hyperdrive travel model
 crates/space_core/src/hyperdrive.rs LEAST_DRIVE  # keeps the range of a very good drive finite
-crates/space_core/src/hyperdrive.rs MOST_SHIPS  # So many ships are the most that one place in space can have at full detail
 crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
 crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the rooms of the Ebon Hawk that have another name in KOTOR 2

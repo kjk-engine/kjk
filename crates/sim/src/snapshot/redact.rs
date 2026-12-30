@@ -36,8 +36,8 @@ use crate::visuals::OnObject;
 use crate::walk::LinkCrossing;
 use crate::wire::Writer;
 use crate::world::ground_nav::{CombatExchange, FacingGoalEntry, ForceLeapArc, NavGoalEntry};
-use sim_core::SimId;
-use sim_world::craft::{Contact, CraftShot, CraftState};
+use sim_core::{CraftPos, SimId};
+use sim_world::craft::{Contact, Course as HelmCourse, CraftShot, CraftState, Order};
 use sim_world::party::ReadyCheck;
 
 /// The entity that a name becomes when its own may not be known.
@@ -172,29 +172,70 @@ impl Hidden<'_> {
         self.0.contains(&id)
     }
 
-    /// A seat with a hidden character looks empty. A craft that touches a hidden
-    /// one looks as if it touched nothing. A missile that follows a hidden craft
-    /// looks as if it followed none.
+    /// A seat with a hidden character looks empty. A craft that touches or tows a
+    /// hidden one looks as if it touched or towed nothing. A missile, a gunner or a
+    /// pilot who attacks a hidden craft looks as if there was no target. A craft
+    /// whose squad has a hidden leader looks as if it was in no squad. An order
+    /// stays, and its target becomes "nobody".
     fn rename_in_craft(&self, craft: &mut CraftState) {
-        for seat in craft.seats.iter_mut().flat_map(|seats| &mut seats.0) {
-            seat.occupant = seat.occupant.filter(|id| !self.has(*id));
-            seat.lock = seat.lock.filter(|id| !self.has(*id));
-        }
-        if let Some(body) = &mut craft.body
+        // Every component is named here, so that nobody forgets a new one.
+        let CraftState {
+            body,
+            seats,
+            systems,
+            stats: _,
+            attached,
+            pilot,
+            missile,
+            helm,
+            travel: _,
+            object,
+            charts: _,
+            tow,
+        } = craft;
+        let forget = |id: &mut Option<SimId>| *id = id.filter(|id| !self.has(*id));
+        if let Some(body) = body
             && body.contact.craft().is_some_and(|id| self.has(id))
         {
             body.contact = Contact::Free;
         }
-        craft.attached = craft.attached.filter(|to| !self.has(to.parent));
-        if let Some(pilot) = &mut craft.pilot {
-            pilot.target = pilot.target.filter(|id| !self.has(*id));
+        for seat in seats.iter_mut().flat_map(|seats| &mut seats.0) {
+            forget(&mut seat.occupant);
+            forget(&mut seat.lock);
+            forget(&mut seat.prey);
         }
-        if let Some(missile) = &mut craft.missile {
-            self.rename(&mut missile.shooter);
-            for id in [&mut missile.gunner, &mut missile.target] {
-                *id = id.filter(|id| !self.has(*id));
+        if let Some(systems) = systems {
+            forget(&mut systems.felled_by);
+        }
+        *attached = attached.filter(|to| !self.has(to.parent));
+        if let Some(pilot) = pilot {
+            pilot.wing = pilot.wing.filter(|wing| !self.has(wing.leader));
+            for order in [Some(&mut pilot.order), pilot.planned.as_mut()] {
+                if let Some(Order::Attack(target)) = order {
+                    self.rename(target);
+                }
+            }
+            if pilot.target.is_some_and(|id| self.has(id)) {
+                // The pilot also remembers where the target was and how it flew.
+                pilot.target = None;
+                pilot.place = CraftPos::ORIGIN;
+                (pilot.vel, pilot.accel) = ([0.0; 3], [0.0; 3]);
             }
         }
+        if let Some(missile) = missile {
+            self.rename(&mut missile.shooter);
+            forget(&mut missile.gunner);
+            forget(&mut missile.target);
+        }
+        if let Some(helm) = helm
+            && let HelmCourse::Keep { to, .. } = &mut helm.course
+        {
+            self.rename(to);
+        }
+        if let Some(object) = object {
+            forget(&mut object.near);
+        }
+        *tow = tow.filter(|tow| !self.has(tow.craft));
     }
 
     /// Takes the entries out of `list` that are about a hidden entity.

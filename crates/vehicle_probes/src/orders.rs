@@ -276,7 +276,12 @@ fn in_space(mods: &Mods) -> Result<Drive, String> {
 /// The same with the vehicles of `catalog`.
 pub(crate) fn in_space_with(mods: &Mods, catalog: VehicleCatalog) -> Result<Drive, String> {
     let level = level_of("void", BoxWorld::new(), &Arc::new(catalog));
-    let mut drive = Drive::in_level(level.with_mods(Some(mods.hooks())), true)?;
+    in_courier(level.with_mods(Some(mods.hooks())))
+}
+
+/// The same in `level`, which is open space.
+pub(crate) fn in_courier(level: Level) -> Result<Drive, String> {
+    let mut drive = Drive::in_level(level, true)?;
     let from = soles(&drive.character()?);
     let at = [from[0] + 0.6, from[1] - 6.5, from[2] + 1.0];
     drive.craft = put_as(&mut drive, COURIER, at, (90.0, [0.0; 3]), |_| {})?;
@@ -1168,6 +1173,57 @@ fn journeys() -> Result<String, String> {
     notes.end("the ship starts and stops")
 }
 
+/// A mod takes a ship out that is on its way with another one. The other one can go on a journey
+/// of its own after that.
+fn removed_on_the_way() -> Result<String, String> {
+    let mods = Mods::new(2);
+    let mut trip = Trip::with_mods(true, Some(mods.hooks()))?;
+    let ship = trip.ship;
+    let drive = &mut trip.drive;
+    let own = |at| flown(REGULAR, new(COURIER, ship, at));
+    let lead = mods.creates(drive, own([400.0, 0.0, 0.0]))?;
+    let other = mods.creates(drive, own([400.0, 60.0, 0.0]))?;
+    let mut notes = Notes::default();
+    let follow = CraftRequest::Order {
+        craft: other,
+        order: PilotOrder::Follow(Some(lead)),
+    };
+    notes.same(
+        "an order to follow",
+        mods.tries(drive, follow).as_str(),
+        "done",
+    );
+    let goes = |craft, journey| CraftRequest::Travel { craft, journey };
+    let start = goes(lead, Journey::Cruise(None));
+    notes.same(
+        "a flight of both",
+        mods.tries(drive, start).as_str(),
+        "done",
+    );
+    mods.wait(drive, 12.0);
+    let homes = [ship, lead, other].map(|id| drive.universe.entity_cell(id));
+    notes.same(
+        "both are in a cell of their own",
+        (homes[1] == homes[2], homes[1] == homes[0]),
+        (true, false),
+    );
+    let is_on_way = craft(drive, lead)?.travel.is_some();
+    notes.same("the first one is on its way", is_on_way, true);
+    let gone = mods.tries(drive, CraftRequest::Remove { craft: lead });
+    notes.same("the end of the first one", gone.as_str(), "done");
+    mods.wait(drive, 2.0);
+    let own = goes(other, Journey::Cruise(None));
+    notes.same(
+        "a flight of the other one",
+        mods.tries(drive, own).as_str(),
+        "done",
+    );
+    mods.wait(drive, 12.0);
+    let is_on_way = craft(drive, other)?.travel.is_some();
+    notes.same("the other one is on its way", is_on_way, true);
+    notes.end("a ship flies on after the one that it followed is gone")
+}
+
 pub fn probes() -> Checks {
     vec![
         ("a mod creates and removes ships", ships_come_and_go()),
@@ -1177,5 +1233,6 @@ pub fn probes() -> Checks {
         ("a mod gives orders to pilots", pilots()),
         ("a mod docks a ship", docks()),
         ("a mod sends a ship away", journeys()),
+        ("a mod removes a ship on its way", removed_on_the_way()),
     ]
 }

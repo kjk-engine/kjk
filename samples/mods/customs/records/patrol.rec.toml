@@ -28,7 +28,8 @@ gun_right = "kjk.vehicles:part/light_laser_cannon"
 shield = "kjk.vehicles:part/light_shield"
 hyperdrive = "kjk.vehicles:part/hyperdrive"
 
-# Two ships of the patrol wait beside the station. The faction 5 is neutral to the players.
+# Two ships of the patrol wait at the checkpoint, which is in records/varn.rec.toml. The faction 5 is
+# neutral to the players.
 [[records]]
 record = "customs:encounter/checkpoint"
 [records.fields.groups.patrol]

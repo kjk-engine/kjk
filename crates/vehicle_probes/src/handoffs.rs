@@ -27,14 +27,14 @@ use sim::{
 use sim_core::InternId;
 use sim_core::campaign::{Owner, PurseId};
 use sim_core::universe::{CellFrame, CellKind, GravityField};
-use sim_core::{CellId, CraftPos, IdShare, Medium, SimId};
-use sim_world::craft::{CraftState, FittedPart};
+use sim_core::{CellId, CraftPos, DetQuat, IdShare, Medium, PartInstanceId, SimId};
+use sim_world::craft::{CraftState, FittedPart, RigidState};
 use sim_world::travel::Travel;
 use universe_host::handoff::{Crew, Failed, Folder, Handoffs, Memory, Store};
 use universe_host::keeper::{self, Kept, Writer};
 use universe_host::storage::{Claim, Commit, Database, DatabaseError, InMemory, Players};
 
-use crate::docks::{ABOARD, GAP_M, INSIDE, Voyage, level_at};
+use crate::docks::{ABOARD, GAP_M, INSIDE, Voyage, frame_of, level_at};
 use crate::travel::{GUEST, PILOT, Trip};
 use crate::{
     CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, length, soles, vehicles,
@@ -45,6 +45,10 @@ const UNIVERSES: u16 = 3;
 
 /// The inside of the ship in the second universe. It has another number there.
 const THERE: CellId = CellId(7);
+
+/// The inside of another ship, and the first of the cells that only take a place.
+const INSIDE_OTHER: CellId = CellId(20);
+const FIRST_FILLER: u32 = 21;
 
 /// Where the ship arrives, in metres, and which way it looks then.
 const ARRIVES_M: [f64; 3] = [120.0, -40.0, 15.0];
@@ -574,6 +578,54 @@ impl Server {
         let old = &mut self.all[usize::from(id.from)];
         let mut levels = levels(&self.space);
         (self.post).take_back(old, id, elsewhere.as_ref(), &mut levels)
+    }
+
+    /// Puts another courier with an inside into the universe `nth`. Nobody is aboard.
+    fn adds_ship(&mut self, nth: usize) -> Result<SimId, String> {
+        let vehicles = Arc::clone(self.space.vehicles());
+        let def = vehicles.vehicle(InternId::of(COURIER));
+        let def = def.ok_or("there is no courier")?;
+        let at = CraftPos::from_metres([0.0, -300.0, 0.0]).ok_or("the place is out of reach")?;
+        let body = RigidState::at(at, DetQuat::IDENTITY);
+        let mut parts = 0;
+        let craft = vehicles.new_craft(def, body, Medium::Vacuum, || {
+            parts += 1;
+            PartInstanceId(parts)
+        });
+        let universe = &mut self.all[nth];
+        let ship = universe.spawn_craft_in_cell(SPACE, &craft);
+        let ship = ship.ok_or("no number is left")?;
+        let (frame, level) = (frame_of(INSIDE_OTHER, ship), self.space.clone());
+        let level = level_at(ABOARD, &level, level.vehicles());
+        universe.activate_cell(INSIDE_OTHER, frame, level, WorldConfig::one_seat())?;
+        Ok(ship)
+    }
+
+    /// Lets the universe `nth` run as many cells as it can. The answer is one of the new ones,
+    /// which nobody needs.
+    fn fills(&mut self, nth: usize) -> Result<CellId, String> {
+        let level = level_at(ABOARD, &self.space, self.space.vehicles());
+        let universe = &mut self.all[nth];
+        let most = usize::from(universe.mode().max_active_cells());
+        let mut last = None;
+        for cell in (FIRST_FILLER..).map(CellId) {
+            if universe.active_cell_ids().len() >= most {
+                break;
+            }
+            if universe.cell(cell).is_none() {
+                let frame = CellFrame::root(cell);
+                universe.activate_cell(cell, frame, level.clone(), WorldConfig::one_seat())?;
+                last = Some(cell);
+            }
+        }
+        last.ok_or("the universe is full already".to_string())
+    }
+
+    /// The universe that has `who`, or `ON_THE_WAY`.
+    fn home_of(&mut self, who: SimId) -> Result<u16, String> {
+        let census = self.census()?;
+        let homes = census.get(&("one", who.0));
+        homes.map(|homes| homes[0]).ok_or("it is lost".to_string())
     }
 
     /// Everything that is still on the way arrives where it can.
@@ -1340,6 +1392,85 @@ fn left_behind() -> Result<String, String> {
     )
 }
 
+/// The last save of a universe is full, and a ship came into a place that became free after
+/// it. So there is no room for the ship when the universe starts again. It is on its way then,
+/// and it comes when there is room. The place was that of a cell that closed or that of a ship
+/// that left. The last ship comes back to the universe that it had left.
+fn no_room_after_a_start() -> Result<String, String> {
+    let text = |why: Failed| why.to_string();
+    let mut server = Server::new(Box::new(Memory::default()))?;
+    let other = server.adds_ship(1)?;
+    server.know();
+    let before = server.census()?;
+    let mut homes = Vec::new();
+    // Where the ship `who` is after a new start of the first universe, and at the end.
+    let mut ends = |server: &mut Server, who: SimId, closes: Option<CellId>| {
+        let stranded = server.restart(0)?;
+        let first = server.home_of(who)?;
+        server.has_all(&before)?;
+        match closes {
+            Some(cell) => server.all[0].demote_cell(cell)?,
+            None => {
+                let ship = server.ship;
+                server.hold(0, 2, ship).map_err(text)?;
+                server.save(0)?;
+            }
+        }
+        server.finish()?;
+        server.has_all(&before)?;
+        homes.push([first, server.home_of(who)?]);
+        for nth in 0..server.all.len() {
+            server.save(nth)?;
+        }
+        match stranded.is_empty() {
+            true => Ok(()),
+            false => Err(format!("{stranded:?} have no ship")),
+        }
+    };
+    let comes = |server: &mut Server, what: &str| {
+        let id = server.hold(1, 0, other).map_err(text)?;
+        server.run(1, |_| Vec::new());
+        server.save(1)?;
+        let came = server.receive(id);
+        came.map_err(|why| format!("no room after {what}: {why}"))
+    };
+
+    let closes = server.fills(0)?;
+    server.save(0)?;
+    server.all[0].demote_cell(closes)?;
+    comes(&mut server, "a cell closed")?;
+    ends(&mut server, other, Some(closes)).map_err(|why| format!("a cell closed: {why}"))?;
+
+    server.hold(0, 1, other).map_err(text)?;
+    server.save(0)?;
+    server.finish()?;
+    server.fills(0)?;
+    for nth in 0..server.all.len() {
+        server.save(nth)?;
+    }
+    let ship = server.ship;
+    server.hold(0, 2, ship).map_err(text)?;
+    comes(&mut server, "a ship left")?;
+    ends(&mut server, other, None).map_err(|why| format!("a ship left: {why}"))?;
+
+    let id = server.hold(0, 1, other).map_err(text)?;
+    let closes = server.fills(0)?;
+    server.save(0)?;
+    server.run(1, |_| Vec::new());
+    server.decline(id).map_err(text)?;
+    server.all[0].demote_cell(closes)?;
+    server.take_back(id).map_err(text)?;
+    ends(&mut server, other, Some(closes)).map_err(|why| format!("a ship came back: {why}"))?;
+
+    let left = server.post.store().names()?;
+    check(
+        homes == [[ON_THE_WAY, 0]; 3] && left.is_empty(),
+        format!(
+            "after the new start and at the end the ship was in the universes {homes:?}, where {ON_THE_WAY} is on the way. Everybody and everything was there exactly once each time, and the files {left:?} are left"
+        ),
+    )
+}
+
 /// Both sides of a handoff are the same in a recording and after a load.
 fn repeats() -> Result<String, String> {
     let play = |is_saved: bool, is_backwards: bool| -> Result<_, String> {
@@ -1451,6 +1582,7 @@ pub fn probes() -> Checks {
             "characters whose seats a crew gets",
             left_characters::are_stored(),
         ),
+        ("a start without room for a ship", no_room_after_a_start()),
         ("handoffs in a folder", in_a_folder()),
         ("handoffs that are saved and replayed", repeats()),
     ]

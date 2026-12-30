@@ -17,8 +17,10 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   address or IPv6 /64, whatever its ports) and 32 a second from everyone
   (past that, dropped), so online guessing goes at 32 a second at most;
   a captured proof can still be attacked offline, and a reconnect token
-  travels in clear (see below). Hellos are limited per host too (8 a
-  second). Protocol 17.
+  travels in clear (see below). Hellos are limited per host too (32 a
+  second). The version of the protocol is 26 (`wire::PROTOCOL_VERSION`). The
+  comment on that constant says what each version added. A host refuses a
+  player whose kjk has another version.
 - `codec`: snapshots as exact XOR deltas against one the peer confirmed,
   LZ4-compressed when that is smaller (`pack`: a fight's deltas by half,
   keyframes by ~10); an 8-byte hash check on every rebuild. The modules
@@ -31,25 +33,38 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   changed, so a snapshot without a change has 13 bytes.
 - `session`: `Server` (seats, input buffer, slack, snapshots, installs),
   `Client` (rebuild, clocks, commands, prediction, view).
-- `io`: `Udp` (`[::]` takes IPv4 too; 1 MiB receive buffer), `Loopback`,
+- `io`: `Udp` (`[::]` takes IPv4 too; a receive buffer of 2 MiB, or of 8 MiB
+  for a host with more than 8 seats), `Loopback`,
   `SimNet`; `netem`: seeded conditions, `KJK_NETEM` or `--netem`.
 
 ## Rates and rules
-- 125 Hz ticks; snapshots every 2nd tick (every tick in-process, every 32nd
-  to a host's own client), to every 4th when loss passes 10% over 2 s or
-  the RTT doubles, back after 5 s. A host splits and hashes a tick's
+- 125 Hz ticks; snapshots every 2nd tick, or every 4th with more than 4 seats
+  (every tick in-process, every 32nd to a host's own client). The host judges
+  the link of each player every 2 s. When more than 10% of the packets were
+  lost, or the RTT is more than twice its lowest value, the player gets fewer
+  snapshots. The next interval in the list 1, 2, 3, 4, 6 and 8 ticks then
+  counts. After 5 s without trouble the interval goes back by one step. When
+  nothing in the world has changed for 64 ticks, a snapshot goes only every
+  8th tick. A host splits and hashes a tick's
   snapshot only when a frame, a hold or a joiner reads it.
 - Each command carries its view lag (its tick minus the remote
   time shown, the lead in it: about the RTT and 75–80 ms more, 181 ms at
   100 ms RTT and 375 at 300; the sim rewinds at most 400, and holds blade hits
   on that seat for the defender's grace, at most 100). A missing one: the seat's last
   for 16 ticks, then its idle command (`Command::idle`, `COOP.md`).
+- A command that comes after the step of its tick began is late. The host can
+  still be stepping this tick on a thread beside the network. What the player
+  pressed in a late command is pressed in the next command of the seat, and the
+  late command is repeated until one comes in time. So a press counts once, also
+  when the key stays down over several late commands. A press does not count when
+  its command comes more than 250 ms late (`PRESS_US`). Two presses of the same
+  key in one late packet count as one.
 - Client lead: slack + loss margin; remote view D = interval + p95 jitter
   + 4 ms behind arriving snapshots. The host measures each command's slack
   when its tick is stepped (a late one's too, negative); the loss margin
   grows only for misses of commands the client made, not for ticks it
-  skipped after a long frame. `kjk net margins` measures what each margin
-  buys (host and player stepping in frames, hitches). Prediction restores the newest
+  skipped after a long frame. `kjk net margins` compares sessions with
+  different margins (host and player stepping in frames, hitches). Prediction restores the newest
   snapshot and steps again (beside the frames, see `kjk join` below);
   own-avatar mismatches are logged by cause.
 - A tick that the client's clock jumped over has no command. The client then
@@ -61,7 +76,10 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   fast, so one late command moves it by metres. `docs/VEHICLES.md` has the
   measurements.
 - Protocol 26 added the axes of a pilot to a command (`Command::vehicle_axes`,
-  bit 11 of the mask) and the action that takes a seat (`Action::EnterSeat`).
+  bit 11 of the mask). It also added the actions for seats, ships and
+  journeys, such as `Action::EnterSeat`, `Action::OrderHelm` and
+  `Action::OrderTravel`, and the messages 33, 34 and 35 (section "Several
+  active cells").
 - Baselines: a client confirms the newest snapshot it rebuilt with every
   commands frame, a frame held at the horizon too (it makes no new
   command, so it sends the commands not acked yet). After 16 frames in a
@@ -131,7 +149,9 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
 - Installs: clients plan in parallel, commit locally, `check_after`, and
   go on from the state after the party entered the module, as the host
   does. The world resumes when all loaded or after 30 s (a late loader
-  catches up). A guest cannot compute the result when the host loads a save
+  catches up). With more than 4 seats it resumes as soon as 80% of the
+  players have loaded. `kjk host --headless --quorum PERCENT` changes this
+  number. A guest cannot compute the result when the host loads a save
   in place. It cannot either when it was sent a keyframe and the world keeps
   modules it left before, because a keyframe has only the digest of those.
   `Installed` tells such a guest that the result's keyframe follows, and the
@@ -178,7 +198,7 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   that on the next receive), the message says no game is hosting there.
   When the host answered but did not let the player in, the message says
   so (`Client::heard_host`). The host logs each address that asks to join
-  (`ServerEvent::Asked`, once per address among the last 8), so a host's
+  (`ServerEvent::Asked`, once per address among the last 64), so a host's
   log shows whether a player's packets reach it at all. A Windows host
   whose IPv4 socket beside the IPv6 one is refused (another program holds
   the port for IPv4) does not start, since no IPv4 player could join it.
@@ -566,8 +586,10 @@ needs (`Server::set_interest`).
   character, the cell of the craft that carries the player, the inside of this
   craft, the cells that the host adds as windows, and the cells behind open
   portals that are at most 30 m from the character. There are at most 4, in this
-  order. A craft carries whoever sits in one of its seats and whoever is in its
-  inside. Only the cell for which the character waits goes before the windows,
+  order. After them comes the cell around a ship whose inside is behind such a
+  portal. The player sees that cell through the windows of the ship, and needs it as
+  soon as the character goes in. A craft carries whoever sits in one of its seats and
+  whoever is in its inside. Only the cell for which the character waits goes before the windows,
   because the character cannot go on without it. The character waits for a cell
   when it stands in the doorway to it, or has walked on behind that doorway. The
   host reads the cells every 8 ticks, after every crossing, and at once when the
@@ -613,7 +635,8 @@ needs (`Server::set_interest`).
   above works in the same way there. Only the space of 8 m behind the box does not count
   at the end in the area, because the area goes on behind the opening.
 - What an area behind a port adds: a player within 30 m of an open port is sent the people
-  in the area, as with the doorway between two ships. Each send then has up to 300 bytes for
+  in the area, as with the doorway between two ships. A player in the area is sent the docked ship
+  and the space around it in the same way. Each send then has up to 300 bytes for
   the people whose rows changed, 1 byte for each one that waits, and less than 100 bytes for
   the rest of the cell. The table is for 64 players in front of one doorway who are each sent
   the world 62 times in a second. It was measured with the session "64 players see a full
@@ -656,10 +679,14 @@ needs (`Server::set_interest`).
     sends a new keyframe. A client that loads a level slowly names the newest
     snapshot that it has, and not the first one.
 - Idle cells: a cell in which nothing has changed for 64 ticks goes in one of 8
-  sends. This is counted for each cell. In the classic form it is counted for the
-  one cell that those players see, and it changes nothing for a player in the
-  cell form. When the gates of a player change, that player's next 4 sends go
-  without this wait, because the gates are in the same datagram.
+  sends. This is counted for each cell. The cell with the player's own character
+  goes at least every 8 ticks. A client makes commands only for 50 ticks past the
+  newest snapshot of that cell, or for 62 ticks when the player steers a vehicle.
+  On a slow connection there are 8 ticks between two sends. One of 8 sends would
+  be too rare then, and the client would stop making commands. In the classic form
+  it is counted for the one cell that those players see, and it changes nothing for
+  a player in the cell form. When the gates of a player change, that player's next
+  4 sends go without this wait, because the gates are in the same datagram.
 - Too large cells: a cell with more than 200 creatures that can fight is sent to
   nobody (`ServerEvent::CellRefused`). The creatures are counted once, when the cell
   begins to run.
@@ -691,8 +718,8 @@ needs (`Server::set_interest`).
 - New modules, when the universe brings the players there itself
   (`Universe::set_moves_players`): the host asks the game for the cell of the
   module (`Cells::modules_wanted`). The players who go stand still until that cell
-  runs and until their clients have loaded it, or until `cells.area_wait_ms` has
-  passed. Then they change into it. The session rule `new_module` says who goes.
+  runs and until their clients have loaded it, or until the time of the rule
+  `space.cells.area_wait_ms` has passed. Then they change into it. The session rule `new_module` says who goes.
   When the game cannot load the module, the host drops the request and tells the
   players (`HostEvent::NoModule`). A campaign with several areas does this
   (`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
@@ -841,6 +868,13 @@ session in the classic form does not run this code.
   pipelines are missing then appear later. A player who comes through a doorway finds it
   open behind them. `game::doorways::DrawnOpen` names the doorways whose door was open in
   the last picture.
+- The sky behind a doorway (`game::space_view`, `SpaceSky::behind`): two docked ships are at the
+  same place in space, so both have the sky of the shown cell. The area at the port of a station
+  has a sky of its own or none. A docked ship that is seen from there has another sky around it,
+  and each of the two skies ends at the opening. The host tells the place in the galaxy only of
+  the cell with the player's character. The game therefore keeps the last place that it heard of
+  each cell. For a ship in which the character has not been yet, it takes the place for which the
+  scene of the ship was made.
 - The scene of a cell behind a doorway that is at most 30 m away from the character is
   spawned before the scenes of other cells for which nobody waits. It also takes the place
   of such a scene (`NetCells::look_into`).
@@ -945,7 +979,8 @@ are close to the character.
   mesh with `OnBothSides` has things of both cells and is drawn without a cut.
 - The hull of a ship ends in the plane of its port, and a part of it can stand out there. `Hulls` is
   on the entity above all hulls. The renderer can leave them out in the whole opening, so that the
-  hull of a docked ship is no wall in the doorway.
+  hull of a docked ship is no wall in the doorway. It also leaves out what stands out there when a
+  camera close to the doorway sees it past the edge of the opening.
 - The ship that is not drawn is the one that the camera is in. After a step the camera can be in
   the ship before for a moment. The ships outside of the windows keep their models at a step. They
   belong to the cell that is shown now (`left_scenes::join`), so the opening does not cut them as things
@@ -1035,8 +1070,8 @@ server of the other universe. The program `kjk-server` starts such servers
   ships for the host (`UniverseView::departing`). The host hands them off during the
   journey, and `Universe::arrival_of` says how they come into the other universe. There the
   ship goes on with its journey, and pirates can pull it out of the jump. At the end of the
-  way the ship waits until the clients of its players are ready, but not longer than
-  `cells.handoff_wait_ms` in `data/rules/space.toml`. The clocks of the universes have to
+  way the ship waits until the clients of its players are ready, but not longer than the
+  rule `space.cells.handoff_wait_ms` says. The clocks of the universes have to
   agree. A ship that no host hands off stays in hyperspace.
 
 `universe_host::handoff::Handoffs` keeps the ships on the way in a folder. A server that
@@ -1109,7 +1144,13 @@ cannot be written comes back at once. The recording has every handoff.
 
 A server that starts again calls `Handoffs::recover` first. Then it keeps the seats of the
 players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
-the players whose ship came after the save.
+the players whose ship came after the save. Players whose ship was turned down and came back
+after the save are among them.
+
+The last save can have less room than the universe had when a ship came. For example, a port
+closed after the save, or another ship left. The ship is then on its way again, and its players
+are still on the server that they came from. The host lets the ship in or turns it down, as it
+does with every ship that comes.
 
 The save also lists the players who left with a ship and may not know it yet (`Gone` in
 `universe_host::storage`). Such a player connects to the old server again when it stopped
@@ -1225,15 +1266,15 @@ One mod at the 32 B/char cap changing every byte every tick across 160 character
 
 ## Sim-only handshake and reliable mod notices
 
-In `PROTOCOL_VERSION = 17`, the co-op handshake compares only simulation-affecting assets (`Fingerprint::sim_world` and `Install::sim_profile_digest`), simulation-affecting `RecordDB::sim_digest()`, sim mod inputs (`ModInputs::digest()` v2), and `[wasm]` modules. Stacked overlay module archives (`modules/*.mod` and `modules/*_dlg.erf`) are hashed across every copy in load order, `.rim` and `_s.rim` archives keep last-wins hashing, and `lips/*.mod` archives are hashed only when their ERF resource table contains a simulation-affecting resource type. Texture `.txi` and `.tpc` overrides hash `(stem, effective_additive)` only for stems whose effective additive flag differs from the install's stock layers (including a `.txi` that removes a stock additive flag), and each file's additive flag is cached in a companion additive cache file beside the fingerprint cache by path, size, and modification time using a header-and-trailer TPC reader. Mod `streamwaves/` and `streamvoice/` folders stay out of the join digest just like base and Workshop voice folders, with area entry catching duration mismatches via `Mismatch::Voices`. Presentation-only mods (`ui`, `view_wasm`, and presentation-only textures or audio) do not alter the sim digest, while local collision, template, and patcher caches use the full content digest of every active layer (`Install::full_profile_digest`, `Install::world`, and `Install::fast_world_digest`). A guest can run client-only companion mods without matching the host's UI setup.
+Since protocol 17, the co-op handshake compares only simulation-affecting assets (`Fingerprint::sim_world` and `Install::sim_profile_digest`), simulation-affecting `RecordDB::sim_digest()`, sim mod inputs (`ModInputs::digest()` v2), and `[wasm]` modules. Stacked overlay module archives (`modules/*.mod` and `modules/*_dlg.erf`) are hashed across every copy in load order, `.rim` and `_s.rim` archives keep last-wins hashing, and `lips/*.mod` archives are hashed only when their ERF resource table contains a simulation-affecting resource type. Texture `.txi` and `.tpc` overrides hash `(stem, effective_additive)` only for stems whose effective additive flag differs from the install's stock layers (including a `.txi` that removes a stock additive flag), and each file's additive flag is cached in a companion additive cache file beside the fingerprint cache by path, size, and modification time using a header-and-trailer TPC reader. Mod `streamwaves/` and `streamvoice/` folders stay out of the join digest just like base and Workshop voice folders, with area entry catching duration mismatches via `Mismatch::Voices`. Presentation-only mods (`ui`, `view_wasm`, and presentation-only textures or audio) do not alter the sim digest, while local collision, template, and patcher caches use the full content digest of every active layer (`Install::full_profile_digest`, `Install::world`, and `Install::fast_world_digest`). A guest can run client-only companion mods without matching the host's UI setup.
 
 `Credentials` sends a fixed 34-byte `ClientModsSummary` (`count: u16` and a 32-byte BLAKE3 digest of the sorted, lowercased client-only mod IDs) instead of mod names, so `Connect` stays within `MAX_DATAGRAM` (1,120 bytes) even when a guest runs 16 or more client-only mods. After a connection is accepted, a guest with client-only mods sends their display IDs on the reliable stream in `Message::ClientMods` (wire ID 25) so the host's lobby can list them.
 
-`Welcome` includes `allow_client_mods: bool`. The host defaults `allow_client_mods` to `false` on duel and other player-against-player stages (`FriendlyFire::Full`) and to `true` on co-op stages (`FriendlyFire::Off` and `FriendlyFire::Area`). A host can override the default with `kjk host --allow-client-mods=true` or `--allow-client-mods=false`. When `allow_client_mods` is `false`, the host refuses any remote guest whose `ClientModsSummary::count` is above 0 with `Refusal::ClientMods` (wire code 15, with the count), the refused guest lists its own active client-only mods in the refusal message, and the host does not mount its own `[view_wasm]` mods.
+`Welcome` includes `allow_client_mods: bool`. The host defaults `allow_client_mods` to `false` on duel and other player-against-player stages (`FriendlyFire::Full`) and to `true` on co-op stages (`FriendlyFire::Off` and `FriendlyFire::Area`). A host can override the default with `kjk host --allow-client-mods=true` or `--allow-client-mods=false`. When `allow_client_mods` is `false`, the host refuses any remote guest whose `ClientModsSummary::count` is above 0 with `Refusal::ClientMods` (wire code 15, with the count), the refused guest lists its own active client-only mods in the refusal message, and the host does not mount its own `[view_wasm]` mods. A player who is alone in the game always has `allow_client_mods = true`.
 
 The lobby of a project with `guests = "character"` has a flag after `ja_assets` that says so. The playing code 3 of a slot means that its player has a character of their own.
 
-In `PROTOCOL_VERSION = 22`, `Welcome` also carries `ja_assets: bool`, `Lobby` carries `ja_assets: bool`, and each lobby `Slot` carries `has_ja: bool`. The lobby itself never requires Jedi Academy so players with and without Jedi Academy can gather together. A host with Jedi Academy can cycle Combat Rules between Jedi Academy, Advanced, and Classic KOTOR (No JA); a host without Jedi Academy is locked to Classic KOTOR (No JA). If a JA-enabled mode is selected while any joined guest lacks Jedi Academy, Start is blocked until the host switches to Classic KOTOR (No JA). When the session begins, `Server::begin` re-checks every lobby guest's stored credentials against the session's final credentials (which include Jedi Academy only when `ja_assets` is `true`). When `ja_assets` is `false`, both the host and every guest load strictly JA-free Classic KOTOR stand-ins so their animation digests and presentation match.
+Since protocol 22, `Welcome` and `Lobby` also have the field `ja_assets: bool`, and each lobby `Slot` has the field `has_ja: bool`. The lobby itself never requires Jedi Academy so players with and without Jedi Academy can gather together. A host with Jedi Academy can cycle Combat Rules between Jedi Academy, Advanced, and Classic KOTOR (No JA); a host without Jedi Academy is locked to Classic KOTOR (No JA). If a JA-enabled mode is selected while any joined guest lacks Jedi Academy, Start is blocked until the host switches to Classic KOTOR (No JA). When the session begins, `Server::begin` re-checks every lobby guest's stored credentials against the session's final credentials (which include Jedi Academy only when `ja_assets` is `true`). When `ja_assets` is `false`, both the host and every guest load strictly JA-free Classic KOTOR stand-ins so their animation digests and presentation match.
 
 Authority-only discrete mod events (`Notice::Mod`) are packed per seat per tick into one reliable `Message::ModNotices` (wire ID 24, exempt from `needs_settled_ring`) that includes the tick, the scene epoch, and up to 16 notices. The host checks per-mod notice payload bytes per seat per tick against `MOD_COMPONENT_FRAME_WARN_BYTES` (1,024 bytes) for `ServerEvent::ModComponentBudget`. While a seat's connection has queued control messages, at least 128 reliable messages in flight (half of `MAX_IN_FLIGHT`), or at least half of `MAX_WINDOW_BYTES` in flight, the host drops that seat's mod notices, counts the drops in `ConnectionStats::mod_notices_dropped`, and emits `ServerEvent::ModNoticesDropped` at most once per second per seat. Every server control message (`Welcome`, `Level`, `Installing`, `Hold`, `Installed`, `Resume`, `Notice`, `Screen`, `Sound`, `Explosion`, `Lobby`, `Start`, `Closed`) uses a 64-entry per-connection FIFO queue flushed ahead of keyframes, save copies, and mod notices when the reliable window is full, and the host disconnects the peer if its control queue stays blocked for 4 seconds or overflows. On the guest side, `Client` drops any `Message::ModNotices` whose epoch does not match the current scene epoch, and `IncomingModNotices` releases each current-epoch batch when the presented snapshot reaches that batch's tick.
 
@@ -1242,7 +1283,7 @@ Authority-only discrete mod events (`Notice::Mod`) are packed per seat per tick 
 kjk net probes | kjk net codec          # the core (with seats: breaks, timeouts, takeovers, actions across installs); the snapshot codec
 kjk net bandwidth HOST/inputs.kjkr [--back 2,10,20]  # a client's KB/s, by kind and field
 kjk net session [--only NAME] [--soak-minutes 10]   # sessions in virtual time
-kjk net margins [--rtt 100,200] [--only NAME]       # what each clock margin buys
+kjk net margins [--rtt 100,200] [--only NAME]       # sessions with each set of clock margins, compared
 kjk net feel HOST/net.json PLAYER/net.json          # net-feel.md
 kjk host --stage end_m01aa --arrive wp_player01 [--seats 3] [--guests companions|avatars] [--follow TAG] [--port 29170] [--password P]
 kjk host --load 0001 [--seats 3]   # host a save (`KJK_SAVES`) instead of a stage; its guests take its companions
@@ -1261,5 +1302,9 @@ cargo xtask duo --cells [--modules korr_m33ab,tat_m17aa] [--rounds 3]   # three 
 kjk net cells [--only bad_link --minutes 10 | --only hostile_cells --seed 1..200]   # the long experiments with several cells
 kjk net client-time | kjk net host-time   # the work of a client's frame, and of a host's tick, with several cells
 kjk net pilot SPACE.kjkr INTERIOR.kjkr --ping 250 --count 300   # the time of one correction, with recordings of two modules
+kjk net crafts [--ships 64,300] [--loss 5%]   # the bytes that one player gets in a battle with many ships
+kjk net places [--game k1|tsl] [--modules A,B]   # the time of a host's tick when every player is in a module of their own
+kjk net snapshot-time RECORDING.kjkr   # the time of each step from a snapshot to the world that a client restores
+kjk net host-space   # hosts the space stage without a picture; the players join with `kjk join`
 cargo xtask refusals [--old-build PATH]   # each refusal, as processes
 ```

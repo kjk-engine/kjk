@@ -199,10 +199,10 @@ pub struct BoltHit {
 impl BoltHit {
     /// The same hit, seen from another cell. `way` leads there.
     pub fn move_along(&mut self, way: sim::RigidXform) {
-        let there = |at: Vec3| Vec3::from_array(way.apply_metres(at.to_array()));
-        self.from = there(self.from);
+        for at in std::iter::once(&mut self.from).chain(&mut self.node) {
+            *at = Vec3::from_array(way.apply_metres(at.to_array()));
+        }
         self.way = Vec3::from_array(way.turn(self.way.to_array()));
-        self.node = self.node.map(there);
     }
 }
 

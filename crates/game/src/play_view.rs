@@ -1381,6 +1381,7 @@ fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// Where the camera's 4-unit box from `from` to `to` (units) stops in the
 /// level with its doors, if short.
+#[cfg(feature = "probes")]
 fn stop_short(walls: (&sim::Level, Option<&[u8]>), from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
     stop_short_by(walls, CAMERA_BOX, from, to)
 }
@@ -2525,12 +2526,10 @@ impl View {
                 hidden.retired.extend(retired);
             }
             let is_spawned = |body: usize| hidden.models.get(body).is_some_and(Option::is_some);
-            let ready: Vec<_> = (redressed.as_deref_mut())
-                .map(|done| {
-                    done.extract_if(.., |(of, redress)| *of == cell && is_spawned(redress.body))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let ready: Vec<_> = (redressed.as_deref_mut()).map_or_else(Vec::new, |done| {
+                done.extract_if(.., |(of, redress)| *of == cell && is_spawned(redress.body))
+                    .collect()
+            });
             for (_, redress) in ready {
                 // Nobody sees the body from before again.
                 let seat = usize::from(redress.seat);
@@ -3978,12 +3977,19 @@ pub(crate) fn draw(
     if let Some(rig) = host_rig.as_deref_mut() {
         rig.sync_first_person(first.is_some(), first_view[1]);
     }
+    let hull_trace = |from: [f32; 3], to: [f32; 3]| {
+        let to = wall_trace(from, to);
+        drawn_crafts.as_deref().map_or(to, |crafts| {
+            let catalog = view.level.vehicles();
+            crate::vehicle_use::stopped_by_hulls(catalog, &crafts.0, from, to)
+        })
+    };
     let host_shot = if first.is_some() {
         None
     } else {
         host_rig
             .as_deref_mut()
-            .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace))
+            .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, hull_trace))
     };
     let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
     let (shot, aimed, mod_active) = place_camera(

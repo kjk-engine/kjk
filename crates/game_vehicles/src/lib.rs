@@ -38,18 +38,22 @@ mod trails;
 #[cfg(feature = "probes")]
 pub use hud::probes as hint_probes;
 #[cfg(feature = "probes")]
+pub use looks::probes as look_probes;
+#[cfg(feature = "probes")]
 pub use pieces::probes as piece_probes;
 #[cfg(feature = "probes")]
 pub use riders::probes as rider_probes;
 #[cfg(feature = "probes")]
 pub use trails::probes as trail_probes;
 
+use bevy::camera::CameraUpdateSystems;
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 use kjk_game::exterior_sun::{SunShines, SunlitRooms};
 use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;
 use kjk_game::space_bodies::{FarCrafts, ShipsPlaced, SpaceSky};
-use kjk_game::teardown;
+use kjk_game::teardown::{self, SessionResources};
 
 /// The vehicles and ships in the picture, drawn by the rendering hub `H`. It also writes the
 /// values `core.vehicle.*` for layouts and mods, also when there is no [`VehicleHudPlugin`].
@@ -65,14 +69,15 @@ impl<H: RenderHub> Plugin for VehicleDrawingPlugin<H> {
     fn build(&self, app: &mut App) {
         teardown::add(app, teardown::Step::PlayEffects, looks::uninstall);
         app.init_resource::<looks::Looks>()
-            .init_resource::<shots::Shots>()
-            .init_resource::<pieces::Pieces>()
-            .init_resource::<jumps::Streaks>()
-            .init_resource::<tows::Lines>()
-            .init_resource::<trails::Trails>()
+            .init_session_resource::<riders::SeatedBodies>()
+            .init_session_resource::<shots::Shots>()
+            .init_session_resource::<pieces::Pieces>()
+            .init_session_resource::<jumps::Streaks>()
+            .init_session_resource::<tows::Lines>()
+            .init_session_resource::<trails::Trails>()
             .init_resource::<SunlitRooms>()
-            .init_resource::<SpaceSky>()
-            .init_resource::<FarCrafts>()
+            .init_session_resource::<SpaceSky>()
+            .init_session_resource::<FarCrafts>()
             .add_systems(
                 PostUpdate,
                 (
@@ -107,8 +112,18 @@ impl Plugin for VehicleHudPlugin {
         teardown::add(app, teardown::Step::Fights, hud::uninstall);
         app.add_systems(
             Update,
-            (hud::screen, hud::enter, hud::dock, hud::marks, hud::speed)
-                .run_if(resource_exists::<PresentedSnapshot>),
+            (hud::enter, hud::dock, hud::speed).run_if(resource_exists::<PresentedSnapshot>),
+        )
+        .add_systems(
+            PostUpdate,
+            // The camera and the ships now have their places in the picture of this frame. The
+            // marks are put over them, and the layout of the screen comes after that.
+            (hud::marks, hud::screen)
+                .chain()
+                .run_if(resource_exists::<PresentedSnapshot>)
+                .after(TransformSystems::Propagate)
+                .after(CameraUpdateSystems)
+                .before(UiSystems::Prepare),
         )
         .add_systems(
             Update,

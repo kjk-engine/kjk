@@ -559,7 +559,8 @@ fn target_leaves() -> Result<String, String> {
     let craft = fight.target(COURIER, [1_500.0, -200.0, 40.0], 90.0, [0.0, 90.0, 5.0])?;
     locked(&mut fight, 3.0)?.ok_or("there is no lock")?;
     fight.drive.step(launching(), None);
-    let state = |fight: &mut Fight| -> Result<Option<(Option<SimId>, [f32; 3])>, String> {
+    type Seen = Option<(Option<SimId>, [f32; 3])>;
+    let state = |fight: &mut Fight| -> Result<Seen, String> {
         let snapshot = fight.drive.snapshot()?;
         let first = missiles(&snapshot).first().map(|(_, missile, craft)| {
             let vel = craft.body.map_or([0.0; 3], |craft| craft.body.vel);

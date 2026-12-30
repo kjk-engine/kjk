@@ -150,7 +150,7 @@ impl Ride {
         catalog: &VehicleCatalog,
         state: &CraftState,
         ps: &MotionState,
-    ) -> Option<(CraftState, Vec<(SimId, CraftState, [f32; 3])>)> {
+    ) -> Option<(CraftState, Vec<Rider>)> {
         let (mut body, mut seats) = (state.body?, state.seats.clone()?);
         let mount = catalog.mount(body.class)?;
         stand(&mut body, ps);
@@ -198,7 +198,11 @@ pub(super) fn reins(fighter: &mut Fighter) {
     mind.moving = false;
 }
 
+/// Somebody who rides a creature: who it is, their state, and the place of their seat in metres.
+type Rider = (SimId, CraftState, [f32; 3]);
+
 /// What a creature gets or loses in [`saddle`].
+#[allow(clippy::large_enum_variant)]
 enum Tack {
     /// A new body for its seats, its seats, and new parts when it has places for some.
     New(
@@ -260,7 +264,7 @@ pub(super) fn saddle(world: &mut World) {
             let new = catalog.new_craft(&mount.seats, stands, Medium::Air, number);
             let stats = new.stats.unwrap_or_else(|| mount.stats());
             let own = systems.cloned().or(new.systems);
-            (own.unwrap_or_default(), stats)
+            (own.unwrap_or_else(CraftSystems::default), stats)
         });
         changes.push((entity, Tack::New(body, parts)));
     }

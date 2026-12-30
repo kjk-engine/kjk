@@ -12,10 +12,11 @@ use sim_core::events::{ENGINE, EventHook, topic_matches};
 use sim_core::sim_v7::SimV7Host;
 
 use crate::binary::Binary;
-use crate::bridge::{BridgeGuard, ScriptRecordTable, ScriptRpcBridge};
+use crate::bridge::{BridgeGuard, ScriptRecordTable, ScriptRpcBridge, TopGuard};
 use crate::engine::{EngineCounters, build_hardened_engine};
 use crate::limits::{
-    CALL_OPS_BUDGET, FORBIDDEN_HOT_HOOKS, MAX_INIT_OPS, MAX_SCRIPT_SOURCE_BYTES, check_data_size,
+    CALL_OPS_BUDGET, FORBIDDEN_HOT_HOOKS, MAX_INIT_OPS, MAX_SCRIPT_SOURCE_BYTES, check_data_of_top,
+    check_data_size,
 };
 
 /// Errors produced when loading, validating, or executing a Tier-2 script.
@@ -448,18 +449,21 @@ impl ScriptModule {
         // Run top-level constant/template initialization ONCE without ColdCx.
         let mut scope = Scope::new();
         counters.reset(MAX_INIT_OPS);
-        if let Err(err) = engine.run_ast_with_scope(&mut scope, &raw_ast) {
+        let ran = {
+            let _guard = TopGuard::enter(Arc::clone(&counters.ops_used), MAX_INIT_OPS);
+            engine.run_ast_with_scope(&mut scope, &raw_ast)
+        };
+        if let Err(err) = ran {
             return Err(ScriptError::InitFault {
                 mod_id,
                 why: format_eval_error(err.as_ref(), caps),
             });
         }
-        for (_, _, val) in scope.iter_raw() {
-            check_data_size(val).map_err(|why| ScriptError::InitFault {
-                mod_id: mod_id.clone(),
-                why,
-            })?;
-        }
+        let values = scope.iter_raw().map(|(_, _, value)| value);
+        check_data_of_top(values).map_err(|why| ScriptError::InitFault {
+            mod_id: mod_id.clone(),
+            why,
+        })?;
         let init_const_count = scope.len();
         // Only the function that the game calls sees the scope. The functions that it calls in turn
         // find the constants here, unless a parameter or a variable has the same name.

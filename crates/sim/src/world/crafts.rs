@@ -266,6 +266,25 @@ impl SimWorld {
         true
     }
 
+    /// Knocks the character `id` out for `for_ms`, also in a seat, as a check wants it. It tells
+    /// whether the character is in this world.
+    #[cfg(feature = "probes")]
+    pub fn knock_out(&mut self, id: SimId, for_ms: u64) -> bool {
+        let since_ms = self.world.resource::<super::Clock>().time_ms;
+        let mut all = self.world.query::<(&Id, &mut super::Fighting)>();
+        let own = all.iter_mut(&mut self.world).find(|(own, _)| own.0 == id);
+        let Some((_, mut fighting)) = own else {
+            return false;
+        };
+        fighting.0.life = sim_world::combat::fighter::Life::Unconscious;
+        fighting.0.faint = Some(sim_world::combat::hold::Faint {
+            since_ms,
+            until_ms: Some(since_ms + for_ms),
+            wakes_on_damage: false,
+        });
+        true
+    }
+
     /// The body of the craft `id`.
     pub(crate) fn craft_body(&mut self, id: SimId) -> Option<CraftBody> {
         (self.craft_rows.iter(&self.world))

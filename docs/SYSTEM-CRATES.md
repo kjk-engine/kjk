@@ -200,6 +200,13 @@ runs after the menu's camera is back. The effects register theirs this way
 (`crates/game_effects`), and so does the rendering hub for the warm-up and
 the scene.
 
+A resource that only has to be empty again in the next session needs no
+function of its own. Its plugin registers it with
+`app.init_session_resource::<T>()` (`teardown::SessionResources`) instead of
+`init_resource`. The game then sets it back to its default when a session
+ends. Do not keep such state in a `Local` of a system, because nothing can
+reset a `Local` from outside.
+
 ## Ordering against the game
 
 The system orders its systems against sets that the game or the hub

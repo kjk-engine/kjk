@@ -220,9 +220,14 @@ const PLANETARY: &str = "planetary";
 
 /// The words that a record gives, in the code page of the game.
 fn words(assets: &mut GuiAssets, shown: &ShownText) -> Vec<u8> {
+    words_or(shown, |line| assets.text(Source::Campaign, line))
+}
+
+/// The same, where `line` finds a line of the talk table.
+pub(crate) fn words_or(shown: &ShownText, line: impl FnOnce(u32) -> Option<Vec<u8>>) -> Vec<u8> {
     match shown {
-        ShownText::Text(text) => text.as_bytes().to_vec(),
-        ShownText::Line(line) => assets.text(Source::Campaign, *line).unwrap_or(Vec::new()),
+        ShownText::Text(text) => fmt_odyssey::written_bytes(text),
+        ShownText::Line(number) => line(*number).unwrap_or(Vec::new()),
     }
 }
 

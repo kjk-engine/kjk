@@ -119,5 +119,9 @@ fn many_systems(count: usize) -> String {
 
 /// A catalogue with kjk's own systems and `count` more.
 pub fn galaxy_of(count: usize) -> Result<UniverseCatalog, String> {
-    Ok(catalogs_with(&many_systems(count), |_| Ok(()))?.1)
+    let more = match count {
+        0 => String::new(),
+        count => many_systems(count),
+    };
+    Ok(catalogs_with(&more, |_| Ok(()))?.1)
 }

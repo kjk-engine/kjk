@@ -31,6 +31,7 @@ use crate::shadows::SUN_RADIUS;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_sky::{Sky, smooth, turned};
 use crate::space_view;
+use crate::teardown::SessionResources;
 
 #[cfg(feature = "probes")]
 pub mod probes;
@@ -203,15 +204,18 @@ fn on_ground(sun: &Sun) -> Vec3 {
     Vec3::from_array(sun.colour) * sun.multiplier * height
 }
 
+/// The pictures of a sky, each with the name of its side.
+type Sides = Vec<(String, TextureIr)>;
+
 /// Paints the sky of the port that is shown.
 #[derive(Resource, Default)]
 struct Painter {
     cell: Option<RenderCell>,
     /// Where the star is in the sky that was painted last or is painted now.
     star: Option<Vec3>,
-    job: Option<Mutex<Receiver<Vec<(String, TextureIr)>>>>,
+    job: Option<Mutex<Receiver<Sides>>>,
     /// The sides of the new sky that are not in the scene yet.
-    ready: Vec<(String, TextureIr)>,
+    ready: Sides,
     /// The galaxy's time when the port was looked at last.
     looked_ms: Option<u64>,
 }
@@ -245,7 +249,7 @@ impl Painter {
             Err(TryRecvError::Empty) => {}
             painted => {
                 self.job = None;
-                self.ready = painted.unwrap_or_default();
+                self.ready = painted.unwrap_or_else(|_| Vec::new());
             }
         }
     }
@@ -255,7 +259,7 @@ pub struct PortSkyPlugin;
 
 impl Plugin for PortSkyPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Painter>().add_systems(
+        app.init_session_resource::<Painter>().add_systems(
             Update,
             renew
                 .after(crate::charts::follow)

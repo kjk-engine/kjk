@@ -8,7 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sim_core::campaign::{Good, Leg, MOST_LEGS, MOST_MONEY, Owner, PurseId, Trade};
+use sim_core::campaign::{
+    Good, Leg, MOST_ITEMS, MOST_LEGS, MOST_MONEY, MOST_NEW_ITEMS, MOST_PURSES, MOST_WAITING_TRADES,
+    Owner, PurseId, Trade,
+};
 use sim_core::screens::NO_ID;
 use sim_core::{InternId, SimId, UniverseId};
 
@@ -278,9 +281,20 @@ impl ModCampaign {
     pub fn add(&mut self, purse: PurseId, amount: i64) -> i64 {
         let was = self.money(purse);
         let now = was.saturating_add(amount).clamp(0, MOST_MONEY);
-        // A player's own purse stays when it is empty.
-        self.money.insert(purse, now);
+        // The purse of a character stays when it is empty. The others can be of owners that a mod
+        // makes up, such as a group without players.
+        if now == 0 && !matches!(purse.owner, Owner::Holder(_)) {
+            self.money.remove(&purse);
+        } else {
+            self.money.insert(purse, now);
+        }
         now - was
+    }
+
+    /// Whether one more trade of the mod `mod_id` can wait for its answer.
+    pub(crate) fn has_room_for_trade(&self, mod_id: &str) -> bool {
+        let own = self.trades.values().filter(|held| held.mod_id == mod_id);
+        own.count() < MOST_WAITING_TRADES
     }
 
     /// The money that waits for characters who were somewhere else, with its purses.
@@ -819,7 +833,9 @@ impl State {
                         }
                         _ => None,
                     });
-                    if self.money(to) + comes.sum::<i64>() + sum > most {
+                    if self.money(to) + comes.sum::<i64>() + sum > most
+                        || !self.has_room_for_purse(to, before)
+                    {
                         return Err(refusals::FULL);
                     }
                 }
@@ -858,6 +874,10 @@ impl State {
         let mut left = count;
         let Some(holder) = from else {
             // The items are new, or a store that never runs out of them has them.
+            let new = usize::from(left.div_ceil(most));
+            if new > MOST_NEW_ITEMS || self.items.len() + new > MOST_ITEMS {
+                return Err(refusals::FULL);
+            }
             while left > 0 {
                 let stack = left.min(most);
                 let made = self.restore_item_unstacked(catalog, &template, HELD, stack, None);
@@ -895,6 +915,28 @@ impl State {
         } else {
             Ok(())
         }
+    }
+
+    /// Whether the campaign can have the purse `to` as well. `before` are the parts of the trade
+    /// that also get purses.
+    fn has_room_for_purse(&self, to: PurseId, before: &[Leg]) -> bool {
+        let is_new = |purse: &PurseId| {
+            self.game_purse(*purse).is_none() && !self.mods.money.contains_key(purse)
+        };
+        if !is_new(&to) {
+            return true;
+        }
+        let others = before.iter().filter_map(|leg| match (&leg.good, leg.to) {
+            (Good::Money { currency, .. }, Some(owner)) => Some(PurseId {
+                owner,
+                currency: *currency,
+            }),
+            _ => None,
+        });
+        let others: BTreeSet<PurseId> = others
+            .filter(|purse| *purse != to && is_new(purse))
+            .collect();
+        self.mods.money.len() + others.len() < MOST_PURSES
     }
 
     /// Gives back what a trade that does not happen took.

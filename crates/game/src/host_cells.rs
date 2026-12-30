@@ -229,10 +229,12 @@ impl Cells for GameCells {
         for action in self.policy.evaluate_tick(tick, &samples) {
             match action {
                 StreamPolicyAction::BeginPrepare { cell_id, key } => {
+                    bevy::log::debug!(target: "net", cell = cell_id.0, "the host loads a cell");
                     self.loader.begin(cell_id, &key);
                 }
                 StreamPolicyAction::CancelPrepare { cell_id } => self.loader.cancel(cell_id),
                 StreamPolicyAction::ActivateCell { cell_id, .. } => {
+                    bevy::log::debug!(target: "net", cell = cell_id.0, "the host starts a cell");
                     let loaded = self.loaded.remove(&cell_id).expect("the cell is loaded");
                     changes.push(CellChange::Activate(Box::new(NewCell {
                         cell: cell_id,
@@ -243,6 +245,7 @@ impl Cells for GameCells {
                     })));
                 }
                 StreamPolicyAction::DemoteCell { cell_id } => {
+                    bevy::log::debug!(target: "net", cell = cell_id.0, "the host stores a cell");
                     changes.push(CellChange::Store(cell_id));
                 }
                 // There are no scenes here, and the portals wait by themselves.
@@ -259,9 +262,17 @@ impl Cells for GameCells {
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
-        let cells = sites.iter().filter_map(|(site, _)| self.sites.get(site));
-        self.wanted.extend(cells);
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
+        let mut missing = Vec::new();
+        for (site, area) in sites {
+            match self.sites.get(site) {
+                Some(cell) if !self.broken.contains(cell) => {
+                    self.wanted.insert(*cell);
+                }
+                _ => missing.push(area.clone()),
+            }
+        }
+        missing
     }
 
     fn failed(&mut self, cell: CellId, error: &str) {
