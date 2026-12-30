@@ -550,6 +550,7 @@ fn install_menu(app: &mut World) {
         started: Started::default(),
         one_shot: OneShotSlot::default(),
         walls: Walls::default(),
+        generation: 0,
     });
 }
 
@@ -728,6 +729,7 @@ pub fn install(app: &mut World, bank: Bank) {
         started: Started::default(),
         one_shot: OneShotSlot::default(),
         walls: Walls::default(),
+        generation: 0,
     });
     crate::ui_sounds::reset_bank(app);
 }
@@ -749,6 +751,8 @@ pub(crate) struct Mixing {
     started: Started,
     one_shot: OneShotSlot,
     walls: Walls,
+    /// The `SceneSwap::generation` of the scene that was heard last.
+    generation: u32,
 }
 
 impl Mixing {
@@ -905,6 +909,11 @@ fn mix(
     time: Res<Time<Real>>,
     seat: Option<Res<OwnSeat>>,
     mut mixing: ResMut<Mixing>,
+    (behind, walls_behind, shut_doorways): (
+        Option<Res<crate::behind::People>>,
+        Option<Res<crate::doorway_walls::WallsBehind>>,
+        Option<Res<crate::doorways::ShutDoorways>>,
+    ),
     (mut cues, mut loops, mut beds, mut hush_all): (
         ResMut<Cues>,
         ResMut<Loops>,
@@ -1024,6 +1033,14 @@ fn mix(
             marks.0.push((now, capture.seconds()));
         }
     }
+    if let Some(swap) = &swap {
+        if let Some(step) = swap.step_since(mixing.generation) {
+            mixer.move_along(&|at| step.place_units(at), &|along| step.turn(along));
+            mixing.walls.move_along(&step);
+        }
+        mixing.generation = swap.generation;
+    }
+    let behind = |who: u32| (behind.as_ref()?.0).get(&SimId(who)).copied();
     let current = presented.as_ref().map(|presented| presented.0.current());
     let stands = stands.0.as_ref();
     let camera = cameras.iter().next();
@@ -1069,6 +1086,10 @@ fn mix(
             rounds: floor.map(|floor| round::Rounds::new(floor, ear)),
             ear,
             eye,
+            behind: walls::Doorways {
+                open: walls_behind.as_deref(),
+                shut: shut_doorways.as_ref().map_or(&[], |shut| &shut.0),
+            },
         }
     });
     mixing.walls.enter(match (stands, &swap) {
@@ -1138,7 +1159,12 @@ fn mix(
             _ => at,
         };
         let falloff = cue.falloff;
-        let place = Place { at, core, falloff };
+        let place = Place {
+            at,
+            core,
+            falloff,
+            behind: cue.entity.and_then(|who| behind(who.0)),
+        };
         let reach = heard.map_or(Reach::default(), |hearing| hearing.begins(place));
         let sound = Sound {
             clip: clip.clone(),
@@ -1220,6 +1246,9 @@ fn mix(
                     at,
                     core,
                     falloff: hold.falloff,
+                    behind: (hold.who)
+                        .and_then(|who| u32::try_from(who).ok())
+                        .and_then(&behind),
                 },
                 heard,
             }
@@ -1235,6 +1264,7 @@ fn mix(
                     core: (who.and_then(|who| chest(current, SimId(who))))
                         .unwrap_or_else(|| (sound.core * UNIT).to_array()),
                     falloff: sound.emitter.falloff,
+                    behind: sound.emitter.entity.and_then(&behind),
                 },
                 reach: Reach {
                     wall: sound.wall,
