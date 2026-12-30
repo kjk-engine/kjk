@@ -221,7 +221,6 @@ fn port_in_reach() -> Result<String, String> {
     )
 }
 
-/// The probe group `keys of vehicles nearby`.
 /// The keys that choose where a ship flies to are the comma and the full stop. The line shows their
 /// names, because the marks alone look like the punctuation of the line.
 fn journey_keys() -> Result<String, String> {
@@ -240,6 +239,8 @@ fn journey_keys() -> Result<String, String> {
 fn over_the_speed() -> Result<String, String> {
     let mut world = World::new();
     let failed = |error: bevy::ecs::system::RunSystemError| error.to_string();
+    // The lines are drawn over the picture of this camera.
+    world.spawn(Camera3d::default());
     world.run_system_once(screen).map_err(failed)?;
     let speed = |mut line: Line<SpeedLine>| {
         let lines = vec!["one line"; 9].join("\n");
@@ -275,6 +276,7 @@ fn over_the_speed() -> Result<String, String> {
     )
 }
 
+/// The probe group `keys of vehicles nearby`.
 pub fn probes() -> Checks {
     vec![
         ("the key for a seat follows the rule", seat_in_reach()),
