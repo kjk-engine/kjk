@@ -230,12 +230,12 @@ fn main() -> Result<(), String> {
                 let baked = asset_ja::g2::bake(&gla, &cues, long, KEYS_MS, name);
                 let options = Options {
                     ja_sole,
+                    // In play the head turns to what it looks at, and not as
+                    // the clip has it.
+                    still_head: true,
                     ..Options::default()
                 };
-                let mut ir = retarget_with(&body, &gla, &baked, &options);
-                // In play the head turns to what it looks at, and not as the
-                // clip has it.
-                (ir.tracks).retain(|track| !track.node.eq_ignore_ascii_case("headhook"));
+                let ir = retarget_with(&body, &gla, &baked, &options);
                 let keys = own_keys(&body, &gla, &baked, &options);
                 let kind = jedi_academy(name, false);
                 Clip {

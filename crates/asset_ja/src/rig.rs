@@ -1206,6 +1206,11 @@ pub struct Options<'a> {
     /// Per-skeleton collar shrug & vertical rise limits (`Default` takes the
     /// body's own, `body_traits`: retail 40°/45°).
     pub collar_limits: CollarLimits,
+    /// Whether a new body's head hook stays at rest, as in play, where the
+    /// head look turns the head. Do not drop the hook's track instead: the
+    /// neck below it is keyed against the turned hook, and a body that lies
+    /// on its head has the height that the turned head gives it (`Bearer`).
+    pub still_head: bool,
 }
 
 /// `retarget` with `Options`.
@@ -1215,7 +1220,10 @@ pub fn retarget_with(
     clip: &AnimationIr,
     options: &Options,
 ) -> AnimationIr {
-    let retargeter = Retargeter::new(kotor, gla, options).with_head();
+    let mut retargeter = Retargeter::new(kotor, gla, options);
+    if !options.still_head {
+        retargeter = retargeter.with_head();
+    }
     let ja = &retargeter.ja;
     let times: Vec<f32> = clip
         .tracks
