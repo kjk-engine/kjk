@@ -84,7 +84,7 @@ fn empty_space() -> Result<Level, String> {
 }
 
 /// A universe with `seats` players in `space` and at most `most` active cells.
-fn drive_in(space: &Level, most: u8, seats: u8) -> Result<Drive, String> {
+pub(crate) fn drive_in(space: &Level, most: u8, seats: u8) -> Result<Drive, String> {
     let mut frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
     (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
     Drive::among_cells(most, space.clone(), frame, seats)

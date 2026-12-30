@@ -23,7 +23,7 @@ const CREDITS: i32 = 5_000;
 const LEFT_ENGINE: i64 = 0;
 const RIGHT_ENGINE: i64 = 1;
 const BOOSTER: i64 = 5;
-const ENGINE_COSTS: i32 = 2_600;
+const ENGINE_COSTS: i32 = 4_800;
 const BOOSTER_COSTS: i32 = 1_200;
 
 /// A player with some credits in an area with the garage. The area is open space or flat ground.

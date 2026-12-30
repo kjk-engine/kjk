@@ -265,6 +265,7 @@ pub(crate) fn end_at(
         galaxy_ms,
         at,
         ships_there: 0,
+        most_ships: usize::MAX,
     };
     let surface = catalog.radius_mm(at) as f64 / 1_000.0;
     let outer_m = surface + rules.arrives_m(&ask);

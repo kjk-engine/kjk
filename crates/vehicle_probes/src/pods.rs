@@ -3,19 +3,25 @@
 use std::sync::Arc;
 
 use collision::BoxWorld;
+use sim::action::Goal;
 use sim::probe::{Checks, check};
-use sim::{Command, LevelCraft, TickInput, UniverseRecording, WorldConfig, buttons};
+use sim::visitors::MAX_VISITORS;
+use sim::{
+    Command, LevelCraft, Seat, TickInput, TravelStep, UniverseRecording, WorldConfig, buttons,
+};
 use sim_core::math::sub;
-use sim_core::{InternId, SimId};
+use sim_core::{CellId, InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{Contact, CraftPilot, CraftState, vehicle_buttons};
 use sim_world::notice::Notice;
 use vehicle_api::{VehicleCatalog, VehicleDef};
 
-use crate::docks::{INSIDE, STATION, frame_of, level_at};
+use crate::docks::{ABOARD, GAP_M, INSIDE, STATION, Voyage, frame_of, level_at, void_with};
 use crate::forced::{MATE, OWNER, RAIDER, Raid};
 use crate::guns::{Fight, put_as};
+use crate::landing::SITE;
 use crate::repairs::{sit_down, with_gunner};
+use crate::travel::{DANTOOINE, FIELD, GUEST, PILOT, Trip, id};
 use crate::turrets::{FREIGHTER, aboard_of};
 use crate::{
     CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, checked, holding, length,
@@ -197,6 +203,40 @@ fn from_inside() -> Result<String, String> {
         format!(
             "10 m from the pods the key said {refused:?}. The player inside and the pilot left in two pods, which were {:.0} m to the right and {:.0} m to the left of the ship after 2 s. The ship has {left} pods left",
             -far_from[0], far_from[1]
+        ),
+    )
+}
+
+/// Puts so many creatures into `cell` that nobody else can come into it.
+pub(crate) fn fill(drive: &mut Drive, cell: CellId) -> Result<(), String> {
+    const IN_A_ROW: usize = 64;
+    // A little less than 4 m are between them.
+    const APART: f32 = 150.0;
+    for nth in 0..=MAX_VISITORS {
+        let [x, y] = [nth % IN_A_ROW, nth / IN_A_ROW].map(|own| own as f32 * APART + 4_000.0);
+        let new = (drive.universe).spawn_npc_in_cell(cell, "GUEST", "guest", [x, y, 0.0], 8, 5);
+        if new.is_none() {
+            return Ok(());
+        }
+    }
+    Err("the cell never got full".to_string())
+}
+
+/// The cell in space has no room for one more character. A player inside of the ship stays there,
+/// and the ship keeps its pods.
+fn keeps_its_pod() -> Result<String, String> {
+    let mut raid = Raid::with_mate([6.4, -1.7])?;
+    let before = pods_of(&mut raid.drive, raid.ship)?;
+    let inside = raid.drive.universe.seat_cell(MATE);
+    fill(&mut raid.drive, SPACE)?;
+    raid.press(&[(MATE, ejecting())]);
+    let told = raid.told();
+    let after = pods_of(&mut raid.drive, raid.ship)?;
+    let stays = raid.drive.universe.seat_cell(MATE) == inside;
+    check(
+        before == 2 && after == before && stays && told == [(MATE, Notice::CannotUse)],
+        format!(
+            "the ship had {before} pods before and {after} after the key was pressed. The player stayed inside: {stays}. The player was told {told:?}"
         ),
     )
 }
@@ -598,16 +638,101 @@ fn repeats() -> Result<String, String> {
     check(is_same && left == 0, says)
 }
 
+/// Two players hold the key for the pods while their ship lands and while it takes off. One is in
+/// the seat of the pilot, and the other one stands beside a pod inside of the ship. Nobody gets
+/// out, and both are in the area with the ship afterwards. Back in space the pods work again.
+fn during_a_landing() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let site = id(SITE);
+    // The second player does not stay at one place.
+    trip.stood = None;
+    trip.walks([6.4, -1.7])?;
+    let tries = |trip: &mut Trip, who: &[Seat]| -> Result<Vec<(Seat, Notice)>, String> {
+        trip.heard.clear();
+        for command in [ejecting(), Command::default()] {
+            let mut input = TickInput::default();
+            for seat in who {
+                input.insert(*seat, command);
+            }
+            trip.tick(&input)?;
+        }
+        trip.heard.sort_by_key(|(seat, _)| *seat);
+        Ok(std::mem::take(&mut trip.heard))
+    };
+    let homes = |trip: &Trip| {
+        let universe = &trip.drive.universe;
+        [PILOT, GUEST].map(|seat| universe.seat_cell(seat))
+    };
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(10.0, TravelStep::Descending(site))?;
+    let down = tries(&mut trip, &[PILOT, GUEST])?;
+    trip.open_field()?;
+    trip.until_told(20.0, TravelStep::Landed(site))?;
+    trip.fly(Command::default(), 1.0)?;
+    trip.is_steered()?;
+    let landed = homes(&trip);
+    trip.goes(Goal::Launch)?;
+    trip.until_told(10.0, TravelStep::Launched(site))?;
+    let up = tries(&mut trip, &[PILOT, GUEST])?;
+    trip.until_told(20.0, TravelStep::Risen(id(DANTOOINE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    let ship = trip.ship;
+    let had = pods_of(&mut trip.drive, ship)?;
+    let free = tries(&mut trip, &[GUEST])?;
+    let left = pods_of(&mut trip.drive, ship)?;
+    let refused = [(PILOT, Notice::StaysAboard), (GUEST, Notice::StaysAboard)];
+    check(
+        down == refused
+            && landed == [Some(FIELD), Some(ABOARD)]
+            && up == refused
+            && free.is_empty()
+            && [had, left] == [2, 1],
+        format!(
+            "on the way down the key said {down:?}, and on the way up {up:?}. After the landing the two players were in the cells {landed:?}. In space the player inside of the ship left in a pod. The ship had {had} pods before that and {left} after it. {free:?}"
+        ),
+    )
+}
+
+/// A mod's courier breaks up half a second after nobody is in its seats. It does not do this while
+/// the pilot stands in its room.
+fn seats_are_empty() -> Result<String, String> {
+    let fields = "[fields]\nbreaks_up_ms = 500\nbreaks_up_empty = true";
+    let drive = Drive::in_level(void_with(COURIER, fields)?, true)?;
+    let mut voyage = Voyage::from_drive(drive, GAP_M, 4.0)?.with_insides()?;
+    voyage.stands_up()?;
+    let ship = voyage.drive.craft;
+    voyage.drive.run(Command::default(), 2.0);
+    let is_there = voyage.drive.universe.craft(ship).is_some();
+    voyage.stands_in(ABOARD)?;
+    voyage.drive.enter(0);
+    let sits = voyage.drive.seated(0);
+    check(
+        is_there && sits.is_ok(),
+        format!(
+            "2 s after the pilot stood up the ship was still there: {is_there}. The pilot could sit down again: {sits:?}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("a pilot leaves a ship in a pod", from_the_seat()),
         ("a crew leaves from the inside of a ship", from_inside()),
+        (
+            "a ship keeps its pod when nobody can use it",
+            keeps_its_pod(),
+        ),
         ("a pod docks at a station", at_a_station()),
         ("wrecks break up", breaks_up()),
         ("somebody without a pod drifts in space", drifts()),
         ("AI crews leave their wrecks", ai_crews_leave()),
         ("a crew waits for its player", crews_wait_for_players()),
         ("no pod leaves a ship on the ground", on_the_ground()),
+        ("no pod leaves a ship that is landing", during_a_landing()),
+        (
+            "a ship with somebody in its room does not break up",
+            seats_are_empty(),
+        ),
         (
             "an escape that is saved, turned round and replayed",
             repeats(),

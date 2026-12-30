@@ -52,6 +52,10 @@ const HULL_M: f32 = 0.3;
 /// out in the gap as well.
 const HULL_GAP_M: f32 = 0.05;
 
+/// A point that is nearer to the camera than this, along the way through the opening, counts as being
+/// this far from it, in metres. Nothing is divided by 0 then.
+const AHEAD_M: f32 = 1.0e-4;
+
 /// An opening counts as being in the picture up to this many times the width and the height of the
 /// picture. A change of the field of view can come one frame later than the picture.
 const AROUND_PICTURE: f32 = 1.15;
@@ -424,18 +428,22 @@ impl Cut {
             if at.x.abs() < opening.half.z && at.yz().abs().cmple(half + wider).all() {
                 return true;
             }
-            let through_at = eye.yz().lerp(at.yz(), eye.x / (eye.x - at.x)).abs();
-            // How far the point is behind the opening, as the camera sees it.
+            // How far the point is behind the opening, as the camera sees it, and how far it is
+            // from the camera in this direction. The camera sees no point through the opening that
+            // is beside it or behind it.
             let behind = if eye.x < 0.0 { at.x } else { -at.x };
+            let ahead = eye.x.abs() + behind;
+            let share = eye.x.abs() / ahead.max(AHEAD_M);
+            let through_at = eye.yz().lerp(at.yz(), share).abs();
+            let is_through = |half: Vec2| ahead > 0.0 && through_at.cmple(half).all();
             let stands_out = (-opening.half.z).max(0.0);
             if nth < through {
-                is_drawn |= behind > stands_out && through_at.cmple(half).all();
+                is_drawn |= behind > stands_out && is_through(half);
             } else {
                 let gap = if stands_out > 0.0 { wider } else { 0.0 };
                 let is_in_doorway =
                     at.x.abs() < stands_out && at.yz().abs().cmple(half + gap).all();
-                is_drawn &=
-                    !is_in_doorway && !(behind > -stands_out && through_at.cmple(half + gap).all());
+                is_drawn &= !is_in_doorway && !(behind > -stands_out && is_through(half + gap));
             }
         }
         is_drawn

@@ -327,7 +327,9 @@ mod deciders {
             Some(Refusal::TooFar(place)) => (refusal::TOO_FAR, place.0),
             Some(Refusal::NoWay) => (refusal::NO_WAY, 0),
             Some(Refusal::NoDrive) => (refusal::NO_DRIVE, 0),
-            Some(Refusal::NotNow) => (refusal::NOT_NOW, 0),
+            // The rules for travel do not know the landing places and the areas. Only the universe
+            // refuses with these two, and it does not ask the mods then.
+            Some(Refusal::NotNow | Refusal::NoRoom | Refusal::NoArea) => (refusal::NOT_NOW, 0),
         }
     }
 

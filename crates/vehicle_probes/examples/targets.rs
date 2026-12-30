@@ -95,7 +95,12 @@ fn measure(seconds: u32, report: &mut Report) -> Result<(), String> {
         (300, Some(64), 1.5),
         (500, None, 2.4),
     ] {
-        let fought = battle::run(ships, seconds, detailed)?;
+        let fought = battle::run(battle::Setup {
+            ships,
+            seconds,
+            detailed,
+            ..battle::Setup::default()
+        })?;
         let mean = |times: &[f64]| battle::spread(times)[0];
         // A tick also makes a snapshot and its hash, which are no stages of vehicles.
         let stages = mean(&fought.ticks) - mean(&fought.snapshots) - mean(&fought.hashes);

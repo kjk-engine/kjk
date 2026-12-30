@@ -492,8 +492,7 @@ pub(super) fn force(
     hostile_placeables.sort_by_key(|hp| hp.id);
     let scene = Scene {
         level: &level.0,
-        standing: (level.0.module.as_ref())
-            .map(|module| module.repute.with(&scripts.state.reputation)),
+        standing: level.0.standing(&scripts.state.reputation),
         states: states.as_deref(),
         people: &people,
         targets: Targets::of(
@@ -741,7 +740,7 @@ impl Cast<'_, '_> {
     /// What `row` costs `at` (hundredths; `ModuleData::power_cost`, TSL's
     /// adjustments); `None` where the module lists none.
     fn cost(&self, at: usize, row: u16) -> Option<i32> {
-        let module = self.scene.level.module.as_ref()?;
+        let module = self.scene.level.script_module()?;
         let person = self.person(at);
         let place = scale(person.ps.origin, collision::UNIT);
         module
@@ -2799,7 +2798,7 @@ impl Cast<'_, '_> {
             );
         }
         let party = self.person(at).party;
-        let module = self.scene.level.module.as_ref();
+        let module = self.scene.level.script_module();
         let fighter = &mut self.fighters[at];
         // A real fight ends a fake one (TSL's combat reason).
         if fighter.combat_until > now {

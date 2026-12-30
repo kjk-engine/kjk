@@ -86,11 +86,11 @@ impl Universe {
         self.insides().into_keys().chain(waiting).collect()
     }
 
-    /// The ships that a player walks about in.
-    pub(crate) fn ships_walked_in(&self) -> BTreeSet<SimId> {
+    /// The cells inside of ships that a player walks about in, each with its ship.
+    pub(crate) fn decks_walked_in(&self) -> BTreeMap<CellId, SimId> {
         let decks = self.decks();
         (self.seats().values())
-            .filter_map(|home| decks.get(home).copied())
+            .filter_map(|home| Some((*home, *decks.get(home)?)))
             .collect()
     }
 

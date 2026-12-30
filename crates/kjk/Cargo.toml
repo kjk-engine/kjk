@@ -25,6 +25,7 @@ game_rtwp_hud = { workspace = true, optional = true }
 game_vehicles.workspace = true
 loose_wear.workspace = true
 bevy.workspace = true
+audit_log.workspace = true
 clap.workspace = true
 vfs.workspace = true
 fmt_odyssey.workspace = true

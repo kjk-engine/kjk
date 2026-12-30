@@ -9,8 +9,8 @@
 // in `records/parts.rec.toml`. The hardpoints are those of the courier and of the speeder bike of
 // kjk, and other vehicles can have the same ones.
 const GOODS = [
-    #{ part: "garage:part/racing_engine", hardpoint: "engine_left", name: "Racing engine", at: "Left engine", price: 2600 },
-    #{ part: "garage:part/racing_engine", hardpoint: "engine_right", name: "Racing engine", at: "Right engine", price: 2600 },
+    #{ part: "garage:part/racing_engine", hardpoint: "engine_left", name: "Racing engine", at: "Left engine", price: 4800 },
+    #{ part: "garage:part/racing_engine", hardpoint: "engine_right", name: "Racing engine", at: "Right engine", price: 4800 },
     #{ part: "garage:part/strong_shield", hardpoint: "shield", name: "Strong shield generator", at: "Shield", price: 3500 },
     #{ part: "garage:part/quick_cannon", hardpoint: "gun_left", name: "Quick laser cannon", at: "Left gun", price: 2400 },
     #{ part: "garage:part/quick_cannon", hardpoint: "gun_right", name: "Quick laser cannon", at: "Right gun", price: 2400 },

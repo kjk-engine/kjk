@@ -657,11 +657,8 @@ pub(super) fn move_actors(
         .collect();
     sides.sort_by_key(|(id, _)| *id);
     let duels = level.0.friendly_fire != FriendlyFire::Off;
-    let walkers_push = level.0.module().is_none_or(|module| pushes_aside(module));
-    let standing = level
-        .0
-        .module()
-        .map(|module| module.repute.with(&scripts.state.reputation));
+    let walkers_push = (level.0.script_module()).is_none_or(|module| pushes_aside(module));
+    let standing = level.0.standing(&scripts.state.reputation);
     let side = |who: SimId| {
         sides
             .binary_search_by_key(&who, |(id, _)| *id)
@@ -1343,7 +1340,7 @@ pub(super) fn move_actors(
         // held.
         if let Some(throw) = kit.throw
             && command.buttons & (buttons::FORCE_POWER | buttons::ALT_ATTACK) != 0
-            && let Some(module) = level.0.module()
+            && let Some(module) = level.0.script_module()
         {
             let barred = module.power_barred(throw.row, actor_sheet.gear.force_items);
             let caster = crate::combat::effects::sheet_now_with_rules(

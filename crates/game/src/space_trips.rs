@@ -15,7 +15,8 @@ const JUMPS: usize = 20;
 /// keys go through them. `place` is where the ship is in the galaxy, and `travel` how it
 /// travels now.
 ///
-/// - A ship that prepares for a flight or flies fast can stop.
+/// - A ship that prepares for a flight or flies fast can stop. So can one that waits above an area
+///   and cannot land. This needs the time, so `vehicle_use` offers it.
 /// - A ship in an area can take off, and so can one that the story of the game has at a site.
 /// - A ship in a star system can land on the nearest body or station, fly fast to every place
 ///   of the system, the nearest one first, or straight ahead.

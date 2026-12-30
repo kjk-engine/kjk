@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use net::session::cells_msg::CellPlace;
@@ -13,7 +14,7 @@ use net::session::server::CellAbout;
 use sim::action::{Action, Goal, TravelOrder};
 use sim::interest::AddedInterest;
 use sim::probe::{Checks, check};
-use sim::{Beginning, Level, Origin, RuleBook, Universe, UniverseLoadPolicy, WorldConfig};
+use sim::{Beginning, Level, Origin, RuleBook, Seat, Universe, UniverseLoadPolicy, WorldConfig};
 use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, IdShare, Medium, SimId};
 use universe_host::ferry::Ferry;
@@ -21,7 +22,7 @@ use universe_host::handoff::{Handoffs, Memory, Store};
 use universe_host::host::{CellChange, Cells, Used};
 use universe_host::keeper::{self, Keeper, Pace, Writer};
 use universe_host::probes::rig::{Begun, Levels, Rig};
-use universe_host::storage::{Database, InMemory};
+use universe_host::storage::{Claim, Commit, Database, DatabaseError, InMemory};
 use universe_host::{HostEvent, Passage};
 
 use crate::docks::ABOARD;
@@ -62,14 +63,40 @@ impl Store for Drive {
     }
 }
 
+/// A database that can stop to work.
+struct Faulty {
+    database: Arc<Mutex<InMemory>>,
+    is_broken: Arc<AtomicBool>,
+}
+
+impl Database for Faulty {
+    fn claim(&mut self, universe: u16) -> Result<Claim, DatabaseError> {
+        self.database.claim(universe)
+    }
+
+    fn commit(&mut self, commit: &Commit) -> Result<(), DatabaseError> {
+        match self.is_broken.load(Ordering::Relaxed) {
+            true => Err(DatabaseError::Failed("it does not answer".to_string())),
+            false => self.database.commit(commit),
+        }
+    }
+}
+
+/// How many cells of the second server can run at once, and the ports that take all of its
+/// places beside space itself.
+const MOST_CELLS: u8 = 5;
+const PORTS: [CellId; 4] = [CellId(30), CellId(31), CellId(32), CellId(33)];
+
 /// The cells of a server: its part of space and the insides of the ships there. All of them
-/// run all the time.
+/// run all the time, and only the ports can close.
 struct Sky {
     space: Level,
     /// The insides that came from the other server.
     came: Arc<Mutex<Levels>>,
     /// Whether the game has the insides of the ships that come.
     knows_ships: bool,
+    /// Nobody has used the ports for so long that they close.
+    closes_ports: Arc<AtomicBool>,
 }
 
 impl Cells for Sky {
@@ -85,9 +112,11 @@ impl Cells for Sky {
         &mut self,
         _: u64,
         _: &BTreeMap<CellId, Used>,
-        _: &BTreeSet<CellId>,
+        active: &BTreeSet<CellId>,
     ) -> Vec<CellChange> {
-        Vec::new()
+        let closes = self.closes_ports.load(Ordering::Relaxed);
+        let ports = PORTS.iter().filter(|port| closes && active.contains(port));
+        ports.map(|port| CellChange::Store(*port)).collect()
     }
 
     fn level_of(&mut self, _: &str) -> Option<Level> {
@@ -110,6 +139,9 @@ struct Servers {
     came: [Arc<Mutex<Levels>>; 2],
     disk: Disk,
     databases: [Arc<Mutex<InMemory>>; 2],
+    /// Whether the database of each server does not work.
+    broken: [Arc<AtomicBool>; 2],
+    closes_ports: Arc<AtomicBool>,
     ship: SimId,
     space: Level,
     /// Whether the second server can take the ship.
@@ -137,15 +169,15 @@ fn address(nth: usize) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 4_000 + nth as u16))
 }
 
-/// The universe of the second server. Nobody is in it.
-fn other_universe(first: &Universe, level: &Level) -> Result<Universe, String> {
+/// The universe of the second server. Nobody is in it. With `has_ports` no other cell can run.
+fn other_universe(first: &Universe, level: &Level, has_ports: bool) -> Result<Universe, String> {
     let mut root = CellFrame::root(SPACE).of_kind(CellKind::Space);
     (root.gravity, root.medium) = (GravityField::ZeroG, Medium::Vacuum);
     let clock = first.campaign().clock;
     let mut other = Universe::of_server(Beginning {
         share: IdShare { nth: 1, of: 2 },
         clock: (clock.tick, clock.time_ms),
-        max_active_cells: 5,
+        max_active_cells: MOST_CELLS,
         seats: 2,
         root,
         level: level.clone(),
@@ -155,6 +187,10 @@ fn other_universe(first: &Universe, level: &Level) -> Result<Universe, String> {
     other.set_space_lives(true);
     other.set_home_in_space(Some(Origin::At(id(TATOOINE))));
     other.set_elsewhere(BTreeMap::from([(id(DANTOOINE_SYSTEM), 0)]));
+    for port in PORTS.into_iter().filter(|_| has_ports) {
+        let frame = CellFrame::root(port);
+        other.activate_cell(port, frame, level.clone(), WorldConfig::one_seat())?;
+    }
     Ok(other)
 }
 
@@ -162,6 +198,11 @@ impl Servers {
     /// The ship is far enough away from Dantooine to jump, and both players have joined.
     /// `knows_ships` says whether the second server can take the ship.
     fn begin(knows_ships: bool) -> Result<Self, String> {
+        Self::begin_with(knows_ships, false)
+    }
+
+    /// The same. With `has_ports` the ports take all places of the second server.
+    fn begin_with(knows_ships: bool, has_ports: bool) -> Result<Self, String> {
         let mut trip = Trip::new(true)?;
         trip.leaves_well()?;
         let (ship, level) = (trip.ship, trip.drive.level.clone());
@@ -169,13 +210,15 @@ impl Servers {
         let share = IdShare { nth: 0, of: 2 };
         own.join_server(share).map_err(|why| why.to_string())?;
         own.set_elsewhere(BTreeMap::from([(id(TATOO_SYSTEM), 1)]));
-        let other = other_universe(&own, &level)?;
+        let other = other_universe(&own, &level, has_ports)?;
 
         let mut servers = Self {
             rigs: Vec::new(),
             came: Default::default(),
             disk: Disk::default(),
             databases: Default::default(),
+            broken: Default::default(),
+            closes_ports: Arc::default(),
             ship,
             space: level,
             knows_ships,
@@ -201,7 +244,10 @@ impl Servers {
         universe.set_portals_wait(true);
         let handoffs = Handoffs::new(Arc::clone(&self.disk));
         let mut kept = Vec::new();
-        let mut database = Arc::clone(&self.databases[nth]);
+        let mut database = Faulty {
+            database: Arc::clone(&self.databases[nth]),
+            is_broken: Arc::clone(&self.broken[nth]),
+        };
         let claim = database.claim(nth as u16).map_err(|why| why.to_string())?;
         // Those who left with a ship have no character here.
         let guests = claim.guests.iter();
@@ -218,6 +264,7 @@ impl Servers {
                 space: self.space.clone(),
                 came: Arc::clone(&self.came[nth]),
                 knows_ships: self.knows_ships || nth == 0,
+                closes_ports: Arc::clone(&self.closes_ports),
             }),
             added: AddedInterest::default(),
         });
@@ -244,6 +291,15 @@ impl Servers {
     /// The server `nth` stops at once and starts again from its last save. Its players try to
     /// come back. The answer is how many ticks are lost.
     fn restart(&mut self, nth: usize) -> Result<u64, String> {
+        let (lost, tokens) = self.restart_alone(nth)?;
+        for token in tokens {
+            self.rigs[nth].join_with(token);
+        }
+        Ok(lost)
+    }
+
+    /// The same without the players. The answer has their tokens too.
+    fn restart_alone(&mut self, nth: usize) -> Result<(u64, Vec<Option<u64>>), String> {
         let old = self.rigs.remove(nth);
         let tick = old.host.tick();
         let tokens: Vec<_> = old.guests.iter().map(|one| one.client.token).collect();
@@ -271,12 +327,20 @@ impl Servers {
         if !stranded.map_err(|why| why.to_string())?.is_empty() {
             return Err("somebody was left behind".to_string());
         }
-        let mut rig = self.start(nth, universe)?;
-        for token in tokens {
-            rig.join_with(token);
-        }
+        let rig = self.start(nth, universe)?;
         self.rigs.insert(nth, rig);
-        Ok(lost)
+        Ok((lost, tokens))
+    }
+
+    /// From now on no save of the server `nth` gets into its database, or they do so again.
+    fn breaks_database(&self, nth: usize, is_broken: bool) {
+        self.broken[nth].store(is_broken, Ordering::Relaxed);
+    }
+
+    /// The players whom the last save of the server `nth` lists as gone with a ship.
+    fn gone_in_save(&self, nth: usize) -> Result<usize, String> {
+        let claim = Arc::clone(&self.databases[nth]).claim(nth as u16);
+        Ok(claim.map_err(|why| why.to_string())?.gone.len())
     }
 
     fn jump(&mut self) {
@@ -348,6 +412,19 @@ impl Servers {
                 && guest.client.home() == seat.and_then(|seat| rig.home(seat.0))
         });
         guests.count()
+    }
+
+    /// The character of each player on the server `nth`, by the token of the player.
+    fn characters(&self, nth: usize) -> BTreeMap<Option<u64>, Option<SimId>> {
+        let rig = &self.rigs[nth];
+        let character = |seat: Seat| {
+            let world = rig.world(rig.home(seat.0)?)?;
+            Some(world.body(seat)?.id)
+        };
+        let guests = rig.guests.iter().map(|guest| &guest.client);
+        guests
+            .map(|client| (client.token, client.seat.and_then(character)))
+            .collect()
     }
 
     /// The jump of the ship, as the server `nth` has it.
@@ -640,6 +717,117 @@ fn a_stop_before_the_players_know() -> Result<String, String> {
     )
 }
 
+/// Ports take all places of the second server when it is saved. Then they close, a ship comes
+/// into their places, and the server stops before its next save. In the save there is no room
+/// for the ship, so it waits until the ports have closed again.
+fn a_stop_without_room() -> Result<String, String> {
+    let mut servers = Servers::begin_with(true, true)?;
+    let before = servers.characters(0);
+    let full = servers.rigs[1].host.active().len();
+    servers.breaks_database(1, true);
+    servers.closes_ports.store(true, Ordering::Relaxed);
+    servers.jump();
+    servers.until("the answer is on the disk", 40.0, |servers| {
+        servers.has_file(".answer")
+    })?;
+    let came = servers.passages(1);
+    servers.breaks_database(1, false);
+    servers.closes_ports.store(false, Ordering::Relaxed);
+    let lost = servers.restart(1)?;
+    for rig in &mut servers.rigs {
+        rig.run(2.0);
+    }
+    let full_again = servers.rigs[1].host.active().len();
+    let waits = servers.passages(1).is_empty() && servers.rigs[0].guests.len() == 2;
+    servers.closes_ports.store(true, Ordering::Relaxed);
+    let there_s = servers.until("the players are on the other server", 60.0, |servers| {
+        servers.players(1) == 2 && servers.rigs[0].guests.is_empty()
+    })?;
+    servers.until("both servers forget the handoff", 10.0, |servers| {
+        servers.files() == 0
+    })?;
+    let after = servers.characters(1);
+    let gone = servers.is_in_jump(0).is_none();
+    let there = servers.is_in_jump(1).is_some();
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right
+            && lost > 0
+            && [full, full_again] == [usize::from(MOST_CELLS); 2]
+            && matches!(came[..], [Passage::Arrived { .. }])
+            && waits
+            && after.values().eq(before.values())
+            && gone
+            && there,
+        format!(
+            "{full} cells ran on the second server in its save. It lost {lost} ticks and began with {full_again} cells again, and the ship waited: {waits}. Both players had the ship {there_s:.2} s after the ports closed, with the characters {after:?} instead of {before:?}. The ship is on the first server {}, and on the second one {there}. {detail}",
+            !gone
+        ),
+    )
+}
+
+/// The second server turns the ship down. The first server stops when it has the ship again and
+/// no save of it knows that. In its last save the players are gone, but they belong there.
+fn a_stop_after_the_return() -> Result<String, String> {
+    let mut servers = Servers::begin(false)?;
+    let before = servers.characters(0);
+    servers.jump();
+    servers.until("the other server can see the ship", 30.0, |servers| {
+        servers.has_file(".ship")
+    })?;
+    servers.breaks_database(0, true);
+    servers.until("the ship is back", 30.0, |servers| {
+        servers.has_file(".back")
+    })?;
+    let gone = servers.gone_in_save(0)?;
+    servers.breaks_database(0, false);
+    let lost = servers.restart(0)?;
+    // The ship leaves again at once, and is turned down once more.
+    let there_s = servers.until("the players have their ship again", 40.0, |servers| {
+        servers.players(0) == 2
+    })?;
+    let after = servers.characters(0);
+    let stay = servers.rigs[1].guests.is_empty();
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && gone == 2 && lost > 0 && after == before && stay,
+        format!(
+            "the save has {gone} players who left, and the first server lost {lost} ticks. The players had their ship again {there_s:.2} s later, with the characters {after:?} instead of {before:?}. Nobody was sent to the second server: {stay}. {detail}"
+        ),
+    )
+}
+
+/// The first server starts again while the ship is on its way to a server that does not run.
+/// Its players come back after more than a minute, the second one first. Then the second server
+/// runs and turns the ship down.
+fn players_who_come_late() -> Result<String, String> {
+    let mut servers = Servers::begin(false)?;
+    let before = servers.characters(0);
+    servers.jump();
+    servers.until("the other server can see the ship", 30.0, |servers| {
+        servers.has_file(".ship")
+    })?;
+    let (_, tokens) = servers.restart_alone(0)?;
+    let first = &mut servers.rigs[0];
+    first.run(70.0);
+    let open = first.server.open_seats();
+    for token in tokens.into_iter().rev() {
+        first.join_with(token);
+        first.run(1.0);
+    }
+    let there_s = servers.until("the players have their ship again", 40.0, |servers| {
+        servers.players(0) == 2
+    })?;
+    let after = servers.characters(0);
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && open.is_empty() && after == before,
+        format!(
+            "70 s after the start the seats {open:?} were free. The players had their ship again {there_s:.2} s after the second server ran, with the characters {after:?} instead of {before:?}. {detail}"
+        ),
+    )
+}
+
 /// A server stops at each moment in which a ship can be lost or doubled.
 pub fn stops() -> Checks {
     vec![
@@ -662,6 +850,15 @@ pub fn stops() -> Checks {
         (
             "two servers and an answer without a save",
             an_answer_without_a_save(),
+        ),
+        ("two servers and a stop without room", a_stop_without_room()),
+        (
+            "two servers and a stop after the return",
+            a_stop_after_the_return(),
+        ),
+        (
+            "two servers and players who come late",
+            players_who_come_late(),
         ),
     ]
 }

@@ -228,7 +228,7 @@ pub fn hostile_to_party(
     }) else {
         return false;
     };
-    let standing = level.module().map(|module| snapshot.standings(module));
+    let standing = snapshot.standings_in(level);
     let npc = sim::module::Side {
         id: entity.id.0,
         faction: fighter.faction.unwrap_or(sheet.faction),

@@ -23,6 +23,11 @@ use crate::ui_view::Ui;
 /// The most tables of one mod that the game keeps.
 const MOST_TABLES: usize = 32;
 
+// `ui` does not know `mod_abi`, so each of them has the number. A view module can fill every row
+// that the function takes.
+const _: () =
+    assert!(mod_abi::screens::MOST_VIEW_TABLE_ROWS as usize == ui::tables::MOST_KEPT_ROWS);
+
 /// What a screen of a mod wants next. The game carries it out once a frame, in the order in which
 /// it came.
 #[derive(Debug, Clone, PartialEq)]

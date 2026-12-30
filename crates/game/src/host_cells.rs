@@ -259,9 +259,17 @@ impl Cells for GameCells {
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
-        let cells = sites.iter().filter_map(|(site, _)| self.sites.get(site));
-        self.wanted.extend(cells);
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
+        let mut missing = Vec::new();
+        for (site, area) in sites {
+            match self.sites.get(site) {
+                Some(cell) if !self.broken.contains(cell) => {
+                    self.wanted.insert(*cell);
+                }
+                _ => missing.push(area.clone()),
+            }
+        }
+        missing
     }
 
     fn failed(&mut self, cell: CellId, error: &str) {

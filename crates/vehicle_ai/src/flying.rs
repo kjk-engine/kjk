@@ -133,7 +133,7 @@ pub(crate) fn past(view: &PilotView<'_>, hand: &Hand, way: Vec3) -> Vec3 {
         let room = if hand.target == Some(other.id) {
             both
         } else {
-            both * 1.5
+            both * view.rules.room
         };
         let by = length(miss);
         if when <= 0.0 || by >= room {
@@ -172,7 +172,11 @@ pub(crate) fn towards(
     // A craft whose target is behind it turns first and pitches later.
     let left = atan2_deg(own[1], own[0]);
     let up = atan2_deg(own[2], flat);
-    let ahead = if own[0] > 0.0 { share } else { share * 0.5 };
+    let ahead = if own[0] > 0.0 {
+        share
+    } else {
+        share * view.rules.turns_at
+    };
     // The pilot steers against engines that push on one side.
     let [pulls_up, pulls_left] = view.stats.pull.map(|pull| pull * fmax(ahead, 0.0));
     ControlFrame {
