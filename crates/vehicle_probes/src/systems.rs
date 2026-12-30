@@ -438,7 +438,9 @@ to = "kjk.space:system/halvane"
                 "markets, lanes and generated galaxies are left: {left:?}"
             ));
         }
-        let lost = with(&format!("{own}{lane}")).err().unwrap_or_default();
+        let lost = with(&format!("{own}{lane}"))
+            .err()
+            .unwrap_or_else(String::new);
         if !lost.contains("there is no system record `kjk.space:system/halvane`") {
             return Err(format!("a lane to a system that is gone says: {lost}"));
         }

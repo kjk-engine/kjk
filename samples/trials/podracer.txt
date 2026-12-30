@@ -1,7 +1,14 @@
 wait world
-wait 2s
+await /launch/marks/4/ms > 0 120s
+wait 1s
 ui keys hold KeyW
 wait 3s
+ui keys up KeyW
+wait 1s
+ui look to 30 0
+wait 1s
+ui keys hold KeyW
+wait 300ms
 ui keys up KeyW
 wait 1s
 vehicle racer
@@ -11,18 +18,23 @@ seat pilot
 wait 2s
 screenshot 2-in-the-racer
 dump 2-in-the-racer
+god
+spawn c_kinrath001
+await /rtwp/paused == true 10s
+ui keys tap KeyZ
+await /rtwp/paused == false 10s
 ui keys hold KeyW
-wait 600ms
+wait 300ms
 screenshot 3-speeds-up
 ui keys hold KeyA
-wait 400ms
-screenshot 4-turns-left
+wait 200ms
 dump 4-turns-left
+screenshot 4-turns-left
 ui keys up KeyA
 ui keys hold ShiftLeft
 wait 200ms
-screenshot 5-boosts
 dump 5-boosts
+screenshot 5-boosts
 ui keys up all
 ui keys hold ControlLeft
 wait 3s

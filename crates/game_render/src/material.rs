@@ -2557,9 +2557,9 @@ impl OdysseyMaterial {
             // The light probes of their cell do not know them.
             params.flags &= !PROBED;
             if params.flags & FOG != 0 {
-                (params.fog_color, params.fog_range) = air.fog.unwrap_or_default();
-                if air.fog.is_none() {
-                    params.flags &= !FOG;
+                match air.fog {
+                    Some(fog) => (params.fog_color, params.fog_range) = fog,
+                    None => params.flags &= !FOG,
                 }
             }
         }

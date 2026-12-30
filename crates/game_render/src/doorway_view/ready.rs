@@ -77,6 +77,7 @@ type CutMeshes = (
 );
 
 /// Reads the meshes of the cells at the doorways, some in each frame.
+#[allow(clippy::type_complexity)]
 pub(super) fn read(
     (doorways, scenes): (Res<SeenDoorways>, Option<Res<ActiveScenes>>),
     (mut ready, mut pairs): (ResMut<Ready>, ResMut<DoorwayPairs>),

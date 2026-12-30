@@ -121,7 +121,7 @@ impl SkyBody {
             let axis = world(ring.axis).extend(ring.inner);
             (axis, ring.color.powf(2.2).extend(ring.outer))
         });
-        let (ring_axis, ring_color) = ring.unwrap_or_default();
+        let (ring_axis, ring_color) = ring.unwrap_or((Vec4::ZERO, Vec4::ZERO));
         Self {
             way: world(ball.way).extend(ball.away),
             sun: world(ball.to_sun).extend(BALL),

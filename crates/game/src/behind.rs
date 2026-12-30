@@ -404,7 +404,8 @@ pub(crate) fn bring_into(
         // Nothing here takes time in a cell without a doorway.
         let had = !kept.cells.is_empty();
         if had {
-            (kept.cells.clear(), kept.seen.clear());
+            kept.cells.clear();
+            kept.seen.clear();
             *to.people = People::default();
             to.expected.0.clear();
             to.walls.clear();
@@ -460,7 +461,7 @@ pub(crate) fn bring_into(
         finest.map(|picture| picture.cell),
         now,
     );
-    let mut here = kept.cells.remove(&shown).unwrap_or_default();
+    let mut here = kept.cells.remove(&shown).unwrap_or_else(Default::default);
     let mut with_people = |own: &Arc<Snapshot>, at: Moment| {
         let others: Vec<(SeenDoorway, &Level, Arc<Snapshot>)> = (doors.iter())
             .filter_map(|door| {

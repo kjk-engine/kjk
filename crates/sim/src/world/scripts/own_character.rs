@@ -28,6 +28,7 @@ use crate::script::{Change, Library, Out, State, View};
 /// host's own game made. It also does nothing for a guest who plays a companion,
 /// for a character that was made before, and during a fight. A character that is
 /// brought along also has to be of the same game, and its classes have to exist here.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn made(
     library: &Library,
     view: &View,

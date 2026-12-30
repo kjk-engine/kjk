@@ -325,7 +325,7 @@ fn fill(
             }
         }
     }
-    let new = new.unwrap_or_default();
+    let new = new.unwrap_or_else(ExteriorSun::default);
     if shown.as_ref().unwrap_or(&ExteriorSun::default()) == &new {
         return;
     }

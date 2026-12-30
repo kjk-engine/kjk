@@ -656,7 +656,7 @@ fn guns_on_a_turret() -> Result<String, String> {
             fight.drive.step(command, None);
             let body = fight.drive.body()?.body;
             for shot in fired(fight)? {
-                let from = shot.from.minus(body.pos).map(|part| part as f32);
+                let from = shot.from.minus(body.pos);
                 muzzles.insert(shot.kind, body.rot.inverse().turn_f32(from));
             }
         }

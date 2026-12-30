@@ -178,9 +178,12 @@ fn lines(path: &Path) -> Result<(Vec<(u64, String)>, u64), String> {
     Ok((whole.collect(), end as u64))
 }
 
+/// How much each owner has of each kind of money and item.
+pub type Purses = BTreeMap<(String, String), i64>;
+
 /// What each owner got and gave in all ledgers of `folder`, for each kind of money and item, and
 /// how many trades there were.
-pub fn purses(folder: &Path) -> Result<(usize, BTreeMap<(String, String), i64>), String> {
+pub fn purses(folder: &Path) -> Result<(usize, Purses), String> {
     let named = |why: std::io::Error| format!("the folder {}: {why}", folder.display());
     let mut files: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(folder).map_err(named)? {

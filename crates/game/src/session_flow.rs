@@ -637,7 +637,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                         };
                         let saved = save.is_some();
                         let profile = options.profile.clone();
-                        let of = Some(id.as_str()).filter(|_| saved);
+                        let of = saved.then_some(id.as_str());
                         crate::campaign_host::play_alone(&discovery, options, of, player, &status)
                             .map_err(|why| {
                                 if saved {

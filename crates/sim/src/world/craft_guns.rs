@@ -96,18 +96,16 @@ pub(super) struct Guns<'w, 's> {
             &'static mut CraftSystems,
         ),
     >,
-    people: Query<
-        'w,
-        's,
-        (
-            &'static Id,
-            Option<&'static Avatar>,
-            Option<&'static PlayerSheet>,
-            Option<&'static Object>,
-        ),
-        With<Attached>,
-    >,
+    people: Query<'w, 's, Gunner, With<Attached>>,
 }
+
+/// What a shot needs of the one who sits at the gun.
+type Gunner = (
+    &'static Id,
+    Option<&'static Avatar>,
+    Option<&'static PlayerSheet>,
+    Option<&'static Object>,
+);
 
 /// `Stage::CombatVehicleWeapons`: vehicles run people over, the guns fire, and the shots
 /// that were there before fly on.

@@ -184,7 +184,7 @@ impl Hands<'_, '_> {
         let mouse = mouse_look(
             self.motion.as_deref(),
             self.feel.as_deref(),
-            grabbed(&self.windows),
+            grabbed(self.windows),
         );
         let pad = self.actions.as_deref();
         mouse + pad.map_or(Vec2::ZERO, |actions| actions.turn + actions.look)
