@@ -2317,9 +2317,16 @@ bind_text = "core.vehicle.part.#.name"
 bind_visible = "core.vehicle.part.#.works"
 ```
 
-The game draws the layout while the player sits in a vehicle and the main HUD shows. The names of
-other ships, the marks of targets, and the lines about seats and docks stay as they are. When the
-layout has a mistake, the log names it and the game shows its own lines.
+The game draws the layout while the player sits in a vehicle. The names of other ships, the marks
+of targets, and the lines about seats and docks stay as they are. When the layout has a mistake,
+the log names it and the game shows its own lines.
+
+A mod that only adds something leaves out the line `replaces`. The game then draws its own lines
+and the layout `ui/vehicle_hud.toml` of the mod. The sample mod `samples/mods/customs` adds a list
+of the ships around in this way. When more than one mod has this file, the game draws only the
+one of the last mod. A layout for KOTOR's main screen (`ui/mipc28x6.toml`) does not show in a
+vehicle, because the main screen is hidden there.
+
 [`UI-LAYOUTS.md`](UI-LAYOUTS.md) describes the format of layouts. The approved test
 `vehicle_hud_layout` checks this.
 

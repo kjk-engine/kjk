@@ -1,6 +1,7 @@
-# The scanner display on KOTOR 2's main screen. The positions are in the pixels of a screen of 800 by
+# The scanner display in the seat of a ship. The positions are in the pixels of a screen of 800 by
 # 600. `view_wasm/src/lib.rs` writes the keys `mod:customs:…`.
-override = "mipc28x6"
+layout = "vehicle_hud"
+frame = [800, 600]
 
 [[control]]
 tag = "LBL_CUSTOMS_WARNING"
