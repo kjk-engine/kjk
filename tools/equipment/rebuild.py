@@ -625,8 +625,10 @@ def queued(name: str, show: bool, always: bool) -> int:
         paints = any(due(name, step) for step, _, _ in todo if step not in ("game", "cloth"))
         ram = "11" if paints and ORDER.index(UNTIL) > ORDER.index("check") else "3"
         video = 8.5 if ram == "11" else max(v for *_, v in todo)
+        # The job gets a hidden console of its own. When somebody stops this program, the job goes on, but on Windows the console of this
+        # program is gone then, and every program that the job starts after that would end at once with the exit code 0xc0000142.
         code = subprocess.run([str(QUEUE), "--gb", str(video), "--ram", ram, "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else []), "--until", UNTIL],
-                              env=os.environ | {"PYTHONUTF8": "1"}).returncode
+                              env=os.environ | {"PYTHONUTF8": "1"}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
         if not (code and hung.is_file()):
             break
         tell(f"{name}: the graphics driver hung, so the run starts again")
