@@ -2581,6 +2581,7 @@ pub fn transport_fix_probes() -> crate::probes::Probes {
     probe_stepped_at_slack(&mut probes);
     probe_sends_on_stagger_and_adapt(&mut probes);
     probe_idle_nonzero_angles(&mut probes);
+    probe_short_presses(&mut probes);
     probe_rebuild_beside_install_resumes(&mut probes);
     probe_hold_before_keyframe_resumes(&mut probes);
     probe_in_process_unpaced_on_hosted_server(&mut probes);
@@ -3182,6 +3183,77 @@ fn probe_idle_nonzero_angles(probes: &mut crate::probes::Probes) {
             "idle_delta_snaps={idle_delta_snaps}, cmds_during_idle={cmds_during_idle}, wake={}->{}",
             snaps_after_idle, snaps_after_turn
         ),
+    );
+}
+
+/// A key that is down for only one frame reaches the host, also when this frame
+/// makes no command because no tick began in it. The frames here take a quarter
+/// of a tick, so most of them make none.
+fn probe_short_presses(probes: &mut crate::probes::Probes) {
+    const PRESSES: u64 = 40;
+    /// Frames from one press to the next. The presses come at each part of a tick.
+    const APART: u64 = 41;
+    let arena = Level::arena();
+    let (mut server, mut snap) = one_seat();
+    let at = Peer::Local(1);
+    let mut now = NetTime(0);
+    let config = ClientConfig::default();
+    let Ok(mut client) = Client::connect(credentials("own"), HOST, 13, now, config) else {
+        probes.check("short presses", "connects", false, "err".into());
+        return;
+    };
+    let levels = (&arena, &arena);
+    exchange((&mut server, &mut client, at), &mut now, levels, 30);
+    let pressed = Command {
+        buttons: sim::buttons::USE,
+        holds: sim::holds::KICK,
+        extra: 1 << 40,
+        ..Command::default()
+    };
+    let is_down = |command: Command| {
+        [
+            command.buttons == pressed.buttons,
+            command.holds == pressed.holds,
+            command.extra == pressed.extra,
+        ]
+    };
+    let (mut had, mut arrived, mut empty) = ([false; 3], [0; 3], 0);
+    let first = 400;
+    for frame in 0..first + PRESSES * APART {
+        now = now.plus(2_000);
+        let is_pressed = frame >= first && (frame - first) % APART == 0;
+        let input = if is_pressed {
+            pressed
+        } else {
+            Command::default()
+        };
+        let made = client.frame(now, input).map_or(0, |frame| frame.stepped);
+        empty += u64::from(is_pressed && made == 0);
+        while let Some((_, bytes)) = client.poll_transmit(now) {
+            server.receive(now, at, &bytes);
+        }
+        if frame % 4 == 0 {
+            (snap.tick, snap.time_ms) = (snap.tick + 1, snap.time_ms + 8);
+            let input = server.commands_for(snap.tick);
+            let command = input.get(Seat(0)).copied().unwrap_or_default();
+            let is = is_down(command);
+            for (nth, count) in arrived.iter_mut().enumerate() {
+                *count += u64::from(is[nth] && !had[nth]);
+            }
+            had = is;
+            server.stepped_shared(now, &input, Arc::new(snap.clone()));
+        }
+        while let Some((to, bytes)) = server.poll_transmit(now) {
+            if to == at {
+                client.receive(now, HOST, &bytes);
+            }
+        }
+    }
+    probes.check(
+        "commands: a key that is down for one short frame",
+        "every press reaches the host once, also when no tick began in its frame",
+        empty > PRESSES / 2 && arrived == [PRESSES; 3],
+        format!("{PRESSES} presses, {empty} of them in a frame without a tick; the host saw {arrived:?} (buttons, holds, extra)"),
     );
 }
 
