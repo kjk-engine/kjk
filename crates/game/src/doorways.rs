@@ -15,7 +15,7 @@
 //! - Whatever else is drawn for that cell has [`Behind`], such as its people, their weapons and
 //!   their shots. The renderer cuts it in the same way.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bevy::math::Affine3A;
 use bevy::prelude::*;
@@ -118,6 +118,22 @@ impl SeenDoorways {
     /// The doorway with the number `portal`.
     pub fn get(&self, portal: u32) -> Option<&SeenDoorway> {
         self.0.iter().find(|doorway| doorway.portal == portal)
+    }
+}
+
+/// The numbers of the doorways through which the last picture showed the other cell. The renderer
+/// fills this list in each frame (`game_render::doorway_view`). Every other doorway of
+/// [`SeenDoorways`] has a shut door in the picture, for example while the scene behind it is still
+/// loading. The door is among the open ones while it slides.
+///
+/// A program without a renderer does not have this resource. All doorways are open there.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrawnOpen(pub BTreeSet<u32>);
+
+impl DrawnOpen {
+    /// Whether the player could look through the doorway with the number `portal`.
+    pub fn contains(&self, portal: u32) -> bool {
+        self.0.contains(&portal)
     }
 }
 

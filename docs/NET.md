@@ -857,6 +857,15 @@ are close to the character.
   their sounds. Only the view has these snapshots. The snapshots of the sim, of a save and
   of the network never have them.
 - Whoever is in the snapshots of both cells for a tick is drawn once, by the shown cell.
+- The snapshots of the host can still have the own character in the cell before for up to 0.4
+  seconds after a step. The own character is always drawn as somebody of the shown cell
+  (`People::came_through`), so the opening does not cut it.
+- `bring` takes the people that it added out again before it adds those of the next frame. So a
+  frame without a new snapshot, for example while the client joins again, has nobody twice.
+- A doorway can have a shut door in the picture although the way through it is open. This is so while
+  the scene behind it is loading. `DrawnOpen` has the doorways that are open in the picture. `bring`
+  treats all others as shut. Nobody behind them can be chosen as a target, and their sounds are
+  quieter and duller.
 - Object numbers: an object has another number in each cell. A person from another cell gets
   a number that is at least 64 above those of the shown cell, and keeps it as long as
   possible, because a view finds the models of a body by this number.

@@ -22,7 +22,6 @@ use sim::{Level, Snapshot};
 use crate::active_scenes::{ActiveScenes, CellRenderState, CellSceneEntry, RenderCell};
 use crate::behind::People;
 use crate::doorways::SeenDoorway;
-use crate::sim_host::OwnSeat;
 
 /// The character's drawn place can be this far through a doorway, in metres, while the cell on the
 /// other side is the one that is shown. The character is drawn between two ticks.
@@ -97,7 +96,6 @@ impl BehindDoorway {
 /// Finds out whom the player sees, also through a doorway.
 #[derive(SystemParam)]
 pub struct Sights<'w> {
-    seat: Option<Res<'w, OwnSeat>>,
     people: Option<Res<'w, People>>,
     walls: Option<Res<'w, WallsBehind>>,
 }
@@ -105,7 +103,7 @@ pub struct Sights<'w> {
 impl Sights<'_> {
     /// The portal behind which `who` is, when that is another cell.
     pub fn portal_of(&self, who: sim::SimId) -> Option<u32> {
-        self.people.as_ref()?.0.get(&who).copied()
+        self.people.as_ref()?.behind.get(&who).copied()
     }
 
     /// For a character of the shown cell whose head is at `head` (metres).
@@ -115,16 +113,15 @@ impl Sights<'_> {
         (level, doors): (&'a Level, Option<&'a [u8]>),
         head: [f32; 3],
     ) -> Seeing<'a> {
-        let people = self.people.iter().flat_map(|people| &people.0);
+        let people = self.people.iter().flat_map(|people| &people.behind);
         let numbered = |(id, portal): (&sim::SimId, &u32)| {
             Some((sim::target::number(snapshot.get(*id)?)?, *portal))
         };
-        let me = (self.seat.as_ref()).and_then(|seat| snapshot.body(seat.0));
         Seeing {
             level,
             doors,
             walls: self.walls.as_deref(),
-            came_through: me.and_then(|me| self.portal_of(me.id)),
+            came_through: (self.people.as_ref()).and_then(|people| people.came_through),
             people: people.filter_map(numbered).collect(),
             head: Vec3::from_array(head),
         }

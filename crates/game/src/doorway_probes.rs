@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use collision::UNIT;
 use fmt_odyssey::dlg::Dlg;
 use fmt_odyssey::gff::GffStruct;
+use level_data::area::Sun;
 use net::session::cells_msg::CellPlace;
 use net::session::client::CellPicture;
 use net::session::{ClientEvent, InstallRequest};
@@ -42,9 +43,12 @@ use crate::doorway_walls::{Sights, WallsBehind};
 use crate::doorways::{Behind, GoesWith, SeenDoorway, SeenDoorways, Step, affine};
 use crate::left_scenes::ForNow;
 use crate::lifecycle_view::doors_of_a_check;
+use crate::lights::GpuLight;
 use crate::net_cells::NetCells;
 use crate::play_view::stop_short_through;
-use crate::scene::{ControlledAt, ControlledRoom, SceneModel, find_controlled};
+use crate::scene::{
+    ControlledAt, ControlledRoom, SceneLights, SceneModel, find_controlled, game_to_bevy,
+};
 use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 use crate::stream_loader::StreamPriority;
 use crate::viewer::{DoorView, LoadedScene, Placed};
@@ -310,6 +314,13 @@ impl Walk {
             .collect();
         self.presented = PresentedSnapshot(picture(shown), vec![Arc::clone(&now[&shown])]);
         self.doors = doors;
+        self.bring();
+        self.last = now;
+        Ok(())
+    }
+
+    /// Puts the people behind the doorways into the snapshots that are there.
+    fn bring(&mut self) {
         let (open, shut) = match self.is_shut {
             true => (&[][..], &self.doors[..]),
             false => (&self.doors[..], &[][..]),
@@ -333,8 +344,6 @@ impl Walk {
         if step.is_some() {
             self.swap.step = step;
         }
-        self.last = now;
-        Ok(())
     }
 
     fn drawn(&self) -> &Snapshot {
@@ -395,10 +404,13 @@ impl Most {
 
 /// The player walks into the station and back. Everybody is drawn once in each frame, and nobody
 /// jumps. Those in the other cell have the mark of the doorway, and those in the shown cell have
-/// none.
-fn everybody_once() -> Result<String, String> {
+/// none. The player's own character never has it, also when the snapshots of the host are `late`
+/// ticks older than the player's own steps and have the character still in the cell before.
+fn everybody_once(late: usize) -> Result<String, String> {
     let mut walk = Walk::new()?;
+    walk.late = late;
     let (mut most, mut crossings) = (Most::default(), 0);
+    let mut comes = 0;
     let mut last: Option<(CellId, [f32; 2])> = None;
     let mut numbers: BTreeMap<(CellId, SimId), Vec<u32>> = BTreeMap::new();
     let mut wrong = Vec::new();
@@ -428,10 +440,11 @@ fn everybody_once() -> Result<String, String> {
             } else {
                 COMPANION_ID
             };
-            let marked: Vec<SimId> = walk.people.0.keys().copied().collect();
+            let marked: Vec<SimId> = walk.people.behind.keys().copied().collect();
+            comes += usize::from(walk.people.came_through.is_some());
             // Creatures of the game wander through the levels of this check too.
             let own = walk.last.get(&shown).ok_or("no snapshot")?;
-            let is_own = |who: &SimId| own.get(*who).is_some();
+            let is_own = |who: &SimId| *who == walk.me || own.get(*who).is_some();
             if !marked.contains(&there) || marked.iter().any(is_own) {
                 wrong.push(format!("in {shown:?} the mark is on {marked:?}"));
             }
@@ -462,12 +475,42 @@ fn everybody_once() -> Result<String, String> {
     }
     wrong.truncate(4);
     let is_kept = numbers.values().all(|numbers| numbers.len() == 1);
+    let is_late = (comes > 0) == (late > 0);
     check(
-        wrong.is_empty() && is_kept && crossings == 3 && most.at_crossing < TICK_M,
+        wrong.is_empty() && is_kept && is_late && crossings == 3 && most.at_crossing < TICK_M,
         format!(
-            "{crossings} crossings. A distance between two people changes by at most {:.1} mm in the tick of a crossing and by {:.1} mm in another one. Everybody keeps one number in each cell: {is_kept}. {wrong:?}",
+            "{crossings} crossings, and in {comes} frames the host still has the player in the cell before. A distance between two people changes by at most {:.1} mm in the tick of a crossing and by {:.1} mm in another one. Everybody keeps one number in each cell: {is_kept}. {wrong:?}",
             most.at_crossing * 1_000.0,
             most.elsewhere * 1_000.0
+        ),
+    )
+}
+
+/// While the client joins the host again, it brings no new snapshots. Those of the last frame have the
+/// people behind the doorway already. These people stay behind it, and nothing is added a second
+/// time. When the doorway goes away meanwhile, they go too.
+fn people_while_joining_again() -> Result<String, String> {
+    let mut walk = Walk::new()?;
+    walk.frame()?;
+    let drawn = |walk: &Walk| {
+        let PresentedSnapshot(presented, fresh) = &walk.presented;
+        let both = [presented.previous_shared(), presented.current_shared()];
+        both.into_iter().chain(fresh).cloned().collect::<Vec<_>>()
+    };
+    let is_same = |one: &[Arc<Snapshot>], other: &[Arc<Snapshot>]| {
+        one.len() == other.len() && (one.iter().zip(other)).all(|(a, b)| Arc::ptr_eq(a, b))
+    };
+    let (before, people) = (drawn(&walk), walk.people.clone());
+    walk.bring();
+    walk.bring();
+    let stays = is_same(&before, &drawn(&walk)) && walk.people == people;
+    walk.doors.clear();
+    walk.bring();
+    let is_gone = walk.drawn().get(GUARD_ID).is_none() && walk.people == People::default();
+    check(
+        stays && people.behind.contains_key(&GUARD_ID) && is_gone,
+        format!(
+            "without new snapshots the picture stays the same: {stays}. Without the doorway the guard is gone: {is_gone}"
         ),
     )
 }
@@ -519,7 +562,7 @@ fn nothing_without_a_doorway() -> Result<String, String> {
         (walk.frame()?, walk.frame()?);
         let own = Arc::clone(&walk.last[&ABOARD]);
         let is_same = Arc::ptr_eq(walk.presented.0.current_shared(), &own);
-        let is_empty = walk.people.0.is_empty() && walk.walls.is_empty();
+        let is_empty = walk.people == People::default() && walk.walls.is_empty();
         let mut spent = 0.0;
         for _ in 0..FRAMES {
             let doors = match is_alone {
@@ -637,7 +680,7 @@ fn chosen(walk: &Walk) -> Result<(bool, bool), String> {
     let facing = along.truncate().normalize().to_array();
     let mut world = World::new();
     world.insert_resource(OwnSeat(Seat(0)));
-    world.insert_resource(People(walk.people.0.clone()));
+    world.insert_resource(walk.people.clone());
     world.insert_resource(walk.walls.clone());
     let level = level.clone();
     let drawn = Arc::clone(walk.presented.0.current_shared());
@@ -798,7 +841,7 @@ fn marks() -> Result<String, String> {
     let hand = world.spawn(ChildOf(body)).id();
     let blade = world.spawn((GoesWith(hand), ChildOf(root))).id();
     world.insert_resource(BodyRoots([(GUARD_ID, body)].into()));
-    world.insert_resource(People(walk.people.0.clone()));
+    world.insert_resource(walk.people.clone());
     world.insert_resource(walls);
     world.insert_resource(walk.swap);
     let system = world.register_system(mark);
@@ -1054,12 +1097,59 @@ fn sky_of_the_other_ship() -> Result<String, String> {
     )
 }
 
+/// The scene of a docked ship comes with the star as it was when the scene was made. The two ships do
+/// not look the same way, so the star has to be turned for the ship that the player steps into. It
+/// is turned again when the lights of that scene are put in later than the scene.
+fn star_after_a_step() -> Result<String, String> {
+    let star = |at: [f32; 3]| Sun {
+        at,
+        colour: [1.0; 3],
+        multiplier: 1.0,
+        radius: 1.0e9,
+    };
+    let made = || SceneLights {
+        all: vec![GpuLight {
+            position_radius: Vec4::new(0.0, 1.0e7, 0.0, 1.0e9),
+            color_multiplier: Vec4::ONE,
+            ..GpuLight::default()
+        }],
+        rooms: vec![None],
+        active: None,
+    };
+    let mut world = World::new();
+    let mut frame = |new: Option<SceneLights>| -> Result<Vec3, String> {
+        if let Some(new) = new {
+            world.insert_resource(new);
+        }
+        let shine = move |lights: ResMut<SceneLights>| {
+            crate::space_view::shine(lights, &star([1.0e7, 0.0, 0.0]));
+        };
+        (world.run_system_once(shine)).map_err(|error| error.to_string())?;
+        let at = world.resource::<SceneLights>().all[0].position_radius;
+        Ok(at.truncate().normalize())
+    };
+    let ways = [frame(Some(made()))?, frame(None)?, frame(Some(made()))?];
+    let right = game_to_bevy() * Vec3::X;
+    check(
+        ways.iter().all(|way| way.dot(right) > 0.999),
+        format!("the star is along {ways:?}, and it has to be along {right:?}"),
+    )
+}
+
 /// The probe group `people behind doorways`.
 pub fn probes() -> Checks {
     vec![
         (
             "everybody behind a doorway is drawn once and does not jump",
-            everybody_once(),
+            everybody_once(0),
+        ),
+        (
+            "the same with a slow connection to the host",
+            everybody_once(50),
+        ),
+        (
+            "people behind a doorway while the client joins again",
+            people_while_joining_again(),
         ),
         ("a step through a doorway is no cut", step_or_cut()),
         (
@@ -1085,6 +1175,10 @@ pub fn probes() -> Checks {
         (
             "the sky stays when the player steps into another ship",
             sky_of_the_other_ship(),
+        ),
+        (
+            "the star stays when the player steps into another ship",
+            star_after_a_step(),
         ),
         ("somebody talks behind a doorway", talk_behind_a_doorway()),
         (

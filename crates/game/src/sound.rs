@@ -1040,7 +1040,7 @@ fn mix(
         }
         mixing.generation = swap.generation;
     }
-    let behind = |who: u32| (behind.as_ref()?.0).get(&SimId(who)).copied();
+    let behind = |who: u32| (behind.as_ref()?.behind).get(&SimId(who)).copied();
     let current = presented.as_ref().map(|presented| presented.0.current());
     let stands = stands.0.as_ref();
     let camera = cameras.iter().next();

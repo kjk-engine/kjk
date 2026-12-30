@@ -1953,7 +1953,8 @@ fn footsteps(
         // The level's collision is in metres.
         let at = origin * UNIT;
         let under = at - Vec3::Z * FLOOR * UNIT;
-        let elsewhere = behind.and_then(|(people, walls)| Some((people.0.get(&entity.id)?, walls)));
+        let elsewhere =
+            behind.and_then(|(people, walls)| Some((people.behind.get(&entity.id)?, walls)));
         let (level, [at, under]) = match elsewhere {
             None => (level, [at, under].map(|at| at.to_array())),
             Some((portal, walls)) => match walls.get(*portal) {
