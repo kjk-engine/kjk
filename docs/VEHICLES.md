@@ -121,7 +121,8 @@ reaches the vehicles that are up to 7 m away from its middle. The workshop takes
 share of its price, and for less when the part is damaged. The rule `vehicles.workshop.trade_in` sets
 this share. A part that does not fit is shown with the reason. A place that must have
 a part cannot be emptied. Only a player who commands the vehicle can change its parts. A passenger or
-a gunner sees the parts and cannot buy or sell one. For a crafted part the page
+a gunner sees the parts and cannot buy or sell one. The same is so for a player who controls the
+vehicle from a distance. For a crafted part the page
 says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
 page says which numbers such a part can change and how far each change can go.
 

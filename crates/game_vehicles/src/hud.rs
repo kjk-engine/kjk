@@ -980,8 +980,8 @@ fn rules_of(book: Option<&ActiveRules>) -> PartRules {
     book.map_or_else(PartRules::default, |book| sim::part_rules(&book.0))
 }
 
-/// What the pilot reads about the squad that the own ship leads: how many ships are in
-/// it, what they do, and the keys for the orders. `name` tells the name of a craft.
+/// What somebody who can give orders reads about the squad that the own ship leads: how many ships
+/// are in it, what they do, and the keys for the orders. `name` tells the name of a craft.
 fn wing_line(
     snapshot: &Snapshot,
     own: SimId,
@@ -1267,7 +1267,7 @@ pub fn speed(
                 let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
                 Some(name_of(vehicle, swap.resolver.as_deref()))
             };
-            let wing = (seated.steers)
+            let wing = (seated.commands)
                 .then(|| wing_line(snapshot, seated.vehicle, &prompts, name))
                 .flatten();
             if let Some(line) = wing {

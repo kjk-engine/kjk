@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use bevy::math::{DVec3, Vec3};
-use bevy::prelude::World;
+use bevy::prelude::{Time, World};
 use net::session::client::CellPicture;
 use sim::action::TravelOrder;
 use sim::probe::{Checks, check};
@@ -20,9 +20,10 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
-    Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, SeatLook, Seated, Travel, VehicleCamera,
-    VehicleUse, angles_of, between, chase, look_view_angles, looking, nearby, next_aim,
-    seat_camera, seated, side_turn, steer, stopped_by_hulls, turn_rates, turned_on_way,
+    Key, LEAVE_HELD_S, Look, Outgoing, Place, Quat, SeatCamera, SeatLook, Seated, Travel,
+    VehicleCamera, VehicleUse, WING_KEYS, angles_of, between, chase, look_view_angles, looking,
+    nearby, next_aim, seat_camera, seated, side_turn, steer, stopped_by_hulls, turn_rates,
+    turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -725,6 +726,60 @@ fn in_the_seat(
         true,
     ));
     world
+}
+
+/// A companion flies a ship, and the player is the copilot. The simulation lets the copilot give
+/// orders to the squad. The key for such an order gives one, and the screen lets the player give
+/// one too. It also lets the copilot change the parts of the ship.
+///
+/// A character who steers a droid from a distance gives orders to the droid. A workshop changes
+/// parts only for somebody inside of the vehicle, so the screen offers none of that here.
+fn commanders() -> Result<String, String> {
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let mut now = drive.snapshot()?;
+    let own = drive.vehicle();
+    let craft = now.crafts.iter_mut().find(|(id, _)| *id == own);
+    let seats = craft.and_then(|(_, craft)| craft.seats.as_mut());
+    let seats = &mut seats.ok_or("the ship has no seats")?.0;
+    let (pilot, copilot) = (seats[0].occupant, seats[1].occupant);
+    (seats[0].occupant, seats[1].occupant) = (copilot, pilot);
+    let used = seated(&now, drive.catalog(), drive.player());
+    let used = used.ok_or("the player sits in no vehicle")?;
+
+    let mut world = in_the_seat(drive.level(), (now.clone(), used), &[WING_KEYS[0].0]);
+    world.init_resource::<Outgoing>();
+    world.init_resource::<Time>();
+    (world.run_system_cached(super::take_keys)).map_err(|error| error.to_string())?;
+    let asked = std::mem::take(&mut world.resource_mut::<Outgoing>().0);
+
+    let shows = |(snapshot, level): (&sim::Snapshot, &sim::Level), used: &Seated| {
+        let around = crate::vehicle_screen::Around {
+            snapshot,
+            others: &[],
+            level,
+            resolver: None,
+            trade_in: 0.5,
+            stands_m_s: 0.5,
+        };
+        let screen = crate::vehicle_screen::view(&around, sim::Seat(0), used);
+        screen.map(|screen| (screen.leads, screen.commands))
+    };
+    let copilot = shows((&now, drive.level()), &used).ok_or("nothing to show")?;
+    let mut droid = vehicle_probes::emplacements::steers(10.0)?;
+    let far = droid.snapshot()?;
+    let held = seated(&far, droid.catalog(), droid.player());
+    let held = held.ok_or("the player does not steer the droid")?;
+    let (_, changes_parts) = shows((&far, droid.level()), &held).ok_or("nothing to show")?;
+    check(
+        !used.steers
+            && asked == [Action::OrderWing(WING_KEYS[0].1)]
+            && copilot == (true, true)
+            && !changes_parts,
+        format!(
+            "the copilot steers: {}. The key for an order asks for {asked:?}. The screen lets the copilot give orders to the squad and change parts: {copilot:?}. It lets somebody change the parts of a droid from a distance: {changes_parts}",
+            used.steers
+        ),
+    )
 }
 
 /// The key of the screen for a vehicle closes it. While another screen or the console is open above
@@ -1500,6 +1555,10 @@ pub fn probes() -> Checks {
         ),
         ("the key that refuses a duel opens no screen", refusal()),
         ("the key closes the screen only when it is on top", closes()),
+        (
+            "everybody who commands a ship gives orders to its squad",
+            commanders(),
+        ),
         ("the words of mods keep their letters", words_of_mods()),
         ("the pilot can jump to generated systems", generated_goals()),
         (

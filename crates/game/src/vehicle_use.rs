@@ -43,7 +43,8 @@
 //! The missiles of a seat fly to the middle of the ship that they are locked on. [`AIM_KEY`]
 //! picks a part of that ship for them, and each further press the next part.
 //!
-//! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`]. The keys
+//! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`], and so does
+//! somebody else who can give orders to the ship ([`Seated::commands`]). The keys
 //! of [`HELM_KEYS`] order the ship itself to fly on, or to keep a side to another ship.
 //! While it does so the mouse only turns the view. The ship is steered by hand again as
 //! soon as the player presses a key that moves it.
@@ -176,7 +177,7 @@ pub const POWER_KEYS: [Key; 4] = [Key::Bar7, Key::Bar8, Key::Bar9, Key::Bar10];
 /// The place of the first of [`POWER_KEYS`] in [`SEATS`].
 const FIRST_POWER_KEY: usize = SEATS.len() - POWER_KEYS.len();
 
-/// The keys with which a pilot gives an order to the own squad, and each order.
+/// The keys that give an order to the own squad, and each order.
 pub const WING_KEYS: [(Key, WingOrder); 4] = [
     (Key::Form, WingOrder::Attack),
     (Key::SwitchWeapons, WingOrder::Free),
@@ -250,7 +251,8 @@ pub struct Seated {
     pub seat: u8,
     /// Whether the player steers the vehicle from this seat now.
     pub steers: bool,
-    /// Whether the player can give an order to the ship from this seat ([`HELM_KEYS`]).
+    /// Whether the player can give an order to the ship from this seat ([`HELM_KEYS`]), and to
+    /// the ships of its squad ([`WING_KEYS`]).
     pub commands: bool,
     /// The order that the ship carries out by itself.
     pub helm: Option<Helm>,
@@ -1086,7 +1088,7 @@ pub(crate) fn take_keys(
     let gear = actions.held(Key::Block) || by_script(Key::Block);
     let ejects = actions.held(EJECT_KEY) || by_script(EJECT_KEY);
     let picked = (SEATS.iter()).position(|key| actions.pressed(*key));
-    let told = (WING_KEYS.into_iter()).find(|(key, _)| now.steers && actions.pressed(*key));
+    let told = (WING_KEYS.into_iter()).find(|(key, _)| now.commands && actions.pressed(*key));
     let aims = actions.pressed(AIM_KEY);
     let ordered = (HELM_KEYS.iter())
         .position(|key| now.commands && actions.pressed(*key))

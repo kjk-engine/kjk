@@ -139,7 +139,7 @@ pub fn view(around: &Around<'_>, seat: Seat, seated: &Seated) -> Option<VehicleV
         seats: seats(around, vehicle, craft),
         companions: companions(around, vehicle, craft, seat),
         squad: squad(around, seated.vehicle),
-        leads: seated.steers,
+        leads: seated.commands,
         places: (vehicle.hardpoints.iter())
             .filter(|place| {
                 let mut systems = craft.systems.iter();
@@ -149,7 +149,9 @@ pub fn view(around: &Around<'_>, seat: Seat, seated: &Seated) -> Option<VehicleV
             .collect(),
         credits: around.snapshot.goods.credits(seat),
         workshop,
-        commands: (vehicle.seats.get(usize::from(seated.seat))).is_some_and(|seat| seat.commands()),
+        // The simulation changes no parts for somebody who controls the vehicle from a distance.
+        commands: (vehicle.seats.get(usize::from(seated.seat)))
+            .is_some_and(|seat| seat.commands() && !seat.is_remote()),
         power: (craft.systems.as_ref()).map_or_else(Vec::new, |systems| {
             let parts = around.catalog().part_names(vehicle, systems);
             power(around, vehicle, &parts, "use")
