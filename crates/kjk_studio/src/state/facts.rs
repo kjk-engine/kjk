@@ -238,7 +238,7 @@ pub(crate) fn publish(state: Res<EditorState>, mut facts: ResMut<DumpFacts>) {
 }
 
 /// Everything a dump says of the editor (its `editor` fact), which the
-/// agent link writes too (`level`): the project, every object, the
+/// command `level` writes too: the project, every object, the
 /// selection, the props and boxes, the lighting, the navigation mesh, the
 /// scripts and conversations, the messages and the project's problems.
 pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
@@ -264,24 +264,22 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
     // The project's own quests, each with its entries.
     let project_quests: Vec<serde_json::Value> = {
         let jrl = journal(state);
-        studio_core::journal::own_quests(&jrl).map_or_else(Vec::new, |own| {
-            studio_core::journal::tags(&own)
-                .iter()
-                .filter_map(|tag| studio_core::journal::quest(&own, tag))
-                .map(|(tag, name, entries)| {
-                    let entries: Vec<serde_json::Value> = (entries.iter())
-                        .map(|(number, text, closes)| {
-                            serde_json::json!({
-                                "number": number,
-                                "text": text,
-                                "closes_the_quest": closes,
-                            })
+        (studio_core::journal::tags(&jrl).iter())
+            .filter(|tag| own_quest(state, tag))
+            .filter_map(|tag| shown_quest(state, &jrl, tag))
+            .map(|(tag, name, entries)| {
+                let entries: Vec<serde_json::Value> = (entries.iter())
+                    .map(|(number, text, closes)| {
+                        serde_json::json!({
+                            "number": number,
+                            "text": text,
+                            "closes_the_quest": closes,
                         })
-                        .collect();
-                    serde_json::json!({"tag": tag, "name": name, "entries": entries})
-                })
-                .collect()
-        })
+                    })
+                    .collect();
+                serde_json::json!({"tag": tag, "name": name, "entries": entries})
+            })
+            .collect()
     };
     serde_json::json!({
             "project": project.name,
@@ -340,6 +338,19 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                     }),
                 }).collect::<Vec<_>>(),
             })),
+            "echo": {
+                "overlay": state.show_echo,
+                "rooms": state.room_echoes.iter().map(|(room, kind)| serde_json::json!({
+                    "room": room,
+                    "kind": kind,
+                    "name": kjk_game::sound::room::name(*kind),
+                })).collect::<Vec<_>>(),
+            },
+            "listener": crate::hearing::facts(state),
+            "carry": {
+                "overlay": state.show_carry,
+                "faces": state.hearing.carried,
+            },
             "prop_models": state.prop_models.iter().map(|(path, read)| match read {
                 Ok(model) => serde_json::json!({
                     "model": path,
@@ -365,7 +376,7 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                 "frame_worst_ms": (state.timings.frame_worst_ms * 10.0).round() / 10.0,
                 "redraw_ms": state.timings.redraw_ms.round(),
             },
-            "problems": project.problems().into_iter().map(|p| p.message).collect::<Vec<_>>(),
+            "problems": crate::problems::texts(state),
             "conversations": project.conversations.keys().collect::<Vec<_>>(),
             "project_items": project.templates.iter()
                 .filter(|(_, made)| made.restype == ResType::UTI)
@@ -382,7 +393,7 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                 .collect::<Vec<_>>(),
             "project_journal": project.templates.contains_key(studio_core::journal::NAME),
             "project_quests": project_quests,
-            "project_scripts": state.project_scripts,
+            "project_scripts": state.own_scripts(),
             "script_errors": state.script_errors,
             "nav_links": project.area_file.links.iter().map(|link| serde_json::json!({
                 "kind": format!("{:?}", link.kind),
@@ -432,7 +443,7 @@ pub(crate) fn listen_area(state: &mut EditorState, label: &str) -> Result<(), St
             studio_core::settings::property(git, volume).min(127) as u8,
         ),
     };
-    listen(state, label.to_string(), shown, &heard)
+    listen(state, label.to_string(), shown, (&heard, None))
 }
 
 /// What the editor calls the sound object template `resref` while it plays
@@ -459,24 +470,28 @@ pub(crate) fn listen_template(state: &mut EditorState, resref: &str) -> Result<(
         Some(module) => format!("The sound {resref} of the level {module}"),
         None => format!("The sound {resref}"),
     };
-    listen(
-        state,
-        listen_key(resref),
-        &shown,
-        &kjk_game::ambience::Hear::Object(emitter),
-    )
+    // The selected object is heard in its room.
+    let stands = match state.editor.selected {
+        Some(Target::Object(Kind::Sound, index)) => (state.editor.entry(Kind::Sound, index))
+            .filter(|entry| entry.template.eq_ignore_ascii_case(resref))
+            .map(|entry| (index, entry.position)),
+        _ => None,
+    };
+    let heard = kjk_game::ambience::Hear::Object(emitter);
+    listen(state, listen_key(resref), &shown, (&heard, stands))
 }
 
 pub(super) fn listen(
     state: &mut EditorState,
     what: String,
     shown: &str,
-    heard: &kjk_game::ambience::Hear,
+    heard: (&kjk_game::ambience::Hear, Option<(usize, [f32; 3])>),
 ) -> Result<(), String> {
     let not_read = state
         .listening
         .play((what, shown), heard, &state.setup.resolver)
         .map_err(|why| format!("{shown} {why}"))?;
+    state.hearing.here = false;
     let files = state.listening.file().unwrap_or("").to_string();
     state.say(format!("Playing {}: {files}", shown.to_lowercase()));
     if !not_read.is_empty() {
@@ -530,7 +545,8 @@ pub(super) fn listen_command(state: &mut EditorState, words: &[&str]) -> Result<
                 }
                 _ => "Nothing is playing".to_string(),
             };
-            state.say(said);
+            state.say(said.clone());
+            state.answer = Some(said);
             Ok(())
         }
         _ => Err(

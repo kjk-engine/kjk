@@ -3,7 +3,7 @@
 //! count what is left behind (`cycle`).
 
 use session::Request;
-use sim::{Announcement, Level, SimWorld};
+use sim::{Announcement, Level, SimWorld, Snapshot, SnapshotHash};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
@@ -148,7 +148,7 @@ pub fn plan_verb(
         player.map_or(0.0, |p| p.view[1])
     );
     outln!(
-        "  announcement ({} bytes, KJKA v2): {} {} at {:?}, tick {}, {} seats; module {}, collision {}, animations {}; after {}",
+        "  announcement ({} bytes, KJKA v2): {} {} at {:?}, tick {}, {} seats; module {}, collision {}, animations {}; after {}, {} once the party entered",
         bytes.len(),
         announcement.game,
         announcement.module,
@@ -158,7 +158,8 @@ pub fn plan_verb(
         &hex(&announcement.digests.module)[..16],
         &announcement.digests.collision[..16.min(announcement.digests.collision.len())],
         &hex(&announcement.digests.anims)[..16],
-        announcement.after.short()
+        announcement.after.short(),
+        after.hash().short()
     );
 
     // A client installs it from the announcement alone.
@@ -181,12 +182,8 @@ pub fn plan_verb(
                 .plan
                 .commit(&mut world)
                 .map_err(|error| error.to_string())
-                .and_then(|_| {
-                    let after = world.snapshot();
-                    decoded
-                        .check_after(&after)
-                        .map(|()| after.hash())
-                        .map_err(|mismatch| mismatch.to_string())
+                .and_then(|installed| {
+                    same_state((&decoded, &after), (&installed, &world.snapshot()))
                 });
             (check.map_err(|mismatch| mismatch.to_string()), after)
         }
@@ -269,6 +266,24 @@ pub fn plan_verb(
         outln!("lifecycle plan: FAILED");
         ExitCode::FAILURE
     }
+}
+
+/// Whether a client made the host's state of an install: the one announced,
+/// and the one once the party entered the module, which both go on from.
+/// Returns the hash of the second.
+fn same_state(
+    host: (&Announcement, &Snapshot),
+    here: (&Announcement, &Snapshot),
+) -> Result<SnapshotHash, String> {
+    let hashes = |(made, entered): (&Announcement, &Snapshot)| [made.after, entered.hash()];
+    let (host, here) = (hashes(host), hashes(here));
+    for (index, when) in ["as installed", "once the party entered"].iter().enumerate() {
+        if host[index] != here[index] {
+            let (host, here) = (host[index].short(), here[index].short());
+            return Err(format!("{when}: host {host}, here {here}"));
+        }
+    }
+    Ok(host[1])
 }
 
 /// What `cycle` saw after one install.

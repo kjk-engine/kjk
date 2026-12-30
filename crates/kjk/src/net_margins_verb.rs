@@ -176,6 +176,8 @@ impl Condition {
             margins,
             rewinds: probes::Rewinds::default(),
             kill_threads_at_us: None,
+            own_first: false,
+            filtered: false,
         }
     }
 }

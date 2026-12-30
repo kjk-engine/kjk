@@ -176,3 +176,122 @@ pub fn orbit_probes() -> Checks {
         ),
     ]
 }
+
+/// What one frame of the mouse and the keys did.
+struct Steered {
+    /// Degrees the view turns, which aims the turret (`Read::turn`).
+    turn: Option<Vec2>,
+    /// [Right] still reads as held, and was not made into [Forward].
+    right: bool,
+    /// Degrees the camera turned around the character.
+    camera: f32,
+}
+
+/// Runs the real `steer` and `PlayerInput::read` for one frame in a window
+/// that has the mouse. Always Face Forward is off, the weapons are away and
+/// the mouse moves to the right.
+///
+/// `minigame` puts the player in one. `right` is [Right] held. `steered`
+/// false leaves out `steer` and keeps the orbit of a character standing
+/// still, as it was on the frame before the minigame began.
+fn steered(minigame: bool, right: bool, steered: bool) -> Result<Steered, String> {
+    use crate::sim_host::{Look, PlayerInput, PresentedSnapshot};
+    use bevy::input::mouse::AccumulatedMouseMotion;
+    use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+
+    fn read(input: PlayerInput, presented: Res<PresentedSnapshot>) -> crate::sim_host::Read {
+        let ahead = Look {
+            pitch: 0.0,
+            yaw: 0.0,
+        };
+        input.read(presented.0.current(), sim::Seat(0), ahead)
+    }
+
+    let mut snapshot = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    snapshot.minigame = minigame.then(sim::minigame::Course::default);
+    let mut world = Scene::new().world;
+    world.insert_resource(PresentedSnapshot(sim::Presented::new(snapshot), Vec::new()));
+    world.insert_resource(crate::scene::Headless(false));
+    world.insert_resource(AccumulatedMouseMotion {
+        delta: Vec2::new(100.0, 0.0),
+    });
+    world.spawn((
+        PrimaryWindow,
+        CursorOptions {
+            grab_mode: CursorGrabMode::Locked,
+            ..default()
+        },
+    ));
+    let mut actions = Actions::default();
+    actions.set_held(Action::Right, right);
+    world.insert_resource(actions);
+    world.insert_resource(Orbit {
+        free: true,
+        may_stand: true,
+        standing: !steered,
+        ..default()
+    });
+    let failed = |error| format!("a system did not run: {error}");
+    if steered {
+        world.run_system_once(steer).map_err(failed)?;
+    }
+    let read = world.run_system_once(read).map_err(failed)?;
+    Ok(Steered {
+        turn: read.turn,
+        right: read
+            .actions
+            .is_some_and(|actions| actions.held(Action::Right)),
+        camera: world.resource::<Orbit>().yaw,
+    })
+}
+
+/// Checks one `steered` frame. In a minigame the mouse must turn the view
+/// and not the camera, and [Right] must reach the game when it is `right`.
+fn minigame_frame(right: bool, steer: bool) -> Result<String, String> {
+    let frame = steered(true, right, steer)?;
+    check(
+        frame.turn.is_some_and(|turn| turn.x > 0.0) && frame.camera == 0.0 && frame.right == right,
+        format!(
+            "the mouse turned the view {:?} and the camera {:.1} degrees, and [Right] reads as held: {}",
+            frame.turn, frame.camera, frame.right
+        ),
+    )
+}
+
+/// The same mouse outside a minigame turns the camera around the standing
+/// character, and the character's view stays.
+fn standing_frame() -> Result<String, String> {
+    let frame = steered(false, false, true)?;
+    check(
+        frame.turn.is_none() && frame.camera != 0.0,
+        format!(
+            "the mouse turned the view {:?} and the camera {:.1} degrees",
+            frame.turn, frame.camera
+        ),
+    )
+}
+
+/// The mouse and the keys in a turret game or a swoop race with Always Face
+/// Forward off.
+pub fn minigame_probes() -> Checks {
+    vec![
+        (
+            "the mouse aims the turret with no key held",
+            minigame_frame(false, true),
+        ),
+        (
+            "the mouse and a movement key both reach the minigame",
+            minigame_frame(true, true),
+        ),
+        (
+            "a camera left turning around the character does not take the mouse",
+            minigame_frame(false, false),
+        ),
+        (
+            "outside a minigame the mouse turns the camera around the character",
+            standing_frame(),
+        ),
+    ]
+}

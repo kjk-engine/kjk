@@ -31,8 +31,8 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderDefVal};
 use bevy::time::common_conditions::on_real_timer;
 use shader_lookdev::{Edits, Rewriter};
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::material::SOFT_SWITCHES;
@@ -53,7 +53,11 @@ use main_shader::{NUMBERS_AT, VALUES_LEN};
 fn folder() -> &'static Path {
     match std::env::var_os("KJK_SHADER_DIR").and(kjk_game::shader_checks::shader_dir()) {
         Some(dir) => dir,
-        None => Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+        None => {
+            static OWN: LazyLock<PathBuf> =
+                LazyLock::new(|| ui::catalogue::root().join("crates/game_render/src"));
+            &OWN
+        }
     }
 }
 

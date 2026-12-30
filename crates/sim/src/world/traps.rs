@@ -80,10 +80,7 @@ use crate::traps::Outcome;
 /// How far a skill's user may move from where it began (metres) before
 /// the use breaks off.
 #[cfg(feature = "probes")]
-const STAY_M: f32 = rules::interaction::skill_uses::STAY_M;
-
-#[cfg(feature = "probes")]
-pub(crate) mod probes;
+pub const STAY_M: f32 = rules::interaction::skill_uses::STAY_M;
 
 /// Whether `thing` is a trap that still springs: one with a trap's facts,
 /// not disabled.
@@ -275,7 +272,7 @@ pub(crate) fn spring(
     if let Some(script) = script {
         let mut pending = Pending::new(&script, trap.id);
         pending.entering = Some(creature.id);
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
     explode(view, out, trap);
     if character.party {
@@ -374,7 +371,7 @@ pub(crate) fn shot(view: &View, state: &mut State, out: &mut Out, shot: &[crate:
         };
         let row = (facts.trap.as_ref()).and_then(|found| traps.get(usize::from(found.row)));
         if let Some(row) = row {
-            state.pending.push(Pending::new(&row.script, trap.id));
+            state.pending.push_back(Pending::new(&row.script, trap.id));
         }
         explode(view, out, trap);
         gone(out, trap.id);
@@ -831,6 +828,10 @@ fn lay(
     else {
         return;
     };
+    // A mine that could not be numbered is not laid, and its kit is kept.
+    if !out.ids.any_left() {
+        return;
+    }
     let row = state
         .items
         .get(&item)
@@ -891,7 +892,7 @@ fn make_mine(
     )?;
     let mut facts = (*template).clone();
     facts.position = feet;
-    let id = ObjectId(view.next_id + out.made.len() as u32);
+    let id = out.number()?;
     out.made.push(Made {
         id,
         facts: std::sync::Arc::new(facts),
@@ -1031,7 +1032,7 @@ fn mine_door(
     else {
         return false;
     };
-    if state.door_mines.contains_key(&door.id.0) {
+    if state.door_mines.contains_key(&door.id.0) || !out.ids.any_left() {
         return false;
     }
     let ranks = character.worn.skills[skills::DEMOLITIONS];

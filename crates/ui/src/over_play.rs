@@ -84,6 +84,12 @@ pub const HUD_LAYER: &str = "hud";
 /// layout pixels of the HUD.
 const UNDER_BLOCK: i32 = 4;
 
+/// The palette of the conversation screen, with the colours of the active mods.
+fn conversation_palette(frame: &Frame<'_>) -> crate::paint::Palette {
+    let engine = frame.assets.tokens().tsl_engine;
+    dialog::palette(Some(frame.assets.game), frame.brush.palette, engine)
+}
+
 /// `window` (logical pixels) in the display's physical pixels, and the
 /// text size there. The text size is Aspyr's for the window times the
 /// player's text scale (`crate::draw::Sizing::text_size`), read from the
@@ -418,7 +424,7 @@ impl OverPlay {
             && let Some(gui) = self.custom_surface(frame.assets, Surface::Dialog)
         {
             let (_, text_size) = physical_window(frame, window);
-            let palette = dialog::palette(Some(frame.assets.game), frame.brush.palette);
+            let palette = conversation_palette(frame);
             let key = CustomCacheKey {
                 window,
                 scale_factor: frame.scale_factor,
@@ -465,7 +471,7 @@ impl OverPlay {
             fill: true,
             ..DrawList::default()
         };
-        let palette = dialog::palette(Some(frame.assets.game), frame.brush.palette);
+        let palette = conversation_palette(frame);
         let mut painter = frame.painter(source);
         painter.palette = palette;
         placed.draw(view, source, &mut painter, &mut out);

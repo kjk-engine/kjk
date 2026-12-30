@@ -118,6 +118,57 @@ pub const SIM_ALLOWED_RESTYPES: &[ResType] = &[
 /// strict [`SIM_ALLOWED_RESTYPES`] allowlist with zero exceptions.
 pub const COLD_COLLISION_TXI_RESTYPES: &[ResType] = &[ResType::TXI, ResType::TPC];
 
+/// Strict baked-run simulation allowlist (`Seam 10` / `PR 4.0-pre` / `M4-16`):
+/// excludes BOTH `ResType::MDL` AND `ResType::MDX` once `sim-bounds-v1` is warm.
+pub const SIM_BAKED_ALLOWED_RESTYPES: &[ResType] = &[
+    ResType::IFO,
+    ResType::ARE,
+    ResType::GIT,
+    ResType::UTC,
+    ResType::UTD,
+    ResType::UTE,
+    ResType::UTI,
+    ResType::UTM,
+    ResType::UTP,
+    ResType::UTS,
+    ResType::UTT,
+    ResType::UTW,
+    ResType::UTG,
+    ResType::JRL,
+    ResType::FAC,
+    ResType::PTH,
+    ResType::DLG,
+    ResType::GFF,
+    ResType::BIC,
+    ResType::BTI,
+    ResType::BTC,
+    ResType::BTD,
+    ResType::BTE,
+    ResType::BTM,
+    ResType::BTP,
+    ResType::BTS,
+    ResType::BTT,
+    ResType::BTG,
+    ResType::PTM,
+    ResType::PTT,
+    ResType::TWO_DA,
+    ResType::TLK,
+    ResType::NCS,
+    ResType::NSS,
+    ResType::LYT,
+    ResType::VIS,
+    ResType::WOK,
+    ResType::DWK,
+    ResType::PWK,
+    ResType::BWM,
+];
+
+/// Returns `true` iff `restype` is allowed during warm/baked simulation planning
+/// (strictly zero art AND zero `MDL`/`MDX` model reads).
+pub fn is_sim_baked_allowed_restype(restype: ResType) -> bool {
+    SIM_BAKED_ALLOWED_RESTYPES.contains(&restype)
+}
+
 /// Returns `true` iff `restype` is on the explicit [`SIM_ALLOWED_RESTYPES`]
 /// simulation-planning allowlist (default-deny for art and unknown types).
 pub fn is_sim_allowed_restype(restype: ResType) -> bool {
@@ -173,6 +224,19 @@ impl<'a, S: Source + ?Sized> RecordingSource<'a, S> {
         self.reads()
             .into_iter()
             .filter(|r| r.restype.is_some_and(|rt| !is_sim_allowed_restype(rt)))
+            .collect()
+    }
+
+    /// Returns every recorded resource access whose `ResType` is NOT on
+    /// [`SIM_BAKED_ALLOWED_RESTYPES`] (strictly forbidding BOTH `MDL` AND `MDX`
+    /// in addition to all presentation/art types on warm baked runs, `M4-16`).
+    pub fn disallowed_baked_reads(&self) -> Vec<SourceRead> {
+        self.reads()
+            .into_iter()
+            .filter(|r| {
+                r.restype
+                    .is_some_and(|rt| !is_sim_baked_allowed_restype(rt))
+            })
             .collect()
     }
 

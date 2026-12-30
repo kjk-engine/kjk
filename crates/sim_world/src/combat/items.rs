@@ -594,9 +594,10 @@ impl Pack {
     }
 }
 
-/// Applies drained abilities and active stims from `pack` onto `sheet` at `now`.
+/// Applies drained abilities and active stims from `pack` onto `sheet` at `now`
+/// in place.
 #[inline]
-pub fn affected(mut sheet: Sheet, pack: &Pack, now: u64) -> Sheet {
+pub fn apply_affected(sheet: &mut Sheet, pack: &Pack, now: u64) {
     for (score, lost) in sheet.abilities.iter_mut().zip(pack.drained(now)) {
         *score = score.saturating_sub(lost).max(1);
     }
@@ -609,6 +610,12 @@ pub fn affected(mut sheet: Sheet, pack: &Pack, now: u64) -> Sheet {
         Some(Stim::Battle { bonus, .. }) => sheet.attack = sheet.attack.saturating_add(bonus as i8),
         None => {}
     }
+}
+
+/// Applies drained abilities and active stims from `pack` onto `sheet` at `now`.
+#[inline]
+pub fn affected(mut sheet: Sheet, pack: &Pack, now: u64) -> Sheet {
+    apply_affected(&mut sheet, pack, now);
     sheet
 }
 

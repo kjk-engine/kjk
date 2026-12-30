@@ -7,6 +7,8 @@
 //! 2. `SimWorld::advance_only` — pins unmodded tick allocations and verifies
 //!    that mounted `ModComponentTables` (with live rows and zero despawns) add
 //!    zero extra heap allocations per tick via despawn-tracked pruning.
+//!
+//! It also limits the memory of a co-op client with several cells.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -21,6 +23,7 @@ thread_local! {
     static TRACKING: Cell<bool> = const { Cell::new(false) };
     static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
     static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
+    static FREED_BYTES: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: Delegates directly to `std::alloc::System` and only updates thread-local
@@ -40,6 +43,9 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if TRACKING.with(Cell::get) {
+            FREED_BYTES.with(|b| b.set(b.get().saturating_add(layout.size())));
+        }
         unsafe { System.dealloc(ptr, layout) }
     }
 
@@ -71,6 +77,30 @@ fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
     (value, count, bytes)
 }
 
+/// The megabytes that only `value` had.
+fn megabytes_of<T>(value: T) -> f64 {
+    FREED_BYTES.set(0);
+    TRACKING.set(true);
+    drop(value);
+    TRACKING.set(false);
+    FREED_BYTES.get() as f64 / 1e6
+}
+
+/// In the classic form a client has one ring of 128 snapshots. In the cell form
+/// it has one of 64 for each cell. After the switch it must let the classic one
+/// go, or it would need as much again for the rest of the session.
+#[test]
+fn a_client_with_cells_lets_its_classic_snapshots_go() {
+    approved_tests::init_stage_plugins();
+    let clients = [1, 2, 4].map(|cells| universe_host::probes::client_after(40, cells));
+    let [classic, two, four] = clients.map(megabytes_of);
+    assert!(classic > 1.0, "a client has snapshots: {classic:.1} MB");
+    assert!(
+        two < 1.25 * classic && four < 2.5 * classic,
+        "a client needs {classic:.1} MB in the classic form, {two:.1} with two cells and {four:.1} with four"
+    );
+}
+
 struct ComponentOnlyMods {
     descriptors: Vec<ComponentDescriptor>,
 }
@@ -95,7 +125,7 @@ impl ModHooks for ComponentOnlyMods {
 #[test]
 fn restore_from_reuses_history_and_cached_query_with_minimal_allocs() {
     approved_tests::init_stage_plugins();
-    let (level, start) = sim::timing::crowd(40, false, 0);
+    let (level, start) = sim_probes::timing::crowd(40, false, 0);
     let mut world = SimWorld::from_snapshot(&start, level.clone()).expect("world");
     let rate = TickRate::default();
     let input = TickInput::default();
@@ -136,7 +166,7 @@ fn restore_from_reuses_history_and_cached_query_with_minimal_allocs() {
 #[test]
 fn advance_only_mod_component_pruning_adds_zero_steady_state_allocs() {
     approved_tests::init_stage_plugins();
-    let (level, start) = sim::timing::crowd(40, false, 0);
+    let (level, start) = sim_probes::timing::crowd(40, false, 0);
     let rate = TickRate::default();
     let input = TickInput::default();
 

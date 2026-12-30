@@ -1066,7 +1066,7 @@ fn execute(plan: &Plan) -> Result<ExitStatus, String> {
 
 /// The library's files for `system`. They are taken from beside kjk's own
 /// program when they are there, as a package would hold them. Otherwise
-/// they are built from the workspace kjk was built from.
+/// they are built from the checkout (`ui::catalogue::root`).
 fn hook_files(system: launch::System) -> Result<launch::Files, String> {
     let beside = std::env::current_exe()
         .ok()
@@ -1074,7 +1074,7 @@ fn hook_files(system: launch::System) -> Result<launch::Files, String> {
     if let Some(files) = beside.as_deref().and_then(|folder| system.files_in(folder)) {
         return Ok(files);
     }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workspace = ui::catalogue::root();
     let args = system.build_args();
     let target = system.target();
     outln!("Building the hook for {target} (cargo {}).", args.join(" "));

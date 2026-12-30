@@ -138,8 +138,11 @@ fn profile_digest(game_root: &Path, layers: &[(&str, &Path)]) -> Option<[u8; 32]
                 enabled: true,
                 path: Some(dir.to_path_buf()),
                 namespace: None,
+                hidden_files: Vec::new(),
             })
             .collect(),
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile, None, game_root, None).unwrap();
     mount.sim_content_digest_with(&BTreeMap::new()).unwrap().0

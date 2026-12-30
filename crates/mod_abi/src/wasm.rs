@@ -480,6 +480,13 @@ pub struct ServiceRespHeader {
     pub reserved: [u64; 7],
 }
 
+/// `EventCtx::flags` bit indicating that `reserved[0..2]` carries packed
+/// Seam 6 `(cell, actors[0], actors[1])` values (`PR 4.0b` / `M3`).
+///
+/// Without this flag, `reserved` is zeroed by legacy callers, so `cell = 0` or
+/// `actor = 0` is never confused with an unset field.
+pub const EVENT_CTX_HAS_CELL_ACTORS: u16 = 1 << 0;
+
 /// Input header for `kjk_on_event` (48 bytes, 8-byte aligned, ABI v6).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -493,6 +500,42 @@ pub struct EventCtx {
     pub wave: u16,
     pub flags: u16,
     pub reserved: [u64; 2],
+}
+
+impl EventCtx {
+    /// Packs Seam 6 `(cell, actors)` into `reserved[0..2]` and sets
+    /// [`EVENT_CTX_HAS_CELL_ACTORS`]. Pass [`crate::NO_ID`] (`u32::MAX`) for
+    /// absent actor slots.
+    pub const fn with_cell_actors(mut self, cell: u32, actors: [u32; 2]) -> Self {
+        self.flags |= EVENT_CTX_HAS_CELL_ACTORS;
+        self.reserved[0] = (cell as u64) | ((actors[0] as u64) << 32);
+        self.reserved[1] = actors[1] as u64;
+        self
+    }
+
+    /// Unpacks the Seam 6 originating `cell` id if [`EVENT_CTX_HAS_CELL_ACTORS`] is set.
+    pub const fn cell(&self) -> Option<u32> {
+        if self.flags & EVENT_CTX_HAS_CELL_ACTORS == 0 {
+            None
+        } else {
+            Some(self.reserved[0] as u32)
+        }
+    }
+
+    /// Unpacks the Seam 6 `actors` pair (`[Option<u32>; 2]`, mapping `NO_ID` to `None`)
+    /// if [`EVENT_CTX_HAS_CELL_ACTORS`] is set.
+    pub const fn actors(&self) -> Option<[Option<u32>; 2]> {
+        if self.flags & EVENT_CTX_HAS_CELL_ACTORS == 0 {
+            None
+        } else {
+            let a0 = (self.reserved[0] >> 32) as u32;
+            let a1 = self.reserved[1] as u32;
+            Some([
+                if a0 == crate::NO_ID { None } else { Some(a0) },
+                if a1 == crate::NO_ID { None } else { Some(a1) },
+            ])
+        }
+    }
 }
 
 const _: () = {

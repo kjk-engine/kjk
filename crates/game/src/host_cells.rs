@@ -1,0 +1,225 @@
+//! The game's cells for the host's loop ([`UniverseHost`]): which cell the
+//! players are told of, and when it is loaded, becomes active and is stored.
+//!
+//! [`StreamPolicy`] decides. A cell that a player is sent or needs is pinned. A
+//! cell that nobody needs any more goes through the policy's cooldown first, so
+//! it is not loaded again when a player comes back soon. When a character waits
+//! for a cell and every place is taken, a cell that is only near a player goes
+//! at once. It is loaded again, and runs when there is room. The policy's
+//! barrier at a portal is not used here: in a session with several cells every
+//! portal waits for the players' clients (`sim::Universe::set_portals_wait`).
+//!
+//! No game mode starts this loop yet. The probes and the city experiment do.
+//!
+//! [`UniverseHost`]: universe_host::host::UniverseHost
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use net::session::server::CellAbout;
+use sim::{CellFrame, CellId, Level, WorldConfig};
+use universe_host::host::{CellChange, Cells, NewCell, Used};
+
+use crate::stream_loader::CellKey;
+use crate::stream_policy::{
+    CellApproachSample, CellKeepAlivePins, CellResidencyState, StreamPolicy, StreamPolicyAction,
+    StreamPolicyConfig,
+};
+
+/// A cell that the game knows.
+pub struct KnownCell {
+    pub key: CellKey,
+    pub frame: CellFrame,
+    pub about: CellAbout,
+}
+
+/// What a cell needs to become active.
+pub struct LoadedCell {
+    pub level: Level,
+    pub config: WorldConfig,
+    /// `PreparedCellData::digest`, which a recording contains.
+    pub digest: [u8; 32],
+}
+
+/// Loads cells while the host steps.
+pub trait LoadsCells: Send {
+    fn begin(&mut self, cell: CellId, key: &CellKey);
+
+    /// Nobody needs the cell any more. It can still be among the finished ones.
+    fn cancel(&mut self, cell: CellId);
+
+    /// The cells that are loaded since the last call, or could not be.
+    fn finished(&mut self) -> Vec<(CellId, Result<LoadedCell, String>)>;
+}
+
+/// The cells of a game.
+pub struct GameCells {
+    policy: StreamPolicy,
+    loader: Box<dyn LoadsCells>,
+    known: BTreeMap<CellId, KnownCell>,
+    loaded: BTreeMap<CellId, LoadedCell>,
+    /// The cells that could not be loaded or did not become active. The host
+    /// does not try again.
+    broken: BTreeSet<CellId>,
+    /// The last tick after which `choose` was asked.
+    tick: u64,
+}
+
+impl GameCells {
+    /// `active` are the cells of the universe before its first tick, which are
+    /// among the known ones.
+    pub fn new(
+        config: StreamPolicyConfig,
+        known: BTreeMap<CellId, KnownCell>,
+        active: &[CellId],
+        loader: Box<dyn LoadsCells>,
+    ) -> GameCells {
+        // No scene is made on the host for a cell that only players elsewhere
+        // see, so no cell waits for the GPU.
+        let mut policy = StreamPolicy::new(config.without_scenes());
+        for cell in active {
+            policy.seed_active(*cell, known[cell].key.clone(), 0);
+        }
+        GameCells {
+            policy,
+            loader,
+            known,
+            loaded: BTreeMap::new(),
+            broken: BTreeSet::new(),
+            tick: 0,
+        }
+    }
+
+    /// The game got to know another cell, such as the inside of a new ship.
+    pub fn add(&mut self, cell: CellId, known: KnownCell) {
+        self.known.insert(cell, known);
+    }
+
+    /// The cells that could not be used.
+    pub fn broken(&self) -> &BTreeSet<CellId> {
+        &self.broken
+    }
+
+    /// Tells the policy what happened since the last tick.
+    fn note(&mut self, tick: u64, active: &BTreeSet<CellId>) {
+        for (cell, loaded) in self.loader.finished() {
+            // An answer to a load that was cancelled comes too late, also when
+            // it is an error.
+            if self.policy.state(cell) != CellResidencyState::Preparing {
+                continue;
+            }
+            match loaded {
+                Ok(loaded) => {
+                    self.loaded.insert(cell, loaded);
+                    self.policy.notify_cpu_ready(cell);
+                }
+                Err(error) => {
+                    self.policy.notify_prepare_failed(cell);
+                    self.failed(cell, &error);
+                }
+            }
+        }
+        let resident: Vec<CellId> = self.policy.resident().collect();
+        for cell in resident {
+            match self.policy.state(cell) {
+                CellResidencyState::Active if active.contains(&cell) => {
+                    self.policy.notify_activated(cell, tick);
+                }
+                CellResidencyState::Demoting if !active.contains(&cell) => {
+                    self.policy.notify_demoted(cell);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What the policy has to know of the cells that players use and of those
+    /// that are not stored yet. The other cells of the game are not looked at.
+    fn samples(&self, used: &BTreeMap<CellId, Used>) -> Vec<CellApproachSample> {
+        let cells: BTreeSet<CellId> = used.keys().copied().chain(self.policy.resident()).collect();
+        let known = (cells.into_iter())
+            .filter(|cell| !self.broken.contains(cell))
+            .filter_map(|cell| Some((cell, self.known.get(&cell)?)));
+        known
+            .map(|(cell, known)| {
+                let used = used.get(&cell);
+                let near = used.is_some_and(|used| used.is_only_near());
+                CellApproachSample {
+                    cell_id: cell,
+                    key: known.key.clone(),
+                    distance_to_seam_m: if used.is_some() { 0.0 } else { f32::INFINITY },
+                    mandatory_seam_reached: used.is_some_and(|used| used.waited_for),
+                    pins: CellKeepAlivePins {
+                        occupied_seats: used.is_some_and(|used| used.occupied),
+                        in_a_players_set: used.is_some() && !near,
+                        near_a_player: near,
+                        ..CellKeepAlivePins::default()
+                    },
+                }
+            })
+            .collect()
+    }
+}
+
+impl Cells for GameCells {
+    fn about(&mut self, cell: CellId) -> Option<CellAbout> {
+        Some(self.known.get(&cell)?.about.clone())
+    }
+
+    fn choose(
+        &mut self,
+        tick: u64,
+        used: &BTreeMap<CellId, Used>,
+        active: &BTreeSet<CellId>,
+    ) -> Vec<CellChange> {
+        self.tick = tick;
+        self.note(tick, active);
+        let samples = self.samples(used);
+        let mut changes = Vec::new();
+        for action in self.policy.evaluate_tick(tick, &samples) {
+            match action {
+                StreamPolicyAction::BeginPrepare { cell_id, key } => {
+                    self.loader.begin(cell_id, &key);
+                }
+                StreamPolicyAction::CancelPrepare { cell_id } => self.loader.cancel(cell_id),
+                StreamPolicyAction::ActivateCell { cell_id, .. } => {
+                    let loaded = self.loaded.remove(&cell_id).expect("the cell is loaded");
+                    changes.push(CellChange::Activate(Box::new(NewCell {
+                        cell: cell_id,
+                        frame: self.known[&cell_id].frame,
+                        level: loaded.level,
+                        config: loaded.config,
+                        digest: loaded.digest,
+                    })));
+                }
+                StreamPolicyAction::DemoteCell { cell_id } => {
+                    changes.push(CellChange::Store(cell_id));
+                }
+                // There are no scenes here, and the portals wait by themselves.
+                StreamPolicyAction::BeginGpuStage { .. }
+                | StreamPolicyAction::EvictRender { .. }
+                | StreamPolicyAction::HoldPortalBarrier { .. }
+                | StreamPolicyAction::ReleasePortalBarrier { .. } => {}
+            }
+        }
+        // What was loaded for nobody is dropped again.
+        let policy = &self.policy;
+        self.loaded
+            .retain(|cell, _| policy.state(*cell) == CellResidencyState::CpuReady);
+        changes
+    }
+
+    fn failed(&mut self, cell: CellId, error: &str) {
+        bevy::log::error!("cell {}: {error}", cell.0);
+        self.policy.notify_activation_failed(cell);
+        self.broken.insert(cell);
+    }
+
+    fn not_stored(&mut self, cell: CellId, error: &str) {
+        bevy::log::warn!("cell {} still runs: {error}", cell.0);
+        self.policy.notify_demotion_refused(cell, self.tick);
+    }
+
+    fn has_no_room(&self, cell: CellId) -> bool {
+        self.policy.has_no_room(cell)
+    }
+}

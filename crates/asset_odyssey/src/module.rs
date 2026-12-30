@@ -3,6 +3,8 @@
 //! their templates checked). Files come through a `Source`, so this module
 //! does no I/O of its own.
 
+use std::fmt;
+
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffStruct, GffValue};
 use fmt_odyssey::lyt::{Layout, Placed};
@@ -215,6 +217,19 @@ pub struct AreaFog {
     pub color: u32,
 }
 
+/// How many kinds of room `soundeax.2da` has, the same in both games.
+pub const ROOM_KINDS: u32 = 24;
+
+/// The kind of room (a row of `soundeax.2da`) a room is, by the `EnvAudio` of
+/// its entry in the ARE's `Rooms`. A room without one is of no special kind (0,
+/// `GENERIC`), as in both executables. So is one with a number that the table
+/// does not have, as in K1's: K1 has rooms of 40 to 88 in `m02ab` and `m26ae`.
+/// The area has an `EnvAudio` of its own (the GIT's `AreaProperties`), which
+/// neither executable uses for a room.
+pub fn room_acoustics(room: Option<u32>) -> u8 {
+    room.filter(|kind| *kind < ROOM_KINDS).unwrap_or(0) as u8
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomIr {
     pub model: String,
@@ -227,6 +242,8 @@ pub struct RoomIr {
     /// That entry's `ForceRating` (TSL's: what the room does to Force costs
     /// and regeneration); 0 where none.
     pub force_rating: i32,
+    /// How the room echoes: a row of `soundeax.2da` (`room_acoustics`).
+    pub acoustics: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -622,6 +639,26 @@ pub enum ModuleRefusal {
     BadGit(String, String),
 }
 
+/// The reason as a part of a sentence, such as "the game has no file
+/// module.ifo for it".
+impl fmt::Display for ModuleRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModuleRefusal::NoIfo => f.write_str("the game has no file module.ifo for it"),
+            ModuleRefusal::BadIfo(why) => write!(f, "its file module.ifo is damaged ({why})"),
+            ModuleRefusal::NoAreas => f.write_str("its file module.ifo names no area"),
+            ModuleRefusal::NoAre(area) => write!(f, "the file {area}.are is missing"),
+            ModuleRefusal::BadAre(area, why) => {
+                write!(f, "the file {area}.are is damaged ({why})")
+            }
+            ModuleRefusal::NoGit(area) => write!(f, "the file {area}.git is missing"),
+            ModuleRefusal::BadGit(area, why) => {
+                write!(f, "the file {area}.git is damaged ({why})")
+            }
+        }
+    }
+}
+
 /// The appearance tables doors and placeables name their models through.
 struct Appearances {
     placeables: Option<TwoDa>,
@@ -962,8 +999,23 @@ fn instance(kind: Kind, item: &GffStruct) -> Instance {
 
 impl ModuleIr {
     /// Builds the module from `module.ifo` and each area's ARE, GIT, LYT and
-    /// VIS.
+    /// VIS, checking both room models (`MDL`) and walkmeshes (`WOK`).
     pub fn build(name: &str, source: &dyn Source) -> Result<ModuleIr, ModuleRefusal> {
+        Self::build_inner(name, source, true)
+    }
+
+    /// Builds the module for simulation planning (`Seam 10`): identical to
+    /// [`Self::build`] except it does not probe `ResType::MDL` room-model
+    /// existence, keeping warm sim planning 100% free of presentation art reads.
+    pub fn build_for_sim(name: &str, source: &dyn Source) -> Result<ModuleIr, ModuleRefusal> {
+        Self::build_inner(name, source, false)
+    }
+
+    fn build_inner(
+        name: &str,
+        source: &dyn Source,
+        check_room_models: bool,
+    ) -> Result<ModuleIr, ModuleRefusal> {
         let ifo = source
             .read("module", ResType::IFO)
             .ok_or(ModuleRefusal::NoIfo)?;
@@ -980,7 +1032,7 @@ impl ModuleIr {
         }
         let mut areas = Vec::new();
         for area in &area_names {
-            areas.push(Self::area(area, source)?);
+            areas.push(Self::area(area, source, check_room_models)?);
         }
         Ok(ModuleIr {
             name: name.to_ascii_lowercase(),
@@ -1001,7 +1053,11 @@ impl ModuleIr {
         })
     }
 
-    fn area(area: &str, source: &dyn Source) -> Result<AreaIr, ModuleRefusal> {
+    fn area(
+        area: &str,
+        source: &dyn Source,
+        check_room_models: bool,
+    ) -> Result<AreaIr, ModuleRefusal> {
         let are = source
             .read(area, ResType::ARE)
             .ok_or(ModuleRefusal::NoAre(area.into()))?;
@@ -1054,6 +1110,12 @@ impl ModuleIr {
             .filter(|room| room.uint("DisableWeather").is_some_and(|on| on != 0))
             .map(|room| room.resref("RoomName").unwrap_or_else(String::new))
             .collect();
+        let acoustics: Vec<(String, u32)> = are
+            .root
+            .list("Rooms")
+            .iter()
+            .filter_map(|room| Some((room.resref("RoomName")?, room.uint("EnvAudio")?)))
+            .collect();
         // A room the layout names `****` is left out: no model, no walkmesh
         // (xoreos loads nothing for it; reone places no room
         // whose model does not load).
@@ -1064,11 +1126,10 @@ impl ModuleIr {
             .collect();
         let mut rooms = Vec::new();
         for placed in &placed_rooms {
-            let has_model = source.exists(&placed.model, ResType::MDL);
-            let has_walkmesh = source.exists(&placed.model, ResType::WOK);
-            if !has_model {
+            if check_room_models && !source.exists(&placed.model, ResType::MDL) {
                 missing.push(Missing::RoomModel(placed.model.clone()));
             }
+            let has_walkmesh = source.exists(&placed.model, ResType::WOK);
             if !has_walkmesh {
                 missing.push(Missing::RoomWalkmesh(placed.model.clone()));
             }
@@ -1085,6 +1146,12 @@ impl ModuleIr {
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case(&placed.model))
                     .map_or(0, |(_, rating)| *rating),
+                acoustics: room_acoustics(
+                    acoustics
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case(&placed.model))
+                        .map(|(_, kind)| *kind),
+                ),
             });
         }
         let placed: Vec<&str> = placed_rooms
@@ -1394,6 +1461,38 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             )];
         }
     };
+    // Rooms of a kind, of one the table lacks and of none. The area's own kind,
+    // each of the three as well, makes no difference.
+    let echo = |name: &str, kind: Option<u32>| {
+        let mut entry = vec![("RoomName", GffValue::String(name.as_bytes().to_vec()))];
+        entry.extend(kind.map(|kind| ("EnvAudio", GffValue::Dword(kind))));
+        node(entry)
+    };
+    let echoing = |area: Option<u32>| {
+        let names = ["room_a", "room_b", "room_c"];
+        let mut files = blank_module(
+            vec![(
+                "Rooms",
+                GffValue::List(vec![
+                    echo("Room_C", None),
+                    echo("Room_A", Some(8)),
+                    echo("Room_B", Some(88)),
+                ]),
+            )],
+            &names,
+        );
+        let own = area.map(|kind| ("EnvAudio", GffValue::Int(kind as i32)));
+        let own = GffValue::Struct(Box::new(node(own.into_iter().collect())));
+        let git = crate::made::gff(b"GIT ", vec![("AreaProperties", own)]);
+        files.0.insert("area.git".into(), git);
+        ModuleIr::build("blank", &files)
+            .map(|module| {
+                let rooms = module.areas[0].rooms.iter();
+                rooms.map(|room| room.acoustics).collect::<Vec<_>>()
+            })
+            .map_err(|error| format!("{error:?}"))
+    };
+    let echoes = [Some(10), Some(92), None].map(echoing);
     let grass = wet.grass.clone();
     let dry: Vec<bool> = wet.rooms.iter().map(|room| room.disable_weather).collect();
     vec![
@@ -1435,6 +1534,13 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             check(
                 indoor.weather == AreaWeather::default(),
                 format!("{:?}", indoor.weather),
+            ),
+        ),
+        (
+            "are_room_echo",
+            check(
+                (echoes.iter()).all(|kinds| *kinds == Ok(vec![8, 0, 0])),
+                format!("{echoes:?}"),
             ),
         ),
     ]

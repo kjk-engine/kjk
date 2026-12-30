@@ -56,7 +56,7 @@ pub use digester::Digester;
 pub use island::Island;
 pub use level::{
     ALWAYS, BrushView, DropIndex, GONE, Level, LevelBuilder, LevelStats, Stated, TRIANGLE_DEPTH,
-    Tag,
+    Tag, plausible,
 };
 pub use rules::task_budget;
 
@@ -393,5 +393,11 @@ pub trait CollisionWorld {
     /// entities' states (the sim) traces it `with_states` of its own.
     fn level(&self) -> Option<&Level> {
         None
+    }
+
+    /// Whether this world has nothing at all to run into, as open space. A
+    /// world that does not know says no.
+    fn is_empty(&self) -> bool {
+        false
     }
 }

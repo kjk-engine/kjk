@@ -1,0 +1,19 @@
+#!/bin/sh
+# Installed by `cargo xtask hooks`. Refuses a push when the format check fails.
+# CI runs clippy on every pull request.
+# git gives a hook variables such as GIT_DIR. Cargo and git would read them, so
+# they are removed first.
+unset $(git rev-parse --local-env-vars)
+head=$(git rev-parse HEAD)
+# Each line of the input is `<local ref> <local commit> <remote ref> <remote
+# commit>`. The check reads the files in the working tree, so it can only check
+# a push of the commit that is checked out.
+checked_out=
+while read -r _ commit _; do
+  if [ "$commit" = "$head" ]; then checked_out=1; fi
+done
+[ -n "$checked_out" ] || exit 0
+cargo fmt --all -- --check || {
+  echo "pre-push: the format check failed. Run \`cargo fmt --all\` and commit the result." >&2
+  exit 1
+}

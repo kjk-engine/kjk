@@ -236,6 +236,15 @@ pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world 
 pub const CONTROLLER_HELP: &str = "Controller settings.";
 pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
 pub const ADS_LOOK_SPEED: &str = "ADS Look Speed";
+pub const ROOM_ECHO_OFF: &str = "Room Echo: Off";
+pub const ROOM_ECHO_LOW: &str = "Room Echo: Low";
+pub const ROOM_ECHO_MEDIUM: &str = "Room Echo: Medium";
+pub const ROOM_ECHO_HIGH: &str = "Room Echo: High";
+pub const ROOM_ECHO_HELP: &str = "How much the place around you echoes. Hangars ring for a long time, sewers sound hollow, and open fields barely answer.\n\nMusic, ambience, movies and menu sounds never echo.\n\nDefault: Low.";
+pub const HEADPHONES_OFF: &str = "Headphones: Off";
+pub const HEADPHONES_ON: &str = "Headphones: On";
+pub const HEADPHONES_AUTO: &str = "Headphones: Auto";
+pub const HEADPHONES_HELP: &str = "Places sounds around you for headphones, so that you can hear whether one is in front, behind, above or below.\n\nOff: Best for speakers.\n\nAuto: On when your sound device reports that it is headphones. Many do not.\n\nTurn off other headphone surround sound, such as Windows Sonic or Dolby Atmos.\n\nDefault: Off.";
 pub const LOOK_CURVE_NONLINEAR: &str = "Look Curve: Non-linear";
 pub const LOOK_CURVE_LINEAR: &str = "Look Curve: Linear";
 pub const LOOK_CURVE_EXPONENTIAL: &str = "Look Curve: Exponential";
@@ -793,12 +802,24 @@ pub const LOBBY_OTHER_GAME: &str =
 pub const LOBBY_COMBAT_CLASSIC_NO_JA: &str = "Classic KOTOR (No JA)";
 pub const LOBBY_COMBAT_LOCKED_NO_JA: &str =
     "Classic KOTOR without Jedi Academy. Install Jedi Academy to host real-time combat.";
+pub const LOBBY_COMBAT_LOCKED_JA_OFF: &str = "Classic KOTOR without Jedi Academy. Jedi Academy is off in this profile. Turn it on to host real-time combat.";
 pub const LOBBY_COMBAT_CLASSIC_HELP: &str = "Classic KOTOR without Jedi Academy. Players without Jedi Academy can join. Press to switch to real-time and Classic combat (requires Jedi Academy).";
 /// Shown on the host's Start button when real-time combat is selected and one
 /// or more joined guests do not have Jedi Academy installed.
 pub fn lobby_missing_ja(players: &str) -> String {
     format!(
         "{players} does not have Jedi Academy. Switch Combat Rules to Classic KOTOR (No JA) to start."
+    )
+}
+/// Shown on the host's Start button when one or more guests have other mods
+/// than the host in a session with Jedi Academy (`ja_assets`) or without it.
+pub fn lobby_other_mods(players: &str, ja_assets: bool) -> String {
+    let (here, other) = match ja_assets {
+        true => ("in real-time combat", LOBBY_COMBAT_CLASSIC_NO_JA),
+        false => ("in Classic KOTOR without Jedi Academy", "real-time combat"),
+    };
+    format!(
+        "The mods of {players} differ from the host's mods {here}. Switch Combat Rules to {other} to start."
     )
 }
 /// The word before a character's level in a lobby slot ("Soldier, level 4").

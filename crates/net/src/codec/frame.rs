@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use sim::{Parts, Snapshot, SnapshotHash};
+use sim::{DecodeError, Parts, Snapshot, SnapshotHash};
 
 use crate::worker::{Queued, Worker};
 
@@ -19,8 +19,13 @@ pub struct Check(pub [u8; 8]);
 
 impl Check {
     pub fn of(hash: &SnapshotHash) -> Check {
+        Check::first_of(&hash.0)
+    }
+
+    /// The first 8 bytes of `hash`.
+    pub(super) fn first_of(hash: &[u8; 32]) -> Check {
         let mut check = [0; 8];
-        check.copy_from_slice(&hash.0[..8]);
+        check.copy_from_slice(&hash[..8]);
         Check(check)
     }
 }
@@ -82,6 +87,16 @@ impl FrameHeader {
             check,
         };
         Ok((header, &frame[input.at..]))
+    }
+
+    /// The baseline a delta is decoded against: `base`, which must be there
+    /// unless this is a keyframe's header.
+    pub(super) fn base<T>(&self, base: Option<T>) -> Result<Option<T>, CodecError> {
+        match (self.baseline, base) {
+            (Some(tick), None) => Err(CodecError::NoBaseline { tick }),
+            (Some(_), base) => Ok(base),
+            (None, _) => Ok(None),
+        }
     }
 }
 
@@ -223,7 +238,10 @@ impl Stepped {
         let base = base.filter(|base| base.tick < snapshot.tick).cloned();
         let kept = snapshot.clone();
         let thread = CHECKS.run(move || {
-            let parts = snapshot.split();
+            let parts = match &base {
+                Some(base) => snapshot.split_onto(base.parts()),
+                None => snapshot.split(),
+            };
             let check = Check::of(&parts.hash());
             let packed = base.map(|base| {
                 let mut delta = Vec::new();
@@ -361,20 +379,33 @@ pub const MAX_DELTA: usize = 32 << 20;
 /// A delta packed for the wire: one byte, then the delta as it is or, when
 /// smaller, `varint(uncompressed_len) + lz4_flex::block`.
 pub fn pack(delta: &[u8]) -> Vec<u8> {
-    if delta.len() >= 16 {
-        let compressed = lz4_flex::block::compress(delta);
-        let mut header = Vec::with_capacity(11);
-        header.push(LZ4);
-        put_varint(&mut header, delta.len() as u64);
-        if header.len() + compressed.len() < 1 + delta.len() {
-            header.extend_from_slice(&compressed);
-            return header;
-        }
-    }
     let mut out = Vec::with_capacity(1 + delta.len());
+    pack_into(delta, &mut out);
+    out
+}
+
+/// Appends what `pack` returns for `delta`.
+pub(super) fn pack_into(delta: &[u8], out: &mut Vec<u8>) {
+    let start = out.len();
+    if delta.len() >= 16 {
+        out.push(LZ4);
+        put_varint(out, delta.len() as u64);
+        let at = out.len();
+        out.resize(
+            at + lz4_flex::block::get_maximum_output_size(delta.len()),
+            0,
+        );
+        let len = lz4_flex::block::compress_into(delta, &mut out[at..]);
+        if let Ok(len) = len
+            && at - start + len < 1 + delta.len()
+        {
+            out.truncate(at + len);
+            return;
+        }
+        out.truncate(start);
+    }
     out.push(RAW);
     out.extend_from_slice(delta);
-    out
 }
 
 /// The delta a packed one holds (`pack`), unpacked at most to `MAX_DELTA`.
@@ -453,12 +484,35 @@ pub fn rebuild(
     packed: &[u8],
     base: Option<&Parts>,
 ) -> Result<Rebuilt, CodecError> {
-    if let (Some(tick), None) = (header.baseline, base) {
-        return Err(CodecError::NoBaseline { tick });
-    }
-    let base = base.filter(|_| header.baseline.is_some());
-    let parts = decode(base, &unpack(packed)?)?;
-    if Check::of(&parts.hash()) != header.check {
+    let parts = decode(header.base(base)?, &unpack(packed)?)?;
+    let made = Check::of(&parts.hash());
+    rebuilt(header, parts, made)
+}
+
+/// The snapshot of `parts`, whose check is `made`, once it is proved to be
+/// the one `header` names (`rebuild`).
+pub(super) fn rebuilt(
+    header: &FrameHeader,
+    parts: Parts,
+    made: Check,
+) -> Result<Rebuilt, CodecError> {
+    let snapshot = proved(header, &parts, made, Snapshot::join)?;
+    Ok(Rebuilt {
+        tick: header.tick,
+        parts: Arc::new(parts),
+        snapshot: Arc::new(snapshot),
+    })
+}
+
+/// The snapshot that `join` makes of `parts`, whose check is `made`, once it
+/// is proved to be the one `header` names.
+pub(super) fn proved(
+    header: &FrameHeader,
+    parts: &Parts,
+    made: Check,
+    join: impl FnOnce(&Parts) -> Result<Snapshot, DecodeError>,
+) -> Result<Snapshot, CodecError> {
+    if made != header.check {
         let corrupt_components =
             sim::components::verify_parts_components(&parts.mod_components, &parts.entities);
         return Err(CodecError::Check {
@@ -466,7 +520,7 @@ pub fn rebuild(
             corrupt_components,
         });
     }
-    let snapshot = Snapshot::join(&parts).map_err(CodecError::Snapshot)?;
+    let snapshot = join(parts).map_err(CodecError::Snapshot)?;
     let ids_match = snapshot.entities.len() == parts.entities.len()
         && snapshot
             .entities
@@ -479,11 +533,7 @@ pub fn rebuild(
             at: 0,
         });
     }
-    Ok(Rebuilt {
-        tick: header.tick,
-        parts: Arc::new(parts),
-        snapshot: Arc::new(snapshot),
-    })
+    Ok(snapshot)
 }
 
 /// `FrameHeader::read` and `rebuild` in one, for a caller that knows the

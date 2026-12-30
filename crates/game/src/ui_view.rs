@@ -908,15 +908,13 @@ impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
         if assets.is_none() && pending.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
         }
+        // The menu shows the combat options of the profile of the menu's
+        // game.
+        let campaign = assets.as_ref().map(|assets| assets.game);
         let (run_profile, combat_modes) = app
             .world()
             .get_resource::<crate::session_flow::RunContext>()
-            .map(|ctx| {
-                (
-                    ctx.profile.as_ref().map(|(_, p)| p.clone()),
-                    ctx.combat_modes.clone(),
-                )
-            })
+            .map(|ctx| (ctx.loaded_profile(campaign), ctx.combat_modes.clone()))
             .unwrap_or_else(|| (None, sim::CombatModeRegistry::new()));
         let registered_layers = app
             .world()
@@ -939,12 +937,12 @@ impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
         if cfg!(dlss) {
             vm.session.version = format!("{} {}", vm.session.version, ui::strings::DLSS_CREDIT);
         }
-        vm.combat = crate::combat_modes::combat_options_view_with_modes(
+        vm.combat = crate::combat_modes::combat_options_here(
             run_profile.as_deref(),
             &combat_modes,
-            crate::combat_modes::ja_missing(),
+            &crate::discover(),
         );
-        vm.session.campaign = assets.as_ref().map(|assets| assets.game);
+        vm.session.campaign = campaign;
         if let Some(start) = self.start
             && !stack.open(start, &vm)
         {
@@ -1109,6 +1107,19 @@ fn unclaimed(mut intents: ResMut<UiIntents>) {
     }
 }
 
+/// The list of the abilities page.
+const ABILITIES: &str = "LB_ABILITY";
+
+/// The place of the Force power of row `row` of `spells.2da` in the list of
+/// the abilities page. `None` when that list is not open or lacks the power.
+fn place_of_power(ui: &mut Ui, row: &str) -> Option<usize> {
+    let power = crate::character::power(ui.assets.as_mut()?, row.parse().ok()?);
+    let list = ui.stack.state_of(ABILITIES, &ui.vm)?.list?;
+    // The list is in the order of the rows. A power of a mod therefore comes
+    // after one of the game with the same name and icon.
+    (list.rows.iter()).rposition(|shown| shown.text == power.name && shown.icon == power.icon)
+}
+
 /// The console's `ui` verbs: `open <screen>`, `show <layout>`, `press
 /// <TAG>`, `double <LIST> <row>` (a double click on the row, from 0), `nav up|down|left|right|activate|primary|second`, `raw <KEY>`, `type <text>`, `back`, `close`,
 /// `security [spike]` (`lock_view`), `use TAG open|close|talk|use`,
@@ -1129,7 +1140,8 @@ fn unclaimed(mut intents: ResMut<UiIntents>) {
 /// takes `powerwheel hold`, `powerwheel point X Y`, `powerwheel step N` and
 /// `powerwheel up` (`wheel_view`). Photo mode takes `photo on`, `photo off`,
 /// `photo speed …`, `photo hide`, `photo step` and `photo fly …`
-/// (`photo_mode`).
+/// (`photo_mode`). `power ROW` chooses the Force power of that `spells.2da`
+/// row in the abilities page's list.
 #[allow(clippy::type_complexity)]
 fn requests(
     mut ui: ResMut<Ui>,
@@ -1226,6 +1238,12 @@ fn requests(
             ["double", tag, row] => match row.parse() {
                 Ok(row) => ui.stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
+            },
+            ["power", row] => match place_of_power(ui, row) {
+                Some(place) => ui.stack.click_row(ABILITIES, place),
+                None => {
+                    warn!(target: "console", "ui power: the list of Force powers is not open, or it has no power of the row {row}");
+                }
             },
             ["close"] => ui.stack.pop(),
             ["key" | "wheel" | "look" | "stick", ..] => {
@@ -2951,6 +2969,7 @@ fn shift_scene(
     ui: Res<Ui>,
     shot: Option<Res<crate::play_view::ShotTaken>>,
     taking: Option<Res<crate::save_shot::Taking>>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<
         (
@@ -2976,7 +2995,9 @@ fn shift_scene(
     let aim = shot
         .as_ref()
         .filter(|shot| shot.shot.is_some())
-        .map(|shot| crate::scene::game_to_bevy() * (shot.soles + Vec3::Z * SHIFT_AIM_UP));
+        .map(|shot| {
+            crate::scene::to_bevy_world(shot.soles + Vec3::Z * SHIFT_AIM_UP, origin.as_deref())
+        });
     for (entity, mut camera, placed, projection, shifted) in &mut cameras {
         if camera.sub_camera_view.is_some() && !shifted {
             continue;

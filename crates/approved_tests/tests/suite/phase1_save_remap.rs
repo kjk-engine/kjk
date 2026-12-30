@@ -582,6 +582,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         id: 1,
         at: 100,
         third: 0,
+        subtype: Default::default(),
     });
     fighter.effects.lasting[1] = Some(Lasting {
         modifies: Modifies::Defence,
@@ -593,6 +594,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         id: 2,
         at: 100,
         third: 0,
+        subtype: Default::default(),
     });
     fighter.effects.lasting[2] = Some(Lasting {
         modifies: Modifies::Faction,
@@ -604,6 +606,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         id: 3,
         at: 100,
         third: 0,
+        subtype: Default::default(),
     });
     fighter.pack.shield = Some(Shielded::item(291, 0b11, 50, 10_000));
     fighter.pack.stim = Some(Stimmed {
@@ -670,6 +673,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         }),
         talk: None,
         cue: None,
@@ -677,6 +681,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         ai: false,
         code: None,
         bench: false,
+        origin_cell: sim::CellId::ROOT,
     });
     script.delayed.push(Delayed {
         due_ms: 600,
@@ -697,6 +702,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         }),
         talk: None,
         cue: None,
@@ -704,6 +710,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         ai: false,
         code: None,
         bench: false,
+        origin_cell: sim::CellId::ROOT,
     });
     script.actions.insert(
         1,

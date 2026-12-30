@@ -7,11 +7,6 @@ use bevy_ecs::prelude::*;
 
 use super::{Avatar, Fighting, Module, Player, Static};
 
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;
-
 pub(super) fn explore(
     level: Res<Static>,
     mut area: ResMut<Module>,

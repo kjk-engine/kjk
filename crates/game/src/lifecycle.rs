@@ -75,6 +75,7 @@ pub struct HintAsk {
 
 /// What a loading screen shows: the module's image, the progress bar's
 /// fill, a title.
+#[derive(Clone, Default)]
 pub struct LoadingScreen {
     pub image: Option<TextureIr>,
     /// The image's resref, for the game's own screen (`ui_view`).
@@ -214,6 +215,42 @@ pub fn module_resolver_probes() -> sim::probe::Checks {
     ]
 }
 
+/// Campaign-independent static cell data prepared off-thread (`PR 4.2` / `B4`).
+///
+/// Reads zero `CampaignState`, allocates zero `SimId`s, and executes zero spawn
+/// scripts, so it can be constructed in parallel on background loader workers and
+/// handed straight to `UniverseSlot` for deterministic in-band activation.
+pub struct PreparedCellData {
+    pub plan: Plan,
+    pub open_ms: f64,
+    pub plan_ms: f64,
+    /// Deterministic BLAKE3 digest of this prepared cell's static level identity.
+    pub digest: [u8; 32],
+}
+
+impl PreparedCellData {
+    pub fn from_plan(plan: Plan, open_ms: f64, plan_ms: f64) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(b"kjk-prepared-cell-v1\0");
+        h.update(plan.level.name().as_bytes());
+        h.update(plan.level.resources().as_bytes());
+        let digest = *h.finalize().as_bytes();
+        Self {
+            plan,
+            open_ms,
+            plan_ms,
+            digest,
+        }
+    }
+}
+
+/// Presentation-side prepared assets decoupled from [`PreparedCellData`] (`PR 4.2` / `B4`).
+pub struct PreparedRender {
+    pub scene: Option<LoadedScene>,
+    pub resolver: Option<Arc<Resolver>>,
+    pub scene_ms: f64,
+}
+
 /// A module planned, with its scene when the host draws one.
 pub struct Prepared {
     pub plan: Plan,
@@ -229,6 +266,29 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// Splits a combined [`Prepared`] bundle into campaign-independent sim data
+    /// ([`PreparedCellData`]) and presentation assets ([`PreparedRender`]).
+    pub fn split(self) -> (PreparedCellData, PreparedRender) {
+        let cell = PreparedCellData::from_plan(self.plan, self.open_ms, self.plan_ms);
+        let render = PreparedRender {
+            scene: self.scene,
+            resolver: self.resolver,
+            scene_ms: self.scene_ms,
+        };
+        (cell, render)
+    }
+
+    /// Recombines [`PreparedCellData`] and [`PreparedRender`] into [`Prepared`].
+    pub fn from_parts(cell: PreparedCellData, render: PreparedRender) -> Self {
+        Self {
+            plan: cell.plan,
+            scene: render.scene,
+            resolver: render.resolver,
+            open_ms: cell.open_ms,
+            plan_ms: cell.plan_ms,
+            scene_ms: render.scene_ms,
+        }
+    }
     /// Its parts as launch phases under `under` (`launch_times`).
     pub fn record(&self, under: &str) {
         let facts = &self.plan.facts;
@@ -788,12 +848,15 @@ impl Installer {
             // preloads never mutate global state; record it now on commit.
             crate::lighting_bakes::note_played(self.game);
             warm.cutscene_models = self.cutscene_models(&resolver, &plan.level);
+            warm.stunt_placeables = self.stunt_placeables(&plan.level, &warm.instance_models);
             (Some(warm), ms)
         } else {
             match built_scene {
                 Some(built) => {
                     let (mut scene, ms) = built?;
                     scene.cutscene_models = self.cutscene_models(&resolver, &plan.level);
+                    scene.stunt_placeables =
+                        self.stunt_placeables(&plan.level, &scene.instance_models);
                     (Some(scene), ms)
                 }
                 None => (None, 0.0),
@@ -837,6 +900,37 @@ impl Installer {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// Scene model indices for placed placeables named by any staged
+    /// conversation's `StuntList`, even when the stunt model name is empty.
+    fn stunt_placeables(
+        &self,
+        level: &sim::Level,
+        instance_models: &std::collections::BTreeMap<u32, usize>,
+    ) -> std::collections::BTreeSet<usize> {
+        let tags: std::collections::BTreeSet<String> = level
+            .scripts()
+            .into_iter()
+            .flat_map(|library| library.dialogues())
+            .filter(|(_, dlg)| dlg.staged())
+            .flat_map(|(_, dlg)| dlg.stunts.iter())
+            .map(|(tag, _)| tag.to_ascii_lowercase())
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        if tags.is_empty() {
+            return std::collections::BTreeSet::new();
+        }
+        level
+            .module()
+            .into_iter()
+            .flat_map(|module| module.objects().enumerate())
+            .filter(|(_, object)| {
+                object.kind == sim::module::ObjectKind::Placeable
+                    && tags.contains(&object.tag.to_ascii_lowercase())
+            })
+            .filter_map(|(index, _)| instance_models.get(&(index as u32)).copied())
+            .collect()
     }
 
     /// `module`'s entry area as a scene, with its sound read, and how long

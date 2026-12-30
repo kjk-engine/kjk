@@ -1024,6 +1024,18 @@ fn show_file(file: &Path) {
     }
 }
 
+/// Opens `folder` in the system's file manager.
+pub fn open_folder(folder: &Path) {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    spawn(program, &[folder.as_os_str()]);
+}
+
 /// The web page `url` opened in the default browser. Not by `explorer` on
 /// Windows: given an address with a query, it opens the Documents folder.
 fn open_page(url: &str) {

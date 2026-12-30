@@ -1,22 +1,18 @@
-//! What kjk Studio's agent link may do (`docs/modding-sdk/studio/AGENT.md`).
+//! What an AI may do in kjk Studio (`docs/modding-sdk/studio/AGENT.md`).
 //!
-//! The link runs lines that a program on the same computer writes into a
-//! file of its folder. That program may have read text that other people
-//! wrote, such as a mod's files or a project's conversations, and it may
-//! have been talked into sending a line. So the link refuses the commands
+//! Studio runs lines that an AI on the same computer sends through MCP or
+//! writes into a file of the link folder. That AI may have read text that
+//! other people wrote, such as a mod's files or a project's conversations, and
+//! it may have been talked into sending a line. So Studio refuses the commands
 //! that decide for the author, and it keeps each command's paths to the
 //! folders that command needs.
 
 use std::path::{Path, PathBuf};
 
-/// Per-instance agent-link state (finding 46: `keep_inbox` lives in state,
-/// never in a process-wide environment variable; finding 47: batch tracking
-/// uses `Editor::state_id` and enforces the stopped-batch guard ahead of
-/// `camera` and `begin`).
+/// The state of the batch that an AI has open through the inbox (finding 47:
+/// batch tracking uses `Editor::state_id`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentLinkState {
-    /// Whether the link keeps existing `inbox.txt` lines on the next enable.
-    pub keep_inbox: bool,
     /// `Editor::state_id()` recorded at `begin`, if a batch is open.
     pub batch_start: Option<u64>,
     /// First error encountered in the current batch, which blocks all
@@ -25,14 +21,6 @@ pub struct AgentLinkState {
 }
 
 impl AgentLinkState {
-    pub fn new(keep_inbox: bool) -> AgentLinkState {
-        AgentLinkState {
-            keep_inbox,
-            batch_start: None,
-            stopped: None,
-        }
-    }
-
     /// Starts a command batch at `state_id`. Refuses nested `begin` and
     /// refuses any command if a batch has already stopped on an error
     /// (finding 47).
@@ -44,29 +32,6 @@ impl AgentLinkState {
             return Err("A batch is already open; end it before starting another.".into());
         }
         self.batch_start = Some(state_id);
-        Ok(())
-    }
-
-    /// Checks whether `words` (without a leading `edit`) may run right now.
-    /// Enforces the stopped-batch guard BEFORE `camera` and `begin`
-    /// (finding 47), refuses nested `begin`, and checks `refusal(words)`.
-    pub fn allow_command(&self, words: &[&str]) -> Result<(), String> {
-        if matches!(words, ["end"]) {
-            return Ok(());
-        }
-        if self.batch_start.is_some()
-            && let Some(err) = &self.stopped
-        {
-            return Err(format!(
-                "Skipped because an earlier command in this batch failed: {err}"
-            ));
-        }
-        if matches!(words, ["begin"]) && self.batch_start.is_some() {
-            return Err("A batch is already open; end it before starting another.".into());
-        }
-        if let Some(why) = refusal(words) {
-            return Err(why.to_string());
-        }
         Ok(())
     }
 
@@ -88,127 +53,115 @@ impl AgentLinkState {
     }
 }
 
-/// Why the link refuses the command `words`, or `None` when the link runs
+/// Why an AI does not decide about the copy that Studio offers after a crash.
+pub(crate) const NO_RECOVERY: &str = "An AI cannot take or discard the copy from before a crash. \
+                                      Choose in kjk Studio's window.";
+
+/// Why an AI may never run the command `words`, or `None` when it may run
 /// it. `words` are the line's words without the `edit` in front.
 pub fn refusal(words: &[&str]) -> Option<&'static str> {
     match words {
         ["ui", "confirm", ..] => Some(
-            "The agent link cannot answer the Save changes prompt. Answer it in kjk Studio's \
+            "An AI cannot answer the question about unsaved changes. Answer it in kjk Studio's \
              window.",
         ),
-        ["recover"] | ["recover", "discard"] => Some(
-            "The agent link cannot take or discard a recovery copy. Choose in kjk Studio's \
-             window.",
+        ["ui", "link", "on"] => Some(
+            "An AI cannot turn on AI access. Turn it on at the top right of kjk Studio's window.",
         ),
+        ["ui", "mods"] => Some(
+            "An AI cannot open the kjk launcher. The tools of kjk mod mcp change the player's mods.",
+        ),
+        ["recover"] | ["recover", "discard"] => Some(NO_RECOVERY),
         ["keys", "set" | "clear" | "reset", ..] => Some(
-            "The agent link cannot change keyboard shortcuts. Change them in the Keyboard \
-             shortcuts window.",
+            "An AI cannot change the keyboard shortcuts. Change them in the Keyboard shortcuts \
+             window.",
         ),
         _ => None,
     }
 }
 
-/// What a command does with the path it is given. Each use has its own
-/// folders (`Folders::roots`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Use {
-    /// `copy to FILE` writes a file.
-    Write,
-    /// `paste from FILE` and `script text NAME FILE` read a file.
-    Read,
-    /// `export FOLDER` writes a mod into a folder.
-    Export,
-    /// `light view baked FOLDER` shows the bake in a folder.
-    Bake,
+// The path checks live in `agent_guard`, which the mod service uses too
+// (plan section 11.4).
+pub use agent_guard::{Folders, Use, check, check_path};
+
+/// The answer with the number 0, when Studio has set aside the lines that were
+/// written while AI access was off ([`set_aside`]).
+pub const SET_ASIDE: &str = "These lines were written while AI access was off. They did not run. \
+                             They are in the files whose names begin with inbox-old.";
+
+/// How the names of the files begin that [`set_aside`] renames.
+const OLD: &str = "inbox-old";
+
+/// The files of the inbox in `folder`, in the order of their names: every
+/// `inbox*.txt` that [`set_aside`] did not rename.
+pub fn inboxes(folder: &Path) -> Vec<PathBuf> {
+    let mut found = files(folder, |name| {
+        name.starts_with("inbox") && name.ends_with(".txt") && !name.starts_with(OLD)
+    });
+    found.sort();
+    found
 }
 
-/// The folders that the link's commands may name a path in. A folder that
-/// is not known is `None`, and no path is allowed in it.
-#[derive(Clone, Debug, Default)]
-pub struct Folders {
-    /// The link's own folder, such as `editor-link` in kjk's folder.
-    pub link: Option<PathBuf>,
-    /// The folder of the project that is open.
-    pub project: Option<PathBuf>,
-    /// `exports` in kjk's folder, where a bare `export` writes the mod.
-    pub exports: Option<PathBuf>,
-    /// The folder the bakes are made in (`light-kinds`).
-    pub bakes: Option<PathBuf>,
+/// The files of `folder` with a name that `wanted` takes. A folder or a link
+/// with such a name is no file with lines, so Studio leaves it alone.
+fn files(folder: &Path, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| entry.file_name().to_str().is_some_and(&wanted))
+        .map(|entry| entry.path())
+        .collect()
 }
 
-impl Folders {
-    /// The folders a command of the use `of` may name a path in.
-    ///
-    /// - A file is written only in the link's folder.
-    /// - A file is read from the link's folder or the project's folder.
-    /// - A mod is exported only into a folder inside `exports`.
-    /// - A bake is shown from the project's folder, the bakes folder or the
-    ///   link's folder.
-    pub fn roots(&self, of: Use) -> Vec<PathBuf> {
-        let folders = match of {
-            Use::Write => vec![&self.link],
-            Use::Read => vec![&self.link, &self.project],
-            Use::Export => vec![&self.exports],
-            Use::Bake => vec![&self.project, &self.bakes, &self.link],
-        };
-        folders.into_iter().flatten().cloned().collect()
-    }
-}
-
-/// Whether a command of the use `of` that came through the link may use
-/// `path`. Returns the resolved canonical path so callers never follow a
-/// dangling symlink planted inside an allowed folder (finding 3).
-pub fn check_path(path: &Path, of: Use, folders: &Folders) -> Result<PathBuf, String> {
-    let refused = || {
-        format!(
-            "Path {} is outside the folders the agent link may use for this command. Write files \
-             of your own in the link's folder.",
-            path.display()
-        )
+/// The free name `inbox.taken` of `folder`. Studio moves a file of the inbox
+/// there before it runs the lines.
+///
+/// A leftover file with that name is removed. The Studio that wrote it stopped
+/// while it ran those lines, and a rename onto it fails on Windows. A folder
+/// with that name gets another name, because Studio does not know what is in
+/// it. Studio could take no new lines while either one is there.
+pub fn taken(folder: &Path) -> Result<PathBuf, String> {
+    let taken = folder.join("inbox.taken");
+    let is_folder = std::fs::symlink_metadata(&taken).is_ok_and(|there| there.is_dir());
+    let freed = if is_folder {
+        let mut other = folder.join("inbox.taken-1");
+        let mut n = 1;
+        while other.exists() {
+            n += 1;
+            other = folder.join(format!("inbox.taken-{n}"));
+        }
+        std::fs::rename(&taken, other)
+    } else {
+        std::fs::remove_file(&taken)
     };
-    let roots = folders.roots(of);
-    let found = crate::inside(path, &roots).map_err(|_| refused())?;
-    let is_a_root = (roots.iter())
-        .filter_map(|root| crate::resolved(root).ok())
-        .any(|root| root == found);
-    if of == Use::Export && is_a_root {
-        return Err(refused());
+    match freed {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {why}", taken.display()))
+        }
+        _ => Ok(taken),
     }
-    Ok(found)
 }
 
-/// Whether a command of the use `of` that came through the link may use
-/// `path`.
-pub fn check(path: &Path, of: Use, folders: &Folders) -> Result<(), String> {
-    check_path(path, of, folders).map(|_| ())
-}
-
-/// The answer that the link gives as number 0 when it has set aside the
-/// lines written while it was off (`set_aside`).
-pub const SET_ASIDE: &str = "These lines were written while the link was off. They did not run, \
-                             and they are in inbox-old.txt.";
-
-/// Readies the link's `folder` as the link is turned on. Whether lines
+/// Readies the link folder `folder` as AI access is turned on. Whether lines
 /// were set aside.
 ///
-/// A leftover `inbox.taken` is removed. The editor that wrote it stopped
-/// while it ran those lines, and a rename onto that file fails on Windows,
-/// so it would keep the link from taking new lines.
-///
-/// Unless `keep_inbox` is true, the lines in `inbox.txt` were written while
-/// the link was off, and they do not run. The file is renamed to
-/// `inbox-old.txt`, in place of an older one. The editor keeps the inbox
-/// only when it starts again by itself to open another level. An agent may
-/// write lines while that happens, and they are meant for the new level.
-pub fn set_aside(folder: &Path, keep_inbox: bool) -> Result<bool, String> {
-    let _ = std::fs::remove_file(folder.join("inbox.taken"));
-    let inbox = folder.join("inbox.txt");
-    if keep_inbox || !inbox.exists() {
+/// The files of the inbox were written while AI access was off, so their lines
+/// do not run. `inbox.txt` is renamed to `inbox-old.txt`, and `inbox-5.txt` to
+/// `inbox-old-5.txt`. The files that were renamed the time before are removed.
+pub fn set_aside(folder: &Path) -> Result<bool, String> {
+    taken(folder)?;
+    let waiting = inboxes(folder);
+    if waiting.is_empty() {
         return Ok(false);
     }
-    let old = folder.join("inbox-old.txt");
-    // A rename onto a file that exists fails on Windows.
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&inbox, &old).map_err(|error| format!("{}: {error}", inbox.display()))?;
+    for old in files(folder, |name| name.starts_with(OLD)) {
+        let _ = std::fs::remove_file(old);
+    }
+    for inbox in waiting {
+        let name = inbox.file_name().and_then(|name| name.to_str());
+        let rest = name.and_then(|name| name.strip_prefix("inbox"));
+        let old = folder.join(format!("{OLD}{}", rest.unwrap_or(".txt")));
+        std::fs::rename(&inbox, &old).map_err(|error| format!("{}: {error}", inbox.display()))?;
+    }
     Ok(true)
 }

@@ -48,6 +48,16 @@ impl LayerKind {
         }
     }
 
+    /// Whether the layer switches a whole folder of the game on or off at
+    /// any position in the list: `install`, `override`, `workshop` or
+    /// `movie_duels`.
+    pub fn is_foundation(self) -> bool {
+        matches!(
+            self,
+            LayerKind::Install | LayerKind::Override | LayerKind::Workshop | LayerKind::MovieDuels
+        )
+    }
+
     /// Parses a layer kind from a profile TOML string.
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -74,6 +84,182 @@ pub struct ProfileLayer {
     /// Optional `namespaces.ini` selection name for `TslPatch` layers.
     pub namespace: Option<String>,
     pub enabled: bool,
+    /// Files of this layer that staging leaves out, as paths relative to the
+    /// layer's folder. The player picks them so that another layer's copy of
+    /// the same file loads. For a `tsl_patch` layer the paths are relative to
+    /// the patcher's output. Older kjk builds ignore the key.
+    pub hidden_files: Vec<String>,
+}
+
+/// Whether a profile's sessions use the player's Jedi Academy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum JediAcademy {
+    /// Jedi Academy is installed and on.
+    #[default]
+    On,
+    /// The player turned Jedi Academy off, in the profile or for this run.
+    Off,
+    /// kjk cannot find Jedi Academy.
+    Missing,
+}
+
+impl JediAcademy {
+    /// `Missing` when kjk did not find Jedi Academy, and `On` otherwise.
+    pub fn installed(found: bool) -> JediAcademy {
+        if found {
+            JediAcademy::On
+        } else {
+            JediAcademy::Missing
+        }
+    }
+
+    pub fn is_on(self) -> bool {
+        self == JediAcademy::On
+    }
+
+    /// The name of the state in kjk's files and in the answers of the mod
+    /// service.
+    pub fn key(self) -> &'static str {
+        match self {
+            JediAcademy::On => "on",
+            JediAcademy::Off => "off",
+            JediAcademy::Missing => "missing",
+        }
+    }
+
+    /// The state after something turned Jedi Academy off. A Jedi Academy
+    /// that kjk cannot find stays `Missing`, because turning it on again
+    /// would not help.
+    pub fn turned_off(self) -> JediAcademy {
+        match self {
+            JediAcademy::On => JediAcademy::Off,
+            other => other,
+        }
+    }
+
+    /// The text that tells the player why the mod `name`, which needs Jedi
+    /// Academy, does not load. A mod does load while Jedi Academy is `On`.
+    pub fn pause_reason(self, name: &str) -> String {
+        match self {
+            JediAcademy::Missing => {
+                format!("{name} needs Jedi Academy, and kjk cannot find it.")
+            }
+            JediAcademy::On | JediAcademy::Off => {
+                format!("{name} is paused while Jedi Academy is off.")
+            }
+        }
+    }
+}
+
+/// Per-profile choices about the player's own files and the combat mode,
+/// stored as optional top-level keys. Older kjk builds ignore the keys that
+/// they do not know.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Foundation {
+    /// Whether the profile uses Jedi Academy's assets (`jedi_academy`).
+    pub jedi_academy: Option<bool>,
+    /// The combat mode of the profile, as `game.combat_mode` stores it in
+    /// `settings.json` (`combat_mode`).
+    pub combat_mode: Option<String>,
+    /// The order of the Steam Workshop items, by item ID, lowest first
+    /// (`workshop_items`). An item that is not in the list loads after the
+    /// listed ones ([`Profile::workshop_order`]).
+    pub workshop_items: Option<Vec<String>>,
+    /// The Steam Workshop items that are off, by item ID (`workshop_off`).
+    pub workshop_off: Option<Vec<String>>,
+}
+
+/// A Steam Workshop item in the order of a profile, and whether the profile
+/// has it on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkshopSwitch {
+    pub id: u64,
+    pub on: bool,
+}
+
+impl Foundation {
+    /// Whether no foundation key is set.
+    pub fn is_empty(&self) -> bool {
+        *self == Foundation::default()
+    }
+
+    /// Only the keys that choose the files that the game loads. Jedi Academy
+    /// is not one of them, because kjk turns off the mods that wait for it
+    /// in the profile that it loads. The combat mode loads no other file.
+    fn files(&self) -> Foundation {
+        let ids = |list: &Option<Vec<String>>| list.clone().filter(|ids| !ids.is_empty());
+        Foundation {
+            workshop_items: ids(&self.workshop_items),
+            workshop_off: ids(&self.workshop_off),
+            ..Foundation::default()
+        }
+    }
+
+    /// The combat mode of the profile, when it has one.
+    pub fn chosen_mode(&self) -> Option<&str> {
+        let mode = self.combat_mode.as_deref().map(str::trim)?;
+        (!mode.is_empty()).then_some(mode)
+    }
+
+    /// Whether the profile has its own order of the Workshop items, or turns
+    /// one of them off.
+    pub fn arranges_workshop(&self) -> bool {
+        !self.files().is_empty()
+    }
+}
+
+/// A named group of mods in the manager's list (`[[manager.groups]]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManagerGroup {
+    pub name: String,
+    /// The layer names in the group.
+    pub mods: Vec<String>,
+}
+
+/// A saved order rule: the layer `first` loads before the layer `then`
+/// (`[[manager.order_rules]]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OrderRule {
+    pub first: String,
+    pub then: String,
+}
+
+/// A warning that the player chose to ignore for a set of layers
+/// (`[[manager.ignored]]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IgnoredIssue {
+    /// The issue code, such as `M202`.
+    pub code: String,
+    /// The layer names the warning is about, in the order that the warning
+    /// names them.
+    pub mods: Vec<String>,
+    /// A stamp of each layer in `mods` when the player ignored the warning.
+    /// The mod manager shows the warning again when a layer's stamp changes.
+    pub stamps: Vec<String>,
+}
+
+/// The mod manager's own data for a profile (`[manager]`). None of it
+/// changes what the game loads, so [`Profile::digest`] leaves it out, and
+/// older kjk builds ignore the table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Manager {
+    /// The playthrough lock. While it is on, the manager refuses changes
+    /// from an AI and asks a person first.
+    pub locked: bool,
+    /// The layer names whose positions Sort keeps.
+    pub pins: Vec<String>,
+    pub groups: Vec<ManagerGroup>,
+    pub order_rules: Vec<OrderRule>,
+    pub ignored: Vec<IgnoredIssue>,
+    /// The player's notes, by layer name.
+    pub notes: BTreeMap<String, String>,
+}
+
+impl Manager {
+    /// Whether the table is empty, so that writing it is skipped.
+    pub fn is_empty(&self) -> bool {
+        *self == Manager::default()
+    }
 }
 
 /// One `[[power]]` entry of a Tier-1 mod's `powers/*.toml` file: the
@@ -131,6 +317,11 @@ pub struct Profile {
     pub layers: Vec<ProfileLayer>,
     /// Optional path to a runtime `RuleBook` TOML overlay.
     pub rules_override: Option<PathBuf>,
+    /// The optional foundation keys (`jedi_academy`, `combat_mode`,
+    /// `workshop_items`, `workshop_off`).
+    pub foundation: Foundation,
+    /// The mod manager's `[manager]` table.
+    pub manager: Manager,
 }
 
 impl Profile {
@@ -196,12 +387,34 @@ impl Profile {
             }
         }
 
+        let foundation = Foundation {
+            jedi_academy: match doc.get("jedi_academy") {
+                None => None,
+                Some(item) => Some(
+                    item.as_bool()
+                        .ok_or_else(|| "profile `jedi_academy` must be a boolean".to_string())?,
+                ),
+            },
+            combat_mode: optional_str(doc.as_table(), "combat_mode", "profile")?,
+            workshop_items: optional_strings(doc.as_table(), "workshop_items", "profile")?,
+            workshop_off: optional_strings(doc.as_table(), "workshop_off", "profile")?,
+        };
+        let manager = match doc.get("manager") {
+            None => Manager::default(),
+            Some(item) => parse_manager(
+                item.as_table()
+                    .ok_or_else(|| "profile `manager` must be a table".to_string())?,
+            )?,
+        };
+
         Ok(Profile {
             schema_version,
             name,
             game,
             layers,
             rules_override,
+            foundation,
+            manager,
         })
     }
 
@@ -227,6 +440,21 @@ impl Profile {
             push_toml_string(&mut out, rules_path.to_string_lossy().as_ref());
             out.push('\n');
         }
+        let foundation = &self.foundation;
+        if let Some(on) = foundation.jedi_academy {
+            out.push_str(&format!("jedi_academy = {on}\n"));
+        }
+        if let Some(mode) = &foundation.combat_mode {
+            push_toml_key(&mut out, "combat_mode", mode);
+        }
+        for (key, items) in [
+            ("workshop_items", &foundation.workshop_items),
+            ("workshop_off", &foundation.workshop_off),
+        ] {
+            if let Some(items) = items {
+                push_toml_list(&mut out, key, items);
+            }
+        }
         for layer in &self.layers {
             out.push_str("\n[[layers]]\n");
             out.push_str("name = ");
@@ -247,13 +475,122 @@ impl Profile {
             }
             out.push_str("enabled = ");
             out.push_str(if layer.enabled { "true\n" } else { "false\n" });
+            if !layer.hidden_files.is_empty() {
+                push_toml_list(&mut out, "hidden_files", &layer.hidden_files);
+            }
         }
+        push_manager(&mut out, &self.manager);
         out
     }
 
-    /// Deterministic BLAKE3 digest of this profile's canonical TOML representation.
+    /// Deterministic BLAKE3 digest of the parts of this profile that change
+    /// the files that the game loads. It covers `schema_version`, `game`,
+    /// `rules_override`, the order of the Workshop items and which of them
+    /// are off, whether the game's `override/` folder and the Workshop items
+    /// load, and each enabled layer with its `hidden_files`. It leaves out
+    /// the profile's name, the combat mode, the Jedi Academy key, the
+    /// disabled mod layers and the `[manager]` table. A note, a group, a pin,
+    /// a rename or another combat mode therefore keeps every cache that this
+    /// digest keys.
     pub fn digest(&self) -> [u8; 32] {
-        *blake3::hash(self.to_toml().as_bytes()).as_bytes()
+        let hidden = |layer: &ProfileLayer| {
+            let mut files: Vec<String> = layer
+                .hidden_files
+                .iter()
+                .map(|f| normalize_rel(f))
+                .collect();
+            files.sort();
+            files.dedup();
+            files
+        };
+        let game_view = Profile {
+            name: String::new(),
+            layers: self
+                .layers
+                .iter()
+                .filter(|layer| layer.enabled)
+                .map(|layer| ProfileLayer {
+                    hidden_files: hidden(layer),
+                    ..layer.clone()
+                })
+                .collect(),
+            foundation: self.foundation.files(),
+            manager: Manager::default(),
+            ..self.clone()
+        };
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-profile-digest-v2\n");
+        hasher.update(&[
+            u8::from(self.uses_override()),
+            u8::from(self.uses_workshop()),
+        ]);
+        hasher.update(game_view.to_toml().as_bytes());
+        *hasher.finalize().as_bytes()
+    }
+
+    /// Whether the sessions of this profile use Jedi Academy, on a computer
+    /// where its state is `here`. `jedi_academy = false` turns it off.
+    /// `true` or no key means that kjk uses it when it is installed.
+    pub fn jedi_academy(&self, here: JediAcademy) -> JediAcademy {
+        if self.foundation.jedi_academy == Some(false) {
+            here.turned_off()
+        } else {
+            here
+        }
+    }
+
+    /// Whether the game loads exactly what it loads without a profile: the
+    /// game's `override/` folder and the Workshop items are on, and the
+    /// profile has no mod layer that is on, no rule overlay, no foundation
+    /// key and no hidden file. The `Default` profile that the game makes is
+    /// one.
+    pub fn is_stock_equivalent(&self) -> bool {
+        self.foundation.is_empty() && self.loads_stock_files()
+    }
+
+    /// Whether the game loads the same files as without a profile. The
+    /// profile can still turn Jedi Academy off or choose a combat mode.
+    /// Neither one changes the files of the game that the simulation, a save
+    /// or a co-op host compares.
+    pub fn loads_stock_files(&self) -> bool {
+        self.uses_override()
+            && self.uses_workshop()
+            && self.rules_override.is_none()
+            && !self.foundation.arranges_workshop()
+            && self.layers.iter().all(|layer| {
+                !layer.enabled
+                    || (matches!(
+                        layer.kind,
+                        LayerKind::Install | LayerKind::Override | LayerKind::Workshop
+                    ) && layer.hidden_files.is_empty())
+            })
+    }
+
+    /// The profile that a game starts with: the game folder, its
+    /// `override/` folder and the Steam Workshop items, all on, in the
+    /// stock order. It loads the same files as no profile at all.
+    pub fn stock(name: &str, game: Game) -> Profile {
+        let layer = |name: &str, kind| ProfileLayer {
+            name: name.to_string(),
+            kind,
+            path: None,
+            namespace: None,
+            enabled: true,
+            hidden_files: Vec::new(),
+        };
+        Profile {
+            schema_version: Self::SCHEMA_VERSION,
+            name: name.to_string(),
+            game,
+            layers: vec![
+                layer("install", LayerKind::Install),
+                layer("override", LayerKind::Override),
+                layer("workshop", LayerKind::Workshop),
+            ],
+            rules_override: None,
+            foundation: Foundation::default(),
+            manager: Manager::default(),
+        }
     }
 
     /// Whether this profile enables the last layer matching `kind` (defaulting to `true` when absent).
@@ -274,6 +611,37 @@ impl Profile {
     /// Defaults to `true` unless an explicit `workshop` layer is disabled.
     pub fn uses_workshop(&self) -> bool {
         self.uses_layer(LayerKind::Workshop)
+    }
+
+    /// The Workshop items `installed` in the order of this profile, lowest
+    /// first, and whether each is on. The items that `workshop_items` lists
+    /// come first, in the order of that list. Every other item follows, in
+    /// the order of `installed`, which is Steam's. An ID in the profile that
+    /// is not installed is left out.
+    pub fn workshop_order(&self, installed: &[u64]) -> Vec<WorkshopSwitch> {
+        let ids = |list: &Option<Vec<String>>| -> Vec<u64> {
+            (list.iter().flatten())
+                .filter_map(|id| id.trim().parse().ok())
+                .collect()
+        };
+        let off = ids(&self.foundation.workshop_off);
+        let mut order: Vec<u64> = Vec::with_capacity(installed.len());
+        let listed = ids(&self.foundation.workshop_items);
+        for id in (listed.into_iter())
+            .filter(|id| installed.contains(id))
+            .chain(installed.iter().copied())
+        {
+            if !order.contains(&id) {
+                order.push(id);
+            }
+        }
+        order
+            .into_iter()
+            .map(|id| WorkshopSwitch {
+                id,
+                on: !off.contains(&id),
+            })
+            .collect()
     }
 }
 
@@ -330,6 +698,8 @@ fn parse_layer(index: usize, tbl: &Table) -> Result<ProfileLayer, String> {
             kind.as_str()
         ));
     }
+    let hidden_files = optional_strings(tbl, "hidden_files", &format!("profile layer {name:?}"))?
+        .unwrap_or_else(Vec::new);
 
     Ok(ProfileLayer {
         name,
@@ -337,7 +707,167 @@ fn parse_layer(index: usize, tbl: &Table) -> Result<ProfileLayer, String> {
         path,
         namespace,
         enabled,
+        hidden_files,
     })
+}
+
+/// The string at `key` of `tbl`, if it has one. `what` names the table in
+/// the error.
+fn optional_str(tbl: &Table, key: &str, what: &str) -> Result<Option<String>, String> {
+    tbl.get(key)
+        .map(|item| {
+            item.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("{what} `{key}` must be a string"))
+        })
+        .transpose()
+}
+
+/// The list of strings at `key` of `tbl`, if it has one. `what` names the
+/// table in the error.
+fn optional_strings(tbl: &Table, key: &str, what: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(item) = tbl.get(key) else {
+        return Ok(None);
+    };
+    let error = || format!("{what} `{key}` must be a list of strings");
+    let array = item.as_array().ok_or_else(error)?;
+    array
+        .iter()
+        .map(|value| value.as_str().map(str::to_string).ok_or_else(error))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Each table of the array of tables at `key` of `tbl`, read by `read`.
+fn table_array<T>(
+    tbl: &Table,
+    key: &str,
+    read: impl Fn(&Table, &str) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    let Some(item) = tbl.get(key) else {
+        return Ok(Vec::new());
+    };
+    let what = format!("profile `manager.{key}`");
+    let array = item
+        .as_array_of_tables()
+        .ok_or_else(|| format!("{what} must be an array of tables"))?;
+    array.iter().map(|entry| read(entry, &what)).collect()
+}
+
+/// A required string of a `[manager]` entry.
+fn required_str(tbl: &Table, key: &str, what: &str) -> Result<String, String> {
+    optional_str(tbl, key, what)?.ok_or_else(|| format!("{what} entry needs a string `{key}`"))
+}
+
+fn parse_manager(tbl: &Table) -> Result<Manager, String> {
+    let what = "profile `manager`";
+    let locked = match tbl.get("locked") {
+        None => false,
+        Some(item) => item
+            .as_bool()
+            .ok_or_else(|| format!("{what} `locked` must be a boolean"))?,
+    };
+    let notes = match tbl.get("notes") {
+        None => BTreeMap::new(),
+        Some(item) => {
+            let notes = item
+                .as_table_like()
+                .ok_or_else(|| format!("{what} `notes` must be a table"))?;
+            notes
+                .iter()
+                .map(|(key, value)| {
+                    value
+                        .as_str()
+                        .map(|text| (key.to_string(), text.to_string()))
+                        .ok_or_else(|| format!("{what} note {key:?} must be a string"))
+                })
+                .collect::<Result<_, _>>()?
+        }
+    };
+    Ok(Manager {
+        locked,
+        pins: optional_strings(tbl, "pins", what)?.unwrap_or_else(Vec::new),
+        groups: table_array(tbl, "groups", |entry, what| {
+            Ok(ManagerGroup {
+                name: required_str(entry, "name", what)?,
+                mods: optional_strings(entry, "mods", what)?.unwrap_or_else(Vec::new),
+            })
+        })?,
+        order_rules: table_array(tbl, "order_rules", |entry, what| {
+            Ok(OrderRule {
+                first: required_str(entry, "first", what)?,
+                then: required_str(entry, "then", what)?,
+            })
+        })?,
+        ignored: table_array(tbl, "ignored", |entry, what| {
+            Ok(IgnoredIssue {
+                code: required_str(entry, "code", what)?,
+                mods: optional_strings(entry, "mods", what)?.unwrap_or_else(Vec::new),
+                stamps: optional_strings(entry, "stamps", what)?.unwrap_or_else(Vec::new),
+            })
+        })?,
+        notes,
+    })
+}
+
+/// Writes the `[manager]` table, if it is not empty.
+fn push_manager(out: &mut String, manager: &Manager) {
+    if manager.is_empty() {
+        return;
+    }
+    out.push_str("\n[manager]\n");
+    if manager.locked {
+        out.push_str("locked = true\n");
+    }
+    if !manager.pins.is_empty() {
+        push_toml_list(out, "pins", &manager.pins);
+    }
+    for group in &manager.groups {
+        out.push_str("\n[[manager.groups]]\n");
+        push_toml_key(out, "name", &group.name);
+        push_toml_list(out, "mods", &group.mods);
+    }
+    for rule in &manager.order_rules {
+        out.push_str("\n[[manager.order_rules]]\n");
+        push_toml_key(out, "first", &rule.first);
+        push_toml_key(out, "then", &rule.then);
+    }
+    for ignored in &manager.ignored {
+        out.push_str("\n[[manager.ignored]]\n");
+        push_toml_key(out, "code", &ignored.code);
+        push_toml_list(out, "mods", &ignored.mods);
+        if !ignored.stamps.is_empty() {
+            push_toml_list(out, "stamps", &ignored.stamps);
+        }
+    }
+    if !manager.notes.is_empty() {
+        out.push_str("\n[manager.notes]\n");
+        for (key, note) in &manager.notes {
+            push_toml_string(out, key);
+            out.push_str(" = ");
+            push_toml_string(out, note);
+            out.push('\n');
+        }
+    }
+}
+
+fn push_toml_key(out: &mut String, key: &str, value: &str) {
+    out.push_str(key);
+    out.push_str(" = ");
+    push_toml_string(out, value);
+    out.push('\n');
+}
+
+fn push_toml_list(out: &mut String, key: &str, values: &[String]) {
+    out.push_str(key);
+    out.push_str(" = [");
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        push_toml_string(out, value);
+    }
+    out.push_str("]\n");
 }
 
 /// Expected clean-install file digest manifest used by [`check_install_purity`].
@@ -555,6 +1085,15 @@ pub struct MountedLayer {
     pub materialized_path: Option<PathBuf>,
     /// Directly mounted `KJKM` v1 archive for [`LayerKind::KjkMod`] (zero disk extraction).
     pub archive: Option<Arc<crate::kjkm::KjkmArchive>>,
+    /// The layer's `hidden_files`, which [`ProfileMount::folder_index`]
+    /// leaves out of the layer's folder.
+    pub hidden_files: Vec<String>,
+    /// The game files that kjk made from the mod's `.glb` models and `.png`
+    /// pictures: each file's path in the mod, and where its bytes are.
+    /// [`ProfileMount::folder_index`] adds them to the layer's folder.
+    pub converted: Vec<(String, PathBuf)>,
+    /// The position of the layer in [`ProfileMount::profile`]'s `layers`.
+    pub profile_index: usize,
 }
 
 /// One mod layer of a [`ProfileMount`]: a folder of loose files, or a
@@ -618,7 +1157,7 @@ impl ProfileMount {
         let purity = check_install_purity(install_root, clean_manifest)?;
         let mut active_layers = Vec::new();
 
-        for layer in &profile.layers {
+        for (profile_index, layer) in profile.layers.iter().enumerate() {
             if !layer.enabled {
                 continue;
             }
@@ -687,6 +1226,9 @@ impl ProfileMount {
                 namespace: layer.namespace.clone(),
                 materialized_path: None,
                 archive,
+                hidden_files: layer.hidden_files.clone(),
+                converted: Vec::new(),
+                profile_index,
             });
         }
 
@@ -732,8 +1274,25 @@ impl ProfileMount {
 
     /// Returns a prefix mount containing only the first `end` active layers
     /// (used to evaluate a `TslPatch` layer against strictly preceding layers).
+    ///
+    /// The prefix's profile keeps the game's foundation layers (`install`,
+    /// `override`, `workshop` and `movie_duels`) wherever they are, because
+    /// they switch whole folders on or off at any position. It drops every
+    /// mod layer from the layer at `end` onward. A change to a later layer
+    /// therefore keeps the `vpatch-v2` cache key of an earlier patch.
     pub fn prefix_mount(&self, end: usize) -> ProfileMount {
         let active_layers = self.active_layers[..end].to_vec();
+        let cut = self
+            .active_layers
+            .get(end)
+            .map_or(self.profile.layers.len(), |layer| layer.profile_index);
+        let profile = Profile {
+            layers: (self.profile.layers.iter().enumerate())
+                .filter(|(index, layer)| *index < cut || layer.kind.is_foundation())
+                .map(|(_, layer)| layer.clone())
+                .collect(),
+            ..self.profile.clone()
+        };
         let materialized_overlays = active_layers
             .iter()
             .filter_map(|layer| {
@@ -748,12 +1307,40 @@ impl ProfileMount {
             })
             .collect();
         ProfileMount {
-            profile: self.profile.clone(),
+            profile,
             base_dir: self.base_dir.clone(),
             active_layers,
             materialized_overlays,
             purity: self.purity.clone(),
         }
+    }
+
+    /// The files of the mod layer folder `dir` (a `mod_folder` layer's
+    /// folder or a `tsl_patch` layer's materialized output), as
+    /// [`DirIndex::of_mod_folder`] walks it, with the layer's `converted`
+    /// files and without its `hidden_files`.
+    pub fn folder_index(&self, dir: &Path) -> io::Result<DirIndex> {
+        let index = DirIndex::of_mod_folder(dir)?;
+        let layer = self.active_layers.iter().find(|layer| {
+            !(layer.hidden_files.is_empty() && layer.converted.is_empty())
+                && match layer.kind {
+                    LayerKind::TslPatch => layer.materialized_path.as_deref() == Some(dir),
+                    _ => layer.path == dir,
+                }
+        });
+        let Some(layer) = layer else {
+            return Ok(index);
+        };
+        let converted = layer.converted.iter();
+        Ok(index
+            .with_files(converted.map(|(rel, path)| (rel.as_str(), path.as_path())))?
+            .without_files(layer.hidden_files.iter().map(String::as_str)))
+    }
+
+    /// Whether the mount loads the same files as an unprofiled install
+    /// ([`Profile::loads_stock_files`]).
+    pub fn is_stock_equivalent(&self) -> bool {
+        self.profile.loads_stock_files()
     }
 
     /// Attaches a materialized virtual overlay directory to the `TslPatch` layer
@@ -862,7 +1449,7 @@ impl ProfileMount {
                     let index = if let Some(cached) = built.get(*dir) {
                         cached.as_ref()
                     } else {
-                        owned_index = DirIndex::of_mod_folder(dir)?;
+                        owned_index = self.folder_index(dir)?;
                         &owned_index
                     };
                     // A cached index may come from a plain walk, so the files
@@ -911,16 +1498,20 @@ impl ProfileMount {
     ///   only when their effective additive flag differs from `stock` (or
     ///   conservatively when `stock` is `None`).
     ///
-    /// Returns `Ok((None, impact))` when the profile uses stock
-    /// `override`/`workshop` toggles and contributes zero sim-affecting overlay
-    /// resources and zero additive-TXI diffs against stock.
+    /// The profile's switches for the `override/` folder and the Workshop
+    /// items are no part of the digest. The files that they leave out are not
+    /// in the install's index ([`DirIndex::of_install_for`]), so the digest
+    /// of the install's own files covers the switches. Two players who both
+    /// skip their `override/` folder therefore have the same digests.
+    ///
+    /// Returns `Ok((None, impact))` when the profile contributes zero
+    /// sim-affecting overlay resources and zero additive-TXI diffs against
+    /// stock.
     pub fn sim_content_digest_with_stock(
         &self,
         built: &BTreeMap<PathBuf, Arc<DirIndex>>,
         stock: Option<&crate::resolver::StockTxiLookup>,
     ) -> io::Result<(Option<[u8; 32]>, OverlayTxiImpact)> {
-        let uses_override = self.profile.uses_override();
-        let uses_workshop = self.profile.uses_workshop();
         // Folders and packed mods in load order, each file by `sim_entry`.
         let mut collected = CollectedSimOverlays::default();
         for (_, layer) in self.mod_layers() {
@@ -930,7 +1521,7 @@ impl ProfileMount {
                     let index = if let Some(cached) = built.get(dir) {
                         cached.as_ref()
                     } else {
-                        owned_index = DirIndex::of_mod_folder(dir)?;
+                        owned_index = self.folder_index(dir)?;
                         &owned_index
                     };
                     collect_sim_overlay_files(
@@ -957,9 +1548,7 @@ impl ProfileMount {
             diffs,
         };
 
-        if uses_override
-            && uses_workshop
-            && collected.resolved_override.is_empty()
+        if collected.resolved_override.is_empty()
             && collected.resolved_rim_modules.is_empty()
             && collected.stacked_modules.is_empty()
             && impact.diffs.is_empty()
@@ -969,7 +1558,10 @@ impl ProfileMount {
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"kjk-profile-sim-world-v3\0");
-        hasher.update(&[u8::from(uses_override), u8::from(uses_workshop)]);
+        // These two bytes were the switches for the `override/` folder and
+        // the Workshop items. They stay at 1, so that the digest of a profile
+        // with both on is the same as before.
+        hasher.update(&[1, 1]);
         hasher.update(b"override\0");
         for ((resref, restype), file) in &collected.resolved_override {
             hasher.update(&(resref.len() as u64).to_le_bytes());
@@ -1133,6 +1725,19 @@ pub fn dir_sim_file_impact_with_stock(
     cached_index: Option<&DirIndex>,
     stock: Option<&crate::resolver::StockTxiLookup>,
 ) -> io::Result<(bool, BTreeMap<String, bool>)> {
+    dir_sim_file_impact_with_made(game, dir, cached_index, BTreeMap::new(), stock)
+}
+
+/// Like [`dir_sim_file_impact_with_stock`] for a mod whose index does not
+/// have the textures that kjk makes from its pictures. `made` has the name of
+/// each of them, and whether it sets `blending additive`.
+pub fn dir_sim_file_impact_with_made(
+    game: Game,
+    dir: &Path,
+    cached_index: Option<&DirIndex>,
+    made: BTreeMap<String, bool>,
+    stock: Option<&crate::resolver::StockTxiLookup>,
+) -> io::Result<(bool, BTreeMap<String, bool>)> {
     if !dir.is_dir() {
         return Ok((false, BTreeMap::new()));
     }
@@ -1146,6 +1751,7 @@ pub fn dir_sim_file_impact_with_stock(
     };
     let mut collected = CollectedSimOverlays::default();
     collect_sim_overlay_files(game, folder_rows(index), &mut collected)?;
+    collected.tpc_flags.extend(made);
     Ok(collected.impact(stock))
 }
 

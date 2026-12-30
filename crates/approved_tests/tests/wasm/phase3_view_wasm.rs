@@ -1642,6 +1642,7 @@ priority = 1
                 enabled: true,
                 path: Some(bad_dir),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             vfs::profile::ProfileLayer {
                 name: "good-view".into(),
@@ -1649,9 +1650,12 @@ priority = 1
                 enabled: true,
                 path: Some(good_dir.clone()),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let loaded = kjk_game::profile::LoadedProfile::from_profile(profile, Some(&tmp_root)).unwrap();
 

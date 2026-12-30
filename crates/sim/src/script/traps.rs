@@ -98,7 +98,9 @@ impl Engine<'_> {
             }
         };
         facts.position = at;
-        let id = ObjectId(self.view.next_id + self.out.made.len() as u32);
+        let Some(id) = self.out.number() else {
+            return;
+        };
         self.out.made.push(Made {
             id,
             facts: std::sync::Arc::new(facts),

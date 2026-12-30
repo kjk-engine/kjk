@@ -1,6 +1,6 @@
 //! `kjk move …`: movement's evidence without a window. `run` steps a
 //! scripted walk through a stage and writes its track; `measure` prints
-//! the measurement scenarios (`sim::measure`: speeds, jumps, steps,
+//! the measurement scenarios (`::sim_probes::measure`: speeds, jumps, steps,
 //! slopes, crouching, rolls, drops); `trig` checks the sim's sine and
 //! cosine against `f64` over every angle a command can carry. Each writes
 //! `facts.json` into a run folder.
@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use collision::UNIT;
-use sim::measure::player;
+use ::sim_probes::measure::player;
 use sim::moves::Script;
 use sim::motion::AnimTable;
 use sim::{Census, Recorder, Seat, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
@@ -20,7 +20,7 @@ use crate::stage::Stage;
 /// One player's state after each tick of a run, from tick 0, and the
 /// modules it went through.
 pub struct Track {
-    pub path: sim::measure::Track,
+    pub path: ::sim_probes::measure::Track,
     pub installs: Vec<Installed>,
     /// Doors that changed state: (ms, module, tag, state).
     pub doors: Vec<(u64, String, String, u8)>,
@@ -140,7 +140,7 @@ pub fn drive_world(
         states.push((last.time_ms, player(&last)));
     }
     Ok(Track {
-        path: sim::measure::Track {
+        path: ::sim_probes::measure::Track {
             hz: rate.hz(),
             states,
             // A module installed on the way is a move, not a flight.
@@ -153,7 +153,7 @@ pub fn drive_world(
 }
 
 /// A track's states as JSON, every `every`th.
-fn track_json(track: &sim::measure::Track, every: usize) -> serde_json::Value {
+fn track_json(track: &::sim_probes::measure::Track, every: usize) -> serde_json::Value {
     serde_json::Value::Array(
         track
             .states
@@ -323,11 +323,11 @@ pub fn run(stage: &Stage, anims_note: &str, script_text: &str) -> ExitCode {
 }
 
 /// `kjk move measure`: speeds, jumps, steps, slopes, crouching, rolls and
-/// drops, each on a world of its own (`sim::measure`).
+/// drops, each on a world of its own (`::sim_probes::measure`).
 pub fn measure(anims: (AnimTable, String)) -> ExitCode {
     let table = anims.0;
     outln!("move measure: {}", anims.1);
-    let measured = sim::measure::measure(&table);
+    let measured = ::sim_probes::measure::measure(&table);
     let mut facts = serde_json::Map::new();
 
     outln!("speeds (units/s): top, mean over the last second held; ms to 95%; units to stop");

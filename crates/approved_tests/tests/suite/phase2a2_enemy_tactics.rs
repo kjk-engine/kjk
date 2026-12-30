@@ -426,6 +426,7 @@ fn effects(slots: &[(u16, u64)]) -> Effects {
             id: 0,
             at: 0,
             third: 0,
+            subtype: Default::default(),
         });
     }
     effects
@@ -489,11 +490,11 @@ fn a_bid_renews_only_an_ending_effect() {
 /// The view of the enemy tactic hooks lists the chooser itself and the
 /// living foes and allies it sees by its sight range, its line of sight and
 /// stealth, nearest first, with each running row once
-/// (`sim::tactic_probes`).
+/// (`sim_probes::tactic_probes`).
 #[test]
 fn tactic_view() {
     approved_tests::init_stage_plugins();
-    let checks = sim::tactic_probes();
+    let checks = sim_probes::tactic_probes();
     for (name, result) in &checks {
         println!("{name}: {result:?}");
     }

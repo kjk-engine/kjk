@@ -341,10 +341,8 @@ fn update_state(
 ) {
     let visual = kjk_game::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
-    let baked = scenes
-        .as_deref()
-        .and_then(ActiveScenes::primary)
-        .is_some_and(|s| s.baked);
+    let baked =
+        kjk_game::light_mode::baked_or_expected(scenes.as_deref().and_then(ActiveScenes::primary));
     let lighting_mode = lighting
         .as_deref()
         .copied()

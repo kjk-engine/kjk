@@ -137,6 +137,10 @@ applies = ["kind:lightsaber", "kind:melee"]
   `data/rules/not-rules.txt` with the reason. The test fails on a new
   literal constant that is in neither the rulebook nor that list, so no one
   can add a rule outside the rulebook.
+- `data/rules/not-places.txt` is a list of another kind. It names the types
+  and fields that look like a place in the world and that stay as they are when
+  the origin of a cell moves, each with the reason. The approved test
+  `kept_places_move` reads it.
 
 ## Changing the game's own tables (`tables/<game>/<table>.toml`)
 

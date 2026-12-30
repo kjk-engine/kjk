@@ -26,6 +26,7 @@
 //! light's own (`GpuLight::unseen`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::asset::uuid_handle;
 use bevy::camera::primitives::{Aabb, Frustum};
@@ -1013,7 +1014,7 @@ pub struct Surface {
 
 /// Each room's surfaces in Bevy world space, by room (`LoadedScene::rooms`).
 #[derive(Resource, Default)]
-pub struct RoomSurfaces(pub Vec<Vec<Surface>>);
+pub struct RoomSurfaces(pub Arc<Vec<Vec<Surface>>>);
 
 /// Which shadow tiles Shadows at High draws: the characters' and the
 /// placeables' (`KJK_SHADOW_TILES` unset), the characters' alone

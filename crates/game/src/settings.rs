@@ -22,7 +22,8 @@ use ui::vm::KeyRow;
 
 use crate::camera_tune;
 use crate::display::{Display, DisplayMode};
-use crate::sound::Volumes;
+use crate::profile_mode::ProfileMode;
+use crate::sound::{Headphones, RoomEcho, Volumes};
 use crate::ui_view::{Ui, UiIntents};
 use audio::Bus;
 
@@ -1359,6 +1360,9 @@ pub struct Settings {
     /// The combat mode held for this run (`HELD_COMBAT_MODE`), until the
     /// options change it.
     held_combat_mode: Option<String>,
+    /// The combat mode of the mod manager's profile that kjk plays. It takes
+    /// the place of `game.combat_mode`, and a held mode comes before it.
+    profile_mode: Option<ProfileMode>,
 }
 
 /// Each setting the screens change, and its default. KOTOR 2's "Use Small
@@ -1392,7 +1396,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 94] = [
+const DEFAULTS: [(&str, &str); 96] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1408,6 +1412,8 @@ const DEFAULTS: [(&str, &str); 94] = [
     ("sound.voice", "1.00"),
     ("sound.effects", "1.00"),
     ("sound.movie", "1.00"),
+    (ui::screens::options::ROOM_ECHO, "low"),
+    (ui::screens::options::HEADPHONES, "off"),
     ("display.gamma", "0.50"),
     ("display.grass", "true"),
     ("display.mode", "window"),
@@ -1818,7 +1824,7 @@ fn reset_pages(page: &str) -> Vec<&str> {
 /// Every page `page_keys` names, for the probe that resets each
 /// (`page_resets_probe`). A page added to `page_keys` belongs here too.
 #[cfg(feature = "probes")]
-const RESET_PAGES: [&str; 15] = [
+const RESET_PAGES: [&str; 16] = [
     "options_gameplay",
     "options_sabers",
     "options_mouse",
@@ -1827,6 +1833,7 @@ const RESET_PAGES: [&str; 15] = [
     "options_aim_hip",
     "options_aim_ads",
     "options_sound",
+    "options_sound_advanced",
     "options_graphics_display",
     "options_graphics_quality",
     "options_graphics_lighting",
@@ -1873,6 +1880,10 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
         "options_aim_ads" => &crate::aim_assist_tune::ADS_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
+        "options_sound_advanced" => &[
+            ui::screens::options::ROOM_ECHO,
+            ui::screens::options::HEADPHONES,
+        ],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
         "options_graphics_display" => &[
@@ -1991,7 +2002,7 @@ pub(crate) fn folder() -> Option<PathBuf> {
 
 /// The settings' file: the folder's `settings.json`, or the one
 /// `KJK_SETTINGS` names (scripted runs, tests).
-pub(crate) fn file() -> Option<PathBuf> {
+pub fn file() -> Option<PathBuf> {
     std::env::var_os("KJK_SETTINGS")
         .map(PathBuf::from)
         .or_else(|| folder().map(|folder| folder.join("settings.json")))
@@ -2081,7 +2092,48 @@ impl Settings {
             path: None,
             held_rules: HELD_RULES.get().copied(),
             held_combat_mode: HELD_COMBAT_MODE.get().cloned(),
+            profile_mode: None,
         }
+    }
+
+    /// Makes the settings follow the combat mode `mode` of the profile that
+    /// kjk plays, or `settings.json` alone when it is `None`. It answers
+    /// whether that changed.
+    pub fn follow(&mut self, mode: Option<ProfileMode>) -> bool {
+        let changed = self.profile_mode != mode;
+        self.profile_mode = mode;
+        changed
+    }
+
+    /// These settings with the combat mode of `profile`, for a caller that
+    /// only reads them.
+    pub fn of_profile(mut self, profile: Option<&crate::profile::LoadedProfile>) -> Settings {
+        self.follow(profile.and_then(|loaded| ProfileMode::of(&loaded.profile)));
+        self
+    }
+
+    /// Changes the combat mode of the profile when `key` is a setting that
+    /// the profile decides, and answers whether it is one. The profile always
+    /// decides the combat mode. It also decides the saber rules while its
+    /// mode is Jedi Academy or Advanced, which are the names of those rules.
+    /// `settings.json` then keeps what it has.
+    fn set_in_profile(&mut self, key: &str, value: &str) -> bool {
+        let Some(profile) = &mut self.profile_mode else {
+            return false;
+        };
+        let decides = match key {
+            ui::screens::combat_options::COMBAT_MODE_KEY => true,
+            SABER_RULES => profile.rules().is_some(),
+            _ => false,
+        };
+        if decides && profile.mode != value {
+            profile.mode = value.to_string();
+            // Settings that are saved nowhere change no profile either.
+            if let (Some(file), Some(_)) = (&profile.file, &self.path) {
+                crate::profile_mode::save(file.clone(), value.to_string());
+            }
+        }
+        decides
     }
 
     /// The settings in the user's file, over the defaults. A file that does
@@ -2169,10 +2221,14 @@ impl Settings {
         let Some(path) = &self.path else {
             return;
         };
-        // Written whole beside its place and renamed into it: a program
-        // that stops while writing leaves the old settings, not half of them.
-        let text = serde_json::to_string_pretty(&self.values).expect("strings serialize");
-        if let Err(error) = store::write_atomically(path, text.as_bytes()) {
+        // The file is written whole beside its place and renamed into it, so
+        // a program that stops while writing leaves the old settings. The mod
+        // manager's keys (`mods.`) are kept as the file has them now, because
+        // `kjk profile use` can change them while the game runs.
+        let paths = crate::profile::manager_paths();
+        if let Err(error) =
+            mod_manager::store::write_game_settings(paths.as_ref(), path, &self.values)
+        {
             warn!("{}: {error}", path.display());
         }
     }
@@ -2226,6 +2282,7 @@ impl Settings {
             path: None,
             held_rules: None,
             held_combat_mode: None,
+            profile_mode: None,
         };
         let named = self.value("display.preset").unwrap_or("custom");
         !preset.apply_graphics_preset(named)
@@ -2483,8 +2540,10 @@ impl Settings {
                     self.held_combat_mode = None;
                 }
                 for name in &keys {
-                    self.values
-                        .insert(name.to_string(), defaults[*name].clone());
+                    if !self.set_in_profile(name, &defaults[*name]) {
+                        self.values
+                            .insert(name.to_string(), defaults[*name].clone());
+                    }
                 }
                 if !self.preset_holds(&keys) {
                     self.values.insert("display.preset".into(), "custom".into());
@@ -2535,6 +2594,9 @@ impl Settings {
                 }
                 if name == ui::screens::combat_options::COMBAT_MODE_KEY {
                     self.held_combat_mode = None;
+                }
+                if self.set_in_profile(name, value) {
+                    return;
                 }
                 self.values.insert(name.to_string(), value.to_string());
                 if BUNDLED_GRAPHICS_KEYS.contains(&name) {
@@ -2705,10 +2767,12 @@ impl Settings {
     }
 
     /// The saber rules a session played here plays by: those held for the
-    /// run (`--saber-rules`), else the setting's: Advanced when unset or not
+    /// run (`--saber-rules`), else those of the profile's combat mode
+    /// (`ProfileMode::rules`), else the setting's: Advanced when unset or not
     /// a name.
     pub fn saber_rules(&self) -> SaberRules {
-        self.held_rules.unwrap_or_else(|| {
+        let profile = self.profile_mode.as_ref().and_then(ProfileMode::rules);
+        self.held_rules.or(profile).unwrap_or_else(|| {
             self.values
                 .get(SABER_RULES)
                 .and_then(|name| SaberRules::named(name))
@@ -2779,13 +2843,23 @@ impl Settings {
         }
     }
 
-    /// The settings as the screens show them: the saber rules held for the
-    /// run in the setting's place. While the run holds saber rules,
+    /// The settings as the screens show them: the combat mode of the profile
+    /// in the setting's place, and what is held for the run in the place of
+    /// both. While the run holds saber rules,
     /// `SABER_RULES_HELD` is `true`, so the Switch Combat Mode key knows not
     /// to save a combat mode that the held rules chose.
     pub fn values_shown(&self) -> BTreeMap<String, String> {
         let mut shown = self.values.clone();
         shown.remove(UNDO_ON_START);
+        if let Some(profile) = &self.profile_mode {
+            shown.insert(
+                ui::screens::combat_options::COMBAT_MODE_KEY.into(),
+                profile.mode.clone(),
+            );
+            if let Some(rules) = profile.rules() {
+                shown.insert(SABER_RULES.into(), rules.name().into());
+            }
+        }
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
             shown.insert(SABER_RULES_HELD.into(), "true".into());
@@ -2845,6 +2919,28 @@ impl Settings {
                 .map(|(bus, key)| (*bus, self.fraction(key, 1.0).powi(2)))
                 .collect(),
         )
+    }
+
+    /// How loud a room's echo is. At medium it is as loud as its kind of room
+    /// says (`audio::room::KINDS`).
+    pub fn room_echo(&self) -> RoomEcho {
+        let named = self.values.get(ui::screens::options::ROOM_ECHO);
+        RoomEcho(match named.map_or("", String::as_str) {
+            "off" => 0.0,
+            "medium" => 1.0,
+            "high" => 1.6,
+            _ => 0.5,
+        })
+    }
+
+    /// Whether sounds are placed for headphones.
+    pub fn headphones(&self) -> Headphones {
+        let named = self.values.get(ui::screens::options::HEADPHONES);
+        match named.map_or("", String::as_str) {
+            "on" => Headphones::On,
+            "auto" => Headphones::Automatic,
+            _ => Headphones::Off,
+        }
     }
 
     /// How the window is shown.
@@ -3745,6 +3841,8 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.input_devices())
             .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
+            .insert_resource(settings.room_echo())
+            .insert_resource(settings.headphones())
             .insert_resource(settings.display())
             .insert_resource(settings.shadows())
             .insert_resource(settings.duel())
@@ -3829,7 +3927,12 @@ impl Settings {
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
     (mut intents, primary): (ResMut<UiIntents>, crate::scene::PrimaryScene),
-    (mut settings, area_visual): (ResMut<Settings>, Res<crate::visual_settings::AreaVisual>),
+    (mut settings, mut camera, mut visual, area_visual): (
+        ResMut<Settings>,
+        ResMut<camera_tune::CameraTune>,
+        ResMut<crate::visual_settings::VisualSettings>,
+        Res<crate::visual_settings::AreaVisual>,
+    ),
     (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
         ResMut<ModKeyMap>,
@@ -3842,11 +3945,11 @@ pub(crate) fn apply(
         ResMut<ModPadMap>,
         ResMut<crate::aim_assist_tune::AimAssistTune>,
     ),
-    (mut volumes, mut display, mut camera, mut visual): (
+    (mut volumes, mut echo, mut headphones, mut display): (
         ResMut<Volumes>,
+        ResMut<RoomEcho>,
+        ResMut<Headphones>,
         ResMut<Display>,
-        ResMut<camera_tune::CameraTune>,
-        ResMut<crate::visual_settings::VisualSettings>,
     ),
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,
@@ -3882,11 +3985,16 @@ pub(crate) fn apply(
         devices.set_if_neq(settings.input_devices());
         assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
+        echo.set_if_neq(settings.room_echo());
+        headphones.set_if_neq(settings.headphones());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());
         crate::lighting_bakes::note_picked(settings.lightmaps_picked(), primary.get().is_some());
-        lighting.set_if_neq(settings.lighting());
+        // The menu's pre-warm expected an area under the lighting set before.
+        if lighting.set_if_neq(settings.lighting()) && primary.get().is_none() {
+            crate::light_mode::expect_area(crate::light_mode::AreaLight::default());
+        }
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
         visual.set_if_neq(settings.visual_settings_in(&area_visual));

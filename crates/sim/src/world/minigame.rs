@@ -38,7 +38,7 @@ pub(crate) struct Minigame(pub Option<crate::minigame::Course>);
 
 /// What the turret's bolts met in `WORLD_TURRET` this step: the thing and
 /// the bolt's damage, for its user-defined event. Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Struck(pub Vec<(SimId, i32)>);
 
 /// The global a TSL race begins false (TSL's executable's `Go`).

@@ -17,7 +17,7 @@ pub struct Hit {
 }
 
 /// The hits made during one tick; drained by `combat.hurt`.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Hits(pub Vec<Hit>);
 
 /// What a blow on a door or placeable found: its `SimId` or its collision entity index.
@@ -36,7 +36,7 @@ pub struct Bash {
 }
 
 /// The step's blows on objects; empty between steps.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Battering(pub Vec<Bash>);
 
 impl Battering {

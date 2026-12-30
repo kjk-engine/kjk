@@ -1,0 +1,2195 @@
+//! Multi-cell `Universe` coordinator (`PR 4.1a` + `PR 4.1b` foundations).
+//!
+//! Coordinates 1 to `MAX_ACTIVE_CELLS` (16) simultaneously active [`CellWorld`]s
+//! around a single authoritative [`CampaignState`], exact Seam 2 [`CellFrame`]s,
+//! deterministic block ID leasing (`CampaignIdAllocator`), Step 1 universe clock /
+//! pause / world-freeze / defeat authority, persisted per-cell RNG streams, and
+//! deterministic Step 4 entity crossings sorted by `(target_cell, source_cell, sim_id)`.
+//! The cells step side by side on a few threads (`CellPool`).
+//!
+//! In `UniverseMode::SingleCell` (default), `Universe::step` bypasses all multi-cell
+//! overhead and delegates directly to the active cell.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use bevy_ecs::prelude::With;
+use bevy_ecs::query::Allow;
+use collision::UNIT;
+use sim_core::hooks::ComponentLifetime;
+use sim_core::universe::{
+    CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, RigidXform,
+    TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
+};
+use sim_core::{
+    CampaignIdAllocator, CellId, CellIds, IdKind, OutOfLimits, SimId, SimRng, SnapshotHash,
+};
+use sim_world::location::Location;
+use sim_world::party::PartyState;
+use sim_world::universe_views::{
+    ActiveEntityEntry, CampaignIntent, CampaignOverlay, PartyFacts, PortalNeighbor,
+    PortalNeighborView, SeamEntityPose, UniversePartyView,
+};
+use sim_world::world::{sheet_of, side_of};
+use sim_world::{
+    Avatar, Away, Benched, Bolt, Clock, CombatLevel, Fighting, Id, NextId, Object, Placed, Player,
+    PlayerSheet, RuleBookRes, SharedSections, Streams,
+};
+
+use crate::action::{Action, ActionRoute};
+use crate::anchor;
+use crate::campaign::CampaignState;
+use crate::campaign_merge::{self, Changes, Taken};
+use crate::cell_index::{self, CellIndex};
+use crate::cell_pool::CellPool;
+use crate::cell_world::CellWorld;
+use crate::combat::damage::{Assessed, Blow, Member, PreResolved, Relation, Source, apply};
+use crate::combat::effects::sheet_now_with_rules;
+use crate::combat::fighter::Outcome;
+use crate::combat::sheet::flags;
+use crate::components::ModComponentTables;
+use crate::input::{Seat, TickInput};
+use crate::install::InstallError;
+use crate::kv::DeferredModEvents;
+use crate::math;
+use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
+use crate::snapshot::{ModPause, Snapshot, Spawned, Stash};
+use crate::universe_band::{Band, Body, Candidate, Combatant};
+use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
+use crate::universe_stash::encode_cell_frame;
+use crate::universe_traveller::Traveller;
+use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_locked, with_partners};
+use crate::wire::Writer;
+use crate::world::falls::Lost;
+use crate::world::modes::is_switch_blocked;
+use crate::world::scripts::Scripts;
+use crate::world::sim_v7::ModPauseState;
+use crate::world::state::Underway;
+use crate::world::{Level, Module, RewindPoint, SimWorld, StepReason, WorldConfig};
+
+/// Persisted snapshot + RNG state of a demoted cell (`M8` / `S14`).
+#[derive(Clone)]
+pub struct StashedCell {
+    pub cell_id: CellId,
+    pub frame: CellFrame,
+    pub snapshot: Snapshot,
+    pub cell_scripts: CellScriptState,
+    pub shared_rng: SimRng,
+    pub authority_rng: SimRng,
+}
+
+/// Lazy, shared cache for a [`UniverseStep`]'s universe hash and per-cell
+/// snapshot hashes so live hosts that never inspect hashes pay zero BLAKE3
+/// cost, and recordings compute each cell's hash at most once.
+#[derive(Clone)]
+struct UniverseHashes {
+    /// Encoded multi-cell header bytes fed into BLAKE3 before per-cell hashes,
+    /// or `None` in single-cell mode where `universe_hash()` equals the primary
+    /// cell's `Snapshot::hash()`.
+    prefix: Option<Arc<[u8]>>,
+    cached: Arc<OnceLock<(SnapshotHash, BTreeMap<CellId, SnapshotHash>)>>,
+}
+
+impl UniverseHashes {
+    fn single_cell() -> Self {
+        Self {
+            prefix: None,
+            cached: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn multi_cell(prefix: Arc<[u8]>) -> Self {
+        Self {
+            prefix: Some(prefix),
+            cached: Arc::new(OnceLock::new()),
+        }
+    }
+}
+
+/// Output of one [`Universe::step`] tick across all active cells.
+#[derive(Clone)]
+pub struct UniverseStep {
+    pub tick: u64,
+    pub time_ms: u64,
+    pub primary_cell: CellId,
+    pub snapshots: BTreeMap<CellId, Arc<Snapshot>>,
+    pub crossings: Vec<CrossingEntry>,
+    /// Whether a cell leased ids at the start of this tick. Every cell's
+    /// snapshot then has a new end of the leased ids.
+    pub leased: bool,
+    hashes: UniverseHashes,
+}
+
+impl UniverseStep {
+    /// Deterministic hash of the universe after this tick (`Snapshot::hash` of
+    /// the sole cell in single-cell mode, or the multi-cell fold). Computed on
+    /// first demand and cached.
+    pub fn universe_hash(&self) -> SnapshotHash {
+        self.hashes().0
+    }
+
+    /// Deterministic hash of `cell`'s snapshot after this tick, sharing work
+    /// with [`Self::universe_hash`].
+    pub fn cell_hash(&self, cell: CellId) -> Option<SnapshotHash> {
+        self.hashes().1.get(&cell).copied()
+    }
+
+    fn hashes(&self) -> &(SnapshotHash, BTreeMap<CellId, SnapshotHash>) {
+        self.hashes.cached.get_or_init(|| {
+            let cell_hashes: BTreeMap<CellId, SnapshotHash> = self
+                .snapshots
+                .iter()
+                .map(|(&cid, snap)| (cid, snap.hash()))
+                .collect();
+            let universe_hash = match &self.hashes.prefix {
+                None => cell_hashes[&self.primary_cell],
+                Some(prefix) => {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(prefix);
+                    hasher.update(&(cell_hashes.len() as u32).to_le_bytes());
+                    for (cid, hash) in &cell_hashes {
+                        hasher.update(&cid.0.to_le_bytes());
+                        hasher.update(&hash.0);
+                    }
+                    SnapshotHash(*hasher.finalize().as_bytes())
+                }
+            };
+            (universe_hash, cell_hashes)
+        })
+    }
+}
+
+/// Multi-cell simulation coordinator (`PR 4.1a`).
+pub struct Universe {
+    mode: UniverseMode,
+    universe_seed: u64,
+    campaign: CampaignState,
+    id_allocator: CampaignIdAllocator,
+    frames: BTreeMap<CellId, CellFrame>,
+    portals: Vec<Portal>,
+    cells: BTreeMap<CellId, CellWorld>,
+    stashed_cells: crate::universe_stash::IncrementalStash,
+    primary_cell: CellId,
+    last_crossings: Vec<CrossingEntry>,
+    /// Which cell each entity and each seat is in (updated every Step 1 & Step 4).
+    index: CellIndex,
+    /// The threads that step the cells.
+    pool: CellPool,
+    /// Whom a script's `StartNewModule` moves.
+    transition_rule: TransitionRule,
+    /// The modules that scripts sent players to, until the host moves them
+    /// (`M4-14`).
+    transitions: Vec<ModuleTransition>,
+    /// The campaign as every cell last got it: what a cell changed is told from
+    /// it. A universe of one cell has none, since its cell keeps the campaign.
+    applied: Option<Arc<CampaignState>>,
+    /// Per-entity tick deadline preventing immediate portal bounce-back (`M7`).
+    crossing_cooldown: BTreeMap<SimId, u64>,
+    /// How many times a cell did a tick again ([`Self::redone_ticks`]).
+    redone_ticks: u64,
+    pub(crate) waits: PortalWaits,
+}
+
+/// Each cell as it was before the tick, except for the first one, which never
+/// does a tick again.
+type RewindPoints = BTreeMap<CellId, Option<RewindPoint>>;
+
+/// What step 1 decided for every cell. A cell that does the tick again gets the
+/// same.
+struct TickPlan {
+    tick: u64,
+    msec: u32,
+    reason: StepReason,
+    /// The time after this tick.
+    time_ms: u64,
+    paused_by: Option<Seat>,
+    mod_pause: Option<ModPause>,
+    solo: bool,
+    lost: Option<u64>,
+    /// The cells that do not stop for their conversations.
+    never_stop: BTreeSet<CellId>,
+    party: Arc<PartyFacts>,
+    neighbors: BTreeMap<CellId, PortalNeighborView>,
+    inputs: BTreeMap<CellId, TickInput>,
+}
+
+impl TickPlan {
+    /// Puts into `campaign` what [`Self::step`] puts into a cell, so that a
+    /// difference after the tick is the cell's own.
+    fn settle(&self, campaign: &mut CampaignState) {
+        campaign.paused_by = self.paused_by;
+        campaign.mod_pause = self.mod_pause;
+        campaign.scripts.party.solo = self.solo;
+        campaign.lost = self.lost;
+    }
+
+    /// Steps one cell.
+    fn step(&self, cell: &mut CellWorld) {
+        let id = cell.cell_id();
+        let world = &mut cell.sim_mut().world;
+        world.resource_mut::<PartyState>().paused_by = self.paused_by;
+        *world.resource_mut::<ModPauseState>() = ModPauseState::from_snapshot(self.mod_pause);
+        world.resource_mut::<Lost>().0 = self.lost;
+        {
+            let state = &mut world.resource_mut::<Scripts>().state;
+            state.party.solo = self.solo;
+            // B2 (Opus review): stamp the active cell ID so every `Delayed`,
+            // `Pending`, and `Action::Code` created in Step 2 records its true origin!
+            state.current_cell = id;
+            state.time_runs_on = self.never_stop.contains(&id);
+        }
+        *world.resource_mut::<UniversePartyView>() =
+            UniversePartyView::new(id, Arc::clone(&self.party));
+        let neighbors = self.neighbors.get(&id);
+        *world.resource_mut::<PortalNeighborView>() =
+            neighbors.map_or_else(Default::default, Clone::clone);
+
+        // B4 (Opus review): a paused cell takes its step too, as a paused world
+        // alone does. Its time stands still, and only the actions a pause lets
+        // through are carried out.
+        let none = TickInput::default();
+        let input = self.inputs.get(&id).unwrap_or(&none);
+        step_cell(cell, self.tick, input, self.msec, self.reason);
+
+        let world = &mut cell.sim_mut().world;
+        // Enforce canonical universe `time_ms` (never multiplied by N cells!).
+        let mut clock = world.resource_mut::<Clock>();
+        (clock.tick, clock.time_ms) = (self.tick, self.time_ms);
+        // Re-enforce universe defeat (`S11`) so an individual cell where only
+        // one split-party seat went down cannot falsely trigger Game Over!
+        world.resource_mut::<Lost>().0 = self.lost;
+    }
+}
+
+/// Inserts everybody and everything in `cell` into `out`, with places measured
+/// from the root's origin.
+fn collect_everybody_in(
+    cell: &mut CellWorld,
+    to_root: RigidXform,
+    out: &mut BTreeMap<SimId, ActiveEntityEntry>,
+) {
+    let id = cell.cell_id();
+    let world = cell.peek();
+    let mut all = world.query::<(
+        &Id,
+        Option<&Avatar>,
+        Option<&Player>,
+        Option<&Placed>,
+        Option<&Fighting>,
+    )>();
+    for (of, avatar, player, placed, fighting) in all.iter(world) {
+        let place = match (player, placed) {
+            (Some(player), _) => player.0.origin,
+            (None, Some(placed)) => placed.0.map(|metres| metres / UNIT),
+            (None, None) => [0.0; 3],
+        };
+        out.insert(
+            of.0,
+            ActiveEntityEntry {
+                id: of.0,
+                cell: id,
+                root_pos_units: to_root.apply_units(place),
+                alive: fighting.is_none_or(|fighting| fighting.0.alive()),
+                downed: fighting.is_some_and(|fighting| fighting.0.downed()),
+                in_party: avatar.is_some()
+                    || fighting.is_some_and(|fighting| fighting.0.mind.leader.is_some()),
+                seat: avatar.map(|avatar| avatar.0),
+            },
+        );
+    }
+}
+
+/// Steps one cell. A script that an event queued names no cell, so it gets the
+/// cell it was queued in.
+fn step_cell(cell: &mut CellWorld, tick: u64, input: &TickInput, msec: u32, reason: StepReason) {
+    cell.free_the_gone();
+    let id = cell.cell_id();
+    let unnamed =
+        |pending: &&mut Pending| pending.origin_cell == CellId::ROOT && id != CellId::ROOT;
+    let waiting = &mut cell.sim_mut().world.resource_mut::<Scripts>().state.pending;
+    // Those of the root cell itself that came along with a character.
+    let roots: Vec<Pending> = (waiting.iter_mut().filter(unnamed))
+        .map(|pending| pending.clone())
+        .collect();
+    cell.sim_mut().advance_only(tick, input, msec, reason);
+    let waiting = &mut cell.sim_mut().world.resource_mut::<Scripts>().state.pending;
+    for pending in waiting.iter_mut().filter(unnamed) {
+        if !roots.contains(pending) {
+            pending.origin_cell = id;
+        }
+    }
+}
+
+/// A shot or a power from another cell reaches `target` in this one (`H4` /
+/// `H9`). Its damage was settled where it was fired.
+fn strike_across(
+    cell: &mut CellWorld,
+    (attacker, target): (SimId, SimId),
+    damage: i32,
+    knockdown_ms: u64,
+) {
+    let rules = Arc::clone(&cell.sim().world.resource::<sim_world::RuleBookRes>().0);
+    let world = &mut cell.sim_mut().world;
+    let clock = *world.resource::<Clock>();
+    let mut bodies = world.query::<(
+        &Id,
+        Option<&Avatar>,
+        Option<&Object>,
+        Option<&PlayerSheet>,
+        &mut Fighting,
+    )>();
+    let Some((_, avatar, object, sheet, mut fighting)) =
+        (bodies.iter_mut(world)).find(|(id, ..)| id.0 == target)
+    else {
+        return;
+    };
+    let fighter = &mut fighting.0;
+    let toughness = object
+        .and_then(|object| object.facts.as_ref())
+        .map(|facts| facts.toughness);
+    // H1 (Opus review): respect plot immunity and min-1-HP flags!
+    if !fighter.alive() || toughness.is_some_and(|toughness| toughness.plot) {
+        return;
+    }
+    let mut sheet = sheet_of(sheet, object);
+    if toughness.is_some_and(|toughness| toughness.min_one_hp) {
+        sheet.flags |= flags::MIN_ONE_HP;
+    }
+    let member = match avatar {
+        Some(_) => Member::Player,
+        None if fighter.mind.leader.is_some() => Member::Companion,
+        None => Member::Outsider,
+    };
+    let blow = Blow {
+        attacker: Some(attacker),
+        relation: Relation::Hostile,
+        source: Source::PreResolved(PreResolved {
+            damage,
+            damage_type: None,
+            delivery: None,
+            outcome: Outcome::Hit,
+            weapon_like: true,
+            triggers_shields: false,
+            stages_death: false,
+            scales_difficulty: false,
+            mitigated: true,
+            shield_drain: 0,
+            first_attack: false,
+            off_hand: false,
+        }),
+        location: Location::None,
+        direction: None,
+        sneak: 0,
+        aim: 0,
+    };
+    let assessed = Assessed {
+        outcome: Outcome::Hit,
+        damage,
+        push: None,
+        saved: false,
+        damage_type: None,
+        status: None,
+    };
+    let now = clock.time_ms;
+    apply(&blow, assessed, &sheet, fighter, now, clock.tick, member);
+    fighter.last_attacker = Some((attacker, now));
+    fighter.combat_until = now + rules.combat.timing.combat_ms;
+    if knockdown_ms > 0 && fighter.alive() {
+        fighter.knock_down(now, knockdown_ms);
+    }
+}
+
+/// Returns whether `fighter` is in an active close-quarters JA engagement
+/// that must stay pinned to a single cell (`B5` / `S4`). One who only stands
+/// there with a drawn lightsaber is not.
+pub(crate) fn seam_engagement(fighter: &sim_world::Fighter, now_ms: u64) -> bool {
+    fighter.saber.lock.is_some()
+        || fighter.grapple.is_some()
+        || fighter.force.gripped_by.is_some()
+        || fighter.force.channel.is_some()
+        || !fighter.saber.current_move.idle()
+        || (fighter.swung_at > 0 && fighter.swung_at.saturating_add(450) > now_ms)
+}
+
+impl Universe {
+    /// Creates a new single-cell [`Universe`] wrapping a fresh [`SimWorld`].
+    pub fn new_single_cell(config: WorldConfig, level: Level) -> Result<Self, InstallError> {
+        let cell = CellWorld::new(CellId::ROOT, config, level)?;
+        Ok(Self::from_single_cell(cell, config.seed))
+    }
+
+    /// Wraps an existing [`CellWorld`] as a `UniverseMode::SingleCell` universe.
+    pub fn from_single_cell(cell: CellWorld, universe_seed: u64) -> Self {
+        let cell_id = cell.cell_id();
+        let campaign = cell.extract_campaign();
+        let mut frames = BTreeMap::new();
+        frames.insert(cell_id, CellFrame::root(cell_id));
+        let mut cells = BTreeMap::new();
+        cells.insert(cell_id, cell);
+        let mut universe = Self {
+            mode: UniverseMode::SingleCell,
+            universe_seed,
+            campaign,
+            id_allocator: CampaignIdAllocator::default(),
+            frames,
+            portals: Vec::new(),
+            cells,
+            stashed_cells: crate::universe_stash::IncrementalStash::default(),
+            primary_cell: cell_id,
+            last_crossings: Vec::new(),
+            index: CellIndex::default(),
+            pool: CellPool::default(),
+            transition_rule: TransitionRule::default(),
+            transitions: Vec::new(),
+            applied: None,
+            crossing_cooldown: BTreeMap::new(),
+            redone_ticks: 0,
+            waits: PortalWaits::default(),
+        };
+        universe.rebuild_entity_index();
+        universe
+    }
+
+    /// Creates a multi-cell [`Universe`] with `max_active_cells`, initial root
+    /// cell `root_id`, and frame `root_frame`. A limit that is not from 1 to
+    /// `MAX_ACTIVE_CELLS` is an error.
+    pub fn new_multi_cell(
+        max_active_cells: u8,
+        root_id: CellId,
+        root_frame: CellFrame,
+        config: WorldConfig,
+        level: Level,
+    ) -> Result<Self, InstallError> {
+        let mode = UniverseMode::multi_cell(max_active_cells)?;
+        let mut cell = CellWorld::new(root_id, config, level)?;
+        let (shared, authority) = derive_cell_rng_streams(config.seed, root_id);
+        {
+            let mut streams = cell.sim_mut().world.resource_mut::<Streams>();
+            streams.shared = shared;
+            streams.authority = authority;
+        }
+        let mut u = Self::from_single_cell(cell, config.seed);
+        u.set_mode(mode)?;
+        u.frames.insert(root_id, root_frame.checked()?);
+        Ok(u)
+    }
+
+    pub fn mode(&self) -> UniverseMode {
+        self.mode
+    }
+
+    /// Switches between one cell and several. A universe that goes back to one
+    /// cell stores its other cells first. Nothing changes when the limit of
+    /// active cells is not from 1 to `MAX_ACTIVE_CELLS`, or lower than the
+    /// number of cells that are active.
+    pub fn set_mode(&mut self, mode: UniverseMode) -> Result<(), OutOfLimits> {
+        if mode.is_multi_cell() {
+            mode.checked()?.check_active(self.cells.len())?;
+        }
+        match (self.mode.is_multi_cell(), mode.is_multi_cell()) {
+            (false, true) => self.begin_sharing(),
+            (true, false) => self.end_sharing(),
+            _ => {}
+        }
+        self.mode = mode;
+        Ok(())
+    }
+
+    pub fn primary_cell(&self) -> CellId {
+        self.primary_cell
+    }
+
+    pub fn set_primary_cell(&mut self, cell_id: CellId) -> bool {
+        if self.cells.contains_key(&cell_id) {
+            self.primary_cell = cell_id;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn campaign(&self) -> &CampaignState {
+        &self.campaign
+    }
+
+    pub fn id_allocator(&self) -> &CampaignIdAllocator {
+        &self.id_allocator
+    }
+
+    pub(crate) fn crossing_cooldown(&self) -> &BTreeMap<SimId, u64> {
+        &self.crossing_cooldown
+    }
+
+    pub fn frames(&self) -> &BTreeMap<CellId, CellFrame> {
+        &self.frames
+    }
+
+    pub fn portals(&self) -> &[Portal] {
+        &self.portals
+    }
+
+    /// Adds a portal whose boxes are given in the frames as they are now. A
+    /// portal whose two boxes are at the same place is refused, because it has
+    /// no direction. A cell that the universe does not know yet has no place, so
+    /// a portal to it is not looked at in this way.
+    pub fn add_portal(&mut self, portal: PortalSpec) -> Result<(), OutOfLimits> {
+        let portal = Portal::new(portal).checked()?;
+        portal.check_direction(&self.frames)?;
+        self.portals.push(portal);
+        Ok(())
+    }
+
+    /// The modules that the party left before it had several cells.
+    pub(crate) fn modules_left(&self) -> Stash {
+        (self.cells.get(&self.primary_cell)).map_or_else(Stash::default, |cell| {
+            cell.sim().world.resource::<Module>().stash.clone()
+        })
+    }
+
+    pub fn cell(&self, id: CellId) -> Option<&CellWorld> {
+        self.cells.get(&id)
+    }
+
+    pub fn cell_mut(&mut self, id: CellId) -> Option<&mut CellWorld> {
+        self.cells.get_mut(&id)
+    }
+
+    pub fn active_cell_ids(&self) -> Vec<CellId> {
+        self.cells.keys().copied().collect()
+    }
+
+    pub fn stashed_cells(&self) -> &crate::universe_stash::IncrementalStash {
+        &self.stashed_cells
+    }
+
+    pub fn incremental_stash(&self) -> &crate::universe_stash::IncrementalStash {
+        &self.stashed_cells
+    }
+
+    pub fn incremental_stash_mut(&mut self) -> &mut crate::universe_stash::IncrementalStash {
+        &mut self.stashed_cells
+    }
+
+    pub fn universe_seed(&self) -> u64 {
+        self.universe_seed
+    }
+
+    /// Goes on as the universe that `head` was saved from. The primary cell is
+    /// back already, and the other cells follow (`insert_restored_cell`). Its
+    /// portals do not wait for clients, because only a host that has clients can
+    /// say what they loaded. It turns that on again (`set_portals_wait`).
+    pub(crate) fn resume(&mut self, head: &UniverseHead, scripts: CampaignScriptState) {
+        self.mode = head.mode;
+        self.id_allocator = head.id_allocator.clone();
+        self.crossing_cooldown = head.crossing_cooldown.clone();
+        self.transition_rule = head.transition_rule;
+        self.transitions = head.transitions.clone();
+        self.frames = head.frames.clone();
+        self.portals = head.portals.clone();
+        self.stashed_cells = head.stashed.clone();
+        self.campaign.clock.tick = head.tick;
+        self.campaign.clock.time_ms = head.time_ms;
+        self.campaign.paused_by = head.paused_by;
+        self.campaign.lost = head.lost;
+        self.campaign.scripts = scripts;
+        self.campaign.stash = head.modules_left.clone();
+        for cell in self.cells.values_mut() {
+            let world = &mut cell.sim_mut().world;
+            world.resource_mut::<Module>().stash = head.modules_left.clone();
+        }
+        if head.mode.is_multi_cell() {
+            self.leave_cells_their_own();
+        }
+    }
+
+    /// Makes `cell` one of the active cells. `frame` is for a cell that this
+    /// universe does not know yet. For any other, the universe's own is newer,
+    /// because the origins that depend on a moved cell move with it.
+    pub(crate) fn insert_restored_cell(
+        &mut self,
+        cell_id: CellId,
+        frame: CellFrame,
+        mut cell: CellWorld,
+    ) {
+        campaign_merge::publish(&self.campaign, &mut cell.sim_mut().world);
+        self.stashed_cells.remove(&cell_id);
+        self.frames.entry(cell_id).or_insert(frame);
+        self.cells.insert(cell_id, cell);
+        self.tell_leased_end();
+        self.update_entity_index();
+    }
+
+    /// The ids that `cell_id` still has to give out. `None` when this universe
+    /// has no such cell.
+    pub(crate) fn cell_ids(&self, cell_id: CellId) -> Option<CellIds> {
+        let active = self.cells.get(&cell_id).map(|cell| cell.sim().cell_ids());
+        active.or_else(|| Some(self.stashed_cells.get(&cell_id)?.sources.ids))
+    }
+
+    /// Throws away the stored cell `cell_id` for good. Its frame and its portals
+    /// go too, and other cells can lease the ids it never gave out. A cell on
+    /// which another cell's frame depends stays.
+    pub fn discard_stored_cell(&mut self, cell_id: CellId) -> Result<(), String> {
+        let depends = |frame: &&CellFrame| {
+            frame.parent == Some(cell_id)
+                || matches!(frame.motion, FrameMotion::Anchored { cell, .. } if cell == cell_id)
+        };
+        if let Some(other) = (self.frames.values()).find(|f| f.id != cell_id && depends(f)) {
+            return Err(format!(
+                "cannot discard cell {cell_id:?}: the frame of cell {:?} depends on it",
+                other.id
+            ));
+        }
+        let entry = (self.stashed_cells.remove(&cell_id))
+            .ok_or_else(|| format!("cannot discard cell {cell_id:?}: it is not stored"))?;
+        self.id_allocator.give_back(&entry.sources.ids);
+        self.frames.remove(&cell_id);
+        self.portals
+            .retain(|portal| ![portal.spec.cell_a, portal.spec.cell_b].contains(&cell_id));
+        self.tell_leased_end();
+        Ok(())
+    }
+
+    pub fn seat_cell(&self, seat: Seat) -> Option<CellId> {
+        self.index.seats.get(&seat).copied()
+    }
+
+    pub fn entity_cell(&self, id: SimId) -> Option<CellId> {
+        self.index.entities.get(&id).copied()
+    }
+
+    /// Steps the cells on up to `threads` threads, with the one of the caller.
+    /// By default there is one for each processor core, but not more than 8.
+    /// The number changes nothing in the game.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.pool = CellPool::of_width(threads);
+    }
+
+    pub fn last_crossings(&self) -> &[CrossingEntry] {
+        &self.last_crossings
+    }
+
+    /// How many times a cell did a tick again since this universe was made or
+    /// loaded, because another cell had already taken the same thing. It is no
+    /// state: it is neither saved nor hashed.
+    pub fn redone_ticks(&self) -> u64 {
+        self.redone_ticks
+    }
+
+    /// Whom a script's `StartNewModule` moves.
+    pub fn transition_rule(&self) -> TransitionRule {
+        self.transition_rule
+    }
+
+    /// The host sets this before the first tick, by the project that is played.
+    /// The KOTOR and TSL campaigns need the default, which moves everybody.
+    pub fn set_transition_rule(&mut self, rule: TransitionRule) {
+        self.transition_rule = rule;
+    }
+
+    /// The modules that scripts sent players to, in the order in which they
+    /// asked (`M4-14`). There is at most one for each group of players
+    /// ([`TransitionRule`]), and the first script to ask for a group wins.
+    pub fn module_transitions(&self) -> &[ModuleTransition] {
+        &self.transitions
+    }
+
+    /// The seats that `transition` moves, by rising number. They are the ones
+    /// in its cell, or all when it moves everybody.
+    pub fn movers(&self, transition: &ModuleTransition) -> Vec<Seat> {
+        (self.index.seats.iter())
+            .filter(|(_, home)| transition.cell.is_none_or(|cell| cell == **home))
+            .map(|(seat, _)| *seat)
+            .collect()
+    }
+
+    /// Takes the first of [`Self::module_transitions`], once the host moves
+    /// those players.
+    pub fn take_module_transition(&mut self) -> Option<ModuleTransition> {
+        (!self.transitions.is_empty()).then(|| self.transitions.remove(0))
+    }
+
+    /// Drops what a script of `cell` asked for with `StartNewModule`, because
+    /// the host does not move those players. They play on, and the script has to
+    /// ask again. Returns whether there was a request of `cell` alone. A
+    /// recording has it as `RecordedCellLifecycle::RefuseModule`.
+    pub fn refuse_module_transition(&mut self, cell: CellId) -> bool {
+        let waiting = self.transitions.len();
+        self.transitions.retain(|asked| asked.cell != Some(cell));
+        self.transitions.len() < waiting
+    }
+
+    /// The character `id` in a cell next to `cell`, as the mods of `cell` read it,
+    /// and the way to that cell.
+    pub fn next_door(&self, cell: CellId, id: SimId) -> Option<(&PortalNeighbor, &SeamEntityPose)> {
+        let world = &self.cells.get(&cell)?.sim().world;
+        world.resource::<PortalNeighborView>().find_entity(id)
+    }
+
+    /// Checks line-of-sight across an open portal seam using BOTH cells' static
+    /// collision geometry and Step 1 door states (`H9` / `M4-7`).
+    pub fn check_cross_seam_los(
+        &self,
+        src_cell: CellId,
+        from_units: [f32; 3],
+        target_id: SimId,
+    ) -> bool {
+        let Some(src) = self.cells.get(&src_cell) else {
+            return false;
+        };
+        let Some((nbr, pose)) = self.next_door(src_cell, target_id) else {
+            return false;
+        };
+        let src_level = src.sim().world.resource::<CombatLevel>();
+        let portal_pt = [
+            nbr.portal_entry_units[0],
+            nbr.portal_entry_units[1],
+            from_units[2],
+        ];
+        if !src_level.sees(None, from_units, portal_pt) {
+            return false;
+        }
+        let nbr_from = nbr.to_neighbor.apply_units(portal_pt);
+        let nbr_to = nbr.to_neighbor.apply_units([
+            pose.pos_in_observer_units[0],
+            pose.pos_in_observer_units[1],
+            pose.pos_in_observer_units[2] + 36.0,
+        ]);
+        let nbr_doors = (!nbr.door_states.is_empty()).then_some(nbr.door_states.as_slice());
+        nbr.level.sees(nbr_doors, nbr_from, nbr_to)
+    }
+
+    /// Returns `(shared, authority)` RNG stream states for an active cell (`M8`/`S14`).
+    pub fn cell_streams(&self, id: CellId) -> Option<(SimRng, SimRng)> {
+        let cell = self.cells.get(&id)?;
+        let streams = cell.sim().world.resource::<Streams>();
+        Some((streams.shared, streams.authority))
+    }
+
+    /// Spawns a `Bolt(Missile)` inside an active cell, numbered by the cell.
+    /// `None` when there is no such cell, or when it has no ids left.
+    pub fn spawn_bolt_in_cell(
+        &mut self,
+        cell_id: CellId,
+        missile: sim_world::Missile,
+    ) -> Option<SimId> {
+        let cell = self.cells.get_mut(&cell_id)?;
+        let world = &mut cell.sim_mut().world;
+        let sim_id = world.resource_mut::<NextId>().take()?;
+        world.spawn((Id(sim_id), Bolt(missile)));
+        self.update_entity_index();
+        Some(sim_id)
+    }
+
+    /// Spawns a non-party NPC creature (`Object` + `Player` + `Fighting`) in `cell_id`
+    /// and registers its `ObjectData` in `Module::instances` (`S2` / multi-cell fixtures).
+    /// The cell numbers it. `None` when there is no such cell, or when it has no
+    /// ids left.
+    pub fn spawn_npc_in_cell(
+        &mut self,
+        cell_id: CellId,
+        tag: &str,
+        template: &str,
+        origin_units: [f32; 3],
+        hp: i32,
+        faction: u8,
+    ) -> Option<SimId> {
+        let cell = self.cells.get_mut(&cell_id)?;
+        let world = &mut cell.sim_mut().world;
+        let sim_id = world.resource_mut::<NextId>().take()?;
+        if !(world.resource::<Module>().instances).has_room_for(sim_id) {
+            return None;
+        }
+        let pos_m = [
+            origin_units[0] * UNIT,
+            origin_units[1] * UNIT,
+            origin_units[2] * UNIT,
+        ];
+        let mut facts =
+            crate::module::ObjectData::bare(crate::module::ObjectKind::Creature, tag, pos_m);
+        facts.template = template.to_string();
+        let facts = Arc::new(facts);
+        // The level of the cell has no template for it either.
+        let made = Spawned {
+            kind: crate::module::ObjectKind::Creature,
+            template: template.to_string(),
+            yaw: 0.0,
+            holds: Vec::new(),
+        };
+        let instances = &mut world.resource_mut::<Module>().instances;
+        let obj_idx = instances.arrive(sim_id, made, Some(Arc::clone(&facts)));
+        let ps = crate::motion::MotionState::standing(origin_units, 0.0);
+        let mut fighter = crate::combat::fighter::Fighter::fresh((hp / 100).max(1) as u16, 100);
+        fighter.hp = hp;
+        fighter.faction = Some(faction);
+        world.spawn((
+            Id(sim_id),
+            Object {
+                kind: crate::module::ObjectKind::Creature,
+                index: obj_idx,
+                state: crate::snapshot::ObjectState::default(),
+                facts: Some(facts),
+            },
+            Player(ps),
+            Fighting(fighter),
+        ));
+        self.update_entity_index();
+        Some(sim_id)
+    }
+
+    /// Queues a [`CampaignIntent`] into `cell_id`'s [`CampaignOverlay`].
+    pub fn queue_cell_intent(&mut self, cell_id: CellId, intent: CampaignIntent) -> bool {
+        let Some(cell) = self.cells.get_mut(&cell_id) else {
+            return false;
+        };
+        // No snapshot has the queue.
+        cell.peek().resource_mut::<CampaignOverlay>().push(intent);
+        true
+    }
+
+    /// Flushes all pending per-cell [`CampaignOverlay`] intents through canonical
+    /// Step 3 `(CellId, seq)` merge. A universe of one cell has none, because its
+    /// cell writes to the campaign itself.
+    pub fn flush_pending_intents(&mut self) {
+        self.merge_cells();
+    }
+
+    /// Reads an active cell's [`crate::script::State`].
+    pub fn cell_script_state(&self, cell_id: CellId) -> Option<&crate::script::State> {
+        Some(
+            &self
+                .cells
+                .get(&cell_id)?
+                .sim()
+                .world
+                .resource::<Scripts>()
+                .state,
+        )
+    }
+
+    /// Mutably accesses an active cell's [`crate::script::State`] via closure.
+    ///
+    /// Only a tick checks that two cells do not take the same thing. When this
+    /// spends the same credits or items in two cells before the next tick, both
+    /// spend them and the purse stops at 0. Change what the party has in one
+    /// cell only between two ticks.
+    pub fn with_cell_script_state_mut<R>(
+        &mut self,
+        cell_id: CellId,
+        f: impl FnOnce(&mut crate::script::State) -> R,
+    ) -> Option<R> {
+        let cell = self.cells.get_mut(&cell_id)?;
+        let mut scripts = cell.sim_mut().world.resource_mut::<Scripts>();
+        Some(f(&mut scripts.state))
+    }
+
+    /// Returns the registered `Module::instances` tag for `Object` entity `sim_id` in `cell_id`.
+    pub fn cell_instance_tag(&mut self, cell_id: CellId, sim_id: SimId) -> Option<String> {
+        let world = self.cells.get_mut(&cell_id)?.peek();
+        let mut q = world.query::<(&Id, &Object)>();
+        let idx = q
+            .iter(world)
+            .find(|(id, _)| id.0 == sim_id)
+            .map(|(_, obj)| obj.index)?;
+        world
+            .resource::<Module>()
+            .instances
+            .get(idx)
+            .map(|f| f.tag.clone())
+    }
+
+    /// Inserts or removes an active [`crate::world::ground_nav::ForceLeapArc`] on `actor` in `cell_id`.
+    pub fn set_force_leap_arc(
+        &mut self,
+        cell_id: CellId,
+        actor: SimId,
+        arc: Option<crate::world::ground_nav::ForceLeapArc>,
+    ) -> bool {
+        let Some(cell) = self.cells.get_mut(&cell_id) else {
+            return false;
+        };
+        let mut leaps = cell
+            .sim_mut()
+            .world
+            .resource_mut::<crate::world::ground_nav::ActiveForceLeaps>();
+        match arc {
+            Some(a) => {
+                leaps.0.insert(actor.0, a);
+            }
+            None => {
+                leaps.0.remove(&actor.0);
+            }
+        }
+        true
+    }
+
+    /// Leases blocks of ids to the active cells, in ascending `CellId` order,
+    /// until each has its reserve again (`B3`). Tells whether any got one. When
+    /// the campaign has none left, a cell goes on with what it has, and says so
+    /// in the log when it has nothing left either.
+    pub(crate) fn refill_leases(&mut self) -> bool {
+        let mut leased = false;
+        for cell in self.cells.values_mut() {
+            let before = cell.sim().cell_ids();
+            let mut ids = before;
+            let _none_left = self.id_allocator.refill(&mut ids).is_err();
+            if ids != before {
+                cell.sim_mut().set_cell_ids(ids);
+                leased = true;
+            }
+        }
+        self.tell_leased_end();
+        leased
+    }
+
+    /// Tells every active cell the highest entity id leased so far. An entity
+    /// that comes from another cell has an id below it.
+    fn tell_leased_end(&mut self) {
+        let end = (self.mode.is_multi_cell()).then(|| self.id_allocator.leased_end(IdKind::Entity));
+        for cell in self.cells.values_mut() {
+            if cell.sim().world.resource::<NextId>().shared_end != end {
+                cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
+            }
+        }
+    }
+
+    /// The rules the active cells play by.
+    pub(crate) fn rules(&self) -> Arc<rules::RuleBook> {
+        let cell = self.cells.get(&self.primary_cell);
+        cell.map_or_else(
+            || Arc::new(rules::RuleBook::defaults()),
+            |cell| Arc::clone(&cell.sim().world.resource::<sim_world::RuleBookRes>().0),
+        )
+    }
+
+    /// Activates a cell in `MultiCell` mode (Step 5 / host lifecycle).
+    ///
+    /// If `cell_id` was previously demoted into `stashed_cells`, restores its
+    /// persisted snapshot, `CellScriptState`, and **persisted `Streams`** (`M8` / `S14`)
+    /// so re-entering never replays identical RNG rolls! Otherwise initializes fresh
+    /// deterministic `Streams` via `derive_cell_rng_streams(universe_seed, cell_id)`.
+    pub fn activate_cell(
+        &mut self,
+        cell_id: CellId,
+        frame: CellFrame,
+        level: Level,
+        config: WorldConfig,
+    ) -> Result<(), String> {
+        if self.cells.contains_key(&cell_id) {
+            return Ok(());
+        }
+        let max = usize::from(self.mode.max_active_cells());
+        if self.cells.len() >= max {
+            return Err(format!(
+                "cannot activate cell {:?}: already at max_active_cells={max}",
+                cell_id
+            ));
+        }
+
+        let rules = self.rules();
+        if let Some(stashed) = self.stashed_cells.get(&cell_id) {
+            // A cell that does not come back stays in the stash.
+            let mut state = stashed.decompress().map_err(|e| e.to_string())?;
+            // What the party gained and lost meanwhile was told in the cells
+            // where it happened. This one starts from what the party has now.
+            state.scripts.watch.held = None;
+            let cell = CellWorld::restore(
+                cell_id,
+                state,
+                &stashed.sources,
+                self.campaign.scripts.clone(),
+                level,
+                rules,
+            )
+            .map_err(|e| e.to_string())?;
+            self.insert_restored_cell(cell_id, frame, cell);
+            self.refill_leases();
+            return Ok(());
+        }
+
+        // A cell visited for the first time. The seats live in other cells. The
+        // campaign keeps its ids until the cell has come alive with all that its
+        // module makes.
+        let config = WorldConfig { seats: 0, ..config };
+        let none_left =
+            |what: &dyn std::fmt::Display| format!("cannot activate cell {cell_id:?}: {what}");
+        let frame = frame.checked().map_err(|broken| none_left(&broken))?;
+        let mut id_allocator = self.id_allocator.clone();
+        let first_order = (id_allocator.open_orders())
+            .ok_or_else(|| none_left(&"no numbers for its deferred commands are left"))?;
+        let underway = Underway {
+            cell: cell_id,
+            campaign: &self.campaign,
+            ids: id_allocator.open(),
+            first_order,
+            streams: derive_cell_rng_streams(self.universe_seed, cell_id),
+        };
+        let mut sim =
+            SimWorld::make(config, level, rules, Some(underway)).map_err(|e| e.to_string())?;
+        let mut ids = sim.cell_ids();
+        if ids.has_refused() {
+            return Err(none_left(&"its module needs more ids than are left"));
+        }
+        (id_allocator.settle(&mut ids)).map_err(|exhausted| none_left(&exhausted))?;
+        sim.set_cell_ids(ids);
+        self.id_allocator = id_allocator;
+        self.frames.insert(cell_id, frame);
+        self.cells
+            .insert(cell_id, CellWorld::from_sim(cell_id, sim));
+        self.tell_leased_end();
+        // What its module did as it came alive reaches the other cells.
+        self.merge_cells();
+        self.update_entity_index();
+        self.follow_anchors();
+        Ok(())
+    }
+
+    /// The active cells with the character of a seat. The seat can be one whose
+    /// player lost the connection. The own character of a player who plays a
+    /// companion waits in its cell and counts too. None of these cells can be
+    /// stored.
+    pub fn cells_with_characters(&mut self) -> BTreeSet<CellId> {
+        let mut found: BTreeSet<CellId> = self.index.seats.values().copied().collect();
+        found.extend(self.cells.iter_mut().filter_map(|(id, cell)| {
+            let world = cell.peek();
+            let mut waiting = world.query_filtered::<(), (With<Benched>, Allow<Away>)>();
+            waiting.iter(world).next().map(|()| *id)
+        }));
+        found
+    }
+
+    /// Demotes an active cell into `stashed_cells`, preserving its exact `Streams`
+    /// (`M8` / `S14`) and `CellScriptState` while refusing to demote a cell with
+    /// the character of a seat (`cells_with_characters`).
+    pub fn demote_cell(&mut self, cell_id: CellId) -> Result<(), String> {
+        if self.cells.len() <= 1 {
+            return Err("cannot demote the last active cell".into());
+        }
+        if self.cells_with_characters().contains(&cell_id) {
+            return Err(format!(
+                "cannot demote cell {:?}: occupied by a live seat",
+                cell_id
+            ));
+        }
+        if self.mode.is_multi_cell() {
+            // What it changed since the last step stays with the others.
+            self.merge_cells();
+        }
+        let cell = (self.cells.get_mut(&cell_id))
+            .ok_or_else(|| format!("cell {:?} is not active", cell_id))?;
+        let state = cell.state();
+        let frame = self
+            .frames
+            .get(&cell_id)
+            .copied()
+            .unwrap_or_else(|| CellFrame::root(cell_id));
+        let module_name = cell.sim().level().name().to_string();
+        let entry = crate::universe_stash::StashedCellEntry::compress(
+            cell_id,
+            frame,
+            module_name,
+            &state,
+            cell.sources(),
+        )
+        .map_err(|broken| format!("cannot demote cell {cell_id:?}: {broken}"))?;
+        self.stashed_cells.insert(entry);
+        self.cells.remove(&cell_id);
+        if self.primary_cell == cell_id
+            && let Some(&first) = self.cells.keys().next()
+        {
+            self.primary_cell = first;
+        }
+        self.index.forget(cell_id);
+        // The clients drop a stored cell, so they load it again when it is back.
+        self.waits.ready.retain(|(_, cell)| *cell != cell_id);
+        Ok(())
+    }
+
+    /// Moves the origin of the active cell `cell_id` by `steps` steps of
+    /// [`sim_core::FRAME_STEP_MM`] on each axis. Everything stays where it is in
+    /// the universe: every place that is measured from the origin moves the
+    /// other way. A `f32` tells places far from the origin less exactly, so the
+    /// host does this for a cell of open space whose crafts have flown far away.
+    ///
+    /// It is refused, and nothing changes, when the origin follows an entity,
+    /// when the level has parts that stay where they were built, or when a mod
+    /// has a row whose places cannot move.
+    pub fn rebase_frame(&mut self, cell_id: CellId, steps: [i32; 3]) -> Result<(), String> {
+        let refused = |why: &str| format!("cannot move the origin of cell {cell_id:?}: {why}");
+        let too_far = || refused("it would be too far away");
+        if !self.mode.is_multi_cell() {
+            return Err(refused("this universe has one cell only"));
+        }
+        let (Some(cell), Some(frame)) = (self.cells.get(&cell_id), self.frames.get(&cell_id))
+        else {
+            return Err(refused("it is not active"));
+        };
+        if frame.motion != FrameMotion::Fixed {
+            return Err(refused("it follows an entity"));
+        }
+        if frame.kind.has_static_level() || !cell.sim().level().is_open_space() {
+            return Err(refused("its level has parts that stay where they are"));
+        }
+        let mut frame = *frame;
+        let way = frame.move_origin(steps).ok_or_else(too_far)?;
+        let mut frames = self.frames.clone();
+        frames.insert(cell_id, frame);
+        // Theirs are measured from this one.
+        for child in (frames.values_mut()).filter(|frame| frame.parent == Some(cell_id)) {
+            for (mm, moved) in child.origin_mm.iter_mut().zip(way.delta_mm) {
+                *mm = mm.checked_add(moved).ok_or_else(too_far)?;
+            }
+            child.checked().map_err(|_| too_far())?;
+        }
+
+        self.merge_outside_changes();
+        let mut campaign = self.campaign.clone();
+        let globals = &mut campaign.scripts;
+        for (name, (at, _)) in &mut globals.places {
+            let home = script::global(&globals.place_cells, name);
+            if *home.unwrap_or(&CellId::ROOT) == cell_id {
+                way.move_metres(at);
+            }
+        }
+        let cell = self.cells.get_mut(&cell_id).expect("the cell is active");
+        (cell.sim_mut().rebase(way, &campaign)).map_err(|why| refused(&why))?;
+        self.frames = frames;
+        for portal in &mut self.portals {
+            portal.move_box(cell_id, cell_id, way);
+        }
+        self.campaign = campaign;
+        self.publish();
+        Ok(())
+    }
+
+    /// Looks up which cell each entity and each seat is in, by looking at all of
+    /// them.
+    pub fn rebuild_entity_index(&mut self) {
+        self.index = CellIndex::of(&mut self.cells);
+    }
+
+    /// Brings the index up to date. In a universe with several cells this looks
+    /// only at those who came and went.
+    fn update_entity_index(&mut self) {
+        if self.mode.is_multi_cell() {
+            self.index.follow(&mut self.cells);
+        } else {
+            self.rebuild_entity_index();
+        }
+    }
+
+    /// Executes one full deterministic universe tick (Steps 1–5).
+    ///
+    /// In `UniverseMode::SingleCell`, bypasses all multi-cell machinery and steps
+    /// the single active cell directly.
+    pub fn step(
+        &mut self,
+        tick: u64,
+        input: &TickInput,
+        msec: u32,
+        reason: StepReason,
+    ) -> UniverseStep {
+        self.step_with_order(tick, input, msec, reason, false)
+    }
+
+    /// Executes one full deterministic universe tick, optionally stepping Step 2
+    /// cells in reversed `CellId` order to test order-independence (`S1`, `S4`, `M4-5`).
+    pub fn step_with_order(
+        &mut self,
+        tick: u64,
+        input: &TickInput,
+        msec: u32,
+        reason: StepReason,
+        reverse_step2_order: bool,
+    ) -> UniverseStep {
+        self.last_crossings.clear();
+
+        if !self.mode.is_multi_cell() && self.cells.len() == 1 {
+            let cell_id = self.primary_cell;
+            let snap = self
+                .cells
+                .get_mut(&cell_id)
+                .expect("primary cell present")
+                .step(tick, input, msec, reason);
+            // M2 (Opus review): avoid O(campaign_size) `extract_campaign()` +
+            // `rebuild_entity_index()` on every single-cell tick! Sync only the
+            // lightweight clock & pause fields (24 bytes).
+            let world = &self.cells[&cell_id].sim().world;
+            self.campaign.clock = *world.resource::<Clock>();
+            self.campaign.paused_by = world.resource::<PartyState>().paused_by;
+            let mut snapshots = BTreeMap::new();
+            snapshots.insert(cell_id, Arc::new(snap));
+            return UniverseStep {
+                tick,
+                time_ms: self.campaign.clock.time_ms,
+                primary_cell: cell_id,
+                snapshots,
+                crossings: Vec::new(),
+                leased: false,
+                hashes: UniverseHashes::single_cell(),
+            };
+        }
+
+        // =====================================================================
+        // STEP 1: Universe Authority — Leases, Band Rule, Clock, Pause, Routing
+        // =====================================================================
+        self.merge_outside_changes();
+        let leased = self.refill_leases();
+        self.update_entity_index();
+        // Single-Authority Portal Band Rule (`B5` / `S4`): pull engaged melee /
+        // saber-lock / grapple / Force-Grip fighters (or hostile fighters within
+        // melee seam-band range) into the deterministic `portal.band_owner()` cell
+        // BEFORE Step 2 runs, and pin them in `band_owner()` during Step 4!
+        let (band_crossings, band_pinned) = self.enforce_single_authority_portal_band();
+
+        // Handle universe-level Break / Resume / Solo actions ONCE (`B1` / `S12`).
+        let cell_ids = self.active_cell_ids();
+        let mut cell_inputs: BTreeMap<CellId, TickInput> = cell_ids
+            .iter()
+            .map(|&cid| (cid, TickInput::default()))
+            .collect();
+
+        let cell_of = |seat: Seat| self.seat_cell(seat).unwrap_or(self.primary_cell);
+        for (seat, cmd) in input.iter() {
+            if let Some(ci) = cell_inputs.get_mut(&cell_of(seat)) {
+                ci.insert(seat, *cmd);
+            }
+        }
+        for (seat, lag) in input.views() {
+            if let Some(ci) = cell_inputs.get_mut(&cell_of(seat)) {
+                ci.set_view_lag(seat, lag);
+            }
+        }
+
+        let mut universe_actions: Vec<(Seat, Action)> = Vec::new();
+        for (seat, act) in input.actions() {
+            let seat_cell = cell_of(*seat);
+            match act.route(seat_cell, &|id| self.entity_cell(id)) {
+                ActionRoute::Universe => universe_actions.push((*seat, act.clone())),
+                ActionRoute::TargetCell(target_cell) => {
+                    let unwrapped = match act {
+                        Action::InCell { action, .. } => action.as_ref().clone(),
+                        other => other.clone(),
+                    };
+                    if let Some(ci) = cell_inputs.get_mut(&target_cell) {
+                        ci.act(*seat, unwrapped);
+                    }
+                }
+                ActionRoute::SeatCell => {
+                    if let Some(ci) = cell_inputs.get_mut(&seat_cell) {
+                        ci.act(*seat, act.clone());
+                    }
+                }
+            }
+        }
+
+        // Evaluate Step 1 universe pause decision ONCE (`B1` / `S12`).
+        for (seat, act) in &universe_actions {
+            match act {
+                Action::Break => {
+                    if self.campaign.paused_by.is_none() {
+                        self.campaign.paused_by = Some(*seat);
+                    }
+                }
+                Action::Resume => {
+                    self.campaign.paused_by = None;
+                    self.campaign.mod_pause = None;
+                }
+                Action::Solo(on) => {
+                    self.campaign.scripts.party.solo = *on;
+                }
+                Action::CellReady { cell, ready } => self.note_ready(*seat, *cell, *ready),
+                _ => {
+                    // Forward remaining universe actions to primary cell's Step 2.
+                    if let Some(ci) = cell_inputs.get_mut(&self.primary_cell) {
+                        ci.act(*seat, act.clone());
+                    }
+                }
+            }
+        }
+
+        // Evaluate universe-wide defeat (`H5` / `S11`) and build frozen `PartyFacts`.
+        let mut any_in_combat = false;
+        let mut entities = BTreeMap::new();
+        for (&cid, cell) in &mut self.cells {
+            let to_root =
+                frame_xform(&self.frames, cid, CellId::ROOT).unwrap_or(RigidXform::IDENTITY);
+            if cell.peek().resource::<sim_world::mod_state::InCombat>().0 {
+                any_in_combat = true;
+            }
+            collect_everybody_in(cell, to_root, &mut entities);
+        }
+        let switches = self.campaign.pending_mode_switch.is_some()
+            || (universe_actions.iter()).any(|(_, act)| matches!(act, Action::SetModMode { .. }));
+        let mut blocks = |cell: &mut CellWorld| is_switch_blocked(cell.peek());
+        let mut party = PartyFacts {
+            several_cells: true,
+            mode_switch_waits: switches && self.cells.values_mut().any(&mut blocks),
+            seat_cells: self.index.seats.clone(),
+            commands: input.iter().map(|(seat, _)| seat).collect(),
+            any_in_combat,
+            entities,
+            ..Default::default()
+        };
+        party.leader = (party.entities.values())
+            .find(|entry| entry.seat == Some(Seat(0)))
+            .map(|entry| (entry.id, entry.cell));
+
+        // Universe-wide party defeat (`H5` / `S11`): defeated ONLY when EVERY party
+        // member across ALL active cells is downed/dead!
+        let mut bodies = (party.entities.values())
+            .filter(|entry| entry.in_party)
+            .peekable();
+        let universe_defeated =
+            bodies.peek().is_some() && bodies.all(|body| !body.alive || body.downed);
+        if universe_defeated {
+            if self.campaign.lost.is_none() {
+                self.campaign.lost = Some(self.campaign.clock.time_ms);
+            }
+        } else {
+            self.campaign.lost = None;
+        }
+
+        // A mod's pause names a seat too. `mod_pause` only says whose it is.
+        let universe_paused = self.campaign.paused_by.is_some();
+        party.universe_paused = universe_paused;
+
+        // Advance canonical universe clock ONCE (`B1` / `S12`): never N times!
+        let effective_msec = if universe_paused { 0 } else { msec };
+        let next_time_ms = self
+            .campaign
+            .clock
+            .time_ms
+            .saturating_add(u64::from(effective_msec));
+        self.campaign.clock = Clock {
+            tick,
+            time_ms: next_time_ms,
+            msec: effective_msec,
+            reason,
+        };
+
+        // Build per-cell `PortalNeighborView` frozen at Step 1 (`H4`, `H9`, `B5`).
+        let neighbors = self.build_portal_neighbor_views();
+        let never_stop = (self.frames.values())
+            .filter(|frame| frame.time == TimeRule::Shared)
+            .map(|frame| frame.id)
+            .collect();
+        let plan = Arc::new(TickPlan {
+            tick,
+            msec: effective_msec,
+            reason,
+            time_ms: next_time_ms,
+            paused_by: self.campaign.paused_by,
+            mod_pause: self.campaign.mod_pause,
+            solo: self.campaign.scripts.party.solo,
+            lost: self.campaign.lost,
+            never_stop,
+            party: Arc::new(party),
+            neighbors,
+            inputs: cell_inputs,
+        });
+        if let Some(applied) = &mut self.applied {
+            plan.settle(Arc::make_mut(applied));
+        }
+
+        // =====================================================================
+        // STEP 2: Step active CellWorlds (side by side, or in reversed test order)
+        // =====================================================================
+        let take_snapshot = !reverse_step2_order && self.pool.is_parallel(self.cells.len());
+        let step_one = {
+            let (plan, first) = (Arc::clone(&plan), cell_ids[0]);
+            move |cell: &mut CellWorld| {
+                // The first cell has nothing to do again, because none is merged
+                // before it.
+                let before = (cell.cell_id() != first).then(|| cell.rewind_point(tick));
+                plan.step(cell);
+                if take_snapshot {
+                    let _ = cell.shared_snapshot();
+                }
+                before
+            }
+        };
+        let mut before: RewindPoints = if reverse_step2_order {
+            let backwards = self.cells.iter_mut().rev();
+            backwards.map(|(id, cell)| (*id, step_one(cell))).collect()
+        } else {
+            self.pool.each(&mut self.cells, step_one)
+        };
+
+        // =====================================================================
+        // STEP 3: Merge campaign changes & drain CampaignIntents by (CellId, seq)
+        // =====================================================================
+        self.merge(Some((&plan, &mut before)));
+        // The ships have flown on, and the cells inside them follow before
+        // anybody goes through a portal.
+        self.follow_anchors();
+
+        // =====================================================================
+        // STEP 4: Deterministic Entity Crossings (Avatars, NPCs & Bolts, sorted)
+        // =====================================================================
+        let mut crossings = band_crossings;
+        if !universe_paused {
+            crossings.extend(self.collect_and_apply_crossings(&band_pinned));
+        }
+        self.last_crossings = crossings;
+
+        // Sync universe-wide defeat post-step (`S11`) and take per-cell snapshots.
+        self.update_entity_index();
+        debug_assert_eq!(self.index, CellIndex::of(&mut self.cells));
+        drop(before);
+        let snapshots = if self.cells.values().any(CellWorld::changed) {
+            self.pool
+                .each(&mut self.cells, |cell| cell.shared_snapshot())
+        } else {
+            self.cells
+                .iter_mut()
+                .map(|(&id, cell)| (id, cell.shared_snapshot()))
+                .collect()
+        };
+        let hashes = UniverseHashes::multi_cell(self.universe_hash_prefix());
+        UniverseStep {
+            tick,
+            time_ms: self.campaign.clock.time_ms,
+            primary_cell: self.primary_cell,
+            snapshots,
+            crossings: self.last_crossings.clone(),
+            leased,
+            hashes,
+        }
+    }
+
+    fn build_portal_neighbor_views(&mut self) -> BTreeMap<CellId, PortalNeighborView> {
+        let mut views: BTreeMap<CellId, PortalNeighborView> = BTreeMap::new();
+        if self.portals.is_empty() {
+            return views;
+        }
+        // Snapshot each active cell's level, door states, and entity poses once.
+        #[derive(Clone, Copy)]
+        struct CachedSeamEntity {
+            id: SimId,
+            pos_dst: [f32; 3],
+            hp: i32,
+            max_hp: i32,
+            life: sim_world::combat::Life,
+            side: sim_world::object::Side,
+        }
+        struct CellCache {
+            level: Arc<CombatLevel>,
+            door_states: Vec<u8>,
+            entities: Vec<CachedSeamEntity>,
+        }
+        let mut caches: BTreeMap<CellId, CellCache> = BTreeMap::new();
+        for (&cid, cell) in &mut self.cells {
+            // Capture real Step 1 door states (`H9` / `M4-7`) so same-tick closing doors
+            // block cross-seam LOS & thrown sabers cleanly!
+            let static_lvl = cell.sim().level().clone();
+            let world = cell.peek();
+            let level = Arc::new(world.resource::<CombatLevel>().clone());
+            let door_states = {
+                let mut dq = world.query::<&Object>();
+                static_lvl
+                    .states(dq.iter(world).map(|o| (o.index, &o.state)))
+                    .unwrap_or_else(Vec::new)
+            };
+            let now_ms = world.resource::<Clock>().time_ms;
+            let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+            let mut entities = Vec::new();
+            let mut q = world.query::<Body<'static>>();
+            for (id, avatar, player, fighting, sheet, object) in q.iter(world) {
+                let sheet = sheet_of(sheet, object);
+                let side = side_of(id.0, avatar, &fighting.0, &sheet);
+                // The same health that a mod reads in the character's own cell.
+                let sheet = sheet_now_with_rules(sheet, &fighting.0, now_ms, &book);
+                entities.push(CachedSeamEntity {
+                    id: id.0,
+                    pos_dst: player.0.origin,
+                    hp: fighting.0.hp,
+                    max_hp: i32::from(sheet.max_hp) * 100,
+                    life: fighting.0.life,
+                    side,
+                });
+            }
+            caches.insert(
+                cid,
+                CellCache {
+                    level,
+                    door_states,
+                    entities,
+                },
+            );
+        }
+
+        for portal in self.portals.iter().filter(|portal| portal.spec.open) {
+            let (one, other) = (portal.spec.cell_a, portal.spec.cell_b);
+            for (src, dst) in [(one, other), (other, one)] {
+                let (Some(dst_cache), Some(to_neighbor), Some(portal_entry_units)) = (
+                    caches.get(&dst),
+                    frame_xform(&self.frames, src, dst),
+                    portal.middle(src),
+                ) else {
+                    continue;
+                };
+                let from_neighbor = to_neighbor.inverse();
+                let seam_entities = dst_cache
+                    .entities
+                    .iter()
+                    .map(|e| SeamEntityPose {
+                        id: e.id,
+                        cell: dst,
+                        pos_in_observer_units: from_neighbor.apply_units(e.pos_dst),
+                        hp: e.hp,
+                        max_hp: e.max_hp,
+                        life: e.life,
+                        side: e.side,
+                    })
+                    .collect();
+                views
+                    .entry(src)
+                    .or_default()
+                    .neighbors
+                    .push(PortalNeighbor {
+                        portal_id: portal.spec.id,
+                        neighbor_cell: dst,
+                        to_neighbor,
+                        from_neighbor,
+                        portal_entry_units,
+                        level: Arc::clone(&dst_cache.level),
+                        door_states: dst_cache.door_states.clone(),
+                        seam_entities,
+                    });
+            }
+        }
+        views
+    }
+
+    /// Starts sharing the campaign of the primary cell, as it is now, and the
+    /// ids that this cell has not given out.
+    fn begin_sharing(&mut self) {
+        let Some(cell) = self.cells.get_mut(&self.primary_cell) else {
+            return;
+        };
+        self.campaign = cell.extract_campaign();
+        let mut ids = cell.sim().cell_ids();
+        let next_order = self.campaign.scripts.next;
+        if let Err(exhausted) = self.id_allocator.begin_sharing(&mut ids, next_order) {
+            eprintln!("universe: {exhausted}");
+        }
+        cell.sim_mut().set_cell_ids(ids);
+        let end = Some(self.id_allocator.leased_end(IdKind::Entity));
+        cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
+        self.leave_cells_their_own();
+        self.applied = Some(Arc::new(self.campaign.clone()));
+    }
+
+    /// The primary cell becomes a world alone, which keeps the campaign and
+    /// numbers what it makes after everything any cell has made.
+    fn end_sharing(&mut self) {
+        self.merge_cells();
+        self.applied = None;
+        for cell in self.cells.values_mut() {
+            let world = cell.peek();
+            cell_index::stop_watching(world);
+            // What the last tick told the cell about the others is over.
+            world.insert_resource(UniversePartyView::default());
+            world.insert_resource(PortalNeighborView::default());
+        }
+        let first_order = self.id_allocator.open_orders();
+        let ids = self.id_allocator.end_sharing();
+        let Some(cell) = self.cells.get_mut(&self.primary_cell) else {
+            return;
+        };
+        cell.sim_mut().set_cell_ids(ids);
+        let world = &mut cell.sim_mut().world;
+        world.resource_mut::<NextId>().shared_end = None;
+        let next = &mut world.resource_mut::<Scripts>().state.next;
+        *next = first_order.unwrap_or(*next);
+    }
+
+    /// Takes out of the campaign what each cell keeps to itself.
+    fn leave_cells_their_own(&mut self) {
+        self.campaign.deferred_mod_events.clear();
+        self.campaign.zero_dt = false;
+    }
+
+    /// Puts the campaign into every cell.
+    pub(crate) fn publish(&mut self) {
+        let campaign = Arc::new(self.campaign.clone());
+        self.applied = Some(Arc::clone(&campaign));
+        self.pool.each(&mut self.cells, move |cell| {
+            campaign_merge::publish(&campaign, &mut cell.sim_mut().world);
+        });
+    }
+
+    /// Merges the cells ([`Self::merge`]) outside of a tick.
+    pub(crate) fn merge_cells(&mut self) {
+        self.merge(None);
+    }
+
+    /// Merges what something outside of a tick changed in the cells, so that
+    /// they all start the tick with the same campaign. A cell that does the tick
+    /// again then loses none of it. What was queued waits for step 3.
+    fn merge_outside_changes(&mut self) {
+        let Some(applied) = &self.applied else {
+            return;
+        };
+        if !self.cells.values().any(CellWorld::changed) {
+            return;
+        }
+        let mut fold = campaign_merge::Fold::default();
+        for cell in self.cells.values_mut() {
+            let world = cell.peek();
+            let queued = &world.resource::<CampaignOverlay>().intents;
+            let named = campaign_merge::NamedGlobals::of(queued);
+            fold.cell(applied, world, &named, &mut self.campaign);
+        }
+        if fold.changed {
+            self.publish();
+        }
+    }
+
+    /// Brings together what the cells changed of the campaign, applies the
+    /// intents they queued, and puts the result into every cell. All of it goes
+    /// in ascending `CellId` order (`B1` / `S1`), whatever order the cells
+    /// stepped in.
+    ///
+    /// `tick` is the tick that the cells just did, and each cell as it was
+    /// before it. A cell that took what an earlier cell already took goes back
+    /// and does the tick again with the campaign as it is by then.
+    fn merge(&mut self, mut tick: Option<(&TickPlan, &mut RewindPoints)>) {
+        let Some(applied) = self.applied.take() else {
+            return;
+        };
+        let mut changed = false;
+        let mut taken = Taken::default();
+        let mut for_cells: Vec<(CellId, CampaignIntent)> = Vec::new();
+        let mut waiting: BTreeMap<CellId, Changes> = (self.cells.iter_mut())
+            .map(|(&cid, cell)| (cid, Changes::of(&applied, cell.peek())))
+            .collect();
+        for cid in self.active_cell_ids() {
+            if let Some((_, before)) = &mut tick
+                && let Some(changes) = waiting.get(&cid)
+                && taken.again(changes, &applied, &self.cells[&cid], &self.campaign)
+            {
+                self.put_back(&mut waiting, before, &taken, &applied);
+            }
+            let cell = self.cells.get_mut(&cid).expect("an active cell");
+            let mut redone = None;
+            let changes = match (waiting.remove(&cid), &tick) {
+                (Some(changes), _) => changes,
+                (None, Some((plan, _))) => {
+                    let mut now = self.campaign.clone();
+                    plan.settle(&mut now);
+                    cell.go_on_with(&now);
+                    plan.step(cell);
+                    self.redone_ticks += 1;
+                    let changes = Changes::of(&now, cell.peek());
+                    redone = Some(now);
+                    changes
+                }
+                (None, None) => unreachable!("only a tick puts a cell back"),
+            };
+            let base = redone.as_ref().unwrap_or(&applied);
+            let mut fold = campaign_merge::Fold::default();
+            let named = campaign_merge::NamedGlobals::of(&changes.intents);
+            fold.cell(base, cell.peek(), &named, &mut self.campaign);
+            campaign_merge::join_stacks(base, cell, &mut self.campaign);
+            taken.note(&changes);
+            changed |= fold.changed || !changes.intents.is_empty();
+            for intent in changes.intents {
+                let level = cell.sim().level();
+                let left = campaign_merge::carry_out(intent, level, &mut self.campaign);
+                for_cells.extend(left.map(|intent| (cid, intent)));
+            }
+        }
+        if changed {
+            self.publish();
+        } else {
+            self.applied = Some(applied);
+        }
+        // No cell does the tick again from here on.
+        for (from, intent) in for_cells {
+            self.carry_out_in_cells(from, intent);
+        }
+        self.end_what_leavers_do();
+    }
+
+    /// Puts back every cell of `waiting` that took what `taken` has, side by
+    /// side, because that takes longer than a tick. Such a cell leaves `waiting`
+    /// and does the tick again when its turn comes. A cell before it may have
+    /// returned what it needs by then. It does the tick again all the same, so
+    /// the result does not depend on the threads.
+    fn put_back(
+        &mut self,
+        waiting: &mut BTreeMap<CellId, Changes>,
+        before: &mut RewindPoints,
+        taken: &Taken,
+        applied: &Arc<CampaignState>,
+    ) {
+        let mut points = BTreeMap::new();
+        for (cid, changes) in waiting.iter() {
+            if taken.again(changes, applied, &self.cells[cid], &self.campaign)
+                && let Some(point) = before.remove(cid).flatten()
+            {
+                points.insert(*cid, point);
+            }
+        }
+        waiting.retain(|cid, _| !points.contains_key(cid));
+        let (points, had) = (Mutex::new(points), Arc::clone(applied));
+        self.pool.each(&mut self.cells, move |cell| {
+            let point = points
+                .lock()
+                .map(|mut points| points.remove(&cell.cell_id()));
+            if let Ok(Some(point)) = point {
+                cell.put_back(point, &had);
+            }
+        });
+    }
+
+    /// Ends the conversations, the trades and the pazaak matches of those who
+    /// wait for another module (`M4-14`). Each match returns its wager to the
+    /// party. The other cells play on.
+    fn end_what_leavers_do(&mut self) {
+        let transitions = &self.transitions;
+        let leaves = |cell: CellId| (transitions.iter()).any(|t| t.cell.is_none_or(|c| c == cell));
+        let mut anybody = false;
+        for (_, cell) in self.cells.iter_mut().filter(|(cell, _)| leaves(**cell)) {
+            anybody = true;
+            let world = &mut cell.sim_mut().world;
+            // H3: clear area-lifetime rows (including Classic RTwP `COMP_PARTY`).
+            world.resource_mut::<ModComponentTables>().drop_area_rows();
+            let state = &mut world.resource_mut::<Scripts>().state;
+            state.talk.conversations.clear();
+            state.trades.clear();
+            state.leave_matches();
+            let mut hold = world.resource_mut::<sim_world::ConversationHold>();
+            hold.speakers.clear();
+        }
+        if anybody {
+            self.merge_outside_changes();
+        }
+    }
+
+    /// Does what cell `from` asked other cells or the universe for
+    /// (`campaign_merge::carry_out` does the rest).
+    fn carry_out_in_cells(&mut self, from: CellId, intent: CampaignIntent) {
+        match intent {
+            CampaignIntent::EmitModEvent(event) => {
+                // An event is heard once, in the cell it happened in.
+                let home = (self.cells.contains_key(&event.cell)).then_some(event.cell);
+                if let Some(cell) = self.cells.get_mut(&home.unwrap_or(from)) {
+                    let world = &mut cell.sim_mut().world;
+                    world.resource_mut::<DeferredModEvents>().0.push(event);
+                }
+            }
+            CampaignIntent::CrossCellRangedEffect {
+                target_cell,
+                attacker,
+                target,
+                damage,
+                knockdown_ms,
+                ..
+            } => {
+                if let Some(cell) = self.cells.get_mut(&target_cell) {
+                    strike_across(cell, (attacker, target), damage, knockdown_ms);
+                }
+            }
+            CampaignIntent::GameComponentWrite {
+                mod_id,
+                component_id,
+                entity,
+                bytes,
+            } => {
+                self.write_component(from, &(mod_id, component_id), entity, bytes.as_deref());
+            }
+            CampaignIntent::RequestStartNewModule { module, entry } => {
+                let cell = match self.transition_rule {
+                    TransitionRule::Everybody => None,
+                    TransitionRule::CallersCell => Some(from),
+                };
+                // Canonical `(CellId, seq)` tie-break (`M4-14`): first intent wins!
+                if !self.transitions.iter().any(|waiting| waiting.cell == cell) {
+                    self.transitions.push(ModuleTransition {
+                        cell,
+                        module,
+                        waypoint: entry.unwrap_or(String::new()),
+                    });
+                }
+            }
+            other => debug_assert!(false, "{other:?} concerns the campaign"),
+        }
+    }
+
+    /// Writes one mod component row that cell `from` asked for: of a component
+    /// that lasts the whole game in every cell, of any other in the cell that
+    /// `entity` is in.
+    fn write_component(
+        &mut self,
+        from: CellId,
+        (mod_id, component_id): &(String, String),
+        entity: SimId,
+        bytes: Option<&[u8]>,
+    ) {
+        let home = self.entity_cell(entity).unwrap_or(from);
+        for (&cid, cell) in &mut self.cells {
+            let mut tables = cell.sim_mut().world.resource_mut::<ModComponentTables>();
+            let descriptors = tables.descriptors();
+            let Some(table) = descriptors
+                .iter()
+                .position(|d| d.mod_id == *mod_id && d.component_id == *component_id)
+            else {
+                continue;
+            };
+            let shared = tables.lifetime(table) == ComponentLifetime::Game;
+            if shared || cid == home {
+                match bytes {
+                    Some(bytes) => tables.set_slice(table, entity, bytes),
+                    None => tables.remove(table, entity),
+                }
+            }
+            if shared {
+                let (all, authority) = tables.to_game_sections();
+                let applied = self.applied.as_mut().map(Arc::make_mut);
+                for campaign in [Some(&mut self.campaign), applied] {
+                    let Some(campaign) = campaign else { continue };
+                    campaign.game_components_all = SharedSections::from_vec(all.clone());
+                    campaign.game_components_authority =
+                        SharedSections::from_vec(authority.clone());
+                }
+            }
+        }
+    }
+
+    /// Enforces the **JA Single-Authority Portal Band Rule (`B5` / `S4`)** before Step 2:
+    /// any fighter inside an open portal's seam band engaged in close-quarters saber
+    /// combat, saber lock, grapple, Force Grip, or within seam-band range of an
+    /// opponent in `portal.band_owner()` is migrated into `band_owner()` so all
+    /// close-quarters combat resolves inside ONE `CellWorld` in ONE pass.
+    fn enforce_single_authority_portal_band(&mut self) -> (Vec<CrossingEntry>, BTreeSet<SimId>) {
+        if self.portals.is_empty() || self.cells.len() < 2 {
+            return (Vec::new(), BTreeSet::new());
+        }
+        let now_ms = self.campaign.clock.time_ms;
+        let portals = self.portals.clone();
+        let waits = self.waits.clone();
+        let mut to_migrate: Vec<CrossingEntry> = Vec::new();
+        let mut pinned: BTreeSet<SimId> = BTreeSet::new();
+        // Who waits is looked up when somebody is near a doorway, and again
+        // after somebody went to another cell.
+        let mut waiting: Option<Option<Waiting>> = None;
+
+        for portal in &portals {
+            let spec = &portal.spec;
+            let owner = spec.band_owner();
+            let Some(other) = portal.other_side(owner).filter(|_| spec.open) else {
+                continue;
+            };
+            // Most of the time nobody is near the doorway, and nothing more has
+            // to be looked at.
+            let is_near = self.cells.get_mut(&other).is_some_and(|cell| {
+                let world = cell.peek();
+                let mut q = world.query::<(&Player, &Fighting)>();
+                (q.iter(world)).any(|(p, f)| f.0.alive() && portal.in_seam_band(other, p.0.origin))
+            });
+            if !is_near {
+                continue;
+            }
+            let Some(cell) = self.cells.get_mut(&owner) else {
+                continue;
+            };
+            let Some(band) = Band::in_cell(portal, &self.frames, cell, now_ms) else {
+                continue;
+            };
+            let mut candidates: Vec<SimId> = Vec::new();
+            let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
+            let mut staying: BTreeSet<SimId> = BTreeSet::new();
+            // A ship in front of its own inside.
+            let mut ships: BTreeSet<SimId> = BTreeSet::new();
+            let waiting_now = waiting.get_or_insert_with(|| Waiting::of(&waits, &mut self.cells));
+            {
+                let world = self.cells.get_mut(&other).unwrap().peek();
+                let active_leaps: BTreeSet<u32> = world
+                    .resource::<crate::world::ground_nav::ActiveForceLeaps>()
+                    .0
+                    .keys()
+                    .copied()
+                    .collect();
+                let active_links: BTreeSet<u32> = world
+                    .resource::<crate::world::ground_nav::ActiveLinkCrossings>()
+                    .0
+                    .keys()
+                    .copied()
+                    .collect();
+                let mut q = world.query::<Body<'static>>();
+                let scripts = &world.resource::<Scripts>().state;
+                for body in q.iter(world) {
+                    let (id, _, _, f, _, object) = body;
+                    let facts = object.and_then(|object| object.facts.as_deref());
+                    let waits = |all: &Waiting| all.stays(id.0, f.0.mind.leader, other, owner);
+                    if scripts.spawn_script_waits(id.0.0, facts)
+                        || waiting_now.as_ref().is_some_and(waits)
+                    {
+                        staying.insert(id.0);
+                    }
+                    if anchor::moves(&self.frames, id.0, owner) {
+                        ships.insert(id.0);
+                    }
+                    if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
+                        continue;
+                    }
+                    if band.takes(Combatant::of_body(body)) {
+                        candidates.push(id.0);
+                        // H2: keep saber-lock and grapple pairs together!
+                        lock_pairs.extend(locked_with(&f.0).map(|partner| (id.0, partner)));
+                    }
+                }
+            }
+            for (_, partner) in &lock_pairs {
+                if self.entity_cell(*partner) == Some(other) && !candidates.contains(partner) {
+                    candidates.push(*partner);
+                }
+            }
+            candidates.sort();
+            with_partners(&mut staying, &lock_pairs);
+            with_partners(&mut ships, &lock_pairs);
+            for sim_id in candidates {
+                // It is not pinned, because it can go through another doorway.
+                if ships.contains(&sim_id) {
+                    continue;
+                }
+                if staying.contains(&sim_id) {
+                    pinned.insert(sim_id);
+                    continue;
+                }
+                if self.rehome_entity(sim_id, other, owner) {
+                    waiting = None;
+                    pinned.insert(sim_id);
+                    to_migrate.push(CrossingEntry {
+                        target_cell: owner,
+                        source_cell: other,
+                        sim_id,
+                        portal_id: spec.id,
+                    });
+                }
+            }
+        }
+        to_migrate.sort();
+        (to_migrate, pinned)
+    }
+
+    /// Full `rehome(sim_id, src, dst)` contract (`B2`, `H10`, `S2`, `S16`):
+    /// migrates ANY entity (Avatar, non-avatar `Object` NPC, `Bolt`, `Placed`, etc.)
+    /// along with its `Module::instances` registration, what the scripts keep of
+    /// it (`Baggage`), its `ModNavGoals`, its 64-tick `History`, and its non-`Game`
+    /// `ModComponentTables` rows, leaving 0 orphaned rows in `src`. Every place
+    /// it keeps is moved into the frame of `dst`. Its velocity through the
+    /// universe stays the same, also when one of the cells moves.
+    pub fn rehome_entity(&mut self, sim_id: SimId, src_id: CellId, dst_id: CellId) -> bool {
+        if src_id == dst_id {
+            return false;
+        }
+        let Some(way) = frame_xform(&self.frames, src_id, dst_id) else {
+            return false;
+        };
+        let Some(dst) = self.cells.get(&dst_id) else {
+            return false;
+        };
+        let room = &dst.sim().world.resource::<Module>().instances;
+        if !self.cells.contains_key(&src_id) || !room.has_room_for(sim_id) {
+            return false;
+        }
+        let [src_velocity, dst_velocity] = [src_id, dst_id].map(|cell| {
+            anchor::velocity(&self.frames, &mut self.cells, &self.index.entities, cell)
+        });
+
+        let src = self.cells.get_mut(&src_id).unwrap().sim_mut();
+        let Some(traveller) = Traveller::leave(src, sim_id, way) else {
+            return false;
+        };
+        let gained = math::sub(src_velocity, dst_velocity);
+        let now_ms = self.campaign.clock.time_ms;
+        let dst = self.cells.get_mut(&dst_id).unwrap().sim_mut();
+        traveller.arrive(dst, gained, now_ms);
+
+        // At once, because it may go back before the next tick.
+        self.update_entity_index();
+        // The cells whose anchor it is are measured from `dst` now.
+        self.follow_anchors();
+        true
+    }
+
+    /// Puts the origin of every cell that follows an entity where that entity
+    /// is now.
+    fn follow_anchors(&mut self) {
+        let (cells, homes) = (&mut self.cells, &self.index.entities);
+        anchor::follow(&mut self.frames, &mut self.portals, cells, homes);
+    }
+
+    /// Detects Avatars, mobile NPCs (`Player`), & Bolts crossing open `PortalSpec`
+    /// boundaries and migrates them deterministically in sorted
+    /// `(target_cell, source_cell, sim_id)` order (`S2`, `S3`, `S10`, `B5`).
+    fn collect_and_apply_crossings(&mut self, band_pinned: &BTreeSet<SimId>) -> Vec<CrossingEntry> {
+        if self.portals.is_empty() || self.cells.len() < 2 {
+            return Vec::new();
+        }
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let active_set: BTreeSet<CellId> = self.cells.keys().copied().collect();
+        let waiting = Waiting::of(&self.waits, &mut self.cells);
+        let speeds = anchor::speeds(&self.frames, &mut self.cells);
+
+        for (&src_cell, cell) in &mut self.cells {
+            let world = cell.peek();
+            let now_ms = world.resource::<Clock>().time_ms;
+            let active_leaps: BTreeSet<u32> = world
+                .resource::<crate::world::ground_nav::ActiveForceLeaps>()
+                .0
+                .keys()
+                .copied()
+                .collect();
+            let active_links: BTreeSet<u32> = world
+                .resource::<crate::world::ground_nav::ActiveLinkCrossings>()
+                .0
+                .keys()
+                .copied()
+                .collect();
+
+            let mut q = world.query::<(
+                &Id,
+                Option<&Object>,
+                Option<&Player>,
+                Option<&Fighting>,
+                Option<&Bolt>,
+            )>();
+            let scripts = &world.resource::<Scripts>().state;
+            for (id, object, player, fighting, bolt) in q.iter(world) {
+                let pos_units = if let Some(p) = player {
+                    if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
+                        continue;
+                    }
+                    p.0.origin
+                } else if let Some(b) = bolt {
+                    b.0.at(now_ms)
+                } else {
+                    continue;
+                };
+                let fighter = fighting.map(|fighting| &fighting.0);
+                let mut has_way = false;
+                for portal in &self.portals {
+                    let reached = portal.crossing_target(src_cell, pos_units);
+                    let is_past = reached.is_none();
+                    let passed = || portal.passed(&self.frames, src_cell, pos_units);
+                    if let Some(dst_cell) = reached.or_else(passed)
+                        && active_set.contains(&dst_cell)
+                    {
+                        // Nobody goes into the ship that they are, or that they
+                        // are locked together with. They can go through another
+                        // doorway. In their own one they are in the way of shots,
+                        // but not behind it, where all shots would fly to them.
+                        let is_ship = with_locked(id.0, fighter)
+                            .any(|one| anchor::moves(&self.frames, one, dst_cell));
+                        let is_skipped = if is_ship { is_past } else { has_way };
+                        if is_skipped {
+                            continue;
+                        }
+                        has_way |= !is_ship;
+                        let waits = |id, leader| {
+                            let waiting = waiting.as_ref();
+                            waiting.is_some_and(|all| all.stays(id, leader, src_cell, dst_cell))
+                        };
+                        let leader = fighter.and_then(|fighter| fighter.mind.leader);
+                        let mut partners = fighter.into_iter().flat_map(locked_with);
+                        let facts = object.and_then(|object| object.facts.as_deref());
+                        candidates.push(Candidate {
+                            entry: CrossingEntry {
+                                target_cell: dst_cell,
+                                source_cell: src_cell,
+                                sim_id: id.0,
+                                portal_id: portal.spec.id,
+                            },
+                            at: pos_units,
+                            is_past,
+                            stays: band_pinned.contains(&id.0)
+                                || scripts.spawn_script_waits(id.0.0, facts)
+                                || is_ship
+                                || waits(id.0, leader)
+                                || partners.any(|partner| waits(partner, None)),
+                            flies: bolt.map(|bolt| {
+                                let velocity = bolt.0.velocity_at(now_ms);
+                                let door = speeds.get(&[src_cell, dst_cell]);
+                                door.map_or(velocity, |door| math::sub(velocity, *door))
+                            }),
+                        });
+                    }
+                }
+            }
+        }
+
+        let cur_tick = self.campaign.clock.tick;
+        self.crossing_cooldown.retain(|_, until| cur_tick < *until);
+        let crossings = self.who_goes(candidates);
+        let mut applied = Vec::with_capacity(crossings.len());
+        for entry in crossings {
+            // M7 (Opus review): 4-tick per-entity crossing cooldown prevents bounce-back!
+            if self.crossing_cooldown.contains_key(&entry.sim_id) {
+                continue;
+            }
+            // Of two ships that go into each other, the first one took the inside
+            // of the other along.
+            if self.goes_into_itself(&entry) {
+                continue;
+            }
+            if self.rehome_entity(entry.sim_id, entry.source_cell, entry.target_cell) {
+                self.crossing_cooldown
+                    .insert(entry.sim_id, cur_tick.saturating_add(4));
+                applied.push(entry);
+            }
+        }
+        applied
+    }
+
+    /// Whether the cell of `entry` moves with whoever goes there, or with
+    /// somebody who is locked together with them.
+    fn goes_into_itself(&mut self, entry: &CrossingEntry) -> bool {
+        let source = self.cells.get_mut(&entry.source_cell);
+        let state = source.and_then(|cell| cell.entity(entry.sim_id));
+        let fighter = state.as_ref().and_then(|state| state.fighter.as_ref());
+        with_locked(entry.sim_id, fighter)
+            .any(|one| anchor::moves(&self.frames, one, entry.target_cell))
+    }
+
+    fn universe_hash_prefix(&self) -> Arc<[u8]> {
+        let mut facts = Writer::default();
+        facts.bytes(b"kjk-universe-hash-v5\0");
+        facts.u64(self.campaign.clock.tick);
+        facts.u64(self.campaign.clock.time_ms);
+        facts.bytes(&self.campaign.scripts.gold.to_le_bytes());
+        facts.u8(u8::from(self.campaign.paused_by.is_some()));
+        // M12 (Opus review): fold the stash digest, the ids leased and left, the
+        // frames and the portals into the universe hash, so co-op peers see at once
+        // when one of them differs.
+        facts.bytes(&self.stashed_cells.universe_digest());
+        self.id_allocator.encode(&mut facts);
+        for cell in self.cells.values() {
+            cell.sim().cell_ids().encode(&mut facts);
+        }
+        facts.u32(self.crossing_cooldown.len() as u32);
+        for (id, until) in &self.crossing_cooldown {
+            facts.u32(id.0);
+            facts.u64(*until);
+        }
+        facts.u32(self.frames.len() as u32);
+        for frame in self.frames.values() {
+            encode_cell_frame(frame, &mut facts);
+        }
+        facts.u32(self.portals.len() as u32);
+        for portal in &self.portals {
+            encode_portal(portal, &mut facts);
+        }
+        encode_transitions(self.transition_rule, &self.transitions, &mut facts);
+        // A universe whose portals do not wait has the hash from before they
+        // could.
+        if self.waits.on {
+            self.waits.encode(&mut facts);
+        }
+        Arc::from(facts.0)
+    }
+}

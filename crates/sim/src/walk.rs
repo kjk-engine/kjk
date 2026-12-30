@@ -155,13 +155,13 @@ fn note_replan() {}
 
 /// Clears the thread's `NavMesh` search counter before stepping a mover.
 #[cfg(feature = "probes")]
-pub(crate) fn reset_replans() {
+pub fn reset_replans() {
     REPLAN_COUNT.with(|count| count.set(0));
 }
 
 /// Reads and clears the `NavMesh` searches executed since `reset_replans`.
 #[cfg(feature = "probes")]
-pub(crate) fn take_replans() -> u16 {
+pub fn take_replans() -> u16 {
     REPLAN_COUNT.with(|count| count.replace(0))
 }
 
@@ -329,6 +329,18 @@ pub fn leads_walkmesh_with_links_rules(
     )
 }
 
+/// Whether a walk without links can begin at `from`: a floor of the mesh is
+/// under it, or near enough to step back to. Where it cannot,
+/// [`leads_walkmesh_with_rules`] finds no way to any place.
+pub fn leaves_walkmesh_with_rules(level: &Level, from: Vec3, book: &rules::RuleBook) -> bool {
+    let profile = collision::nav::NavProfile::Walkmesh;
+    level.nav().is_none_or(|nav| {
+        nav.first_face(soles(from), profile).is_some()
+            || face_under_profile(nav, soles(from), profile, book).is_some()
+            || step_back(level, from, profile, book).is_some()
+    })
+}
+
 fn leads_profile(
     level: &Level,
     from: Vec3,
@@ -356,32 +368,28 @@ fn leads_profile(
             book,
         )
         .is_some()
-            || back_on_profile(level, from, profile, book)
-                .filter(|on| math::flat_distance(*on, from) <= REACHED)
-                .is_some_and(|on| {
-                    route_round_avoid_with_links_rules(
-                        level,
-                        on,
-                        to,
-                        state,
-                        &|_| false,
-                        profile,
-                        0,
-                        &[],
-                        caps,
-                        &|_| true,
-                        book,
-                    )
-                    .is_some()
-                });
+            || step_back(level, from, profile, book).is_some_and(|on| {
+                route_round_avoid_with_links_rules(
+                    level,
+                    on,
+                    to,
+                    state,
+                    &|_| false,
+                    profile,
+                    0,
+                    &[],
+                    caps,
+                    &|_| true,
+                    book,
+                )
+                .is_some()
+            });
     }
     route_round_profile_with_rules(level, from, to, state, &|_| false, profile, book).is_some()
-        || back_on_profile(level, from, profile, book)
-            .filter(|on| math::flat_distance(*on, from) <= REACHED)
-            .is_some_and(|on| {
-                route_round_profile_with_rules(level, on, to, state, &|_| false, profile, book)
-                    .is_some()
-            })
+        || step_back(level, from, profile, book).is_some_and(|on| {
+            route_round_profile_with_rules(level, on, to, state, &|_| false, profile, book)
+                .is_some()
+        })
 }
 
 /// `route`, keeping off the faces of the navigation mesh `walled` names (by
@@ -1491,6 +1499,17 @@ pub fn back_on_with_rules(level: &Level, from: Vec3, book: &rules::RuleBook) -> 
     back_on_profile(level, from, collision::nav::NavProfile::JaBox, book)
 }
 
+/// [`back_on`], when that place is no farther than a character reaches.
+fn step_back(
+    level: &Level,
+    from: Vec3,
+    profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
+    back_on_profile(level, from, profile, book)
+        .filter(|on| math::flat_distance(*on, from) <= REACHED)
+}
+
 fn back_on_profile(
     level: &Level,
     from: Vec3,
@@ -1509,10 +1528,35 @@ fn back_on_profile(
     Some(math::scale([x, y, z], 1.0 / UNIT)).map(|[x, y, z]| [x, y, z - motion::SOLE_Z])
 }
 
+/// The faces of the navigation mesh from which a way leads to `goal` (an
+/// origin, units) through the objects `state` says (`passable`), a flag for
+/// each face (`JaBox`). Empty without a mesh, or with the goal off it.
+pub fn leading_to(level: &Level, goal: Vec3, state: &dyn Fn(u32) -> ObjectState) -> Vec<bool> {
+    level.nav().map_or(Vec::new(), |nav| {
+        nav.reached(soles(goal), &|index| passable(level, index, state(index)))
+    })
+}
+
+/// Whether a character at `at` (its origin, units) stands on one of `faces`
+/// of the navigation mesh (`leading_to`).
+pub fn on_faces(level: &Level, at: Vec3, faces: &[bool]) -> bool {
+    level
+        .nav()
+        .and_then(|nav| face_under(nav, soles(at), &rules::DEFAULTS))
+        .is_some_and(|face| faces.get(face as usize).copied().unwrap_or(false))
+}
+
 /// Where a character standing at `from` (its origin, units) on an island
 /// of the navigation mesh its `goal` (an origin, units) is not on steps
 /// down to (`JaBox`).
 pub fn down_to(level: &Level, from: Vec3, goal: Vec3) -> Option<Vec3> {
+    down_to_leading(level, from, goal, &[])
+}
+
+/// [`down_to`], onto one of the faces `leading` (`leading_to` the goal) when
+/// one is near enough. The floor nearest the goal may be a pocket that
+/// placeables shut in on every side.
+pub fn down_to_leading(level: &Level, from: Vec3, goal: Vec3, leading: &[bool]) -> Option<Vec3> {
     let book = &rules::DEFAULTS;
     let nav = level.nav()?;
     let (here, there) = (soles(from), soles(goal));
@@ -1526,12 +1570,16 @@ pub fn down_to(level: &Level, from: Vec3, goal: Vec3) -> Option<Vec3> {
     let origin = |[x, y, z]: Vec3| [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z];
     nav.faces
         .iter()
-        .filter(|face| !face.steep && face.ja_island == goal_island && !face.covered)
-        .filter(|face| collision::nav::flat_length(face.centre, here) <= back_on_m)
-        .map(|face| {
+        .enumerate()
+        .filter(|(_, face)| !face.steep && face.ja_island == goal_island && !face.covered)
+        .filter(|(_, face)| collision::nav::flat_length(face.centre, here) <= back_on_m)
+        .map(|(index, face)| {
             let spot = origin(face.centre);
             (
-                !level.passes(from, spot),
+                (
+                    !leading.get(index).copied().unwrap_or(false),
+                    !level.passes(from, spot),
+                ),
                 collision::nav::flat_length(face.centre, there),
                 spot,
             )
@@ -1621,7 +1669,7 @@ pub fn frontier(
 /// docks, and a corner there, stepped off the mesh's edge, held the walk
 /// west against a lamp post on the wall's foot.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-pub(crate) fn clear(level: &Level, corner: Vec3) -> Vec3 {
+pub fn clear(level: &Level, corner: Vec3) -> Vec3 {
     clear_with_rules(level, corner, &rules::DEFAULTS)
 }
 
@@ -4229,6 +4277,39 @@ pub fn kotor_step_at_with_rules(
     })
 }
 
+/// Where a step from `at` toward `to` (origins, units) ends on the level's
+/// walkmesh, and whether it slid along the walkmesh's edge. Only the
+/// walkmesh is met: the faces under the objects that `through` refuses, and
+/// the faces that `walled` names, are closed. None when the level has no
+/// walkmesh or `at` is not on it.
+pub(crate) fn along_walkmesh(
+    level: &Level,
+    at: Vec3,
+    to: Vec3,
+    through: &dyn Fn(u32) -> bool,
+    walled: &dyn Fn(u32) -> bool,
+    book: &rules::RuleBook,
+) -> Option<(Vec3, bool)> {
+    let searches = &book.walking.searches;
+    let (stepped, slid) = level.nav()?.clamp_step_profile(
+        soles(at),
+        soles([to[0], to[1], at[2]]),
+        (searches.floor_below_m, searches.floor_above_m),
+        through,
+        walled,
+        collision::nav::NavProfile::Walkmesh,
+    )?;
+    let lift = book.walking.walker.lift - motion::SOLE_Z;
+    Some((
+        [
+            stepped[0] / UNIT,
+            stepped[1] / UNIT,
+            stepped[2] / UNIT + lift,
+        ],
+        slid,
+    ))
+}
+
 /// Steps an idle bystander smoothly toward its yield spot `to` (origin, units)
 /// at `speed_mps` over `msec`, clamped to [`collision::nav::NavProfile::Walkmesh`]
 /// and preserving its facing (`player.view[1]`) so conversation listeners do
@@ -4277,25 +4358,15 @@ pub fn yield_step_walkmesh_with_rules(
     let advance = reach.fmin(far);
     let next_xy = [at[0] + dir[0] * advance, at[1] + dir[1] * advance, to[2]];
     let (origin, slid) = match level.nav() {
-        Some(nav) => match nav.clamp_step_profile(
-            soles(at),
-            soles([next_xy[0], next_xy[1], at[2]]),
-            (
-                book.walking.searches.floor_below_m,
-                book.walking.searches.floor_above_m,
-            ),
+        Some(_) => match along_walkmesh(
+            level,
+            at,
+            next_xy,
             &|index| is_door(level, index) || passable(level, index, ways.door(index)),
             &|face| ways.walls(face),
-            collision::nav::NavProfile::Walkmesh,
+            book,
         ) {
-            Some((stepped_soles, slid)) => (
-                [
-                    stepped_soles[0] / UNIT,
-                    stepped_soles[1] / UNIT,
-                    stepped_soles[2] / UNIT + book.walking.walker.lift - motion::SOLE_Z,
-                ],
-                slid,
-            ),
+            Some(stepped) => stepped,
             None => return (stand, true),
         },
         None => (next_xy, false),

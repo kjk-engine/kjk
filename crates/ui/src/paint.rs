@@ -797,13 +797,14 @@ impl<'a> Painter<'a> {
         found
     }
 
-    /// A layout colour as drawn: white when unset, recoloured with its art.
+    /// A layout colour as drawn: white when unset, recoloured with its art, and
+    /// in the colours of the active mods.
     pub(crate) fn color(&self, color: Option<[f32; 3]>) -> [f32; 3] {
         let color = color.unwrap_or([1.0; 3]);
         if self.textures.recoloured(self.source) {
             skin::recolour_layout_with(self.textures.tokens(), color)
         } else {
-            color
+            skin::mod_colour(self.textures.tokens(), color)
         }
     }
 
@@ -1301,7 +1302,7 @@ impl<'a> Painter<'a> {
         if self.textures.recoloured(self.source) {
             skin::recolour_palette_with(self.textures.tokens(), tint).unwrap_or(tint)
         } else {
-            tint
+            skin::mod_colour(self.textures.tokens(), tint)
         }
     }
 

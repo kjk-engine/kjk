@@ -4,15 +4,14 @@ A component is a kind of control that kjk adds to
 KOTOR's, written once in Rust. Any layout file can place it and set it
 up, and the screen that shows it needs no code of its own to draw it.
 A new kind of control always goes into the toolkit this way, and never
-into the one screen that needs it first (docs/UI-GUIDELINES.md, "Where
+into the one screen that needs it first (`docs/UI-GUIDELINES.md`, "Where
 a new control goes"). The components are these.
 - `swatch` draws a square of one colour inside the control's frame,
   such as a skin tone or a hair colour to choose from. Its option
-  `color` is the colour shown while the screen gives none. The screen
-  gives the colour of the moment as `ControlState::shown_colour`. The
-  colour is the colour itself, so a KOTOR 1 campaign does not recolour
-  it, while the frame around it is recoloured with the rest of the
-  layout.
+  `color` is the colour that it shows until the screen sets another one.
+  The screen sets the current colour while the player uses it. A KOTOR
+  campaign recolours the frame around the square with the rest of the
+  layout, but it does not recolour the square.
 - `slider` is a slider for any value, placed over KOTOR's own slider
   (such as `optsound:SLI_MUSIC`). Its option `look` is `volume`,
   `level`, `centred` or `squares`. `volume`, the default, keeps KOTOR's wedge,
@@ -46,8 +45,8 @@ a new control goes"). The components are these.
   exception to drawing every part with KOTOR's art. Its source and its
   renders are in `crates/ui/art/datapad`. The renders are built into
   the game and resampled to the window's height. The screen effects are
-  made textures (`icons::MADE`, the `kjk_datapad_` family). A KOTOR 1
-  campaign gets the blue render and a KOTOR 2 campaign the brown one.
+  textures that kjk makes itself. A KOTOR campaign shows the blue render,
+  and a KOTOR II campaign shows the brown one.
 - `radial_wheel` draws a polar choice wheel driven by `UiDataBus` under
   `bind_prefix` (default `core.dialog`). Its options are `bind_prefix`,
   `slots` (2 to 8 wedges per page, default 6), `inner_radius`,
@@ -75,9 +74,9 @@ parts of them that a component uses most.
   (`paint::Look`).
 - `painter.palette` is the skin's colours: `base`, `hilight` (the
   focus), `disabled` and `panel` (the dark fill behind words). They are
-  KOTOR 2's green or KOTOR 1's blue.
+  KOTOR II's green or KOTOR's blue.
 - `painter.color(Some(colour))` is a layout colour as drawn. It is
-  recoloured for a KOTOR 1 campaign as KOTOR 2's art is.
+  recoloured for a KOTOR campaign as KOTOR II's art is.
   `painter.interface_colour()` is the colour of the interface's lines.
 - `painter.pulse` is the focus's alpha this frame, from 0.2 to 1 and
   back. `painter.pulsing` is a pulsing border's alpha, from 1 to 0.4.
@@ -137,9 +136,9 @@ These are the steps to make a new component.
    a `part` or a `kind`, so it has KOTOR's frame, font and sounds. The
    component draws only what KOTOR has no control for. It draws in the
    skin's colours (`Painter::interface_colour`, the layout's own
-   colours through `Painter::color`), so that it follows KOTOR 1's
-   recolouring. A component never brings art of its own where KOTOR
-   has some (docs/UI-GUIDELINES.md, principle 1).
+   colours through `Painter::color`), so that a KOTOR
+   campaign recolours it. A component never brings art of its own where KOTOR
+   has some (`docs/UI-GUIDELINES.md`, principle 1).
 4. **The layout file.** A control names the component with
    `component = "NAME"`, and sets it up with an `options` table. The
    options are checked when the file is read. An unknown component or

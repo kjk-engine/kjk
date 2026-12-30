@@ -1169,11 +1169,12 @@ fn project_world_markers(
     markers: Res<ModWorldMarkers>,
     mut last_cam: ResMut<LastSceneCamera>,
     cameras: Query<(&GlobalTransform, &Camera, &Projection), crate::lifecycle_view::SceneCamera>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
     mut ui: Option<ResMut<crate::ui_view::Ui>>,
 ) {
     if let Ok((cam_tf, camera, projection)) = cameras.single() {
         let to_game = crate::scene::game_to_bevy().inverse();
-        let pos = to_game * cam_tf.translation();
+        let pos = crate::scene::to_game_world(cam_tf.translation(), origin.as_deref());
         let fwd = (to_game * cam_tf.forward().as_vec3()).normalize_or_zero();
         let yaw = fwd.y.atan2(fwd.x).to_degrees();
         let pitch = (-fwd.z).clamp(-1.0, 1.0).asin().to_degrees();
@@ -1205,7 +1206,7 @@ fn project_world_markers(
     let mut projected: Vec<(f32, usize, ui::vm::WorldMarkerView)> =
         Vec::with_capacity(markers.0.len());
     for (order, m) in markers.0.iter().enumerate() {
-        let world_bevy = crate::scene::game_to_bevy() * Vec3::from_array(m.pos);
+        let world_bevy = crate::scene::to_bevy_world(Vec3::from_array(m.pos), origin.as_deref());
         // Reject markers behind the camera plane.
         let in_cam = cam_tf.affine().inverse().transform_point3(world_bevy);
         if in_cam.z >= 0.0 {

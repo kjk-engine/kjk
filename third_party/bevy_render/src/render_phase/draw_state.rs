@@ -132,6 +132,10 @@ impl DrawState {
 pub struct TrackedRenderPass<'a> {
     pass: RenderPass<'a>,
     state: DrawState,
+    /// kjk: the draw calls of the pass's command encoder, which [`RenderContext`] counts.
+    ///
+    /// [`RenderContext`]: crate::renderer::RenderContext
+    draws: Option<&'a mut u32>,
 }
 
 impl<'a> TrackedRenderPass<'a> {
@@ -147,6 +151,19 @@ impl<'a> TrackedRenderPass<'a> {
                 ..default()
             },
             pass,
+            draws: None,
+        }
+    }
+
+    /// kjk: adds every draw call of this pass to `draws`.
+    pub(crate) fn counting_draws(mut self, draws: &'a mut u32) -> Self {
+        self.draws = Some(draws);
+        self
+    }
+
+    fn count_draw(&mut self) {
+        if let Some(draws) = &mut self.draws {
+            **draws += 1;
         }
     }
 
@@ -275,6 +292,7 @@ impl<'a> TrackedRenderPass<'a> {
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
         #[cfg(feature = "detailed_trace")]
         trace!("draw: {:?} {:?}", vertices, instances);
+        self.count_draw();
         self.pass.draw(vertices, instances);
     }
 
@@ -293,6 +311,7 @@ impl<'a> TrackedRenderPass<'a> {
             group_count_y,
             group_count_z
         );
+        self.count_draw();
         self.pass
             .draw_mesh_tasks(group_count_x, group_count_y, group_count_z);
     }
@@ -318,6 +337,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_buffer,
             indirect_offset
         );
+        self.count_draw();
         self.pass
             .draw_mesh_tasks_indirect(indirect_buffer, indirect_offset);
     }
@@ -347,6 +367,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_offset,
             count
         );
+        self.count_draw();
         self.pass
             .multi_draw_mesh_tasks_indirect(indirect_buffer, indirect_offset, count);
     }
@@ -382,6 +403,7 @@ impl<'a> TrackedRenderPass<'a> {
             count_offset,
             max_count
         );
+        self.count_draw();
         self.pass.multi_draw_mesh_tasks_indirect_count(
             indirect_buffer,
             indirect_offset,
@@ -403,6 +425,7 @@ impl<'a> TrackedRenderPass<'a> {
             base_vertex,
             instances
         );
+        self.count_draw();
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 
@@ -426,6 +449,7 @@ impl<'a> TrackedRenderPass<'a> {
     pub fn draw_indirect(&mut self, indirect_buffer: &'a Buffer, indirect_offset: u64) {
         #[cfg(feature = "detailed_trace")]
         trace!("draw indirect: {:?} {}", indirect_buffer, indirect_offset);
+        self.count_draw();
         self.pass.draw_indirect(indirect_buffer, indirect_offset);
     }
 
@@ -455,6 +479,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_buffer,
             indirect_offset
         );
+        self.count_draw();
         self.pass
             .draw_indexed_indirect(indirect_buffer, indirect_offset);
     }
@@ -489,6 +514,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_offset,
             count
         );
+        self.count_draw();
         self.pass
             .multi_draw_indirect(indirect_buffer, indirect_offset, count);
     }
@@ -532,6 +558,7 @@ impl<'a> TrackedRenderPass<'a> {
             count_offset,
             max_count
         );
+        self.count_draw();
         self.pass.multi_draw_indirect_count(
             indirect_buffer,
             indirect_offset,
@@ -573,6 +600,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_offset,
             count
         );
+        self.count_draw();
         self.pass
             .multi_draw_indexed_indirect(indirect_buffer, indirect_offset, count);
     }
@@ -618,6 +646,7 @@ impl<'a> TrackedRenderPass<'a> {
             count_offset,
             max_count
         );
+        self.count_draw();
         self.pass.multi_draw_indexed_indirect_count(
             indirect_buffer,
             indirect_offset,

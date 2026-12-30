@@ -75,7 +75,7 @@ use kjk_game::cast::{BodyRoots, Hitboxes};
 use kjk_game::fight_effects::body_marks::{
     BOLT_BURN, BOLT_EMBERS, BOLT_FLASH, BURN, GLOW, TEXTURES,
 };
-use kjk_game::scene::{DrawnBlades, game_to_bevy};
+use kjk_game::scene::DrawnBlades;
 use kjk_game::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use kjk_game::surface::Surface;
 
@@ -419,15 +419,18 @@ type ClothMarkPieces = (
     &'static ClothMark,
 );
 
+type MarkState<'w> = (
+    ResMut<'w, State>,
+    ResMut<'w, Looks>,
+    Option<Res<'w, kjk_game::loose_parts::Draping>>,
+    Option<Res<'w, kjk_game::scene::RenderOrigin>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn mark(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    (mut state, mut looks, draping): (
-        ResMut<State>,
-        ResMut<Looks>,
-        Option<Res<kjk_game::loose_parts::Draping>>,
-    ),
+    (mut state, mut looks, draping, origin): MarkState<'_>,
     (roots, wielders, drawn, records, hitboxes): FightReads,
     (children, scene_meshes, places): (Query<&'static Children>, SceneMeshes, Places),
     (mut meshes, bindposes, mut materials): MarkAssets,
@@ -509,6 +512,7 @@ fn mark(
     }
     state.hits.retain(|&(.., at)| now - at <= COMP_MS);
     let mut wanted = Vec::new();
+    let origin_ref = origin.as_deref();
     let world = Bodies {
         roots: &roots,
         children: &children,
@@ -517,6 +521,7 @@ fn mark(
         bindposes: &bindposes,
         hitboxes: &hitboxes,
         draping: draping.as_deref(),
+        origin: origin_ref,
     };
     // Each struck body's meshes as posed now, worked out once this frame
     // however many blades, marks and burns meet it.
@@ -540,7 +545,7 @@ fn mark(
             .get(&victim)
             .and_then(|&root| places.get(root).ok())
             .map(|gt| gt.translation())
-            && !blade_near_victim_root(&blades, root_bevy)
+            && !blade_near_victim_root(&blades, root_bevy, origin_ref)
         {
             continue;
         }
@@ -775,6 +780,7 @@ struct Bodies<'a, 'w, 's> {
     bindposes: &'a Assets<SkinnedMeshInverseBindposes>,
     hitboxes: &'a Hitboxes,
     draping: Option<&'a kjk_game::loose_parts::Draping>,
+    origin: Option<&'a kjk_game::scene::RenderOrigin>,
 }
 
 fn apply_cloth_slots(
@@ -844,7 +850,7 @@ impl Bodies<'_, '_, '_> {
     /// vertex where it is drawn. A weapon's keep none, and are not marked.
     /// `head` is the head node and every node under it.
     fn posed(&self, root: Entity, head: &BTreeSet<Entity>, meshes: &Assets<Mesh>) -> Vec<Posed> {
-        let to_game = game_to_bevy().inverse();
+        let origin_ref = self.origin;
         std::iter::once(root)
             .chain(self.children.iter_descendants(root))
             .filter_map(|entity| {
@@ -895,7 +901,10 @@ impl Bodies<'_, '_, '_> {
                     entity,
                     mesh: mesh3d.0.clone(),
                     skin: skin.cloned(),
-                    at: at.into_iter().map(|point| to_game * point).collect(),
+                    at: at
+                        .into_iter()
+                        .map(|point| kjk_game::scene::to_game_world(point, origin_ref))
+                        .collect(),
                     source_bound,
                     follow_bones,
                     head_mesh: head.contains(&entity),
@@ -1395,8 +1404,12 @@ fn picked(values: &VertexAttributeValues, order: &[usize]) -> Option<VertexAttri
 
 /// Broad-phase sphere test comparing game-space saber blades against a victim's
 /// Bevy-space root transform before running full CPU vertex skinning.
-fn blade_near_victim_root(blades: &[[Vec3; 2]], root_bevy: Vec3) -> bool {
-    let root_game = game_to_bevy().inverse() * root_bevy;
+fn blade_near_victim_root(
+    blades: &[[Vec3; 2]],
+    root_bevy: Vec3,
+    origin: Option<&kjk_game::scene::RenderOrigin>,
+) -> bool {
+    let root_game = kjk_game::scene::to_game_world(root_bevy, origin);
     blades.iter().any(|&[hilt, tip]| {
         let mid = (hilt + tip) * 0.5;
         let reach = (tip - hilt).length() * 0.5 + 4.5;

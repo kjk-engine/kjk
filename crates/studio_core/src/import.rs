@@ -34,7 +34,8 @@ use record::validate_mod_id;
 
 use crate::area::{NEW_PANEL, effect_path};
 use crate::journal;
-use crate::project::{Level, OtherArea, Project, write_atomic};
+use crate::mod_files::{self, write_atomic};
+use crate::project::{Level, OtherArea, Project};
 use crate::template::{self, Template};
 
 /// Result returned by [`import_old_project`] and [`import_override_export`].
@@ -57,8 +58,7 @@ pub fn import_old_project(
     mod_id_override: Option<&str>,
 ) -> Result<ImportReport, String> {
     let project_toml = old_folder.join("project.toml");
-    let text = std::fs::read_to_string(&project_toml)
-        .map_err(|err| format!("{}: {err}", project_toml.display()))?;
+    let text = mod_files::read_text(old_folder, &project_toml)?;
     let doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|err| format!("{}: {err}", project_toml.display()))?;
@@ -136,8 +136,7 @@ pub fn import_old_project(
             old_folder.join(format!("kjk-area-{area}.toml"))
         };
         let area_file = if area_path.is_file() {
-            let src = std::fs::read_to_string(&area_path)
-                .map_err(|err| format!("{}: {err}", area_path.display()))?;
+            let src = mod_files::read_text(old_folder, &area_path)?;
             parse_legacy_area(&src, module, &mod_id)?
         } else {
             AreaFile {
@@ -152,8 +151,7 @@ pub fn import_old_project(
             old_folder.join(format!("kjk-map-{area}.toml"))
         };
         let map_file = if map_path.is_file() {
-            let src = std::fs::read_to_string(&map_path)
-                .map_err(|err| format!("{}: {err}", map_path.display()))?;
+            let src = mod_files::read_text(old_folder, &map_path)?;
             Some(parse_legacy_map(&src, module)?)
         } else {
             None
@@ -189,8 +187,7 @@ pub fn import_old_project(
     // Legacy lighting (kjk-lighting.toml)
     let lighting_path = old_folder.join("kjk-lighting.toml");
     if lighting_path.is_file() {
-        let src = std::fs::read_to_string(&lighting_path)
-            .map_err(|err| format!("{}: {err}", lighting_path.display()))?;
+        let src = mod_files::read_text(old_folder, &lighting_path)?;
         let (kinds, mut bake_levels) = parse_legacy_lighting(&src)?;
         project.kinds = kinds;
         if let Some(home_levels) = bake_levels.remove(&home_module) {
@@ -206,11 +203,7 @@ pub fn import_old_project(
     let legacy_mods_dir = old_folder.join("modules");
     if legacy_mods_dir.is_dir() {
         let mut copied_mod = false;
-        for entry in std::fs::read_dir(&legacy_mods_dir)
-            .map_err(|err| format!("{}: {err}", legacy_mods_dir.display()))?
-            .flatten()
-        {
-            let path = entry.path();
+        for path in mod_files::list(old_folder, &legacy_mods_dir) {
             if !path.is_file() {
                 continue;
             }
@@ -227,11 +220,9 @@ pub fn import_old_project(
                 let has_recipe = project.map.as_ref().is_some_and(|m| m.module == stem)
                     || project.parked.get(&stem).is_some_and(|l| l.map.is_some());
                 if !has_recipe {
-                    let bytes =
-                        std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
                     write_atomic(
                         &dest_folder.join("modules").join(format!("{stem}.mod")),
-                        &bytes,
+                        &mod_files::read(old_folder, &path)?,
                     )?;
                     copied_mod = true;
                 }
@@ -564,7 +555,12 @@ fn normalize_version(raw: &str) -> String {
 
 fn read_legacy_gff(folder: &Path, stem: &str, ext: &str) -> Result<Gff, String> {
     let path = folder.join(format!("{stem}.{ext}"));
-    let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    gff_at(folder, &path)
+}
+
+/// The file `path` of the old project in `folder`.
+fn gff_at(folder: &Path, path: &Path) -> Result<Gff, String> {
+    let bytes = mod_files::read(folder, path)?;
     Gff::parse(&bytes).map_err(|err| format!("{}: {err}", path.display()))
 }
 
@@ -573,10 +569,7 @@ fn read_opt_legacy_gff(folder: &Path, stem: &str, ext: &str) -> Result<Option<Gf
     if !path.is_file() {
         return Ok(None);
     }
-    let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-    Gff::parse(&bytes)
-        .map(Some)
-        .map_err(|err| format!("{}: {err}", path.display()))
+    gff_at(folder, &path).map(Some)
 }
 
 fn import_loose_files(
@@ -584,11 +577,7 @@ fn import_loose_files(
     project: &mut Project,
     dest_folder: &Path,
 ) -> Result<(), String> {
-    for entry in std::fs::read_dir(old_folder)
-        .map_err(|err| format!("{}: {err}", old_folder.display()))?
-        .flatten()
-    {
-        let path = entry.path();
+    for path in mod_files::list(old_folder, old_folder) {
         if !path.is_file() {
             continue;
         }
@@ -602,29 +591,24 @@ fn import_loose_files(
         let stem_lower = stem.to_ascii_lowercase();
 
         if ext_lower == "dlg" {
-            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-            let gff = Gff::parse(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
-            project.conversations.insert(stem_lower, gff);
+            (project.conversations).insert(stem_lower, gff_at(old_folder, &path)?);
         } else if ext_lower == "nss" {
-            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
             write_atomic(
                 &dest_folder
                     .join("override")
                     .join(format!("{stem_lower}.nss")),
-                &bytes,
+                &mod_files::read(old_folder, &path)?,
             )?;
         } else if ext_lower == "ndb" {
-            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
             write_atomic(
                 &dest_folder
                     .join(crate::project::STUDIO_DIR)
                     .join("debug")
                     .join(format!("{stem_lower}.ndb")),
-                &bytes,
+                &mod_files::read(old_folder, &path)?,
             )?;
         } else if ext_lower == "jrl" && stem_lower == journal::NAME {
-            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-            let jrl = Gff::parse(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+            let jrl = gff_at(old_folder, &path)?;
             if let Some(own) = journal::own_quests(&jrl) {
                 for cat in own.root.list("Categories") {
                     let tag = journal::category_tag(cat).to_ascii_lowercase();
@@ -645,8 +629,7 @@ fn import_loose_files(
             if restype == ResType::JRL {
                 continue;
             }
-            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-            let gff = Gff::parse(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+            let gff = gff_at(old_folder, &path)?;
             project.templates.insert(
                 stem_lower.clone(),
                 Template {

@@ -212,9 +212,9 @@ pub const LEAVE_WAIT_MS: u64 = rules::minigames::coop::LEAVE_WAIT_MS;
 /// The speed TSL's executable starts a minigame's player at, until a
 /// script sets it (every race does as it begins; no turret does).
 #[cfg(feature = "probes")]
-pub(super) const START_SPEED: f32 = rules::minigames::speed::START;
+pub const START_SPEED: f32 = rules::minigames::speed::START;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Course {
     pub time_ms: u64,
     /// Whether the things' create hooks have run.
@@ -1519,7 +1519,7 @@ impl Course {
         true
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         out.u64(self.time_ms);
         out.u8(u8::from(self.started)
             | u8::from(self.fire_held) << 1
@@ -1635,7 +1635,7 @@ impl Course {
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Course, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Course, DecodeError> {
         Course::decode_run(input, true)
     }
 

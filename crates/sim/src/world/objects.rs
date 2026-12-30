@@ -66,7 +66,7 @@ use crate::snapshot::{ObjectState, SimId, lock, look};
 /// rest keeps: the object's `HP` and `Hardness` from its template, the
 /// weapon's damage through the pipeline.
 #[cfg(feature = "probes")]
-pub(crate) const BASH_TIMES: i32 = rules::interaction::bashing::TIMES;
+pub const BASH_TIMES: i32 = rules::interaction::bashing::TIMES;
 
 pub(crate) use sim_world::attackable;
 pub(super) use sim_world::{Bash, Battering, PLACEABLE_BODY, Struck, placeable_bodies};
@@ -126,7 +126,7 @@ fn aims_at(ps: &crate::motion::MotionState, facts: &ObjectData) -> bool {
 }
 
 /// What blows did to doors and placeables this step, for the scripts.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Battered(pub Vec<BlowTaken>);
 
 /// A blow a door or placeable took.
@@ -458,8 +458,3 @@ fn swing(delivery: Delivery) -> Anim {
         Delivery::Baton | Delivery::Melee | Delivery::Saber(_) => Anim::BOTH_A1_T__B_,
     }
 }
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;

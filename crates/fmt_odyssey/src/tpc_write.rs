@@ -5,6 +5,8 @@
 //! Mirrors [`crate::texture::Texture::parse_tpc`] and [`crate::dxt::decode`]
 //! with zero external image or GPU dependencies.
 
+use std::borrow::Cow;
+
 use crate::FormatError;
 use crate::texture::PixelFormat;
 
@@ -77,32 +79,12 @@ pub fn write_tpc(
         .header_key
         .unwrap_or_else(|| compute_header_key(rgba_top_down, options.format));
 
-    // Build top-down RGBA mip chain.
-    let mut mips: Vec<(usize, usize, Vec<u8>)> = Vec::new();
-    let mip0 = if options.normal_map {
-        renormalize_normal_rgba(rgba_top_down)
-    } else {
-        rgba_top_down.to_vec()
+    let half = |&(w, h): &(usize, usize)| {
+        (options.mipmaps && w.max(h) > 1).then(|| ((w / 2).max(1), (h / 2).max(1)))
     };
-    mips.push((width, height, mip0));
-
-    if options.mipmaps {
-        while let Some(&(w, h, _)) = mips.last() {
-            if w == 1 && h == 1 {
-                break;
-            }
-            let nw = (w / 2).max(1);
-            let nh = (h / 2).max(1);
-            let prev = &mips.last().expect("non-empty").2;
-            let next = downsample_rgba(prev, w, h, nw, nh, options.normal_map);
-            mips.push((nw, nh, next));
-            if mips.len() == 255 {
-                break;
-            }
-        }
-    }
-
-    let mip_count = mips.len();
+    let levels: Vec<(usize, usize)> = std::iter::successors(Some((width, height)), half)
+        .take(255)
+        .collect();
     let compressed = matches!(options.format, PixelFormat::Dxt1 | PixelFormat::Dxt5);
     let encoding: u8 = match options.format {
         PixelFormat::Grey8 => 1,
@@ -114,55 +96,78 @@ pub fn write_tpc(
     } else {
         0
     };
-
-    // Encode each mip in TPC's bottom-up row order.
-    let mut pixel_data = Vec::new();
-    for (mw, mh, top_down) in &mips {
-        let bottom_up = flip_vertical(top_down, *mw, *mh);
-        match options.format {
-            PixelFormat::Grey8 => {
-                pixel_data.reserve(mw * mh);
-                for px in bottom_up.as_chunks::<4>().0 {
-                    let luma = (u32::from(px[0]) * 77
-                        + u32::from(px[1]) * 150
-                        + u32::from(px[2]) * 29
-                        + 128)
-                        >> 8;
-                    pixel_data.push(luma as u8);
-                }
-            }
-            PixelFormat::Rgb8 => {
-                pixel_data.reserve(mw * mh * 3);
-                for px in bottom_up.as_chunks::<4>().0 {
-                    pixel_data.extend_from_slice(&px[..3]);
-                }
-            }
-            PixelFormat::Rgba8 => {
-                pixel_data.extend_from_slice(&bottom_up);
-            }
-            PixelFormat::Dxt1 => {
-                encode_dxt1_into(&bottom_up, *mw, *mh, &mut pixel_data);
-            }
-            PixelFormat::Dxt5 => {
-                encode_dxt5_into(&bottom_up, *mw, *mh, &mut pixel_data);
-            }
-        }
-    }
-
-    let txi_bytes = options.txi.as_deref().map(str::as_bytes).unwrap_or(&[]);
-    let mut out = Vec::with_capacity(TPC_HEADER_LEN + pixel_data.len() + txi_bytes.len());
     let mut header = [0u8; TPC_HEADER_LEN];
     header[0..4].copy_from_slice(&first_size.to_le_bytes());
     header[4..8].copy_from_slice(&header_key.to_le_bytes());
     header[8..10].copy_from_slice(&(width as u16).to_le_bytes());
     header[10..12].copy_from_slice(&(height as u16).to_le_bytes());
     header[12] = encoding;
-    header[13] = mip_count as u8;
+    header[13] = levels.len() as u8;
+
+    let txi_bytes = options.txi.as_deref().map(str::as_bytes).unwrap_or(&[]);
+    let pixel_bytes: usize = (levels.iter())
+        .map(|&(w, h)| options.format.size(w, h))
+        .sum();
+    let mut out = Vec::with_capacity(TPC_HEADER_LEN + pixel_bytes + txi_bytes.len());
     out.extend_from_slice(&header);
-    out.extend_from_slice(&pixel_data);
+    // Each level is made from the one above it, and only those two are in
+    // memory at the same time.
+    let mut level = if options.normal_map {
+        Cow::Owned(renormalize_normal_rgba(rgba_top_down))
+    } else {
+        Cow::Borrowed(rgba_top_down)
+    };
+    for (at, &(w, h)) in levels.iter().enumerate() {
+        // A TPC has its rows from the bottom to the top.
+        let rows = Rows {
+            rgba: &level,
+            width: w,
+            height: h,
+            from_bottom: true,
+        };
+        rows.encode_into(options.format, &mut out);
+        if let Some(&(nw, nh)) = levels.get(at + 1) {
+            level = Cow::Owned(downsample_rgba(&level, w, h, nw, nh, options.normal_map));
+        }
+    }
     out.extend_from_slice(txi_bytes);
 
     Ok(out)
+}
+
+/// An RGBA8 picture whose rows are read from the top or from the bottom.
+struct Rows<'a> {
+    rgba: &'a [u8],
+    width: usize,
+    height: usize,
+    from_bottom: bool,
+}
+
+impl Rows<'_> {
+    /// The pixels of the row `y`, counted from the side that is read first.
+    fn row(&self, y: usize) -> &[[u8; 4]] {
+        let y = if self.from_bottom {
+            self.height - 1 - y
+        } else {
+            y
+        };
+        let start = y * self.width * 4;
+        self.rgba[start..start + self.width * 4].as_chunks::<4>().0
+    }
+
+    fn encode_into(&self, format: PixelFormat, out: &mut Vec<u8>) {
+        let pixels = || (0..self.height).flat_map(|y| self.row(y));
+        match format {
+            PixelFormat::Grey8 => out.extend(pixels().map(|px| {
+                let luma = u32::from(px[0]) * 77 + u32::from(px[1]) * 150 + u32::from(px[2]) * 29;
+                ((luma + 128) >> 8) as u8
+            })),
+            PixelFormat::Rgb8 => pixels().for_each(|px| out.extend_from_slice(&px[..3])),
+            PixelFormat::Rgba8 => pixels().for_each(|px| out.extend_from_slice(px)),
+            PixelFormat::Dxt1 => encode_dxt1_into(self, out),
+            PixelFormat::Dxt5 => encode_dxt5_into(self, out),
+        }
+    }
 }
 
 fn compute_header_key(rgba: &[u8], format: PixelFormat) -> f32 {
@@ -180,15 +185,6 @@ fn compute_header_key(rgba: &[u8], format: PixelFormat) -> f32 {
         .map(|px| u64::from(px[3]))
         .sum();
     (sum as f64 / (count as f64 * 255.0)) as f32
-}
-
-fn flip_vertical(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let row = width * 4;
-    let mut out = Vec::with_capacity(rgba.len());
-    for y in (0..height).rev() {
-        out.extend_from_slice(&rgba[y * row..(y + 1) * row]);
-    }
-    out
 }
 
 fn renormalize_normal_rgba(rgba: &[u8]) -> Vec<u8> {
@@ -280,63 +276,51 @@ fn downsample_rgba(
 /// Encodes an RGBA8 buffer (`width * height * 4` bytes) into DXT1 (BC1) 4-color
 /// opaque blocks (never emitting transparent-hole index 3).
 pub fn encode_dxt1(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PixelFormat::Dxt1.size(width, height));
-    encode_dxt1_into(rgba, width, height, &mut out);
-    out
+    encode_top_down(rgba, width, height, PixelFormat::Dxt1)
 }
 
 /// Encodes an RGBA8 buffer (`width * height * 4` bytes) into DXT5 (BC3) blocks.
 pub fn encode_dxt5(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PixelFormat::Dxt5.size(width, height));
-    encode_dxt5_into(rgba, width, height, &mut out);
+    encode_top_down(rgba, width, height, PixelFormat::Dxt5)
+}
+
+fn encode_top_down(rgba: &[u8], width: usize, height: usize, format: PixelFormat) -> Vec<u8> {
+    let mut out = Vec::with_capacity(format.size(width, height));
+    let rows = Rows {
+        rgba,
+        width,
+        height,
+        from_bottom: false,
+    };
+    rows.encode_into(format, &mut out);
     out
 }
 
-fn encode_dxt1_into(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
-    let blocks_x = width.div_ceil(4);
-    let blocks_y = height.div_ceil(4);
-    out.reserve(blocks_x * blocks_y * 8);
-    let mut block_px = [[0u8; 4]; 16];
-    for by in 0..blocks_y {
-        for bx in 0..blocks_x {
-            extract_block(rgba, width, height, bx, by, &mut block_px);
-            out.extend_from_slice(&encode_color_block(&block_px));
-        }
-    }
+fn encode_dxt1_into(rows: &Rows, out: &mut Vec<u8>) {
+    for_blocks(rows, |block| {
+        out.extend_from_slice(&encode_color_block(block));
+    });
 }
 
-fn encode_dxt5_into(rgba: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
-    let blocks_x = width.div_ceil(4);
-    let blocks_y = height.div_ceil(4);
-    out.reserve(blocks_x * blocks_y * 16);
-    let mut block_px = [[0u8; 4]; 16];
-    let mut alphas = [0u8; 16];
-    for by in 0..blocks_y {
-        for bx in 0..blocks_x {
-            extract_block(rgba, width, height, bx, by, &mut block_px);
-            for (dst, px) in alphas.iter_mut().zip(&block_px) {
-                *dst = px[3];
+fn encode_dxt5_into(rows: &Rows, out: &mut Vec<u8>) {
+    for_blocks(rows, |block| {
+        out.extend_from_slice(&encode_alpha_block(&block.map(|px| px[3])));
+        out.extend_from_slice(&encode_color_block(block));
+    });
+}
+
+/// Calls `each` with every block of 4 x 4 pixels. A block at the edge repeats
+/// the last pixels of the picture.
+fn for_blocks(rows: &Rows, mut each: impl FnMut(&[[u8; 4]; 16])) {
+    let mut block = [[0u8; 4]; 16];
+    for by in 0..rows.height.div_ceil(4) {
+        let four: [&[[u8; 4]]; 4] =
+            std::array::from_fn(|py| rows.row((by * 4 + py).min(rows.height - 1)));
+        for bx in 0..rows.width.div_ceil(4) {
+            for (at, px) in block.iter_mut().enumerate() {
+                *px = four[at / 4][(bx * 4 + at % 4).min(rows.width - 1)];
             }
-            out.extend_from_slice(&encode_alpha_block(&alphas));
-            out.extend_from_slice(&encode_color_block(&block_px));
-        }
-    }
-}
-
-fn extract_block(
-    rgba: &[u8],
-    width: usize,
-    height: usize,
-    bx: usize,
-    by: usize,
-    out: &mut [[u8; 4]; 16],
-) {
-    for py in 0..4 {
-        let sy = (by * 4 + py).min(height - 1);
-        for px in 0..4 {
-            let sx = (bx * 4 + px).min(width - 1);
-            let idx = (sy * width + sx) * 4;
-            out[py * 4 + px] = [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
+            each(&block);
         }
     }
 }

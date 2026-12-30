@@ -31,7 +31,7 @@ pub use styles::{Bound, MAX_STYLE_UNLOCKS, ModStyle, ModStyles, StyleUnlock, Sty
 pub use throw::{Flight, Thrown};
 
 /// The tick's saber boxes (units), by holder: what bolts clip against for `fly`.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Blades(pub Vec<(SimId, Vec3, Vec3)>);
 
 /// Per-style combat metadata so every subsystem reads one exhaustive table
@@ -385,7 +385,7 @@ impl SaberState {
             return;
         }
         self.hand = Hand::Knockdown;
-        self.hand_until = now + ms;
+        self.hand_until = now.saturating_add(ms);
         self.getup = Getup::Down;
     }
 

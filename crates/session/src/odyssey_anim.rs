@@ -438,6 +438,21 @@ impl OdysseyActorState {
         !self.injured_anim_off && self.hp_ratio < INJURED_BELOW
     }
 
+    /// The character as it is once a knockdown is over: it stands still. Its
+    /// fall is drawn over that (`knocked_down_clips`). A character whose body
+    /// has no clips of a fall keeps the status, and `select_base_clip` finds
+    /// it another clip.
+    pub fn under_its_fall(mut self, catalog: &OdysseyClipCatalog) -> Self {
+        if self.status == OdysseyStatusLoop::Knockdown {
+            self.speed_mps = 0.0;
+            self.running = false;
+            if knocked_down_clips(|clip| catalog.has(clip)).is_some() {
+                self.status = OdysseyStatusLoop::None;
+            }
+        }
+        self
+    }
+
     /// Whether the character moves over the ground fast enough to walk.
     pub fn moving(&self) -> bool {
         self.speed_mps >= WALK_SPEED_THRESHOLD_MPS
@@ -592,6 +607,7 @@ fn status_from_fighter(f: &sim::combat::Fighter, now_ms: u64) -> OdysseyStatusLo
 #[derive(Debug, Clone, Default)]
 pub struct OdysseyClipCatalog {
     clips: BTreeMap<String, Option<Arc<AnimationIr>>>,
+    by_row: BTreeMap<u16, String>,
 }
 
 impl OdysseyClipCatalog {
@@ -601,7 +617,10 @@ impl OdysseyClipCatalog {
         for name in names {
             clips.insert(name.to_ascii_lowercase(), None);
         }
-        Self { clips }
+        Self {
+            clips,
+            by_row: BTreeMap::new(),
+        }
     }
 
     /// Builds a catalog populated with full decoded [`AnimationIr`] clips.
@@ -610,7 +629,27 @@ impl OdysseyClipCatalog {
         for anim in anims {
             clips.insert(anim.name.to_ascii_lowercase(), Some(anim));
         }
-        Self { clips }
+        Self {
+            clips,
+            by_row: BTreeMap::new(),
+        }
+    }
+
+    /// Adds the clip `name` that the body plays for `animation`. A clip of
+    /// an `animations.2da` row (`creature::row_animation`) is found by that
+    /// row too (`name_for_row`). A script's `ANIMATION_…` constant is not a
+    /// row, although it can be the same number as one.
+    pub fn insert_animation(&mut self, animation: u16, name: &str) {
+        let lower = name.to_ascii_lowercase();
+        self.clips.entry(lower.clone()).or_insert(None);
+        if let Some(row) = asset_odyssey::creature::animation_row(animation) {
+            self.by_row.insert(row, lower);
+        }
+    }
+
+    /// Returns the lowercase clip name registered for `animations.2da` `row`.
+    pub fn name_for_row(&self, row: u16) -> Option<&str> {
+        self.by_row.get(&row).map(String::as_str)
     }
 
     /// Inserts or replaces one clip.
@@ -646,8 +685,9 @@ impl OdysseyClipCatalog {
             "horror",
             "choke",
             "whirlwind",
-            "kdbck",
-            "kdbckloop",
+            "g1x1",
+            "g1y1",
+            "g1z1",
             "paralyzed",
             "sleep",
             "disabled",
@@ -837,6 +877,20 @@ pub fn weapon_draw_candidates(grip: WeaponGripStyle, is_k1: bool) -> &'static [&
     }
 }
 
+/// KOTOR's clips of a body that is knocked down: the first of the two sets of
+/// which the body `has` every clip. It plays the first clip for as long as a
+/// push moves it. Then it drops to the floor with the second, and gets up with
+/// the third. A person has the clips of `animations.2da` rows 84 to 86, and a
+/// creature or a droid those of rows 271 to 273, in both games.
+pub fn knocked_down_clips(has: impl Fn(&str) -> bool) -> Option<[&'static str; 3]> {
+    [
+        ["g1x1", "g1y1", "g1z1"],
+        ["ckdbcklp", "ckdbck", "cgustandb"],
+    ]
+    .into_iter()
+    .find(|set| set.iter().all(|clip| has(clip)))
+}
+
 /// Ordered candidate status-effect loop clips.
 pub fn status_loop_candidates(
     status: OdysseyStatusLoop,
@@ -860,9 +914,9 @@ pub fn status_loop_candidates(
         }
         OdysseyStatusLoop::Knockdown => {
             if is_creature {
-                &["kdbck", "cdamages", "cpause1", "pause1"]
+                &["ckdbcklp", "cdamages", "cpause1", "pause1"]
             } else {
-                &["kdbck", "kdbckloop", "sleep", "dead1", "pause1"]
+                &["g1x1", "sleep", "dead1", "pause1"]
             }
         }
         OdysseyStatusLoop::Fear => {
@@ -1511,12 +1565,7 @@ pub fn select_paired_exchange_clips(
             let def = if exchange.defender_grip.is_creature() {
                 vec!["cdamages".into(), "cpause1".into()]
             } else {
-                vec![
-                    "kdbck".into(),
-                    "pausepsn".into(),
-                    "cdamages".into(),
-                    "pause1".into(),
-                ]
+                vec!["pausepsn".into(), "cdamages".into(), "pause1".into()]
             };
             (att, def)
         }
@@ -1562,13 +1611,23 @@ pub fn select_paired_exchange_clips(
     let attacker_clip = if att_cands.is_empty() {
         None
     } else {
-        attacker_catalog.pick_owned(&att_cands).map(wrap)
+        let row_pick = (exchange.kind.swings_a_clip())
+            .then(|| attacker_catalog.name_for_row(exchange.swing_row))
+            .flatten()
+            .filter(|name| attacker_catalog.has(name))
+            .map(str::to_string);
+        row_pick
+            .or_else(|| attacker_catalog.pick_owned(&att_cands))
+            .map(wrap)
     };
     let defender_clip = if def_cands.is_empty() || exchange.defender.is_none() {
         None
     } else {
         let cat = defender_catalog.unwrap_or(attacker_catalog);
-        cat.pick_owned(&def_cands).map(wrap)
+        let row_pick = (cat.name_for_row(exchange.answer_row))
+            .filter(|name| cat.has(name))
+            .map(str::to_string);
+        row_pick.or_else(|| cat.pick_owned(&def_cands)).map(wrap)
     };
 
     PairedExchangeClips {
@@ -1616,10 +1675,10 @@ fn defender_melee_response(
         }
     } else if answer_hurt {
         vec![
-            format!("g{w_d}g1"),
             format!("g{w_d}d1"),
             "cdamages".into(),
             "pauseinj".into(),
+            format!("g{w_d}g1"),
             "pause1".into(),
         ]
     } else if blade_duel {
@@ -1901,6 +1960,12 @@ impl OdysseyAnimRuntime {
                                     | CombatExchangeKind::ItemUse
                                     | CombatExchangeKind::ForceCast
                                     | CombatExchangeKind::ForceLeap
+                                    | CombatExchangeKind::MeleeStrike
+                                    | CombatExchangeKind::SaberClash
+                                    | CombatExchangeKind::Flurry
+                                    | CombatExchangeKind::PowerAttack
+                                    | CombatExchangeKind::CriticalStrike
+                                    | CombatExchangeKind::BlasterFire
                             )
                     })
                     .find_map(|ex| {
@@ -1933,8 +1998,15 @@ impl OdysseyAnimRuntime {
                 })
         });
 
+        // A knockdown breaks off a character's own attack or cast, and one that
+        // is down shows no reaction to a blow. KOTOR's knocked-down clips take
+        // the place of both.
+        let down = state.status == OdysseyStatusLoop::Knockdown;
+
         let chosen = if state.alive {
-            paired.or_else(|| select_base_clip(state, catalog))
+            paired
+                .filter(|_| !down)
+                .or_else(|| select_base_clip(state, catalog))
         } else {
             // Dead actors play death/corpse clips (or Death exchange).
             paired

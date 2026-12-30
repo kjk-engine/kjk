@@ -5,7 +5,11 @@
 
 use bevy::prelude::{Entity, Quat, Vec3};
 use sim::SimId;
+use sim::combat::saber::{Getup, SaberState};
 
+use crate::acting::Bound;
+use crate::cast::one_shot_weight;
+use crate::scene::Animator;
 use crate::transforms::Transforms;
 
 pub use session::odyssey_anim::*;
@@ -70,5 +74,57 @@ pub(crate) fn apply_cross_fade(
             next.rotation = Quat::from_array(quat_slerp(from_r, to_r, weight));
             next
         });
+    }
+}
+
+/// A character that is knocked down in the Classic mode, and how long (s) it
+/// still takes to get up: none while it lies and has not begun to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fall {
+    left_s: Option<f32>,
+}
+
+impl Fall {
+    /// The fall of a character with `saber` at `ms`, if it is down.
+    pub(crate) fn of(saber: &SaberState, ms: f64) -> Option<Fall> {
+        saber.floored().then(|| Fall {
+            left_s: (saber.getup != Getup::Down)
+                .then(|| ((saber.hand_until as f64 - ms) / 1000.0).max(0.0) as f32),
+        })
+    }
+
+    /// The clips of `bound` that show the fall (`knocked_down_clips`), the
+    /// lowest first. Each comes with how far into it the character is (s) and
+    /// how strongly it shows. They are timed back from the moment the
+    /// character is up again. None for a body that has no clips of a fall.
+    pub(crate) fn layers(self, bound: &Bound) -> Option<Vec<(&Animator, f32, f32)>> {
+        let clip = |name: &str| {
+            let mut clips = bound.iter().map(|(_, clip)| clip);
+            clips.find(|clip| clip.name().eq_ignore_ascii_case(name))
+        };
+        let names = knocked_down_clips(|name| clip(name).is_some())?;
+        let [pushed, drop, rise] = names.map(clip);
+        let (pushed, drop, rise) = (pushed?, drop?, rise?);
+        let lying = (drop, drop.length(), 1.0);
+        let Some(left_s) = self.left_s else {
+            return Some(vec![lying]);
+        };
+        let rising_s = rise.length() - left_s;
+        let dropping_s = rising_s + drop.length();
+        let moved = (pushed, dropping_s.rem_euclid(pushed.length()), 1.0);
+        let weight = |clip: &Animator, seconds, ends| {
+            one_shot_weight(clip.length(), clip.transition(), seconds, ends)
+        };
+        // The clip before shows under the next one only until that one is in.
+        // The last one fades out over the clip the character stands in.
+        Some(if rising_s >= 0.0 {
+            let shown = weight(rise, rising_s, Some(rise.length()));
+            let under = (rising_s < rise.transition()).then_some(lying);
+            under.into_iter().chain([(rise, rising_s, shown)]).collect()
+        } else if dropping_s >= 0.0 {
+            vec![moved, (drop, dropping_s, weight(drop, dropping_s, None))]
+        } else {
+            vec![moved]
+        })
     }
 }

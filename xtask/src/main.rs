@@ -1,6 +1,7 @@
 mod console;
 mod discord;
 mod duo;
+mod duo_cells;
 mod lobby;
 mod pgo;
 mod pin;
@@ -13,7 +14,7 @@ use std::process::ExitCode;
 
 use xtask::{dist, git, icon, publish_lights, repo_root};
 
-const USAGE: &str = "usage: cargo xtask <publish-check | publish-lights <mod folder> | email-hash | hooks | rulebook [--list] | console | duo [options] | lobby --saves <dir> [--load <id>] [--droid <id>] | refusals [options] | pin [--message <file>] | replay-corpus (record --out <dir> | check --from <dir>) [--only <names>] [--kjk <path>] [--jobs <n>] | dist [--skip-build] [--dlss] [--pgo <profile>] [--studio] [--out <dir>] | pgo | icon | discord [--dry-run] <caption> <file>...>";
+const USAGE: &str = "usage: cargo xtask <publish-check | publish-lights <mod folder> | email-hash | hooks | rulebook [--list] | console | duo [options] | duo --cells [options] | lobby --saves <dir> [--load <id>] [--droid <id>] | refusals [options] | pin [--message <file>] | replay-corpus (record --out <dir> | check --from <dir>) [--only <names>] [--kjk <path>] [--jobs <n>] | dist [--skip-build] [--dlss] [--pgo <profile>] [--studio] [--out <dir>] | pgo | icon | discord [--dry-run] <caption> <file>...>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -22,6 +23,7 @@ fn main() -> ExitCode {
         Some("publish-lights") => publish_lights::run(&args[2..]),
         Some("email-hash") => publish_check::email_hashes(),
         Some("hooks") => install_hooks(),
+        Some("duo") if args.iter().any(|arg| arg == "--cells") => duo_cells::run(&args[2..]),
         Some("duo") => duo::run(&args[2..]),
         Some("lobby") => lobby::run(&args[2..]),
         Some("refusals") => refusals::run(&args[2..]),

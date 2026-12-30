@@ -189,7 +189,7 @@ passing through a neutral Jedi Master leaves the master out of combat, and
 the master's end-of-round script never runs. KOTOR never lets the party
 attack a neutral creature at all. On Dantooine, Zhar's end-of-round script
 moves the Jedi trials to their end, so a few swings near him used to strand
-the story (issue #341). The probe is `sim::strikes::bystander_probes`.
+the story (issue #341). The probe is `sim_probes::strikes::bystander_probes`.
 
 A death KOTOR stages is KOTOR's own instead (`death::in_place`): one in
 a scene (`scene::Held::scene`: a conversation holds the world, or the
@@ -643,7 +643,10 @@ impact script's own `ResistForce`, `ReflexSave` and
 throw's rolls (`script::Cast::rolled`, Q-0734), so no target rolls twice.
 A target that is still knocked down, held by Force Whirlwind, or held by a
 state that one of these powers' scripts applied is skipped by the next
-throw, which the caster still pays for (Q-0735). Force Pull costs what
+throw, which the caster still pays for (Q-0735). All of this is real-time
+combat's. In Classic combat the impact script finds its targets, rolls and
+pushes them back by itself (`docs/SCRIPTS.md`, `EffectForcePushed`). Force
+Pull costs what
 Force Push costs (Q-0732). Cure, Heal and Master Heal need a free hand and
 hold it out for the cast (Q-0731). A character under Force Resistance or
 Force Immunity gains half of what the caster paid for a throw, or for one
@@ -1171,7 +1174,11 @@ either game) goes at any distance: 55° up, charged to land on the target
 (`grenades::lob_strength`), meeting nothing on the way and bursting as it
 lands, as KOTOR's projectile moves to its position on a timer. A mind out of
 a fight keeps a scripted throw's charge (end_m01aa's thrower is out of combat
-by `CancelCombat`). Any other grenade bounces and bursts on its fuse.
+by `CancelCombat`). In a held scene, the thrower throws the talent's grenade
+even if it carries none of that kind, as KOTOR's scene thrower does (the
+Endar Spire's Sith trooper carries none). A grenade that the thrower does not
+carry is not spent (`grenades::pull_unheld`). Any other grenade bounces and
+bursts on its fuse.
 
 A player readies a grenade before throwing it (`world::movement::ready_grenades`,
 `Pack::readied`). The grenades' bar slot or wheel entry sends `Action::Grenade`,
@@ -1929,6 +1936,21 @@ the GPU and nothing on the CPU. A blade whose glow or core texture is
 missing is drawn as JA's sprites. `KJK_SABER_BLADE=sprites` draws JA's own
 blade for every hilt (camera-facing glow sprites from the tip to the hilt
 and a core quad), to compare.
+
+Both kinds of blade only add light to the picture, so they cannot show a
+black core. In both games, every blade texture has `blending additive` in its
+TXI. A mod's blade texture without it covers what is behind it by its alpha.
+When a hilt has such a texture, kjk draws the blade as the games do, from the
+hilt's own saber meshes and blade planes with the mod's textures
+(`weapons::blade_planes`, `BladeSpec::planes`). The planes that add light are
+drawn first and the ones that cover are drawn over them. The blade still
+grows to the sim's length and still has a trail and a light. They take the
+colour of the halo, or the texture's own colour when the blade has no halo,
+so a black blade without a halo casts no light. The two rows of a saber
+mesh's vertices that the games draw at rest are read
+(`fmt_odyssey::mdl`). The rows of the swing's smear are not, because the
+trail is drawn in their place. A texture without alpha would show as a solid
+rectangle, so a blade that has only such textures keeps JA's look.
 
 A KOTOR lightsaber can be drawn with a JA hilt instead (the base game's or
 a mod folder's, `docs/VFS.md`; `kjk sabers` lists them; the options offer

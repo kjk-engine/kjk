@@ -140,7 +140,7 @@ pub const GROUND: &str = "proving_ground";
 const ORIGIN: [f32; 3] = [-452.25, 317.75, 12.5];
 /// How far it is turned from the axes (degrees): no wall or edge lies
 /// along X or Y.
-pub(crate) const TURN_DEGREES: f32 = 34.0;
+pub const TURN_DEGREES: f32 = 34.0;
 /// The door's object index, which is also its entity in the collision.
 pub const DOOR: u32 = 0;
 

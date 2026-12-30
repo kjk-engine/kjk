@@ -91,9 +91,15 @@ impl Filter {
 
     /// What of `items` shows, in order.
     pub fn shown<'a, T>(&self, items: &'a [T], entry: impl Fn(&T) -> &Entry) -> Vec<&'a T> {
-        items
-            .iter()
-            .filter(|item| self.keeps(entry(item)))
-            .collect()
+        self.showing(items, entry).collect()
+    }
+
+    /// `shown`, one at a time, for a reader that needs no list of them.
+    pub fn showing<'a, T>(
+        &self,
+        items: &'a [T],
+        entry: impl Fn(&T) -> &Entry,
+    ) -> impl Iterator<Item = &'a T> {
+        items.iter().filter(move |item| self.keeps(entry(item)))
     }
 }

@@ -11,7 +11,7 @@ use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::{ArchiveEntry, ResType};
 use script_ncs::Catalog;
-use script_ncs::compile::compile as compile_nss;
+use script_ncs::compile::{compile_items, defines_entry, items as script_items};
 use serde::{Deserialize, Serialize};
 use vfs::profile::ProfileMount;
 use vfs::resolver::{Rank, Resolver};
@@ -51,6 +51,12 @@ pub struct PatchReport {
     pub log_level: u8,
     pub plaintext_log: Option<String>,
     pub processed_scripts: BTreeMap<String, String>,
+    /// The loose files that the patcher wrote from the mod's own copy, by
+    /// their path in the output. An [InstallList] file and a compiled script
+    /// are such files, and so is a file that a list replaces before it edits
+    /// it. The patcher built every other file that it wrote on the copy that
+    /// the install and the earlier mods have, so their changes stay in it.
+    pub whole_files: BTreeSet<String>,
 }
 
 /// Complete virtual overlay output produced without mutating `install_root` or `tslpatchdata`.
@@ -504,6 +510,14 @@ impl VirtualState {
                 }
                 Ok(wrote)
             }
+        }
+    }
+
+    /// Notes that the patcher wrote the loose file from the mod's own copy,
+    /// so the file no longer has the changes of the earlier mods.
+    fn note_whole(&mut self, dest: &DestTarget, filename_lower: &str) {
+        if let Some(rel) = dest.loose_path(filename_lower) {
+            self.report.whole_files.insert(rel);
         }
     }
 
@@ -1114,31 +1128,30 @@ fn exec_install_list(
     let Some(list) = ini.section("InstallList") else {
         return Ok(());
     };
-    let list_default_dest = list.get("!DefaultDestination");
+    let list_default_dest = get_meta(list, "DefaultDestination");
 
     for (folder_key, folder_dest_raw) in list.entries() {
-        if folder_key.starts_with('!') {
+        if is_section_meta_key(&folder_key.to_ascii_lowercase()) {
             continue;
         }
         let Some(folder_sec) = ini.section(folder_key) else {
             continue;
         };
-        let sec_default_dest = folder_sec
-            .get("!DefaultDestination")
+        let sec_default_dest = get_meta(folder_sec, "DefaultDestination")
             .or(Some(folder_dest_raw.as_str()))
             .or(list_default_dest)
             .unwrap_or("");
-        let sec_replace = match folder_sec.get("!ReplaceFile") {
-            Some(v) => Some(parse_bool("!ReplaceFile", v)?),
+        let sec_replace = match get_meta(folder_sec, "ReplaceFile") {
+            Some(v) => Some(parse_bool("ReplaceFile", v)?),
             None => None,
         };
 
         for (key, source_name) in folder_sec.entries() {
             let lower = key.to_ascii_lowercase();
-            if lower.starts_with('!') {
+            if is_section_meta_key(&lower) {
                 continue;
             }
-            let directive_replace = if lower.starts_with("replace") {
+            let directive_replace = if is_replace_entry_key(&lower) {
                 true
             } else if lower.starts_with("file") {
                 sec_replace.unwrap_or(false)
@@ -1148,22 +1161,24 @@ fn exec_install_list(
 
             let file_sub = ini.section(source_name).or_else(|| ini.section(key));
             let dest_raw = file_sub
-                .and_then(|s| s.get("!Destination"))
+                .and_then(|s| get_meta(s, "Destination"))
                 .unwrap_or(sec_default_dest);
             let dest = DestTarget::parse(dest_raw)?;
 
             let out_name = file_sub
-                .and_then(|s| s.get("!Filename").or_else(|| s.get("!SaveName")))
+                .and_then(|s| get_meta(s, "Filename").or_else(|| get_meta(s, "SaveName")))
                 .unwrap_or(source_name.as_str());
             let out_name_lower = normalize_filename(out_name)?;
 
-            let replace = match file_sub.and_then(|s| s.get("!ReplaceFile")) {
-                Some(v) => parse_bool("!ReplaceFile", v)?,
+            let replace = match file_sub.and_then(|s| get_meta(s, "ReplaceFile")) {
+                Some(v) => parse_bool("ReplaceFile", v)?,
                 None => directive_replace,
             };
 
             let bytes = read_mod_file(data_index, source_name)?;
-            state.write_target(base, &dest, &out_name_lower, bytes, replace)?;
+            if state.write_target(base, &dest, &out_name_lower, bytes, replace)? {
+                state.note_whole(&dest, &out_name_lower);
+            }
         }
     }
 
@@ -1184,22 +1199,22 @@ fn exec_2da_list(
     let Some(list) = ini.section("2DAList") else {
         return Ok(());
     };
-    let default_dest = list.get("!DefaultDestination").unwrap_or("Override\\");
+    let default_dest = get_meta(list, "DefaultDestination").unwrap_or("Override\\");
 
     for (key, val) in list.entries() {
         let lower = key.to_ascii_lowercase();
-        if lower.starts_with('!') || !lower.starts_with("table") {
+        if is_section_meta_key(&lower) || !lower.starts_with("table") {
             continue;
         }
 
         let table_sub = ini.section(val).or_else(|| ini.section(key));
         let dest_raw = table_sub
-            .and_then(|s| s.get("!Destination"))
+            .and_then(|s| get_meta(s, "Destination"))
             .unwrap_or(default_dest);
         let dest = DestTarget::parse(dest_raw)?;
 
         let out_filename = table_sub
-            .and_then(|s| s.get("!Filename").or_else(|| s.get("!SaveName")))
+            .and_then(|s| get_meta(s, "Filename").or_else(|| get_meta(s, "SaveName")))
             .unwrap_or(val.as_str());
         let out_filename_lower = ensure_extension(&normalize_filename(out_filename)?, "2da");
         let table_stem = val
@@ -1209,10 +1224,10 @@ fn exec_2da_list(
             .unwrap_or(&val.trim().to_ascii_lowercase())
             .to_string();
 
-        // Parse `!ReplaceFile` for directive validation if present; `[2DAList]` patches
+        // Parse `ReplaceFile` for directive validation if present; `[2DAList]` patches
         // the resolved table in place and writes the mutated result back.
-        if let Some(v) = table_sub.and_then(|s| s.get("!ReplaceFile")) {
-            let _ = parse_bool("!ReplaceFile", v)?;
+        if let Some(v) = table_sub.and_then(|s| get_meta(s, "ReplaceFile")) {
+            let _ = parse_bool("ReplaceFile", v)?;
         }
 
         let mut table = state.read_two_da(
@@ -1731,14 +1746,14 @@ fn exec_gff_list(
     let Some(list) = ini.section("GFFList") else {
         return Ok(());
     };
-    let default_dest = list.get("!DefaultDestination").unwrap_or("Override\\");
+    let default_dest = get_meta(list, "DefaultDestination").unwrap_or("Override\\");
 
     for (key, filename) in list.entries() {
         let lower = key.to_ascii_lowercase();
-        if lower.starts_with('!') {
+        if is_section_meta_key(&lower) {
             continue;
         }
-        let default_replace = if lower.starts_with("replace") {
+        let default_replace = if is_replace_entry_key(&lower) {
             true
         } else if lower.starts_with("file") {
             false
@@ -1748,17 +1763,17 @@ fn exec_gff_list(
 
         let sub = ini.section(filename).or_else(|| ini.section(key));
         let dest_raw = sub
-            .and_then(|s| s.get("!Destination"))
+            .and_then(|s| get_meta(s, "Destination"))
             .unwrap_or(default_dest);
         let dest = DestTarget::parse(dest_raw)?;
 
         let out_name = sub
-            .and_then(|s| s.get("!Filename").or_else(|| s.get("!SaveName")))
+            .and_then(|s| get_meta(s, "Filename").or_else(|| get_meta(s, "SaveName")))
             .unwrap_or(filename.as_str());
         let out_name_lower = normalize_filename(out_name)?;
 
-        let replace = match sub.and_then(|s| s.get("!ReplaceFile")) {
-            Some(v) => parse_bool("!ReplaceFile", v)?,
+        let replace = match sub.and_then(|s| get_meta(s, "ReplaceFile")) {
+            Some(v) => parse_bool("ReplaceFile", v)?,
             None => default_replace,
         };
 
@@ -1780,7 +1795,7 @@ fn exec_gff_list(
         if let Some(sub) = sub {
             for (act_key, act_val) in sub.entries() {
                 let act_lower = act_key.to_ascii_lowercase();
-                if act_lower.starts_with('!') {
+                if is_section_meta_key(&act_lower) {
                     continue;
                 }
                 if is_add_field_key(&act_lower) {
@@ -1814,6 +1829,10 @@ fn exec_gff_list(
         }
 
         state.write_target(base, &dest, &out_name_lower, gff.write(), true)?;
+        // `load_unpatched_gff` starts a replaced file from the mod's copy.
+        if replace {
+            state.note_whole(&dest, &out_name_lower);
+        }
     }
 
     Ok(())
@@ -1869,7 +1888,42 @@ enum GffTarget<'a> {
     List(&'a mut Vec<GffStruct>),
 }
 
-fn parse_gff_path(path: &str) -> Result<Vec<GffSegment<'_>>, PatchError> {
+fn get_meta<'a>(sec: &'a IniSection, name: &str) -> Option<&'a str> {
+    let bang = format!("!{name}");
+    sec.get(&bang).or_else(|| sec.get(name))
+}
+
+fn is_section_meta_key(lower: &str) -> bool {
+    lower.starts_with('!')
+        || matches!(
+            lower,
+            "replacefile"
+                | "destination"
+                | "defaultdestination"
+                | "filename"
+                | "savename"
+                | "sourcefile"
+        )
+}
+
+fn is_replace_entry_key(lower: &str) -> bool {
+    lower.starts_with("replace") && lower != "replacefile"
+}
+
+fn parse_gff_list_index(
+    raw: &str,
+    full_path: &str,
+    tokens: &TokenEnv,
+) -> Result<usize, PatchError> {
+    let trimmed = raw.trim();
+    let resolved = tokens.resolve_bare(trimmed)?;
+    resolved
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| PatchError::InvalidPath(full_path.to_string()))
+}
+
+fn parse_gff_path<'a>(path: &'a str, tokens: &TokenEnv) -> Result<Vec<GffSegment<'a>>, PatchError> {
     let mut segments = Vec::new();
     let replaced = path.trim();
     if replaced.is_empty() || replaced == "\\" || replaced == "/" {
@@ -1884,18 +1938,18 @@ fn parse_gff_path(path: &str) -> Result<Vec<GffSegment<'_>>, PatchError> {
             && let Some(inner) = part[open + 1..].strip_suffix(')')
         {
             let label = part[..open].trim();
-            let idx = inner
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| PatchError::InvalidPath(path.to_string()))?;
+            let idx = parse_gff_list_index(inner, path, tokens)?;
             if !label.is_empty() {
                 segments.push(GffSegment::Field(label));
             }
             segments.push(GffSegment::ListIndex(idx));
-        } else if !segments.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) {
-            let idx = part
-                .parse::<usize>()
-                .map_err(|_| PatchError::InvalidPath(path.to_string()))?;
+        } else if !segments.is_empty()
+            && (part.bytes().all(|b| b.is_ascii_digit())
+                || part
+                    .get(..9)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("2damemory") && part.len() > 9))
+        {
+            let idx = parse_gff_list_index(part, path, tokens)?;
             segments.push(GffSegment::ListIndex(idx));
         } else {
             segments.push(GffSegment::Field(part));
@@ -1958,8 +2012,9 @@ fn navigate_gff_path<'a>(
     file: &str,
     root: &'a mut GffStruct,
     path: &str,
+    tokens: &TokenEnv,
 ) -> Result<GffTarget<'a>, PatchError> {
-    let segments = parse_gff_path(path)?;
+    let segments = parse_gff_path(path, tokens)?;
     navigate_gff_segments(file, root, path, &segments)
 }
 
@@ -2007,7 +2062,7 @@ fn apply_direct_gff_edit(
     tokens: &TokenEnv,
 ) -> Result<(), PatchError> {
     let (field_path, mode) = split_direct_gff_key(key)?;
-    let segments = parse_gff_path(field_path)?;
+    let segments = parse_gff_path(field_path, tokens)?;
     let Some((last_seg, parent_segs)) = segments.split_last() else {
         return Err(PatchError::MissingGffPath {
             file: file.to_string(),
@@ -2091,6 +2146,33 @@ fn apply_gff_add_field(
     visiting: &mut BTreeSet<String>,
     depth: usize,
 ) -> Result<(), PatchError> {
+    // TSLPatcher's documented key for an AddField path is `Path=` (with
+    // `!FieldPath=` as an alias). Only top-level (depth 0) sections navigate.
+    let path = if depth == 0 {
+        sub.get("Path")
+            .or_else(|| sub.get("!FieldPath"))
+            .unwrap_or("")
+    } else {
+        ""
+    };
+    let target = navigate_gff_path(file, root, path, tokens)?;
+    apply_gff_add_to_target(
+        file, ini, target, path, sec_name, sub, tokens, visiting, depth,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_gff_add_to_target(
+    file: &str,
+    ini: &IniDoc,
+    target: GffTarget<'_>,
+    path: &str,
+    sec_name: &str,
+    sub: &IniSection,
+    tokens: &mut TokenEnv,
+    visiting: &mut BTreeSet<String>,
+    depth: usize,
+) -> Result<(), PatchError> {
     if depth >= MAX_GFF_DEPTH {
         return Err(PatchError::InvalidGffField {
             file: file.to_string(),
@@ -2105,41 +2187,28 @@ fn apply_gff_add_field(
         });
     }
 
-    let result = (|| {
-        // TSLPatcher's documented key for an AddField path is `Path=` (with
-        // `!FieldPath=` as an alias). Nested AddField sections receive the new
-        // struct as `root`, so only top-level (depth 0) sections navigate.
-        let path = if depth == 0 {
-            sub.get("Path")
-                .or_else(|| sub.get("!FieldPath"))
-                .unwrap_or("")
-        } else {
-            ""
-        };
-        let target = navigate_gff_path(file, root, path)?;
-
-        match target {
-            GffTarget::List(items) => {
-                let field_type = sub.get("FieldType").map(str::trim).unwrap_or("Struct");
-                if !field_type.eq_ignore_ascii_case("Struct") {
-                    return Err(PatchError::InvalidGffField {
-                        file: file.to_string(),
-                        detail: format!(
-                            "cannot add non-Struct {field_type:?} directly to List {path:?}"
-                        ),
-                    });
-                }
-                let type_id = parse_gff_type_id(file, sub, tokens)?;
+    let result = match target {
+        GffTarget::List(items) => {
+            let field_type = sub.get("FieldType").map(str::trim).unwrap_or("Struct");
+            if !field_type.eq_ignore_ascii_case("Struct") {
+                Err(PatchError::InvalidGffField {
+                    file: file.to_string(),
+                    detail: format!(
+                        "cannot add non-Struct {field_type:?} directly to List {path:?}"
+                    ),
+                })
+            } else {
+                let assigned_idx = items.len();
+                let type_id = parse_gff_type_id(file, sub, tokens, Some(assigned_idx as u32))?;
                 let mut new_struct = GffStruct {
                     id: type_id,
                     fields: Vec::new(),
                 };
-                let assigned_idx = items.len();
                 bind_list_index_memories(sub, tokens, assigned_idx)?;
                 apply_nested_gff_actions(
                     file,
                     ini,
-                    &mut new_struct,
+                    GffTarget::Struct(&mut new_struct),
                     sub,
                     tokens,
                     visiting,
@@ -2148,35 +2217,38 @@ fn apply_gff_add_field(
                 items.push(new_struct);
                 Ok(())
             }
-            GffTarget::Struct(st) => {
-                let label = sub
-                    .get("Label")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| PatchError::InvalidGffField {
-                        file: file.to_string(),
-                        detail: "missing Label=".to_string(),
-                    })?;
-                validate_resref(label)?;
-
-                let value = build_gff_value(file, ini, sub, tokens, visiting, depth + 1)?;
-                if let Some(existing) = st
-                    .fields
-                    .iter_mut()
-                    .rev()
-                    .find(|f| f.label == label.as_bytes())
-                {
-                    existing.value = value;
-                } else {
-                    st.fields.push(GffField {
-                        label: label.as_bytes().to_vec(),
-                        value,
-                    });
-                }
-                Ok(())
+        }
+        GffTarget::Struct(st) => {
+            let label = sub
+                .get("Label")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| PatchError::InvalidGffField {
+                    file: file.to_string(),
+                    detail: "missing Label=".to_string(),
+                });
+            match label {
+                Err(err) => Err(err),
+                Ok(label) => validate_resref(label).and_then(|()| {
+                    let value = build_gff_value(file, ini, sub, tokens, visiting, depth + 1)?;
+                    if let Some(existing) = st
+                        .fields
+                        .iter_mut()
+                        .rev()
+                        .find(|f| f.label == label.as_bytes())
+                    {
+                        existing.value = value;
+                    } else {
+                        st.fields.push(GffField {
+                            label: label.as_bytes().to_vec(),
+                            value,
+                        });
+                    }
+                    Ok(())
+                }),
             }
         }
-    })();
+    };
 
     visiting.remove(&visit_key);
     result
@@ -2205,7 +2277,7 @@ fn bind_list_index_memories(
 fn apply_nested_gff_actions(
     file: &str,
     ini: &IniDoc,
-    target_struct: &mut GffStruct,
+    mut target: GffTarget<'_>,
     sub: &IniSection,
     tokens: &mut TokenEnv,
     visiting: &mut BTreeSet<String>,
@@ -2218,26 +2290,45 @@ fn apply_nested_gff_actions(
                 file: file.to_string(),
                 detail: format!("missing nested AddField section {v:?}"),
             })?;
-            apply_gff_add_field(
-                file,
-                ini,
-                target_struct,
-                v,
-                child_sub,
-                tokens,
-                visiting,
-                depth,
+            let reborrowed = match &mut target {
+                GffTarget::Struct(st) => GffTarget::Struct(st),
+                GffTarget::List(items) => GffTarget::List(items),
+            };
+            apply_gff_add_to_target(
+                file, ini, reborrowed, "", v, child_sub, tokens, visiting, depth,
             )?;
         }
     }
     Ok(())
 }
 
-fn parse_gff_type_id(file: &str, sub: &IniSection, tokens: &TokenEnv) -> Result<u32, PatchError> {
+fn parse_gff_type_id(
+    file: &str,
+    sub: &IniSection,
+    tokens: &TokenEnv,
+    list_index: Option<u32>,
+) -> Result<u32, PatchError> {
     match sub.get("TypeId") {
         Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("listindex") {
+                return list_index.ok_or_else(|| PatchError::InvalidGffField {
+                    file: file.to_string(),
+                    detail: "TypeId=ListIndex is only valid for a struct inside a list".to_string(),
+                });
+            }
             let resolved = tokens.resolve_bare(raw)?;
-            parse_u32_radix(&resolved).ok_or_else(|| PatchError::InvalidGffField {
+            let res_trim = resolved.trim();
+            if res_trim == "-1" {
+                return Ok(u32::MAX);
+            }
+            if res_trim.eq_ignore_ascii_case("listindex") {
+                return list_index.ok_or_else(|| PatchError::InvalidGffField {
+                    file: file.to_string(),
+                    detail: "TypeId=ListIndex is only valid for a struct inside a list".to_string(),
+                });
+            }
+            parse_u32_radix(res_trim).ok_or_else(|| PatchError::InvalidGffField {
                 file: file.to_string(),
                 detail: format!("invalid TypeId {raw:?}"),
             })
@@ -2308,15 +2399,35 @@ fn build_gff_value(
             Ok(GffValue::LocString(loc))
         }
         "struct" => {
-            let type_id = parse_gff_type_id(file, sub, tokens)?;
+            let type_id = parse_gff_type_id(file, sub, tokens, None)?;
             let mut st = GffStruct {
                 id: type_id,
                 fields: Vec::new(),
             };
-            apply_nested_gff_actions(file, ini, &mut st, sub, tokens, visiting, depth)?;
+            apply_nested_gff_actions(
+                file,
+                ini,
+                GffTarget::Struct(&mut st),
+                sub,
+                tokens,
+                visiting,
+                depth,
+            )?;
             Ok(GffValue::Struct(Box::new(st)))
         }
-        "list" => Ok(GffValue::List(Vec::new())),
+        "list" => {
+            let mut items = Vec::new();
+            apply_nested_gff_actions(
+                file,
+                ini,
+                GffTarget::List(&mut items),
+                sub,
+                tokens,
+                visiting,
+                depth,
+            )?;
+            Ok(GffValue::List(items))
+        }
         "orientation" => {
             let floats = parse_float_tuple(file, val_raw, tokens, 4)?;
             Ok(GffValue::Orientation([
@@ -2541,15 +2652,15 @@ fn exec_compile_list(
     let Some(list) = ini.section("CompileList") else {
         return Ok(());
     };
-    let default_dest = list.get("!DefaultDestination").unwrap_or("Override\\");
+    let default_dest = get_meta(list, "DefaultDestination").unwrap_or("Override\\");
     let mut cached_catalog: Option<Catalog> = None;
 
     for (key, script_name) in list.entries() {
         let lower = key.to_ascii_lowercase();
-        if lower.starts_with('!') {
+        if is_section_meta_key(&lower) {
             continue;
         }
-        let default_replace = if lower.starts_with("replace") {
+        let default_replace = if is_replace_entry_key(&lower) {
             true
         } else if lower.starts_with("file") {
             false
@@ -2592,12 +2703,12 @@ fn exec_compile_list(
 
         let sub = ini.section(script_name).or_else(|| ini.section(key));
         let dest_raw = sub
-            .and_then(|s| s.get("!Destination"))
+            .and_then(|s| get_meta(s, "Destination"))
             .unwrap_or(default_dest);
         let dest = DestTarget::parse(dest_raw)?;
 
         let src_file = sub
-            .and_then(|s| s.get("!SourceFile"))
+            .and_then(|s| get_meta(s, "SourceFile"))
             .unwrap_or(script_name.as_str());
         let src_bytes = read_mod_file(data_index, src_file)?;
         let src_text = decode_script_text(&src_bytes);
@@ -2605,7 +2716,7 @@ fn exec_compile_list(
 
         let default_out_name = format!("{}.ncs", strip_nss_ext(script_name));
         let out_name_raw = sub
-            .and_then(|s| s.get("!Filename").or_else(|| s.get("!SaveName")))
+            .and_then(|s| get_meta(s, "Filename").or_else(|| get_meta(s, "SaveName")))
             .unwrap_or(&default_out_name);
         let out_name_lower = ensure_extension(&normalize_filename(out_name_raw)?, "ncs");
         let out_resref = out_name_lower
@@ -2613,8 +2724,8 @@ fn exec_compile_list(
             .unwrap_or(&out_name_lower)
             .to_string();
 
-        let replace = match sub.and_then(|s| s.get("!ReplaceFile")) {
-            Some(v) => parse_bool("!ReplaceFile", v)?,
+        let replace = match sub.and_then(|s| get_meta(s, "ReplaceFile")) {
+            Some(v) => parse_bool("ReplaceFile", v)?,
             None => default_replace,
         };
 
@@ -2655,18 +2766,30 @@ fn exec_compile_list(
             .and_then(|loc| loc.read().ok())
         };
 
-        let compiled = compile_nss(
+        let failed = |err: script_ncs::compile::Error| PatchError::ScriptCompile {
+            script: src_file.to_string(),
+            detail: err.to_string(),
+        };
+        let items = script_items(
             &out_resref,
             &code_page_bytes(&expanded_src),
             &include_reader,
-            catalog,
         )
-        .map_err(|err| PatchError::ScriptCompile {
-            script: src_file.to_string(),
-            detail: err.to_string(),
-        })?;
+        .map_err(failed)?;
+        // A script without main or StartingConditional is an include file.
+        // nwnnsscomp, the compiler that TSLPatcher runs, skips such a file
+        // without an error, and HoloPatcher does the same.
+        if !defines_entry(&out_resref, &items) {
+            state.log(format!(
+                "Skipped {src_file}: it has no main or StartingConditional, so it is an include file."
+            ));
+            continue;
+        }
+        let compiled = compile_items(&out_resref, &items, catalog, &[]).map_err(failed)?;
 
-        state.write_target(base, &dest, &out_name_lower, compiled.write(), replace)?;
+        if state.write_target(base, &dest, &out_name_lower, compiled.write(), replace)? {
+            state.note_whole(&dest, &out_name_lower);
+        }
     }
 
     Ok(())
@@ -2704,14 +2827,14 @@ fn exec_hack_list(
     let Some(list) = ini.section("HACKList") else {
         return Ok(());
     };
-    let default_dest = list.get("!DefaultDestination").unwrap_or("Override\\");
+    let default_dest = get_meta(list, "DefaultDestination").unwrap_or("Override\\");
 
     for (key, filename) in list.entries() {
         let lower = key.to_ascii_lowercase();
-        if lower.starts_with('!') {
+        if is_section_meta_key(&lower) {
             continue;
         }
-        let default_replace = if lower.starts_with("replace") {
+        let default_replace = if is_replace_entry_key(&lower) {
             true
         } else if lower.starts_with("file") {
             false
@@ -2721,20 +2844,22 @@ fn exec_hack_list(
 
         let sub = ini.section(filename).or_else(|| ini.section(key));
         let dest_raw = sub
-            .and_then(|s| s.get("!Destination"))
+            .and_then(|s| get_meta(s, "Destination"))
             .unwrap_or(default_dest);
         let dest = DestTarget::parse(dest_raw)?;
 
         let out_name = sub
-            .and_then(|s| s.get("!Filename").or_else(|| s.get("!SaveName")))
+            .and_then(|s| get_meta(s, "Filename").or_else(|| get_meta(s, "SaveName")))
             .unwrap_or(filename.as_str());
         let out_name_lower = normalize_filename(out_name)?;
 
-        let explicit_replace = match sub.and_then(|s| s.get("!ReplaceFile")) {
-            Some(v) => Some(parse_bool("!ReplaceFile", v)?),
+        let explicit_replace = match sub.and_then(|s| get_meta(s, "ReplaceFile")) {
+            Some(v) => Some(parse_bool("ReplaceFile", v)?),
             None => None,
         };
         let replace = explicit_replace.unwrap_or(default_replace);
+        // A replaced file starts from the mod's copy when the mod has one.
+        let whole = replace && data_index.get(&normalize_rel_path(filename)?).is_some();
 
         let mut buf = if replace {
             if let Some(path) = data_index.get(&normalize_rel_path(filename)?) {
@@ -2769,7 +2894,7 @@ fn exec_hack_list(
 
         if let Some(sub) = sub {
             for (h_key, h_val) in sub.entries() {
-                if h_key.starts_with('!') {
+                if is_section_meta_key(&h_key.to_ascii_lowercase()) {
                     continue;
                 }
                 let offset =
@@ -2797,6 +2922,9 @@ fn exec_hack_list(
         }
 
         state.write_target(base, &dest, &out_name_lower, buf, true)?;
+        if whole {
+            state.note_whole(&dest, &out_name_lower);
+        }
     }
 
     Ok(())
@@ -2816,14 +2944,14 @@ fn exec_ssf_list(
     let Some(list) = ini.section("SSFList") else {
         return Ok(());
     };
-    let default_dest = list.get("!DefaultDestination").unwrap_or("Override\\");
+    let default_dest = get_meta(list, "DefaultDestination").unwrap_or("Override\\");
 
     for (key, filename) in list.entries() {
         let lower = key.to_ascii_lowercase();
-        if lower.starts_with('!') {
+        if is_section_meta_key(&lower) {
             continue;
         }
-        let default_replace = if lower.starts_with("replace") {
+        let default_replace = if is_replace_entry_key(&lower) {
             true
         } else if lower.starts_with("file") {
             false
@@ -2833,22 +2961,23 @@ fn exec_ssf_list(
 
         let sub = ini.section(filename).or_else(|| ini.section(key));
         let dest_raw = sub
-            .and_then(|s| s.get("!Destination"))
+            .and_then(|s| get_meta(s, "Destination"))
             .unwrap_or(default_dest);
         let dest = DestTarget::parse(dest_raw)?;
 
         let out_name = sub
-            .and_then(|s| s.get("!Filename").or_else(|| s.get("!SaveName")))
+            .and_then(|s| get_meta(s, "Filename").or_else(|| get_meta(s, "SaveName")))
             .unwrap_or(filename.as_str());
         let out_name_lower = ensure_extension(&normalize_filename(out_name)?, "ssf");
 
-        let replace = match sub.and_then(|s| s.get("!ReplaceFile")) {
-            Some(v) => parse_bool("!ReplaceFile", v)?,
+        let replace = match sub.and_then(|s| get_meta(s, "ReplaceFile")) {
+            Some(v) => parse_bool("ReplaceFile", v)?,
             None => default_replace,
         };
 
-        let mut ssf = if replace && let Some(path) = data_index.get(&normalize_rel_path(filename)?)
-        {
+        // A replaced file starts from the mod's copy when the mod has one.
+        let whole = replace && data_index.get(&normalize_rel_path(filename)?).is_some();
+        let mut ssf = if whole && let Some(path) = data_index.get(&normalize_rel_path(filename)?) {
             let bytes = fs::read(path).map_err(|source| PatchError::Io {
                 context: format!("reading mod SSF {}", path.display()),
                 source,
@@ -2896,7 +3025,7 @@ fn exec_ssf_list(
 
         if let Some(sub) = sub {
             for (slot_key, slot_val) in sub.entries() {
-                if slot_key.starts_with('!') {
+                if is_section_meta_key(&slot_key.to_ascii_lowercase()) {
                     continue;
                 }
                 let slot_idx =
@@ -2909,6 +3038,9 @@ fn exec_ssf_list(
         }
 
         state.write_target(base, &dest, &out_name_lower, ssf.write(), true)?;
+        if whole {
+            state.note_whole(&dest, &out_name_lower);
+        }
     }
 
     Ok(())
@@ -2937,7 +3069,7 @@ fn ssf_slot_index(key: &str) -> Option<usize> {
         "pain1" => 12,
         "pain2" => 13,
         "lowhealth" => 14,
-        "dead" => 15,
+        "death" | "dead" => 15,
         "criticalhit" => 16,
         "targetimmune" => 17,
         "placemine" => 18,

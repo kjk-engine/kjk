@@ -13,6 +13,7 @@ pub use crate::sim_v7::{
     CombatTickHook, ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry,
     ModSettingDefault, ModeChangeHook, SimSettingValue, SimV7Host, ValidatedSimCmd,
 };
+use crate::universe::RigidXform;
 pub use mod_abi::*;
 
 /// Where a hook stands in its list. Lists run their hooks in the order of
@@ -168,6 +169,65 @@ pub enum ComponentLifetime {
     Area,
     /// Kept for the whole game across area changes and save loads.
     Game,
+}
+
+/// Where the rows of a mod component store places of the cell that they are in
+/// (`[components.<id>].places`). These places move with the cell's origin, and
+/// with a character into another cell.
+#[derive(Debug, Clone, Default)]
+pub enum ComponentPlaces {
+    /// The mod does not say.
+    #[default]
+    Unknown,
+    /// Each place is three little-endian `f32` in metres and begins at one of
+    /// these bytes of a row. A row of a list without any stores no place.
+    At(Vec<u16>),
+    /// A built-in mode moves the places of a row itself. It returns `false` when
+    /// a place no longer fits into the row.
+    Native(fn(&mut Vec<u8>, RigidXform) -> bool),
+}
+
+impl PartialEq for ComponentPlaces {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Unknown, Self::Unknown) => true,
+            (Self::At(one), Self::At(other)) => one == other,
+            (Self::Native(one), Self::Native(other)) => std::ptr::fn_addr_eq(*one, *other),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ComponentPlaces {}
+
+impl ComponentPlaces {
+    /// The rows store no place.
+    pub const NONE: Self = Self::At(Vec::new());
+
+    /// Moves the places of `row` along `way`. The error says why they cannot
+    /// move.
+    pub fn rebase(&self, row: &mut Vec<u8>, way: RigidXform) -> Result<(), &'static str> {
+        match self {
+            Self::Unknown => Err("the mod does not declare where they store places"),
+            Self::At(places) => {
+                for at in places.iter().map(|at| usize::from(*at)) {
+                    // A row of a variable size may end before.
+                    let Some(place) = row.get_mut(at..at + 12) else {
+                        continue;
+                    };
+                    let (axes, _) = place.as_chunks_mut::<4>();
+                    let at = std::array::from_fn(|axis| f32::from_le_bytes(axes[axis]));
+                    for (axis, moved) in axes.iter_mut().zip(way.apply_metres(at)) {
+                        *axis = moved.to_le_bytes();
+                    }
+                }
+                Ok(())
+            }
+            Self::Native(rebase) => {
+                (rebase(row, way).then_some(())).ok_or("one of their places no longer fits")
+            }
+        }
+    }
 }
 
 /// Deterministic authority-to-`all_peers` component mirror rule run in

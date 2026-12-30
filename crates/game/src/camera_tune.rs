@@ -1261,4 +1261,4 @@ impl<M: crate::view_material::ViewMaterial> Plugin for BodyFadePlugin<M> {
 mod probes;
 
 #[cfg(feature = "probes")]
-pub use probes::orbit_probes;
+pub use probes::{minigame_probes, orbit_probes};

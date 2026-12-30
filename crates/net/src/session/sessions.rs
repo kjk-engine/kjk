@@ -23,6 +23,13 @@
 //! - `reload`: the lan session, the host keeping its world at 4 s in the
 //!   proving ground and reloading it in place at 7 s (the party's fall,
 //!   I30 P13): every client takes it whole (a keyframe) and plays on.
+//!
+//! `transport` lists those about the packets themselves:
+//! - `solo`: the host's own player alone, in the host's process;
+//! - `six_seats`: six clients on the wan's link, joining half a second
+//!   apart. With more than four seats the host filters each snapshot;
+//! - `crowd_mods`: three clients on the lan's link among 120 characters,
+//!   with a mod that changes 32 bytes of each at every tick.
 
 use sim::TickRate;
 
@@ -68,12 +75,13 @@ impl Session {
     }
 }
 
-/// The sessions on the determinism world (see the module docs), the soak
-/// `soak_minutes` long.
-pub fn determinism(soak_minutes: u64) -> Vec<Session> {
-    let lan = Setup {
+/// Two clients on a clean link of 2 ms, both there from the start.
+fn lan() -> Setup {
+    Setup {
         name: "lan".into(),
         clients: probes::joiners(0, 100_000),
+        own_first: false,
+        filtered: false,
         conditions: probes::conditions(1, 0, 0, 1),
         seconds: 12,
         every: 2,
@@ -88,16 +96,27 @@ pub fn determinism(soak_minutes: u64) -> Vec<Session> {
         margins: Margins::default(),
         rewinds: Rewinds::default(),
         kill_threads_at_us: None,
-    };
-    let wan = Setup {
+    }
+}
+
+/// The same at 50 ms each way, with jitter and 2% loss. A third client joins
+/// after 5 s.
+fn wan() -> Setup {
+    Setup {
         name: "wan".into(),
         clients: probes::joiners(5_000_000, 250_000),
         conditions: probes::conditions(50, 5, 2, 3),
         seconds: 20,
         seed: 2,
         load_wait_us: 800_000,
-        ..lan.clone()
-    };
+        ..lan()
+    }
+}
+
+/// The sessions on the determinism world (see the module docs), the soak
+/// `soak_minutes` long.
+pub fn determinism(soak_minutes: u64) -> Vec<Session> {
+    let (lan, wan) = (lan(), wan());
     let soak = Setup {
         name: "soak".into(),
         clients: probes::joiners(0, 400_000),
@@ -275,6 +294,66 @@ pub fn determinism(soak_minutes: u64) -> Vec<Session> {
     ]
 }
 
+/// The sessions about the packets themselves (see the module docs), which
+/// `kjk net session` plays after the others.
+pub fn transport() -> Vec<Session> {
+    let solo = Setup {
+        name: "solo".into(),
+        clients: probes::crowd_joiners(1, 100_000),
+        own_first: true,
+        seed: 23,
+        ..lan()
+    };
+    let six_seats = Setup {
+        name: "six_seats".into(),
+        clients: probes::crowd_joiners(6, 100_000),
+        filtered: true,
+        every: 4,
+        seed: 24,
+        ..wan()
+    };
+    let crowd_mods = Setup {
+        name: "crowd_mods".into(),
+        clients: probes::crowd_joiners(3, 100_000),
+        filtered: true,
+        seed: 25,
+        ..lan()
+    };
+    let hz = u64::from(TickRate::default().hz());
+    let world = |seats: u8, wanderers: u32| {
+        let pinned = sim::determinism::Setup::pinned();
+        sim::determinism::Setup {
+            world: sim::WorldConfig {
+                seats,
+                wanderers,
+                ..pinned.world
+            },
+            ..pinned
+        }
+    };
+    vec![
+        Session {
+            setup: solo,
+            scenario: Box::new(probes::Determinism::new(6 * hz).with_setup(world(1, 32))),
+            expect: Expect::Clean,
+        },
+        Session {
+            setup: six_seats,
+            scenario: Box::new(probes::Determinism::new(8 * hz).with_setup(world(6, 32))),
+            expect: Expect::Lossy,
+        },
+        Session {
+            setup: crowd_mods,
+            scenario: Box::new(
+                probes::Determinism::new(6 * hz)
+                    .with_setup(world(3, 120))
+                    .with_churn(),
+            ),
+            expect: Expect::Lossy,
+        },
+    ]
+}
+
 /// One check of a session. One that does not bind (a hostile client's
 /// own, a lossy link's prediction) is a note when it fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,7 +419,12 @@ pub fn checks(report: &Report, expect: Expect) -> Vec<Check> {
         true,
         report.exact(),
         format!(
-            "every snapshot a client rebuilt hashes as the host's ({}), check failures {}",
+            "{} ({}), check failures {}",
+            if report.filtered {
+                "every view a client rebuilt passed its frame's check; the views equal to the host's snapshot"
+            } else {
+                "every snapshot a client rebuilt hashes as the host's"
+            },
             exact.join(", "),
             report
                 .clients
@@ -475,14 +559,17 @@ fn client_checks(
         check(
             &format!("client {index} installs"),
             binding,
-            client.installs + report.reloads == report.installs
-                && stats.installs_differed == report.reloads,
+            client.installs == report.installs
+                && stats.installs_differed == 0
+                && report.differed == 0,
             format!(
-                "committed {} of the host's {} install(s), each check_after equal to the announcement ({} differed: {} reload(s), taken whole); a late loader {} time(s)",
+                "committed {} of the host's {} install(s) with the host's result, {} of them from the host's keyframe ({} were reloads), {} differed; the host heard of {} differences from all clients; a late loader {} time(s)",
                 client.installs,
                 report.installs,
-                stats.installs_differed,
+                stats.installs_sent,
                 report.reloads,
+                stats.installs_differed,
+                report.differed,
                 client.late_loads
             ),
         );

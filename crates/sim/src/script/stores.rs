@@ -25,7 +25,7 @@ use crate::notice::Notice;
 impl State {
     /// `player` trades with `store` from now on, on `terms` with `bonus`
     /// (markup, markdown) added.
-    pub(crate) fn open_trade(&mut self, player: u32, store: u32, terms: Terms, bonus: (i32, i32)) {
+    pub fn open_trade(&mut self, player: u32, store: u32, terms: Terms, bonus: (i32, i32)) {
         let terms = Terms {
             markup: terms.markup.saturating_add(bonus.0),
             markdown: terms.markdown.saturating_add(bonus.1),
@@ -88,15 +88,17 @@ impl State {
             .map(|facts| self.value(facts))
             .ok_or(Notice::NotForSale)?;
         let paid = price(value, percent);
-        if buying {
-            if self.gold < paid {
-                return Err(Notice::CannotAfford);
-            }
-            self.gold -= paid;
-        } else {
-            self.gold = self.gold.saturating_add(paid);
+        if buying && self.gold < paid {
+            return Err(Notice::CannotAfford);
         }
-        self.hand_over(catalog, item, to);
+        if !self.hand_over(catalog, item, to) {
+            return Err(Notice::NotForSale);
+        }
+        self.gold = if buying {
+            self.gold - paid
+        } else {
+            self.gold.saturating_add(paid)
+        };
         Ok(self.pool_carried(library, PARTY))
     }
 

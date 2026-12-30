@@ -47,6 +47,7 @@ use asset_odyssey::module::AreaWeather;
 use audio::Clip;
 use kjk_game::fx_model::{self, Drawing, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
+use kjk_game::left_scenes::ForNow;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::AreaLights;
 use kjk_game::model_fx::WeatherSpray;
@@ -587,7 +588,7 @@ fn make(
     commands: &mut Commands,
 ) -> Out {
     let rig = commands
-        .spawn((Transform::IDENTITY, Visibility::default()))
+        .spawn((ForNow, Transform::IDENTITY, Visibility::default()))
         .id();
     commands.entity(root).add_child(rig);
     let mut spawning = Spawning {

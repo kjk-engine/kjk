@@ -324,7 +324,8 @@ fn load(name: String, game: Game) -> Receiver<Loaded> {
     let (told, read) = mpsc::channel();
     std::thread::spawn(move || {
         let loaded = (|| {
-            let resolver = crate::viewer::resolver(&crate::discover(), game, None)?;
+            let resolver =
+                crate::installs::open_played(&crate::discover(), game)?.resolver(None)?;
             let store = store::Store::open();
             Ok(
                 match crate::movie_verbs::film(store.as_ref(), game, &resolver, &name)? {
@@ -662,6 +663,8 @@ fn show_screen(
                     gain: 1.0,
                     looping: false,
                     fade: 0.0,
+                    way: None,
+                    at: None,
                 },
             ));
         }
