@@ -14,7 +14,7 @@ use sim::probe::{Checks, check};
 use sim::{Command, Snapshot};
 use sim_core::craft::{Camp, CraftRequest, MOST_NEW_OBJECTS, NewObject, PilotOrder};
 use sim_core::events::topics;
-use sim_core::math::Vec3;
+use sim_core::math::{Vec3, length};
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{AttachSlot, CraftPilot, SpaceObject, vehicle_buttons};
@@ -26,10 +26,10 @@ use crate::helm::{BRIDGE, FRIGATE, aboard_with};
 use crate::missiles::{arm, seat};
 use crate::news::Heard;
 use crate::orders::{
-    self, Mods, NOBODY, Notes, allow_of, apart, in_space_with, last_faults, place,
+    self, Mods, NOBODY, Notes, allow_of, apart, in_courier, in_space_with, last_faults, place,
 };
 use crate::sensors::{known_of, moved};
-use crate::{COURIER, Drive, TICKS_A_SECOND, ahead, checked, ground, holding};
+use crate::{COURIER, Drive, TICKS_A_SECOND, ahead, checked, empty_module, ground, holding};
 
 pub(crate) const CAPSULE: &str = "probe.objects:object/capsule";
 const MINE: &str = "probe.objects:object/mine";
@@ -135,6 +135,34 @@ fn objects(snapshot: &Snapshot) -> Vec<SimId> {
     let all = snapshot.crafts.iter();
     let own = all.filter(|(_, craft)| craft.object.is_some());
     own.map(|(id, _)| *id).collect()
+}
+
+/// The console puts a small object beside the ship that the player flies, and not into its hull.
+fn called() -> Result<String, String> {
+    // Only an area with a script library carries out what the console asks for.
+    let library = sim::probe::library_of([], sim::inventory::Catalog::default());
+    let level = level_of("void", BoxWorld::new(), &Arc::new(catalog()?))
+        .with_module(empty_module()?)
+        .with_scripts(library);
+    let mut drive = in_courier(level)?;
+    let ship = drive.craft;
+    drive.call(BUOY)?;
+    let told = drive.notices();
+    let buoys = objects(&drive.snapshot()?);
+    let [buoy] = buoys.as_slice() else {
+        return Err(format!("{} buoys came, and {told:?}", buoys.len()));
+    };
+    let (from, to) = (place(&mut drive, ship)?.0, place(&mut drive, *buoy)?.0);
+    let away = length(std::array::from_fn(|axis| (to[axis] - from[axis]) as f32));
+    let level = drive.level.clone();
+    let courier = (level.vehicles().vehicle(InternId::of(COURIER))).ok_or("no courier")?;
+    let bow = courier.bounds.1[0];
+    check(
+        told.is_empty() && away > bow && away < bow + 10.0,
+        format!(
+            "a buoy from the console is {away:.1} m away from the middle of the pilot's ship, whose bow is {bow:.1} m away from there"
+        ),
+    )
 }
 
 /// A mod creates objects around a ship and takes them away again.
@@ -766,6 +794,7 @@ fn wrong_records() -> Result<String, String> {
 /// The probe group `space objects`.
 pub fn probes() -> Checks {
     vec![
+        ("an object from the console has room", called()),
         ("a mod creates objects", mods_create()),
         ("limits for objects", limits()),
         ("objects that stay for some time", stays()),

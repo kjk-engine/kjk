@@ -217,6 +217,7 @@ impl Plugin for ScenePlugin {
             .init_resource::<DrawnBlades>()
             .init_resource::<RetiredBlades>();
         init_streaming_resources(app);
+        add_step_systems(app);
         app.add_systems(
             Update,
             (
@@ -4287,11 +4288,17 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
                 crate::cell_streamer::tick_cell_teardown_queue,
             )
                 .chain(),
-        )
-        .add_systems(
-            Last,
-            forget_left_models.run_if(resource_exists::<ModelsLeft>),
         );
+    add_step_systems(app);
+}
+
+/// Registers what runs at the end of a frame in which the player stepped through a doorway. The
+/// game and the headless streaming probes both call it.
+fn add_step_systems(app: &mut App) {
+    app.add_systems(
+        Last,
+        forget_left_models.run_if(resource_exists::<ModelsLeft>),
+    );
 }
 
 /// Active shifted `WATER_SDF_PARAMS` mirror so `apply_render_origin_rebase`
@@ -4582,7 +4589,7 @@ pub(crate) struct ActivateAreaState<'w, 's> {
 pub(crate) struct ModelsLeft;
 
 /// Removes the models for a moment that no view took along through a doorway.
-pub(crate) fn forget_left_models(
+fn forget_left_models(
     models: Query<Entity, With<ForNow>>,
     parents: Query<&ChildOf>,
     roots: Query<(), (With<CellSceneRoot>, With<DormantCell>)>,
