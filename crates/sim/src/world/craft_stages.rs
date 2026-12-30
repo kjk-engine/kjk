@@ -263,7 +263,7 @@ pub(super) fn vehicle_controls(
         Res<super::craft_seats::Late>,
         Res<super::craft_seats::Insides>,
     ),
-    mut crafts: Query<Manned>,
+    (mut crafts, all): (Query<Manned>, Query<(), With<CraftBody>>),
     mut people: Query<(
         &Id,
         Option<&Avatar>,
@@ -341,7 +341,8 @@ pub(super) fn vehicle_controls(
     };
     let predicting = clock.reason == StepReason::Predict;
     let most = usize::try_from(rulebook.0.vehicles.detail.crafts).unwrap_or(usize::MAX);
-    let is_large = !predicting && crafts.iter().count() > most;
+    // A station counts too, although nobody can sit in it.
+    let is_large = !predicting && all.iter().count() > most;
     last.clear();
     for (id, entity, mut craft, mut seats, systems, pilot, helm, stats) in &mut crafts {
         let Some(vehicle) = level.0.vehicles().vehicle(craft.class) else {
