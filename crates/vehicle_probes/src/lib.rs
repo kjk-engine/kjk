@@ -759,6 +759,32 @@ fn wall() -> Result<String, String> {
     )
 }
 
+/// A bike drives against the end of a railing that fits between its two front ends, as the railing
+/// of a bridge does. It stands still there and shows no speed.
+fn railing() -> Result<String, String> {
+    const RAIL_M: f32 = 30.0;
+    let rail = Solid::level([RAIL_M, 1.85, -1.0], [RAIL_M + 20.0, 2.15, 4.0]);
+    let solids = BoxWorld::floor(1_000.0, 0.0, 1.0).with(rail);
+    let mut drive = Drive::with(BIKE, [0.0, 2.0, 0.9], false, (solids, vehicles()?))?;
+    drive.enter(0);
+    drive.seated(0)?;
+    drive.run(ahead(1.0), 6.0);
+    let (mut fastest, mut least, mut most) = (0.0_f32, f32::MAX, f32::MIN);
+    for _ in 0..2 * TICKS_A_SECOND {
+        drive.step(ahead(1.0), None);
+        let body = drive.body()?.body;
+        let gap = RAIL_M - body.pos.metres_f32()[0];
+        fastest = fastest.max(length(body.vel));
+        (least, most) = (least.min(gap), most.max(gap));
+    }
+    check(
+        fastest < 1.0 && least > 0.4 && most < 0.9 && most - least < 0.05,
+        format!(
+            "its middle stays {least:.2} m to {most:.2} m in front of the railing, and it goes no faster than {fastest:.2} m/s"
+        ),
+    )
+}
+
 fn flies() -> Result<String, String> {
     let mut drive = Drive::flying()?;
     // Up and away from the ground first.
@@ -1236,6 +1262,7 @@ pub fn hover() -> Checks {
         ("a bike has the speeds of its record", speeds()),
         ("a bike turns to the left", turns()),
         ("a bike stops at a thin wall", wall()),
+        ("a bike stands still at the end of a railing", railing()),
         ("the console puts bikes next to a player", called()),
         ("a character walks into a bike", bumps_into_hull()),
         ("a loaded game and a client go on the same way", goes_on()),

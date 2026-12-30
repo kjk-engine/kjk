@@ -81,32 +81,45 @@ fn first_touch(
 }
 
 /// Moves the craft out of a wall that it turned into. Each sphere is moved from
-/// the middle of the craft to its place. When something is in the way, the craft
-/// goes back by the rest of that way.
+/// the middle of the craft to its place, on a way through the hull ([`vehicle_api::Bumper::over`]).
+/// When something is in the way, the craft goes back by the rest of that way.
 ///
-/// A long ship can be thin in the middle and thick at its nose. The way to the nose then goes
-/// through a place beside the hull, where another craft can be. So another craft is only in the
-/// way when it is at the place of the sphere as well.
+/// The way can still leave the hull when a box of the hull is not joined to the others. It then
+/// goes through a place where another craft can be. So another craft is only in the way when it is
+/// at the place of the sphere as well.
 fn push_out(body: &mut RigidState, step: &HandlingStep<'_>) {
+    // The spheres of a box come one after the other, and all of them have the same first half of
+    // the way.
+    let mut had = [0.0; 3];
     for bumper in &step.vehicle.bumpers {
-        let middle = body.pos.metres_f32();
-        let out = body.rot.turn_f32(bumper.at);
-        if out == [0.0; 3] {
-            continue;
+        if bumper.over != had {
+            had = bumper.over;
+            push_from([0.0; 3], had, bumper.radius, body, step);
         }
-        let place = add(middle, out);
-        let touch = step.around.sweep(middle, place, bumper.radius);
-        let Some(touch) = touch.filter(|touch| !touch.inside) else {
-            continue;
-        };
-        let craft = touch.entity.filter(|entity| step.around.is_craft(*entity));
-        if craft.is_some_and(|craft| !step.around.reaches(craft, place, bumper.radius)) {
-            continue;
-        }
-        let met = add(middle, scale(out, touch.fraction));
-        let depth = -dot(sub(place, met), touch.normal);
-        if depth > 0.0 {
-            go(body, scale(touch.normal, depth + CLEAR));
-        }
+        push_from(had, bumper.at, bumper.radius, body, step);
+    }
+}
+
+/// Moves the craft out of what a sphere of `radius` metres meets between two places on the craft.
+fn push_from(from: Vec3, to: Vec3, radius: f32, body: &mut RigidState, step: &HandlingStep<'_>) {
+    let middle = body.pos.metres_f32();
+    let way = body.rot.turn_f32(sub(to, from));
+    if way == [0.0; 3] {
+        return;
+    }
+    let from = add(middle, body.rot.turn_f32(from));
+    let place = add(from, way);
+    let touch = step.around.sweep(from, place, radius);
+    let Some(touch) = touch.filter(|touch| !touch.inside) else {
+        return;
+    };
+    let craft = touch.entity.filter(|entity| step.around.is_craft(*entity));
+    if craft.is_some_and(|craft| !step.around.reaches(craft, place, radius)) {
+        return;
+    }
+    let met = add(from, scale(way, touch.fraction));
+    let depth = -dot(sub(place, met), touch.normal);
+    if depth > 0.0 {
+        go(body, scale(touch.normal, depth + CLEAR));
     }
 }
