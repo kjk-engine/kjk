@@ -181,7 +181,7 @@ fn from_another_world() -> Result<String, String> {
     ];
     for (rule, wanted) in cases {
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             guests: GuestPlays::Character,
             items: Belonging::Character,
             experience: Belonging::Character,

@@ -43,6 +43,7 @@ use crate::universe_riders::is_measured_from;
 use crate::universe_space::FIRST_OWN_CELL;
 use crate::universe_stash::StashedCellEntry;
 use crate::world::craft_seats;
+use crate::world::mod_factions;
 use crate::world::scripts::Scripts;
 use crate::world::{Level, WorldConfig, is_inside};
 
@@ -169,6 +170,7 @@ impl Universe {
         self.check_free((lead, travels), (from, &all), &insides)?;
         let (at, rot) = self.pose_of(lead, from).ok_or(Refused::Gone(lead))?;
 
+        let players = self.own_characters();
         let carrier = self.carrier_beside(from).ok_or(Refused::NoRoom)?;
         let went = self.send(&group, from, carrier);
         let went: BTreeSet<SimId> = went.iter().map(|entry| entry.sim_id).collect();
@@ -201,7 +203,9 @@ impl Universe {
             seats,
         } = packed;
         let mut kept = Belongings::default();
-        self.change_campaign(|campaign| kept = Belongings::take(campaign, &everybody, &seats));
+        self.change_campaign(|campaign| {
+            kept = Belongings::take(campaign, &everybody, &seats, &players);
+        });
         self.space.journeys.forget(&all);
         let clock = self.campaign().clock;
         Ok(Handoff {
@@ -354,7 +358,8 @@ impl Universe {
             return Err(Refused::NoRoom);
         }
 
-        self.change_campaign(|campaign| handoff.kept.put(campaign, &arrival.seats));
+        let here = self.own_characters();
+        self.change_campaign(|campaign| handoff.kept.put(campaign, &arrival.seats, &here));
         for ((world, new), entry) in worlds.zip(&arrival.insides).zip(&handoff.cells[1..]) {
             let FrameMotion::Anchored { entity, .. } = entry.frame.motion else {
                 continue;
@@ -391,6 +396,14 @@ impl Universe {
         Ok(true)
     }
 
+    /// The own characters of all players in this universe by their seats.
+    fn own_characters(&self) -> BTreeMap<u8, u32> {
+        let cells = self.active_cell_ids().into_iter();
+        let cells = cells.filter_map(|cell| self.cell(cell));
+        let worlds: Vec<&World> = cells.map(|cell| &cell.sim().world).collect();
+        mod_factions::own_characters(&worlds)
+    }
+
     /// Changes what the campaign keeps, for a check.
     #[cfg(feature = "probes")]
     pub fn change_kept(&mut self, change: impl FnOnce(&mut crate::CampaignState)) {
@@ -418,6 +431,9 @@ impl Universe {
             return Ok(Vec::new());
         }
         self.wake_all_with(&handoff.everybody, &mut level_for)?;
+        let players = self.own_characters().into_values();
+        let others = players.filter(|own| !handoff.everybody.contains(&SimId(*own)));
+        let others: Vec<u32> = others.collect();
         let mut stranded = Vec::new();
         let insides: Vec<CellId> = (self.insides().into_iter())
             .filter(|(craft, _)| handoff.everybody.contains(craft))
@@ -455,8 +471,9 @@ impl Universe {
         let everybody: BTreeSet<SimId> = handoff.everybody.iter().copied().collect();
         let seats: BTreeSet<Seat> = handoff.seats().collect();
         self.change_campaign(|campaign| {
-            Belongings::take(campaign, &everybody, &seats);
-            handoff.kept.take_things(campaign);
+            // The handoff says what of a group went along. It is taken while the groups are known.
+            handoff.kept.take_things(campaign, &others);
+            Belongings::take(campaign, &everybody, &seats, &BTreeMap::new());
         });
         self.skip_numbers(&handoff.numbered)?;
         self.space.handoffs.write(id);

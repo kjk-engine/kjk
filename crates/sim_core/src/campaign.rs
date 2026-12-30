@@ -400,9 +400,8 @@ pub enum HelperRule {
 /// What a project decides about its sessions (`[session]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionRules {
-    /// The character of each player has credits of its own. Otherwise all players share the
-    /// credits of the party.
-    pub own_credits: bool,
+    /// Whose credits a character of the players spends.
+    pub credits: Belonging,
     /// How long a trade of a mod waits for the answer of the project's approver. Without it the
     /// simulation carries out every trade that is possible.
     pub approval_ms: Option<u32>,
@@ -455,7 +454,7 @@ impl SessionRules {
 impl Default for SessionRules {
     fn default() -> Self {
         Self {
-            own_credits: false,
+            credits: Belonging::Group,
             approval_ms: None,
             clock: ClockRule::Free,
             reputation: Belonging::Group,

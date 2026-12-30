@@ -10,8 +10,11 @@
 //! challenge rating is worth at the party's level (`xptable.2da`): the
 //! engine's, no script gives it.
 
+use std::collections::BTreeMap;
+
 use crate::math::DetFloat as _;
 use script_ncs::vm::{ObjectId, Value};
+use sim_core::campaign::Belonging;
 
 use super::engine::{Bound, Engine, int, object, text};
 use super::mods::Purse;
@@ -263,14 +266,11 @@ pub(crate) fn main_character(view: &View, state: &State, by: Option<u32>) -> Obj
         .unwrap_or_else(|| view.first_main_character(&state.party))
 }
 
-/// Who gets the experience for what `by` did: the party, or with experience of
-/// their own every player whose character is here and in the group of the
-/// player who has `by`. Without such a player it is everybody here.
+/// Who gets the experience for what `by` did, when it is not the same for all
+/// players: every player whose character is here and in the group of the player
+/// who has `by`. Without such a player it is everybody here.
 fn earners(view: &View, state: &State, by: Option<u32>) -> Vec<Purse> {
     let players = || state.mods.players.values().copied();
-    if !state.mods.own.experience {
-        return Vec::new();
-    }
     let factions = &state.mods.factions;
     let by = by.and_then(|by| players().find(|player| player.has(by)));
     let group = by.map(|player| factions.group(player.own));
@@ -454,7 +454,8 @@ impl State {
 
     /// The party gains `amount` for what `by` did, every player told. With
     /// experience of their own the players here gain it, each of them all of it
-    /// (`earners`). Gives the most that somebody gained.
+    /// (`earners`). When each group has its own, their groups gain it once.
+    /// Gives the most that somebody gained.
     pub(crate) fn reward(
         &mut self,
         view: &View,
@@ -462,7 +463,7 @@ impl State {
         amount: i32,
         notices: &mut Vec<(Option<ObjectId>, Notice)>,
     ) -> i32 {
-        if !self.mods.own.experience {
+        if !self.has_several_learners() {
             let gained = self.give_xp(PARTY, amount);
             if gained != 0 {
                 notices.push((None, Notice::Experience(gained)));
@@ -470,8 +471,14 @@ impl State {
             return gained;
         }
         let mut most = 0;
+        let mut learners: BTreeMap<u32, i32> = BTreeMap::new();
         for player in earners(view, self, by) {
-            let gained = self.give_xp(player.own, amount);
+            let learner = self.learner(player.own);
+            let gained = match learners.get(&learner) {
+                Some(gained) => *gained,
+                None => self.give_xp(learner, amount),
+            };
+            learners.insert(learner, gained);
             if gained != 0 {
                 let body = ObjectId(player.acts);
                 notices.push((Some(body), Notice::Experience(gained)));
@@ -481,6 +488,10 @@ impl State {
             } else {
                 most
             };
+        }
+        if learners.is_empty() && self.mods.own.experience == Belonging::Group {
+            // No player is here. The first one's group gains it, as the party does.
+            most = self.give_xp(self.first_learner(), amount);
         }
         most
     }

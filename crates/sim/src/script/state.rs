@@ -3327,12 +3327,6 @@ impl Left {
     }
 }
 
-/// The purse of a player's own character.
-fn own_purse(character: u32) -> sim_core::campaign::PurseId {
-    use sim_core::campaign::{Owner, PurseId};
-    PurseId::credits_of(Owner::Holder(sim_core::SimId(character)))
-}
-
 fn encode_corpses(out: &mut Writer, corpses: &BTreeMap<u32, Corpse>) {
     out.u32(corpses.len() as u32);
     for (id, corpse) in corpses {
@@ -3348,14 +3342,13 @@ fn decode_corpses(input: &mut Reader) -> Result<BTreeMap<u32, Corpse>, DecodeErr
 }
 
 impl State {
-    /// The gold `holder` has: the party's (`inventory::PARTY`), else a
-    /// creature's own.
+    /// The gold `holder` has: the party's (`inventory::PARTY`), that of a
+    /// group or a player (`State::payer`), else a creature's own.
     pub fn gold_of(&self, holder: u32) -> i32 {
         if holder == crate::inventory::PARTY {
             self.gold
-        } else if self.has_own_purse(holder) {
-            let own = self.mods.money(own_purse(holder));
-            i32::try_from(own).unwrap_or(i32::MAX)
+        } else if let Some(purse) = self.kept_purse(holder) {
+            i32::try_from(self.mods.money(purse)).unwrap_or(i32::MAX)
         } else {
             self.purses.get(&holder).copied().unwrap_or(0)
         }
@@ -3364,10 +3357,10 @@ impl State {
     /// `amount` more gold for `holder` (less for a negative one, never
     /// under none); how much it moved.
     pub fn add_gold(&mut self, holder: u32, amount: i32) -> i32 {
-        if self.has_own_purse(holder) {
+        if let Some(purse) = self.kept_purse(holder) {
             let was = self.gold_of(holder);
             let amount = was.saturating_add(amount).max(0) - was;
-            self.mods.add(own_purse(holder), i64::from(amount));
+            self.mods.add(purse, i64::from(amount));
             return amount;
         }
         let gold = if holder == crate::inventory::PARTY {

@@ -807,7 +807,7 @@ fn late_answers() -> Result<String, String> {
 fn purse_ranks() -> Result<String, String> {
     let run = |purse_rank: Option<i16>| -> Result<(Vec<String>, i64), String> {
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             purse_rank,
             ..SessionRules::default()
         };
@@ -916,7 +916,10 @@ fn full_purse() -> Result<String, String> {
 fn purses() -> Result<String, String> {
     let run = |own_credits: bool| -> Result<(Game, Vec<i32>, Vec<Notice>), String> {
         let session = SessionRules {
-            own_credits,
+            credits: match own_credits {
+                true => Belonging::Character,
+                false => Belonging::Group,
+            },
             ..SessionRules::default()
         };
         let mut game = Game::new(6, session)?;
@@ -1017,7 +1020,7 @@ fn purses_without_scripts() -> Result<String, String> {
     let desk = Arc::new(Desk::default());
     let of = Arc::clone(&desk);
     let session = SessionRules {
-        own_credits: true,
+        credits: Belonging::Character,
         items: Belonging::Character,
         experience: Belonging::Character,
         ..SessionRules::default()
@@ -1080,7 +1083,7 @@ fn purses_without_scripts() -> Result<String, String> {
 fn coins() -> Result<[[i64; 2]; 2], String> {
     let run = |items_of: Belonging| -> Result<[i64; 2], String> {
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             items: items_of,
             ..SessionRules::default()
         };
@@ -1205,7 +1208,7 @@ void GiveXPToCreature(object oCreature, int nGiveXPAmount);
 /// waits, and a save keeps it.
 fn permanent_owners() -> Result<String, String> {
     let session = SessionRules {
-        own_credits: true,
+        credits: Belonging::Character,
         ..SessionRules::default()
     };
     let mut game = Game::new(2, session)?;
@@ -1697,7 +1700,7 @@ fn two_areas() -> Result<String, String> {
         let desk = Arc::new(Desk::default());
         let of = Arc::clone(&desk);
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             ..SessionRules::default()
         };
         let hooks: MakesHooks = Arc::new(move || asking(&of, session));
@@ -1881,7 +1884,7 @@ fn late_in_another_area() -> Result<String, String> {
     let desk = Arc::new(Desk::default());
     let of = Arc::clone(&desk);
     let session = SessionRules {
-        own_credits: true,
+        credits: Belonging::Character,
         approval_ms: Some(WAITS_MS),
         ..SessionRules::default()
     };
@@ -2258,7 +2261,7 @@ fn store_away() -> Result<String, String> {
     type Has = (Option<i64>, i64, i64, [u32; 2]);
     let run = |answer: Option<bool>, is_saved: bool, order: bool| -> Result<_, String> {
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             approval_ms: Some(WAITS_MS),
             ..SessionRules::default()
         };

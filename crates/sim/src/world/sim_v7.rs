@@ -4225,8 +4225,11 @@ fn item_accessible_to_actor(
     let in_party_bag = item.holder == pack && item.slot.is_none();
     let on_self = item.holder == entity_id;
     // What another player carries for themselves is not for this one.
-    let is_shared = pack == crate::inventory::PARTY;
-    let on_party_bag = is_shared && item.slot.is_none() && is_party_member(item.holder);
+    let is_shared = state.is_shared_pack(pack);
+    let on_party_bag = is_shared
+        && item.slot.is_none()
+        && is_party_member(item.holder)
+        && state.pack_of(item.holder) == pack;
     in_party_bag || on_self || on_party_bag
 }
 

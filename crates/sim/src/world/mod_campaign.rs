@@ -35,11 +35,10 @@ use crate::components::ModComponentTables;
 use crate::events::{KeptEvents, Told, announce};
 use crate::hooks::Hooks;
 use crate::input::Seat;
-use crate::inventory::PARTY;
 use crate::kv::{DeferredModEvents, ModKvStore, WorldColdBackend, remove_row, set_row};
 use crate::module::{ObjectData, ObjectKind};
 use crate::notice::Notice;
-use crate::script::mods::{HeldTrade, Refusal, Reserved, Wait, holder_of, refusals};
+use crate::script::mods::{HeldTrade, Refusal, Reserved, Wait, refusals};
 use crate::script::{State, calls};
 
 /// The longest time that one request can skip, in seconds. It is 30 days.
@@ -165,10 +164,8 @@ impl<'a> Reader<'a> {
 
     /// Who carries the items of a character of the party.
     fn pack_of(&self, who: SimId) -> Owner {
-        match self.state().pack_of(who.0) {
-            PARTY => Owner::Group(0),
-            own => Owner::Holder(SimId(own)),
-        }
+        let state = self.state();
+        state.pack_owner(state.pack_of(who.0))
     }
 
     /// The same trade with the owners that its money and its items really belong to.
@@ -186,7 +183,8 @@ impl<'a> Reader<'a> {
             }),
             Owner::Holder(who) if self.row(who).is_none() => Err(refusals::HOLDER),
             Owner::Character(who) if who.entity().is_none() => Err(refusals::HOLDER),
-            owner if is_money || holder_of(owner).is_some() => Ok(owner),
+            owner if is_money => Ok(self.state().named(owner)),
+            owner if self.state().holder_of(owner).is_some() => Ok(owner),
             _ => Err(refusals::HOLDER),
         };
         let mut trade = trade.clone();
@@ -294,10 +292,8 @@ impl Campaign for Reader<'_> {
         if !self.is_party(who) {
             return Owner::Holder(who);
         }
-        match self.state().payer(who.0) {
-            PARTY => Owner::Group(0),
-            own => Owner::Holder(SimId(own)),
-        }
+        let state = self.state();
+        state.purse_owner(state.payer(who.0))
     }
 
     fn items(&self, owner: Owner) -> Vec<Stack> {
@@ -305,7 +301,7 @@ impl Campaign for Reader<'_> {
             Owner::Holder(who) if self.is_party(who) => self.pack_of(who),
             owner => owner,
         };
-        let Some(holder) = holder_of(owner) else {
+        let Some(holder) = self.state().holder_of(owner) else {
             return Vec::new();
         };
         let mut stacks: Vec<Stack> = Vec::new();
