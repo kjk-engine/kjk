@@ -917,7 +917,7 @@ pub fn reset_mode_client_state(
 /// Advanced's rules share.
 pub const PAD_SET_JA: &str = "ja";
 /// The id of the built-in Classic KOTOR mode's set: its mod ID.
-pub const PAD_SET_CLASSIC: &str = "kjk.kotor.classic_rtwp";
+pub const PAD_SET_CLASSIC: &str = mod_manager::bus::CLASSIC_MODE;
 
 /// What KOTOR's controls bind by default that Jedi Academy's do not, on the
 /// buttons they leave free (`ui::vm::PadSet::defaults`): the pause and the own
