@@ -47,7 +47,7 @@ use bevy::prelude::*;
 use net::session::ClientEvent;
 use net::session::cells_msg::CellPlace;
 use net::session::client::cells::{CellView, Stage};
-use sim::{CellId, CraftAtPort, InGalaxy, Level};
+use sim::{CellId, CraftAtPort, InGalaxy, Level, Seat};
 use vfs::resolver::Resolver;
 
 use crate::active_scenes::{ActiveScenes, RenderCell, RenderOrigin, TurnedAway};
@@ -465,6 +465,25 @@ impl NetCells {
         self.shown.map(|_| self.counts)
     }
 
+    /// The cells of the player's set for a dump, each with what is here of it.
+    pub fn facts(&self) -> Vec<serde_json::Value> {
+        let fact = |(cell, had): (&CellId, &Cell)| {
+            serde_json::json!({
+                "cell": cell.0,
+                "level": had.level.as_ref().is_some_and(Result::is_ok),
+                "scene": match &had.scene {
+                    _ if self.shown == Some(*cell) => "shown",
+                    Scene::None => "none",
+                    Scene::Loaded(_) => "loaded",
+                    Scene::Spawned(_) => "spawned",
+                },
+                "needed": format!("{:?}", self.rank(*cell, had)),
+                "has_left": had.has_left,
+            })
+        };
+        self.cells.iter().map(fact).collect()
+    }
+
     /// The frames around each time that another cell came in.
     pub fn crossings(&self) -> &[Crossing] {
         self.frames.crossings()
@@ -564,6 +583,7 @@ impl NetCells {
     fn need(&mut self, cell: CellId, place: CellPlace, urgent: bool) {
         let is_known = self.cells.get(&cell).is_some_and(|had| had.place == place);
         if !is_known {
+            debug!(target: "net", cell = cell.0, ?place, "a cell came into the player's set");
             self.shown = self.shown.filter(|shown| *shown != cell);
             self.forget(cell);
         }
@@ -587,6 +607,7 @@ impl NetCells {
         if let Some(loader) = &mut self.loader {
             loader.cancel(cell);
         }
+        debug!(target: "net", cell = cell.0, "a cell left the player's set");
         match self.cells.remove(&cell).map(|had| had.scene) {
             Some(Scene::Loaded(scene)) => drop_off_thread(scene),
             Some(Scene::Spawned(spawned)) => self.gone.push(spawned.render),
@@ -824,7 +845,7 @@ impl NetCells {
         let mut waiting: Vec<(Rank, CellId)> = self.cells.keys().filter_map(waits).collect();
         waiting.sort();
         for (rank, cell) in waiting {
-            let most = self.most_with(rank);
+            let most = self.most_with(cell);
             let has_room = scenes.can_admit_hidden(most).unwrap_or(false);
             if !has_room && !self.make_room(scenes, rank) {
                 return;
@@ -837,14 +858,25 @@ impl NetCells {
         }
     }
 
-    /// The most scenes that have entities at the same time when one of the rank `rank` is among
-    /// them. The scene behind the nearest doorway comes on top of the others. Open space around the
-    /// own ship keeps its scene then, because the player needs it when the character sits down at
-    /// the controls. A computer that draws one scene alone has no scene behind a doorway.
-    fn most_with(&self, rank: Rank) -> usize {
-        match rank {
-            Rank::Near(0) if self.most_scenes > 1 => (self.most_scenes + 1).min(MOST_SCENES),
-            _ => self.most_scenes,
+    /// The most scenes that have entities at the same time when that of `cell` is among them. The
+    /// scene behind the nearest doorway comes on top of the others. Open space around the own ship
+    /// keeps its scene then, because the player needs it when the character sits down at the
+    /// controls.
+    fn most_with(&self, cell: CellId) -> usize {
+        let is_spawned = |near: &CellId| {
+            let had = self.cells.get(near);
+            had.is_some_and(|had| matches!(had.scene, Scene::Spawned(_)))
+        };
+        let nearest = self.near.first();
+        self.most_scenes_when(nearest.is_some_and(|near| *near == cell || is_spawned(near)))
+    }
+
+    /// The most scenes with entities, and whether one of them is behind a doorway. A computer that
+    /// draws one scene alone has no scene behind a doorway.
+    fn most_scenes_when(&self, one_is_behind: bool) -> usize {
+        match one_is_behind && self.most_scenes > 1 {
+            true => (self.most_scenes + 1).min(MOST_SCENES),
+            false => self.most_scenes,
         }
     }
 
@@ -870,6 +902,7 @@ impl NetCells {
             return false;
         };
         if let Scene::Spawned(spawned) = std::mem::take(&mut had.scene) {
+            debug!(target: "net", scene = ?spawned.render, "a hidden scene makes room for another");
             scenes.evict_cell(spawned.render, false);
         }
         true
@@ -956,14 +989,20 @@ impl NetCells {
     ) {
         // The cell that the character left through a doorway is still seen through it.
         let is_near = |cell: &CellId| self.near.contains(cell);
-        let most = match is_near(&home) || left.as_ref().is_some_and(is_near) {
-            true => self.most_with(Rank::Near(0)),
-            false => self.most_scenes,
-        };
+        let is_doorway = is_near(&home) || left.as_ref().is_some_and(is_near);
+        let most = self.most_scenes_when(is_doorway);
         // The new scene is counted already.
         let has_room = |scenes: &ActiveScenes| scenes.resident_count() <= most;
         let left = left.filter(|left| !self.cells[left].has_left);
         let stays = left.is_some() && (has_room(scenes) || self.make_room(scenes, Rank::Near(0)));
+        debug!(
+            target: "net",
+            left = left.map(|cell| cell.0),
+            stays,
+            scenes = scenes.resident_count(),
+            most,
+            "the scene of the cell that the character left"
+        );
         let old = scenes.promote_primary(render, Some(home), stays, false);
         if let Some((left, render)) = left.zip(old).filter(|_| stays)
             && let Some(had) = self.cells.get_mut(&left)
@@ -1112,6 +1151,13 @@ pub(crate) fn follow_origin(own: Res<OwnView>, origin: Option<ResMut<RenderOrigi
     }
 }
 
+/// Where the character of `seat` is among the doorways of this frame. `last` is the place in the
+/// last picture (`ControlledAt`). In the frame after a step through a doorway, that is a place of the
+/// cell that the character left, and it can be far from every doorway of the shown one.
+pub(crate) fn place_among_doorways(own: &OwnView, seat: Seat, last: Option<Vec3>) -> Option<Vec3> {
+    own.drawn_feet(seat).or(last)
+}
+
 /// Goes on with the cells after each frame of the client (`net_join::advance`).
 pub(crate) fn follow(
     mut joined: ResMut<Joined>,
@@ -1128,7 +1174,8 @@ pub(crate) fn follow(
     }
     let joined = &mut *joined;
     if let Some(doorways) = doorways {
-        let at = character.and_then(|character| character.0);
+        let last = character.and_then(|character| character.0);
+        let at = place_among_doorways(&own, joined.joining.seat, last);
         joined.cells.look_into(&doorways, at);
     }
     let now = joined.joining.now();

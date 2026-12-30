@@ -38,13 +38,13 @@ use crate::active_scenes::{ActiveScenes, CellRenderState, DormantCell, set_prima
 use crate::ambience::TalkMusic;
 use crate::behind::{Before, Brought, Cells, Expected, Kept, People, bring_into, mark};
 use crate::cast::BodyRoots;
-use crate::cell_loader::{LoadedModule, LoadsModules, Progress, SpaceRequest};
+use crate::cell_loader::{DressedScene, LoadedModule, LoadsModules, Progress, SpaceRequest};
 use crate::doorway_walls::{Sights, WallsBehind};
 use crate::doorways::{Behind, GoesWith, SeenDoorway, SeenDoorways, Step, affine};
 use crate::left_scenes::ForNow;
 use crate::lifecycle_view::doors_of_a_check;
 use crate::lights::GpuLight;
-use crate::net_cells::NetCells;
+use crate::net_cells::{NetCells, place_among_doorways};
 use crate::play_view::stop_short_through;
 use crate::scene::{
     ControlledAt, ControlledRoom, SceneLights, SceneModel, find_controlled, game_to_bevy,
@@ -1204,6 +1204,135 @@ fn sky_of_the_other_ship() -> Result<String, String> {
     )
 }
 
+/// The scenes of a player who goes from the ship into the station: open space, the room of the ship
+/// and that of the station.
+struct Rooms {
+    cells: NetCells,
+    scenes: ActiveScenes,
+    loader: Loader,
+    level: Level,
+}
+
+impl Rooms {
+    /// Open space around the two.
+    const SPACE: CellId = CellId(900);
+
+    /// The player is in the ship, on a computer that has at most two scenes, and one more behind a
+    /// doorway.
+    fn new(walk: &Walk) -> Self {
+        let loader = Loader(Arc::default());
+        let own = Loader(Arc::clone(&loader.0));
+        let mut cells = NetCells::new(Some(Box::new(own)), true, 2);
+        let mut scenes = ActiveScenes::default();
+        let ship = scenes.allocate_cell(None);
+        scenes.replace_primary(ship, None, Some(ABOARD), Box::default(), [0; 3]);
+        let level = walk.cells.levels[&ABOARD].clone();
+        let inside = |ship| CellPlace::Inside {
+            ship: InternId(ship),
+            like: None,
+        };
+        cells.begin_in(ABOARD, inside(1), level.clone());
+        let others = [
+            (Self::SPACE, CellPlace::Space { like: None }, true),
+            (INSIDE, inside(2), false),
+        ];
+        for (cell, place, urgent) in others {
+            cells.hear(&ClientEvent::NeedCell {
+                cell,
+                place,
+                urgent,
+            });
+        }
+        Self {
+            cells,
+            scenes,
+            loader,
+            level,
+        }
+    }
+
+    /// `cell` is loaded.
+    fn loaded(&self, cell: CellId) {
+        let loaded = LoadedModule {
+            level: self.level.clone(),
+            digest: [0; 32],
+            scene: Some(DressedScene::default()),
+            resolver: None,
+            made: Vec::new(),
+        };
+        self.loader.loads().next.done.push((cell, Ok(loaded)));
+    }
+
+    /// Some frames with the character in `home` at `at`, in front of `doors`. The answer is which of
+    /// the three scenes are there.
+    fn frames(&mut self, home: CellId, doors: &[SeenDoorway], at: Option<Vec3>) -> [bool; 3] {
+        for _ in 0..3 {
+            self.scenes.take_pending_teardowns();
+            self.cells.look_into(&SeenDoorways(doors.to_vec()), at);
+            let here = (&self.level, Instant::now());
+            (self.cells).follow(&[], Some(home), here, Some(&mut self.scenes));
+            for (_, entry) in self.scenes.iter_mut() {
+                if let CellRenderState::PendingSpawn { hidden } = entry.state {
+                    entry.state = match hidden {
+                        true => CellRenderState::ResidentHidden,
+                        false => CellRenderState::Active,
+                    };
+                }
+            }
+        }
+        let facts = self.cells.facts();
+        [Self::SPACE, ABOARD, INSIDE].map(|cell| {
+            let is_it = |fact: &&serde_json::Value| fact["cell"] == cell.0;
+            let fact = facts.iter().find(is_it);
+            fact.is_some_and(|fact| fact["scene"] == "spawned" || fact["scene"] == "shown")
+        })
+    }
+}
+
+/// The airlock of the ship and that of the station have different places in their rooms, 35 m from
+/// each other. The scene of the ship stays when the player steps into the station, so the player can
+/// look back. It also comes back after it was taken down for another reason, although open space
+/// around the ship is needed just as much.
+fn room_that_was_left() -> Result<String, String> {
+    let mut walk = Walk::new()?;
+    let mut rooms = Rooms::new(&walk);
+    let mut last = walk.own.drawn_feet(Seat(0));
+    let doors = walk.doors.clone();
+    rooms.frames(ABOARD, &doors, last);
+    rooms.loaded(Rooms::SPACE);
+    rooms.loaded(INSIDE);
+    let before = rooms.frames(ABOARD, &doors, last);
+    walk.walk(OUT_OF_SHIP, |walk| {
+        if walk.cells.shown == ABOARD {
+            last = walk.own.drawn_feet(Seat(0));
+        }
+        Ok(())
+    })?;
+    let at = place_among_doorways(&walk.own, Seat(0), last);
+    let away = at.zip(last).map(|(at, last)| at.distance(last));
+    let away = away.ok_or("the character is nowhere")?;
+    let doors = walk.doors.clone();
+    let after = rooms.frames(INSIDE, &doors, at);
+
+    let ship = rooms.scenes.hidden_of(ABOARD);
+    let ship = ship.ok_or("the ship has no hidden scene")?;
+    rooms.scenes.evict_cell(ship, false);
+    let without = rooms.frames(INSIDE, &doors, at);
+    rooms.loaded(ABOARD);
+    let again = rooms.frames(INSIDE, &doors, at);
+    check(
+        walk.cells.shown == INSIDE
+            && away > 30.0
+            && before == [true; 3]
+            && after == [true; 3]
+            && without == [true, false, true]
+            && again == [true; 3],
+        format!(
+            "the numbers of the character's place change by {away:.1} m with the step. The scenes of space, the ship and the station are there before it: {before:?}, after it: {after:?}, without that of the ship: {without:?}, and when it is loaded again: {again:?}"
+        ),
+    )
+}
+
 /// The scene of a docked ship comes with the star as it was when the scene was made. The two ships do
 /// not look the same way, so the star has to be turned for the ship that the player steps into. It
 /// is turned again when the lights of that scene are put in later than the scene.
@@ -1294,6 +1423,10 @@ pub fn probes() -> Checks {
         (
             "the star stays when the player steps into another ship",
             star_after_a_step(),
+        ),
+        (
+            "the room that the player left can still be seen",
+            room_that_was_left(),
         ),
         ("somebody talks behind a doorway", talk_behind_a_doorway()),
         (
