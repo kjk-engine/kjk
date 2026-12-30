@@ -4,9 +4,11 @@ use bevy::camera::CameraProjection;
 
 use kjk_game::camera_tune::{BodyFadePlugin, OwnNear};
 use kjk_game::cast::BodyRoots;
-use kjk_game::lights::AreaLights;
+use kjk_game::lights::{AreaLights, GpuLight};
 use kjk_game::probe_kit::{Checks, check};
-use kjk_game::scene::{CellAreaData, CellRenderState, Culling, game_to_bevy};
+use kjk_game::scene::{CellAreaData, CellRenderState, Culling, SceneLights, game_to_bevy};
+use kjk_game::ship_rooms::Shutters;
+use kjk_game::space_bodies::{SkyBehind, SpaceSky};
 use kjk_game::surface::Surface;
 use kjk_game::view_material::ViewMaterial;
 use sim::{CellId, RigidXform, SimId};
@@ -35,6 +37,7 @@ struct Stage {
     app: App,
     mesh: Entity,
     own: Handle<OdysseyMaterial>,
+    shown: RenderCell,
     other: RenderCell,
 }
 
@@ -136,6 +139,7 @@ impl Stage {
             app,
             mesh,
             own,
+            shown,
             other,
         }
     }
@@ -414,8 +418,66 @@ fn sky_of_a_ship_at_a_port() -> Result<String, String> {
     )
 }
 
+/// The star shines through the windows of a ship behind a doorway while the shutters of that ship
+/// are open. It is the star of the shown ship, or that of the sky around the ship at the port. The
+/// shutters of the shown ship do not matter.
+fn star_through_the_windows() -> Result<String, String> {
+    let mut found = Vec::new();
+    let to_star = Vec3::new(0.6, 0.0, 0.8);
+    let light = GpuLight {
+        position_radius: (to_star * 1e7).extend(1e9),
+        color_multiplier: Vec4::ONE,
+        ..default()
+    };
+    for is_ship in [true, false] {
+        for (own, others) in [
+            (Visibility::Hidden, Visibility::Hidden),
+            (Visibility::Inherited, Visibility::Hidden),
+            (Visibility::Hidden, Visibility::Inherited),
+        ] {
+            let mut stage = Stage::of_ships([is_ship, true]);
+            let (shown, other) = (stage.shown, stage.other);
+            let world = stage.app.world_mut();
+            world.spawn((CellMember(shown), Shutters, own));
+            world.spawn((CellMember(other), Shutters, others));
+            if is_ship {
+                world.insert_resource(SceneLights {
+                    all: vec![light],
+                    ..default()
+                });
+            } else {
+                let behind = SkyBehind {
+                    cell: other,
+                    bodies: Vec::new(),
+                    star: None,
+                    light,
+                };
+                world.insert_resource(SpaceSky {
+                    behind: vec![behind],
+                    ..default()
+                });
+            }
+            stage.look(true);
+            stage.draw()?;
+            let looks = stage.app.world().resource::<Looks>();
+            let lit = looks.lit.get(&other).ok_or("the other cell has no light")?;
+            found.push(lit.star.is_some_and(|star| star.distance(to_star) < 1e-3));
+        }
+    }
+    check(
+        found == [true, true, false, true, true, false],
+        format!(
+            "the star shines into the ship while all shutters are open, only its own ones and only the other ones, first for somebody in a ship and then for somebody at the port: {found:?}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "the star behind the windows of another ship",
+            star_through_the_windows(),
+        ),
         ("the sky around two docked ships", sky_around_two_ships()),
         ("the sky of a ship at a port", sky_of_a_ship_at_a_port()),
         (
