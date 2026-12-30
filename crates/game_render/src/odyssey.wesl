@@ -86,7 +86,7 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 };
 @if(WET_LINE) import kjk::odyssey_eye::{WET_F0, FILM_EDGE, film_around, wet_normal, wet_set, wet_water};
 @if(HAIR_SURFACE) import kjk::odyssey_hair::{
-    hair_ambient_mirror, hair_direct, hair_look, hair_shaded, kind_diffuse_weight
+    hair_ambient_mirror, hair_direct, hair_look, hair_shaded, hair_sky, hair_sky_way, kind_diffuse_weight
 };
 @if(HAIR_SURFACE) import kjk::odyssey_hair_cut::{hair_alpha, hair_kept, hair_samples};
 @if(FINE_SURFACE) import kjk::odyssey_fine::{cloth, cloth_around, fine_painted, fine_surface};
@@ -2806,6 +2806,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             ibl_contrib = decode_22(around) * share * (wet_water * maps.kind_a.y);
 }
             extra = extra + ibl_contrib;
+        }
+}
+@if(HAIR_SURFACE) {
+        // The strands mirror the light of the place, as the light probes or
+        // the area's own ambient light hold it.
+        if pbr_on && raw_has_normal {
+            let way = hair_sky_way(view_dir);
+            var around = params.world_ambient.rgb;
+            if (params.flags & PROBED) != 0u {
+                let probed = probe_light(mesh_owner(in.instance_index), way);
+                around = select(around, probed.rgb, probed.w > 0.5);
+            }
+            ibl_contrib = ibl_contrib + hair_sky(decode_22(around * room_kept), way);
+            extra = extra + hair_sky(decode_22(around * room_kept), way);
         }
 }
         // A shiny surface also mirrors the light itself. The texture's

@@ -52,6 +52,20 @@ const WAVES: [[Wave; 3]; 3] = [
 /// square of 1.
 const WAVE_HEIGHT: f32 = 0.816_496_6;
 
+/// How strong the swells of the wind are that hair meets, along the wind,
+/// across it and up, against the wind's own speed (`Air::breeze`).
+const SWELL: Vec3 = Vec3::new(0.40, 0.30, 0.16);
+/// The waves of each of those three: the turn rate (radians a second), the
+/// height, and the phase. The slowest takes about 7 s and the fastest 1.3 s.
+const SWELLS: [[(f32, f32, f32); 3]; 3] = [
+    [(0.9, 0.62, 0.4), (2.1, 0.40, 2.6), (4.3, 0.18, 5.1)],
+    [(1.2, 0.58, 3.3), (2.7, 0.40, 0.9), (4.9, 0.20, 4.4)],
+    [(1.5, 0.60, 1.9), (3.1, 0.36, 5.7), (4.6, 0.20, 0.2)],
+];
+/// How far apart in the same swell two places are (radians per metre), so
+/// that the locks of one head do not all move at the same moment.
+const SWELL_APART: Vec3 = Vec3::new(2.3, 1.7, 2.9);
+
 /// How fast a blast's front moves out from its centre (metres a second).
 /// Cloth farther away meets the blast later. The sim throws a pushed foe
 /// at the cast, so the front must reach it within a few frames, or the
@@ -293,6 +307,32 @@ impl Air {
     #[inline]
     pub(crate) fn clock(&self) -> f32 {
         self.gusts.clock
+    }
+
+    /// The air that hair meets at `point`. The eddies of `at` are as small as
+    /// 28 cm. The wind carries them past a head many times a second, and a
+    /// lock that followed them all shook. A lock is long and gives way, so
+    /// only the slow changes of the wind reach it. Here the wind swells and
+    /// fades and turns a little to each side, and a gust takes seconds.
+    pub(crate) fn breeze(&self, point: Vec3) -> Vec3 {
+        let mut steady = self.wind;
+        for puff in &self.active {
+            steady += puff.at(point);
+        }
+        let speed = steady.length();
+        if speed == 0.0 {
+            return Vec3::ZERO;
+        }
+        let (along, clock) = (steady / speed, self.gusts.clock);
+        let apart = point.dot(SWELL_APART);
+        let swell = SWELLS.map(|waves| {
+            (waves.iter())
+                .map(|&(rate, height, phase)| height * (rate * clock + apart + phase).sin())
+                .sum::<f32>()
+        });
+        let swell = Vec3::from(swell) * SWELL * speed;
+        let across = Vec3::Z.cross(along).normalize_or_zero();
+        steady + along * swell.x + across * swell.y + Vec3::Z * swell.z
     }
 
     /// The air's speed at `point` (metres a second, world space, +Z up).

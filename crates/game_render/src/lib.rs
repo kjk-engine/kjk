@@ -24,6 +24,7 @@ pub mod fog_beams;
 pub mod fog_grid;
 pub mod fx_looks;
 mod gui_scene_view;
+mod hair_show;
 pub mod helper_joints;
 pub mod lanes;
 pub mod legacy_blend;

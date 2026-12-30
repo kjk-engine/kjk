@@ -8,7 +8,7 @@
   "material": "skirt",
   "legs": 0.7,
   "room": 7,
-  "guide": {"columns": 11, "rows": 7, "first": 1.3, "edge": [0.6, 0.6, 0.552, 0.341, 0.0, 0.0], "ease": 6, "slip": [60, 110, 0.96], "soft": 25, "stiff": [0.1, 0.144, 0.213, 0.292, 0.374, 0.45], "fold": 0.35, "arm": true, "crease": true, "hilt": true},
+  "guide": {"columns": 11, "rows": 7, "first": 1.3, "edge": [0.6, 0.6, 0.552, 0.341, 0.0, 0.0], "ease": 6, "slip": [60, 110, 0.96], "soft": 25, "stiff": [0.1, 0.144, 0.213, 0.292, 0.374, 0.45], "fold": 0.35, "test_gap": 0.045, "arm": true, "crease": true, "hilt": true},
   "cloth": {"folds": 5, "patch": [95, 91, 30], "patch_material": "patch_edge"}},
  "parts": [{"name": "vest", "bends": 3}, {"name": "piping_back", "bends": 3}],
  "looks": [{"name": "tsl_02", "label": "Zeison Sha armor", "items": [["tsl", 2]], "texture": "pfbm02", "unpainted": ["glove", "hood", "patch", "skirt", "mesh", "suit"], "always": ["skirt", "patch"], "others": {"skirt_out": {"colour": [0.164, 0.208, 0.342]}},
