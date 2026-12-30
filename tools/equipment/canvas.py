@@ -204,6 +204,7 @@ class Dots:
         return unit(torch.stack([(fa * bb - fb * ab) / det, (fb * aa - fa * ab) / det, z.clamp_min(0.12)], 1))
 
 
+AWAY = 0.05              # A plate that lies flush in another one counts as this far from any edge, in metres (`Canvas.flush`).
 LIMBS = "top", "trunk", "shoulder", "upperarm", "forearm", "hand", "thigh", "shin", "boot", "foot"          # from the trunk outwards
 
 
@@ -359,6 +360,43 @@ class Canvas(Dots):
         self.family = z(x=1.0)            # what the game draws over each dot (materials.family)
         self.kinds, self.kind = list(self.first_kinds[0]), self.first_kinds[1].clone()
         return self
+
+    def flush(self, look: dict) -> None:
+        """Makes some plates a part of the plate below them for this look (`flush.py`). The next look without them gets them back."""
+        import flush
+
+        to = flush.pairs(self.names, flush.of(look))
+        if to == self.__dict__.get("flat", {}):
+            return
+        what = "part", "fine", "bend", "inward", "open", "near"
+        if not hasattr(self, "raised"):
+            self.raised = {k: getattr(self, k) for k in what} | {"kind": self.first_kinds[1]}
+            self.slopes = {}
+        for k in what:
+            setattr(self, k, self.raised[k])
+        kind, self.flat = self.raised["kind"].clone(), to
+        self.kept = {}                    # some noise belongs to the number of the part
+        if to:
+            old = self.raised["part"].cpu().numpy()
+            for k, whole in to.items():
+                there = kind[self.raised["part"] == whole]
+                kind[self.raised["part"] == k] = there.mode().values if len(there) else 0
+            for k in what[1:]:
+                setattr(self, k, self.raised[k].clone())
+            for k in to:
+                self.inward[self.raised["part"] == k] = AWAY
+            mark = tuple(sorted(to.items()))
+            if mark not in self.slopes:
+                self.slopes[mark] = flush.slopes(self.pos.cpu().numpy(), self.nor.cpu().numpy(), old, to, flush.edges(self.names, self.parts, to))
+            for i, flat, w, _ in self.slopes[mark]:
+                i, flat, w = T(i, torch.long), T(flat, torch.long), T(w)
+                for k in ("bend", "open", "near"):
+                    getattr(self, k)[i] = (getattr(self, k)[flat] * w).sum(1)
+                self.fine[i] = unit((self.fine[flat] * w[..., None]).sum(1))
+            self.part = T(flush.merged(old, to), torch.long)
+        # The kinds that a detail of this look has added have higher numbers, and `fresh` has taken them away before.
+        self.first_kinds = self.first_kinds[0], kind
+        self.kind = kind.clone()
 
     def border(self, reach: float) -> torch.Tensor:
         """How close a dot lies to another material, from 0 (further away than `reach` metres) to 1 (at the border)."""
