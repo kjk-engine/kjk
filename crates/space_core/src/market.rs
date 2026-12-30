@@ -2,8 +2,8 @@
 //!
 //! A full market sells cheaply, and an empty one pays well. Traders therefore carry goods
 //! from where they are made to where they are used up, and each trip makes the difference
-//! a little smaller. Every trader misjudges each way by a few percent, so that not all of
-//! them choose the same one.
+//! a little smaller. Every trader misjudges what each way brings, by at most the part
+//! `misjudged` of it, so that not all of them choose the same one.
 
 use sim_core::{InternId, SimRng};
 use space_api::{Deal, EconomyModel, Shelf, Trader};
