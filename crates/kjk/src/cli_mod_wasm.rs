@@ -489,7 +489,8 @@ pub fn checked(
 /// The check of the `[wasm]` sections of `mods`, each a manifest and its
 /// folder (`checked`), with the rule numbers of `book`. Returns the hook
 /// functions of all of them, each as the mod's ID and the function's name.
-/// A warning names each module that is older than its code.
+/// A warning names each module that is older than its code, and each hook
+/// function that is never called.
 pub fn mods_checked(
     mods: &[(&ModManifest, &Path)],
     book: &rules::RuleBook,
@@ -498,6 +499,8 @@ pub fn mods_checked(
 ) -> Result<Vec<String>, String> {
     let mut hooks = Vec::new();
     for (manifest, dir) in mods {
+        let unused = manifest.unused_hooks().into_iter();
+        warnings.extend(unused.map(|text| format!("{}: {text}", manifest.id)));
         if let Some((exported, _)) = checked(manifest, dir, book, may_build)? {
             hooks.extend(
                 exported
