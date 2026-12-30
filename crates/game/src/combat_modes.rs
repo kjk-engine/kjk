@@ -1927,7 +1927,7 @@ fn read_rig_input(
         Option<Res<crate::pad::Actions>>,
         Option<Res<crate::pad::PadPresses>>,
     ),
-    (mod_cursor, hud_events, ui, replies, photo, overlay, presented, scene): (
+    (mod_cursor, hud_events, ui, replies, photo, overlay, presented, scene, scripted): (
         Option<Res<crate::view_mods::ModCursor>>,
         Res<crate::view_mods::HudEvents>,
         Option<Res<Ui>>,
@@ -1936,6 +1936,7 @@ fn read_rig_input(
         Option<Res<crate::reshade::Overlay>>,
         Option<Res<PresentedSnapshot>>,
         crate::scene::PrimaryScene,
+        Option<Res<crate::scripted_input::ScriptedPlayInput>>,
     ),
 ) {
     rig.active = caps.has(ModeCaps::KOTOR_RIG);
@@ -1993,7 +1994,7 @@ fn read_rig_input(
         && !context.photo
         && !context.minigame;
     let modifier_held = pad_presses.as_deref().is_some_and(|p| p.modifier_held);
-    let orbit_deg = if pad_camera_ok && let Some(actions) = actions.as_deref() {
+    let mut orbit_deg = if pad_camera_ok && let Some(actions) = actions.as_deref() {
         if modifier_held {
             wheel +=
                 actions.aim.y * PAD_CLASSIC_ZOOM_NOTCHES_PER_SEC * rig.real_dt.clamp(0.0, 0.25);
@@ -2004,6 +2005,11 @@ fn read_rig_input(
     } else {
         [0.0; 2]
     };
+    // The command `ui look` of a run turns this camera too.
+    if let Some(scripted) = scripted.filter(|_| pad_camera_ok) {
+        orbit_deg[0] += scripted.look_this_frame.x;
+        orbit_deg[1] += scripted.look_this_frame.y;
+    }
     let key_forward_only = preset == session::view_rig::ControlsPreset::Classic
         && actions.as_deref().is_some_and(|a| {
             a.held(crate::settings::Action::Forward)

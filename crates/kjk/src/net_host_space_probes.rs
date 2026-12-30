@@ -11,13 +11,14 @@ use kjk_game::host_cells::{LoadedCell, LoadsCells};
 use kjk_game::own_host::{self, Joins, OwnHost, PAD, Spec, begin};
 use kjk_game::stage_cells::{self, StageCells};
 use kjk_game::stream_loader::CellKey;
-use kjk_game::{arena, installs, solo, space_arena, space_bodies};
+use kjk_game::{arena, console_view, installs, net_join, solo, space_arena, space_bodies};
 use net::io::Udp;
 use net::netem::Conditions;
 use net::session::cells_msg::CellPlace;
 use net::session::{Client, ClientConfig, ClientEvent};
 use net::{NetTime, Peer, Transport};
-use sim::action::{Action, Goal, TravelOrder};
+use sim::action::{Action, CheatOrder, Goal, TravelOrder};
+use sim::cheats::Rule;
 use sim::combat::Sheet;
 use sim::inventory::{Catalog, ItemFacts, slots};
 use sim::motion::AnimTable;
@@ -25,7 +26,7 @@ use sim::notice::Notice;
 use sim::probe::{Checks, check, library_of};
 use sim::{
     CellId, CellKind, Command, InternId, Level, Origin, RuleBook, Seat, SimId, Snapshot,
-    StepReason, TickInput, TravelStep, Universe, WorldConfig,
+    StepReason, TickInput, TravelStep, Universe, WorldConfig, buttons,
 };
 
 const PILOT: Seat = Seat(0);
@@ -85,6 +86,11 @@ impl Stage {
             let new = new.ok_or("the pad does not run")?;
             universe.add_character(seat, &new)?;
         }
+        Self::of(universe)
+    }
+
+    /// The stage in `universe`, before its first tick.
+    fn of(mut universe: Universe) -> Result<Self, String> {
         let pad = universe.cell_mut(PAD).ok_or("there is no pad")?;
         let ship = courier(&pad.snapshot()).ok_or("there is no courier")?;
         Ok(Self {
@@ -97,8 +103,14 @@ impl Stage {
 
     /// A tick with what the pilot does. The answer is what the pilot is told.
     fn step(&mut self, action: Option<Action>) -> Vec<Notice> {
+        self.step_with(Command::default(), action)
+    }
+
+    /// The same with the keys that the pilot holds.
+    fn step_with(&mut self, command: Command, action: Option<Action>) -> Vec<Notice> {
         self.tick += 1;
         let mut input = TickInput::default();
+        input.insert(PILOT, command);
         if let Some(action) = action {
             input.act(PILOT, action);
         }
@@ -116,6 +128,12 @@ impl Stage {
             told.extend(notices.into_iter().flatten().map(|(_, notice)| notice));
         }
         told
+    }
+
+    /// Whether somebody sits at the helm of the courier.
+    fn is_seated(&mut self) -> Result<bool, String> {
+        let craft = self.universe.craft(self.ship).ok_or("no ship")?;
+        Ok((craft.seats).is_some_and(|seats| seats.0[0].occupant.is_some()))
     }
 
     fn goes(&mut self, goal: Goal) -> Result<(), String> {
@@ -152,11 +170,7 @@ fn there_and_back() -> Result<String, String> {
     }
     let vehicle = stage.ship;
     stage.step(Some(Action::EnterSeat { vehicle, seat: 0 }));
-    let craft = stage.universe.craft(vehicle).ok_or("no ship")?;
-    if craft
-        .seats
-        .is_none_or(|seats| seats.0[0].occupant.is_none())
-    {
+    if !stage.is_seated()? {
         return Err("nobody sits at the helm".to_string());
     }
     let (_, parked) = stage.place()?;
@@ -256,6 +270,42 @@ fn in_a_project() -> Result<String, String> {
         "the stage is beside {}. A ship takes off from it in Frontier and prepares for a jump to Forge",
         says.join(" and ")
     ))
+}
+
+/// A player gets into the courier beside the pad and leaves the seat again. The courier floats, and
+/// the pad is higher than the lowest part of its hull.
+fn gets_out() -> Result<String, String> {
+    let mut stage = Stage::of(hosted()?)?;
+    for _ in 0..125 {
+        stage.step(None);
+    }
+    let vehicle = stage.ship;
+    stage.step(Some(Action::EnterSeat { vehicle, seat: 0 }));
+    let sat = stage.is_seated()?;
+    let press = Command {
+        buttons: buttons::USE,
+        ..Command::default()
+    };
+    stage.step_with(press, None);
+    for _ in 0..125 {
+        stage.step(None);
+    }
+    let sits = stage.is_seated()?;
+    let pad = stage.universe.cell_mut(PAD).ok_or("there is no pad")?;
+    let world = pad.snapshot();
+    let body = world.body(PILOT).ok_or("there is no player")?;
+    let at = (body.player).ok_or("the player has no place")?;
+    let far_m = (0..2)
+        .map(|axis| (at.origin[axis] * collision::UNIT - space_arena::SPAWN[axis]).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    check(
+        sat && !sits && at.ground.is_some() && far_m < 5.0,
+        format!(
+            "in the seat {sat}, after leaving it {sits}, {far_m:.1} m from the place where the player begins, on the ground {}",
+            at.ground.is_some()
+        ),
+    )
 }
 
 /// Every landing place is on the field, and a character can walk there from the pad.
@@ -522,18 +572,28 @@ fn alone(courtyard: bool) -> Result<String, String> {
     Err("no turn is left".to_string())
 }
 
-/// The player who hosts the space stage has a character before anybody joins, with the things that
-/// a player of the arena has and those that the command line names.
-fn outfit() -> Result<String, String> {
-    const MEDPAC: &str = "medpac";
+const MEDPAC: &str = "medpac";
+
+/// The space stage with a player who hosts it. The player has a character before anybody joins, with
+/// the things that a player of the arena has, three medpacs and 250 credits.
+fn hosted() -> Result<Universe, String> {
     let saber = ItemFacts {
         slots: 1 << slots::RIGHT_WEAPON,
         weapon: Sheet::dev_jedi().weapons[0],
         ..ItemFacts::plain(arena::SABER)
     };
-    let things = Catalog::new([saber, ItemFacts::plain(MEDPAC)]);
+    let medpac = ItemFacts {
+        stacking: 99,
+        ..ItemFacts::plain(MEDPAC)
+    };
+    // The console and the inventory work only in an area with a module, which this stage has too.
+    let ground = sim::determinism::proving_ground();
+    let mut module = (**ground.module().ok_or("the ground has no module")?).clone();
+    module.placements.clear();
+    module.entry = space_arena::entry();
     let level = level(&ports()?)
-        .with_scripts(library_of([], things))
+        .with_module(module)
+        .with_scripts(library_of([], Catalog::new([saber, medpac])))
         .with_arena(space_arena::rules());
     let sheet = Sheet::dev_jedi();
     let mut universe = begin((level, sheet), Arc::new(RuleBook::defaults()), 2, false)?;
@@ -545,6 +605,130 @@ fn outfit() -> Result<String, String> {
     };
     let mut cells = own_host::cells(sheet, &Vec::new());
     own_host::move_in(&mut universe, &mut *cells, outfit)?;
+    Ok(universe)
+}
+
+/// The host takes off from the space stage. In space the host sees the same things and credits as on
+/// the pad, and can still cheat.
+fn things_in_space() -> Result<String, String> {
+    let mut stage = Stage::of(hosted()?)?;
+    for _ in 0..125 {
+        stage.step(None);
+    }
+    let shown = |stage: &mut Stage| {
+        let home = stage.universe.seat_cell(PILOT).ok_or("no pilot")?;
+        let cell = stage.universe.cell_mut(home).ok_or("no pilot")?;
+        let world = cell.snapshot();
+        let mut had: Vec<(String, u16, Option<u8>)> = (world.goods.items.iter())
+            .map(|(_, item)| (item.template.clone(), item.stack, item.slot))
+            .collect();
+        had.sort();
+        Ok::<_, String>((home, had, world.goods.credits(PILOT), world.cheats.rule))
+    };
+    stage.step(Some(Action::Cheat(CheatOrder::Policy(Rule::Host))));
+    let (on_pad, had, gold, _) = shown(&mut stage)?;
+    let vehicle = stage.ship;
+    stage.step(Some(Action::EnterSeat { vehicle, seat: 0 }));
+    if !stage.is_seated()? {
+        return Err("nobody sits at the helm".to_string());
+    }
+    stage.goes(Goal::Launch)?;
+    stage.until(TravelStep::Risen(space_arena::beside()), 40)?;
+    // The first tick in another cell gathers the items.
+    stage.step(None);
+    let (in_space, has, credits, rule) = shown(&mut stage)?;
+    let template = MEDPAC.to_string();
+    let told = stage.step(Some(Action::Cheat(CheatOrder::Item { template, count: 2 })));
+    stage.step(Some(Action::Cheat(CheatOrder::Credits(100))));
+    stage.step(None);
+    let (_, more, richer, _) = shown(&mut stage)?;
+    let cell = stage.universe.cell_mut(in_space).ok_or("no cell")?;
+    let dump = kjk_game::dumped_loot(cell.sim().level().clone(), cell.snapshot())?;
+    check(
+        on_pad == PAD
+            && in_space != PAD
+            && had.contains(&(MEDPAC.to_string(), 3, None))
+            && gold == 250
+            && (&has, credits) == (&had, gold)
+            && rule == Rule::Host
+            && more.contains(&(MEDPAC.to_string(), 5, None))
+            && richer == 350
+            && dump["gold"] == 350,
+        format!(
+            "on the pad {had:?} and {gold} credits, in {in_space:?} {has:?} and {credits} credits with the cheats {rule:?}. After an order of two more medpacs and 100 credits {more:?} and {richer} credits, told {told:?}. A dump tells of {} credits",
+            dump["gold"]
+        ),
+    )
+}
+
+/// The game of the player who plays the space stage alone asks its own host for the rule of the
+/// cheats, as it does in a game of KOTOR.
+fn asks_for_cheats() -> Result<String, String> {
+    let (ports, sheet) = (ports()?, Sheet::dev_jedi());
+    let pad = level(&ports);
+    let rules = Arc::new(RuleBook::defaults());
+    let modes = crate::builtin_combat_modes();
+    let spec = Spec {
+        joins: Joins::Nobody,
+        sheet,
+        conditions: Conditions::default(),
+        profile: None,
+        combat_modes: &modes,
+        status: &|_| {},
+    };
+    let who = |name: &str| solo::credentials_with_rules(name, Vec::new(), &rules);
+    let server = own_host::server(&pad, &spec.joins, 1, who("host"));
+    let mut universe = begin((pad.clone(), sheet), Arc::clone(&rules), 1, false)?;
+    let start = universe.cell_mut(PAD).ok_or("there is no pad")?.snapshot();
+    let cells = own_host::cells(sheet, &Vec::new());
+    let host = OwnHost::run(universe, server, cells, &spec)?;
+    let mut joining = net_join::connect_with_rules(
+        Peer::Addr(host.address()),
+        who("player"),
+        None,
+        Conditions::default(),
+        false,
+        Arc::clone(&rules),
+    )?;
+    joining.own_host = Some(host);
+    console_view::probes::asks_its_own_host(joining, pad, start)
+}
+
+/// Mods that change only what a player sees are off where players fight each other, but a player who
+/// is alone there may use them.
+fn view_mods() -> Result<String, String> {
+    let level = level(&ports()?).with_friendly_fire(sim::combat::FriendlyFire::Full);
+    let others = |allow_client_mods| Joins::Players {
+        seats: 2,
+        address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        password: None,
+        steam: false,
+        relay: false,
+        relay_url: None,
+        allow_client_mods,
+    };
+    let may = [
+        Joins::Nobody,
+        others(None),
+        others(Some(true)),
+        others(Some(false)),
+    ]
+    .map(|joins| joins.allow_client_mods(&level));
+    check(
+        may == [true, false, true, false],
+        format!(
+            "alone {}, with other players {}, and as the host wants {:?}",
+            may[0],
+            may[1],
+            &may[2..]
+        ),
+    )
+}
+
+/// The player who hosts the space stage has a character before anybody joins, with the things that
+/// a player of the arena has and those that the command line names.
+fn outfit() -> Result<String, String> {
+    let mut universe = hosted()?;
     for tick in 1..=30 {
         let _ = universe.step(tick, &TickInput::default(), 8, StepReason::Authority);
     }
@@ -590,14 +774,33 @@ pub fn probes() -> Checks {
             in_a_project(),
         ),
         ("the player who hosts the space stage has items", outfit()),
+        (
+            "the items and the cheats of a player who takes off",
+            things_in_space(),
+        ),
+        (
+            "a player alone on the space stage may cheat",
+            asks_for_cheats(),
+        ),
+        (
+            "the view mods of a player alone on the space stage",
+            view_mods(),
+        ),
+        ("getting out of a ship beside the pad", gets_out()),
         ("a player alone flies to another planet", planet),
         ("a player alone lands in an area of a game", courtyard),
     ];
     match ports() {
-        Ok(ports) => checks.extend(space_bodies::probes::probes(
-            ports.stars(),
-            space_arena::beside(),
-        )),
+        Ok(ports) => {
+            checks.extend(space_bodies::probes::probes(
+                ports.stars(),
+                space_arena::beside(),
+            ));
+            checks.push((
+                "the console knows every place that a ship can fly to",
+                console_view::probes::knows_the_places(ports.stars()),
+            ));
+        }
         Err(why) => checks.push(("the records of the sky", Err(why))),
     }
     checks

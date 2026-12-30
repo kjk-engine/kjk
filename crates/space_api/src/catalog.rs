@@ -872,7 +872,7 @@ impl UniverseCatalog {
             for (nth, row) in rows.iter().enumerate() {
                 if let Some(other) = on_map.insert(*row, name) {
                     let why = format!("`{other}` has the row {row} of the galaxy map already");
-                    faults.add(name, &format!("map_rows[{nth}]"), why);
+                    faults.add(name, format!("map_rows[{nth}]"), why);
                 }
             }
         }
@@ -1172,7 +1172,7 @@ impl UniverseCatalog {
                 faults.find(&site.name, &path("ship"), &story.ship, &[VEHICLE], known);
                 if story.global.is_empty() {
                     let says = "a variable of the game's scripts has a name".to_string();
-                    faults.add(&site.name, &path("global"), says);
+                    faults.add(&site.name, path("global"), says);
                 }
             }
         }

@@ -36,7 +36,17 @@ fn items() -> Catalog {
         stacking: 99,
         ..ItemFacts::plain(template)
     };
-    Catalog::new([item(CODES, 900), item(MEDPAC, 10)])
+    let others = others().map(|template| item(&template, 1));
+    Catalog::new(
+        [item(CODES, 900), item(MEDPAC, 10)]
+            .into_iter()
+            .chain(others),
+    )
+}
+
+/// Other kinds of items. Half of their names come before those of the smuggled goods.
+fn others() -> impl Iterator<Item = String> {
+    (0..500).flat_map(|nth| [format!("a_belt_{nth:03}"), format!("w_blaster_{nth:03}")])
 }
 
 /// The party gets credits, medpacs and `codes` smuggled goods.
@@ -142,10 +152,20 @@ fn until(
     ))
 }
 
-/// A ship that stands still pays at once and is left alone afterwards. A ship without smuggled
-/// goods is only searched.
+/// A ship that stands still pays at once and is left alone afterwards. The party has a thousand
+/// other kinds of items, as the character of the stage in space has. A ship without smuggled goods is
+/// only searched.
 pub(crate) fn finds(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let (mut fight, patrol) = meeting(scratch, modules, 3)?;
+    let catalog = items();
+    let pack = |state: &mut State| {
+        for template in others() {
+            state.make_item(&catalog, &template, PARTY, 1, None);
+        }
+    };
+    (fight.drive.universe)
+        .with_cell_script_state_mut(CELL, pack)
+        .ok_or("the cell has no state")?;
     let still = Command::default();
     let (first, scan_s) = until(&mut fight, (still, 60), "customs.stop")?;
     let before = goods(&mut fight.drive, CELL)?;

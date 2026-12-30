@@ -387,6 +387,7 @@ impl Look {
 /// comes; one whose model left the scene is dropped. A scene that the player
 /// comes back to has them already (`left_scenes`). A scene behind a doorway gets
 /// them as soon as the player sees it.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn bind(
     primary: PrimaryScene,
     behind: SeenScenes,

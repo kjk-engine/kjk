@@ -176,6 +176,17 @@ impl Joins<'_> {
             Joins::Players { seats, .. } => *seats,
         }
     }
+
+    /// Whether the players may use mods that change only what they see and hear. A player who is
+    /// alone always may, as in a game without a host.
+    pub fn allow_client_mods(&self, level: &Level) -> bool {
+        match self {
+            Joins::Nobody => true,
+            Joins::Players {
+                allow_client_mods, ..
+            } => allow_client_mods.unwrap_or_else(|| crate::default_allow_client_mods(level)),
+        }
+    }
 }
 
 /// What a host needs.
@@ -229,7 +240,7 @@ struct Plays {
 }
 
 impl Plays {
-    /// A stage. The host keeps no count of its players for anybody.
+    /// A stage, which has no campaign.
     fn stage(universe: Universe, cells: Box<dyn Cells>) -> Self {
         Self {
             universe,
@@ -470,6 +481,29 @@ impl OwnHost {
         answer.recv_timeout(LOOK_WAIT).ok()
     }
 
+    /// A host for checks. It has told `words`, and does nothing. What it is asked for comes out at
+    /// the other end.
+    #[cfg(feature = "probes")]
+    pub(crate) fn that_told(words: Vec<Word>) -> (Self, Receiver<Order>) {
+        let ((orders, asked), (tells, told)) = (channel(), channel());
+        for word in words {
+            let _ = tells.send(word);
+        }
+        let host = Self {
+            address: SocketAddr::from(([127, 0, 0, 1], 0)),
+            stops: Arc::default(),
+            orders,
+            words: Mutex::new(told),
+            players: Arc::default(),
+            answers: Arc::default(),
+            is_held: false,
+            campaign: None,
+            token: None,
+            thread: None,
+        };
+        (host, asked)
+    }
+
     /// What the host has told since the last call.
     pub fn words(&self) -> Vec<Word> {
         let words = self.words.lock().unwrap_or_else(PoisonError::into_inner);
@@ -616,13 +650,7 @@ impl Begins<'_> {
         games.dedup();
         let (mut data, client_mods) =
             crate::world_data_and_client_mods(discovery, &games, profile, spec.status)?;
-        let allows = match spec.joins {
-            Joins::Players {
-                allow_client_mods: Some(allows),
-                ..
-            } => allows,
-            _ => crate::default_allow_client_mods(self.level),
-        };
+        let allows = spec.joins.allow_client_mods(self.level);
         let shown = if allows { client_mods } else { Vec::new() };
         let sets =
             (self.level.anims().stances()).filter(|sets| self.has_stances && !sets.is_empty());

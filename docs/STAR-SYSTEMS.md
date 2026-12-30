@@ -193,7 +193,9 @@ A ship has two ways to travel far.
   star or a station, and the ship flies there by itself. Without a choice it flies to
   where its nose points. While the ship flies to a goal, the player's view turns along with
   it. The pilot can steer by hand on the way. When the pilot lets go of the controls, the
-  ship turns to its goal again. The ship is slower the closer it is to something, so it does not
+  ship turns to its goal again. While the ship still flies past its goal on one side, its
+  nose points as far to the other side, so the ship arrives with its nose pointing to its
+  goal. The ship is slower the closer it is to something, so it does not
   fly past its goal. It returns to its usual speed when it is close. On its way the ship
   moves along with the planet or the station that is nearest to it, because these go
   around their star at many kilometres per second.
@@ -258,6 +260,10 @@ The game saves such a campaign like any other. The save has the area of the play
 in the same form as every other save. The file `universe.kjku` beside it has all other areas,
 the ships and open space. If the game cannot use this file, it goes on from the one area and
 says so. This happens when the file is damaged, or when the save was made with other records.
+
+The player can also save while the ship is in space, or from inside of the ship. The list of
+saves then shows the name of the planet nearby, such as "Dantooine - Space". The game makes
+autosaves only while the player is in an area.
 
 A save that was made in space needs the mod that turns flights on. Without such a mod the game does
 not load it. The message says that the save was made in space and that the mod has to be turned on

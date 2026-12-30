@@ -6,7 +6,7 @@
 //! customs patrol deals with the player's ship, it shows what the patrol wants.
 //!
 //! The module writes words, colours and places to keys such as `mod:customs:name_1`. The layout in
-//! `ui/mipc28x6.toml` says which control shows which key. A module like this changes nothing in
+//! `ui/vehicle_hud.toml` says which control shows which key. A module like this changes nothing in
 //! the game.
 
 #![no_std]

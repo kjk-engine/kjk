@@ -952,7 +952,7 @@ pub(crate) fn add_take_keys(app: &mut App) {
 
 /// Finds the seat of the player's character, takes the keys away that do
 /// nothing in it, and turns the view with the keys that turn a ground vehicle.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn take_keys(
     mut used: ResMut<VehicleUse>,
     mut actions: ResMut<Actions>,

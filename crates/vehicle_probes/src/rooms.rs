@@ -7,7 +7,7 @@
 //! and loaded while they stand in the room.
 //!
 //! A character also walks through every doorway of kjk's ships and to every place that matters in
-//! their rooms.
+//! their rooms, and stands up from every seat of them and of the shuttle in the template `ship`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use sim_core::{CellId, InternId, Medium, SimId};
 use sim_world::craft::vehicle_buttons;
 use universe_host::host::{CellChange, Cells, Used};
 use universe_host::probes::rig::{Begun, Rig};
-use vehicle_api::VehicleDef;
+use vehicle_api::{VehicleCatalog, VehicleDef};
 
 use crate::crew::{Crew, Doing, Goal, PILOT, StandUp, WALKER, Walk, craft_in, line, to};
 use crate::docks::{FLOOR_M, STATION, level_of};
@@ -431,6 +431,88 @@ fn shares_the_cells() -> Result<String, String> {
 /// The ships of kjk that have rooms.
 const WITH_ROOMS: [&str; 4] = [COURIER, FREIGHTER, FRIGATE, STATION];
 
+/// The shuttle that a new mod from the template `ship` has.
+const SHUTTLE: &str = "my-ship:vehicle/my_shuttle";
+/// The files of the template.
+const TEMPLATE: [&str; 4] = [
+    include_str!("../../kjk/templates/mod/ship/records/shuttle.rec.toml"),
+    include_str!("../../kjk/templates/mod/ship/records/parts.rec.toml"),
+    include_str!("../../kjk/templates/mod/ship/records/ship.rec.toml"),
+    include_str!("../../kjk/templates/mod/ship/records/handling.rec.toml"),
+];
+
+/// The vehicles of a new mod from the template `ship`.
+fn new_mod() -> Result<VehicleCatalog, String> {
+    let words = [("{{ID}}", "my-ship"), ("{{NAME_TOML}}", "\"My Ship\"")];
+    let words = words.into_iter().chain([("{{K1}}", ""), ("{{TSL}}", "")]);
+    let filled = |file: &str| {
+        (words.clone()).fold(file.to_string(), |file, (word, text)| {
+            file.replace(word, text)
+        })
+    };
+    let files = TEMPLATE.map(filled);
+    crate::with_files("my-ship", &files.each_ref().map(String::as_str))
+}
+
+/// Lets a player sit down in the seat `nth` of a new ship `name` and press the use key when the
+/// ship has its room. The answer is where the player is then.
+fn stands_up_from(space: &Level, name: &str, nth: usize) -> Result<bool, String> {
+    let def = space.vehicles().vehicle(InternId::of(name));
+    let seat = def.and_then(|def| def.seats.get(nth)).ok_or("no seat")?;
+    let mut drive = drive_in(space, MOST_CELLS, 1)?;
+    let from = soles(&drive.character()?);
+    let at = std::array::from_fn(|axis| from[axis] - seat.record.at[axis]);
+    let ship = put_as(&mut drive, name, at, (0.0, [0.0; 3]), |_| {})?;
+    let sit = Action::EnterSeat {
+        vehicle: ship,
+        seat: nth as u8,
+    };
+    let wait = |drive: &mut Drive, command: Command, ticks: u64| {
+        for _ in 0..ticks {
+            drive.step(command, None);
+        }
+    };
+    drive.step(Command::default(), Some(sit));
+    wait(&mut drive, Command::default(), 3 * TICKS_A_SECOND);
+    let seats = drive.universe.craft(ship).and_then(|craft| craft.seats);
+    if seats.is_none_or(|seats| seats.0[nth].occupant != Some(drive.player())) {
+        return Err(format!("nobody could sit down in {} of {name}", seat.name));
+    }
+    drive.universe.set_space_lives(true);
+    wait(&mut drive, Command::default(), 2 * TICKS_A_SECOND);
+    let stand_up = Command {
+        buttons: sim::buttons::USE,
+        ..Command::default()
+    };
+    wait(&mut drive, stand_up, 5);
+    wait(&mut drive, Command::default(), 4 * TICKS_A_SECOND);
+    let cell = drive.universe.seat_cell(Seat(0)).ok_or("no player")?;
+    Ok(drive.universe.rooms().contains_key(&cell))
+}
+
+/// Everybody who sits in a ship that flies can stand up in its room, from each of its seats. The
+/// exits are often behind the back of a chair, and those of the turrets are on another floor.
+fn everybody_stands_up() -> Result<String, String> {
+    let own = empty_space()?;
+    let template = level_of("void", BoxWorld::new(), &Arc::new(new_mod()?));
+    let ships = WITH_ROOMS.map(|name| (name, &own));
+    let (mut stood, mut stuck) = (0, Vec::new());
+    for (name, space) in ships.into_iter().chain([(SHUTTLE, &template)]) {
+        let def = space.vehicles().vehicle(InternId::of(name));
+        let seats = def.ok_or("a ship is gone")?.seats.iter().enumerate();
+        for (nth, seat) in seats.filter(|(_, seat)| !seat.is_remote() && !seat.is_guarded()) {
+            match stands_up_from(space, name, nth)? {
+                true => stood += 1,
+                false => stuck.push(format!("{} of {name}", seat.name)),
+            }
+        }
+    }
+    check(
+        stood > 14 && stuck.is_empty(),
+        format!("players stood up from {stood} seats, and they were stuck in {stuck:?}"),
+    )
+}
+
 /// How far a dock port is over the floor of its doorway, in metres.
 const PORT_UP_M: f32 = 1.25;
 
@@ -672,6 +754,10 @@ fn walks_through(order: Order) -> Result<String, String> {
 pub fn probes() -> Checks {
     let mut checks: Checks = vec![
         ("every place in a ship can be reached", leads_everywhere()),
+        (
+            "everybody can stand up from every seat of a ship",
+            everybody_stands_up(),
+        ),
         (
             "a character walks through every doorway",
             walks_through(Order::Nearest),

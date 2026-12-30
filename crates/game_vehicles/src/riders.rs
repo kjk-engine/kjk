@@ -103,7 +103,7 @@ impl Stand {
     fn exit(vehicle: &VehicleDef, nth: usize, exit: u8, (craft, level): Around) -> Self {
         let exits = match vehicle.record.inside {
             Some(_) => vehicle.exits_inside(nth),
-            None => vehicle.exits(nth),
+            None => vehicle.ways_out(nth),
         };
         let seat = Self::seat(&vehicle.seats[nth].record);
         let at = exits.get(usize::from(exit));

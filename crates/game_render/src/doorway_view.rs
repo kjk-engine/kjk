@@ -296,7 +296,7 @@ type NoRoot = (Without<CellSceneRoot>, Without<FlyCamera>);
 
 /// Puts the cells behind the open doors where the doorways lead, and makes
 /// those visible that are seen. A cell without an open door is put back.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn place(
     (doorways, mut view): (Res<SeenDoorways>, ResMut<View>),
     doors: Res<doors::Doors>,
@@ -329,7 +329,7 @@ fn place(
             cell_of,
         )
     });
-    let before = std::mem::replace(&mut *view, next.unwrap_or_default());
+    let before = std::mem::replace(&mut *view, next.unwrap_or_else(Default::default));
     let no_frames = ActiveFrameResolver::default();
     let frames = frames.as_deref().unwrap_or(&no_frames);
     let no_origin = RenderOrigin::default();
@@ -341,7 +341,7 @@ fn place(
             && let Some(entry) = scenes.entry(cell)
         {
             let own = cell_root_transform(entry.frame, entry.origin_mm, origin, frames);
-            transform.set_if_neq(own.unwrap_or_default());
+            transform.set_if_neq(own.unwrap_or(Transform::IDENTITY));
         }
         if view.others.contains_key(&cell) {
             visibility.set_if_neq(Visibility::Inherited);
@@ -700,7 +700,7 @@ impl Looks {
     fn kind(&self, cell: RenderCell, model: Option<usize>) -> Kind {
         let kinds = self.kinds.get(&cell);
         let kind = kinds.zip(model).and_then(|(kinds, model)| kinds.get(model));
-        kind.copied().unwrap_or_default()
+        kind.copied().unwrap_or_else(Kind::default)
     }
 }
 
@@ -813,7 +813,7 @@ fn shows(openings: &[Opening], eye: Vec3, at: Option<(Vec3, [Vec3; 3])>) -> bool
 }
 
 /// Draws each mesh as the doorways show it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn cut(
     view: Res<View>,
     (mut looks, mut cuts): (ResMut<Looks>, ResMut<Cuts>),

@@ -356,8 +356,42 @@ fn resumes() -> Result<String, String> {
     )
 }
 
+/// `ui look 30 5` of a run without a window turns the camera of the mode. It turns nothing there
+/// in a seat, where the ship's own camera takes the turn from [`Actions::look`].
+fn looks() -> Result<String, String> {
+    let mut desk = Desk::new();
+    let turned = |desk: &mut Desk| {
+        let mut scripted = crate::scripted_input::ScriptedPlayInput::default();
+        let is_known = scripted.script(&["look", "30", "5"]);
+        desk.app.insert_resource(scripted);
+        let mut frame = || {
+            let mut actions = Actions::default();
+            (desk.app.world_mut())
+                .resource_mut::<crate::scripted_input::ScriptedPlayInput>()
+                .apply_to(&mut actions);
+            desk.app.update();
+            let rig = desk.app.world().resource::<HostCameraRig>();
+            (rig.input.orbit_deg, actions.look.to_array())
+        };
+        (is_known, frame(), frame())
+    };
+    let on_foot = turned(&mut desk);
+    desk.sit(true);
+    let seated = turned(&mut desk);
+    let (turn, none) = ([30.0, 5.0], [0.0; 2]);
+    check(
+        on_foot == (true, (turn, turn), (none, none))
+            && seated == (true, (none, turn), (none, none)),
+        format!("on foot {on_foot:?}, in the seat {seated:?}"),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "in KOTOR's combat mode a run's `ui look` turns the camera",
+            looks(),
+        ),
         (
             "in KOTOR's combat mode the keys and the triggers belong to the ship in a seat",
             keys(),

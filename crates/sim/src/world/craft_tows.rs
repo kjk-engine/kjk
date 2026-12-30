@@ -317,9 +317,9 @@ fn pulled(
     let hard = dot(push, push).sqrt();
     let most = f64::from(line.strength_kn) * 1_000.0 * seconds;
     let share = if hard > most { most / hard } else { 1.0 };
-    for axis in 0..3 {
-        front.vel[axis] -= (push[axis] * share / ship.mass_kg) as f32;
-        rear.vel[axis] += (push[axis] * share / other.mass_kg) as f32;
+    for (axis, push) in push.into_iter().enumerate() {
+        front.vel[axis] -= (push * share / ship.mass_kg) as f32;
+        rear.vel[axis] += (push * share / other.mass_kg) as f32;
     }
     rear.spin = rear.spin.map(|part| part * (1.0 - calms) as f32);
     let turn = f64::from(rules.turn_deg_s).to_radians() * seconds;

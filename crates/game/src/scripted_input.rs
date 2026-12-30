@@ -222,6 +222,10 @@ pub struct ScriptedPlayInput {
     pub shelf_keys: [Option<KeyAction>; SHELVES],
     /// Scripted mouse wheel notches consumed this frame, for `game_action_hud::pick_view`.
     pub wheel_this_frame: f32,
+    /// How far a run's commands turn the view in this frame, in degrees to the right and down
+    /// (`ui look`). KOTOR's camera reads it here (`combat_modes`), because it does not take the
+    /// turns onto a target, which are in `Actions::look` too.
+    pub look_this_frame: Vec2,
 }
 
 impl ScriptedPlayInput {
@@ -330,7 +334,8 @@ impl ScriptedPlayInput {
         self.was_by_script = self.held_by_script;
         self.slots_were = self.slots_by_script;
         self.fight_were = self.fight_by_script;
-        actions.look += std::mem::take(&mut self.look_by_script);
+        self.look_this_frame = std::mem::take(&mut self.look_by_script);
+        actions.look += self.look_this_frame;
         std::mem::take(&mut self.wheel_by_script)
     }
 }
@@ -386,7 +391,7 @@ fn apply_scripted_play(
         });
     }
     let Some(mut actions) = actions else {
-        scripted.wheel_this_frame = 0.0;
+        (scripted.wheel_this_frame, scripted.look_this_frame) = (0.0, Vec2::ZERO);
         return;
     };
     scripted.wheel_this_frame = scripted.apply_to(&mut actions);

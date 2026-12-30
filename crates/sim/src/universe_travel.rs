@@ -1253,7 +1253,8 @@ impl Universe {
         {
             // A pilot who steered by hand and let go again leaves the ship to find its way.
             let clears_radii = self.rules().space.travel.clears_radii;
-            self.point(cell, id, way_to(&cruise, target, &sky, clears_radii));
+            let way = way_to(&cruise, target, &sky, clears_radii);
+            self.point(cell, id, way.map(|way| against_drift(way, &cruise)));
         }
     }
 
@@ -1500,6 +1501,17 @@ impl Universe {
             }
         }
     }
+}
+
+/// Where the nose of a ship points that has to fly in the direction `way`. The ship still flies
+/// off to one side of it, and its nose points as far to the other side. A flight only follows
+/// the nose after a while. A ship that always pointed at its goal would circle it for a long
+/// time and arrive with its nose pointing past it.
+fn against_drift(way: DVec3, cruise: &Cruise) -> DVec3 {
+    let vel = cruise.vel_mm_s.map(|part| part as f64);
+    let (speed, along) = (dot(vel, vel).sqrt(), dot(vel, way));
+    let nose = std::array::from_fn(|axis| way[axis] * (speed + along) - vel[axis]);
+    unit(nose).unwrap_or(way)
 }
 
 /// The way from a ship to its goal, along the axes of the system. When a planet, a moon, a
