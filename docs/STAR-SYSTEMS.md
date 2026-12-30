@@ -1014,7 +1014,8 @@ group `space stage` compares the places of the bodies with a sky that is painted
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as
   soon as the charge begins (a berth). The clients of the players on board have the time of
-  the charge to load it. The ship then waits for them for at most 30 seconds
+  the charge to load it. A player who comes on board during the charge counts too, and one who
+  gets out does not count any longer. The ship then waits for them for at most 30 seconds
   (`cells.journey_wait_ms` in `data/rules/space.toml`). The same wait is at the end of a
   journey. When it is over in open space and a player's computer still does not have the place,
   the ship goes on without this player. Until the computer is ready, the ship does what it does

@@ -164,20 +164,17 @@ impl Universe {
         Ok(())
     }
 
-    /// The cell into which the ship `id` takes off from the area `cell`.
-    fn launch_berth(&mut self, cell: CellId, id: SimId, ship: &Ship) -> Option<CellId> {
-        let known = self.known_berth(id);
-        if known.is_some() && self.has_passengers(id) {
-            return known;
-        }
+    /// The cell into which the ship `id` takes off from the area `cell`. The ship waits for the
+    /// players who are on board now.
+    pub(crate) fn launch_berth(&mut self, cell: CellId, id: SimId, ship: &Ship) -> Option<CellId> {
         let frame = self.frames().get(&cell).copied()?;
         let seats = self.crew_of(cell, id);
-        let new = match known {
+        let home = match self.known_berth(id) {
             Some(known) => known,
             None => self.new_cell_over(cell, place(&frame, ship.at))?,
         };
-        self.keep_berth(id, new, seats);
-        Some(new)
+        self.keep_berth(id, home, seats);
+        Some(home)
     }
 
     /// Lets a ship that has prepared for it take off. The time was over at `until_ms`.
@@ -268,10 +265,8 @@ impl Universe {
         let Some(area) = self.area_of(&site.area) else {
             return Vec::new();
         };
-        if self.known_berth(id) != Some(area) {
-            let seats = self.crew_of(cell, id);
-            self.keep_berth(id, area, seats);
-        }
+        let seats = self.crew_of(cell, id);
+        self.keep_berth(id, area, seats);
         if !self.crew_has_berth(id, until_ms) {
             return Vec::new();
         }

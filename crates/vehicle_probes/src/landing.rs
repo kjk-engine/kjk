@@ -294,6 +294,12 @@ fn keeps_one_berth() -> Result<String, String> {
     )
 }
 
+/// The guest comes on board while the ship prepares to take off, or gets out then.
+fn waits_for_its_crew() -> Result<String, String> {
+    let of = |comes: bool| Trip::in_area("field")?.changes_its_crew(Goal::Launch, SPACE, comes);
+    Ok(format!("{}. {}", of(true)?, of(false)?))
+}
+
 /// A ship flies down to an area of another server that never takes it in. When the host ends the way
 /// down, the ship turns round and comes back into space.
 fn turns_round() -> Result<String, String> {
@@ -628,6 +634,10 @@ pub fn probes() -> Checks {
         (
             "starts that a pilot stops at once use one cell",
             keeps_one_berth(),
+        ),
+        (
+            "a player who comes on board before the start",
+            waits_for_its_crew(),
         ),
         (
             "a ship that no other server takes in turns round",

@@ -983,12 +983,8 @@ impl Universe {
     }
 
     /// The cell into which the ships in `group` leave from `cell`. There is none when no more
-    /// cells can be active.
+    /// cells can be active. The ships wait for the players who are on board now.
     fn berth(&mut self, cell: CellId, lead: SimId, group: &[SimId]) -> Option<CellId> {
-        let known = self.known_berth(lead);
-        if known.is_some() && self.has_passengers(lead) {
-            return known;
-        }
         let frame = self.frames().get(&cell).copied()?;
         let mut ships = Vec::new();
         for id in group {
@@ -996,19 +992,23 @@ impl Universe {
         }
         let (_, at) = *ships.iter().find(|(id, _)| *id == lead)?;
         let seats = self.crews(cell, &ships).into_iter().flatten().collect();
-        let new = match known {
+        let home = match self.known_berth(lead) {
             Some(known) => known,
             None => self.new_cell_at(cell, at)?,
         };
-        self.keep_berth(lead, new, seats);
-        Some(new)
+        self.keep_berth(lead, home, seats);
+        Some(home)
     }
 
-    /// Whether the berth of the ship `id` waits for players. That of a ship that was stopped
-    /// does not.
-    pub(crate) fn has_passengers(&self, id: SimId) -> bool {
-        let berth = self.space.journeys.berths.get(&id);
-        berth.is_some_and(|berth| !berth.seats.is_empty())
+    /// Looks again who is on board of the ship `id`, which charges and has a berth. So the client
+    /// of a player who came later gets the cell too, and nobody waits for a player who got out.
+    fn count_crew(&mut self, (cell, id): (CellId, SimId), ship: &Ship, goal: Goal) {
+        if goal == Goal::Launch {
+            self.launch_berth(cell, id, ship);
+        } else {
+            let group = self.group(cell, id, goal);
+            self.berth(cell, id, &group);
+        }
     }
 
     /// The active cell that waits for the ship `id`.
@@ -1017,14 +1017,18 @@ impl Universe {
         self.cell(known).is_some().then_some(known)
     }
 
-    /// Remembers that the ship `id` goes to `cell` with the players in `seats`.
+    /// Remembers that the ship `id` goes to `cell` with the players in `seats`. When it knew the
+    /// cell already, other players do not let it wait for longer.
     pub(crate) fn keep_berth(&mut self, id: SimId, cell: CellId, seats: BTreeSet<Seat>) {
+        let now_ms = self.campaign().clock.time_ms;
+        let berths = &mut self.space.journeys.berths;
+        let known = berths.get(&id).filter(|known| known.cell == cell);
         let berth = Berth {
             cell,
             seats,
-            since_ms: self.campaign().clock.time_ms,
+            since_ms: known.map_or(now_ms, |known| known.since_ms),
         };
-        self.space.journeys.berths.insert(id, berth);
+        berths.insert(id, berth);
     }
 
     /// Whether every player on board has the cell that the ship `id` goes to. The ship could
@@ -1142,6 +1146,11 @@ impl Universe {
             return self.stop(cell, id, goal);
         }
         if now < until_ms {
+            // Somebody can come on board meanwhile, or get out.
+            let before = now.saturating_sub(u64::from(self.campaign().clock.msec));
+            if before / LOOKS_MS != now / LOOKS_MS && self.known_berth(id).is_some() {
+                self.count_crew((cell, id), &ship, goal);
+            }
             return;
         }
         let left = match goal {
