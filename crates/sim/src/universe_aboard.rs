@@ -166,6 +166,10 @@ impl Universe {
         if !is_in_space || !person.is_free() || self.is_held_back(person.seat, home) {
             return Err(Notice::CannotUse);
         }
+        // The ship keeps its pod when the cell in space cannot take the character.
+        if !self.can_go_with_riders(person.id, inside, home) {
+            return Err(Notice::CannotUse);
+        }
         let ship = self.ship_inside(home, craft);
         let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
         let pod = craft_pods::launch(&mut cell.sim_mut().world, craft, Some(from(&ship, person)))?;

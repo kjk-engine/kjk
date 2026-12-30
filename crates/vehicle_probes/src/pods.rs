@@ -217,6 +217,25 @@ pub(crate) fn fill(drive: &mut Drive, cell: CellId) -> Result<(), String> {
     Err("the cell never got full".to_string())
 }
 
+/// The cell in space has no room for one more character. A player inside of the ship stays there,
+/// and the ship keeps its pods.
+fn keeps_its_pod() -> Result<String, String> {
+    let mut raid = Raid::with_mate([6.4, -1.7])?;
+    let before = pods_of(&mut raid.drive, raid.ship)?;
+    let inside = raid.drive.universe.seat_cell(MATE);
+    fill(&mut raid.drive, SPACE)?;
+    raid.press(&[(MATE, ejecting())]);
+    let told = raid.told();
+    let after = pods_of(&mut raid.drive, raid.ship)?;
+    let stays = raid.drive.universe.seat_cell(MATE) == inside;
+    check(
+        before == 2 && after == before && stays && told == [(MATE, Notice::CannotUse)],
+        format!(
+            "the ship had {before} pods before and {after} after the key was pressed. The player stayed inside: {stays}. The player was told {told:?}"
+        ),
+    )
+}
+
 /// A pod docks at a station, and its passenger gets out there.
 fn at_a_station() -> Result<String, String> {
     let mut drive = Drive::on_foot(BoxWorld::new(), vehicles()?, true)?;
@@ -618,6 +637,10 @@ pub fn probes() -> Checks {
     vec![
         ("a pilot leaves a ship in a pod", from_the_seat()),
         ("a crew leaves from the inside of a ship", from_inside()),
+        (
+            "a ship keeps its pod when nobody can use it",
+            keeps_its_pod(),
+        ),
         ("a pod docks at a station", at_a_station()),
         ("wrecks break up", breaks_up()),
         ("somebody without a pod drifts in space", drifts()),
