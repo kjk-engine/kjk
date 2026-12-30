@@ -2514,6 +2514,23 @@ fn looked_for() -> Result<String, String> {
     let alone = look(&mut all)?;
     all.asks([wanted(Owner::Holder(players[0]), None)]);
     let over = look(&mut all)?;
+    // The event names a group by its number and a whole faction by its id.
+    let create = FactionRequest::Create {
+        id: GUILD.to_string(),
+        title: "Guild".to_string(),
+        like: WATCH,
+    };
+    all.asks([create]);
+    let guild = Owner::Faction(InternId::of(GUILD));
+    let said = all.asks([
+        wanted(Owner::Group(GROUP), Some(50)),
+        wanted(guild, Some(60)),
+    ]);
+    let said: Vec<String> = said.into_iter().map(|(_, facts)| facts).collect();
+    let named = [
+        "owner=group group=5 faction=city:faction/watch bounty=50 wanted=true reason=probe.trader",
+        "owner=faction owner_faction=probe.trader:faction/guild faction=city:faction/watch bounty=60 wanted=true reason=probe.trader",
+    ];
     let mark = Some(300);
     check(
         quiet == ([None; 3], [false; 2])
@@ -2521,9 +2538,10 @@ fn looked_for() -> Result<String, String> {
             && own == ([mark, Some(100), None], [true, false])
             && hidden == ([mark, None, None], [false; 2])
             && alone == ([None, Some(100), None], [true, false])
-            && over == quiet,
+            && over == quiet
+            && said == named,
         format!(
-            "The bounties of the group and of the two players, and whom the guards attack: {both:?} for the mark of the group. With an own mark, and the second player in no group: {own:?}. In disguise: {hidden:?}. With the own mark alone: {alone:?}. Without marks: {over:?}."
+            "The bounties of the group and of the two players, and whom the guards attack: {both:?} for the mark of the group. With an own mark, and the second player in no group: {own:?}. In disguise: {hidden:?}. With the own mark alone: {alone:?}. Without marks: {over:?}. The events of a group and of a faction: {said:?}."
         ),
     )
 }
