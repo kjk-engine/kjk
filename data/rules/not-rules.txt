@@ -936,6 +936,8 @@ crates/sim/src/action.rs DIALOG_PICK  # a player action's wire tag
 crates/sim/src/script/party.rs NPC_AISTYLE_MELEE_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
 crates/sim/src/script/party.rs NPC_AISTYLE_DEFAULT_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
 crates/sim/src/script/party.rs OFFERED_AI_STYLES  # the scripts' own AI style numbers that the Character Sheet's selector lists
+crates/sim/src/seen_cells.rs FREE  # so many object numbers stay free for the shown cell before those of people from other cells
+crates/sim/src/seen_cells.rs TALK_ELSEWHERE  # the bit that the number of a conversation of another cell has while a view shows it
 crates/sim_world/src/combat/picks.rs SINGLE_BLADE_BIT  # a bit flag in Picks::player for a single blade's style, no number the game plays by
 crates/mod_abi/src/lib.rs MAX_MOD_ACTION_PAYLOAD  # mod action wire payload cap (bytes), an ABI limit, not a game rule
 crates/mod_abi/src/lib.rs MOD_INPUT_BIT_OFFSET  # first bit of Command::extra reserved for mods, an ABI layout constant

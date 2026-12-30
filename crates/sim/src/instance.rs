@@ -76,6 +76,16 @@ thread_local! {
     pub static MADE_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// What stands at a number that nobody has.
+fn nobody() -> Spawned {
+    Spawned {
+        kind: ObjectKind::Creature,
+        template: String::new(),
+        yaw: 0.0,
+        holds: Vec::new(),
+    }
+}
+
 impl Snapshot {
     /// This snapshot of `level` with `guests` in it, for a view that shows people of another cell
     /// here. `from` is the level and the snapshot that they are in. Their places and directions
@@ -325,7 +335,7 @@ impl Instances {
     }
 
     /// What the object `number` was made from and its facts.
-    fn source(&self, number: u32) -> Option<(Spawned, Option<Arc<ObjectData>>)> {
+    pub(crate) fn source(&self, number: u32) -> Option<(Spawned, Option<Arc<ObjectData>>)> {
         if let Some(facts) = self.placed.get(number as usize) {
             let made = Spawned {
                 kind: facts.kind,
@@ -368,6 +378,34 @@ impl Instances {
         number
     }
 
+    /// The lists of a snapshot (`Snapshot::spawned` and `Snapshot::visitors`) with `guests` of other
+    /// cells, by rising number. The numbers between those of the cell and those of the guests are
+    /// free.
+    pub(crate) fn seeing(
+        mut self,
+        guests: Vec<crate::seen_cells::Numbered>,
+    ) -> (Arc<Vec<Spawned>>, Arc<Visitors>) {
+        self.shown = OnceLock::new();
+        let made = Arc::make_mut(&mut self.made);
+        let facts = Arc::make_mut(&mut self.made_facts);
+        let here = &mut Arc::make_mut(&mut self.crossed).here;
+        for guest in guests {
+            // Somebody who was placed with this level has the facts of the placement.
+            let Some(at) = (guest.number as usize).checked_sub(self.placed.len()) else {
+                continue;
+            };
+            if at < made.len() {
+                continue;
+            }
+            made.resize(at, nobody());
+            facts.resize(at, None);
+            made.push(guest.made);
+            facts.push(guest.facts);
+            here.insert(guest.number, Some(guest.id));
+        }
+        (self.made.clone(), self.shown())
+    }
+
     /// Frees the numbers of the visitors who are not among `living`.
     pub(crate) fn free_others(&mut self, living: &BTreeSet<SimId>) {
         let gone = |who: &Option<SimId>| who.is_some_and(|id| !living.contains(&id));
@@ -388,12 +426,7 @@ impl Instances {
         let facts = Arc::make_mut(&mut self.made_facts);
         let here = &mut Arc::make_mut(&mut self.crossed).here;
         let first = self.placed.len();
-        made[at] = Spawned {
-            kind: ObjectKind::Creature,
-            template: String::new(),
-            yaw: 0.0,
-            holds: Vec::new(),
-        };
+        made[at] = nobody();
         facts[at] = None;
         here.insert((first + at) as u32, None);
         while let Some(last) = here.last_entry()

@@ -69,6 +69,7 @@ pub mod replay;
 pub mod rng;
 pub mod save;
 pub mod script;
+mod seen_cells;
 pub mod since;
 pub mod skeleton;
 pub mod snapshot;
@@ -137,6 +138,7 @@ pub use save::{
     FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, SaveLoadError, SaveLoadPolicy, SaveModDiff,
     SaveModUpgrade, ScriptVmState, StoredVersions,
 };
+pub use seen_cells::{SeenCell, SeenPeople};
 pub use sim_core::campaign::{GuestPlays, PauseRule, SessionRules};
 pub use sim_core::cold_cx::{
     ColdCx, ColdCxBackend, DeferredModEvent, KvError, KvNamespaceSpec, KvSync, KvValue,
