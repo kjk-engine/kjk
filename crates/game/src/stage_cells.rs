@@ -68,7 +68,7 @@ impl StageCells {
             .map(|area| (area.cell, known_cell((game, &key), area)))
             .collect();
         let own = known.keys().copied().collect();
-        let mut cells = GameCells::new(StreamPolicyConfig::default(), known, &[], loader);
+        let mut cells = GameCells::new(StreamPolicyConfig::for_host(), known, &[], loader);
         for area in areas {
             cells.add_site(area.site, area.cell);
         }

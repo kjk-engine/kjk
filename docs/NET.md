@@ -568,6 +568,12 @@ the loop of a host. It steps the universe on a worker thread, passes each tick t
 the server (`Server::stepped_universe`) and tells it which cells each player
 needs (`Server::set_interest`).
 
+- How many cells: a universe runs at most 16 cells at once (`sim::MAX_ACTIVE_CELLS`),
+  or fewer when its host says so. The space around a ship is one of them, and the room of
+  a ship is one while somebody stands in it. The first area of the space stage always
+  runs. The host tells the game before each tick how many places the universe itself uses
+  (`Cells::active_budget`), and an area is loaded into one of the others
+  (`StreamPolicyConfig::for_host`).
 - Which cells: `sim::interest` finds them. A player is sent the cell of the
   character, the cell of the craft that carries the player, the inside of this
   craft, the cells that the host adds as windows, and the cells behind open
