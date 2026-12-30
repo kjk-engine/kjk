@@ -2557,7 +2557,7 @@ pub(super) fn key_rebinding() -> Vec<Check> {
                     .iter()
                     .all(|intent| !matches!(intent, Intent::Setting(..)))
                     && named.starts_with(
-                        "Use is already on X. Jump moves to X. Use moves to A.",
+                        "Use is already on [west]. Jump moves to [west]. Use moves to [south].",
                     ),
             )
         })
@@ -9021,7 +9021,7 @@ pub(super) fn key_holds() -> Vec<Check> {
                     .iter()
                     .all(|intent| !matches!(intent, Intent::Setting(..)))
                     && named
-                        == "Use is already on X (hold). Crouch moves to X (hold). Use moves to B."
+                        == "Use is already on [west] (hold). Crouch moves to [west] (hold). Use moves to [east]."
                     && swapped
                         == vec![
                             Intent::Setting("pad.use".into(), "East".into()),
@@ -9697,6 +9697,24 @@ pub(super) fn key_confirm_twice() -> Vec<Check> {
     })]
 }
 
+/// A row's words, each button's picture as its name in brackets (`[east]`,
+/// `[lb+south]`) after its picture's.
+pub(super) fn pictured(row: &crate::paint::Row) -> String {
+    let mut buttons = (row.buttons.iter()).map(|name| {
+        name.rsplit_once('_')
+            .map_or(name.as_str(), |(_, button)| button)
+    });
+    let mut line = String::new();
+    for letter in String::from_utf8_lossy(&row.text).chars() {
+        if letter == char::from(crate::paint::BUTTON_MARK) {
+            line += &format!("[{}]", buttons.next().unwrap_or("?"));
+        } else {
+            line.push(letter);
+        }
+    }
+    line
+}
+
 /// The key entry's lines as words, each button's picture as its name in
 /// brackets (`[east]`, `[lb+south]`) after its picture's. The blank line
 /// between the instructions and what the entry says is left out.
@@ -9706,21 +9724,7 @@ fn entry_lines(page: &Stack, vm: &ViewModel) -> Vec<String> {
         .map(|list| {
             list.rows
                 .iter()
-                .map(|row| {
-                    let mut buttons = row
-                        .buttons
-                        .iter()
-                        .map(|name| name.rsplit_once('_').map_or(name.as_str(), |(_, b)| b));
-                    let mut line = String::new();
-                    for letter in String::from_utf8_lossy(&row.text).chars() {
-                        if letter == char::from(crate::paint::BUTTON_MARK) {
-                            line += &format!("[{}]", buttons.next().unwrap_or("?"));
-                        } else {
-                            line.push(letter);
-                        }
-                    }
-                    line
-                })
+                .map(pictured)
                 .filter(|line| !line.is_empty())
                 .collect()
         })
@@ -9737,7 +9741,7 @@ pub(super) fn ask_says(page: &Stack, vm: &ViewModel) -> String {
         };
         match (state.list, state.text) {
             (Some(list), _) => (list.rows.iter())
-                .map(|row| String::from_utf8_lossy(&row.text).into_owned())
+                .map(pictured)
                 .collect::<Vec<_>>()
                 .join(" "),
             (None, Some(text)) => String::from_utf8_lossy(&text).replace('\n', " "),
@@ -10640,7 +10644,7 @@ pub(super) fn unbound_clash() -> Vec<Check> {
     };
     let pad_left = padded("Report a bug", "South");
     let last_words =
-        "Jump is already on A. Jump will have no button. Hold Enter to replace anyway.";
+        "Jump is already on [south]. Jump will have no button. Hold Enter to replace anyway.";
     let pad_swap = padded("Use", "South");
     let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
     let wanted = [
@@ -10654,7 +10658,7 @@ pub(super) fn unbound_clash() -> Vec<Check> {
         ),
         (last_words, Vec::new()),
         (
-            "Jump is already on A. Use moves to A. Jump moves to X.",
+            "Jump is already on [south]. Use moves to [south]. Jump moves to [west].",
             vec![pair("pad.jump", "West"), pair("pad.use", "South")],
         ),
     ];

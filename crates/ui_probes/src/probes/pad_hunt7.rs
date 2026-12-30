@@ -621,7 +621,7 @@ pub(super) fn ask_result_lines() -> Vec<Check> {
             row.more = vec!["DPadUp".into(), "DPadLeft".into()];
         }
     });
-    let swap_full = "Jump moves from South to East. Crouch (hold) moves to South.";
+    let swap_full = "Jump moves from {South} to {East}. Crouch (hold) moves to {South}.";
     let cases = [
         ("bindings box", bindings(&plain, At::Box(0))),
         ("picker", picked(&plain)),
@@ -646,24 +646,24 @@ pub(super) fn ask_result_lines() -> Vec<Check> {
             })
     };
     // The probes' bindings name the buttons as the settings do.
-    let asked = "Crouch (hold) is already on East.";
-    let hold = "Crouch (hold) will have no button. Hold South to replace anyway.";
-    let swap = "Jump moves to East. Crouch (hold) moves to South.";
+    let asked = "Crouch (hold) is already on {East}.";
+    let hold = "Crouch (hold) will have no button. Hold {South} to replace anyway.";
+    let swap = "Jump moves to {East}. Crouch (hold) moves to {South}.";
     let ok = is(0, [asked, swap, hold])
         && is(1, [asked, swap, hold])
         && is(2, [
             asked,
-            "Jump moves to East. Crouch (hold) moves from East to South.",
-            "Jump moves from South to East. Crouch (hold) loses East.",
+            "Jump moves to {East}. Crouch (hold) moves from {East} to {South}.",
+            "Jump moves from {South} to {East}. Crouch (hold) loses {East}.",
         ])
         && is(3, [
             asked,
-            "Jump moves from South to East. Crouch (hold) moves from East to South.",
-            "Jump moves from South to East. Crouch (hold) loses East.",
+            "Jump moves from {South} to {East}. Crouch (hold) moves from {East} to {South}.",
+            "Jump moves from {South} to {East}. Crouch (hold) loses {East}.",
         ])
         && is(4, [asked, swap_full, hold])
         && cases[5].1.as_ref().is_some_and(|(_, _, other, _)| {
-            other == "Jump is added to East. Crouch (hold) loses East."
+            other == "Jump is added to {East}. Crouch (hold) loses {East}."
         })
         && cases[6]
             .1
@@ -671,7 +671,7 @@ pub(super) fn ask_result_lines() -> Vec<Check> {
             .is_some_and(|(_, _, other, _)| other == "Jump already has 3 buttons.")
         // At the cap with no Swap the question has no settings after its
         // flags, and still opens.
-        && ask("Crouch is already on B.\nJump already has 3 buttons.\n0N\n", &plain).is_some();
+        && ask("Crouch is already on {East}.\nJump already has 3 buttons.\n0N\n", &plain).is_some();
     vec![check("pad_ask_result_lines", verdict(ok, seen.join("; ")))]
 }
 

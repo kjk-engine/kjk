@@ -91,7 +91,9 @@ pub struct Original(super::message::Message);
 
 impl Default for Original {
     fn default() -> Original {
-        Original(super::message::Message::question(ORIGINAL_WORDS))
+        Original(super::message::Message::question(super::question::plain(
+            ORIGINAL_WORDS,
+        )))
     }
 }
 

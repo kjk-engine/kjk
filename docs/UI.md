@@ -1949,7 +1949,8 @@ Running and checking:
     "Now:" line (`KeyEntry::add_heading`).
     A button pressed for an action that another action is on asks, in
     the questions' box (`bind_more::ask`): "Kick is already on RB."
-    [ Swap ] [ Replace ], and one line under the answers that says what
+    [ Swap ] [ Replace ] (each button by its picture, on lines as even as they
+    can be: `message::Pictured`), and one line under the answers that says what
     the focused one does (or the one the mouse moved onto last, the
     greyed one too), made from the settings it makes (probe `pad_ask_result_lines`). The question names
     only the actions an answer changes. Swap has the focus, so A, A swaps

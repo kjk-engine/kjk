@@ -2934,7 +2934,14 @@ impl<'a> Painter<'a> {
         if row.buttons.is_empty() {
             self.row_body(proto, row, state, out);
         } else {
-            self.row_with_buttons(proto, row, state, out);
+            // A heading's underline has room under its pictures (`row_tall`).
+            let mut within = proto.clone();
+            if row.section && row.underline {
+                let gap = heading_gap(&mut *self.textures, self.source, proto);
+                within.extent.top += gap;
+                within.extent.height -= 2 * gap;
+            }
+            self.row_with_buttons(&within, row, state, out);
         }
         if let Some(mark) = &row.mark {
             self.mark(proto, mark, state, out);
@@ -2950,10 +2957,26 @@ impl<'a> Painter<'a> {
             // row's foot, `UNDERLINE_GAP` of a line under them (`row_tall`).
             let [_, t, _, h] = rect_of(proto);
             let [_, _, room, _] = self.inside_frame(proto);
-            let measured = font.measure(&row.text);
+            let measured = if row.buttons.is_empty() {
+                font.measure(&row.text)
+            } else {
+                let mut within = proto.clone();
+                if row.section {
+                    let gap = heading_gap(&mut *self.textures, self.source, proto);
+                    within.extent.height -= 2 * gap;
+                }
+                row_wide(
+                    &mut *self.textures,
+                    self.source,
+                    &within,
+                    &row.text,
+                    &row.buttons,
+                )
+                .unwrap_or(0.0)
+            };
             let wide = measured.min(room).ceil();
             let wrapped = measured > room && h >= 2.0 * font.line_height();
-            let at = if wrapped && row.section {
+            let at = if row.section && (wrapped || !row.buttons.is_empty()) {
                 // The row is taller by the gap above and below its words
                 // (`row_tall`): its foot is the gap under them.
                 t + h
@@ -3980,7 +4003,7 @@ pub fn leftward(proto: &Control) -> Control {
 }
 
 /// A fitted list's row `row` as tall as it is drawn: as its words (`row_height`),
-/// and a heading underlined whose words wrap (a question's, `question`)
+/// and a heading underlined whose words wrap or have pictures (`question`)
 /// `UNDERLINE_GAP` of a line taller above and below them, so that its
 /// underline lies that far under its last line and as far over the next
 /// row.
@@ -3993,15 +4016,25 @@ pub fn row_tall(textures: &mut dyn Textures, source: Source, proto: &Control, ro
     if !(row.section && row.underline) {
         return height;
     }
-    let font = proto.text.as_ref().map(|words| words.font.clone());
-    let size = proto.own.text_size.unwrap_or(1.0);
-    let Some((_, font)) = font.and_then(|font| font_at(textures, source, &font, size)) else {
-        return height;
-    };
-    if height < (2.0 * font.line_height()) as i32 {
+    let line = font_of(textures, source, proto).map_or(0.0, |font| font.line_height());
+    if height < (2.0 * line) as i32 && row.buttons.is_empty() {
         return height;
     }
-    height + 2 * (font.line_height() * UNDERLINE_GAP).round() as i32
+    height + 2 * heading_gap(textures, source, proto)
+}
+
+/// The font a row of `proto` is drawn in.
+fn font_of(textures: &mut dyn Textures, source: Source, proto: &Control) -> Option<Arc<Font>> {
+    let font = proto.text.as_ref().map(|words| words.font.clone())?;
+    let size = proto.own.text_size.unwrap_or(1.0);
+    font_at(textures, source, &font, size).map(|(_, font)| font)
+}
+
+/// The room over a heading's words and between them and its underline, where
+/// they wrap or have pictures (`row_tall`).
+fn heading_gap(textures: &mut dyn Textures, source: Source, proto: &Control) -> i32 {
+    let line = font_of(textures, source, proto).map_or(0.0, |font| font.line_height());
+    (line * UNDERLINE_GAP).round() as i32
 }
 
 /// How tall a list's row is: its prototype's height, and in a fitted list

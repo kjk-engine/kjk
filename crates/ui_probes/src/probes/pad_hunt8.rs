@@ -136,8 +136,8 @@ pub(super) fn quick_load_long_words() -> Vec<Check> {
     let says = super::menus::ask_says(&entry, &vm);
     let ok = made.is_empty()
         && top(&entry) == crate::screens::bind_more::ASK
-        && says.contains("Quick load moves to RB (long hold).")
-        && says.contains("Power wheel moves to LB+Menu (hold).");
+        && says.contains("Quick load moves to [righttrigger] (long hold).")
+        && says.contains("Power wheel moves to [lb+start] (hold).");
     vec![check(
         "pad_quick_load_long_words",
         if ok { Ok } else { Err }(format!("top {}; says {says:?}; set {made:?}", top(&entry))),
@@ -242,7 +242,7 @@ pub(super) fn gun_view_asks() -> Vec<Check> {
     let list_asks = made.is_empty()
         && top(&entry) == ASK
         && says.contains("with guns.")
-        && says.contains("Jump is added to RB.")
+        && says.contains("Jump is added to [righttrigger].")
         && !says.contains("Jump, with guns");
     let mut on_b = Stack::new(crate::screens::open);
     on_b.open("key_entry:pad_gun.jump@+", &vm);

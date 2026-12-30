@@ -2303,6 +2303,8 @@ pub(super) fn entry() -> Vec<Check> {
 /// A question with long words widens about the middle of the screen, its words
 /// and its buttons still in the middle of it, whatever the size of the window
 /// makes of each step it widens by.
+/// Each line has the pictures of the buttons its own words name, however they
+/// wrap.
 pub(super) fn question_centred() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -2311,10 +2313,11 @@ pub(super) fn question_centred() -> Vec<Check> {
     let vm = view("default");
     let name = "Crouch under every beam a mod's new area has ".repeat(90);
     let word = format!(
-        "{}:{name} is already on B.\n{name} loses B.\n1\nlive\nW\t\tJump moves to B.",
+        "{}:{name} is already on {{LB+East}}.\n{{South}} and {name} loses {{LB+East}}.\n1\nlive\nW\t\tJump moves to {{South}}.",
         crate::screens::bind_more::ASK
     );
     let mut seen = Vec::new();
+    let mut pictures = Vec::new();
     for size in [
         (800.0, 600.0),
         (1280.0, 720.0),
@@ -2333,18 +2336,55 @@ pub(super) fn question_centred() -> Vec<Check> {
                 },
             );
         }
-        let middle = |tag: &str| {
+        let middle = |stack: &Stack, tag: &str| {
             (stack.extent_of(tag)).map_or(0, |control| 2 * control.left + control.width)
         };
+        // The question's lines, then Replace's, under the pointer's focus.
+        stack.step(
+            &mut assets,
+            &vm,
+            &crate::input::UiInput {
+                window: size,
+                ..keys(&[Key::Down])
+            },
+        );
+        for (tag, wanted) in [
+            ("LB_MESSAGE", vec!["kjkpad_xbox_lb+east"]),
+            (
+                question::RESULT,
+                vec!["kjkpad_xbox_south", "kjkpad_xbox_lb+east"],
+            ),
+        ] {
+            let rows = (stack.state_of(tag, &vm).and_then(|state| state.list))
+                .map_or_else(Vec::new, |list| list.rows);
+            let marks = |row: &crate::paint::Row| {
+                (row.text.iter())
+                    .filter(|byte| **byte == crate::paint::BUTTON_MARK)
+                    .count()
+            };
+            let named: Vec<&str> = (rows.iter().flat_map(|row| &row.buttons))
+                .map(String::as_str)
+                .collect();
+            if rows.len() < 2
+                || named != wanted
+                || rows.iter().any(|row| marks(row) != row.buttons.len())
+            {
+                pictures.push(format!("{size:?} {tag}: {} lines, {named:?}", rows.len()));
+            }
+        }
         let wide = stack.extent_of("LB_MESSAGE").map_or(0, |list| list.width);
         // Twice how far the words' middle is from the button's.
-        seen.push((size, wide, (middle("LB_MESSAGE") - middle("BTN_OK")).abs()));
+        seen.push((
+            size,
+            wide,
+            (middle(&stack, "LB_MESSAGE") - middle(&stack, "BTN_OK")).abs(),
+        ));
     }
-    let ok = seen.iter().all(|(_, wide, off)| *wide > 0 && *off <= 6);
+    let ok = pictures.is_empty() && seen.iter().all(|(_, wide, off)| *wide > 0 && *off <= 6);
     vec![check(
         "pad_question_centred",
         expect(
-            &format!("(window, width, off the middle twice): {seen:?}"),
+            &format!("(window, width, off the middle twice): {seen:?}; pictures {pictures:?}"),
             ok,
         )
         .map(|()| format!("a long question keeps its middle: {seen:?}")),
@@ -3537,7 +3577,7 @@ pub(super) fn picker_unbound_clash() -> Vec<Check> {
                 "Report a bug picked: {left_said:?} {left_edit:?}; Lock-On picked: {swap_said:?} {swap_edit:?}"
             ),
             left_said.starts_with("Jump is already on")
-                && left_said.ends_with("Jump will have no button. Hold South to replace anyway.")
+                && left_said.ends_with("Jump will have no button. Hold [south] to replace anyway.")
                 && left_edit.is_empty()
                 && swap_said.starts_with("Jump is already on")
                 && edits(&swap_edit, &[("pad.jump", "RightThumb"), ("pad.lock_on", "South")]),

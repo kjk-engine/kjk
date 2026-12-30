@@ -16,13 +16,12 @@
 //! one is never in doubt. What each makes is made ready as the box opens, as
 //! nothing changes the bindings under it.
 
-use fmt_odyssey::gui::{Control, Gui, Rect};
+use fmt_odyssey::gui::{Control, Gui, Rect, align};
 
 use super::key_mapping::{
-    HOLD_SUFFIX, PAD_PRESET, PAD_YOURS_DROP, PAD_YOURS_SAVE, button_words, custom_free,
-    custom_name, pad_shown,
+    PAD_PRESET, PAD_YOURS_DROP, PAD_YOURS_SAVE, button_words, custom_free, custom_name, pad_token,
 };
-use super::message::{Message, evenly, taller, widen_first, wider};
+use super::message::{Message, Pictured, taller, widen_first, wider};
 use super::pad_presets::{hidden, words_state};
 use crate::draw::Textures;
 use crate::input::Key;
@@ -91,10 +90,13 @@ pub(super) struct Answer {
     words: String,
     had: Had,
     makes: Vec<Intent>,
-    /// What the result line says of it.
+    /// What the result line says of it, a button it names in braces
+    /// ("{LB+South}", `key_mapping::pad_token`), and with its picture
+    /// (`Question::explained`).
     says: String,
+    pictured: Pictured,
     /// A button of the controller it names, by its setting: its words are
-    /// then how it is pressed and its picture, as the pad in use has them.
+    /// then its picture.
     button: Option<String>,
 }
 
@@ -105,6 +107,7 @@ impl Answer {
             had: Had::Chosen,
             makes,
             says: String::new(),
+            pictured: Pictured::default(),
             button: None,
         }
     }
@@ -128,18 +131,10 @@ impl Answer {
         }
     }
 
-    /// Its words now: a button's picture after how it is pressed, as the
-    /// Bindings list shows it ("Hold: {West}").
-    fn words(&self, vm: &ViewModel) -> String {
-        let Some(key) = &self.button else {
-            return self.words.clone();
-        };
-        let pressed = key.strip_suffix(HOLD_SUFFIX).unwrap_or(key);
-        let button = pressed.rsplit('+').next().unwrap_or(pressed);
-        match pad_shown(key, vm).0 {
-            Some(how) => format!("{} {{{button}}}", String::from_utf8_lossy(&how)),
-            None => format!("{{{button}}}"),
-        }
+    /// Its words: a button by its picture, as the other questions name it
+    /// ("{LB+South} (hold)", `key_mapping::pad_token`).
+    fn words(&self) -> String {
+        (self.button.as_deref()).map_or_else(|| self.words.clone(), pad_token)
     }
 
     /// The box closed, and what the answer makes.
@@ -157,6 +152,9 @@ enum Form {
     /// The question as a heading over its answers, a row each, and Cancel.
     Rows {
         heading: String,
+        /// The same with the names of its buttons, for where it would pass the
+        /// widest box: a line with pictures does not wrap.
+        named: Option<String>,
         /// The rows' words as the box opened, which it is fitted to.
         shown: Vec<String>,
     },
@@ -167,7 +165,7 @@ enum Form {
 #[derive(Default)]
 struct ResultLine {
     /// Each answer's line wrapped to the box, once it is fitted.
-    wrapped: Option<[Vec<Vec<u8>>; 2]>,
+    wrapped: Option<[Vec<Pictured>; 2]>,
     /// The answers' buttons where they are drawn, for the mouse.
     buttons: Vec<(&'static str, Rect)>,
     /// The answer the mouse last moved onto, greyed or not, until the focus
@@ -211,7 +209,7 @@ impl Question {
     pub(super) fn yes_no(id: &'static str, words: &str, makes: Vec<Intent>) -> Question {
         Question {
             id,
-            form: Form::Buttons(Message::question(words), None),
+            form: Form::Buttons(Message::question(plain(words)), None),
             answers: vec![
                 Some(Answer::new(strings::YES, makes)),
                 Some(Answer::new(strings::NO, Vec::new())),
@@ -227,29 +225,36 @@ impl Question {
         id: &'static str,
         words: &str,
         (first, other): (Option<Answer>, Answer),
+        vm: &ViewModel,
     ) -> Question {
+        let pictured = |answer: Answer| Answer {
+            pictured: Pictured::of(&answer.says, vm),
+            ..answer
+        };
+        let question = Message::question(Pictured::of(words, vm));
         Question {
             id,
-            form: Form::Buttons(Message::question(words), Some(ResultLine::default())),
-            answers: vec![first, Some(other)],
+            form: Form::Buttons(question, Some(ResultLine::default())),
+            answers: vec![first.map(pictured), Some(pictured(other))],
             first: First::Answer,
             placed: false,
         }
     }
 
-    /// `heading` over `rows` to choose from, and Cancel.
+    /// `heading` over `rows` to choose from, and Cancel. A heading that names
+    /// a button by its picture has another with its name (`Form::Rows::named`).
     pub(super) fn list(
         id: &'static str,
-        heading: &str,
+        heading: (&str, Option<String>),
         rows: Vec<Answer>,
         first: First,
-        vm: &ViewModel,
     ) -> Question {
         Question {
             id,
             form: Form::Rows {
-                heading: heading.to_string(),
-                shown: rows.iter().map(|row| row.words(vm)).collect(),
+                heading: heading.0.to_string(),
+                named: heading.1,
+                shown: rows.iter().map(|row| row.words()).collect(),
             },
             answers: rows.into_iter().map(Some).collect(),
             first,
@@ -393,17 +398,18 @@ impl Screen for Question {
                     Some([first, other]) => ControlState {
                         list: Some(ListView {
                             rows: (if self.told() == FIRST { first } else { other }.iter())
-                                .map(|line| Row {
-                                    text: line.clone(),
-                                    ..Row::default()
-                                })
+                                .map(Pictured::row)
                                 .collect(),
                             fit: true,
                             ..ListView::default()
                         }),
                         ..ControlState::default()
                     },
-                    None => super::pages::description(&strings::bytes(self.says())),
+                    None => super::pages::description(
+                        &self
+                            .answer(self.told())
+                            .map_or_else(Vec::new, |answer| answer.pictured.words.clone()),
+                    ),
                 };
                 // A tap on the dimmed answer flashes its line.
                 if self.nudged() {
@@ -592,13 +598,21 @@ impl Screen for Question {
         let swaps = self.swaps();
         let says = [FIRST, OTHER].map(|tag| {
             let answer = self.answer(tag);
-            strings::bytes(answer.map_or("", |answer| answer.says.as_str()))
+            answer.map_or_else(Pictured::default, |answer| answer.pictured.clone())
         });
         let pictures = (self.answers.iter().flatten()).any(|answer| answer.button.is_some());
         match &mut self.form {
-            Form::Rows { heading, shown } => {
+            Form::Rows {
+                heading,
+                named,
+                shown,
+            } => {
                 let most = if pictures { 1 } else { MOST_LINES };
-                fit_rows(gui, (textures, source), heading, shown, most);
+                let over = fit_rows(gui, (&mut *textures, source), heading, shown, most);
+                if over && let Some(named) = named.take() {
+                    *heading = named;
+                    fit_rows(gui, (textures, source), heading, shown, MOST_LINES);
+                }
             }
             Form::Buttons(message, result) => {
                 message.widen_first(gui, textures, source, MOST_LINES, WIDEST);
@@ -627,7 +641,7 @@ pub(super) fn centre_words(gui: &mut Gui) {
 /// A list's heading and its rows.
 fn rows_state(heading: &str, answers: &[Option<Answer>], vm: &ViewModel) -> ControlState {
     let rows = answers.iter().flatten().map(|answer| {
-        let (text, buttons) = button_words(&answer.words(vm), vm);
+        let (text, buttons) = button_words(&answer.words(), vm);
         Row {
             text,
             buttons,
@@ -641,7 +655,9 @@ fn rows_state(heading: &str, answers: &[Option<Answer>], vm: &ViewModel) -> Cont
     });
     ControlState {
         list: Some(ListView {
-            rows: std::iter::once(heading_row(heading)).chain(rows).collect(),
+            rows: std::iter::once(heading_row(heading, vm))
+                .chain(rows)
+                .collect(),
             fit: true,
             pick: true,
             bar_while_scrolls: true,
@@ -651,9 +667,11 @@ fn rows_state(heading: &str, answers: &[Option<Answer>], vm: &ViewModel) -> Cont
     }
 }
 
-fn heading_row(heading: &str) -> Row {
+fn heading_row(heading: &str, vm: &ViewModel) -> Row {
+    let (text, buttons) = button_words(heading, vm);
     Row {
-        text: strings::bytes(heading),
+        text,
+        buttons,
         section: true,
         underline: true,
         ..Row::default()
@@ -672,6 +690,8 @@ fn shape_rows(gui: &mut Gui, rows: usize) {
         proto.own.pulse = Some(false);
         if let Some(text) = proto.text.as_mut() {
             text.pulsing = false;
+            // In the middle of its row, as its pictures are.
+            text.alignment = (text.alignment & align::ACROSS) | align::MIDDLE;
         }
     }
     let first = gui.find(FIRST).map(|button| button.extent.top);
@@ -692,22 +712,24 @@ fn shape_rows(gui: &mut Gui, rows: usize) {
 /// more than `most` lines, up to `WIDEST` of the screen's width (the box is
 /// centred, so the screen is as wide as twice its middle), then made as tall
 /// as they are where they are drawn: in a small window the words are larger
-/// for the box, and its last row would scroll out of sight.
+/// for the box, and its last row would scroll out of sight. Whether they take
+/// more lines still.
 fn fit_rows(
     gui: &mut Gui,
     (textures, source): (&mut dyn Textures, Source),
     heading: &str,
     rows: &[String],
     most: usize,
-) {
+) -> bool {
     let Some(at) = gui.controls.iter().position(|control| control.tag == LIST) else {
-        return;
+        return false;
     };
     let Some(proto) = gui.controls[at].proto.as_deref() else {
-        return;
+        return false;
     };
     let size = proto.own.text_size.unwrap_or(1.0);
     let font = proto.text.as_ref().map(|text| text.font.clone());
+    let mut over = false;
     if let Some((_, font)) =
         font.and_then(|font| crate::paint::font_at(textures, source, &font, size))
     {
@@ -724,13 +746,19 @@ fn fit_rows(
         while too_many(gui) && gui.extent.width + WIDEN_STEP <= widest {
             wider(gui, at, WIDEN_STEP);
         }
+        over = too_many(gui);
     }
     let list = &gui.controls[at];
     let Some(proto) = list.proto.as_deref() else {
-        return;
+        return false;
     };
     // The heading as tall as it is drawn, with the room about its rule.
-    let mut height = crate::paint::row_tall(textures, source, proto, &heading_row(heading));
+    let mut height = crate::paint::row_tall(
+        textures,
+        source,
+        proto,
+        &heading_row(heading, &ViewModel::default()),
+    );
     for words in rows {
         height += crate::paint::row_height(textures, source, proto, true, &strings::bytes(words));
     }
@@ -740,6 +768,7 @@ fn fit_rows(
     if short > 0 {
         taller(gui, short);
     }
+    over
 }
 
 impl ResultLine {
@@ -752,7 +781,7 @@ impl ResultLine {
         gui: &mut Gui,
         (textures, source): (&mut dyn Textures, Source),
         message: &mut Message,
-        (says, swaps): ([Vec<u8>; 2], bool),
+        (says, swaps): ([Pictured; 2], bool),
     ) {
         let Some(at) = gui.controls.iter().position(|control| control.tag == LIST) else {
             return;
@@ -781,14 +810,21 @@ impl ResultLine {
         // time, down to `RESULT_SMALLEST`.
         let width =
             (gui.controls[at].proto.as_deref()).map_or(0, |proto| proto.extent.width) as f32;
-        let fits = |width: f32| {
-            (says.iter()).all(|words| crate::paint::wrap(&font, words, width).len() <= MOST_LINES)
+        let Some(rows) = gui.controls[at].proto.as_deref().cloned() else {
+            return;
+        };
+        let mut lines = |scale: f32| {
+            (says.each_ref())
+                .map(|words| words.evenly((&mut *textures, source), &rows, (&font, scale), width))
         };
         let mut scale = 1.0;
-        while !fits(width / scale) && scale - RESULT_STEP >= RESULT_SMALLEST - f32::EPSILON {
+        let mut wrapped = lines(scale);
+        while wrapped.iter().any(|lines| lines.len() > MOST_LINES)
+            && scale - RESULT_STEP >= RESULT_SMALLEST - f32::EPSILON
+        {
             scale -= RESULT_STEP;
+            wrapped = lines(scale);
         }
-        let wrapped = (says.each_ref()).map(|words| evenly(&font, words, width / scale));
         let Some(mut list) = gui.controls.get(at).cloned() else {
             return;
         };
@@ -803,7 +839,9 @@ impl ResultLine {
         let tall = (wrapped.iter())
             .map(|lines| {
                 (lines.iter())
-                    .map(|line| crate::paint::row_height(textures, source, proto, true, line))
+                    .map(|line| {
+                        crate::paint::row_height(textures, source, proto, true, &line.words)
+                    })
                     .sum::<i32>()
                     + list.padding * (lines.len() as i32 - 1).max(0)
             })
@@ -896,5 +934,13 @@ pub(super) fn replace_yours(word: &str, vm: &ViewModel) -> Question {
     };
     let replace = Answer::new(REPLACE, then_edit(PAD_YOURS_DROP, String::new()));
     let rows = vec![save, replace];
-    Question::list(REPLACE_YOURS, REPLACE_TITLE, rows, First::Other, vm)
+    Question::list(REPLACE_YOURS, (REPLACE_TITLE, None), rows, First::Other)
+}
+
+/// Words that name no button.
+pub(super) fn plain(words: &str) -> Pictured {
+    Pictured {
+        words: strings::bytes(words),
+        buttons: Vec::new(),
+    }
 }

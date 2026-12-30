@@ -4,8 +4,8 @@
 //! the one picked replaces (`choose`). Both are `question::Question`s.
 
 use super::key_mapping::{
-    Asking, At, HOLD_SUFFIX, LONG_HELD_WORD, PAD_MODIFIER, Refused, Taken, chord_name, listed,
-    long_hold, pad_changes, row_keys,
+    Asking, At, Device, HOLD_SUFFIX, LONG_HELD_WORD, PAD_MODIFIER, Refused, Taken, chord_name,
+    listed, long_hold, pad_changes, pad_token, row_keys,
 };
 use crate::intent::Intent;
 use crate::vm::KeyRow;
@@ -200,7 +200,7 @@ fn question(
     let question = ASK_WORDS
         .replace("{others}", &listed(&names))
         .replace("{is}", if names.len() > 1 { "are" } else { "is" })
-        .replace("{button}", &chord_name(binding, vm));
+        .replace("{button}", &named(asking.device, binding, vm));
     // Guns the question says so: the button is theirs with a gun alone.
     let question = if asking.gun {
         format!(
@@ -215,7 +215,7 @@ fn question(
         question
     };
     let confirm = if vm.pad_playing {
-        chord_name("South", vm)
+        pad_token("South")
     } else {
         CONFIRM_KEY.to_string()
     };
@@ -280,16 +280,16 @@ impl<'a> Said<'a> {
     ) -> Said<'a> {
         // Each action's buttons as its row names them: an action only on a
         // long hold (Quick load) by "(long hold)", not "(hold)".
-        let named = |action: &str| {
+        let named_for = |action: &str| {
             let long = long_hold(action);
             move |button: &str| match button.strip_suffix(HOLD_SUFFIX) {
                 Some(clicked) if long => {
-                    format!("{} {LONG_HELD_WORD}", chord_name(clicked, vm))
+                    format!("{} {LONG_HELD_WORD}", named(asking.device, clicked, vm))
                 }
-                _ => chord_name(button, vm),
+                _ => named(asking.device, button, vm),
             }
         };
-        let name = named(asking.action);
+        let name = named_for(asking.action);
         let mut said = Said {
             own: None,
             kept: Vec::new(),
@@ -335,7 +335,7 @@ impl<'a> Said<'a> {
         }
         said.kept = (groups.iter())
             .filter_map(|(changed, names, action)| {
-                sentence(&listed(names), changed, &named(action)).map(|words| {
+                sentence(&listed(names), changed, &named_for(action)).map(|words| {
                     if names.len() > 1 {
                         words
                             .replacen(" moves ", " move ", 1)
@@ -502,7 +502,7 @@ pub fn ask(word: &str, vm: &ViewModel) -> Option<Question> {
     let replace = Answer::new(REPLACE, made_via(via, &replace, vm))
         .had(had)
         .saying(other_says);
-    Some(Question::explained(ASK, question, (swap, replace)))
+    Some(Question::explained(ASK, question, (swap, replace), vm))
 }
 
 /// `changes` made through `via` (`LIVE`, a preset's name, or the Bindings
@@ -523,6 +523,15 @@ fn made_via(via: &str, changes: &[(String, String)], vm: &ViewModel) -> Vec<Inte
                 || (modified && vm.pad_base == preset);
             super::key_mapping::pad_changes_on(vm, (!own).then_some(preset), changes)
         }
+    }
+}
+
+/// A binding as the question names it: a pad's button by its picture
+/// (`pad_token`), a key by its name.
+fn named(device: Device, binding: &str, vm: &ViewModel) -> String {
+    match device {
+        Device::Pad => pad_token(binding),
+        Device::Keys => chord_name(binding, vm),
     }
 }
 
@@ -591,9 +600,14 @@ pub fn choose(word: &str, vm: &ViewModel) -> Option<Question> {
             Some(Answer::of_button(key, makes))
         })
         .collect();
-    let heading = REPLACING_WORDS
-        .replace("{action}", label)
-        .replace("{most}", &rows.len().to_string())
-        .replace("{button}", &chord_name(binding, vm));
-    Some(Question::list(CHOOSE, &heading, rows, First::Answer, vm))
+    let heading = |button: &str| {
+        REPLACING_WORDS
+            .replace("{action}", label)
+            .replace("{most}", &rows.len().to_string())
+            .replace("{button}", button)
+    };
+    let named = heading(&chord_name(binding, vm));
+    let heading = heading(&pad_token(binding));
+    let heading = (heading.as_str(), Some(named));
+    Some(Question::list(CHOOSE, heading, rows, First::Answer))
 }

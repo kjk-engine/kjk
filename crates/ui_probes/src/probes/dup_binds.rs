@@ -279,7 +279,7 @@ pub(super) fn rows_and_question() -> Vec<Check> {
             .intents);
         let question_ok = greyed
             && words.contains("Kick is already on")
-            && words.ends_with("Kick will have no button. Hold South to replace anyway.")
+            && words.ends_with("Kick will have no button. Hold [south] to replace anyway.")
             && focus.as_deref() == Some("BTN_CANCEL")
             && swap_hidden
             && tapped.is_empty()

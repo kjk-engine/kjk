@@ -131,7 +131,7 @@ impl QuickLoad {
     pub fn new(save: &str) -> QuickLoad {
         QuickLoad {
             save: save.to_string(),
-            asked: Message::question(REALLY_LOAD),
+            asked: Message::question(super::question::plain(REALLY_LOAD)),
         }
     }
 }

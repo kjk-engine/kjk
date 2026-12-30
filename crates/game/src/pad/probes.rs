@@ -392,13 +392,14 @@ fn dpad_others(world: &PadWorld) -> (bool, bool) {
 /// two (Previous and Next interaction in the wheel) and step nothing. LB
 /// pressed while the wheel is open blocks and steps nothing, and the wheel's
 /// key stays held. It is no layer there, so A pressed with it jumps
-/// and does not use the first bar slot. The wheel's badges show X (`PAD_MORE`)
+/// and does not use the first bar slot. X and B with it still step the wheel, and use
+/// neither their bar slots nor what they do in play. The wheel's badges show X (`PAD_MORE`)
 /// beside the back arrow and B beside the on arrow. With the
 /// wheel shut, the D-pad's up tapped is Next feat and its down tapped
 /// switches weapons, as they are let go, and its left and right swap; none
 /// steps.
 fn wheel_steps() -> Result<String, String> {
-    use GamepadButton::{DPadDown, DPadLeft, DPadRight, DPadUp, South};
+    use GamepadButton::{DPadDown, DPadLeft, DPadRight, DPadUp, East, South, West};
     let (mut world, pad) = PadWorld::sampling();
     world.button(pad, RB, true);
     world.wait(HOLD_MS);
@@ -425,6 +426,17 @@ fn wheel_steps() -> Result<String, String> {
     let layered = (actions.held(Action::Jump), actions.held(BAR[0]));
     let badges = wheel_badges(Some(&actions), None);
     world.button(pad, South, false);
+    // Nor do X and B: they step the wheel, and nothing else.
+    let faces = [West, East].map(|button| {
+        world.button(pad, button, true);
+        let down = wheel_read(&world);
+        let actions = world.actions();
+        let others = (BAR.iter().copied())
+            .chain([Action::Use, Action::Crouch])
+            .any(|action| actions.held(action) || actions.pressed(action));
+        world.button(pad, button, false);
+        (down, others)
+    });
     world.button(pad, SHIFT, false);
     world
         .0
@@ -452,11 +464,12 @@ fn wheel_steps() -> Result<String, String> {
             && fired.iter().all(|(feat, style)| !feat && !style)
             && lb == ((0, false, true), true)
             && layered == (true, false)
+            && faces == [((-1, false, true), false), ((1, false, true), false)]
             && badges.as_ref() == Some(&wanted)
             && shut == [(0, true, false); 2]
             && outside == [(0, (true, false)), (0, (false, true))],
         format!(
-            "(steps, swapped, block) in the wheel for the D-pad's up {on:?}, its down {back:?}, its left and right {swaps:?}; (feat, switch) on up and down there {fired:?}; LB and the wheel's key held {lb:?}; (jump, bar slot 1) for A with LB held {layered:?}; badges {badges:?}; the wheel shut, right and left {shut:?}, (steps, (feat, switch)) up and down {outside:?}"
+            "(steps, swapped, block) in the wheel for the D-pad's up {on:?}, its down {back:?}, its left and right {swaps:?}; (feat, switch) on up and down there {fired:?}; LB and the wheel's key held {lb:?}; (jump, bar slot 1) for A with LB held {layered:?}; ((steps, swapped, block), else) for X and B with LB held {faces:?}; badges {badges:?}; the wheel shut, right and left {shut:?}, (steps, (feat, switch)) up and down {outside:?}"
         ),
     )
 }
