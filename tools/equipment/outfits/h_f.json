@@ -1,4 +1,4 @@
-{"name": "h", "label": "Heavy armor", "game": "k1", "model": "pfbhm", "side": "f", "mirror": "left", "arms_out": 4, "texture": "pfbh01", "like": "h_m", "wrist": 97, "suit_bends": [2.5, 1], "sleeve": 91, "neck": [[0, 107], [30, 107.9], [60, 109.6], [90, 111.8], [130, 114.4], [180, 115.2]],
+{"name": "h", "label": "Heavy armor", "game": "k1", "model": "pfbhm", "side": "f", "mirror": "left", "patch_folds": false, "arms_out": 4, "texture": "pfbh01", "like": "h_m", "wrist": 97, "suit_bends": [2.5, 1], "sleeve": 91, "neck": [[0, 107], [30, 107.9], [60, 109.6], [90, 111.8], [130, 114.4], [180, 115.2]],
  "without": ["ankle_2", "bracer_flap", "chest_lug"],
  "parts": [
   {"name": "scarf", "taper": [60, 61], "outline": [[-6, 95.6], [8, 96.4], [18, 98.6], [30, 101.2], [42, 103.2], [60, 105.2], [80, 107.4], [94, 108.5], [110, 108.5], [130, 108.2], [186, 108.4], [186, 160], [-6, 160]]},

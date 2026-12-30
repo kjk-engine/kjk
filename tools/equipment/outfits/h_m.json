@@ -1,4 +1,4 @@
-{"name": "h", "label": "Heavy armor", "game": "k1", "model": "pmbhm", "side": "m", "mirror": "left", "arms_out": 4, "texture": "pmbh01", "wrist": 97, "sleeve": 92, "neck": [[0, 109], [30, 110], [60, 112.5], [90, 115.5], [130, 118], [180, 118.5]], "gloves": {"start": 0.86, "material": "glove"},
+{"name": "h", "label": "Heavy armor", "game": "k1", "model": "pmbhm", "side": "m", "mirror": "left", "patch_folds": true, "arms_out": 4, "texture": "pmbh01", "wrist": 97, "sleeve": 92, "neck": [[0, 109], [30, 110], [60, 112.5], [90, 115.5], [130, 118], [180, 118.5]], "gloves": {"start": 0.86, "material": "glove"},
  "parts": [
   {"name": "elbow_upper", "on": "upperarm", "kind": "zone", "material": "suit", "snug": 9, "outline": [[-200, 76], [200, 76], [200, 112], [-200, 112]]},
   {"name": "elbow_sleeve", "on": "forearm", "kind": "zone", "material": "suit", "snug": 9, "outline": [[-200, -12], [200, -12], [200, 24], [-200, 24]]},
