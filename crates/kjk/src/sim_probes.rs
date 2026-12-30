@@ -367,6 +367,7 @@ const GROUPS: &[Group] = &[
     ("outside of ships", game_vehicles::outside::probes::probes),
     ("light in rooms", kjk_game::ship_rooms::probes),
     ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
+    ("doorways into another cell", kjk_game::doorway_cut::probes::probes),
     ("day and night at ports", day_and_night),
     ("ship sounds", kjk_game::ship_sounds::probes::probes),
     ("hull shake", kjk_game::hull_shake::probes::probes),

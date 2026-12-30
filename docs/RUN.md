@@ -485,6 +485,16 @@ runs only the films with TAA, and `--keep` keeps the films. The pictures that sh
 the most are in `kjk-artifacts/space-pictures`. A film takes 1.5 MB for each frame
 on the disk while it is measured.
 
+`kjk doorway-pictures` takes pictures of doorways through which the player sees
+another cell, without a window. Each picture is taken without the doorway, with
+the door open and with the door shut. The verb fails when a pixel changes that is
+outside of the opening. `--only ships` shows two docked ships from one of them,
+`--only back` shows them from the other one, and `--only area` shows an area of
+KOTOR 2 from a ship. The pictures are in `kjk-artifacts/doorway-pictures`. A build
+with the feature `probes` can also put a doorway into any stage by hand. The
+variable `KJK_DOORWAY` names the two places, and the comment of
+`crates/game_render/src/doorway_view/by_hand.rs` describes its form.
+
 `kjk compare-pictures` tells how far two pictures of one size differ. It
 prints the largest and the mean difference of a colour channel, in steps
 of 255, and how many pixels differ by more than 2 steps. `--out` writes a
