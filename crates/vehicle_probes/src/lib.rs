@@ -1100,6 +1100,32 @@ fn any_tick_of(catalog: &VehicleCatalog, vehicle: &str, medium: Medium) -> Resul
     )
 }
 
+/// The pilot of a ship is knocked out in open space. There is nothing to fall onto, so the
+/// character stays in the seat. The ship does nothing until the character gets up.
+fn faints_in_space() -> Result<String, String> {
+    let mut drive = Drive::flying()?;
+    drive.run(ahead(1.0), 1.0);
+    let mut seen = vec![(drive.seat()?, drive.body()?.control.throttle)];
+    let player = drive.player;
+    let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
+    if !cell.sim_mut().knock_out(player, 2_000) {
+        return Err("the player is gone".into());
+    }
+    for seconds in [1.0, 3.0] {
+        drive.run(ahead(1.0), seconds);
+        seen.push((drive.seat()?, drive.body()?.control.throttle));
+    }
+    let [before, during, after] = seen[..] else {
+        return Err("something is missing".into());
+    };
+    check(
+        before.0 == Some(0) && before.1 > 0 && during == (Some(0), 0) && after == before,
+        format!(
+            "the seat and the throttle were {before:?} before that, {during:?} while the pilot was knocked out and {after:?} after that"
+        ),
+    )
+}
+
 /// The probe group `seats`.
 pub fn seats() -> Checks {
     let mut checks: Checks = vec![
@@ -1112,6 +1138,7 @@ pub fn seats() -> Checks {
             "a character jumps off a moving bike",
             leaves_while_driving(),
         ),
+        ("a pilot is knocked out in open space", faints_in_space()),
     ];
     checks.extend(getting_in::probes());
     checks

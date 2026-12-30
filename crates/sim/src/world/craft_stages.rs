@@ -326,6 +326,11 @@ pub(super) fn vehicle_controls(
             seated.view = [player.0.view[0], player.0.view[1]];
         }
         let command = command.filter(|_| !late.0.contains(&seat));
+        // Somebody who is knocked out in space stays in the seat and does nothing there.
+        let command = match fighting.0.alive() {
+            true => command,
+            false => command.as_ref().map(Command::idle),
+        };
         (seated.is_keyed, seated.command) = (true, command);
         asked.push(seated);
     }

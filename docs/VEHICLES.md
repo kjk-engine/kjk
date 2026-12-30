@@ -762,6 +762,9 @@ the record has none of these fields.
 - A companion that is still on its way into the vehicle leaves at once when the player leaves.
 - A script or a mod that takes a character out of a vehicle does so at once.
 - A character that walks through a dock port plays no animation of a seat.
+- A character that is knocked out or dead falls out of the vehicle, or into the room of a ship. In
+  open space, a character in a vehicle without a room stays in the seat. The vehicle gets no commands
+  from this seat until the character gets up.
 
 The speeder bike of kjk has all of these fields. Its driver needs 0.9 s to get on and 0.8 s to get
 off.

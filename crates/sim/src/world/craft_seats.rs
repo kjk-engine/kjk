@@ -184,7 +184,8 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 /// - A press of the use key leaves the seat. When the seat has an animation for that, the
 ///   character is out at its end ([`gets_up`]). In the meantime the seat controls nothing, as
 ///   while somebody gets in.
-/// - A character that is dead or knocked out falls out of its seat.
+/// - A character that is dead or knocked out falls out of its seat. In open space it stays there,
+///   and nobody else gets the seat.
 /// - A creature that becomes the enemy of its rider throws the rider off.
 /// - The key for the escape pod leaves a craft in space (`craft_pods`).
 /// - `CraftOrder::Crew` sends a companion to a seat or out of one ([`send`]). When the last
@@ -1126,7 +1127,8 @@ fn leave(
         (Some(seat), &body),
         &exits,
     );
-    if place.is_none() && !falls {
+    // In space there is nothing around the craft that somebody could fall onto.
+    if place.is_none() && (!falls || world.resource::<CellPhysics>().is_open_space()) {
         return;
     }
     let vehicle = &mut vehicles[which];
@@ -1384,12 +1386,6 @@ pub(crate) fn seated(world: &mut World, craft: SimId) -> Vec<SimId> {
         .collect()
 }
 
-/// The seat with the channel `channel` in which the character `who` sits.
-pub(super) fn seat_with(world: &World, who: SimId, channel: &str) -> Option<ActionSeat> {
-    let mut all = world.try_query::<(&Id, &CraftBody, &Seats)>()?;
-    let (id, body, nth) =
-        (all.iter(world)).find_map(|(id, body, seats)| Some((id.0, body, seats.of(who)?)))?;
-    let level = &world.resource::<Static>().0;
 /// Everybody who says that they are in a seat of `craft`, by rising number. The craft does not
 /// have to agree. Those who have a seat from a distance are not in it.
 pub(crate) fn riders(world: &mut World, craft: SimId) -> Vec<(SimId, Attached)> {
@@ -1402,6 +1398,12 @@ pub(crate) fn riders(world: &mut World, craft: SimId) -> Vec<(SimId, Attached)> 
     riders
 }
 
+/// The seat with the channel `channel` in which the character `who` sits.
+pub(super) fn seat_with(world: &World, who: SimId, channel: &str) -> Option<ActionSeat> {
+    let mut all = world.try_query::<(&Id, &CraftBody, &Seats)>()?;
+    let (id, body, nth) =
+        (all.iter(world)).find_map(|(id, body, seats)| Some((id.0, body, seats.of(who)?)))?;
+    let level = &world.resource::<Static>().0;
     let vehicle = level.vehicles().vehicle(body.class)?;
     let seat = vehicle.seats.get(usize::from(nth))?;
     seat.controls(channel).then(|| ActionSeat {
