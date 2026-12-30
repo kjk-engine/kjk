@@ -19,12 +19,12 @@ use vehicle_api::{
 use vfs::resolver::Resolver;
 
 use crate::leader_view::{Busy, busy};
+use crate::net_join::Joined;
 use crate::pad::Actions;
 use crate::photo_mode::{PhotoMode, off as photo_mode_off};
-use crate::presented_universe::PresentedUniverse;
 use crate::profile::ActiveRules;
 use crate::settings::Action as Key;
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
+use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 use crate::target_view::name_of;
 use crate::ui_view::Ui;
 use crate::vehicle_use::{Seated, VehicleUse, text_of};
@@ -37,8 +37,8 @@ pub const SCREEN_KEY: Key = Key::Follow;
 pub struct Around<'a> {
     /// The cell of the vehicle.
     pub snapshot: &'a Snapshot,
-    /// The other cells, such as the inside of the ship.
-    pub others: &'a [&'a Snapshot],
+    /// The other cells with their levels, such as the inside of the ship.
+    pub others: &'a [(&'a Level, &'a Snapshot)],
     pub level: &'a Level,
     pub resolver: Option<&'a Resolver>,
     /// What a workshop pays for an old part, as a share of its price.
@@ -68,21 +68,16 @@ impl Around<'_> {
         Some(name.unwrap_or_else(|| vehicle.name.clone()))
     }
 
-    /// The name of the character `who` in the cell of `snapshot`. Somebody without a name can
-    /// still take a seat, so the player reads another word for that character.
-    fn person(&self, snapshot: &Snapshot, who: SimId) -> String {
+    /// The name of the character `who` in the cell with this level and this snapshot. Somebody
+    /// without a name can still take a seat, so the player reads another word for that character.
+    fn person(&self, (level, snapshot): (&Level, &Snapshot), who: SimId) -> String {
         let entity = snapshot.get(who);
         let persona = entity.and_then(|entity| match entity.kind {
             Kind::Avatar(seat) => sim::persona::of(&snapshot.personas, seat),
             _ => None,
         });
         let persona = persona.map(|persona| persona.name.clone());
-        let known = || {
-            Some(name_of(
-                entity?,
-                &Instances::in_snapshot(self.level, snapshot),
-            ))
-        };
+        let known = || Some(name_of(entity?, &Instances::in_snapshot(level, snapshot)));
         (persona.filter(|name| !name.is_empty()))
             .or_else(|| known().filter(|name| !name.is_empty()))
             .unwrap_or_else(|| "Somebody".into())
@@ -185,9 +180,10 @@ fn part_name(around: &Around<'_>, part: &PartDef) -> Vec<u8> {
 
 fn seats(around: &Around<'_>, vehicle: &VehicleDef, craft: &CraftState) -> Vec<VehicleSeatView> {
     let states = craft.seats.iter().flat_map(|seats| &seats.0);
+    let cell = (around.level, around.snapshot);
     (vehicle.seats.iter().zip(states).enumerate())
         .map(|(nth, (seat, state))| {
-            let who = (state.occupant).map(|who| around.person(around.snapshot, who));
+            let who = (state.occupant).map(|who| around.person(cell, who));
             VehicleSeatView {
                 id: InternId::of(&seat.name).0,
                 name: around.place(seat.record.name.as_ref(), &seat.name),
@@ -212,9 +208,10 @@ fn companions(
     }
     let seats = craft.seats.iter().flat_map(|seats| &seats.0);
     let seats: Vec<_> = (vehicle.seats.iter().zip(seats)).collect();
-    let cells = std::iter::once(around.snapshot).chain(around.others.iter().copied());
+    let own = (around.level, around.snapshot);
+    let cells = std::iter::once(own).chain(around.others.iter().copied());
     let mut found: Vec<VehicleCompanionView> = Vec::new();
-    for snapshot in cells {
+    for (level, snapshot) in cells {
         for entity in &snapshot.entities {
             let is_known = found.iter().any(|known| known.id == entity.id.0);
             if is_known || !snapshot.follows(entity, seat) {
@@ -223,7 +220,7 @@ fn companions(
             let own = (seats.iter()).find(|(_, state)| state.occupant == Some(entity.id));
             found.push(VehicleCompanionView {
                 id: entity.id.0,
-                name: words(&around.person(snapshot, entity.id)),
+                name: words(&around.person((level, snapshot), entity.id)),
                 seat: own.map(|(seat, _)| InternId::of(&seat.name).0),
             });
         }
@@ -396,11 +393,8 @@ fn why(says: &[Misfit]) -> Vec<u8> {
 
 /// Opens the screen, fills it, and closes it.
 pub(crate) fn show(
-    (presented, universe, seat): (
-        Res<PresentedSnapshot>,
-        Option<Res<PresentedUniverse>>,
-        Res<OwnSeat>,
-    ),
+    (presented, seat): (Res<PresentedSnapshot>, Res<OwnSeat>),
+    (own, joined): (Option<Res<OwnView>>, Option<Res<Joined>>),
     (swap, used, book): (Res<SceneSwap>, Res<VehicleUse>, Option<Res<ActiveRules>>),
     (actions, photo): (Option<Res<Actions>>, Option<Res<PhotoMode>>),
     taken: ParamSet<(Busy, Option<ResMut<Ui>>)>,
@@ -428,16 +422,12 @@ pub(crate) fn show(
     let rules = book.as_ref().map(|book| &book.0.vehicles.workshop);
     let trade_in = rules.map(|rules| rules.trade_in);
     let stands_m_s = rules.map(|rules| rules.stands_m_s);
-    let primary = universe.as_ref().map(|universe| universe.primary_cell());
-    let others: Vec<&Snapshot> = (universe.iter())
-        .flat_map(|universe| {
-            let cells = universe.active_cell_ids().into_iter();
-            cells
-                .filter(|cell| Some(*cell) != primary)
-                .filter_map(|cell| universe.cell_history(cell)?.latest())
-        })
-        .map(|snapshot| &**snapshot)
-        .collect();
+    let others: Vec<(&Level, &Snapshot)> = match (own.as_deref(), joined.as_deref()) {
+        (Some(own), Some(joined)) => (own.others.iter())
+            .filter_map(|other| Some((joined.cells.level(other.cell)?, other.shown.current())))
+            .collect(),
+        _ => Vec::new(),
+    };
     let around = Around {
         snapshot,
         others: &others,

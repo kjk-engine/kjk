@@ -549,9 +549,42 @@ fn screen() -> Result<String, String> {
     let snapshot = drive.snapshot()?;
     let seat = seated(&snapshot, drive.catalog(), drive.player());
     let seat = seat.ok_or("the player sits in no vehicle")?;
+    // Another companion stands in the room of the ship. Only the level of the room has the name.
+    let (room, inside) = {
+        let name = "Mission";
+        let record = sim::module::ObjectData {
+            name: name.into(),
+            ..sim::module::ObjectData::creature(
+                name,
+                name,
+                [0.0; 3],
+                sim::combat::Sheet::commoner(),
+            )
+        };
+        let body = drive.body()?;
+        let room = (drive.level().inside_of(body.class)).ok_or("the ship has no room")?;
+        let library = sim::probe::library_of([record], sim::inventory::Catalog::default());
+        let room = room.with_scripts(library);
+        let mut entities = snapshot.entities.iter();
+        let companion = entities.find(|entity| snapshot.follows(entity, sim::Seat(0)));
+        let mut companion = *companion.ok_or("nobody follows the player")?;
+        companion.id = sim::SimId(u32::MAX);
+        let number = room.placed().len() as u32;
+        companion.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, number);
+        let mut inside = snapshot.clone();
+        (inside.crafts, inside.entities) = (Vec::new(), vec![companion]);
+        inside.visitors = Default::default();
+        inside.spawned = Arc::new(vec![sim::snapshot::Spawned {
+            kind: sim::module::ObjectKind::Creature,
+            template: name.into(),
+            yaw: 0.0,
+            holds: Vec::new(),
+        }]);
+        (room, inside)
+    };
     let around = crate::vehicle_screen::Around {
         snapshot: &snapshot,
-        others: &[],
+        others: &[(&room, &inside)],
         level: drive.level(),
         resolver: None,
         trade_in: 0.5,
@@ -588,9 +621,7 @@ fn screen() -> Result<String, String> {
     check(
         seats.first().is_some_and(|(_, who)| who == "Player 1")
             && seats.iter().filter(|(_, who)| !who.is_empty()).count() == 2
-            && companions.len() == 1
-            && companions[0].1
-            && companions[0].0 == "Somebody"
+            && companions == [("Somebody".into(), true), ("Mission".into(), false)]
             && other.companions.is_empty()
             && ships == ["Attacks freely"]
             && own.leads
