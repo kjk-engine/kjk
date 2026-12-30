@@ -40,6 +40,7 @@ pub(crate) fn add(app: &mut App) {
 }
 
 /// Writes this frame's scene camera to the trace.
+#[allow(clippy::type_complexity)]
 fn write(
     mut trace: ResMut<Trace>,
     time: Res<Time>,

@@ -23,12 +23,13 @@ use std::sync::atomic::AtomicU8;
 use net::session::msg::InstallRequest;
 use net::session::server::SeatKey;
 use sim::{
-    Announcement, CellId, CellWorld, Level, Origin, Save, Seat, SimWorld, Snapshot, Universe,
-    UniverseHead, UniverseLoadPolicy, UniverseMode, WorldConfig,
+    Announcement, CellId, CellWorld, InGalaxy, Level, Origin, Save, Seat, SimWorld, Snapshot,
+    Universe, UniverseHead, UniverseLoadPolicy, UniverseMode, WorldConfig,
 };
 use sim_core::campaign::GuestPlays;
 use sim_core::universe::TransitionRule;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
+use space_api::Spot;
 
 use vfs::Discovery;
 
@@ -606,6 +607,12 @@ pub struct Rest {
 }
 
 impl Rest {
+    /// The cell of the area that the save belongs to. For a save from space it is the area that
+    /// this space is like, in which the players begin who load the save ([`Saved::begins`]).
+    pub fn area(&self) -> CellId {
+        self.head.space.like(self.home)
+    }
+
     /// Makes [`FILE`] on the thread that writes the save. That thread says the hash of the world
     /// that it has written. `known` are the modules with a cell, and `keys` is as in
     /// [`Saved::keys`].
@@ -625,6 +632,39 @@ impl Rest {
             };
             saved.encode()
         }
+    }
+}
+
+/// What the screens call the place of a save that is made in space or in the room of a ship, in the
+/// form of the names of the areas in KOTOR. It is for a player whose cell is at `at`. An area of a
+/// game has a name of its own, so there is no answer for it.
+pub fn title_in_space(
+    level: &Level,
+    at: Option<&InGalaxy>,
+    resolver: Option<&vfs::resolver::Resolver>,
+) -> Option<String> {
+    if !level.is_open_space() && !sim::is_inside(level.name()) {
+        return None;
+    }
+    let stars = level.universe();
+    let near = at.and_then(|at| match at.spot? {
+        Spot::In { system, at_mm } => {
+            let place = stars.moves_with(system, at_mm, at.galaxy_ms);
+            let name = place.and_then(|place| stars.shown_name(place));
+            let name = name.or_else(|| Some(&stars.system(system)?.record.name))?;
+            crate::vehicle_use::text_of(name, resolver)
+        }
+        Spot::Between(_) => None,
+    });
+    Some(near.map_or_else(|| "Space".to_string(), |near| format!("{near} - Space")))
+}
+
+/// Says in `meta` which area the save belongs to when it was made in a place that is no area of a
+/// game. The list of saves and the start of a session read the game and the module there.
+pub fn belongs(meta: &mut saves::Meta, area: Option<&InstallRequest>) {
+    if let (None, Some(area)) = (&meta.game, area) {
+        meta.module.clone_from(&area.module);
+        meta.game = Some(area.game.clone());
     }
 }
 

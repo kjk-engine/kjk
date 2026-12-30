@@ -1159,6 +1159,7 @@ pub(crate) fn place_among_doorways(own: &OwnView, seat: Seat, last: Option<Vec3>
 }
 
 /// Goes on with the cells after each frame of the client (`net_join::advance`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn follow(
     mut joined: ResMut<Joined>,
     mut swap: ResMut<SceneSwap>,

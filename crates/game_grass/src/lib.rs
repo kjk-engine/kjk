@@ -1190,6 +1190,7 @@ fn twins(
 /// Binds the openings of the doorways in the picture to the grass of their
 /// cells and to its motion twins. Nothing changes while the same cells are
 /// seen, since the camera's way changes only what is in the buffers.
+#[allow(clippy::type_complexity)]
 fn cut_at_doorways(
     cuts: Res<Cuts>,
     added: Query<(), Or<(Added<GrassOf>, Added<GrassMotion>)>>,

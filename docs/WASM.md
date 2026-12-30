@@ -420,11 +420,16 @@ unknown table and a key or a value of a wrong length give
 | Function of `mod_abi::campaign::economy` | What it does | Fuel |
 |---|---|---|
 | `money(owner, currency)` | Reads a purse. | 800 |
-| `items(owner, skip, rows)` | Reads what an owner has. | 800, and 50 for each row |
-| `stock(store, skip, rows)` | The same for a store. | 800, and 50 for each row |
+| `items(owner, skip, rows)` | Reads what an owner has, sorted by the names of the items. | 800, and 50 for each kind of item that the owner has |
+| `stock(store, skip, rows)` | The same for a store. | 800, and 50 for each kind of item that the store has |
 | `cost(template)` | What an item is worth by the game's data. | 800 |
 | `trade(number, actor, legs)` | Asks for a trade. | 2,000 |
 | `restock(store, template, change)` | Asks for a change of a store's stock. | 2,000 |
+
+A call of `items` or `stock` reads all kinds of items and uses fuel for each of them, also for those
+that it leaves out. A party can have several hundred kinds. So read them with one or two calls and a
+long list of rows, and not with many calls for a few rows each. A row has 40 bytes. The list also has
+to fit into the stack of the module, which has 32 KB when the module is built as the samples are.
 
 `kjk.world@1` is the import module `kjk_world_v1`.
 

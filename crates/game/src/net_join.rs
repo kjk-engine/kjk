@@ -1174,6 +1174,14 @@ impl Joined {
         self.joining.has_campaign()
     }
 
+    /// Whether nobody else plays with the host in this program. There is no answer when the player
+    /// is in the session of another program, also after a jump to its server.
+    pub(crate) fn hosts_alone(&self) -> Option<bool> {
+        (self.joining.own_host.as_ref())
+            .filter(|own| self.joining.host == Peer::Addr(own.address()))
+            .map(crate::own_host::OwnHost::is_alone)
+    }
+
     /// The host in this program, when it plays a campaign.
     pub(crate) fn campaign(&mut self) -> Option<&mut crate::own_host::OwnHost> {
         let host = self.joining.own_host.as_mut();
