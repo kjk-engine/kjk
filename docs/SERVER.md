@@ -257,7 +257,7 @@ whose operator has no games works as before.
 The program `kjk-server` runs no code of mods. A project that needs mods on its server makes a
 small program of its own out of the crate `kjk_server`:
 
-- `Ports::with_mods(settings, mods)` gives the world above the mods of the project. `Mods` has
+- `Ports::with_mods(settings, mods)` makes the world above with the mods of the project. `Mods` has
   their hooks (`session::mod_hooks::opened`), their records, and the plugins of modules for
   vehicles and star systems. A project with native crates of its own puts them into the field
   `engine` ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). The records in the
@@ -294,18 +294,23 @@ an error, for example because it cannot reach a database, the process ends with 
 - `stepped.step.snapshots`: every cell that ran, as it was after the tick. Reading them does not
   slow down the game.
 - `input`: what the players and the program did.
+- `tick` and `msec`: the number of the tick and how many milliseconds it took in the game.
+- `frames`: where each cell that runs is in the universe after the tick.
 
 After a crash the universe goes on from its last save, and the ticks since then come a second time.
 
 The second argument (`Running`) can do this:
 
+- `tick()` is the last tick that has begun. An order counts from a later one.
 - `order(cell, order)` changes something in the world with the next tick. The orders wait while a
   player holds the game. They are below.
 - `set_interest(added)` changes what each player is sent (`sim::interest::AddedInterest`). `always`
   names characters and ships that a player is sent at the full rate at any distance, up to 16 in
   each cell that the player has. `hidden` names those that a player may not know of. They are not
   in the data for this player at all, so no changed game can show them. `windows` names more cells
-  that a player is sent.
+  that a player is sent. `crafts` names a ship from which a player looks, when that is not the ship
+  with the player's character. `by_sensors` does the same as the setting `hide_unknown_ships`. What
+  you set counts until the next call.
 - `read(look)` lets a function look at the whole universe (`sim::Universe`), also at what no
   snapshot has. The game waits for it, and the next recording begins after it. Use the snapshots
   for everything that you read often.
@@ -321,7 +326,8 @@ These are the orders (`sim::action::HostOrder`):
   to be free. `cell` in `order` names the cell. The event `vehicle.created` has the new number of
   the ship and the `key` of the order. The other orders find their cell by themselves.
 - `Component` writes or removes the row that somebody has in a component of a mod.
-- `Seat` puts a character into a seat of a ship in the same cell.
+- `Seat` puts a character into a seat of a ship in the same cell. With `InternId::NONE` as the seat
+  the character gets the first free one.
 - `KeepActive` keeps the cell of open space around a ship running when no player is near. A stored
   cell comes back for it. The order counts until another one with `keeps` off, and a save has it.
   A cell that runs costs time in every tick, and it takes one of the places for active cells.
@@ -336,7 +342,9 @@ probes`, and `the host keeps a cell without players` of its group `space cells`.
 A project with another world implements the trait `World` and gives it to `run::universe`.
 `World::begin` makes a new universe. `World::level_of` finds the levels of a saved one, and the
 process ends with its error when it cannot. `World::cells` says which cells run, and where a new
-player begins.
+player begins. The other two functions can be left out. `World::settle` tells a universe what its save
+does not have, because it comes from the settings, such as `traffic`. `World::program` makes the
+part of your own that the section above describes.
 
 ## Limits
 
@@ -346,8 +354,8 @@ player begins.
   when the server has the files of both games.
 - Ships cannot land in a generated star system, because the program has no areas for these places.
 - The program does not load mods, also not in the areas of KOTOR. See "A program of your own".
-- Only the couriers have a room inside, because only their record describes one. A player who
-  walks about in this room does not see the people in the seats.
+- A ship has a room inside only when its record describes one. Of the vehicles of kjk these are the
+  courier, the freighter, the frigate and the waystation.
 - In a server of your own with mods, the groups of players (`set_group` in
   [`modding-sdk/factions.md`](modding-sdk/factions.md)) are plain numbers, and each universe has
   its own groups. A character keeps its number on the way to another universe. When a mod there
@@ -378,7 +386,8 @@ cargo build --release -p kjk_server
 cargo run --release -p kjk_server --features probes --example proof
 ```
 
-It has 64 players in two star systems. A ship with two of them flies to the other universe and
+It has 64 players in two star systems. Another number of players can follow after `--`. A ship with
+two of them flies to the other universe and
 lands there. Then the process of that universe is killed, and a second process that waited
 takes over. The directory is killed and started again. At last all processes stop, and all of their
 recordings are replayed. On a computer with 4 cores that
@@ -388,7 +397,7 @@ seconds. The whole proof takes about a minute.
 
 The example `endurance` looks for ships, players and credits that get lost or doubled when
 processes are killed. It takes the time in seconds, the number of players and a number from which
-all random choices follow:
+all random choices follow. Without them it runs for 60 seconds with 12 players and the number 1.
 
 ```sh
 cargo run --release -p kjk_server --features probes --example endurance -- 3600 12 1
