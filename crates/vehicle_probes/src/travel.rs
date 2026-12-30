@@ -1224,13 +1224,20 @@ fn beside_others() -> Result<String, String> {
     )
 }
 
-/// A ship flies very far while its drive charges, and it still leaves on its journey.
+/// A ship flies very far while its drive charges, and it still leaves on its journey. Another ship
+/// is in its cell, so a new cell waits for it from the order on.
 fn far_while_it_charges() -> Result<String, String> {
     let mut trip = Trip::new(true)?;
     let ship = trip.ship;
-    let from = trip.drive.universe.entity_cell(ship);
+    let still = (0.0, [0.0; 3]);
+    let other = put_as(&mut trip.drive, COURIER, [0.0, 1_000.0, 0.0], still, |_| {})?;
+    trip.fly(Command::default(), 0.5)?;
+    let universe = &trip.drive.universe;
+    let from = universe.entity_cell(ship);
+    let begin = from == universe.entity_cell(other);
     trip.goes(Goal::Cruise(None))?;
-    // It gets 200 km away from the place where it began. No cell reaches that far.
+    // It gets 160 km away from the place where it began. The new cell reaches 131 km far. The two
+    // ships part at once when they are more than 200 km from each other.
     for _ in 0..2 {
         let universe = &mut trip.drive.universe;
         let cell = universe.entity_cell(ship).ok_or("no ship")?;
@@ -1238,24 +1245,27 @@ fn far_while_it_charges() -> Result<String, String> {
         cell.sim_mut().change_craft(ship, |craft| {
             if let Some(body) = &mut craft.body {
                 let at = body.body.pos.metres();
-                body.body.pos = CraftPos::from_metres([at[0] + 100_000.0, at[1], at[2]])
+                body.body.pos = CraftPos::from_metres([at[0] + 80_000.0, at[1], at[2]])
                     .unwrap_or(body.body.pos);
             }
         });
         trip.fly(Command::default(), 1.2)?;
     }
     let charges = matches!(trip.travel()?, Some(Travel::Charging { .. }));
+    let universe = &trip.drive.universe;
+    let stays = universe.entity_cell(ship) == from && universe.entity_cell(other) == from;
     trip.until_told(10.0, TravelStep::Started(None))?;
     trip.fly(Command::default(), 2.0)?;
     let flies = matches!(trip.travel()?, Some(Travel::Cruise(_)));
     let starts = (trip.told.iter())
         .filter(|(_, what)| *what == TravelStep::Started(None))
         .count();
-    let home = trip.drive.universe.entity_cell(ship);
+    let leaves = trip.drive.universe.entity_cell(ship) != from;
     check(
-        charges && flies && starts == 1 && home != from,
+        begin && charges && stays && flies && starts == 1 && leaves,
         format!(
-            "the ship was 200 km away from its start while it charged: {charges}. It began its flight {starts} times, and it was in a fast flight after that: {flies}"
+            "the ship was 160 km away from its start while it charged, and in one cell with the other ship: {}. It began its flight {starts} times, and it was in a fast flight after that: {flies}. It was in a cell of its own then: {leaves}",
+            begin && charges && stays
         ),
     )
 }
