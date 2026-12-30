@@ -1,4 +1,4 @@
-{"arms_out": 6, "name": "e", "label": "Combat suit with plates", "game": "k1", "model": "pfbem", "side": "f", "middle": 8000, "clearance": 0, "texture": "pfbe01", "like": ["e_m", "crew_woman"], "mirror": "left", "without": ["belt_buckle"], "neck": [[0, 107], [30, 107.9], [60, 110], [90, 112.8], [130, 116.4], [180, 117.6]],
+{"arms_out": 6, "name": "e", "label": "Combat suit with plates", "game": "k1", "model": "pfbem", "side": "f", "middle": 8000, "clearance": 0, "texture": "pfbe01", "like": ["e_m", "crew_woman"], "mirror": "left", "sew_slits": true, "without": ["belt_buckle"], "neck": [[0, 107], [30, 107.9], [60, 110], [90, 112.8], [130, 116.4], [180, 117.6]],
  "parts": [
   {"name": "calm_hem", "fair": 70, "outline": [[-6, 37], [60, 41], [110, 43], [186, 43], [186, 26], [110, 25], [80, 22], [60, 19], [40, 17], [-6, 16]]},
   {"name": "calm_arm", "fair": 70, "outline": [[-200, 18], [-160, 13], [-20, 13], [0, 13], [30, 16], [60, 20], [90, 23.5], [120, 24], [150, 21], [175, 14], [200, 13], [200, 56], [-200, 56]]},

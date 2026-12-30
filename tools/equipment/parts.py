@@ -83,7 +83,8 @@ original can end in a pocket there, and a strap that lies across the pocket gets
 of the suit from 96.2 to 102.2 cm above the floor by one smooth sheet. The sheet reaches 6 cm to both sides of the middle (`build.mended`).
 The file itself can say `"sew_slits": true`. Many originals have a slit around the arm below the shoulder, and its edge often passes one point
 twice. With this field such a slit is sewn together. Without it, the slit gets a cover like a hole, and the suit is torn there when it is
-lifted off the skin. New garments should say it. Garments without it keep their form.
+lifted off the skin. New garments should say it. Garments without it keep their form. A slit may be up to 12 mm wide. A number in place of
+`true` is another width in millimetres. When the build log says "closed a hole" of 40 cm or more at an upper arm, this field is missing or too small.
 The file itself can say `"open_sink"`. In the smallest mesh the suit lies 11 mm lower, so that it stays below the plates. Where no plate, pad or
 layer is near, it lies only 3 mm lower, so that a bare trouser leg keeps its width and a strap does not hang in the air around it. This field
 is another number for these 3 mm. No garment has needed it yet.
