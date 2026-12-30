@@ -632,7 +632,10 @@ impl Universe {
                 (scene.fight, scene.looks_ms) = (None, None);
             }
             scene.seen_ms = now_ms;
-            self.show(scene, (skies, now_ms), &watchers);
+            // The universe does not have the scenes at the moment, so it does not count their ships.
+            let real: Vec<CellId> = scenes.cells().collect();
+            let scene = scenes.0.entry(place).or_default();
+            self.show(scene, (skies, now_ms), (&watchers, &real));
         }
         for (place, scene) in &mut scenes.0 {
             scene.go_on(skies, *place, now_ms);
@@ -707,8 +710,13 @@ impl Universe {
     }
 
     /// Makes the ships of a scene real when one of `watchers`, who are at its place, is near
-    /// to one of them.
-    fn show(&mut self, scene: &mut Scene, (skies, now_ms): (Skies<'_>, u64), watchers: &[Watcher]) {
+    /// to one of them. `real` has the cell of each ship of all scenes that is real already.
+    fn show(
+        &mut self,
+        scene: &mut Scene,
+        (skies, now_ms): (Skies<'_>, u64),
+        (watchers, real): (&[Watcher], &[CellId]),
+    ) {
         let rules = self.rules();
         let most = rules.space.traffic.most as usize;
         let is_due = |ship: &Ship| ship.craft.is_none() && ship.from_ms <= now_ms;
@@ -739,7 +747,8 @@ impl Universe {
         let Some((cell, middle)) = there.or_else(|| nearest(scene)) else {
             return;
         };
-        let mut count = self.guests_in(cell);
+        let scenes = real.iter().filter(|own| **own == cell);
+        let mut count = self.guests_in(cell) + scenes.count();
         let mut new = Vec::new();
         for nth in 0..scene.ships.len() {
             let ship = scene.ships[nth];

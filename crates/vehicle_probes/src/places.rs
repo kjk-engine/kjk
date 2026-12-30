@@ -122,6 +122,30 @@ record = "probe.trade:pilot/captain"
 model = "fighter"
 "#;
 
+/// Three groups of twelve ships that are no enemies.
+const CROWD: &str = r#"
+[[records]]
+record = "probe.trade:encounter/old_battle"
+[records.fields.groups.a]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/trader"
+count = 12
+at_m = [0, 0, 0]
+faction = 5
+[records.fields.groups.b]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/trader"
+count = 12
+at_m = [0, 0, 800]
+faction = 5
+[records.fields.groups.c]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/trader"
+count = 12
+at_m = [0, 0, -800]
+faction = 5
+"#;
+
 fn near_battle(away_m: [f64; 3]) -> Result<Trip, String> {
     Trip::in_traffic(catalogs(TEXT)?, BATTLE, away_m)
 }
@@ -295,6 +319,25 @@ fn changed_fight() -> Result<String, String> {
             "the freighter and its escort had {before:?} hull points, and {gone} ships were real when the player had left. An hour after a load without the pilot of the freighter they had {points:?}, and {} of {} ships were there",
             after.len(),
             first.len()
+        ),
+    )
+}
+
+/// A place with more ships than one cell may have.
+fn crowded() -> Result<String, String> {
+    let catalogs = catalogs(&[PLACE, CROWD].concat())?;
+    let mut trip = Trip::in_traffic(catalogs, BATTLE, NEAR)?;
+    let most = rules::RuleBook::defaults().space.traffic.most as usize;
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        trip.fly(Command::default(), 1.0)?;
+        seen.push(real(&trip).len());
+    }
+    let all = trip.drive.universe.encounter_ships(id(BATTLE));
+    check(
+        all == Some(36) && seen.last() == Some(&most) && seen.iter().all(|real| *real <= most),
+        format!(
+            "{all:?} ships are at the place, and at most {most} may be real. In each of 6 seconds {seen:?} were real"
         ),
     )
 }
@@ -581,6 +624,7 @@ pub fn probes() -> Checks {
         ("a fight that goes on already", goes_on()),
         ("a fight ends without a player", ends_alone()),
         ("a fight that ends with other records", changed_fight()),
+        ("more ships at a place than a cell may have", crowded()),
         ("capsules at the place", capsules()),
         ("everything is there again", again()),
         ("a provider of another crate", provided()),
