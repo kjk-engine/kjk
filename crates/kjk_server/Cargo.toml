@@ -48,6 +48,10 @@ vfs.workspace = true
 probes = ["net/probes", "dep:collision", "dep:sysinfo"]
 
 [[example]]
+name = "checks"
+required-features = ["probes"]
+
+[[example]]
 name = "proof"
 required-features = ["probes"]
 

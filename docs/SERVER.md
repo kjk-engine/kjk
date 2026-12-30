@@ -194,6 +194,13 @@ walk, board a ship, fly into space, jump to another star system and land in any 
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
 
+The planets and the moons of a generated galaxy have ports too, such as those of the frontier around
+Halvane. Nobody knows these planets before a ship is near them, so their ports have no records of
+their own. The record of the galaxy says that each of its planets and moons has one. All of these
+ports have the same name with another number behind it, and the number is the place on the planet. So
+the server and the game of each player make the same field at the same place. A ship that stands in
+such a port is still there after the server has stopped and started again.
+
 No player can load a save of a server. When no player of a group stands any more, all of them wake up
 where the area begins, after the time in the rule `downed.waking.wait_ms`. Somebody aboard a ship
 wakes up where they lie. A project can choose something else with `defeat` in `[session]`.
@@ -357,7 +364,6 @@ part of your own that the section above describes.
   client of the game, and they do not draw anything.
 - The areas of KOTOR 2 are not in the world of the program. The areas of KOTOR 1 are there only
   when the server has the files of both games.
-- Ships cannot land in a generated star system, because the program has no areas for these places.
 - The program does not load mods, also not in the areas of KOTOR. See "A program of your own".
 - A ship has a room inside only when its record describes one. Of the vehicles of kjk these are the
   courier, the freighter, the frigate and the waystation.
@@ -386,6 +392,20 @@ players in one process. The players connect over UDP. Two of them fly a ship to 
 universe. Then the server stops and starts again. In another check a player with the network
 client of the game lands on a planet, flies to the other universe and lands there. It also lands
 in an area of the game, which the check makes up because it has no game files.
+
+The example `checks` runs the same checks and more of them, without files of a game:
+
+```sh
+cargo run --release -p kjk_server --features probes --example checks
+```
+
+The names of checks can follow after `--`. Without a name all of them run.
+
+| Check | What happens |
+|---|---|
+| `crew` | Two players fly a ship to the other universe, and the server stops and starts again. |
+| `game` | A player with the network client of the game lands on a planet and in an area of the game, and flies to the other universe. A player with other records is refused. |
+| `generated` | A player jumps from Halvane to a star system that a generator made, and lands on a planet there. The server stops and starts again, and the player's ship is still in the port. |
 
 `kjk sim probes --only "areas of a server"` needs the files of both games. It loads every area of
 KOTOR 1 where ships can land as the server does, and compares it with the area in the game.

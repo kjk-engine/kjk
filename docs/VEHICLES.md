@@ -153,7 +153,8 @@ While nothing is chosen, this key still switches the leader.
 - A ship in space can land at the nearest planet or station. It can fly fast to every planet,
   moon and station of the star system, or straight ahead. It can jump to
   the 20 nearest star systems.
-- Every planet, moon and station without a ship's hull has a landing port in this game. A port
+- Every planet, moon and station without a ship's hull has a landing port in this game. The planets
+  and moons of the generated star systems have one too. A port
   is a flat field with 16 landing places. The ports are those of `kjk-server`
   (`docs/SERVER.md`). A port on a planet or a moon has day and night.
 - A ship can also land in the areas of the game whose records have landing places
