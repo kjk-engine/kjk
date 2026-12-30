@@ -1512,15 +1512,13 @@ pub(crate) fn rising(
 }
 
 /// Where the character `one` stands inside of its craft, a `def`, after it stood
-/// up, as its origin in units. `world` is the cell inside of the craft. An area of the game is
-/// larger than its ship, so its walls can stand between a seat and its exits.
+/// up, as its origin in units. `world` is the cell inside of the craft. Something can stand
+/// between the seat and its exits, such as the back of the chair or the floor under a turret.
 pub(crate) fn way_inside(world: &mut World, def: &VehicleDef, one: &Rising) -> Option<Vec3> {
     let (people, vehicles) = (people(world), vehicles(world));
     let ship = def.seen_inside();
-    let seat = point(&ship, one.at.pos.metres_f32());
-    let place = (def.inside_area().is_none().then_some(seat), &ship);
     let exits = def.exits_inside(usize::from(one.nth));
-    Some(way_out(world, &people, one.id, &vehicles, place, &exits)?.0)
+    Some(way_out(world, &people, one.id, &vehicles, (None, &ship), &exits)?.0)
 }
 
 /// Takes the character `who`, who drifts in space, into a free seat of `craft`, however far away

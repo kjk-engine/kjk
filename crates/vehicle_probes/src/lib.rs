@@ -182,7 +182,15 @@ pub fn of_both_games() -> Result<[VehicleCatalog; 2], String> {
 
 /// The vehicles of kjk with the `records` of the mod `owner`, which are in the form of a file.
 pub fn with_a_mod(owner: &str, records: &str) -> Result<VehicleCatalog, String> {
-    let ours = record::parse_record_toml(records, "mod.rec.toml")?;
+    with_files(owner, &[records])
+}
+
+/// The same for a mod with several files.
+fn with_files(owner: &str, files: &[&str]) -> Result<VehicleCatalog, String> {
+    let mut ours = Vec::new();
+    for file in files {
+        ours.extend(record::parse_record_toml(file, "mod.rec.toml")?);
+    }
     checked(&vehicle_builtin::records()?.with(&[(owner.into(), ours)])?)
 }
 

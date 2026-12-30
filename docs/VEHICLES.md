@@ -537,7 +537,8 @@ attacked until they stand up. The people in the seats do not see who walks about
 rooms. They look at the exits of each seat, at the doorways of dock ports, ramps and places for
 boarders, and at the places for repairs and for getting into an escape pod. A character needs
 a floor there, 50 cm of free width and a height of 1.7 m. Walls, windows and furniture can be in
-the way. A seat needs one good exit. The
+the way. A seat needs one good exit. It does not matter what is between the seat and this exit, such
+as the back of the chair or the floor under a turret. The
 template `ship` of `kjk mod new` has a shuttle with a small room to start from.
 
 The room exists while a player is aboard and the ship is in open space, and it stays after
