@@ -331,6 +331,12 @@ impl Servers {
         self.broken[nth].store(is_broken, Ordering::Relaxed);
     }
 
+    /// The players whom the last save of the server `nth` lists as gone with a ship.
+    fn gone_in_save(&self, nth: usize) -> Result<usize, String> {
+        let claim = Arc::clone(&self.databases[nth]).claim(nth as u16);
+        Ok(claim.map_err(|why| why.to_string())?.gone.len())
+    }
+
     fn jump(&mut self) {
         let order = TravelOrder::Go(Goal::Jump(id(TATOO_SYSTEM)));
         let pilot = &mut self.rigs[0].guests[usize::from(PILOT.0)];
@@ -754,6 +760,37 @@ fn a_stop_without_room() -> Result<String, String> {
     )
 }
 
+/// The second server turns the ship down. The first server stops when it has the ship again and
+/// no save of it knows that. In its last save the players are gone, but they belong there.
+fn a_stop_after_the_return() -> Result<String, String> {
+    let mut servers = Servers::begin(false)?;
+    let before = servers.characters(0);
+    servers.jump();
+    servers.until("the other server can see the ship", 30.0, |servers| {
+        servers.has_file(".ship")
+    })?;
+    servers.breaks_database(0, true);
+    servers.until("the ship is back", 30.0, |servers| {
+        servers.has_file(".back")
+    })?;
+    let gone = servers.gone_in_save(0)?;
+    servers.breaks_database(0, false);
+    let lost = servers.restart(0)?;
+    // The ship leaves again at once, and is turned down once more.
+    let there_s = servers.until("the players have their ship again", 40.0, |servers| {
+        servers.players(0) == 2
+    })?;
+    let after = servers.characters(0);
+    let stay = servers.rigs[1].guests.is_empty();
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && gone == 2 && lost > 0 && after == before && stay,
+        format!(
+            "the save has {gone} players who left, and the first server lost {lost} ticks. The players had their ship again {there_s:.2} s later, with the characters {after:?} instead of {before:?}. Nobody was sent to the second server: {stay}. {detail}"
+        ),
+    )
+}
+
 /// A server stops at each moment in which a ship can be lost or doubled.
 pub fn stops() -> Checks {
     vec![
@@ -778,6 +815,10 @@ pub fn stops() -> Checks {
             an_answer_without_a_save(),
         ),
         ("two servers and a stop without room", a_stop_without_room()),
+        (
+            "two servers and a stop after the return",
+            a_stop_after_the_return(),
+        ),
     ]
 }
 

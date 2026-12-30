@@ -444,12 +444,19 @@ impl<S: Store> Handoffs<S> {
     }
 
     /// The players who came to `universe` with a handoff that not both universes have saved
-    /// yet, with the seats that they got. After a new start the server keeps these seats for
-    /// them, because the last save can be older than their arrival.
+    /// yet, with the seats that they got. Those whose ship was turned down and came back are
+    /// among them. After a new start the server keeps these seats for them, because the last
+    /// save can be older than their arrival.
     pub fn arrived(&self, universe: &Universe) -> Result<Vec<(Seat, SeatKey)>, Failed> {
+        let own = universe.share().nth;
         let mut came = Vec::new();
-        for id in self.pick(|id| Ok(id.to == universe.share().nth))? {
-            let Some(Answer::Taken(arrival)) = self.answer(id)? else {
+        for id in self.pick(|id| Ok(id.to == own || id.from == own))? {
+            let arrival = match self.answer(id)? {
+                Some(Answer::Taken(arrival)) if id.to == own => Some(arrival),
+                Some(Answer::Declined) if id.from == own => self.back(id)?,
+                _ => None,
+            };
+            let Some(arrival) = arrival else {
                 continue;
             };
             let (handoff, crew) = self.read_with_crew(id)?;
@@ -775,8 +782,7 @@ impl<S: Store> Handoffs<S> {
         let name = |cell| names.get(&cell).map_or("", String::as_str);
         let stranded = universe.forget_handed_off(handoff, |cell| levels(cell, name(cell)));
         let stranded = stranded.map_err(|why| Failed::Refused(HandoffRefused::Damaged(why)))?;
-        if let Some(back) = self.get(id, File::Back)? {
-            let back = Arrival::from_bytes(&back).map_err(|why| Failed::Store(why.to_string()))?;
+        if let Some(back) = self.back(id)? {
             let came = self.take_back(universe, id, Some(&back), levels);
             self.came_or_waits(handoff, id.from, came)?;
         }
@@ -855,6 +861,14 @@ impl<S: Store> Handoffs<S> {
         let bytes = self.get(id, File::Answer)?;
         bytes
             .map(|bytes| Answer::from_bytes(&bytes).map_err(Failed::Store))
+            .transpose()
+    }
+
+    /// Where the ship came back to the universe that it had left.
+    fn back(&self, id: HandoffId) -> Result<Option<Arrival>, Failed> {
+        let bytes = self.get(id, File::Back)?;
+        bytes
+            .map(|bytes| Arrival::from_bytes(&bytes).map_err(|why| Failed::Store(why.to_string())))
             .transpose()
     }
 

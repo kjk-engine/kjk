@@ -1090,7 +1090,8 @@ cannot be written comes back at once. The recording has every handoff.
 
 A server that starts again calls `Handoffs::recover` first. Then it keeps the seats of the
 players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
-the players whose ship came after the save.
+the players whose ship came after the save. Players whose ship was turned down and came back
+after the save are among them.
 
 The last save can have less room than the universe had when a ship came. For example, a port
 closed after the save, or another ship left. The ship is then on its way again, and its players
