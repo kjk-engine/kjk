@@ -590,6 +590,9 @@ because a recording must have the same result on every computer. Rules of anothe
 have another limit (`TravelRules::waits`), and a mod can change the answer. The checks are `a ship
 waits for room at the end of its jump` and `a project changes how many ships can arrive`.
 
+Ships that arrive at the same place come out 2 km beside each other. When 64 of them are in a row,
+the next ones come out in another row 2 km above it.
+
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.
 

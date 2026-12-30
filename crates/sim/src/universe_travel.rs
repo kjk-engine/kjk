@@ -58,8 +58,8 @@ const BESIDE_MM: f64 = 2_000_000.0;
 /// How much farther away from everything that way is, in millimetres. That is 50 kilometres.
 const CLEARS_MM: f64 = 50_000_000.0;
 
-/// So many places beside each other are looked at for a ship that arrives.
-const MOST_BESIDE: usize = 64;
+/// Ships that arrive at the same place come out in rows of so many.
+const IN_A_ROW: usize = 64;
 
 /// A place in the galaxy that is the middle of a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1500,17 +1500,20 @@ impl Universe {
             return Appears::Later;
         }
         let side = unit(cross(way, [0.0, 0.0, 1.0])).unwrap_or([0.0, 1.0, 0.0]);
+        let up = cross(way, side);
         let beside = |nth: usize| -> Place {
+            let [along, above] = [nth % IN_A_ROW, nth / IN_A_ROW].map(|own| BESIDE_MM * own as f64);
             std::array::from_fn(|axis| {
-                (out[axis] + side[axis] * BESIDE_MM * nth as f64).round() as i64
+                (out[axis] + side[axis] * along + up[axis] * above).round() as i64
             })
         };
         let is_free = |at: &Place| {
             let close_m = (BESIDE_MM / 2_000.0) as f32;
             !others.iter().any(|other| within(*other, *at, close_m))
         };
-        let at = (0..MOST_BESIDE).map(beside).find(is_free);
-        let at = at.unwrap_or_else(|| beside(MOST_BESIDE));
+        // A ship is close to two places at most, so one of these is free.
+        let mut places = (0..=2 * others.len()).map(beside);
+        let at = places.find(is_free).unwrap_or(middle);
         let rot = (self.frames().get(&cell)).map_or(DetQuat::IDENTITY, |frame| frame.rot);
         let nose = rot.turn(ship.rot.turn([1.0, 0.0, 0.0]));
         let ahead = if is_away { way } else { way.map(|part| -part) };

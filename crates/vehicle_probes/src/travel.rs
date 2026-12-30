@@ -17,7 +17,7 @@ use sim::{
     TickInput, TravelStep, Universe, UniverseHead, UniverseLoadPolicy, UniverseRecording,
     UniverseStep, WorldConfig,
 };
-use sim_core::quat::DVec3;
+use sim_core::quat::{DVec3, cross, dot};
 use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::craft::{CraftSystems, RigidState};
@@ -1190,6 +1190,40 @@ fn changed_room() -> Result<String, String> {
     )
 }
 
+/// 65 ships came out at a planet and stay there, 2 km from each other. The next one does not come
+/// out inside of one of them.
+fn beside_others() -> Result<String, String> {
+    const THERE: usize = 65;
+    let mut trip = Trip::new(true)?;
+    trip.open_field()?;
+    trip.goes(Goal::Land(id(SITE)))?;
+    trip.until_told(20.0, TravelStep::Landed(id(SITE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    let to = id(DANTOOINE);
+    let (out, way) = trip.way_out(to)?;
+    let side = cross(way, [0.0, 0.0, 1.0]);
+    let length = dot(side, side).sqrt();
+    let side = side.map(|part| part / length);
+    let places: Vec<[f64; 3]> = (0..THERE)
+        .map(|nth| side.map(|part| part * 2_000.0 * nth as f64))
+        .collect();
+    trip.crowd(to, CellId(30), places.clone())?;
+    trip.goes(Goal::Launch)?;
+    trip.until_told(20.0, TravelStep::Risen(to))?;
+    let [x, y, z] = trip.seen_from(DANTOOINE)?.map(|km| km * 1_000.0);
+    let own: [f64; 3] = std::array::from_fn(|axis| [x, y, z][axis] - out[axis] as f64 / 1_000.0);
+    let nearest_m = (places.iter())
+        .map(|place| long(std::array::from_fn(|axis| place[axis] - own[axis])))
+        .fold(f64::MAX, f64::min);
+    let away_m = long(own);
+    check(
+        nearest_m > 1_000.0 && away_m < 20_000.0,
+        format!(
+            "{THERE} ships were in a row above the planet. The next one came out {away_m:.0} m from the first of them and {nearest_m:.0} m from the nearest one"
+        ),
+    )
+}
+
 /// A mod ends a charge, a fast flight and a jump. The jump ends between the stars, and the
 /// ship can go on from there.
 fn interrupted() -> Result<String, String> {
@@ -1324,6 +1358,7 @@ pub fn probes() -> Checks {
             "a project changes how many ships can arrive",
             changed_room(),
         ),
+        ("a ship arrives beside 65 others", beside_others()),
         ("a mod ends the journey of a ship", interrupted()),
         ("a ship flies to the sun", to_the_sun()),
         ("a ship finds its way again", finds_its_way()),
