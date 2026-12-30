@@ -360,7 +360,7 @@ pub fn ports() -> Checks {
 /// Where a character needs room at a port of a station, in metres behind the opening. The last place
 /// is in the airlock. Nobody comes further into it than that, because the game puts them into the
 /// ship before.
-const PORT_ROOM_M: [f32; 4] = [-3.0, -1.5, 0.0, 0.4];
+const PORT_ROOM_M: [f32; 4] = [-2.5, -1.5, 0.0, 0.4];
 
 /// How far a shot has to fly behind the opening without hitting anything, in metres. A sonic blaster
 /// has the fastest shots. They fly 0.71 m in one step of the simulation, and the game looks at the

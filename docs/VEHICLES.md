@@ -1389,22 +1389,24 @@ others as the factions do.
 
 A pod has no inside. While it is at a port of a ship with rooms, or at a port of a station that
 leads into an area, the player in its seat looks through the port. The camera is at the eyes of
-the character then, and the view turns to the port once. It stops turning when the player looks
-elsewhere. The player sees the rooms and the people in them as through the doorway between two
-ships. Nobody sees the player from there, because the people in the rooms see no opening. When a mod
-has shut the port, the seat keeps its usual camera. Another camera that the console asked for stays
-too. The code is in `crates/game/src/hatches.rs`.
+the character then, and the view turns to the port once. It stops turning when the player turns the
+view by more than 5 degrees. The player sees the rooms and the people in them as through the doorway
+between two ships. Nobody sees the player from there, because the people in the rooms see no
+opening. When a mod has shut the port, the seat keeps its usual camera. Another camera that the
+console asked for stays too. The code is in `crates/game/src/hatches.rs`.
 
 The game draws a small cabin around the player in this time, and not the model of the pod. The cabin is
 as large as the first box in `hull`. It has a lamp, and it has a hole of the size of the first dock
 port (`VehicleDef::cabin`). A pod of a mod gets one without any new field. The port has to be on a side
 of this box, and the box must not be turned.
 
-`kjk play --stage hatch:boarding_pod` has a pod beside the landing pad and the waystation in front of
-the port of the pod. The key for docking (`H`) brings the pod to the port.
+A ship and a station have their rooms only in open space (`STAR-SYSTEMS.md`). A pod that docks beside
+the landing pad of the stage `space` therefore keeps its usual camera. To see the view in the game,
+start the game with this command. The pod is then in open space, and the waystation is about 15 km
+away. The key for docking (`H`) brings the pod to a port of the station when it is in front of it.
 
 ```
-kjk play --stage hatch:boarding_pod --headless --cmds "wait 2s; seat pilot; wait 1s; ui keys tap KeyH; wait 6s; screenshot hatch; quit"
+kjk play --stage space --cmds "wait 3s; vehicle boarding_pod; wait 1s; seat pilot; wait 2s; voyage launch"
 ```
 
 Who gets up from a seat in a pod comes out behind the port of the other
