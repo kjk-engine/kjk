@@ -84,6 +84,8 @@ pub mod dismemberment;
 pub mod display;
 #[cfg(dlss)]
 mod dlss_pass;
+#[cfg(feature = "probes")]
+pub mod doorway_probes;
 pub mod doorway_walls;
 pub mod doorways;
 mod dotenv;
