@@ -22,33 +22,35 @@ vehicle that cannot move in the area. A character can get into a vehicle from an
 of its hull. Ground vehicles need ground. A ship flies in space, and also in air when it has a
 handling record for air, as the courier does.
 
+The first column has the names of the keys in the options of the game.
+
 | Key | Ground vehicle | Ship |
 |---|---|---|
 | Mouse | Where the vehicle turns to | Where the ship turns to |
 | Forward, Backward | Throttle and reverse | Throttle and reverse |
-| Left, Right | Turn | Move to the side |
+| Strafe left, Strafe right | Turn | Move to the side |
 | Jump | Jump | Move up |
-| Crouch | Brake | Move down |
+| Crouch (hold) | Brake | Move down |
 | Walk | Boost | Boost |
-| Attack, Alternate Attack | Fire the guns | Fire the guns. On the courier, Attack fires the lasers and Alternate Attack fires a missile. |
+| Attack, Alt attack | Fire the guns | Fire the guns. On the courier, Attack fires the lasers and Alt attack fires a missile. |
 | Aim | Aim a pistol in an open seat | Lock the missiles on the ship that is closest to the crosshair |
-| Lock On | | Pick another target for the missiles |
+| Lock-On | | Pick another target for the missiles |
 | Swap camera shoulder | | Let the missiles fly to the next part of the target. After the last part they fly to the whole ship again. |
-| Stealth | | Switch the flight assist off while the key is held |
-| Holster | Take the pistol out or put it away, in an open seat | Dock, and leave the dock port again |
-| Block | | Put the landing gear out while the key is held, in space |
+| Stealth mode | | Switch the flight assist off while the key is held |
+| Low ready or holster weapon | Take the pistol out or put it away, in an open seat | Dock, and leave the dock port again |
+| Block (Advanced rules) | | Put the landing gear out while the key is held, in space |
 | Kick | Use the special part, such as an afterburner | Use the special part, such as an afterburner |
-| Next Feat | Use the countermeasures | Use the countermeasures, such as chaff against missiles |
+| Next feat attack | Use the countermeasures | Use the countermeasures, such as chaff against missiles |
 | Saber throw/kata/ranged feat | | Use an object in space, such as taking a cargo capsule on board |
 | Use | Leave the seat | Leave the seat |
-| Action bar 1 to 6 | Change to the seat with this number | Change to the seat with this number |
-| Action bar 7 to 10 | Give more power to the engines, the shields, the weapons or the systems | Give more power to the engines, the shields, the weapons or the systems |
-| Form | | Order your squad to attack |
-| Switch Weapons | | Let every ship of your squad choose its own enemy |
-| Left Hand | | Order your squad to follow you |
-| Right Hand | | Order your squad to stay where it is |
-| Power Wheel | | Let the ship fly on by itself to where you look, or end its order |
-| Saber Style | | Let the ship keep one of its sides to the target. Each further press takes the next side. |
+| Action bar slot 1 to 6 | Change to the seat with this number | Change to the seat with this number |
+| Action bar slot 7 to 10 | Give more power to the engines, the shields, the weapons or the systems | Give more power to the engines, the shields, the weapons or the systems |
+| Next Form | | Order your squad to attack |
+| Switch weapons | | Let every ship of your squad choose its own enemy |
+| Left hand | | Order your squad to follow you |
+| Right hand | | Order your squad to stay where it is |
+| Power wheel | | Let the ship fly on by itself to where you look, or end its order |
+| Saber style or pistol grip | | Let the ship keep one of its sides to the target. Each further press takes the next side. |
 | Swap to previous interaction, Swap to next interaction | | Choose where the ship flies to, in a game with travel |
 | Switch party leader | | Set out for the chosen place, in a game with travel |
 | Security, held for one second | | Leave the ship in an escape pod |
@@ -100,8 +102,9 @@ the squad can give these orders.
 can buy another part for a place, or sell the part that is there. A ship is at a workshop while it is
 docked at a station that has one, such as the waystation. A vehicle on the ground is at a workshop
 while it stands beside one. The console command `vehicle workshop` puts a workshop on the ground. It
-reaches the vehicles that are up to 7 m away from its middle. The workshop takes the old part for half of its price, and for less
-when the part is damaged. A part that does not fit is shown with the reason. A place that must have
+reaches the vehicles that are up to 7 m away from its middle. The workshop takes the old part for a
+share of its price, and for less when the part is damaged. The rule `vehicles.workshop.trade_in` sets
+this share. A part that does not fit is shown with the reason. A place that must have
 a part cannot be emptied. Every player in the vehicle can change its parts. For a crafted part the page
 says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
 page says which numbers such a part can change and how far each change can go.
@@ -164,7 +167,7 @@ The courier, the freighter and the frigate have rooms inside. While such a ship 
 everybody on board can leave the
 seat with the use key and walk about in the ship. The windows show space, the star and the other
 ships. A ship that nobody steers comes to a stop. If it should fly on, give it an order before
-you get up, for example with the key "Power Wheel". A journey to another place also goes on
+you get up, for example with the key "Power wheel". A journey to another place also goes on
 without a pilot in the seat. To sit down again, go to a seat and press the use key.
 
 The console command `vehicle courier regular` calls a second courier with an enemy
@@ -184,8 +187,8 @@ fire the turrets yourself. A turret turns to where you look.
 
 The command `vehicle frigate` calls a capital ship in open space. It is 190 m long and
 has three heavy turrets on each side. Its crew fires them. Such a ship turns slowly, so
-its captain gives it orders. With the key "Saber Style" the ship keeps its left side to
-the target and stays as far away as it is now. The target is the ship that your missiles
+its captain orders where it flies. With the key "Saber style or pistol grip" the ship keeps its left
+side to the target and stays as far away as it is now. The target is the ship that your missiles
 are locked on. Without a lock it is the ship that is closest to the direction of your
 nose. The console command `helm left 50 3000` does the same with half of the top speed
 and 3,000 m between the two. `helm course` lets the ship fly on to where you look, and
@@ -208,8 +211,8 @@ The command `vehicle boarding_pod` calls a pod with room for six. It breaks into
 courier, the freighter and the frigate at the places that these ships have for that.
 
 The command `vehicle cargo_capsule` puts a cargo capsule in front of the ship. Fly closer than 40 m
-to it and press the key "Saber throw/kata/ranged feat", which is R. The capsule is then gone. kjk
-itself does not give anything for it, because a mod decides what is in it.
+to it and press the key "Saber throw/kata/ranged feat", which is R. The capsule is then gone. The
+player gets nothing for it from kjk itself, because a mod decides what is in the capsule.
 
 The courier has two escape pods, the freighter four and the frigate six. A pod takes one
 character, and it works only in space. It also works when the ship is out of action. Hold the
@@ -230,12 +233,14 @@ to repair a part.
   the ship's own crew works there while the seat is empty. This member stops when the ship is out
   of action. A character can still repair the engines or the reactor then, and the ship works again.
 - A station with a workshop repairs everything of a docked ship. The waystation is one.
-- A workshop on the ground repairs everything of a vehicle or a ship that stands beside it and that
-  is not faster than 0.5 m/s. It does not work in open space.
+- A workshop on the ground repairs everything of a vehicle or a ship that stands beside it. The
+  vehicle has to stand almost still. The rule `vehicles.workshop.stands_m_s` is the highest speed at
+  which the workshop still works on it. A workshop on the ground does not work in open space.
 
-A crew can repair a part up to 75% of its strength, and it cannot repair the hull. Only a
-workshop can do that. The skill Repair makes a character faster. The chapter "Repairs" of
-[`RULEBOOK.md`](RULEBOOK.md) has the numbers.
+A crew cannot repair a part completely, and it cannot repair the hull. Only a workshop can do that.
+The rule `vehicles.repair.field_most` says how far a crew can repair a part. The skill Repair makes a
+character faster. The sections "Repairs" and "Workshops" of [`RULEBOOK.md`](RULEBOOK.md) have the
+numbers.
 
 ### Joysticks
 
