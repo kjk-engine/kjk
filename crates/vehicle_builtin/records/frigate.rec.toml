@@ -4,8 +4,7 @@ record = "kjk.vehicles:vehicle/frigate"
 # A small warship, 190 m long. Whoever sits on the bridge gives orders to the ship, and it
 # carries them out by itself. Three heavy turrets on each side fire to the left and to the
 # right, so the ship fights with one side to its enemy. The gunners and the engineer are
-# members of the crew without a body. Neither game has a model of such a ship, so it is
-# drawn as the boxes of its hull.
+# members of the crew without a body.
 [fields]
 name = "Frigate"
 mass_kg = 1900000

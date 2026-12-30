@@ -15,6 +15,21 @@ pub fn check(ok: bool, what: String) -> Result<String, String> {
     if ok { Ok(what) } else { Err(what) }
 }
 
+/// An error with those of the `wanted` names that fit nothing. A program that runs checks by
+/// name has to fail with it. Otherwise a wrong name looks like checks that passed, because none
+/// of them ran.
+pub fn all_fit<N: AsRef<str>>(wanted: &[N], fits: impl Fn(&str) -> bool) -> Result<(), String> {
+    let names = wanted.iter().map(AsRef::as_ref);
+    let wrong: Vec<String> = names
+        .filter(|name| !fits(name))
+        .map(|name| format!("{name:?}"))
+        .collect();
+    match wrong.is_empty() {
+        true => Ok(()),
+        false => Err(format!("no check has the name {}", wrong.join(" or "))),
+    }
+}
+
 /// The checks `names`, each failed with the same `why`.
 pub fn failed<const N: usize>(names: [&'static str; N], why: String) -> Checks {
     names.map(|name| (name, Err(why.clone()))).into()

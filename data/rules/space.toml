@@ -36,7 +36,7 @@ name = "Distance to Tell Clients"
 value = 14_000.0
 unit = "m"
 range = [100.0, 100000.0]
-summary = "In a session, the clients of the players get the other cell when two groups are within {space.cells.tell_m} of each other."
+summary = "In a session, the clients of the players get the other cell when two groups of small ships are within {space.cells.tell_m} of each other. This is earlier than the groups come into one cell, which happens at {space.cells.merge_m}. With a big ship the groups come into one cell at {space.cells.big_merge_m}, and the clients get the other cell the same distance earlier."
 source = "ours"
 see = "sim::universe_space"
 

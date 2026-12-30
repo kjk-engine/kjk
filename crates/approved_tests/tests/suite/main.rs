@@ -146,4 +146,5 @@ mod studio_sdk_core;
 mod unlit_room_lightmaps;
 mod vanilla_save_import;
 mod vanilla_save_reader;
+mod vehicle_checks_list;
 mod vehicle_hud_layout;

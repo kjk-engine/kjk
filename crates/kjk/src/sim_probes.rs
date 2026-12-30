@@ -730,7 +730,8 @@ fn speeds() -> sim::probe::Checks {
 const TOOLS: [&str; 1] = ["free landing places"];
 
 /// Runs every group, or with `only` the groups and cases it names
-/// (comma-separated); fails if any check fails.
+/// (comma-separated); fails if any check fails, or if a name is the name
+/// of no group and no case.
 pub fn probes(only: Option<&str>) -> ExitCode {
     // The game's groups, then those of the rendering systems in crates of
     // their own that the program installed (`SystemCrate::probes`).
@@ -752,6 +753,7 @@ pub fn probes(only: Option<&str>) -> ExitCode {
     });
     let mut failed = 0;
     let mut facts = Vec::new();
+    let mut ran = std::collections::BTreeSet::new();
     for (group, run) in groups {
         let whole = picked(group);
         if groups_only && !whole || wanted.is_none() && TOOLS.contains(group) {
@@ -765,7 +767,9 @@ pub fn probes(only: Option<&str>) -> ExitCode {
             continue;
         }
         outln!("{group}:");
+        ran.insert(*group);
         for (name, result) in cases {
+            ran.insert(name);
             let (mark, detail) = match &result {
                 Ok(detail) => ("ok  ", detail),
                 Err(detail) => ("FAIL", detail),
@@ -776,6 +780,10 @@ pub fn probes(only: Option<&str>) -> ExitCode {
                 "group": group, "name": name, "pass": result.is_ok(), "detail": detail,
             }));
         }
+    }
+    if let Err(why) = sim::probe::all_fit(wanted.as_deref().unwrap_or(&[]), |name| ran.contains(name)) {
+        outln!("  FAIL the names in --only: {why}");
+        failed += 1;
     }
     outln!("sim probes: {} checks, {failed} failed", facts.len());
     crate::run_files::write_facts(serde_json::json!({

@@ -396,7 +396,7 @@ value = 500
 type = "u16"
 unit = "‰"
 range = [0, 1000]
-summary = "A part works normally until it has fewer than {vehicles.guns.worn_at} of its points left. A part without points does not work at all."
+summary = "A part works normally until it has fewer than {vehicles.guns.worn_at:pct} of its points left. A part without points does not work at all."
 source = "ours"
 see = "sim::world::craft_guns::vehicle_weapons"
 
@@ -448,7 +448,7 @@ value = 5000
 type = "u32"
 unit = "ms"
 range = [0, 600000]
-summary = "A ship has to stay within the range of a scan for {vehicles.sensors.scan_ms} until the scan is complete."
+summary = "A ship has to stay within the range of a scan for {vehicles.sensors.scan_ms:s} until the scan is complete."
 source = "ours"
 see = "vehicle_api::sensors::PlainSensors"
 
@@ -466,7 +466,7 @@ value = 3000
 type = "u64"
 unit = "ms"
 range = [0, 60000]
-summary = "A ship that the sensors do not see any more stays in their list for {vehicles.sensors.forget_ms}."
+summary = "A ship that the sensors do not see any more stays in their list for {vehicles.sensors.forget_ms:s}."
 source = "ours"
 see = "sim::world::craft_sensors::look_around"
 
@@ -563,8 +563,8 @@ see = "vehicle_api::power::VehicleCatalog::senses"
 title = "Heat"
 summary = """
 Some parts get hot while they work. A part that is as hot as it can get stops and
-has to cool down before it works again. A part has {vehicles.heat.cool_per_s} of
-the heat that it can take less after each second.
+has to cool down before it works again. In each second a part loses
+{vehicles.heat.cool_per_s:pct} of the heat that it can take.
 """
 
 [heat.cool_per_s]
@@ -573,7 +573,7 @@ value = 100
 type = "u32"
 unit = "‰"
 range = [1, 1000]
-summary = "In a second a part gets rid of {vehicles.heat.cool_per_s} of the heat that it can take."
+summary = "In a second a part gets rid of {vehicles.heat.cool_per_s:pct} of the heat that it can take."
 source = "ours"
 see = "vehicle_api::power::VehicleCatalog::run_parts"
 
@@ -583,7 +583,7 @@ value = 500
 type = "u16"
 unit = "‰"
 range = [0, 999]
-summary = "A part that got too hot works again when it has no more than {vehicles.heat.cooled_at} of the heat that it can take."
+summary = "A part that got too hot works again when it has no more than {vehicles.heat.cooled_at:pct} of the heat that it can take."
 source = "ours"
 see = "vehicle_api::power::VehicleCatalog::run_parts"
 
@@ -786,10 +786,10 @@ title = "Repairs"
 summary = """
 A character repairs a damaged part of a ship at the repair spot of the part, while
 the use key is held within {vehicles.repair.reach_m} of the spot. A crew member in an
-engineer's seat repairs the part that is damaged the most and needs no key. Every part
-has 1000‰ of its strength when it is whole. A character gives back
-{vehicles.repair.per_s} in a second, and {vehicles.repair.per_rank} more for each
-point of Repair. In flight a part can be repaired up to {vehicles.repair.field_most}.
+engineer's seat repairs the part that is damaged the most and needs no key. In a second a
+character without the Repair skill restores {vehicles.repair.per_s:pct} of the full strength
+of a part. Each point of Repair adds {vehicles.repair.per_rank:pct}. In flight a part can be
+repaired up to {vehicles.repair.field_most:pct} of its full strength.
 A station with a workshop repairs a docked ship completely, its hull too. A workshop on the
 ground does the same for a vehicle that stands beside it.
 """
@@ -809,7 +809,7 @@ value = 10
 type = "u32"
 unit = "‰"
 range = [0, 1000]
-summary = "A character without the Repair skill gives a part {vehicles.repair.per_s} of its strength back in a second."
+summary = "A character without the Repair skill restores {vehicles.repair.per_s:pct} of the full strength of a part in a second."
 source = "ours"
 see = "sim::world::craft_repairs::speed"
 
@@ -819,7 +819,7 @@ value = 2
 type = "u32"
 unit = "‰"
 range = [0, 1000]
-summary = "Each point of Repair, with the Intelligence modifier, adds {vehicles.repair.per_rank} in a second."
+summary = "Each point of Repair, with the Intelligence modifier, adds {vehicles.repair.per_rank:pct} of the full strength of a part in a second."
 source = "ours"
 see = "sim::world::craft_repairs::speed"
 
@@ -829,7 +829,7 @@ value = 750
 type = "u16"
 unit = "‰"
 range = [1, 1000]
-summary = "A crew can repair a part up to {vehicles.repair.field_most} of its strength. The rest needs a station."
+summary = "A crew can repair a part up to {vehicles.repair.field_most:pct} of its full strength. The rest needs a station."
 source = "ours"
 see = "sim::world::craft_repairs::run"
 
@@ -839,7 +839,7 @@ value = 25
 type = "u32"
 unit = "‰"
 range = [1, 1000]
-summary = "A workshop gives the hull and each part of a vehicle {vehicles.repair.station_per_s} of their strength back in a second."
+summary = "A workshop restores {vehicles.repair.station_per_s:pct} of the full strength of the hull and of each part of a vehicle in a second."
 source = "ours"
 see = "sim::world::craft_repairs::run"
 

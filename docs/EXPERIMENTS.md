@@ -219,7 +219,8 @@ kjk sim probes --only "ship sounds"
   differ in a frame. These may be 1.5 times as many as without a move of the origin, and 0.1% of the
   picture more.
 - It films with MSAA, TAA, FSR, DLSS and ray-traced light. `--look taa` films with only one of them. A
-  kind that the computer does not have is left out, and the command says so.
+  kind that the computer does not have is left out, and the command says so. When no kind is left, the
+  command ends with an error.
 - It needs a graphics card, and DLSS needs one of NVIDIA. The three films take about 1.2 GB on the disk
   and are deleted afterwards.
 - Frame generation is not part of it, because the game makes these frames only in a window. Somebody has

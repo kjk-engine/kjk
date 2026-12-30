@@ -191,6 +191,7 @@ landings = [
 [[records]]
 record = "kjk.space:site/telos_academy"
 [records.fields]
+name = { strref = 83333 }
 module = "262tel"
 transition = "masked"
 least_ms = 8_000
