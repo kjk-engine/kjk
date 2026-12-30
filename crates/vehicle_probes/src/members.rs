@@ -63,6 +63,7 @@ const DOCKS: InternId = InternId::of("faction-ledger:faction/dock_guild");
 /// The files of the sample Faction Ledger with its guilds and its speeder.
 const GUILDS: &str = include_str!("../../../samples/mods/faction-ledger/records/guilds.rec.toml");
 const SPEEDER: &str = include_str!("../../../samples/mods/faction-ledger/records/speeder.rec.toml");
+const SPEEDER_ID: &str = "faction-ledger:vehicle/dock_speeder";
 const RECRUIT: i16 = 0;
 const GUARD: i16 = 1;
 
@@ -141,24 +142,31 @@ fn seats() -> Result<String, String> {
 }
 
 /// The speeder of the sample Faction Ledger. Its passenger is any member of the Dock Guild, and its
-/// pilot has the second rank.
+/// pilot has the second rank. Both sit in animations that come with kjk.
 fn speeder() -> Result<String, String> {
     const ID: &str = "faction-ledger";
     let factions = with_mod(faction_builtin::records()?, ID, &[GUILDS])?;
     let factions = faction_builtin::catalog(&factions);
     let factions = factions.map_err(|problems| record::list_problems(&problems))?;
-    let vehicles = checked(&with_mod(vehicle_builtin::records()?, ID, &[SPEEDER])?)?;
+    let records = with_mod(vehicle_builtin::records()?, ID, &[SPEEDER])?;
+    let animations = record::animations(&records);
+    let animations = animations.map_err(|problems| record::list_problems(&problems))?;
+    let vehicles = checked(&records)?;
     let unknown = vehicles.unknown_factions(|faction, rank| factions.has(faction, rank));
+    let speeder = vehicles.vehicle(InternId::of(SPEEDER_ID));
+    let seats = &speeder.ok_or("there is no speeder")?.seats;
+    let poses = seats.iter().map(|seat| seat.record.pose.as_deref());
+    let without: Vec<_> = poses
+        .filter(|pose| pose.is_none_or(|pose| animations.get(pose).is_none()))
+        .map(|pose| pose.map(str::to_string))
+        .collect();
     let level = level_on(ground(), vehicles)?.with_faction_records(Arc::new(factions));
     let drive = Drive::in_level(level, false)?;
-    let mut drive = drive.parked(
-        "faction-ledger:vehicle/dock_speeder",
-        [0.0, 2.0, 0.9],
-        false,
-    )?;
+    let mut drive = drive.parked(SPEEDER_ID, [0.0, 2.0, 0.9], false)?;
     let who = drive.player;
     let mut notes = Notes::default();
     notes.same("wrong names in the record", unknown.len(), 0);
+    notes.same("poses that kjk does not have", without, Vec::new());
     for (what, rank, seat, wanted) in [
         ("a stranger behind", None, 1, None),
         ("a dock hand in front", Some(0), 0, None),
