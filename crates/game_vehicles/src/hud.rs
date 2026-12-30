@@ -1069,10 +1069,10 @@ fn travel_line(travel: &Travel, now_ms: u64, name: impl Fn(InternId) -> String) 
         }
         (Travel::Descent(descent), site) => {
             let site = site.unwrap_or_else(String::new);
-            match (descent.is_up, descent.until_ms > now_ms) {
+            match (descent.is_up, descent.waits(now_ms)) {
                 (true, _) => format!("Taking off from {site}"),
-                (false, true) => format!("Flying down to {site}"),
-                (false, false) => format!("Waiting for a landing place at {site}"),
+                (false, false) => format!("Flying down to {site}"),
+                (false, true) => format!("Waiting for a landing place at {site}"),
             }
         }
         (Travel::Moored(_), site) => {

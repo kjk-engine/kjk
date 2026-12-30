@@ -136,14 +136,17 @@ impl Cells for StageCells {
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
-        for (site, module) in sites {
-            if !self.areas.has_site(*site) && !server_port::is_port(module) {
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
+        let is_port = |(_, module): &(InternId, String)| server_port::is_port(module);
+        let (ports, areas): (Vec<_>, Vec<_>) = sites.iter().cloned().partition(is_port);
+        for (site, module) in &areas {
+            if !self.areas.has_site(*site) {
                 self.learn(*site, module);
             }
         }
-        self.ports.sites_wanted(sites);
-        self.areas.sites_wanted(sites);
+        let mut missing = self.ports.sites_wanted(&ports);
+        missing.extend(self.areas.sites_wanted(&areas));
+        missing
     }
 
     fn active_budget(&mut self, living: usize, max_active: usize) {

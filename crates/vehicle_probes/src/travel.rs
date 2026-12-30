@@ -242,7 +242,7 @@ pub(crate) struct Trip {
     pilot: SimId,
     /// What happened to the ship, each with the time in seconds.
     pub told: Vec<(f32, TravelStep)>,
-    refused: Vec<Refusal>,
+    pub refused: Vec<Refusal>,
     /// What each player was told.
     pub heard: Vec<(Seat, Notice)>,
     /// Where the second player stands in the ship.

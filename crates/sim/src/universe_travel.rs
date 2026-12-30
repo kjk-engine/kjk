@@ -691,6 +691,7 @@ impl Universe {
             let waits = |on: &Travel| !matches!(on, Travel::Cruise(_));
             waiting.extend(ships.filter(|(_, on)| waits(on)).map(|(id, _)| id));
         }
+        (self.space.waits_told).retain(|ship, _| waiting.contains(ship));
         let own = &mut self.space.journeys;
         own.berths.retain(|ship, _| waiting.contains(ship));
         let used: BTreeSet<u32> = (self.frames().values())
@@ -789,6 +790,15 @@ impl Universe {
         self.travels.push(TravelEvent { ship, what });
     }
 
+    /// Tells the crew of the ship `id`, which waits above an area, why it cannot land. They are told
+    /// each reason once.
+    pub(crate) fn tell_waiting(&mut self, (cell, id): (CellId, SimId), why: Refusal) {
+        if self.space.waits_told.insert(id, why) != Some(why) {
+            let crew: Vec<Seat> = self.crew_of(cell, id).into_iter().collect();
+            self.refuse(&crew, why);
+        }
+    }
+
     /// Tells the players in `seats` why their ship does not go.
     fn refuse(&mut self, seats: &[Seat], why: Refusal) {
         let homes = self.seat_cells();
@@ -840,6 +850,8 @@ impl Universe {
             Refusal::NoWay => refusals::NO_WAY,
             Refusal::NoDrive => refusals::NO_DRIVE,
             Refusal::NotNow => refusals::NOT_NOW,
+            Refusal::NoRoom => refusals::ROOM,
+            Refusal::NoArea => refusals::PLACE,
         })
     }
 
@@ -856,6 +868,9 @@ impl Universe {
         }
         if let Some(Travel::Moored(site)) = ship.travel {
             return self.cast_off((cell, id), &ship, site, order);
+        }
+        if let (TravelOrder::Stop, Some(Travel::Descent(descent))) = (order, ship.travel) {
+            return self.turn_back((cell, id), descent);
         }
         let sky = self.sky(cell).ok_or(Refusal::NotNow)?;
         let goal = match (order, ship.travel) {
@@ -922,6 +937,25 @@ impl Universe {
         self.put_travel(cell, id, None);
         self.space.journeys.berths.remove(&id);
         self.told(id, TravelStep::Stopped(goal));
+    }
+
+    /// A ship that waits above an area flies back into space, because its pilot does not want to
+    /// wait any longer. It comes out like a ship that took off there. The way down has to be over
+    /// before that.
+    fn turn_back(&mut self, (cell, id): (CellId, SimId), descent: Descent) -> Result<(), Refusal> {
+        let now = self.campaign().clock.time_ms;
+        if !descent.waits(now) {
+            return Err(Refusal::NotNow);
+        }
+        // The players on board do not go into the area.
+        self.space.journeys.berths.remove(&id);
+        let up = Descent {
+            is_up: true,
+            until_ms: now,
+            ..descent
+        };
+        self.put_travel(cell, id, Some(Travel::Descent(up)));
+        Ok(())
     }
 
     /// The ship `lead` and those of its squad that travel along to `goal`, by rising number.
@@ -1206,6 +1240,7 @@ impl Universe {
     pub(crate) fn arrived(&mut self, cell: CellId, id: SimId) {
         self.space.journeys.on_way.remove(&cell);
         self.space.journeys.berths.remove(&id);
+        self.space.waits_told.remove(&id);
     }
 
     /// A tick of a fast flight.

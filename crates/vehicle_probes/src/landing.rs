@@ -19,7 +19,9 @@ use sim_core::events::topics;
 use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest};
 use sim_core::systems::{Cadence, Called, Cursor, System, SystemHook, Work};
 use sim_core::universe::CellFrame;
-use sim_core::{CellId, InternId};
+use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId};
+use sim_world::craft::RigidState;
+use sim_world::notice::Notice;
 use sim_world::travel::{Refusal, Travel};
 use vehicle_api::apart;
 
@@ -275,6 +277,113 @@ fn from_the_ground() -> Result<String, String> {
         format!(
             "the ship flew {flew_m:.0} m in the area, came out {high_km:.1} km above Dantooine in the cell {home:?} and landed at {at:.1?} with {speed:.3} m/s. The same after loads: {is_same}. The player inside of it moved by at most {:.2} mm",
             trip.moved * 1_000.0
+        ),
+    )
+}
+
+/// What the players were told about a landing that does not end, each with the seat.
+fn reasons(trip: &Trip) -> Vec<(u8, Refusal)> {
+    let reasons = trip.heard.iter().filter_map(|(seat, notice)| match notice {
+        Notice::CannotTravel(why @ (Refusal::NoRoom | Refusal::NoArea)) => Some((seat.0, *why)),
+        _ => None,
+    });
+    let mut reasons: Vec<(u8, Refusal)> = reasons.collect();
+    reasons.sort_by_key(|(seat, _)| *seat);
+    reasons
+}
+
+/// Both landing places are taken. The crew is told, and its pilot flies back into space. When one
+/// of the places is free again, the ship lands there.
+fn turns_back() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    trip.open_field()?;
+    let level = trip.drive.level.clone();
+    let courier = (level.vehicles().vehicle(id(COURIER))).ok_or("there is no courier")?;
+    let at = CraftPos::from_metres([FREE_AT[0], FREE_AT[1], 3.0]).ok_or("no such place")?;
+    let body = RigidState::at(at, DetQuat::IDENTITY);
+    let craft = (level.vehicles()).new_craft(courier, body, Medium::Air, PartInstanceId::default);
+    let universe = &mut trip.drive.universe;
+    let other = (universe.spawn_craft_in_cell(FIELD, &craft)).ok_or("no number is left")?;
+    let site = id(SITE);
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(15.0, TravelStep::Descending(site))?;
+    // The descent takes 1.5 seconds, and it goes on until then.
+    let early = trip.order(TravelOrder::Stop)?;
+    trip.fly(Command::default(), 6.0)?;
+    let is_down = matches!(trip.travel()?, Some(Travel::Descent(_)));
+    let told = reasons(&trip);
+    // A loaded game goes on in the same way.
+    trip.reload()?;
+    trip.fly(Command::default(), 2.0)?;
+    trip.refused.clear();
+    let late = trip.order(TravelOrder::Stop)?;
+    trip.until_told(3.0, TravelStep::Risen(id(DANTOOINE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    let (high_km, nose_deg) = trip.above_planet()?;
+    let is_free = trip.travel()?.is_none();
+    trip.is_steered()?;
+    // The other ship stands somewhere else now.
+    let away = CraftPos::from_metres([60.0, 0.0, 3.0]).ok_or("no such place")?;
+    let field = trip.drive.universe.cell_mut(FIELD).ok_or("no field")?;
+    field.sim_mut().change_craft(other, |craft| {
+        if let Some(body) = &mut craft.body {
+            body.body.pos = away;
+        }
+    });
+    trip.heard.clear();
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(20.0, TravelStep::Landed(site))?;
+    trip.fly(Command::default(), 1.0)?;
+    let (at, _) = trip.place()?;
+    let again = reasons(&trip);
+    let no_room = Refusal::NoRoom;
+    check(
+        early == Some(Refusal::NotNow)
+            && is_down
+            && told == [(0, no_room), (1, no_room)]
+            && late.is_none()
+            && is_free
+            && (high_km - DANTOOINE_KM / 10.0).abs() < 5.0
+            && nose_deg < 5.0
+            && again.is_empty()
+            && (at[0] - FREE_AT[0]).abs() < 0.5
+            && (at[1] - FREE_AT[1]).abs() < 0.5,
+        format!(
+            "a stop during the descent: {early:?}. The ship still waited 4 s later: {is_down}. The players were told {told:?}. A stop then: {late:?}. The ship came out {high_km:.1} km above Dantooine with its nose {nose_deg:.1} degrees away from the sky. When a place was free it stood at {at:.1?}, and the players were told {again:?}"
+        ),
+    )
+}
+
+/// The host cannot load the area. The crew is told, the host is not asked again, and the pilot
+/// flies back into space.
+fn broken_area() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let site = id(SITE);
+    trip.goes(Goal::Land(site))?;
+    let before = trip.drive.universe.wanted_sites() == [site];
+    let is_known = trip.drive.universe.refuse_module("FIELD");
+    let after = trip.drive.universe.wanted_sites();
+    trip.until_told(15.0, TravelStep::Descending(site))?;
+    trip.fly(Command::default(), 6.0)?;
+    let told = reasons(&trip);
+    let late = trip.order(TravelOrder::Stop)?;
+    trip.until_told(3.0, TravelStep::Risen(id(DANTOOINE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    let is_free = trip.travel()?.is_none();
+    // Nobody waits for another area.
+    let other = trip.drive.universe.refuse_module("cave");
+    let no_area = Refusal::NoArea;
+    check(
+        before
+            && is_known
+            && after.is_empty()
+            && told == [(0, no_area), (1, no_area)]
+            && late.is_none()
+            && is_free
+            && !other,
+        format!(
+            "the host was asked for the area: {before}. It said no, and somebody waited for it: {is_known}. It was asked for {} areas after that. The players were told {told:?}. A stop: {late:?}. The ship was free again: {is_free}. Somebody waited for another area: {other}",
+            after.len()
         ),
     )
 }
@@ -585,6 +694,11 @@ pub fn probes() -> Checks {
             from_the_ground(),
         ),
         ("ships that cannot land", refuses()),
+        ("a ship turns back when there is no place", turns_back()),
+        (
+            "a ship turns back from an area that is broken",
+            broken_area(),
+        ),
         (
             "a landing that is saved, turned round and replayed",
             repeats(),

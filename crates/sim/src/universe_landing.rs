@@ -82,7 +82,8 @@ impl Universe {
     /// The areas that ships fly down to and that no active cell has, by rising number. The
     /// host loads them. A ship waits above an area until its cell is active. The areas behind the
     /// open ports where a player's ship is docked are among them, also when they run, so that the
-    /// host does not store them.
+    /// host does not store them. An area that the host could not load is left out
+    /// ([`Self::refuse_module`]).
     pub fn wanted_sites(&mut self) -> Vec<InternId> {
         let mut wanted = Vec::new();
         for cell in self.active_cell_ids() {
@@ -111,7 +112,32 @@ impl Universe {
         }
         wanted.sort_unstable();
         wanted.dedup();
+        if !self.space.no_areas.is_empty() {
+            wanted.retain(|site| {
+                let area = self.area_of_site(*site);
+                area.is_none_or(|area| !self.has_no_area(&area))
+            });
+        }
         wanted
+    }
+
+    /// The host cannot load the area `module`. The answer is whether a ship wants to land there or
+    /// is at an open port that leads there.
+    pub(crate) fn refuse_site(&mut self, module: &str) -> bool {
+        let is_wanted = self.wanted_sites().into_iter().any(|site| {
+            let area = self.area_of_site(site);
+            area.is_some_and(|area| area.eq_ignore_ascii_case(module))
+        });
+        if is_wanted {
+            self.space.no_areas.insert(module.to_ascii_lowercase());
+        }
+        is_wanted
+    }
+
+    /// Whether the area `module` does not run and the host could not load it.
+    fn has_no_area(&self, module: &str) -> bool {
+        (self.space.no_areas).contains(&module.to_ascii_lowercase())
+            && self.area_of(module).is_none()
     }
 
     /// The area of the site `site`, as the star systems around the ships know it. Only they have
@@ -250,7 +276,8 @@ impl Universe {
     }
 
     /// Puts a ship that comes down on a free landing place of the area. It waits for the
-    /// area, for the clients of its crew and for a place.
+    /// area, for the clients of its crew and for a place. The crew is told when the host cannot
+    /// load the area and when there is no place, because the pilot can stop the landing.
     fn land(
         &mut self,
         (cell, id): (CellId, SimId),
@@ -262,6 +289,9 @@ impl Universe {
             return Vec::new();
         }
         let Some(area) = self.area_of(&site.area) else {
+            if self.has_no_area(&site.area) {
+                self.tell_waiting((cell, id), Refusal::NoArea);
+            }
             return Vec::new();
         };
         if self.known_berth(id) != Some(area) {
@@ -276,9 +306,12 @@ impl Universe {
             let mut places = site.record.landings.iter();
             places.find_map(|place| craft_spawn::landed(world, (id, ship.class), place))
         });
+        let Some(body) = body else {
+            self.tell_waiting((cell, id), Refusal::NoRoom);
+            return Vec::new();
+        };
         let frames = (self.frames().get(&cell)).zip(self.frames().get(&area));
-        let (Some(body), Some((own, there))) = (body, frames.map(|(own, there)| (*own, *there)))
-        else {
+        let Some((own, there)) = frames.map(|(own, there)| (*own, *there)) else {
             return Vec::new();
         };
         // The cell of the ship is moved so that the ship is at its place in the area. So

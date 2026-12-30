@@ -276,7 +276,11 @@ landing place of the area. The crew stays in the ship all the time. The other sh
 squad stay in space, because each ship needs a landing place of its own.
 
 A ship waits above the area until the area is loaded and a landing place is free. So a
-ship that stands on the only landing place keeps others from landing.
+ship that stands on the only landing place keeps others from landing. The players on board read
+that there is no free place. When the area cannot be loaded, they read that. The
+pilot can then stop the landing with the keys for a flight or with `voyage stop` in the console.
+The ship comes out above the planet, on the side of its star, like a ship that took off there. A
+landing cannot be stopped before the ship has arrived above the area.
 
 A ship that stands in such an area can take off from any spot there. It prepares for 4
 seconds and comes out above the planet, on the side of its star.
@@ -1031,7 +1035,12 @@ group `space stage` compares the places of the bodies with a sky that is painted
   the universe, the number of the ship and the time. A replay gets the same ones.
 - `Universe::interrupt_travel` ends the journey of a ship in the next tick, whatever the
   travel rules say. A charge stops, a fast flight ends where the ship is, and a ship in a
-  jump comes out between the stars. A ship that is landing or taking off cannot be stopped.
+  jump comes out between the stars. It does nothing for a ship that is landing or taking off.
+- `Universe::refuse_module` says that the host cannot load an area. A ship can fly down to this
+  area all the same, because the order of a pilot must have the same result in every replay. It
+  waits above the area then, and its crew is told (`Refusal::NoArea`). When the landing places are
+  taken, the crew is told too (`Refusal::NoRoom`). The pilot stops the landing with the order
+  `TravelOrder::Stop`, and the ship then comes out like one that took off.
 - `Universe::last_travels` says what happened to travelling ships in the last tick.
 
 The checks are the groups `travel` and `landing` of `kjk sim probes`.

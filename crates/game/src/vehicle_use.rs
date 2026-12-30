@@ -1042,6 +1042,12 @@ pub(crate) fn take_keys(
     let trips = trips.and_then(|(now, own)| {
         let place = own.place?.now(snapshot.time_ms);
         let level = &swap.level;
+        // A pilot whose ship cannot land can bring it back into space.
+        if let Some(Travel::Descent(descent)) = &now.travel
+            && descent.waits(snapshot.time_ms)
+        {
+            return Some(vec![TravelOrder::Stop]);
+        }
         Some(space_trips::choices(level, &place, now.travel.as_ref()))
     });
     let trips = trips.unwrap_or_else(Vec::new);

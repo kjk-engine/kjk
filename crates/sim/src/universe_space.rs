@@ -29,6 +29,7 @@ use sim_core::{CellId, CellKind, CraftPos, InternId, SimId};
 use sim_world::craft::{
     Attached, CraftBody, CraftMissile, CraftPilot, CraftShots, Helm, Seats, Tow,
 };
+use sim_world::travel::Refusal;
 use sim_world::{Avatar, Away, Id};
 
 use crate::cell_world::CellWorld;
@@ -107,6 +108,13 @@ pub struct SpaceLife {
     /// The players who were told that the port of their ship is shut, each with that ship. They
     /// are still in front of the port. After a save they are told again.
     pub(crate) before_shut: BTreeSet<(SimId, Seat)>,
+    /// What the crew of each ship that waits above an area was told last about why it cannot
+    /// land. After a save they are told again.
+    pub(crate) waits_told: BTreeMap<SimId, Refusal>,
+    /// The areas for ships that the host could not load, in small letters. The host is asked for
+    /// them again after a load, so they are not saved. No order of a player and no journey follows
+    /// from them, because a recording can begin with a saved universe.
+    pub(crate) no_areas: BTreeSet<String>,
     /// The ships that the story of the game has, each under its record
     /// (`crate::universe_story_ships`).
     pub(crate) story_ships: BTreeMap<InternId, StoryShip>,
@@ -311,6 +319,8 @@ impl SpaceLife {
             // The next tick finds out what is at the ports.
             at_ports: BTreeMap::new(),
             before_shut: BTreeSet::new(),
+            waits_told: BTreeMap::new(),
+            no_areas: BTreeSet::new(),
             sought: BTreeSet::new(),
         })
     }
