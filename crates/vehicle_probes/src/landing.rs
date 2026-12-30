@@ -13,13 +13,13 @@ use sim::{
     Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, SimWorld, StepReason,
     TickInput, TravelStep, Universe, UniverseRecording, WorldConfig,
 };
-use sim_core::campaign::{Owner, Request};
+use sim_core::campaign::{Owner, Request, SessionRules};
 use sim_core::cold_cx::ColdCx;
 use sim_core::events::topics;
 use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest};
 use sim_core::systems::{Cadence, Called, Cursor, System, SystemHook, Work};
 use sim_core::universe::CellFrame;
-use sim_core::{CellId, InternId};
+use sim_core::{CellId, InternId, SimId};
 use sim_world::travel::{Refusal, Travel};
 use vehicle_api::apart;
 
@@ -377,15 +377,31 @@ fn repeats() -> Result<String, String> {
     )
 }
 
-/// The mod of [`pilot_answers`]. It asks once for the agreement that the check wants.
+/// A mod that asks once for the agreement that the check wants, in a project with these rules.
 #[derive(Clone, Default)]
-struct Duels(Arc<Mutex<Option<Agreement>>>);
+pub(crate) struct Duels {
+    wanted: Arc<Mutex<Option<Agreement>>>,
+    pub session: SessionRules,
+}
+
+impl Duels {
+    /// The mod asks for a duel between these two in its next tick.
+    pub(crate) fn ask(&self, sides: [SimId; 2]) {
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = Some(Agreement {
+            number: 1,
+            kind: AgreementKind::Duel,
+            sides: sides.map(Owner::Holder),
+            ends: Ends::default(),
+        });
+    }
+}
 
 const DUELS: &str = "probe.duels";
 
 impl SystemHook for Duels {
     fn run(&self, _: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
-        let wanted = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        let wanted = wanted.take();
         let start = |own| cx.request(Request::Faction(FactionRequest::Start(own)));
         Called {
             fuel: 1_000,
@@ -396,7 +412,10 @@ impl SystemHook for Duels {
 
 impl ModHooks for Duels {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks::default();
+        let mut hooks = Hooks {
+            session: self.session,
+            ..Hooks::default()
+        };
         hooks.mod_ids.insert(0, DUELS.to_string());
         hooks.systems.push(System {
             mod_index: 0,
@@ -427,13 +446,7 @@ fn pilot_answers() -> Result<String, String> {
     let cabin = trip.drive.universe.cell_mut(ABOARD).ok_or("no inside")?;
     let guest = cabin.snapshot().body(GUEST).ok_or("no second player")?.id;
     trip.drive.universe.keep_mod_events(true);
-    let sides = [trip.ship, guest].map(Owner::Holder);
-    *duels.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Agreement {
-        number: 1,
-        kind: AgreementKind::Duel,
-        sides,
-        ends: Ends::default(),
-    });
+    duels.ask([trip.ship, guest]);
     trip.fly(Command::default(), 0.1)?;
     let mut input = TickInput::default();
     input.insert(PILOT, Command::default());
