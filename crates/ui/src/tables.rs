@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The most rows of one table that are kept, and the most that a view module fills. The rows that are farthest from the last ones that
-/// came go first.
-const MOST_KEPT_ROWS: usize = 4_096;
+/// The most rows of one table that are kept, and the most that a view module fills. The rows that
+/// are farthest from the last ones that came go first.
+pub const MOST_KEPT_ROWS: usize = 4_096;
 
 /// Every table, by its mod and its name.
 #[derive(Debug, Clone, Default, PartialEq)]

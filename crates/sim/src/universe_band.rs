@@ -229,14 +229,13 @@ impl<'a> Band<'a> {
             .all(|step| has_room(&self.place.level, doors, add(at, *step)))
     }
 
-    /// Whether one of the two is hostile to the other. In an area without a
-    /// module, that is so for the party and the first hostile faction.
+    /// Whether one of the two is hostile to the other. In an area that does not
+    /// know the factions, that is so for the party and the first hostile faction.
     fn are_enemies(&self, one: Side, other: Side) -> bool {
-        let Some(module) = self.place.level.module() else {
+        let Some(standing) = self.place.level.standing(&self.place.reputation) else {
             let both = [one, other].map(party_faction);
             return both.contains(&factions::PLAYER) && both.contains(&factions::HOSTILE_1);
         };
-        let standing = module.repute.with(&self.place.reputation);
         [(one, other), (other, one)]
             .iter()
             .any(|(from, to)| relation(Some(standing), *from, *to) == Relation::Hostile)

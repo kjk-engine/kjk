@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use asset_odyssey::model::{MeshIr, ModelIr};
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
 use bevy::math::{Affine3A, Quat, Vec2, Vec3};
+use bevy::prelude::Component;
 use vehicle_api::records::{RoomBox, ShapeAxis, ShapeKind};
 use vehicle_api::{Inside, Piece, PlacedShape};
 
@@ -39,6 +40,9 @@ const GLASS: [f32; 3] = [0.55, 0.7, 0.8];
 const GLASS_HIDES: f32 = 0.08;
 /// The name of the model with the shutters of all windows.
 pub const SHUTTERS: &str = "ship_inside_shutters";
+/// The root of a model with the name [`SHUTTERS`]. The shutters are open while it is hidden.
+#[derive(Component)]
+pub struct Shutters;
 /// The colour of the shutters.
 const SHUTTER: [f32; 3] = [0.3, 0.32, 0.36];
 /// A shutter goes this far around the glass on each side, in metres.

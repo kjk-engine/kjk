@@ -7,8 +7,8 @@ use mod_abi::screens::{
     IMPORT_BUS_SET_CELL_ICON, IMPORT_BUS_SET_CELL_NUM, IMPORT_BUS_SET_CELL_TEXT,
     IMPORT_BUS_SET_ROW_KEY, IMPORT_BUS_SET_TABLE_LEN, IMPORT_CLOSE_SCREEN, IMPORT_OPEN_SCREEN,
     IMPORT_READ_OPEN_SCREEN, IMPORT_READ_TABLE, MOST_CELL_BYTES, MOST_CELLS, MOST_ICON_BYTES,
-    MOST_NAME_BYTES, MOST_SCREEN_NAME_BYTES, MOST_TABLE_ROWS, MOST_TABLE_WRITES, SCREENS_MODULE,
-    TableState, VIEW_INVALID, is_name, screen_parts,
+    MOST_NAME_BYTES, MOST_SCREEN_NAME_BYTES, MOST_TABLE_WRITES, MOST_VIEW_TABLE_ROWS,
+    SCREENS_MODULE, TableState, VIEW_INVALID, is_name, screen_parts,
 };
 use mod_abi::view::{FUEL_BATCH_BASE, FUEL_SINGLE_OP};
 use wasmparser::ValType::{self, F32, I32, I64};
@@ -109,9 +109,10 @@ fn write(
     Ok(0)
 }
 
-/// The number of a row that a table can have.
+/// The number of a row that a table of a view module can have.
 fn row_of(row: i32) -> Option<u32> {
-    u32::try_from(row).ok().filter(|row| *row < MOST_TABLE_ROWS)
+    let row = u32::try_from(row).ok();
+    row.filter(|row| *row < MOST_VIEW_TABLE_ROWS)
 }
 
 fn cell(row: i32, column: i32, cell: Option<ViewCell>) -> Option<TableWrite> {
@@ -184,7 +185,7 @@ pub(super) fn register(linker: &mut Linker<ViewStoreData>) -> wasmtime::Result<(
         |mut caller: C<'_>, table: i32, len: i32, rows: i32| {
             write(&mut caller, (table, len), |_| {
                 let rows = u32::try_from(rows).ok();
-                rows.filter(|rows| *rows <= MOST_TABLE_ROWS)
+                rows.filter(|rows| *rows <= MOST_VIEW_TABLE_ROWS)
                     .map(TableWrite::Len)
             })
         },

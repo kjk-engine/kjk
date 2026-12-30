@@ -36,6 +36,7 @@ pub fn part_rules(book: &RuleBook) -> PartRules {
     let effects = &book.vehicles.effects;
     PartRules {
         worn_at: book.vehicles.guns.worn_at,
+        worn_jump: book.vehicles.guns.worn_jump,
         gain: [
             power.engine_gain,
             power.shield_gain,

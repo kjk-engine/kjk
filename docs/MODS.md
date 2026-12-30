@@ -283,7 +283,8 @@ vehicle and the seat together with the action
 seat").
 
 `kjk mod check` warns when a key belongs to a channel of the mod that no seat has.
-It also warns when a seat has a channel of the mod to which no key belongs.
+It also warns when a seat has a channel of the mod to which no key belongs. It looks
+at the seats of vehicles and of mounts.
 
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.

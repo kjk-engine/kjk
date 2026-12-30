@@ -1065,6 +1065,46 @@ fn crew_in_the_room() -> Result<String, String> {
     )
 }
 
+/// A fast courier has just come into another cell, so only the later one of the two snapshots has
+/// it. The room is where the ship is at each moment between the two, and somebody in the room
+/// still finds the ship around it.
+fn room_of_a_fast_ship() -> Result<String, String> {
+    const SPEED: f32 = 600.0;
+    const BETWEEN_MS: u64 = 16;
+    let mut drive = Drive::flying()?;
+    let (player, ship, class) = (drive.player(), drive.vehicle(), drive.body()?.class);
+    let level = drive.level().inside_of(class);
+    let level = level.ok_or("the ship has no room")?;
+    let mut later = drive.snapshot()?;
+    later.time_ms += BETWEEN_MS;
+    let at = later.crafts.binary_search_by_key(&ship, |(id, _)| *id);
+    let at = at.map_err(|_| "the ship is gone")?;
+    let body = later.crafts[at].1.body.as_mut();
+    let body = &mut body.ok_or("the ship has no body")?.body;
+    body.vel = [SPEED, 0.0, 0.0];
+    let end_m = body.pos.metres();
+    let mut earlier = later.clone();
+    earlier.crafts.remove(at);
+    earlier.time_ms -= BETWEEN_MS;
+    let [earlier, later] = [earlier, later].map(Arc::new);
+    let is_found = |alpha: f32| {
+        let left_m = f64::from(SPEED * (1.0 - alpha)) * BETWEEN_MS as f64 / 1_000.0;
+        let to_room = [left_m - end_m[0], -end_m[1], -end_m[2]];
+        let mut own = view_from_room(Arc::clone(&later), Arc::clone(&earlier), ship)?;
+        own.others[0].way = RigidXform::by_mm(to_room.map(|m| (m * 1_000.0).round() as i64));
+        own.others[0].shown =
+            sim::Presented::between(Arc::clone(&earlier), Arc::clone(&later), alpha);
+        Some(crate::ship_inside::guests(&own, &level) == [player])
+    };
+    let found = [0.0, 0.5, 1.0].map(is_found);
+    check(
+        found == [Some(true); 3],
+        format!(
+            "at {SPEED} m/s the ship was found at the beginning, in the middle and at the end between two snapshots: {found:?}"
+        ),
+    )
+}
+
 /// A companion in the seat beside the pilot, as somebody in the room of the ship sees them. The
 /// room knows from which record the companion was made. Neither the target key nor the pointer of a
 /// mod can choose the companion.
@@ -1268,6 +1308,10 @@ pub fn probes() -> Checks {
         (
             "the room of a ship shows who sits in the seats",
             crew_in_the_room(),
+        ),
+        (
+            "the room of a fast ship finds the ship in a new cell",
+            room_of_a_fast_ship(),
         ),
         (
             "nobody in the room can choose a companion in a seat",

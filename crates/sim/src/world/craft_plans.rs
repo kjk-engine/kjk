@@ -161,16 +161,18 @@ pub(super) fn work(
         let answers = calls.each(of, (&rows, MOST_PLANS_OF_CALL), |hook, rows, cx| {
             let mut plans = vec![Plan::AS_TOLD; rows.len()];
             hook.on_plans(rows, &mut plans, cx)?;
+            // One wrong plan makes the whole call fail, as with the other functions for pilots.
+            for (row, plan) in rows.iter().zip(&plans) {
+                if let Some(why) = wrong(plan) {
+                    return Err(format!("the plan for the vehicle {} {why}", row.craft));
+                }
+            }
             Ok(plans)
         });
         for (rows, answer) in answers {
             let answer = answer.unwrap_or_else(|| vec![Plan::AS_TOLD; rows.len()]);
-            for (row, plan) in rows.iter().zip(answer) {
-                if let Some(why) = wrong(&plan) {
-                    calls.fault(of, format!("the plan for the vehicle {} {why}", row.craft));
-                }
-                plans.push((SimId(row.craft), plan));
-            }
+            let crafts = rows.iter().map(|row| SimId(row.craft));
+            plans.extend(crafts.zip(answer));
         }
     }
     // Each planner answers in the order of the crafts, but the planners of several mods follow

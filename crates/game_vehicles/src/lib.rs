@@ -38,13 +38,17 @@ mod trails;
 #[cfg(feature = "probes")]
 pub use hud::probes as hint_probes;
 #[cfg(feature = "probes")]
+pub use looks::probes as look_probes;
+#[cfg(feature = "probes")]
 pub use pieces::probes as piece_probes;
 #[cfg(feature = "probes")]
 pub use riders::probes as rider_probes;
 #[cfg(feature = "probes")]
 pub use trails::probes as trail_probes;
 
+use bevy::camera::CameraUpdateSystems;
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 use kjk_game::exterior_sun::{SunShines, SunlitRooms};
 use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;
@@ -107,8 +111,18 @@ impl Plugin for VehicleHudPlugin {
         teardown::add(app, teardown::Step::Fights, hud::uninstall);
         app.add_systems(
             Update,
-            (hud::screen, hud::enter, hud::dock, hud::marks, hud::speed)
-                .run_if(resource_exists::<PresentedSnapshot>),
+            (hud::enter, hud::dock, hud::speed).run_if(resource_exists::<PresentedSnapshot>),
+        )
+        .add_systems(
+            PostUpdate,
+            // The camera and the ships now have their places in the picture of this frame. The
+            // marks are put over them, and the layout of the screen comes after that.
+            (hud::marks, hud::screen)
+                .chain()
+                .run_if(resource_exists::<PresentedSnapshot>)
+                .after(TransformSystems::Propagate)
+                .after(CameraUpdateSystems)
+                .before(UiSystems::Prepare),
         )
         .add_systems(
             Update,

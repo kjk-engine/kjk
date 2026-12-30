@@ -179,6 +179,10 @@ fn refuses() -> Result<String, String> {
             "kind = \"operator\"\nremote_m = 20.0\nopen = true",
             "seats.own.open",
         ),
+        (
+            "kind = \"operator\"\nremote_m = 20.0\n[fields.inside.rooms.hall]\nfrom = [-2.0, -2.0, -1.0]\nto = [2.0, 2.0, 1.5]",
+            "seats.own.remote_m",
+        ),
     ] {
         let text = format!(
             "schema = 1\nrecord = \"probe.far:vehicle/toy\"\n[fields]\nname = \"Toy\"\nmass_kg = 5\n[fields.seats.own]\nat = [0.0, 0.0, 0.0]\n{line}\n"

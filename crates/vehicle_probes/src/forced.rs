@@ -6,6 +6,7 @@ use std::sync::Arc;
 use collision::BoxWorld;
 use sim::action::Action;
 use sim::combat::Relation;
+use sim::hooks::ModHooks;
 use sim::math::atan2_deg;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
@@ -29,7 +30,10 @@ use crate::{
     soles, vehicles,
 };
 
-const POD: &str = "kjk.vehicles:vehicle/boarding_pod";
+mod consent;
+mod same_seat;
+
+pub(crate) const POD: &str = "kjk.vehicles:vehicle/boarding_pod";
 
 /// The two players in the pod.
 pub(crate) const RAIDER: Seat = Seat(0);
@@ -75,8 +79,14 @@ impl Raid {
 
     /// The second player of the ship stands at `mate`.
     pub fn with_mate(mate: [f32; 2]) -> Result<Self, String> {
+        Self::with_mods(mate, None)
+    }
+
+    /// The same with the hooks of mods.
+    fn with_mods(mate: [f32; 2], mods: Option<Arc<dyn ModHooks>>) -> Result<Self, String> {
         let catalog = Arc::new(vehicles()?);
         let void = level_of("void", BoxWorld::new(), &catalog).with_module(empty_module()?);
+        let void = void.with_mods(mods);
         let mut drive = Drive::with_seats(void, true, 4)?;
         let ship = put_as(
             &mut drive,
@@ -761,11 +771,14 @@ fn captive() -> Result<String, String> {
 }
 
 pub fn probes() -> Checks {
-    vec![
+    let mut all: Checks = vec![
         ("boarders break into a ship and leave again", boards()),
         ("a frigate pulls a ship to its port", pulls()),
         ("what a tractor beam does not take", refuses()),
         ("a player in a ship that is held", captive()),
         ("a raid that is saved, turned round and replayed", repeats()),
-    ]
+    ];
+    all.extend(same_seat::probes());
+    all.extend(consent::probes());
+    all
 }

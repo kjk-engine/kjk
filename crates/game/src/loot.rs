@@ -975,6 +975,10 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         Notice::PortShut => {
             "This port is shut. It opens only while the story of the game is at this station.".into()
         }
+        Notice::PortLocked => "This port is shut, so nobody can get through it.".into(),
+        Notice::StaysAboard => {
+            "Nobody can leave the ship while it is landing or taking off.".into()
+        }
         Notice::NoWorkshop => {
             "The parts of a vehicle can only be changed at a workshop. It has to be docked at a station with a workshop, or stand beside a workshop on the ground."
                 .into()
@@ -1149,5 +1153,11 @@ fn cannot_travel(why: sim::travel::Refusal) -> &'static str {
         Refusal::NoWay => "No way leads there from here.",
         Refusal::NoDrive => "The ship has no hyperdrive that works.",
         Refusal::NotNow => "The ship cannot leave now.",
+        Refusal::NoRoom => {
+            "The ship cannot land, because the area has no free place for it. It waits for one. The pilot can stop the landing."
+        }
+        Refusal::NoArea => {
+            "The ship cannot land, because the area cannot be loaded. The pilot has to stop the landing."
+        }
     }
 }

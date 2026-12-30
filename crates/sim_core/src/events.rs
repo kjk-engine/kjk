@@ -97,9 +97,10 @@ pub mod topics {
 
     /// The fame or the infamy of somebody with a faction changed. The first actor is the
     /// character when the reputation belongs to one. The payload has `owner` (`character`,
-    /// `group` or `world`), the number of a group as `group`, the id of the faction as `faction`,
-    /// the new numbers as `fame` and `infamy`, the old ones as `old_fame` and `old_infamy`, and
-    /// as `reason` the mod that asked for it or `time`.
+    /// `group`, `faction` or `world`), the number of a group as `group`, the id of a faction that
+    /// is the owner as `owner_faction`, the id of the faction that thinks so of the owner as
+    /// `faction`, the new numbers as `fame` and `infamy`, the old ones as `old_fame` and
+    /// `old_infamy`, and as `reason` the mod that asked for it or `time`.
     pub const FACTION_REPUTATION: &str = "faction.reputation.changed";
     /// The first actor has another rank in a faction. The payload has `faction`, `rank`,
     /// `old_rank` and as `reason` the mod that asked for it.
@@ -145,8 +146,9 @@ pub mod topics {
     /// and `reason`.
     pub const DISGUISE_CHANGED: &str = "faction.disguise.changed";
     /// A faction looks for somebody, or no longer does. The first actor is the character when it
-    /// is one. The payload has `owner` and `group` as `faction.reputation.changed`, `faction`,
-    /// `wanted` (`true` or `false`), `bounty` and `reason`.
+    /// is one. The payload has `owner`, `group` and `owner_faction` as
+    /// `faction.reputation.changed`, `faction`, `wanted` (`true` or `false`), `bounty` and
+    /// `reason`.
     pub const WANTED_CHANGED: &str = "relation.wanted.changed";
     /// The first actor is in another group of players. The payload has `group`, `old_group` and
     /// `reason`.

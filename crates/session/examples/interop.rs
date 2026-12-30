@@ -6,7 +6,8 @@
 //! `cargo run --release -p session --features probes --example interop -- FOLDER`
 //!
 //! With the name of a group after the folder, such as `screens`, only that group runs. The group
-//! `fuel` measures times, so it runs only when it is named (experiment E11).
+//! `fuel` measures times, so it runs only when it is named (experiment E11). A name that no group
+//! has is an error.
 //!
 //! What the checks say is equal on every system. With `KJK_INTEROP_DIGESTS` it is also written
 //! into that file, so that the workflow `wasm-determinism` can compare the systems.
@@ -59,6 +60,11 @@ fn main() -> ExitCode {
         ("fuel", &|| session::interop_probes::fuel_goal(&modules)),
     ];
     let only = std::env::args().nth(2);
+    let is_group = |name: &str| groups.iter().any(|(group, _)| *group == name);
+    if let Err(why) = sim::probe::all_fit(only.as_slice(), is_group) {
+        eprintln!("{why}");
+        return ExitCode::FAILURE;
+    }
     let is_wanted = |name: &str| match only.as_deref() {
         Some(only) => only == name,
         None => name != "fuel",

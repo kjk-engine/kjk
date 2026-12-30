@@ -20,6 +20,7 @@ use sim_world::craft::Seats;
 use vehicle_api::Access;
 
 use super::craft_facts::CellPlace;
+use super::craft_seats::Insides;
 use super::mod_campaign::{Reader, SCRIPTS, cell_of, is_cell, tell};
 use super::scene::{Held, HeldExt as _};
 use super::scripts::Scripts;
@@ -44,7 +45,7 @@ pub(crate) struct Worked {
 }
 
 /// The crafts that hit somebody in this tick, each with the craft that it hit. It is empty
-/// between two ticks.
+/// between two ticks, because [`finish`] takes the whole list at the end of every tick.
 #[derive(Resource, Default)]
 pub(crate) struct CraftAttacks(pub Vec<(SimId, SimId)>);
 
@@ -169,7 +170,7 @@ fn present(world: &World) -> Vec<Present> {
 }
 
 /// Whether the area has to do anything with factions.
-pub(crate) fn has_work(world: &World) -> bool {
+fn has_work(world: &World) -> bool {
     let state = &world.resource::<Scripts>().state;
     !state.mods.factions.is_blank()
         || state.reputation.allegiances.is_some()
@@ -242,10 +243,9 @@ fn table_of(world: &World) -> &Repute {
     level.repute().unwrap_or(&NONE)
 }
 
-/// The attacks of this tick, each with the attacker and the victim. A project without a rule about
-/// them has none.
-fn attacks(world: &mut World) -> Vec<(SimId, SimId)> {
-    let by_craft = std::mem::take(&mut world.resource_mut::<CraftAttacks>().0);
+/// The attacks of this tick, each with the attacker and the victim. `by_craft` are those of the
+/// crafts. A project without a rule about attacks has none.
+fn attacks(world: &World, by_craft: Vec<(SimId, SimId)>) -> Vec<(SimId, SimId)> {
     let session = world.resource::<Hooks>().session;
     if session.attack_mark_ms.is_none() && session.helpers != HelperRule::Joins {
         return Vec::new();
@@ -452,9 +452,16 @@ fn broken(world: &World) -> Vec<(u64, &'static str, Option<bool>)> {
     broken
 }
 
-/// The work of an area at the end of its tick, after the requests of the mods.
+/// The work of an area at the end of its tick, after the requests of the mods. It is called in
+/// every tick, also when there is nothing to do.
 pub(crate) fn finish(world: &mut World) {
-    let mut attacks = attacks(world);
+    // An attack counts only in its own tick. So the list is emptied before anything else, also
+    // in an area that does nothing with it.
+    let by_craft = std::mem::take(&mut world.resource_mut::<CraftAttacks>().0);
+    if !has_work(world) {
+        return;
+    }
+    let mut attacks = attacks(world, by_craft);
     let mut asks = joiners(world, &attacks);
     // Whoever joined a side by an attack is an enemy by that.
     let joined: Vec<SimId> = asks.iter().filter_map(FactionRequest::who).collect();
@@ -503,8 +510,8 @@ fn players(world: &World) -> Vec<(Seat, SimId)> {
 }
 
 /// The players' characters who decide for a side of an agreement. For a craft these are the
-/// players aboard, and for a group all of its players. Whoever joins a faction agrees to its
-/// wars, so nobody decides for a faction.
+/// players in its seats and those who walk about inside of it, and for a group all of its players.
+/// Whoever joins a faction agrees to its wars, so nobody decides for a faction.
 fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
     let world = reader.worlds[0];
     let players = players(world).into_iter().map(|(_, who)| who);
@@ -512,7 +519,9 @@ fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
         Owner::Holder(who) => {
             let crew = reader.crew(who);
             players
-                .filter(|own| *own == who || crew.contains(own))
+                .filter(|own| {
+                    *own == who || crew.contains(own) || walks_in(world, *own) == Some(who)
+                })
                 .map(|who| who.0)
                 .collect()
         }
@@ -525,6 +534,13 @@ fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
         }
         Owner::Character(_) | Owner::Faction(_) | Owner::World => BTreeSet::new(),
     }
+}
+
+/// The craft that the player's character `who` walks about in. The character can be in another cell.
+fn walks_in(world: &World, who: SimId) -> Option<SimId> {
+    let view = world.get_resource::<sim_world::UniversePartyView>()?;
+    let cell = view.entities.get(&who)?.cell;
+    world.get_resource::<Insides>()?.around(cell)
 }
 
 /// The players' characters who have to accept an agreement before it starts. Nobody has to when
@@ -619,16 +635,29 @@ pub(super) fn give_up(world: &mut World, seat: Seat) {
     }
 }
 
-/// The facts of an event about `owner`: its kind, and the number of a group.
-fn owner_facts(owner: Owner) -> (Option<u32>, [(&'static str, String); 2]) {
-    let (who, kind, group) = match owner {
-        Owner::Holder(who) => (Some(who.0), "character", String::new()),
-        Owner::Character(who) => (who.entity().map(|who| who.0), "character", String::new()),
-        Owner::Group(group) => (None, "group", group.to_string()),
-        Owner::Faction(faction) => (None, "faction", faction.0.to_string()),
-        Owner::World => (None, "world", String::new()),
+/// The character that `owner` is, when it is one.
+fn owner_actor(owner: Owner) -> Option<u32> {
+    match owner {
+        Owner::Holder(who) => Some(who.0),
+        Owner::Character(who) => who.entity().map(|who| who.0),
+        Owner::Group(_) | Owner::Faction(_) | Owner::World => None,
+    }
+}
+
+/// The facts of an event about `owner`: its kind, and the number of a group or the id of a
+/// faction.
+fn owner_facts(world: &World, owner: Owner) -> [(&'static str, String); 3] {
+    let (kind, group, faction) = match owner {
+        Owner::Holder(_) | Owner::Character(_) => ("character", String::new(), String::new()),
+        Owner::Group(group) => ("group", group.to_string(), String::new()),
+        Owner::Faction(faction) => ("faction", String::new(), name_of(world, faction)),
+        Owner::World => ("world", String::new(), String::new()),
     };
-    (who, [("owner", kind.to_string()), ("group", group)])
+    [
+        ("owner", kind.to_string()),
+        ("group", group),
+        ("owner_faction", faction),
+    ]
 }
 
 /// Tells the mods of a change.
@@ -658,10 +687,11 @@ fn set_reputation(
     if was == to {
         return;
     }
-    let (who, [kind, group]) = owner_facts(owner);
+    let [kind, group, own_faction] = owner_facts(world, owner);
     let facts = [
         kind,
         group,
+        own_faction,
         ("faction", name_of(world, faction)),
         ("fame", to.fame.to_string()),
         ("infamy", to.infamy.to_string()),
@@ -669,7 +699,8 @@ fn set_reputation(
         ("old_infamy", was.infamy.to_string()),
         ("reason", reason.to_string()),
     ];
-    say(world, topics::FACTION_REPUTATION, [who, None], &facts);
+    let actors = [owner_actor(owner), None];
+    say(world, topics::FACTION_REPUTATION, actors, &facts);
 }
 
 /// A faction as events write it when it is a side.
@@ -702,7 +733,7 @@ fn agreement_facts(world: &World, own: &Running, reason: &str) -> Vec<(&'static 
 
 fn say_agreement(world: &mut World, topic: &'static str, own: &Running, reason: &str) {
     let facts = agreement_facts(world, own, reason);
-    let actors = own.agreement.sides.map(|side| owner_facts(side).0);
+    let actors = own.agreement.sides.map(owner_actor);
     say(world, topic, actors, &facts);
 }
 
@@ -732,7 +763,7 @@ fn end(world: &mut World, order: u64, reason: &str, loser: Option<bool>) {
     };
     let mut facts = agreement_facts(world, &own, reason);
     facts.extend(loser.map(|is_second| ("loser", side_word(is_second).to_string())));
-    let actors = own.agreement.sides.map(|side| owner_facts(side).0);
+    let actors = own.agreement.sides.map(owner_actor);
     say(world, topics::AGREEMENT_ENDED, actors, &facts);
 }
 
@@ -1014,16 +1045,18 @@ pub(super) fn change(
                 None => wanted.remove(&(of, faction)),
             };
             if was != bounty {
-                let (who, [kind, group]) = owner_facts(of);
+                let [kind, group, own_faction] = owner_facts(world, of);
                 let facts = [
                     kind,
                     group,
+                    own_faction,
                     ("faction", name_of(world, faction)),
                     ("bounty", bounty.unwrap_or(0).to_string()),
                     ("wanted", bounty.is_some().to_string()),
                     ("reason", mod_id.to_string()),
                 ];
-                say(world, topics::WANTED_CHANGED, [who, None], &facts);
+                let actors = [owner_actor(of), None];
+                say(world, topics::WANTED_CHANGED, actors, &facts);
             }
         }
         FactionRequest::Group { who, group } => {

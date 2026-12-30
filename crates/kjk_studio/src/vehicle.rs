@@ -20,7 +20,7 @@ use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use kjk_game::scene::FlyControls;
 use record_types::{Shape, Value as Json};
 use session::mod_plugins::Plugins;
-use studio_core::records::{ContentMod, Entry, inside};
+use studio_core::records::{ContentMod, Entry, KINDS, inside};
 
 use crate::engine::engine;
 use crate::theme;
@@ -29,24 +29,6 @@ use plans::{Drag, Item, Placed, Plan, Shown, Sight, What};
 use wires::Wires;
 
 const VEHICLE: &str = "vehicle";
-/// The kinds of records in the list, in this order.
-const KINDS: [(&str, &str); 15] = [
-    (VEHICLE, "Vehicles"),
-    ("loadout", "Sets of parts"),
-    ("part", "Parts"),
-    ("object", "Objects in space"),
-    ("handling", "Handling"),
-    ("shot", "Shots"),
-    ("damage_type", "Damage"),
-    ("guidance", "Guidance of missiles"),
-    ("pilot", "Pilots"),
-    ("gunner", "Gunners"),
-    ("formation", "Formations"),
-    ("encounter", "Ship fights"),
-    ("duel", "Fights that nobody sees"),
-    ("path", "Paths"),
-    ("furniture", "Furniture of ships"),
-];
 /// The lists of a vehicle's record that are in the plans, each with the heading of its
 /// items and the name of one of them.
 const LISTS: [(&str, &str, &str); 6] = [
@@ -116,9 +98,7 @@ impl Workshop {
             Ok(models) => (models, None),
             Err(why) => (own.vehicles, Some(why)),
         };
-        let records = engine().registry::<record::ContentRecords>().cloned();
-        let records = records.unwrap_or_else(record::ContentRecords::default);
-        let held = ContentMod::open(folder, &others, (records, models))?;
+        let held = ContentMod::open_in(engine(), folder, &others, models)?;
         let wires = Wires::start(held.game(), mods);
         let entries = held.entries();
         let first = entries.iter().find(|entry| entry.kind == VEHICLE);

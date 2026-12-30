@@ -785,8 +785,14 @@ impl Stage {
             None => (place, None),
         };
         let installer = Arc::new(
-            Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
-                .with_combat_modes(combat_modes.clone()),
+            Installer::open_with_profile(
+                discovery,
+                space_game(discovery, profile),
+                anims,
+                true,
+                profile,
+            )?
+            .with_combat_modes(combat_modes.clone()),
         );
         let level = server_ports::on(&installer, planet)?;
         let galaxy_ms = match hour {

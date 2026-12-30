@@ -19,6 +19,7 @@ use record::{
 use record_types::{CatalogError, FieldError, FieldShape, Shape, Value as Json, join};
 use sim_core::{InternId, Medium, PartInstanceId};
 use sim_world::craft::RigidState;
+use sim_world::engine::Engine;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 use vehicle_api::records::{
     DAMAGE_TYPE, DUEL, ENCOUNTER, FORMATION, FURNITURE, GUIDANCE, GUNNER, HANDLING, LOADOUT, PART,
@@ -26,6 +27,27 @@ use vehicle_api::records::{
 };
 use vehicle_api::{PartRules, VehicleCatalog, VehicleModels};
 use vfs::Game;
+
+/// The kinds of records that kjk Studio's vehicle editor lists, in this order, with the heading of
+/// each kind.
+pub const KINDS: [(&str, &str); 16] = [
+    (VEHICLE, "Vehicles"),
+    ("loadout", "Sets of parts"),
+    ("part", "Parts"),
+    ("object", "Objects in space"),
+    ("handling", "Handling"),
+    ("mount", "Creatures to ride"),
+    ("shot", "Shots"),
+    ("damage_type", "Damage"),
+    ("guidance", "Guidance of missiles"),
+    ("pilot", "Pilots"),
+    ("gunner", "Gunners"),
+    ("formation", "Formations"),
+    ("encounter", "Ship fights"),
+    ("duel", "Fights that nobody sees"),
+    ("path", "Paths"),
+    ("furniture", "Furniture of ships"),
+];
 
 /// A mod folder with its records of new content.
 pub struct ContentMod {
@@ -551,6 +573,19 @@ fn record_of(doc: &mut DocumentMut, nth: usize) -> Option<&mut Table> {
 }
 
 impl ContentMod {
+    /// Reads the mod in `folder` like [`Self::open`]. Its records can use everything that the
+    /// crates of `engine` bring to the game that the mod is for, such as the Ebon Hawk.
+    pub fn open_in(
+        engine: &Engine,
+        folder: &Path,
+        others: &[PathBuf],
+        models: VehicleModels,
+    ) -> Result<Self, String> {
+        let game = ModSource::open(folder)?.manifest()?.game;
+        let base = content_catalog::records_of(engine, game)?;
+        Self::open(folder, others, (base, models))
+    }
+
     /// Reads the mod in `folder`. Its records can use those of the program, which are in
     /// `base`, and those of the mods in `others`, and change them. `models` are the ways to
     /// drive and to fly that they can name.

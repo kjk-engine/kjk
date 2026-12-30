@@ -1,118 +1,53 @@
 //! `kjk mod audit`: every event of a recorded game, as a list or as JSON
 //! (docs/modding-sdk/event-log.md).
 
-use std::collections::BTreeMap;
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use audit_log::LogArgs;
 use kjk_game::profile::LoadedProfile;
 use sim::event_log::{LogEntry, LogFilter};
 use sim::{Recording, UniverseRecording};
 
 use crate::levels::Installers;
 
-/// Which part of the log somebody wants, and how.
+/// The recordings, and which part of their log somebody wants.
 #[derive(Debug, Clone, clap::Args)]
 pub struct AuditArgs {
-    /// One or more recordings (`.kjkr`), in the order in which they were made.
+    /// One or more recordings (`.kjkf` or `.kjkr`), in the order in which they were made.
     #[arg(required = true)]
     files: Vec<PathBuf>,
-    /// Only events with this topic, such as `character.died`. `faction.*` means every topic that
-    /// begins with `faction.`. The option can stand more than once.
-    #[arg(long = "topic")]
-    topics: Vec<String>,
-    /// Only events about this character, ship or object. It is a tag, the name of a vehicle
-    /// record, `player 1` for the first player, or the number behind the `#` in the list.
-    #[arg(long)]
-    actor: Option<String>,
-    /// Only events from this mod, by its ID. `engine` means the game itself.
-    #[arg(long = "from")]
-    sender: Option<String>,
-    /// Only events from this tick on. The game has 125 ticks in a second.
-    #[arg(long, default_value_t = 0)]
-    from_tick: u64,
-    /// Only events up to this tick.
-    #[arg(long, default_value_t = u64::MAX, hide_default_value = true)]
-    to_tick: u64,
-    /// Print how many events of each topic there are, and not the events.
-    #[arg(long)]
-    count: bool,
-    /// Write each event as one line of JSON.
-    #[arg(long)]
-    json: bool,
-    /// Write the log into this file, and not to the screen.
-    #[arg(long, value_name = "FILE")]
-    out: Option<PathBuf>,
+    #[command(flatten)]
+    log: LogArgs,
 }
 
-/// What the command counts while it writes.
+/// How much of the game was replayed.
 #[derive(Default)]
-struct Counted {
-    topics: BTreeMap<String, u64>,
+struct Played {
     ticks: u64,
-    play_ms: u64,
+    ms: u64,
 }
 
 /// Writes the log, and answers with one sentence about it.
 pub fn run(args: &AuditArgs, profile: Option<&Arc<LoadedProfile>>) -> Result<String, String> {
-    let filter = LogFilter {
-        topics: args.topics.clone(),
-        actor: args.actor.clone(),
-        sender: args.sender.clone(),
-        ticks: args.from_tick..=args.to_tick,
-    };
-    let mut out: Box<dyn Write> = match &args.out {
-        Some(path) => {
-            let file = std::fs::File::create(path).map_err(|why| named(path, &why))?;
-            Box::new(BufWriter::new(file))
-        }
-        None => Box::new(BufWriter::new(std::io::stdout().lock())),
-    };
-    let mut counted = Counted::default();
-    let mut failed = None;
-    let mut each = |topics: &mut BTreeMap<String, u64>, entry: LogEntry| {
-        *topics.entry(entry.topic.clone()).or_insert(0) += 1;
-        if args.count || failed.is_some() {
-            return;
-        }
-        let written = match args.json {
-            true => writeln!(out, "{}", entry.json()),
-            false => writeln!(out, "{entry}"),
-        };
-        failed = written.err();
-    };
+    let filter = args.log.filter();
+    let mut log = args.log.writer()?;
+    let mut played = Played::default();
     let mut replayed = Ok(());
     for file in &args.files {
-        replayed = replay(file, profile, &filter, &mut counted, &mut each);
+        let each = &mut |entry: LogEntry| log.take(&entry);
+        replayed = replay(file, profile, &filter, &mut played, each);
         if replayed.is_err() {
             break;
         }
     }
-    if args.count {
-        for (topic, count) in &counted.topics {
-            let written = match args.json {
-                true => writeln!(out, r#"{{"topic":"{topic}","count":{count}}}"#),
-                false => writeln!(out, "{count:>8}  {topic}"),
-            };
-            failed = failed.or(written.err());
-        }
-    }
-    failed = failed.or(out.flush().err());
-    if let Some(why) = failed {
-        // Somebody who reads only the first lines closes the pipe.
-        if why.kind() != std::io::ErrorKind::BrokenPipe {
-            return Err(format!("The log could not be written: {why}"));
-        }
-    }
+    let events = log.end()?;
     replayed?;
-    let events: u64 = counted.topics.values().sum();
     Ok(format!(
-        "{events} events of {} topics in {}.{:03} seconds of play ({} ticks).",
-        counted.topics.len(),
-        counted.play_ms / 1_000,
-        counted.play_ms % 1_000,
-        counted.ticks,
+        "{events} in {}.{:03} seconds of play ({} ticks).",
+        played.ms / 1_000,
+        played.ms % 1_000,
+        played.ticks,
     ))
 }
 
@@ -120,13 +55,13 @@ fn named(path: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}", path.display())
 }
 
-/// Replays one recording, and gives its events to `each`.
+/// Replays one recording, and calls `each` with its events.
 fn replay(
     file: &Path,
     profile: Option<&Arc<LoadedProfile>>,
     filter: &LogFilter,
-    counted: &mut Counted,
-    each: &mut dyn FnMut(&mut BTreeMap<String, u64>, LogEntry),
+    played: &mut Played,
+    each: &mut dyn FnMut(LogEntry),
 ) -> Result<(), String> {
     let bytes = std::fs::read(file).map_err(|why| named(file, &why))?;
     let recording =
@@ -154,19 +89,19 @@ fn replay(
         },
         &rules,
         filter,
-        &mut |entry| each(&mut counted.topics, entry),
+        each,
     );
-    let played = |upto: u64| {
+    let ticks_to = |upto: u64| {
         let ticks = recording.ticks.len() as u64;
         upto.saturating_sub(recording.start.tick).min(ticks)
     };
-    let ticks = played(match &end {
+    let ticks = ticks_to(match &end {
         Ok(last) => last.tick,
         Err(broken) => broken.tick,
     });
     let ran = &recording.ticks[..ticks as usize];
-    counted.ticks += ticks;
-    counted.play_ms += ran.iter().map(|tick| u64::from(tick.msec)).sum::<u64>();
+    played.ticks += ticks;
+    played.ms += ran.iter().map(|tick| u64::from(tick.msec)).sum::<u64>();
     end.map(|_| ()).map_err(|broken| {
         let reason = broken
             .reason

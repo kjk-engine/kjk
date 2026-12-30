@@ -1351,16 +1351,22 @@ impl Traffic {
     }
 
     /// The ship with the place `nth` in a fleet is gone for good, and its part of the cargo
-    /// too. When it was the last one, another group comes later, if the record says so.
-    pub fn lose(&mut self, skies: Skies<'_>, id: UniverseId, nth: usize) -> Option<TrafficEvent> {
-        self.lose_at(skies, id, nth, self.now_ms)
+    /// too. The others keep all of the cargo that is left when the ship threw its part away
+    /// (`has_dropped`). When it was the last one, another group comes later, if the record says so.
+    pub fn lose(
+        &mut self,
+        skies: Skies<'_>,
+        id: UniverseId,
+        (nth, has_dropped): (usize, bool),
+    ) -> Option<TrafficEvent> {
+        self.lose_at(skies, id, (nth, has_dropped), self.now_ms)
     }
 
     fn lose_at(
         &mut self,
         skies: Skies<'_>,
         id: UniverseId,
-        nth: usize,
+        (nth, has_dropped): (usize, bool),
         at_ms: u64,
     ) -> Option<TrafficEvent> {
         let count = self.fleets.get(&id).map(|fleet| fleet.ships.len());
@@ -1368,10 +1374,12 @@ impl Traffic {
         let mut fleet = self.take(id)?;
         let count = count as u32;
         fleet.ships.remove(nth);
-        fleet.cargo = fleet
-            .cargo
-            .map(|(good, units)| (good, units - units.div_ceil(count)))
-            .filter(|(_, units)| *units > 0);
+        if !has_dropped {
+            fleet.cargo = fleet
+                .cargo
+                .map(|(good, units)| (good, units - units.div_ceil(count)))
+                .filter(|(_, units)| *units > 0);
+        }
         let left = fleet.ships.len() as u8;
         if left == 0 {
             let def = skies.catalog.traffic_of(fleet.of);

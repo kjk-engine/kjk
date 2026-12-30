@@ -507,6 +507,14 @@ impl VehicleUse {
 
 #[cfg(feature = "probes")]
 impl VehicleUse {
+    /// The seat that the character `who` has in `snapshot`, for the checks of the screen.
+    pub fn of(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Self {
+        Self {
+            seated: seated(snapshot, catalog, who),
+            ..Self::default()
+        }
+    }
+
     /// The seat of a pilot, for the checks of the devices.
     pub(crate) fn piloting() -> Self {
         Self {
@@ -1042,6 +1050,12 @@ pub(crate) fn take_keys(
     let trips = trips.and_then(|(now, own)| {
         let place = own.place?.now(snapshot.time_ms);
         let level = &swap.level;
+        // A pilot whose ship cannot land can bring it back into space.
+        if let Some(Travel::Descent(descent)) = &now.travel
+            && descent.waits(snapshot.time_ms)
+        {
+            return Some(vec![TravelOrder::Stop]);
+        }
         Some(space_trips::choices(level, &place, now.travel.as_ref()))
     });
     let trips = trips.unwrap_or_else(Vec::new);
@@ -1801,7 +1815,7 @@ impl Chase {
         };
         let ahead = (to - from).try_normalize().unwrap_or(Vec3::X);
         let angles = [
-            (-ahead.z).asin().to_degrees(),
+            (-ahead.z).clamp(-1.0, 1.0).asin().to_degrees(),
             ahead.y.atan2(ahead.x).to_degrees(),
             0.0,
         ];
