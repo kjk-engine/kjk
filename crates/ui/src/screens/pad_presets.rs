@@ -5795,7 +5795,7 @@ const JUST_SAVED: &str = "\nsaved";
 /// The setting set once the first edit's note (`CUSTOM_NOTE`) was shown.
 pub const CUSTOM_TOLD: &str = "menu.custom_bindings_told";
 /// The note the first edit of the controller's bindings leaves, once.
-pub const CUSTOM_NOTE: &str = "Your changes are now Custom bindings, in use and kept. Save them as a new preset to keep them when you pick another.";
+pub const CUSTOM_NOTE: &str = "Your changes are now Custom bindings, in use and kept. You can pick another preset and come back to them.";
 /// How long `CUSTOM_NOTE` stays with nothing pressed, and how long it
 /// stays whatever is pressed: long enough to read. The hints give it
 /// their room meanwhile.
