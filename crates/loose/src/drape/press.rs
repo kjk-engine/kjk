@@ -11,6 +11,7 @@ use wide::f32x4;
 use super::Drape;
 use super::cut::{LIMBS, NONE};
 use super::fine::{BESIDE, Placed};
+use super::gown::keeps_out;
 use super::limb::smooth;
 use super::pattern::{MIDDLE, Pattern, line, walk};
 use super::skin::{Field, Found, Patch, dot, on_line};
@@ -585,6 +586,7 @@ impl Drape {
         let fours: Vec<Rods> = rods.chunks(4).map(Rods::of).collect();
         // The points that a rod may take down, with the plane of the body below each of them.
         let mut low: Vec<(usize, Vec4, f32)> = Vec::new();
+        let laps = self.laps(pattern);
         for (s, &(start, end)) in cut.leads.iter().enumerate() {
             let guide = usize::from(cut.samples[s].guide);
             if start == end || !cut.skirt[guide] {
@@ -688,7 +690,7 @@ impl Drape {
                 // places with another one.
                 let into = |over: f32, layer: f32| over.max(0.0).powi(2) / (over.max(0.0) + layer);
                 // The body holds the cloth up.
-                let most = into(far - rest.room - below_it, FLAT);
+                let most = into(far - keeps_out(rest.room, laps[guide]) - below_it, FLAT);
                 if most <= 0.0 {
                     continue;
                 }

@@ -3,7 +3,9 @@
 //! The solver knows the body as a smooth surface through about 1200 points. Next to a
 //! bent elbow, hip or knee, and on an upper arm that turns around itself, the skin and the
 //! garments bulge out over this surface by up to 12 mm. They would show through the cloth
-//! there. So the surface is raised until it covers them in a few other poses too.
+//! there. So the surface is raised until it covers them in a few other poses too. The belly
+//! bulges out in the same way when the thighs come up to the chest, and a skirt can ask for a
+//! pose that covers this.
 
 use glam::{Affine3A, Quat, Vec3A};
 
@@ -22,6 +24,9 @@ struct Pose {
     /// point down.
     aside: f32,
     ahead: f32,
+    /// How far each bone of the back between the hips and the shoulders bends to the front, in
+    /// radians.
+    curl: f32,
 }
 
 const POSES: [Pose; 3] = [
@@ -30,20 +35,33 @@ const POSES: [Pose; 3] = [
         twist: 1.0,
         aside: 0.2,
         ahead: 0.0,
+        curl: 0.0,
     },
     Pose {
         bend: 0.9,
         twist: -1.0,
         aside: 0.2,
         ahead: 1.0,
+        curl: 0.0,
     },
     Pose {
         bend: 1.7,
         twist: 0.0,
         aside: 1.2,
         ahead: -0.2,
+        curl: 0.0,
     },
 ];
+
+/// The thighs at the chest, with a round back, as in a flip. Only the trunk is raised for it, and
+/// only for a skirt that asks for `Guide::lap`.
+const LAP: Pose = Pose {
+    bend: 2.1,
+    twist: 0.0,
+    aside: 1.2,
+    ahead: -0.2,
+    curl: 0.35,
+};
 
 /// The surface is raised by at most this much, in metres. What lies higher over it belongs
 /// to a fold that no smooth surface can follow.
@@ -121,6 +139,7 @@ impl Bones<'_> {
                 turns.push((&joints[1], twist, line[1]));
             }
         }
+        let back = self.back();
         let mut world: Vec<Affine3A> = Vec::with_capacity(self.nodes.len());
         for (k, &(parent, _)) in self.nodes.iter().enumerate() {
             // The turn of a joint, also when a helper bone stands for the joint in the line.
@@ -140,17 +159,48 @@ impl Bones<'_> {
                 .get(usize::from(from))
                 .copied()
                 .unwrap_or(Affine3A::IDENTITY);
-            world.push(match turn_at(at) {
-                None => above,
-                Some(&(_, turn, middle)) => {
-                    let turn = Affine3A::from_quat(Quat::IDENTITY.slerp(turn, share));
-                    let back = middle - turn.transform_vector3a(middle);
-                    above * Affine3A::from_translation(back.into()) * turn
-                }
+            let limb =
+                turn_at(at).map(|&(_, turn, middle)| (Quat::IDENTITY.slerp(turn, share), middle));
+            let own = limb.or_else(|| {
+                let (_, middle) = back.iter().find(|(node, _)| *node == k)?;
+                Some((Quat::from_rotation_x(-pose.curl), *middle))
             });
+            world.push(own.map_or(above, |(turn, middle)| {
+                let turn = Affine3A::from_quat(turn);
+                let back = middle - turn.transform_vector3a(middle);
+                above * Affine3A::from_translation(back.into()) * turn
+            }));
         }
         (self.bones.iter())
             .map(|(node, _)| world[usize::from(*node)])
+            .collect()
+    }
+
+    /// The bones of the back between the hips and the shoulders, with their places at rest.
+    fn back(&self) -> Vec<(usize, Vec3A)> {
+        // The way from the first bone of a limb to the root of the skeleton.
+        let up = |limb: usize| -> Vec<usize> {
+            let Some(&(bone, _)) = self.axes[limb].first().and_then(|joints| joints.first()) else {
+                return Vec::new();
+            };
+            let first = usize::from(self.bones[usize::from(bone)].0);
+            std::iter::successors(Some(first), |&k| {
+                let parent = usize::from(self.nodes[k].0);
+                (parent < k).then_some(parent)
+            })
+            .skip(1)
+            .collect()
+        };
+        let [left, right, leg] = [0, 1, 2].map(up);
+        (left.iter())
+            .filter(|k| right.contains(k) && !leg.contains(k))
+            .filter_map(|&k| {
+                let (_, bind) = self
+                    .bones
+                    .iter()
+                    .find(|(node, _)| usize::from(*node) == k)?;
+                Some((k, bind.inverse().translation))
+            })
             .collect()
     }
 
@@ -170,21 +220,24 @@ impl Bones<'_> {
     }
 
     /// Raises the surface `field` until it covers the points of the body in all poses. The
-    /// answer tells how much each of its points was raised.
+    /// answer tells how much each of its points was raised. `lap` tells whether `LAP` is one of
+    /// them.
     pub(super) fn cover(
         &self,
         skin: &Skin,
         dress: &Dress,
         (field, field_load): (&mut Field, &Loads),
+        lap: bool,
     ) -> Vec<f32> {
         let (loads, known) = self.loads([&dress.skin, &dress.worn]);
         let points = || dress.skin.points.iter().chain(&dress.worn.points);
         let mut raised = vec![0.0f32; field.place.len()];
-        for pose in &POSES {
+        for pose in POSES.iter().chain(lap.then_some(&LAP)) {
             let bones = self.posed(pose);
             // Each point with the point of the surface below it.
             let mut all: Vec<(Vec3A, usize)> = (points().zip(&skin.home).enumerate())
                 .filter(|&(i, (_, &home))| home != NONE && known[i])
+                .filter(|(_, (_, home))| pose.curl == 0.0 || skin.limb[usize::from(**home)] == 0)
                 .map(|(i, (p, &home))| {
                     let p = loads.matrix(i, &bones).transform_point3a(Vec3A::from(*p));
                     (p, usize::from(home))

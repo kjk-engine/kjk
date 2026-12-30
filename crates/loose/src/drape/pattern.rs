@@ -52,7 +52,11 @@ const FAR: f32 = 0.03;
 
 /// Cloth that rests on the body may lie this deep below the parts of its surface that were
 /// raised for bent arms and legs, in metres.
-const RAISED: f32 = 0.004;
+pub(super) const RAISED: f32 = 0.004;
+
+/// Cloth that rests on the body keeps at least this distance from the rest of its surface, in
+/// metres.
+pub(super) const RESTS: f32 = 0.001;
 
 /// How far a point of a sleeve may slide up along the arm, as a share of its
 /// distance from the held edge. When both hands go up, the sleeve bares a part of
@@ -268,6 +272,8 @@ pub struct Pattern {
     pub(super) stiff: Vec<Option<f32>>,
     /// For each guide, the rules that its garment asks for.
     pub(super) rules: Vec<Rules>,
+    /// For each guide, whether it asks for `Guide::lap`.
+    pub(super) laps: Vec<bool>,
     /// The ways to the neighbours in `Cut::ring` at rest, and the normals.
     pub(super) ring: Vec<Vec3A>,
     pub(super) guide_normal: Vec<Vec3A>,
@@ -396,7 +402,15 @@ impl Pattern {
             axes: &axes,
             slot: &slot,
         };
-        let skin_up = bent.cover(&cut.skin, dress, (&mut skin, &skin_load));
+        let laps: Vec<bool> = (dress.guides.iter())
+            .map(|guide| guide.lap && guide.hangs == Hangs::Skirt)
+            .collect();
+        let skin_up = bent.cover(
+            &cut.skin,
+            dress,
+            (&mut skin, &skin_load),
+            laps.contains(&true),
+        );
         let mut out = Pattern {
             axes,
             cores: Vec::new(),
@@ -439,6 +453,7 @@ impl Pattern {
             struts: Vec::new(),
             stiff: Vec::new(),
             rules: vec![Rules::default(); cut.hangs.len()],
+            laps,
             fours: Vec::new(),
             closed: Vec::new(),
             flats: Vec::new(),
@@ -1023,7 +1038,7 @@ impl Pattern {
                     rests |= 1 << limb;
                     // Cloth that starts inside the body comes out. But it may stay below a
                     // surface that was raised for another pose.
-                    room[limb] = full.min(far.max((0.001 - self.skin_up[k]).max(-RAISED)));
+                    room[limb] = full.min(far.max((RESTS - self.skin_up[k]).max(-RAISED)));
                 }
             }
             // An arm presses the cloth on top of this one too.
