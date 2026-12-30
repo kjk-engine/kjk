@@ -498,6 +498,10 @@ const GROUPS: &[Group] = &[
     ("real mods", crate::real_mods_probes::probes),
     ("sith bleed", crate::sith_bleed_probes::probes),
     ("space stage", crate::net_host_space_probes::probes),
+    (
+        "areas of the space stage",
+        crate::net_host_space_probes::areas,
+    ),
     ("areas of a server", crate::server_areas_probes::probes),
     ("mod check", crate::mod_check_probes::probes),
     ("event log", ::sim_probes::event_log_probes::probes),

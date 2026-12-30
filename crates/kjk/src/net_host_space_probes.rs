@@ -748,10 +748,6 @@ pub fn probes() -> Checks {
             view_mods(),
         ),
         ("getting out of a ship beside the pad", gets_out()),
-        (
-            "an area behind a port for somebody who stands in the ship",
-            area_for_who_stands(),
-        ),
         ("a player alone flies to another planet", planet),
         ("a player alone lands in an area of a game", courtyard),
     ];
@@ -769,4 +765,12 @@ pub fn probes() -> Checks {
         Err(why) => checks.push(("the records of the sky", Err(why))),
     }
     checks
+}
+
+/// The probe group `areas of the space stage`.
+pub fn areas() -> Checks {
+    vec![(
+        "an area behind a port for somebody who stands in the ship",
+        area_for_who_stands(),
+    )]
 }
