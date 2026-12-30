@@ -478,9 +478,3 @@ impl HandlingModel for Wheeled {
 pub fn wheel_up(craft: &CraftBody, nth: usize) -> f32 {
     (craft.model.get(nth)).map_or(0.0, |byte| f32::from(*byte as i8) / 127.0)
 }
-
-/// The travel of the wheels in the numbers of a handling record of this model, in
-/// metres.
-pub fn wheel_travel(numbers: &[f32]) -> f32 {
-    numbers.get(key::TRAVEL).copied().unwrap_or(0.0)
-}
