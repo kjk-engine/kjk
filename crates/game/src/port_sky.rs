@@ -31,6 +31,7 @@ use crate::shadows::SUN_RADIUS;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_sky::{Sky, smooth, turned};
 use crate::space_view;
+use crate::teardown::SessionResources;
 
 #[cfg(feature = "probes")]
 pub mod probes;
@@ -258,7 +259,7 @@ pub struct PortSkyPlugin;
 
 impl Plugin for PortSkyPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Painter>().add_systems(
+        app.init_session_resource::<Painter>().add_systems(
             Update,
             renew
                 .after(crate::charts::follow)

@@ -1544,6 +1544,23 @@ impl ModManifest {
         let has_code = self.wasm.is_some() || self.scripts.is_some();
         has_code && !is_multi_cell_allowed(&self.id, Some(&self.streaming))
     }
+
+    /// The hook functions of the module that are never called, because `mod.toml` does not say
+    /// what they are for. The mod loads all the same. `kjk mod check` warns its author.
+    pub fn unused_hooks(&self) -> Vec<&'static str> {
+        let hooks = self.wasm.iter().flat_map(|wasm| &wasm.hooks);
+        hooks
+            .filter_map(|(hook, _)| match hook.as_str() {
+                mod_abi::wasm::EXPORT_ON_EVENT if self.events.is_empty() => Some(
+                    "mod.toml lists the hook function `kjk_on_event`, but `[events.subscribe]` names no event for it",
+                ),
+                mod_abi::wasm::EXPORT_SERVICE_CALL if self.provides.is_empty() => Some(
+                    "mod.toml lists the hook function `kjk_service_call`, but `[[provides]]` names no interface for it",
+                ),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 /// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
@@ -2081,13 +2098,7 @@ impl ModManifest {
             }
             _ => {}
         }
-        check_events(
-            &events,
-            scripts.is_some(),
-            wasm.as_ref(),
-            &components,
-            &provides,
-        )?;
+        check_events(&events, scripts.is_some(), wasm.as_ref(), &components)?;
 
         let names: Vec<&str> = components.iter().map(|own| own.id.as_str()).collect();
         let campaign =
@@ -2607,30 +2618,18 @@ fn events_section(item: &Item) -> Result<Vec<EventSpec>, String> {
     Ok(out)
 }
 
-/// Checks `[events.subscribe]` and the hooks of a module that need another section.
+/// Checks `[events.subscribe]`.
 fn check_events(
     events: &[EventSpec],
     has_script: bool,
     wasm: Option<&WasmSection>,
     components: &[ModComponentSpec],
-    provides: &[ProvidedInterface],
 ) -> Result<(), String> {
-    let has_hook =
-        |name: &str| wasm.is_some_and(|wasm| wasm.hooks.iter().any(|(hook, _)| hook == name));
-    let hears = has_hook(mod_abi::wasm::EXPORT_ON_EVENT);
+    let mut hooks = wasm.iter().flat_map(|wasm| &wasm.hooks);
+    let hears = hooks.any(|(hook, _)| hook == mod_abi::wasm::EXPORT_ON_EVENT);
     if !events.is_empty() && !has_script && !hears {
         return Err(
             "mod.toml has `[events.subscribe]`, but the mod has neither a `[scripts]` section nor the hook function `kjk_on_event` in `[wasm.hooks]`".to_string(),
-        );
-    }
-    if hears && events.is_empty() {
-        return Err(
-            "mod.toml lists the hook function `kjk_on_event`, but `[events.subscribe]` names no event for it".to_string(),
-        );
-    }
-    if has_hook(mod_abi::wasm::EXPORT_SERVICE_CALL) && provides.is_empty() {
-        return Err(
-            "mod.toml lists the hook function `kjk_service_call`, but `[[provides]]` names no interface for it".to_string(),
         );
     }
     for spec in events {

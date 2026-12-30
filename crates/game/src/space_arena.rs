@@ -11,6 +11,8 @@
 //!
 //! The stage is beside a station of a star system in the records, and its sky
 //! shows that system (`space_sky`). A mod that changes the system changes the sky.
+//! In a project with a galaxy of its own the stage is beside a station of that galaxy
+//! ([`station_in`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -66,8 +68,11 @@ const STATION: [f64; 3] = [420.0, -430.0, 60.0];
 /// is that high over the pad.
 const LEAN_DEG: f32 = 28.0;
 
-/// The station that the stage is beside.
+/// The station that the stage is beside in the galaxy of kjk.
 const BESIDE: &str = "kjk.space:station/halvane_waystation";
+
+/// The vehicle that is the station beside the pad.
+const WAYSTATION: &str = "kjk.vehicles:vehicle/waystation";
 
 /// The stage as an area of the station, and whose record that is.
 pub const SITE: &str = "kjk.stage:site/space";
@@ -145,7 +150,7 @@ pub fn crafts() -> Vec<LevelCraft> {
     };
     vec![
         craft("kjk.vehicles:vehicle/courier", COURIER, 0.0),
-        craft("kjk.vehicles:vehicle/waystation", STATION, 135.0),
+        craft(WAYSTATION, STATION, 135.0),
     ]
 }
 
@@ -244,15 +249,76 @@ pub fn fleet(ships: usize) -> Vec<LevelCraft> {
         .collect()
 }
 
-/// The station that the stage is beside.
+/// The station that the stage is beside in the galaxy of kjk.
 pub fn beside() -> InternId {
     InternId::of(BESIDE)
 }
 
-/// The records that make the stage an area of the station, with its landing places.
-pub fn site() -> String {
+/// The station in `stars` that the stage is beside, with the id of its record.
+///
+/// It is the one in the galaxy of kjk when that is there. A project can have a galaxy that
+/// replaces all others. The stage is then beside the waystation whose star system is closest to
+/// the place `[0, 0, 0]` of the galaxy. So a project chooses the station where its players begin
+/// by putting the star system there. Without a waystation it is the closest other station. Without
+/// any station there is none.
+pub fn station_in(stars: &UniverseCatalog) -> Option<&str> {
+    if stars.place(beside()).is_some() {
+        return Some(BESIDE);
+    }
+    let stations = stars.places().filter_map(|place| {
+        let station = stars.station(place.id)?;
+        let far = (stars.system(place.system)?.record.galaxy_km)
+            .map(|km| i128::from(km) * i128::from(km))
+            .iter()
+            .sum::<i128>();
+        let is_other = station.record.vehicle.as_deref() != Some(WAYSTATION);
+        Some(((is_other, far), station.name.as_str()))
+    });
+    stations.min().map(|(_, name)| name)
+}
+
+/// The station whose area the stage is in `stars`.
+pub fn beside_in(stars: &UniverseCatalog) -> InternId {
+    let site = stars.site(InternId::of(SITE)).map(|site| site.of);
+    site.or_else(|| station_in(stars).map(InternId::of))
+        .unwrap_or_else(beside)
+}
+
+/// The stage as an area of a station.
+pub struct Home {
+    station: String,
+    records: String,
+}
+
+impl Home {
+    /// The stage beside its station in `stars`.
+    pub fn in_stars(stars: &UniverseCatalog) -> Self {
+        let station = station_in(stars).unwrap_or(BESIDE).to_string();
+        // The station keeps the areas that it has already.
+        let known = stars.station(InternId::of(&station));
+        let areas = known.map_or(&[][..], |station| &station.record.sites);
+        let records = site(&station, areas);
+        Self { station, records }
+    }
+
+    /// The stage beside the ports of the planets.
+    pub fn area(&self) -> server_port::Area<'_> {
+        server_port::Area {
+            planet: &self.station,
+            owner: OWNER,
+            records: &self.records,
+        }
+    }
+}
+
+/// The records that make the stage an area of `station` beside its `others`, with the landing
+/// places of the stage.
+fn site(station: &str, others: &[String]) -> String {
+    let sites: Vec<&str> = std::iter::once(SITE)
+        .chain(others.iter().map(String::as_str))
+        .collect();
     let mut text = format!(
-        "schema = 1\n\n[[records]]\nrecord = {BESIDE:?}\n[records.fields]\nsites = [{SITE:?}]\n\n[[records]]\nrecord = {SITE:?}\n[records.fields]\nmodule = {NAME:?}\nlandings = [\n"
+        "schema = 1\n\n[[records]]\nrecord = {station:?}\n[records.fields]\nsites = {sites:?}\n\n[[records]]\nrecord = {SITE:?}\n[records.fields]\nmodule = {NAME:?}\nlandings = [\n"
     );
     for [x, y] in LANDINGS {
         text += &format!("    {{ at = [{x:.1}, {y:.1}, 0.0], facing_deg = {LANDED_DEG:.1} }},\n");
@@ -260,17 +326,8 @@ pub fn site() -> String {
     text + "]\n"
 }
 
-/// The stage as an area beside the ports of the planets. `records` is [`site`].
-pub fn area(records: &str) -> server_port::Area<'_> {
-    server_port::Area {
-        planet: BESIDE,
-        owner: OWNER,
-        records,
-    }
-}
-
 /// The star systems of `install` with the stage as an area of the station, and with a port on
-/// every other planet, moon and station. A mod can take the station out of the records. The
+/// every other planet, moon and station. A mod can take every station out of the records. The
 /// stage is then no area, and no ship can leave it.
 pub fn universe(install: &Install, anims: Arc<sim::motion::AnimTable>) -> Arc<UniverseCatalog> {
     let ports = install.stage_ports(anims);
@@ -309,10 +366,10 @@ pub fn in_galaxy(level: &sim::Level) -> Option<sim::InGalaxy> {
     in_the_sky(level.universe()).filter(|_| level.name() == NAME)
 }
 
-/// The place of the stage among the stars. There is none when a mod took the station out of the
+/// The place of the stage among the stars. There is none when a mod took every station out of the
 /// records.
 pub fn in_the_sky(stars: &UniverseCatalog) -> Option<sim::InGalaxy> {
-    let beside = InternId::of(BESIDE);
+    let beside = beside_in(stars);
     Some(sim::InGalaxy {
         spot: Some(space_api::Spot::In {
             system: stars.place(beside)?.system,
@@ -371,7 +428,7 @@ pub fn near_body(
 
 /// The stage as a scene: the pad, the sky at the start of the galaxy's time, and
 /// the light of the star in it.
-/// A mod can take the station out of the records. The sky is then missing.
+/// A mod can take every station out of the records. The sky is then missing.
 pub fn scene(world: &BrushWorld, universe: &UniverseCatalog) -> LoadedScene {
     scene_at(world, universe, in_the_sky(universe))
 }

@@ -89,6 +89,7 @@ use crate::settings::Action as Key;
 use crate::ship_inside::{self, AtPort};
 use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
 use crate::space_trips;
+use crate::teardown::SessionResources;
 use crate::vehicle_shots::DrawnShots;
 
 /// How fast the nose turns to where the player looks. When it is one degree
@@ -507,6 +508,14 @@ impl VehicleUse {
 
 #[cfg(feature = "probes")]
 impl VehicleUse {
+    /// The seat that the character `who` has in `snapshot`, for the checks of the screen.
+    pub fn of(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Self {
+        Self {
+            seated: seated(snapshot, catalog, who),
+            ..Self::default()
+        }
+    }
+
     /// The seat of a pilot, for the checks of the devices.
     pub(crate) fn piloting() -> Self {
         Self {
@@ -581,11 +590,12 @@ pub struct VehicleUsePlugin;
 impl Plugin for VehicleUsePlugin {
     fn build(&self, app: &mut App) {
         add_take_keys(app);
-        app.init_resource::<VehicleUse>()
-            .init_resource::<DrawnCrafts>()
-            .init_resource::<DrawnShots>()
-            .init_resource::<DrawnPieces>()
-            .init_resource::<Cockpit>()
+        app.init_session_resource::<VehicleUse>()
+            .init_session_resource::<DrawnCrafts>()
+            .init_session_resource::<DrawnShots>()
+            .init_session_resource::<DrawnPieces>()
+            .init_session_resource::<Cockpit>()
+            .init_session_resource::<hatches::Turning>()
             .add_systems(
                 PreUpdate,
                 hatches::look
@@ -1042,6 +1052,12 @@ pub(crate) fn take_keys(
     let trips = trips.and_then(|(now, own)| {
         let place = own.place?.now(snapshot.time_ms);
         let level = &swap.level;
+        // A pilot whose ship cannot land can bring it back into space.
+        if let Some(Travel::Descent(descent)) = &now.travel
+            && descent.waits(snapshot.time_ms)
+        {
+            return Some(vec![TravelOrder::Stop]);
+        }
         Some(space_trips::choices(level, &place, now.travel.as_ref()))
     });
     let trips = trips.unwrap_or_else(Vec::new);
@@ -1448,6 +1464,46 @@ pub(crate) fn drawn(
     crafts
 }
 
+/// Half the width of the camera of a character on foot, in metres.
+const CAMERA_M: f32 = 0.1;
+
+/// A vehicle that reaches less far from its middle than this does not stop that camera, in metres.
+/// The camera passes a bike like a chair, but it does not go into a ship.
+const SMALL_M: f32 = 5.0;
+
+/// A vehicle that is faster than this does not stop that camera either, in metres per second. The
+/// camera would jump each time that a ship flies past behind it.
+const STANDS_M_S: f32 = 0.5;
+
+/// Where the camera of a character on foot stands that looks at `from` and would stand at `to`, in
+/// metres, when the hull of a ship is in between. From inside of a hull the camera would see the
+/// ship in place of the character.
+pub(crate) fn stopped_by_hulls(
+    catalog: &VehicleCatalog,
+    crafts: &BTreeMap<SimId, DrawnCraft>,
+    from: [f32; 3],
+    to: [f32; 3],
+) -> [f32; 3] {
+    let still = crafts
+        .values()
+        .filter(|craft| craft.vel.length() < STANDS_M_S);
+    let first = still
+        .filter_map(|craft| {
+            let vehicle = catalog.vehicle(craft.class)?;
+            let seen = |at: [f32; 3]| {
+                let way = Vec3::from_array(at) - craft.at;
+                (craft.rot.inverse() * way).to_array()
+            };
+            let from = seen(from);
+            if vehicle.reach < SMALL_M || vehicle.holds(from, CAMERA_M) {
+                return None;
+            }
+            Some(vehicle.met(from, seen(to), CAMERA_M)?.fraction)
+        })
+        .fold(1.0, f32::min);
+    (Vec3::from_array(from).lerp(Vec3::from_array(to), first)).to_array()
+}
+
 /// The craft `id` between two snapshots. A craft that is new in the second one
 /// stands where that one has it.
 pub(crate) fn between(
@@ -1761,7 +1817,7 @@ impl Chase {
         };
         let ahead = (to - from).try_normalize().unwrap_or(Vec3::X);
         let angles = [
-            (-ahead.z).asin().to_degrees(),
+            (-ahead.z).clamp(-1.0, 1.0).asin().to_degrees(),
             ahead.y.atan2(ahead.x).to_degrees(),
             0.0,
         ];

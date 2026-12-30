@@ -121,6 +121,11 @@ and a `reason` (`campaign.md`, "A mod asks and the game decides").
 | `create_faction(id, title, like)` | `create(...)` | Makes a faction while the game runs, for example a guild of players. It has the ranks and the rules of the record `like`. The id has to begin with `my_mod:faction/`. |
 | `remove_faction(faction)` | `remove(...)` | Removes a faction that this mod made. Its money disappears with it. |
 
+The game keeps at most 16,384 entries of each kind. The kinds are the reputations, the relations,
+the memberships, the bounties, the safe zones, the protected characters and the disguises. It
+refuses one more entry with the reason `full`. An entry that is there already can still change.
+When the owner is a faction that does not exist, the reason is `name`.
+
 A faction that is removed leaves nothing behind. The money in its purse disappears. The same goes
 for the money that a waiting trade would pay to the faction or give back to it. A faction that a
 mod makes later with the same id begins without money. A mod that wants to keep the money moves
@@ -198,13 +203,15 @@ fn begins(challenger, other) {
 ```
 
 The event `relation.agreement.ended` says why it ended. The reason is `time`, `distance`, `place`,
-`health`, `death`, `surrender`, or the id of the mod that ended it. The fact `loser` is `side_a` or
-`side_b`. It is there when one side died, fell below the vitality or gave up.
+`health`, `death`, `surrender`, `faction`, or the id of the mod that ended it. `faction` means that
+a mod removed the faction that was one of the sides. The fact `loser` is `side_a` or `side_b`. It
+is there when one side died, fell below the vitality or gave up.
 
 ### The players accept a duel or a war
 
 When both sides have players, all of these players have to accept a duel or a war before it
-starts. For a group this is every player of the group, and for a vehicle every player aboard.
+starts. For a group this is every player of the group. For a vehicle it is every player aboard, in
+a seat or on foot in the rooms of a ship.
 Whoever joins a faction accepts its wars with that, so nobody is asked for a faction. A duel with
 an NPC starts at once.
 
@@ -223,7 +230,8 @@ With `agreements = "free"` under `[session]` the game asks nobody.
 ### Giving up
 
 A player gives up with the console command `challenge giveup`. The side of that player loses the
-duel or the war. A group loses when all of its players gave up. A war between factions cannot be
+duel or the war. A group loses when all of its players gave up. A vehicle loses when all players
+aboard gave up, and a player in the rooms of a ship is one of them. A war between factions cannot be
 given up.
 
 ### Helpers
@@ -325,24 +333,43 @@ Guild has a speeder that only its members can use, and its members are enemies o
 
 | Topic | Characters | Facts |
 |---|---|---|
-| `faction.reputation.changed` | The character, if it is one. | `owner`, `group`, `faction`, `fame`, `infamy`, `old_fame`, `old_infamy`, `reason` |
+| `faction.reputation.changed` | The character, if it is one. | `owner`, `group`, `owner_faction`, `faction`, `fame`, `infamy`, `old_fame`, `old_infamy`, `reason` |
 | `faction.rank.changed` | The member. | `faction`, `rank`, `old_rank`, `reason` |
 | `faction.membership.changed` | The character. | `faction`, `joined`, `rank`, `reason` |
 | `faction.relation.changed` | | `faction_a`, `faction_b`, `relation`, `old_relation`, `reason` |
-| `faction.created`, `faction.removed` | | `faction`, `title`, `reason` |
-| `faction.disguise.changed` | The character. | `faction`, `disguised`, `reason` |
+| `faction.created` | | `faction`, `title`, `reason` |
+| `faction.removed` | | `faction`, `reason` |
+| `faction.disguise.changed` | The character. | `disguised`, `reason`, and `faction` when the character is disguised now |
 | `relation.agreement.asked`, `relation.agreement.started` | The two sides that are characters. | `kind`, `number`, `by`, `side_a`, `side_b`, `reason` |
 | `relation.agreement.ended` | The two sides that are characters. | The same, and `loser` when one side lost. |
 | `relation.agreement.refused` | The player who refused. | The same as `relation.agreement.started`. The `reason` is `refused`, `time` or the id of a mod. |
 | `relation.agreement.helper` | The helper. | The same, and `side` and `joined`. The `reason` is `help` or `surrender`. |
 | `relation.safe_zone.changed` | The middle of the zone. | `metres`, `reason` |
 | `relation.protected.changed` | The character. | `protected`, `reason` |
-| `relation.wanted.changed` | The character, if it is one. | `owner`, `group`, `faction`, `bounty`, `wanted`, `reason` |
+| `relation.wanted.changed` | The character, if it is one. | `owner`, `group`, `owner_faction`, `faction`, `bounty`, `wanted`, `reason` |
 | `relation.group.changed` | The player's character. | `group`, `old_group`, `reason` |
 | `relation.group.defeated` | The first character of the group. | `group` |
 
 `reason` is the id of the mod that asked for the change, or `time` when the game did it because
-time passed. `owner` is `character`, `group`, `faction` or `world`.
+time passed. An agreement that ended also has the reasons under "Agreements" above.
+
+`owner` says whose reputation or whose bounty changed. It is `character`, `group`, `faction` or
+`world`. A vehicle with a bounty also has the word `character`. `group` is the number of the group,
+and it is there only when the owner is a group.
+`owner_faction` is the id of the faction, and it is there only when the owner is a faction.
+`faction` is always the faction that thinks well or badly of the owner, or that looks for it.
+
+`side_a` and `side_b` name the two sides of an agreement.
+
+| A side | Text |
+|---|---|
+| A character or a vehicle | `holder:` and its number, such as `holder:7` |
+| A group of players | `group:` and its number, such as `group:2` |
+| A faction | `faction:` and its id, such as `faction:city:faction/guild` |
+
+`start_agreement` takes `group:2` and `faction:city:faction/guild`, but it does not take
+`holder:7`. A mod reads the number of a character or of a vehicle from the characters of the event
+(`ctx.actors`).
 
 ## What the other players' games know
 

@@ -537,7 +537,7 @@ impl Universe {
             if crafts.iter().any(is_away) {
                 continue;
             }
-            self.see_to_cargo(skies, traffic, (fleet, &crafts), &seen, told);
+            let dropped = self.see_to_cargo(skies, traffic, (fleet, &crafts), &seen, told);
             // Who is gone, out of action or in the hands of somebody else flies no more.
             let mut nth = 0;
             while let Some((id, _)) = crafts.get(nth).copied() {
@@ -555,7 +555,7 @@ impl Universe {
                         what: TrafficStep::Surrendered,
                     });
                 }
-                told.extend(traffic.lose(skies, fleet, nth));
+                told.extend(traffic.lose(skies, fleet, (nth, dropped.contains(&id))));
                 if let Some((cell, craft)) = craft {
                     if let Some(cell) = self.cell_mut(*cell) {
                         craft_fleets::release(&mut cell.sim_mut().world, id);
@@ -675,7 +675,8 @@ impl Universe {
 
     /// The goods that a ship of the group `fleet` threw away or had on board when it
     /// surrendered go to the closest group of raiders. Without one they are lost. The pilots
-    /// hear whether there is anything left.
+    /// hear whether there is anything left. The answer is the ships that have lost their goods in
+    /// this way now.
     fn see_to_cargo(
         &mut self,
         skies: Skies<'_>,
@@ -683,7 +684,8 @@ impl Universe {
         (fleet, crafts): (UniverseId, &[Craft]),
         seen: &BTreeMap<SimId, (CellId, Seen)>,
         told: &mut Vec<TrafficEvent>,
-    ) {
+    ) -> BTreeSet<SimId> {
+        let mut dropped = BTreeSet::new();
         for (nth, (id, _)) in crafts.iter().enumerate() {
             let Some((cell, craft)) = seen.get(id) else {
                 continue;
@@ -711,6 +713,7 @@ impl Universe {
                     }
                 }
                 self.load(*cell, *id, Cargo::None);
+                dropped.insert(*id);
                 continue;
             }
             let has = cargo_of(skies, traffic, fleet);
@@ -718,6 +721,7 @@ impl Universe {
                 self.load(*cell, *id, has);
             }
         }
+        dropped
     }
 
     fn load(&mut self, cell: CellId, id: SimId, cargo: Cargo) {

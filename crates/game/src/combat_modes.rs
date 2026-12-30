@@ -153,6 +153,8 @@ pub struct ActiveModeCapabilities {
     caps: ModeCaps,
     /// The id and the capabilities of each switchable mode that is on.
     providers: Vec<(String, ModeCaps)>,
+    /// The capabilities that a vehicle has taken from the modes ([`Self::seated`]).
+    taken: ModeCaps,
 }
 
 impl ActiveModeCapabilities {
@@ -182,6 +184,7 @@ impl ActiveModeCapabilities {
             | ModeCaps::KOTOR_CONTROLS
             | ModeCaps::KOTOR_RIG
             | ModeCaps::FREE_CURSOR;
+        self.taken = self.caps.common(own);
         self.caps = self.caps.without(own);
         for (_, caps) in &mut self.providers {
             *caps = caps.without(own);
@@ -192,6 +195,11 @@ impl ActiveModeCapabilities {
     /// Whether an active mod replaces or provides `caps`.
     pub fn has(&self, caps: ModeCaps) -> bool {
         self.caps.contains(caps)
+    }
+
+    /// Whether a mode would provide `caps` if the player did not sit in a vehicle.
+    fn has_on_foot(&self, caps: ModeCaps) -> bool {
+        self.caps.union(self.taken).contains(caps)
     }
 
     /// The id of the active mode (switchable or built-in) that provides `caps`.
@@ -1399,6 +1407,10 @@ fn add_classic_controls(app: &mut App) {
 ///
 /// The Modern `WASD + RMB` preset leaves `W`/`A`/`S`/`D` untouched, and
 /// switching back to Jedi Academy / Advanced restores stock JA controls cleanly.
+///
+/// In a vehicle only one of these controls is left. The mode pauses the game by itself, for
+/// example when an enemy comes into sight, and Space and RB end that pause. They start none
+/// there, because Space lets the vehicle jump or rise.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn classic_controls(
     caps: Res<ActiveModeCapabilities>,
@@ -1433,14 +1445,18 @@ fn classic_controls(
     mut actions: Option<ResMut<crate::pad::Actions>>,
     mut rig: ResMut<HostCameraRig>,
     mut classic_target: ResMut<ClassicTarget>,
+    mut space_resumed: Local<bool>,
 ) {
     rig.pan = 0.0;
     classic_target.pending_cycle = 0;
     let in_minigame = presented
         .as_deref()
         .is_some_and(|p| p.0.current().minigame.is_some());
-    if !caps.has(ModeCaps::KOTOR_CONTROLS) || in_minigame {
+    let on_foot = caps.has(ModeCaps::KOTOR_CONTROLS);
+    if !on_foot || in_minigame {
         classic_target.entity_id = None;
+    }
+    if !caps.has_on_foot(ModeCaps::KOTOR_CONTROLS) || in_minigame {
         return;
     }
     let ui_open = ui.as_deref().is_some_and(|ui| ui.stack.is_open());
@@ -1456,16 +1472,27 @@ fn classic_controls(
     let rb_pressed = pad_presses
         .as_deref()
         .is_some_and(|p| p.any(&[GamepadButton::RightTrigger]));
+    *space_resumed &= key_held(KeyCode::Space);
     if !pause_blocked
         && (key_pressed(KeyCode::Space) || rb_pressed)
         && let (Some(presented), Some(outgoing)) = (presented.as_deref(), outgoing.as_deref_mut())
+        && (on_foot || presented.0.current().paused_by.is_some())
     {
         outgoing
             .0
             .push(crate::party_calls::break_call(presented.0.current()));
+        *space_resumed = !on_foot && key_held(KeyCode::Space);
         if let Some(actions) = actions.as_deref_mut() {
             actions.clear_pressed(crate::settings::Action::Break);
         }
+    }
+    if !on_foot {
+        // The press that ended the pause is no jump as well.
+        if *space_resumed && let Some(actions) = actions.as_deref_mut() {
+            actions.set_held(crate::settings::Action::Jump, false);
+            actions.clear_pressed(crate::settings::Action::Jump);
+        }
+        return;
     }
 
     // Clicking the right stick (R3) toggles first-person look in Classic mode,
@@ -1647,9 +1674,9 @@ fn cycle_classic_target(
         return;
     }
     let level = swap.as_deref().map(|s| &s.level);
-    let tsl = level.is_some_and(|lvl| lvl.module().is_some_and(|m| m.game == "tsl"));
+    let tsl = level.is_some_and(|lvl| lvl.script_module().is_some_and(|m| m.game == "tsl"));
     let instances = level.map(|lvl| sim::Instances::in_snapshot(lvl, snapshot));
-    let standing = level.and_then(|lvl| lvl.module().map(|m| snapshot.standings(m)));
+    let standing = level.and_then(|lvl| snapshot.standings_in(lvl));
     let full_ff = level.is_some_and(|lvl| lvl.friendly_fire() == sim::combat::FriendlyFire::Full);
     let own_side = sim::module::Side {
         id: me.id.0,

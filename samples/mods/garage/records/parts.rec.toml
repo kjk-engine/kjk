@@ -2,7 +2,7 @@
 # vehicles of other mods. A part fits a hardpoint that names its kind and is not smaller.
 schema = 1
 
-# A stronger engine for ships. It uses as much power as the usual one.
+# A stronger and more expensive engine for ships. It uses as much power as the ion engine of kjk.
 [[records]]
 record = "garage:part/racing_engine"
 [records.fields]
@@ -10,7 +10,7 @@ name = "Racing engine"
 kind = "engine"
 size = 2
 mass_kg = 900
-price = 2600
+price = 4800
 points = 200
 power_draw = 3
 [records.fields.tuning_deltas]

@@ -57,7 +57,7 @@ pub enum Why {
     Craft,
     /// The player sees it through a window.
     Window,
-    /// It is behind an open portal near the character.
+    /// It is behind an open portal near the character, or around a ship whose inside is behind one.
     Portal,
 }
 
@@ -121,7 +121,7 @@ pub struct AddedInterest {
     pub hidden: BTreeMap<Seat, Arc<BTreeSet<SimId>>>,
     /// In space, a player is sent only what the sensors of the own craft know. A craft that they
     /// have not found is hidden from the player, with everybody in its seats, and the goods of a
-    /// craft are hidden until they have scanned it.
+    /// craft are hidden until they have scanned it. The player always knows the own squad.
     pub by_sensors: bool,
 }
 
@@ -346,6 +346,16 @@ impl<'a> Doors<'a> {
             );
         }
         add_near(&mut set, &others);
+        // The inside of a ship has windows, and whoever goes in there is in a craft at once.
+        let behind = waits.iter().chain(&others);
+        let ships: Vec<(SimId, (CellId, [f32; 3]))> = behind
+            .filter_map(|(_, other)| self.decks.get(other))
+            .filter_map(|ship| Some((*ship, place(*ship)?)))
+            .filter(|(_, (cell, _))| *cell != home)
+            .collect();
+        for (_, (cell, at)) in &ships {
+            set.add(*cell, Why::Portal, eye(frames, *cell, Some(*at)));
+        }
         for has in &mut set.0 {
             has.waited_for = waits.iter().any(|(_, other)| *other == has.cell)
                 || self.universe.goes_to(seat) == Some(has.cell);
@@ -361,6 +371,8 @@ impl<'a> Doors<'a> {
             };
             set.always(cell, id);
         }
+        // A player outside of the ship sees through its windows what its crew sees.
+        let craft = craft.or_else(|| ships.first().map(|(ship, _)| *ship));
         for has in &mut set.0 {
             has.drawn = self.only_seen(has, craft, snapshots);
         }
@@ -392,8 +404,9 @@ impl<'a> Doors<'a> {
     /// What the sensors of the craft `own` do not know of the cell `has`: the crafts that they
     /// have not found, with everybody in their seats, and the crafts whose goods they have not
     /// scanned. The player sees a craft close by without sensors, and always knows a missile, a
-    /// craft that is about to touch the own one, and a craft with somebody of the group of the
-    /// character `who`.
+    /// craft that is about to touch the own one, a craft of the own squad, and a craft with
+    /// somebody of the group of the character `who`. The player's computer also steers by the order
+    /// to the helm, so the player knows the craft of that order. Its goods can still be hidden.
     ///
     /// The list of the sensors has room for `MAX_CONTACTS` crafts, the nearest ones. When it is
     /// full, nobody knows whether they have found a craft behind the farthest one in the list, and
@@ -416,6 +429,10 @@ impl<'a> Doors<'a> {
         let there = others.there;
         let factions = &self.universe.campaign().scripts.mods.factions;
         let group = who.map_or(0, |who| factions.group(who.0));
+        let leader = |craft: &CraftState| craft.pilot?.wing.map(|wing| wing.leader);
+        let ship = craft_of(there, own);
+        let of_own = ship.and_then(leader).unwrap_or(own);
+        let steers_by = ship.and_then(|ship| ship.helm?.target());
         // A character in a seat is in the list of the crafts too, but it has no body there.
         let mut aboard: BTreeMap<SimId, Vec<SimId>> = BTreeMap::new();
         for (id, one) in there.crafts.iter().filter(|(_, one)| one.body.is_none()) {
@@ -438,7 +455,8 @@ impl<'a> Doors<'a> {
             };
             let crew = aboard.get(id).map_or(&[][..], Vec::as_slice);
             let is_friend = group != 0 && crew.iter().any(|id| factions.group(id.0) == group);
-            if craft.missile.is_some() || is_friend {
+            let is_in_squad = *id == of_own || leader(craft) == Some(of_own);
+            if craft.missile.is_some() || is_friend || is_in_squad {
                 continue;
             }
             let level = there
@@ -448,8 +466,10 @@ impl<'a> Doors<'a> {
             let radius = (craft.body.as_ref())
                 .and_then(|body| radius_of(vehicles, body))
                 .unwrap_or(0.0);
-            let is_seen =
-                at < others.touching || *apart <= radius * SEEN_RADII || *apart > farthest;
+            let is_seen = at < others.touching
+                || *apart <= radius * SEEN_RADII
+                || *apart > farthest
+                || steers_by == Some(*id);
             if level.is_none() && !is_seen {
                 unknown.insert(*id);
                 unknown.extend(crew);

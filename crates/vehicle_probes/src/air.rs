@@ -3,7 +3,8 @@
 
 use collision::{Brush, BrushWorld, Contents};
 use record::parse_record_toml;
-use sim_world::craft::{Contact, vehicle_buttons};
+use sim_core::craft::Stat;
+use sim_world::craft::{Contact, StatEffect, vehicle_buttons};
 use vehicle_api::VehicleCatalog;
 
 use super::*;
@@ -270,6 +271,39 @@ fn wreck_falls() -> Result<String, String> {
     )
 }
 
+/// A mod takes the whole top speed of a courier away in fast flight. The ship cannot speed up
+/// again, but it glides on and gets slower little by little.
+fn glides() -> Result<String, String> {
+    let mut drive = courier()?;
+    drive.run(rising(1), 6.0);
+    drive.run(ahead(1.0), 12.0);
+    let before = length(drive.body()?.body.vel);
+    let craft = drive.craft;
+    let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
+    cell.sim_mut().change_craft(craft, |craft| {
+        if let Some(systems) = &mut craft.systems {
+            systems.tune(StatEffect {
+                of: InternId::of("probe.air"),
+                key: 1,
+                stat: Stat::TopSpeed,
+                by: -1_000,
+                until_ms: u64::MAX,
+            });
+        }
+    });
+    drive.run(ahead(1.0), 0.5);
+    let top = drive.state()?.stats.ok_or("no numbers")?.top_speed;
+    let after = length(drive.body()?.body.vel);
+    drive.run(ahead(1.0), 3.0);
+    let later = length(drive.body()?.body.vel);
+    check(
+        top == 0.0 && after > 0.8 * before && later < after,
+        format!(
+            "it flew {before:.1} m/s. With a top speed of {top:.1} m/s it still flew {after:.1} m/s after half a second and {later:.1} m/s 3 s later"
+        ),
+    )
+}
+
 /// How far ahead of the player the ground ends on which characters can walk.
 const EDGE_M: f32 = 60.0;
 
@@ -307,6 +341,7 @@ pub fn probes() -> Checks {
         ("a plane needs speed to take off", needs_speed()),
         ("a plane that is too slow stalls", stalls()),
         ("a wreck falls down", wreck_falls()),
+        ("a ship without a top speed glides on", glides()),
         ("a ship leaves the ground for walking", passes_edge()),
         (
             "a ship handles the same in air with long ticks",

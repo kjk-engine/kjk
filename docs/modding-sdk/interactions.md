@@ -70,6 +70,26 @@ begin_paired_action(#{
 });
 ```
 
+A module calls `begin` with a `Move`. The two names in `animations` are for the actor and for the
+target, and an empty name leaves a character in its pose. `offset_m` has the metres `forward`,
+`left` and `up` in this order.
+
+```rust
+use mod_abi::interact::{PairFacing, hold_flags, interact};
+
+fn grab(attacker: u32, target: u32) -> Result<(), i32> {
+    interact::begin(&interact::Move {
+        actor: attacker,
+        target,
+        offset_m: [-0.6, 0.0, 0.0],
+        facing: PairFacing::SameWay,
+        duration_ms: 1_400,
+        animations: ["stealth-takedown:anim/neck_hold", "stealth-takedown:anim/held_by_neck"],
+        flags: hold_flags::LOCK_MOVE | hold_flags::LOCK_TURN | hold_flags::SILENT,
+    })
+}
+```
+
 | Field | Meaning |
 |---|---|
 | `actor`, `target` | The two characters. The game moves the first one to its place beside the second one. |
@@ -99,7 +119,8 @@ their minds wait. The game checks a move before it begins.
 - They are at most 3 metres apart and see each other.
 - The place for the first character is on the floor, and there is room for its body.
 
-`cancel_actor_lock(who)` ends a move of the same mod for both characters.
+`cancel_actor_lock(who)` ends a move of the same mod for both characters. In a module this function
+is `cancel(who)`.
 
 ## Work during a move
 
@@ -151,7 +172,8 @@ A script has no such function. It uses the events `actor.held` and `actor.releas
 
 `set_unconscious(who, duration_ms, wakes_on_damage)` makes a character fall. With a duration of 0
 it lies there until a mod wakes it. `wake_actor(who)` wakes it. It also wakes a character of the
-players that lies there after a defeat (`campaign.md`, "Defeat").
+players that lies there after a defeat (`campaign.md`, "Defeat"). In a module these functions are
+`set_unconscious(who, duration_ms, wakes_on_damage)` and `wake(who)`.
 
 - It is no part of the fight. When the last enemy is unconscious, the fight is over.
 - It does not count as killed. The script for its death does not run, and nobody gets experience
@@ -166,9 +188,9 @@ players that lies there after a defeat (`campaign.md`, "Defeat").
 
 | In a script | In a module | What it does |
 |---|---|---|
-| `set_stealth(who, enabled, force)` | `set_stealth(...)` | The character begins to hide or stops. With `force` it can hide without a stealth unit and in the middle of a fight. |
+| `set_stealth(who, enabled, force)` | `set_stealth(who, enabled, force)` | The character begins to hide or stops. With `force` it can hide without a stealth unit and in the middle of a fight. |
 | `emit_noise(source, x, y, z, metres)` | `make_noise(noise)` | Everybody within this distance hears the noise. The enemies of `source` go there to look, unless they are in a fight. The most is 100 metres. |
-| `deal_blow(by, to, damage, silent)` | `deal_blow(...)` | A blow that always hits and does exactly this damage. It works against neutral characters too. Nobody raises an alarm because of a silent blow. |
+| `deal_blow(by, to, damage, silent)` | `deal_blow(by, to, damage, silent)` | A blow that always hits and does exactly this damage. It works against neutral characters too. Nobody raises an alarm because of a silent blow. |
 
 Friends cannot hurt each other with `deal_blow` while friendly fire is off in the options.
 
@@ -183,19 +205,20 @@ Friends cannot hurt each other with `deal_blow` while friendly fire is off in th
 | `actor.stealth.changed` | The character. | `mod`, `enabled` |
 | `actor.heard` | The one who heard the noise, and the one who made it. | `mod`, `goes` (`true` when it goes to look) |
 
-When the game refuses a change, the mod receives `change.refused` with `change=interact` and a
-`reason` (`campaign.md`, "A mod asks and the game decides").
+When the game refuses a change, the mod receives `change.refused` with `mod`, `change=interact`,
+`request` and `reason`. The first actor of the event is the character that the change is about.
+`campaign.md` lists the words for `request` under "A mod asks and the game decides".
 
 | Reason | Meaning |
 |---|---|
-| `holder` | A character is not here, or it is dead. |
+| `holder` | A character is not here, it is dead, or it is unconscious and cannot do this. |
 | `held` | A move or a vehicle holds the character already, or another mod began the move. |
 | `too_far` | The two characters are more than 3 metres apart. |
 | `sight` | They do not see each other. |
 | `room` | There is no floor or no room at the place of the first character. |
 | `animation` | There is no animation with this name. |
 | `rules` | The two are friends, and friendly fire is off. |
-| `not_now` | The change makes no sense now. For example, the mod wants to wake a character that is awake. |
+| `not_now` | The change makes no sense now. For example, the mod wants to wake a character that is awake. The same word comes when a move names one character twice, when its duration is not between 1 and 10,000 ms, when it puts the first character more than 3 metres away from the second one, or when a noise reaches farther than 100 metres. |
 
 ## Limits
 

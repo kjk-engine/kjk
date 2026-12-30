@@ -17,6 +17,7 @@ use space_api::{SiteDef, Spot, UniverseCatalog};
 
 use crate::sim_host::{OwnView, SceneSwap};
 use crate::space_view::world_around;
+use crate::teardown::SessionResources;
 
 /// How high the ship is above a planet when the way down begins and when it ends, in radii of
 /// the planet.
@@ -163,7 +164,7 @@ pub(crate) struct LandingViewPlugin;
 
 impl Plugin for LandingViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Air>().add_systems(
+        app.init_session_resource::<Air>().add_systems(
             Update,
             cover
                 .before(crate::fade_view::FadeSet)

@@ -3,8 +3,7 @@ record = "kjk.vehicles:vehicle/boarding_pod"
 
 # A small armoured craft for a pilot and five boarders. The collar on its nose cuts through
 # the hull of a ship at a hardpoint of the kind `breach`, also while that ship fights. It has
-# no guns. Who stands up in it comes out inside of the other ship. Neither game has a model
-# of such a craft, so it is drawn as the box of its hull.
+# no guns. Who stands up in it comes out inside of the other ship.
 [fields]
 name = "Boarding pod"
 mass_kg = 9000

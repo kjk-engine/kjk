@@ -13,25 +13,34 @@
 //!
 //! The room inside of a ship has such a sky too (`ship_inside`). It is that of the cell in which
 //! the ship flies, and it is turned against the turn of the ship in every frame.
+//!
+//! Somebody at the port of a station can look into a docked ship and out of its windows. The area
+//! at the port has its own sky or none, so the sky around the ship is another one
+//! (`SpaceSky::behind`). Each cell keeps its sky here while its scene is there ([`CellSky`]). So
+//! nothing in the sky jumps when the player steps into the ship or out of it.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use asset_odyssey::texture::TextureIr;
-use bevy::math::{DQuat, Quat, Vec3};
+use bevy::math::{DQuat, Quat, Vec3, Vec4};
 use bevy::prelude::*;
 use level_data::area::Sun;
 use sim::travel::{Jump, Travel};
 use sim::{InGalaxy, InternId, Level, SimId, Snapshot};
 use space_api::{Spot, UniverseCatalog};
 
-use crate::active_scenes::{ActiveScenes, RenderCell};
+use crate::active_scenes::{ActiveScenes, CellSceneEntry, RenderCell};
+use crate::doorways::SeenDoorways;
+use crate::lights::GpuLight;
+use crate::net_join::Joined;
 use crate::scene::{SceneLights, game_to_bevy};
 use crate::ship_inside;
 use crate::sim_host::{OwnView, SceneSwap};
-use crate::space_bodies::{self, Bodies, FarCrafts, SkyBodies, SpaceSky};
+use crate::space_bodies::{self, Bodies, FarCrafts, SkyBehind, SkyBodies, SpaceSky};
 use crate::space_sky::{self, Sky};
+use crate::teardown::SessionResources;
 use crate::viewer::LoadedScene;
 
 /// Half the size of the sky's box, in metres. Everything in a cell is nearer.
@@ -188,16 +197,61 @@ fn is_elsewhere(one: &InGalaxy, other: &InGalaxy) -> bool {
 /// The sides of the box of the stars, as a thread has painted them.
 type Painted = Vec<(String, TextureIr)>;
 
-/// Paints the sky of the cell that is shown.
+/// The skies of the scenes that are there.
 #[derive(Resource, Default)]
-struct Painter {
-    /// The scene, and the place that its box was painted for or is painted for now.
-    of: Option<(RenderCell, InGalaxy)>,
+struct Skies(BTreeMap<RenderCell, CellSky>);
+
+/// The sky of one cell.
+#[derive(Default)]
+struct CellSky {
+    /// The place that its box was painted for or is painted for now.
+    painted_for: Option<InGalaxy>,
     bodies: Bodies,
+    /// How the sky is turned against the cell.
+    turn: Quat,
+    /// The player saw it in the last frame. The bodies of a sky that nobody saw meanwhile are at
+    /// their new places at once.
+    is_seen: bool,
     job: Option<Mutex<Receiver<Painted>>>,
 }
 
-impl Painter {
+impl CellSky {
+    /// The sky of `entry`, whose box was painted when the scene was made.
+    fn of(entry: &CellSceneEntry) -> Self {
+        Self {
+            painted_for: entry.scene.sky_at.filter(|at| at.spot.is_some()),
+            ..Self::default()
+        }
+    }
+
+    /// Moves the bodies to where they are at `at`, and paints the box again when that is in
+    /// another star system. `is_fast` is for a ship in a fast flight, and `seconds` is the length
+    /// of the frame. Returns the star that lights the place.
+    fn follow(
+        &mut self,
+        (entry, name): (&CellSceneEntry, &str),
+        universe: &Arc<UniverseCatalog>,
+        (at, is_fast, seconds): (InGalaxy, bool, f32),
+        images: &mut Assets<Image>,
+    ) -> Option<Sun> {
+        if let Some(stars) = self.poll() {
+            for (name, picture) in stars {
+                (entry.scene.images).replace_variants(&name, &picture, images);
+            }
+        }
+        let is_elsewhere = (self.painted_for).is_none_or(|had| is_elsewhere(&had, &at));
+        if is_elsewhere && self.job.is_none() {
+            self.painted_for = Some(at);
+            let (universe, name) = (Arc::clone(universe), name.to_string());
+            self.begin(move || stars(&universe, Some(&at)).pictures(&name));
+        }
+        let bodies = space_bodies::seen(universe, &at);
+        let sun = space_sky::sun_of(&bodies);
+        self.bodies.follow(bodies, is_fast, seconds);
+        self.is_seen = true;
+        sun
+    }
+
     /// Paints on a thread.
     fn begin(&mut self, paint: impl FnOnce() -> Painted + Send + 'static) {
         let (sender, painted) = channel();
@@ -226,34 +280,21 @@ pub struct SpaceViewPlugin;
 
 impl Plugin for SpaceViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Painter>()
-            .init_resource::<SkyBodies>()
-            .init_resource::<SpaceSky>()
-            .init_resource::<FarCrafts>()
+        app.init_session_resource::<Skies>()
+            .init_session_resource::<SkyBodies>()
+            .init_session_resource::<SpaceSky>()
+            .init_session_resource::<FarCrafts>()
             .add_systems(
                 Update,
-                (
-                    // A scene that is shown from this frame on brings its own lights. They have
-                    // the star as it was when the scene was made.
-                    renew
-                        .after(crate::charts::follow)
-                        .after(crate::scene::SceneSpawn)
-                        .before(crate::scene::LightsPicked)
-                        .run_if(resource_exists::<SceneSwap>)
-                        .run_if(resource_exists::<ActiveScenes>),
-                    clear.run_if(not(resource_exists::<SceneSwap>)),
-                ),
+                // A scene that is shown from this frame on brings its own lights. They have the
+                // star as it was when the scene was made.
+                renew
+                    .after(crate::charts::follow)
+                    .after(crate::scene::SceneSpawn)
+                    .before(crate::scene::LightsPicked)
+                    .run_if(resource_exists::<SceneSwap>)
+                    .run_if(resource_exists::<ActiveScenes>),
             );
-    }
-}
-
-/// Nothing is in the sky after the player left the game.
-fn clear(mut sky: ResMut<SpaceSky>, mut far: ResMut<FarCrafts>) {
-    if sky.is_space {
-        *sky = SpaceSky::default();
-    }
-    if !far.0.is_empty() {
-        far.0.clear();
     }
 }
 
@@ -268,15 +309,42 @@ pub(crate) fn shows_level(swap: &SceneSwap, scene: &LoadedScene) -> bool {
     swap.scene || (scene.models.iter()).any(|placed| is_own(&placed.ir.name))
 }
 
-/// Keeps the sky of the cell that is shown as it is at the place of the cell.
+/// The name of the level that the box of the stars in `scene` is around. There is none without such
+/// a box.
+fn level_of_box(scene: &LoadedScene) -> Option<&str> {
+    let mut models = scene.models.iter();
+    models.find_map(|placed| placed.ir.name.strip_suffix(asset_ja::sky::SUFFIX))
+}
+
+/// The star `sun` for somebody whose sky is turned by `turn`. First comes the way to it with the
+/// colour of its light ([`SpaceSky::star`]), and then the sun of the scene.
+fn turned(sun: Option<Sun>, turn: Quat) -> (Option<(Vec3, Vec3)>, Sun) {
+    let star = sun.as_ref().map(|sun| {
+        let way = turn * Vec3::from_array(sun.at).normalize_or(Vec3::Z);
+        (way, Vec3::from_array(sun.colour))
+    });
+    let mut sun = sun.unwrap_or(NO_SUN);
+    sun.at = (turn * Vec3::from_array(sun.at)).to_array();
+    (star, sun)
+}
+
+/// Keeps the sky of the cell that is shown as it is at the place of the cell, and the skies of the
+/// ships behind its doorways.
 fn renew(
-    mut painter: ResMut<Painter>,
+    mut skies: ResMut<Skies>,
     (mut boxes, mut sky_now): (ResMut<SkyBodies>, ResMut<SpaceSky>),
     time: Res<Time>,
     (own, swap, scenes): (Option<Res<OwnView>>, Res<SceneSwap>, Res<ActiveScenes>),
+    (doorways, joined): (Option<Res<SeenDoorways>>, Option<Res<Joined>>),
     lights: Option<ResMut<SceneLights>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    skies.0.retain(|cell, _| scenes.contains(*cell));
+    for sky in skies.0.values_mut() {
+        if !std::mem::take(&mut sky.is_seen) {
+            sky.bodies = Bodies::default();
+        }
+    }
     let level = &swap.level;
     let entry = scenes.primary_entry();
     let entry = entry.filter(|entry| shows_level(&swap, &entry.scene));
@@ -285,29 +353,41 @@ fn renew(
     let made_for = entry.and_then(|entry| entry.scene.sky_at.filter(|at| at.spot.is_some()));
     let moves = level.is_open_space() || sim::is_inside(level.name());
     // A stage that no host runs has no `OwnView`.
-    let own = own.as_deref().filter(|_| moves);
-    let told = own.and_then(|own| Some((own, own.place.as_ref()?)));
+    let of_shown = own.as_deref().filter(|_| moves);
+    let told = of_shown.and_then(|own| Some((own, own.place.as_ref()?)));
     let is_space = moves || made_for.is_some();
     let shown = entry.filter(|_| is_space && (told.is_some() || made_for.is_some()));
     let Some(entry) = shown else {
-        if painter.of.is_some() {
-            *painter = Painter::default();
-        }
         boxes.0.clear();
-        if sky_now.is_space {
-            *sky_now = SpaceSky::default();
+        let doorways = doorways.filter(|doorways| !doorways.0.is_empty());
+        let behind = doorways.map_or(Vec::new(), |doorways| {
+            let beside = Beside {
+                own: own.as_deref(),
+                joined: joined.as_deref(),
+                scenes: &scenes,
+                universe: level.universe(),
+            };
+            let seconds = time.delta_secs();
+            beside.skies(&doorways, (&mut skies, &mut boxes), seconds, &mut images)
+        });
+        if sky_now.is_space || !(sky_now.behind.is_empty() && behind.is_empty()) {
+            *sky_now = SpaceSky {
+                behind,
+                ..SpaceSky::default()
+            };
         }
         return;
     };
-    let mut models = entry.scene.models.iter();
-    let name = models.find_map(|placed| placed.ir.name.strip_suffix(asset_ja::sky::SUFFIX));
-    let Some(name) = name else {
+    let Some(name) = level_of_box(&entry.scene) else {
         return;
     };
     let (at, turn, is_fast) = match (told, made_for) {
         (Some((own, place)), _) => {
             // Without the cell around a ship, its windows show what they showed last.
             let Some((snapshot, turn)) = world_around(own, level) else {
+                if let Some(sky) = skies.0.get_mut(&entry.cell) {
+                    sky.is_seen = true;
+                }
                 return;
             };
             let now_ms = place.now(snapshot.time_ms).galaxy_ms;
@@ -317,47 +397,101 @@ fn renew(
         (None, Some(at)) => (at, Quat::IDENTITY, false),
         (None, None) => return,
     };
-    let universe = level.universe();
-
-    if painter.of.is_none_or(|(of, _)| of != entry.cell) {
-        *painter = Painter::default();
-        // The box was painted for that place when the scene was made.
-        painter.of = made_for.map(|at| (entry.cell, at));
-    }
-    if let Some(stars) = painter.poll() {
-        for (name, picture) in stars {
-            entry
-                .scene
-                .images
-                .replace_variants(&name, &picture, &mut images);
-        }
-    }
-    let is_elsewhere = (painter.of).is_none_or(|(_, had)| is_elsewhere(&had, &at));
-    if is_elsewhere && painter.job.is_none() {
-        painter.of = Some((entry.cell, at));
-        let (universe, name) = (Arc::clone(universe), name.to_string());
-        painter.begin(move || stars(&universe, Some(&at)).pictures(&name));
-    }
-    let bodies = space_bodies::seen(universe, &at);
-    let sun = space_sky::sun_of(&bodies);
-    painter.bodies.follow(bodies, is_fast, time.delta_secs());
+    let sky = skies.0.entry(entry.cell);
+    let sky = sky.or_insert_with(|| CellSky::of(entry));
+    let now = (at, is_fast, time.delta_secs());
+    let sun = sky.follow((entry, name), level.universe(), now, &mut images);
+    sky.turn = turn;
     let box_name = format!("{name}{}", asset_ja::sky::SUFFIX);
     boxes.0 = BTreeMap::from([(box_name, Transform::from_rotation(turn))]);
 
-    let star = sun.as_ref().map(|sun| {
-        let way = turn * Vec3::from_array(sun.at).normalize_or(Vec3::Z);
-        (way, Vec3::from_array(sun.colour))
-    });
+    let (star, sun) = turned(sun, turn);
     *sky_now = SpaceSky {
         is_space: true,
-        bodies: painter.bodies.shown(turn),
+        bodies: sky.bodies.shown(turn),
         star,
+        behind: Vec::new(),
     };
-    let mut sun = sun.unwrap_or(NO_SUN);
-    sun.at = (turn * Vec3::from_array(sun.at)).to_array();
     if let Some(lights) = lights {
         shine(lights, &sun);
     }
+}
+
+/// What the sky of a ship behind a doorway depends on.
+struct Beside<'a> {
+    own: Option<&'a OwnView>,
+    joined: Option<&'a Joined>,
+    scenes: &'a ActiveScenes,
+    universe: &'a Arc<UniverseCatalog>,
+}
+
+impl Beside<'_> {
+    /// The sky around each ship behind `doorways`, while the shown cell is not in space.
+    ///
+    /// The host tells the place only of the shown cell. A docked ship stays where it is, so its
+    /// place is the last one that the host told while the player was in it. Before that, it is the
+    /// place for which its scene was made.
+    fn skies(
+        &self,
+        doorways: &SeenDoorways,
+        (skies, boxes): (&mut Skies, &mut SkyBodies),
+        seconds: f32,
+        images: &mut Assets<Image>,
+    ) -> Vec<SkyBehind> {
+        let mut all: Vec<SkyBehind> = Vec::new();
+        for doorway in &doorways.0 {
+            let hidden = self.scenes.hidden_of(doorway.cell);
+            let Some(entry) = hidden.and_then(|cell| self.scenes.entry(cell)) else {
+                continue;
+            };
+            let is_there = all.iter().any(|behind| behind.cell == entry.cell);
+            if is_there || !entry.scene.windowed {
+                continue;
+            }
+            let cells = self.joined.map(|joined| &joined.cells);
+            let told = cells.and_then(|cells| cells.place_of(doorway.cell));
+            let at = told.or(entry.scene.sky_at);
+            let at = at.filter(|at| at.spot.is_some());
+            let Some((at, name)) = at.zip(level_of_box(&entry.scene)) else {
+                continue;
+            };
+            let sky = skies.0.entry(entry.cell);
+            let sky = sky.or_insert_with(|| CellSky::of(entry));
+            let way = ship_inside::quat(doorway.way.rotation());
+            let level = cells.and_then(|cells| cells.level(doorway.cell));
+            let turn = (self.own.zip(level))
+                .and_then(|(own, level)| ship_inside::turn_around(own, level, doorway.way));
+            // Without the cell around the ship, its sky stays as the player saw it last.
+            if let Some(turn) = turn {
+                sky.turn = way.inverse() * turn;
+            }
+            let now = (at, false, seconds);
+            let sun = sky.follow((entry, name), self.universe, now, images);
+            let box_name = format!("{name}{}", asset_ja::sky::SUFFIX);
+            (boxes.0).insert(box_name, Transform::from_rotation(sky.turn));
+            let turn = way * sky.turn;
+            let (star, sun) = turned(sun, turn);
+            let (position_radius, color_multiplier) = as_light(&sun);
+            all.push(SkyBehind {
+                cell: entry.cell,
+                bodies: sky.bodies.without_near_stations(turn),
+                star,
+                light: GpuLight {
+                    position_radius,
+                    color_multiplier,
+                    ..GpuLight::default()
+                },
+            });
+        }
+        all
+    }
+}
+
+/// The place and the light of `sun`, as `GpuLight` has them.
+fn as_light(sun: &Sun) -> (Vec4, Vec4) {
+    let at = game_to_bevy() * Vec3::from_array(sun.at);
+    let color = Vec3::from_array(sun.colour).extend(sun.multiplier);
+    (at.extend(sun.radius), color)
 }
 
 /// The light of the scene's sun is that of `sun` now, unless a player would not see the change.
@@ -368,15 +502,18 @@ pub(crate) fn shine(mut lights: ResMut<SceneLights>, sun: &Sun) {
     let Some(place) = lights.all.iter().position(is_sun) else {
         return;
     };
-    let at = game_to_bevy() * Vec3::from_array(sun.at);
-    let color = Vec3::from_array(sun.colour).extend(sun.multiplier);
+    let (at, color) = as_light(sun);
     let had = &lights.all[place];
-    let had_way = had.position_radius.truncate().normalize_or_zero();
-    if had.color_multiplier == color && had_way.dot(at.normalize_or_zero()) >= SAME_LIGHT {
+    let [had_way, way] = [had.position_radius, at].map(|at| at.truncate().normalize_or_zero());
+    if had.color_multiplier == color && had_way.dot(way) >= SAME_LIGHT {
         return;
     }
     let light = &mut lights.all[place];
-    (light.position_radius, light.color_multiplier) = (at.extend(sun.radius), color);
+    (light.position_radius, light.color_multiplier) = (at, color);
     // The shader's list is made again.
     lights.active = None;
 }
+
+#[cfg(feature = "probes")]
+#[path = "space_view_probes.rs"]
+pub mod probes;

@@ -16,21 +16,32 @@ while it runs, and a recording that was made without a log has one too.
 ## Where recordings come from
 
 kjk records every game that you play. The files are `flight-<n>.kjkf` in the folder of the run,
-where the log `kjk.log` is too. A new file begins in each area. The zip of a bug report
-(`docs/BUG-REPORTS.md`) has the last ones.
+where the log `kjk.log` is too. A new file begins in each area. kjk keeps the file of the present
+area and the file of the area before it, and it deletes the older ones. Copy a file that you want to
+keep. The zip of a bug report (`docs/BUG-REPORTS.md`) has these two files as well.
+
+The command also reads recordings with the ending `.kjkr`, for example the file `inputs.kjkr` of a
+playthrough without a window.
 
 `kjk-server` records its universes when its settings say so (`docs/SERVER.md`, "Recordings").
 
 ## Use
 
 ```sh
-kjk mod audit flight-1.kjkf
+kjk mod audit flight-2.kjkf
 kjk mod audit flight-1.kjkf flight-2.kjkf --count
 kjk mod audit flight-1.kjkf --topic "faction.*" --topic character.died
 kjk mod audit flight-1.kjkf --actor "player 1" --json --out player.jsonl
 ```
 
 Name the profile with `--profile <file>` when the game had mods.
+
+`kjk-server audit` does the same for a recording of a server. It has the options of the table below
+too. The number of the universe and the settings of the server stand before them.
+
+```sh
+kjk-server audit 1 saves/recordings/universe-1/000000005417.kjkr server.toml --count
+```
 
 | Option | What it does |
 |---|---|
@@ -55,13 +66,17 @@ The line has these parts.
 
 - The time of the game, and the tick.
 - The number of the cell. A game has more than one cell when players are in different places.
-- The topic. The tables in `tier2-spec.md` and `vehicle-scripts.md` describe the topics.
+- The topic. The table under "Events" in `tier2-spec.md` lists the topics of the game. `campaign.md`,
+  `factions.md`, `interactions.md` and `screens.md` describe the topics of their parts.
 - `from <mod>`, when a mod sent the event.
 - The two characters or things that the event is about, as `actor` and `other`. The number behind
   the `#` is permanent. It is the same in every save and on every server.
 - The facts of the event. An event of a mod has its text or its bytes there.
 
 A thing that is gone after the tick has only its number.
+
+Each event is one line. A line break in a text of a mod is written as `\n`, and the other control
+characters are written as in JSON.
 
 The same event with `--json` is one line:
 
@@ -71,6 +86,9 @@ The same event with `--json` is one line:
 
 An event of a mod has `text` in place of `facts`, or `bytes` with hexadecimal digits when its
 payload is no text. An event with less than two actors has `null` for the others.
+
+With `--count` and `--json` each topic is one line, such as
+`{"topic":"character.died","count":3}`.
 
 ## When the replay differs
 

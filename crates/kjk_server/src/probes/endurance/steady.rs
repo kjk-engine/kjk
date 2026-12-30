@@ -16,7 +16,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use universe_host::recorder::recordings;
 
 use super::super::{Player, Players, Processes, Role, settings};
-use super::{Bank, Cast, Count, Fate, Plan, UNIVERSES, begin, missing, text};
+use super::{Bank, Cast, Count, Fate, Plan, UNIVERSES, begin, missing, moves, text};
 use crate::run::Say;
 use crate::{Settings, replay};
 
@@ -229,7 +229,7 @@ pub fn stays_level(plan: &Plan, say: Say<'_>) -> Result<String, String> {
         return Err(format!("wrong packets: {errors:?}"));
     }
     let memory = judge(&watch, begun.elapsed())?;
-    let moves: u32 = players.all.iter().map(|one| one.moves).sum();
+    let moves = moves(&players, begun.elapsed())?;
     Ok(format!(
         "{count} players for {} s. Everything is there once. {files} recordings with {ticks} ticks replay with the same hashes. The players moved to the other universe {moves} times. {memory}",
         begun.elapsed().as_secs(),

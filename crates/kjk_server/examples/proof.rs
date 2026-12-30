@@ -11,7 +11,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kjk_server::probes::{Player, Players, Processes, Role, replay_all, settings};
+use kjk_server::probes::{
+    Player, Players, Processes, Role, audit_with_options, replay_all, settings,
+};
 use kjk_server::{Ports, Settings};
 use sim::SimId;
 
@@ -74,7 +76,8 @@ fn proof(folder: &Path, count: usize) -> Result<(), String> {
     let built = own.parent().and_then(Path::parent);
     let program = built.ok_or("no folder of the program")?;
     let program = program.join(format!("kjk-server{}", std::env::consts::EXE_SUFFIX));
-    let mut processes = Processes::new(program, folder.join("server.toml"));
+    let file = folder.join("server.toml");
+    let mut processes = Processes::new(program.clone(), file.clone());
     let directory = processes.start(Role::Directory)?;
     processes.start(Role::Universe(0))?;
     let active = processes.start(Role::Universe(1))?;
@@ -134,6 +137,8 @@ fn proof(folder: &Path, count: usize) -> Result<(), String> {
     if processes.stop_all()? {
         let world = Ports::new(&settings)?;
         println!("The recordings: {}", replay_all(&settings, &world)?);
+        let audit = audit_with_options(&program, &file, &settings)?;
+        println!("The log of the events: {audit}");
     }
     let errors: Vec<_> = players.all.iter().flat_map(Player::errors).collect();
     match errors.is_empty() {

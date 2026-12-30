@@ -148,7 +148,7 @@ fn presence(who: &Seated, was: Presence, msec: u32) -> Presence {
 enum Takeover {
     /// The ship's own pilot flies.
     Pilot(CraftPilot),
-    /// The player is back, or nobody is on board any more.
+    /// The player is back, somebody of the party took the ship, or nobody is on board any more.
     HandBack,
     /// The vehicle is removed.
     Remove,
@@ -167,6 +167,8 @@ enum Takeover {
 /// it has an inside (`has_inside`), because nobody would get out of there without the ship.
 ///
 /// A ship that carries out an order goes on with it when its pilot gets up.
+///
+/// A ship whose controls a player or a companion takes has no pilot of another side any more.
 fn takeover(
     (vehicle, on_disconnect): (&VehicleDef, DisconnectPolicy),
     (seats, crew): (&Seats, &[Option<&Seated>]),
@@ -211,12 +213,15 @@ fn takeover(
         }
     }
     // A stranger in the pilot's seat keeps the AI pilot that flies for them
-    // (`craft_minds::man_the_seats`).
-    let is_stranger = steering
-        .and_then(|nth| crew[nth])
-        .is_some_and(|who| !who.is_keyed && !who.party);
+    // (`craft_minds::man_the_seats`). A player or a companion there has taken the ship from
+    // the pilot of somebody else, who would fly for the other side again when they get up.
+    let steers = steering.and_then(|nth| crew[nth]);
+    let is_ours = steers.is_some_and(|who| who.is_keyed || who.party);
     pilot
-        .is_some_and(|pilot| pilot.stands_in && !is_stranger)
+        .is_some_and(|pilot| match pilot.stands_in {
+            true => steers.is_none() || is_ours,
+            false => is_ours && !pilot.party,
+        })
         .then_some(Takeover::HandBack)
 }
 
@@ -263,7 +268,7 @@ pub(super) fn vehicle_controls(
         Res<super::craft_seats::Late>,
         Res<super::craft_seats::Insides>,
     ),
-    mut crafts: Query<Manned>,
+    (mut crafts, all): (Query<Manned>, Query<(), With<CraftBody>>),
     mut people: Query<(
         &Id,
         Option<&Avatar>,
@@ -326,6 +331,11 @@ pub(super) fn vehicle_controls(
             seated.view = [player.0.view[0], player.0.view[1]];
         }
         let command = command.filter(|_| !late.0.contains(&seat));
+        // Somebody who is knocked out in space stays in the seat and does nothing there.
+        let command = match fighting.0.alive() {
+            true => command,
+            false => command.as_ref().map(Command::idle),
+        };
         (seated.is_keyed, seated.command) = (true, command);
         asked.push(seated);
     }
@@ -336,7 +346,8 @@ pub(super) fn vehicle_controls(
     };
     let predicting = clock.reason == StepReason::Predict;
     let most = usize::try_from(rulebook.0.vehicles.detail.crafts).unwrap_or(usize::MAX);
-    let is_large = !predicting && crafts.iter().count() > most;
+    // A station counts too, although nobody can sit in it.
+    let is_large = !predicting && all.iter().count() > most;
     last.clear();
     for (id, entity, mut craft, mut seats, systems, pilot, helm, stats) in &mut crafts {
         let Some(vehicle) = level.0.vehicles().vehicle(craft.class) else {

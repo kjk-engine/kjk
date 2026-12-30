@@ -14,10 +14,10 @@ in Rust and runs as a WASM module.
 
 The mod shows how a part function works. `[vehicle.parts.stealth]` in `mod.toml` names the
 function and says how often a part has its turn. The record `cloak:part/stealth_field` uses it
-with `hook = "cloak:stealth"`, and its `active` section says which key begins the effect, how long
-it lasts and what it costs. The module has the function `kjk_part_tick`, which gets all parts whose
-turn it is, and changes the numbers of their ships with `change_craft_stat`. The guide is in
-`docs/modding-sdk/tier3-spec.md`.
+with `hook = "cloak:stealth"`. Its section `active` says which key begins the effect, how long the
+effect lasts, how long the part rests afterwards, and how much power and heat it needs. The module
+has the function `kjk_part_tick`. The game calls it with all parts whose turn it is. It changes the
+numbers of their ships with `vehicle::change_stat`. The guide is in `docs/modding-sdk/tier3-spec.md`.
 
 Build the module with `kjk mod build samples/mods/cloak`, and add the folder to a profile. In the
 space stage the console command `vehicle cloak:loadout/courier_shadow` puts a courier with the

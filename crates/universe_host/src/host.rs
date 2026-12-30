@@ -117,10 +117,13 @@ pub trait Cells: Send {
     ) -> Vec<CellChange>;
 
     /// Ships fly down to these areas. Each is a record of the kind `site` with the name of its
-    /// area. The game loads them when it can. A ship waits above an area until then. This is said before each
-    /// `choose` as long as such a ship is there.
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+    /// area. The game loads them when it can. A ship waits above an area until then. This is said
+    /// before each `choose` as long as such a ship is there. The answer is the areas that the game
+    /// cannot load. The crews of the ships are told, and the universe asks for these areas no
+    /// more.
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
         let _ = sites;
+        Vec::new()
     }
 
     /// Players wait for these modules, which are no active cells. The game loads them. This is
@@ -888,14 +891,16 @@ impl UniverseHost {
         }
         self.note_leaving(server, view.leaving);
         self.note_break(now, server, view.paused_by);
+        let mut missing = BTreeSet::new();
         if !view.wanted_sites.is_empty() {
-            self.cells.sites_wanted(&view.wanted_sites);
+            missing.extend(self.cells.sites_wanted(&view.wanted_sites));
         }
         if !view.wanted_modules.is_empty() {
-            for module in self.cells.modules_wanted(&view.wanted_modules) {
-                (self.stepper).queue_refuse_named_module(module.clone());
-                self.events.push_back(HostEvent::NoModule { module });
-            }
+            missing.extend(self.cells.modules_wanted(&view.wanted_modules));
+        }
+        for module in missing {
+            (self.stepper).queue_refuse_named_module(module.clone());
+            self.events.push_back(HostEvent::NoModule { module });
         }
         self.change_cells(server, moment.tick);
         self.welcome(server, &view.without);

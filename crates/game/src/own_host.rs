@@ -72,6 +72,7 @@ pub fn begin(
     seats: u8,
     traffic: bool,
 ) -> Result<Universe, String> {
+    let home = space_arena::beside_in(level.universe());
     let mut universe = Universe::of_server(Beginning {
         share: IdShare { nth: 0, of: 1 },
         clock: (0, 0),
@@ -87,7 +88,7 @@ pub fn begin(
     })?;
     universe.set_space_lives(true);
     universe.set_space_traffic(traffic);
-    universe.set_home_in_space(Some(Origin::At(space_arena::beside())));
+    universe.set_home_in_space(Some(Origin::At(home)));
     Ok(universe)
 }
 

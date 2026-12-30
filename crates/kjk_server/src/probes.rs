@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -557,6 +557,62 @@ pub fn replay_all(settings: &Settings, world: &Ports) -> Result<String, String> 
     }
 }
 
+/// Runs `kjk-server audit` for the recording of the server with the most events, with each of the
+/// options that choose a part of the list or its place. `program` is `kjk-server`, and `file` has
+/// the settings.
+pub fn audit_with_options(
+    program: &Path,
+    file: &Path,
+    settings: &Settings,
+) -> Result<String, String> {
+    let run = |nth: u16, recording: &Path, options: &[&str]| {
+        let mut command = std::process::Command::new(program);
+        command.arg("audit").arg(nth.to_string());
+        command.args([recording, file]).args(options);
+        let done = command.output().map_err(|why| why.to_string())?;
+        let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        match done.status.success() {
+            true => Ok(said(&done.stdout)),
+            false => Err(format!("audit {options:?}: {}", said(&done.stderr))),
+        }
+    };
+    let mut most = (0, 0, PathBuf::new(), String::new());
+    for nth in 0..settings.universes.len() as u16 {
+        for recording in
+            recordings(&replay::folder(settings, nth)).map_err(|why| why.to_string())?
+        {
+            let list = run(nth, &recording, &["--json"])?;
+            if list.lines().count() > most.0 {
+                most = (list.lines().count(), nth, recording, list);
+            }
+        }
+    }
+    let (events, nth, recording, list) = most;
+    let line = list.lines().nth(events / 2).ok_or("no event at all")?;
+    let tick = line.strip_prefix("{\"tick\":");
+    let tick = tick.and_then(|rest| rest.split(',').next()?.parse::<u64>().ok());
+    let tick = tick.ok_or_else(|| format!("no tick in {line}"))?;
+    let of = |options: &[&str]| run(nth, &recording, options);
+    let before = of(&["--to-tick", &tick.to_string(), "--json"])?;
+    let after = of(&["--from-tick", &(tick + 1).to_string(), "--json"])?;
+    if before + after.as_str() != list {
+        return Err(format!("the list is another one when it is cut at {tick}"));
+    }
+    let counts = of(&["--count"])?;
+    let counts = (counts.lines()).map(|line| line.split_whitespace().next()?.parse::<usize>().ok());
+    let counted: Option<usize> = counts.sum();
+    if counted != Some(events) {
+        return Err(format!("{counted:?} events are counted, not {events}"));
+    }
+    let into = settings.folder.join("audit.jsonl");
+    let shown = of(&["--json", "--out", &into.display().to_string()])?;
+    let written = std::fs::read_to_string(&into).map_err(|why| why.to_string())?;
+    if !shown.is_empty() || written != list {
+        return Err(format!("{} does not have the list", into.display()));
+    }
+    Ok(format!("{events} events, cut, counted and in a file"))
+}
+
 fn fly_and_land(players: &mut Players, settings: &Settings) -> Result<String, String> {
     let [first, second] = [0, 1].map(|nth: usize| settings.universes[nth].address);
     players.join(first, 2)?;
@@ -649,6 +705,11 @@ listen = "127.0.0.1:7401"
         (format!("seats = 65\n{right}"), "`seats`"),
         (format!("cells = 17\n{right}"), "`cells`"),
         (format!("player_kb_s = -1\n{right}"), "`player_kb_s`"),
+        // The network does not go below its own lowest limit.
+        (
+            format!("player_kb_s = 9\n{right}"),
+            "`player_kb_s` has to be 0 or a number from 10 to 100000",
+        ),
         (format!("seat = 5\n{right}"), "`seat`"),
         (format!("{right}{second}"), "two universes"),
         (right.replace("127.0.0.1:7401", "0.0.0.0:7401"), "`address`"),
@@ -659,6 +720,9 @@ listen = "127.0.0.1:7401"
         let why = read(&text).expect_err(names);
         assert!(why.contains(names), "{why:?} does not name {names}");
     }
+    let slowest = format!("player_kb_s = 10\n{right}");
+    let slowest = read(&slowest).expect("the lowest limit");
+    assert_eq!(slowest.player_kb_s, 10);
     let one_game = format!("kotor1 = \"one\"\n{right}");
     let why = read(&one_game).expect_err("KOTOR 2 is missing");
     assert!(why.contains("`kotor2`"), "{why}");

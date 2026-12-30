@@ -37,7 +37,7 @@ pub struct GunReach {
     pub reach_m: f32,
 }
 
-/// The rules for all AI pilots (`choices` in `data/rules/vehicles.toml`). A crate with a
+/// The rules for all AI pilots (`choices` and `pilots` in `data/rules/vehicles.toml`). A crate with a
 /// [`PilotModel`] gets them from here, so it does not need the rulebook itself.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PilotRules {
@@ -48,15 +48,23 @@ pub struct PilotRules {
     pub gets_away: f32,
     /// A pilot who flees flies to a place this far away, in metres.
     pub flee_m: f32,
+    /// How far a pilot stays away from the middle of another ship that is not its target, in
+    /// sizes of both hulls.
+    pub room: f32,
+    /// How fast a pilot flies whose target is behind it, as a share of the speed that it
+    /// otherwise has.
+    pub turns_at: f32,
 }
 
 impl PilotRules {
     pub fn of(book: &RuleBook) -> Self {
-        let choices = &book.vehicles.choices;
+        let (choices, pilots) = (&book.vehicles.choices, &book.vehicles.pilots);
         Self {
             flees_on: choices.flees_on,
             gets_away: choices.gets_away,
             flee_m: choices.flee_m,
+            room: pilots.room,
+            turns_at: pilots.turns_at,
         }
     }
 }

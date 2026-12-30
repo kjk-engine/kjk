@@ -36,6 +36,7 @@ pub use world::destroy_probes as destroys;
 pub use world::doorway_probes;
 pub use world::effects_probes;
 pub use world::enemy_choice_probes;
+pub use world::event_log_probes;
 pub use world::facing_probes;
 pub use world::feat_choice_probes;
 pub use world::feats;
@@ -245,6 +246,7 @@ pub mod world {
     pub mod companion_talent_probes;
     pub mod effects_probes;
     pub mod enemy_choice_probes;
+    pub mod event_log_probes;
     pub mod feat_choice_probes;
     pub mod floor_probes;
     pub mod force_points_probes;

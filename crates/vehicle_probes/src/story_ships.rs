@@ -11,7 +11,8 @@ use sim::action::{Action, Goal, TravelOrder};
 use sim::probe::{Checks, check};
 use sim::{Command, Seat, TickInput, TravelStep, buttons};
 use sim_core::universe::CellFrame;
-use sim_core::{CellId, SimId};
+use sim_core::{CellId, CraftPos, DetQuat, Medium, PartInstanceId, SimId};
+use sim_world::craft::RigidState;
 use sim_world::travel::{Refusal, Travel};
 
 use crate::boarding::stand_at;
@@ -205,6 +206,52 @@ fn moves() -> Result<String, String> {
     )
 }
 
+/// The story moves the ship during a fast flight while another ship flies along. The other ship
+/// stays in space, in a cell that meets others.
+fn leaves_others() -> Result<String, String> {
+    let mut trip = in_meadow(true)?;
+    trip.story_says(AT_MEADOW.1)?;
+    let ship = trip.moored(AT_MEADOW.0)?;
+    trip.goes_aboard(ship)?;
+    trip.casts_off(AT_MEADOW.0)?;
+    trip.fly(Command::default(), 0.5)?;
+    trip.goes(Goal::Cruise(None))?;
+    trip.until_told(10.0, TravelStep::Started(None))?;
+    let cell = trip.drive.universe.entity_cell(ship).ok_or("no ship")?;
+    let vehicles = Arc::clone(trip.drive.level.vehicles());
+    let courier = vehicles.vehicle(id(COURIER)).ok_or("no courier")?;
+    let at = CraftPos::from_metres([0.0, 300.0, 0.0]).ok_or("no such place")?;
+    let body = RigidState::at(at, DetQuat::IDENTITY);
+    let craft = vehicles.new_craft(courier, body, Medium::Vacuum, PartInstanceId::default);
+    let other = trip.drive.universe.spawn_craft_in_cell(cell, &craft);
+    let other = other.ok_or("no number is left")?;
+    // The pilot gets up. The key has to be up before.
+    for buttons in [0, buttons::USE, 0] {
+        let command = Command {
+            buttons,
+            ..Command::default()
+        };
+        trip.fly(command, 0.05)?;
+    }
+    trip.fly(Command::default(), 0.5)?;
+    let flies = matches!(trip.travel()?, Some(Travel::Cruise(_)));
+    trip.story_says(AT_CAVE.1)?;
+    let couriers = trip.couriers();
+    let of = |ship: SimId| couriers.iter().find(|(own, ..)| *own == ship).copied();
+    let (own, other) = (
+        of(ship).ok_or("no ship")?,
+        of(other).ok_or("no other ship")?,
+    );
+    let is_moored = own.2 == Some(Travel::Moored(id(AT_CAVE.0)));
+    check(
+        flies && is_moored && other.2.is_none() && own.1 != other.1,
+        format!(
+            "the ship flew fast when the story moved it: {flies}. It is moored at the other site: {is_moored}. It is in {:?}, and the ship that flew along is in {:?}",
+            own.1, other.1
+        ),
+    )
+}
+
 /// The players fly the ship to an area and leave it there. The host stores this area. When the
 /// story has the ship somewhere else, the universe asks for the area, and the ship goes.
 fn comes_from_a_stored_area() -> Result<String, String> {
@@ -290,6 +337,7 @@ pub fn probes() -> Checks {
     vec![
         ("the story has a ship, and the players fly it", flies()),
         ("the story has the ship at another site", moves()),
+        ("the story moves the ship out of a group", leaves_others()),
         (
             "the ship comes from a stored area",
             comes_from_a_stored_area(),

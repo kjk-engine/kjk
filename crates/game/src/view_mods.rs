@@ -1630,11 +1630,11 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
     let target_entity = targeted_object
         .and_then(|num| sim::target::entity(current, num))
         .map_or(mod_abi::NO_ID, |e| e.id.0);
-    let tsl = level.is_some_and(|lvl| lvl.module().is_some_and(|m| m.game == "tsl"));
+    let tsl = level.is_some_and(|lvl| lvl.script_module().is_some_and(|m| m.game == "tsl"));
     let full_ff = level.is_some_and(|lvl| lvl.friendly_fire() == sim::combat::FriendlyFire::Full);
 
     let instances = level.map(|lvl| sim::Instances::in_snapshot(lvl, current));
-    let standing = level.and_then(|lvl| lvl.module().map(|m| current.standings(m)));
+    let standing = level.and_then(|lvl| current.standings_in(lvl));
     let own_side = sim::module::Side {
         id: own_entity,
         faction: sim::combat::sheet::factions::PLAYER,
