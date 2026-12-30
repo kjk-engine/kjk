@@ -73,6 +73,23 @@ For `vehicle` it is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
 
 A project that approves trades itself can also give words of its own.
 
+### How much a campaign has room for
+
+A mod that makes more and more of something would fill the memory of the host and the save. So the
+game refuses a request with the word `full` when the campaign has as many of these already.
+
+| What | The most |
+|---|---|
+| Trades of one mod that wait for the approval of the project | 256 |
+| Purses, without those of characters that the game itself keeps | 16,384 |
+| Items that do not stack, from one part of a trade | 1,024 |
+| Items in the campaign. A stack counts as one item. | 65,536 |
+| Quests in the journal | 4,096 |
+
+An empty purse does not count when it belongs to a group, a faction, the world or a character who
+is not in the area. So a mod that no longer needs such a purse can empty it to make room. What is
+there already can still change when a limit is reached.
+
 ## Tables
 
 A mod declares each table in `mod.toml`. A table is a part of the save, and other mods cannot

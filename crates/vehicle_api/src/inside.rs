@@ -25,6 +25,12 @@ use crate::records::{
 const MOST_BOXES: usize = 2_048;
 /// The most shapes of the furniture of an inside.
 const MOST_SHAPES: usize = 8_192;
+/// The most boxes and shapes of the insides of all ships together.
+pub(crate) const MOST_IN_ALL: usize = 1_048_576;
+/// The most shapes of one piece of furniture, and the most boxes that nobody gets through.
+const MOST_IN_PIECE: usize = 256;
+/// The most areas of the game that one ship can have.
+const MOST_AREAS: usize = 64;
 /// The most rooms of an inside.
 const MOST_ROOMS: usize = 128;
 /// The most doorways and windows of an inside together.
@@ -103,6 +109,20 @@ pub struct PlacedShape {
 }
 
 impl Inside {
+    /// How many boxes and shapes there are.
+    pub(crate) fn size(&self) -> usize {
+        let pieces = self.furniture.iter();
+        let furniture: usize = pieces
+            .map(|piece| piece.solids.len() + piece.shapes.len())
+            .sum();
+        self.walls.len()
+            + self.windows.len()
+            + self.air.len()
+            + self.frames.len()
+            + self.furniture.len()
+            + furniture
+    }
+
     /// Everything that nobody gets through, each as its corners with the smallest and with the
     /// largest numbers.
     pub fn solids(&self) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + '_ {
@@ -155,20 +175,40 @@ impl InsideRecord {
             inside.air.extend(self.doorways.iter().cloned());
             inside.air.extend(self.windows.iter().map(hole));
         }
+        // Each hole can cut one box into several. A few hundred holes would make so many boxes
+        // that they do not fit into the memory, so the boxes are counted after each step.
+        let few = |path: &str, boxes: usize, why: &str| match boxes <= MOST_BOXES {
+            true => Ok(()),
+            false => Err(FieldError::new(
+                path,
+                format!(
+                    "up to here the inside has {boxes} boxes, and it can have {MOST_BOXES}{why}"
+                ),
+            )),
+        };
         let mut built: Vec<BoxRecord> = Vec::new();
-        for room in self.rooms.values() {
+        for (name, room) in &self.rooms {
+            let path = join("inside.rooms", name);
             let mut shell = room.shell();
             for hole in inside.air.iter().chain(&built) {
                 cut(&mut shell, hole);
+                let boxes = inside.walls.len() + shell.len();
+                let why = ". Each doorway, each window and each room that goes into this one cuts \
+                           its walls into more boxes";
+                few(&path, boxes, why)?;
             }
             built.push(room.outer());
             inside.walls.extend(shell);
         }
         inside.walls.extend(self.walls.iter().cloned());
-        for stairs in &self.stairs {
+        for (nth, stairs) in self.stairs.iter().enumerate() {
+            let boxes = inside.walls.len() + stairs.count() as usize;
+            few(&format!("inside.stairs[{nth}]"), boxes, "")?;
             stairs.steps(&mut inside.walls);
         }
         inside.frames = self.doorways.iter().flat_map(frame).collect();
+        let mut boxes = inside.solids().count();
+        few("inside", boxes, "")?;
         let mut shapes = 0;
         for (nth, placed) in self.furniture.iter().enumerate() {
             let id = InternId::of(&placed.kind);
@@ -182,18 +222,18 @@ impl InsideRecord {
                 ));
             };
             shapes += record.shapes.len();
-            inside.furniture.push(placed.piece(record));
-        }
-        for (what, count, most) in [
-            ("boxes", inside.solids().count(), MOST_BOXES),
-            ("shapes", shapes, MOST_SHAPES),
-        ] {
-            if count > most {
+            boxes += record.solids.len();
+            let path = format!("inside.furniture[{nth}]");
+            few(&path, boxes, "")?;
+            if shapes > MOST_SHAPES {
                 return Err(FieldError::new(
-                    "inside",
-                    format!("it has {count} {what}, and it can have {most}"),
+                    path,
+                    format!(
+                        "up to here the furniture has {shapes} shapes, and it can have {MOST_SHAPES}"
+                    ),
                 ));
             }
+            inside.furniture.push(placed.piece(record));
         }
         Ok(inside)
     }
@@ -256,15 +296,11 @@ impl InsideRecord {
         for (what, count, most) in [
             ("rooms", self.rooms.len(), MOST_ROOMS),
             ("doorways and windows", holes, MOST_HOLES),
+            ("stairs", self.stairs.len(), MOST_BOXES),
             ("walls", self.walls.len(), MOST_BOXES),
             ("pieces of furniture", self.furniture.len(), MOST_BOXES),
         ] {
-            if count > most {
-                return Err(FieldError::new(
-                    "inside",
-                    format!("it has {count} {what}, and it can have {most}"),
-                ));
-            }
+            at_most("inside", what, count, most)?;
         }
         for (name, room) in &self.rooms {
             room.check(&format!("inside.rooms.{name}"))?;
@@ -445,6 +481,12 @@ impl InsideArea {
     }
 
     fn check(&self) -> Result<(), FieldError> {
+        at_most(
+            "inside.area.more",
+            "areas",
+            self.modules().count(),
+            MOST_AREAS,
+        )?;
         let mut known: Vec<String> = Vec::new();
         for (nth, module) in self.modules().enumerate() {
             let path = match nth {
@@ -591,6 +633,16 @@ impl RoomRecord {
 }
 
 impl StairsRecord {
+    /// How many steps there are.
+    fn count(&self) -> f32 {
+        let height = self.to[2] - self.from[2];
+        let mut count = 1.0_f32;
+        while height > count * STEP_M + TOUCH_M {
+            count += 1.0;
+        }
+        count
+    }
+
     /// Adds the steps. Each goes down to the lower floor.
     fn steps(&self, boxes: &mut Vec<RoomBox>) {
         const GREY: [f32; 3] = [0.36, 0.38, 0.41];
@@ -600,11 +652,7 @@ impl StairsRecord {
             2 => (0, false),
             _ => (1, false),
         };
-        let height = self.to[2] - self.from[2];
-        let mut count = 1.0_f32;
-        while height > count * STEP_M + TOUCH_M {
-            count += 1.0;
-        }
+        let (height, count) = (self.to[2] - self.from[2], self.count());
         let depth = (self.to[axis] - self.from[axis]) / count;
         let mut nth = 0.0_f32;
         while nth < count {
@@ -706,6 +754,8 @@ impl FurnitureRecord {
                 format!("it is {}, and it has to be between 0 and 100", self.light),
             ));
         }
+        at_most("solids", "boxes", self.solids.len(), MOST_IN_PIECE)?;
+        at_most("shapes", "shapes", self.shapes.len(), MOST_IN_PIECE)?;
         for (nth, one) in self.solids.iter().enumerate() {
             ordered(&format!("solids[{nth}]"), one.from, one.to)?;
         }
@@ -725,6 +775,17 @@ impl FurnitureRecord {
         }
         Ok(())
     }
+}
+
+/// Refuses `count` things of the kind `what` when only `most` are allowed.
+pub(crate) fn at_most(path: &str, what: &str, count: usize, most: usize) -> Result<(), FieldError> {
+    if count <= most {
+        return Ok(());
+    }
+    Err(FieldError::new(
+        path,
+        format!("it has {count} {what}, and it can have {most}"),
+    ))
 }
 
 /// How many quarter turns to the left `degrees` is.

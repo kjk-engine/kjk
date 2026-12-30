@@ -47,6 +47,7 @@ fn main() -> ExitCode {
         ("missiles", vehicle_probes::missiles::probes),
         ("parts and power", vehicle_probes::parts::probes),
         ("vehicle editor", vehicle_probes::editor::probes),
+        ("limits of records", vehicle_probes::limits::probes),
         ("vehicle pilots", vehicle_probes::pilots::probes),
         ("choices of pilots", vehicle_probes::choices::probes),
         ("simple detail", vehicle_probes::detail::probes),

@@ -311,6 +311,7 @@ const GROUPS: &[Group] = &[
     ("missiles", vehicle_probes::missiles::probes),
     ("parts and power", vehicle_probes::parts::probes),
     ("vehicle editor", vehicle_probes::editor::probes),
+    ("limits of records", vehicle_probes::limits::probes),
     ("voyage", vehicle_probes::voyage::probes),
     ("space cells", vehicle_probes::regions::probes),
     ("a crew in a fight", vehicle_probes::hawk::probes),

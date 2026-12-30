@@ -121,6 +121,11 @@ and a `reason` (`campaign.md`, "A mod asks and the game decides").
 | `create_faction(id, title, like)` | `create(...)` | Makes a faction while the game runs, for example a guild of players. It has the ranks and the rules of the record `like`. The id has to begin with `my_mod:faction/`. |
 | `remove_faction(faction)` | `remove(...)` | Removes a faction that this mod made. Its money disappears with it. |
 
+The game keeps at most 16,384 entries of each kind. The kinds are the reputations, the relations,
+the memberships, the bounties, the safe zones, the protected characters and the disguises. It
+refuses one more entry with the reason `full`. An entry that is there already can still change.
+When the owner is a faction that does not exist, the reason is `name`.
+
 A faction that is removed leaves nothing behind. The money in its purse disappears. The same goes
 for the money that a waiting trade would pay to the faction or give back to it. A faction that a
 mod makes later with the same id begins without money. A mod that wants to keep the money moves

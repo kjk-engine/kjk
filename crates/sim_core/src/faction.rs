@@ -4,8 +4,8 @@
 //! change is a [`FactionRequest`], which the host carries out with the other requests of the tick.
 
 pub use mod_abi::faction::{
-    AgreementKind, AgreementRow, MOST_AGREEMENTS, MOST_FACTION_NAME_BYTES, MOST_MEMBERSHIPS,
-    MOST_NEW_FACTIONS, MOST_RELATION, MOST_REPUTATION, Regard,
+    AgreementKind, AgreementRow, MOST_AGREEMENTS, MOST_ENTRIES, MOST_FACTION_NAME_BYTES,
+    MOST_MEMBERSHIPS, MOST_NEW_FACTIONS, MOST_RELATION, MOST_REPUTATION, Regard,
 };
 
 use crate::campaign::Owner;
