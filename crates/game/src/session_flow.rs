@@ -1474,9 +1474,11 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     #[cfg(feature = "steam")]
     crate::steam_join::clear_presence();
 
-    // 3. Flush and stop sim host / joined net client, then archive session files.
+    // 3. Flush and stop sim host / joined net client, empty what the plugins
+    //    keep of a session, then archive session files.
     crate::sim_host::uninstall(world);
     crate::net_join::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::Session);
     archive_session_artifacts(world);
 
     // 4. Abort active pipeline warm-up/pre-warm (keeping `WarmedSet`), movies,
@@ -1785,13 +1787,19 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
 #[cfg(feature = "probes")]
 fn probe_world() -> World {
     let mut world = World::new();
+    begin_for_probe(&mut world);
+    world
+}
+
+/// Puts a session into `world` that [`uninstall`] can take down.
+#[cfg(feature = "probes")]
+pub(crate) fn begin_for_probe(world: &mut World) {
     world.insert_resource(Flow::default());
     world.insert_resource(SessionGen(0));
     world.insert_resource(console::Hold(true));
     world.insert_resource(console::States::default());
     world.insert_resource(crate::scene::Headless(true));
-    crate::scene::set_primary_scene_world(&mut world, Box::default());
-    world
+    crate::scene::set_primary_scene_world(world, Box::default());
 }
 
 /// The profiles that each game plays after a session without a profile, once

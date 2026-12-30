@@ -24,6 +24,7 @@ use kjk_game::scene::game_to_bevy;
 use kjk_game::shader_data;
 use kjk_game::space_bodies::{FarCrafts, MOST, Shown, SpaceSky};
 use kjk_game::space_sky::{Ball, Look};
+use kjk_game::teardown::SessionResources;
 use sim::InternId;
 
 use crate::belts;
@@ -454,9 +455,9 @@ impl Plugin for SkyPlugin {
         game_render::extract_gates::gate_material::<SkyMaterial>(app);
         game_render::warmup::register_stand_ins(app, WARMUP_KIND, 1, stand_in);
         app.init_resource::<Sky>()
-            .init_resource::<SpaceSky>()
-            .init_resource::<FarCrafts>()
-            .init_resource::<DrawnCrafts>()
+            .init_session_resource::<SpaceSky>()
+            .init_session_resource::<FarCrafts>()
+            .init_session_resource::<DrawnCrafts>()
             .add_systems(
                 PostUpdate,
                 draw.after(PlayViewDrawn)

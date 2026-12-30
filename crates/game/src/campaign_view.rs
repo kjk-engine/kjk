@@ -63,8 +63,8 @@ struct Autosaves {
 
 /// A script asked for an autosave, or a save was loaded.
 #[derive(Resource, Default)]
-struct Asked {
-    autosave: bool,
+pub(crate) struct Asked {
+    pub(crate) autosave: bool,
     is_loaded: bool,
 }
 
@@ -87,15 +87,10 @@ fn hear(
     mut joined: ResMut<Joined>,
     mut ui: Option<ResMut<Ui>>,
     volumes: Option<ResMut<crate::sound::Volumes>>,
-    asked: Option<ResMut<Asked>>,
-    mut commands: Commands,
+    mut asked: ResMut<Asked>,
 ) {
     let own = joined.joining.seat;
     let Some(host) = joined.campaign() else {
-        return;
-    };
-    let Some(mut asked) = asked else {
-        commands.init_resource::<Asked>();
         return;
     };
     let mut volumes = volumes;
@@ -125,7 +120,7 @@ fn load(
     mut joined: ResMut<Joined>,
     mut request: ResMut<ReloadRequest>,
     (settings, played): (Option<Res<Settings>>, Option<ResMut<Played>>),
-    (ui, asked, writes): (Option<ResMut<Ui>>, Option<ResMut<Asked>>, Res<Writes>),
+    (ui, mut asked, writes): (Option<ResMut<Ui>>, ResMut<Asked>, Res<Writes>),
     mut kept: Local<Kept>,
 ) {
     if joined.is_added() {
@@ -161,9 +156,7 @@ fn load(
             Ok((campaign, then)) => {
                 info!(target: "saves", id, "the campaign goes on from the save");
                 host.load(campaign);
-                if let Some(mut asked) = asked {
-                    asked.is_loaded = true;
-                }
+                asked.is_loaded = true;
                 if let Some(mut played) = played {
                     *played = Played::from(then);
                 }
@@ -321,9 +314,9 @@ fn tell(
 fn autosave(
     mut joined: ResMut<Joined>,
     (player, settings): (Option<Res<crate::crash::PlayerRun>>, Option<Res<Settings>>),
-    (showing, asked, presented): (
+    (showing, mut asked, presented): (
         Option<Res<crate::movie_view::Showing>>,
-        Option<ResMut<Asked>>,
+        ResMut<Asked>,
         Option<Res<crate::sim_host::PresentedSnapshot>>,
     ),
     mut writes: ResMut<Writes>,
@@ -339,9 +332,9 @@ fn autosave(
     if is_new {
         *own = Autosaves::default();
     }
-    let Some(mut asked) = asked.filter(|_| joined.is_playing()) else {
+    if !joined.is_playing() {
         return;
-    };
+    }
     let Some((name, area)) =
         (joined.level.module()).map(|module| (module.name.clone(), module.area_title.clone()))
     else {

@@ -457,7 +457,7 @@ pub(crate) fn targets(
 
 /// The snapshots of the room with the people in the seats of the ship, or those of the cell around
 /// the ship with the people in its room.
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub struct Crew {
     /// The last snapshots of the room, and what they became. A snapshot is a copy with guests,
     /// which takes time, so each is made once.

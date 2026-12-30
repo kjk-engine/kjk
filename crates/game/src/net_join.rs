@@ -1067,9 +1067,6 @@ pub fn install(
         moved: None,
         walkers: None,
     });
-    app.insert_resource(SeenDoorways::default());
-    app.insert_resource(ShutDoorways::default());
-    app.insert_resource(Hatch::default());
     app.insert_resource(OwnSeat(seat));
     if joining.has_campaign() {
         // This player can save and load, because the campaign runs in this program.
@@ -1253,7 +1250,7 @@ pub(crate) fn advance(
     (mut presented, mut authority, mut crew, cockpit): (
         ResMut<PresentedSnapshot>,
         ResMut<crate::sim_host::AuthoritySnapshot>,
-        Local<crate::ship_inside::Crew>,
+        ResMut<crate::ship_inside::Crew>,
         Option<Res<crate::vehicle_use::Cockpit>>,
     ),
     (mut own, mut doorways, mut hatch, mut shut): (
@@ -2108,9 +2105,6 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     world.remove_resource::<Joined>();
     world.remove_resource::<OwnView>();
-    world.insert_resource(SeenDoorways::default());
-    world.insert_resource(ShutDoorways::default());
-    world.insert_resource(Hatch::default());
 }
 
 /// The run ends: the host is told this player left (straight through the

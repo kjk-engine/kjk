@@ -89,6 +89,7 @@ use crate::settings::Action as Key;
 use crate::ship_inside::{self, AtPort};
 use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
 use crate::space_trips;
+use crate::teardown::SessionResources;
 use crate::vehicle_shots::DrawnShots;
 
 /// How fast the nose turns to where the player looks. When it is one degree
@@ -581,11 +582,12 @@ pub struct VehicleUsePlugin;
 impl Plugin for VehicleUsePlugin {
     fn build(&self, app: &mut App) {
         add_take_keys(app);
-        app.init_resource::<VehicleUse>()
-            .init_resource::<DrawnCrafts>()
-            .init_resource::<DrawnShots>()
-            .init_resource::<DrawnPieces>()
-            .init_resource::<Cockpit>()
+        app.init_session_resource::<VehicleUse>()
+            .init_session_resource::<DrawnCrafts>()
+            .init_session_resource::<DrawnShots>()
+            .init_session_resource::<DrawnPieces>()
+            .init_session_resource::<Cockpit>()
+            .init_session_resource::<hatches::Turning>()
             .add_systems(
                 PreUpdate,
                 hatches::look

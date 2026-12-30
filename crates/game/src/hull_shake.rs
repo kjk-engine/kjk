@@ -13,6 +13,7 @@ use sim::{Level, SimId, Snapshot};
 use crate::script_fx::Shake;
 use crate::ship_inside;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
+use crate::teardown::SessionResources;
 use crate::vehicle_use::VehicleUse;
 
 /// How long the view shakes after a hit, in milliseconds of real time.
@@ -40,7 +41,7 @@ struct Hull {
 }
 
 /// The hull as it was in the last frame, and the time of the world then.
-#[derive(Debug, Default)]
+#[derive(Resource, Debug, Default)]
 struct Felt(Option<(Hull, u64)>);
 
 impl Felt {
@@ -86,7 +87,7 @@ fn feel(
     (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
     (own, used): (Option<Res<OwnView>>, Option<Res<VehicleUse>>),
     real: Res<Time<Real>>,
-    mut felt: Local<Felt>,
+    mut felt: ResMut<Felt>,
     mut shake: ResMut<HullShake>,
 ) {
     let snapshot = presented.0.current();
@@ -105,11 +106,13 @@ pub struct HullShakePlugin;
 
 impl Plugin for HullShakePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HullShake>().add_systems(
-            Update,
-            feel.run_if(resource_exists::<PresentedSnapshot>)
-                .run_if(resource_exists::<SceneSwap>),
-        );
+        app.init_session_resource::<HullShake>()
+            .init_session_resource::<Felt>()
+            .add_systems(
+                Update,
+                feel.run_if(resource_exists::<PresentedSnapshot>)
+                    .run_if(resource_exists::<SceneSwap>),
+            );
     }
 }
 

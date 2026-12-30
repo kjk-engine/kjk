@@ -144,5 +144,8 @@ impl Writing {
 impl Drop for Writing {
     fn drop(&mut self) {
         self.wait();
+        if let Some(Err(why)) = &self.done {
+            warn!(target: "saves", "not saved: {why}");
+        }
     }
 }
