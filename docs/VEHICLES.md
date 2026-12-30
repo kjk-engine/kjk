@@ -324,7 +324,7 @@ Every vehicle needs `name` and `mass_kg`. All other fields can be missing.
 | `hull` | A list of boxes. `at` is the middle of a box and `half` is half its length, width and height. A box needs both. `turn_deg` turns it: yaw, pitch and roll in degrees. Shots and other vehicles meet these boxes. |
 | `collision` | A list with the baked shapes of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
 | `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. The area around it says which medium there is ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md#landing-and-taking-off)). |
-| `hull_points` | How much damage the hull takes. It is 0 when the record does not say, and then nothing can damage the hull. |
+| `hull_points` | How much damage the hull takes. It is 0 when the record does not say, and then nothing can damage the vehicle. |
 | `armour` | How strong the hull is: `light`, `medium`, `heavy` or `capital`. Each kind of damage says how much it does to each of them. The default is `medium`. |
 | `shield_sides` | With `front_rear` the vehicle has a shield at the front and one at the rear. With `quadrants` it has four, with one at the left and one at the right as well. The default is `front_rear`. |
 | `disabled_by` | What puts the vehicle out of action. With `hull` it is a hull without points. With `parts` it is the loss of every part in a hardpoint that has `required = true`. Each of these hardpoints then needs the field `half`. The default is `hull`. |
@@ -883,10 +883,14 @@ are its fields.
 | `required` | Whether the vehicle must have a part here. A vehicle with `disabled_by = "parts"` is out of action when it has lost all of these parts. It is `false` when it is missing. |
 | `socket` | The node of the vehicle's model at which the part is drawn. Without it, or when the model has no such node, the part is drawn at `at`. |
 
-A gun is a part with the field `gun`. The gun says which shot it fires (`shot`)
-and how long it takes from one shot to the next (`interval_ms`). `points` says how
-much damage the part takes. A gun with less than half of its points fires more
-slowly. A gun without any points left does not fire.
+A vehicle can have 64 seats and 128 hardpoints. At most 2 of the hardpoints can be ramps.
+
+A gun is a part of the kind `weapon` with the field `gun`. The gun says which shot it fires (`shot`)
+and how long it takes from one shot to the next in milliseconds (`interval_ms`). It needs both
+fields. The field `points` of the part says how much damage the part takes. A worn gun fires more
+slowly. The rule `vehicles.guns.worn_at` says from which loss of points on, and the rule
+`vehicles.guns.worn_delay` says how slow the gun gets at most. A gun without any points left does not
+fire.
 
 A gun can also have `spread_deg`. Each shot then strays from the direction of the gun by chance, by at
 most so many degrees. The spread gets smaller or larger in this order.
@@ -895,21 +899,46 @@ most so many degrees. The spread gets smaller or larger in this order.
    of it.
 2. The changes of mods (`change_craft_stat` with `spread`) and of crafted parts.
 3. The skill of a companion or of a crew member without a body who fires the gun. Each point of
-   Dexterity modifier and Awareness takes away 4% of the spread, up to 60%.
+   Dexterity modifier and Awareness makes the spread smaller. The rules `vehicles.crew.aim_per_point`
+   and `vehicles.crew.aim_most` set how much one point and all points together take away.
 
 A guided missile never strays. The guns of kjk have no spread, and their gunners aim past the target
 by a little instead. A player who fires a gun with a spread sees the own shots at once, because the
 game of the player finds the same directions as the host.
 
-A record of the kind `shot` has the speed, the time that the shot flies, the
-damage, the kind of damage and the look. `sound` is the sound of the gun and
-`hit_sound` is the sound where the shot hits. Both are names of sound files of the
-game. The speed of the vehicle that fires comes on top of the speed of the shot.
+A record of the kind `shot` describes what a gun fires. It needs `speed_m_s`, `life_ms` and
+`damage`.
 
-A record of the kind `damage_type` says how much of the damage a shield, each class of
-armour, the hull, a part and a character take, in thousandths. 1,000 means all of it.
-kjk has the kinds `energy` and `ion`. An ion shot does twice its damage to shields and
-to parts, 15% of it to the hull, and nothing to a character.
+| Field of a `shot` | Meaning |
+|---|---|
+| `speed_m_s` | How fast the shot is, in metres per second. The speed of the vehicle that fires comes on top of this. |
+| `life_ms` | How long the shot flies, in milliseconds. |
+| `damage` | How many points of damage the shot does. |
+| `damage_type` | The ID of a record of the kind `damage_type`. Without this field everything that the shot hits takes the same damage. |
+| `guidance` | The ID of a record of the kind `guidance`. A shot with this field is a guided missile. See "Guided missiles". |
+| `radius_m` | How thick the shot is for what it hits: half of its width in metres. It is 0.05 when it is missing. |
+| `color` | The colour of its light: red, green and blue, each from 0 to 1. It is `[1.0, 0.25, 0.1]` when it is missing, which is a red. |
+| `length_m`, `width_m` | How long and how wide the shot is drawn, in metres. They are 3 and 0.12 when they are missing. |
+| `sound`, `hit_sound` | The sound of the gun, and the sound where the shot hits. Both are names of sound files of the game, without the ending. |
+
+A record of the kind `damage_type` says how much of the damage of a shot something takes, in
+thousandths. 1,000 means all of it, and every number is 1,000 when it is missing. Only `name` is
+required.
+
+| Field of a `damage_type` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `shield_thousandths` | How much of the damage a shield takes. A shot with 0 never gets through a shield. |
+| `armour_thousandths` | How much of the damage a vehicle with each class of armour takes. The fields inside are `light`, `medium`, `heavy` and `capital`. A shot with 0 for a class cannot damage the hull or the parts of such a vehicle. |
+| `hull_thousandths` | How much of the damage the hull takes. |
+| `part_thousandths` | How much of the damage the part takes that is hit. |
+| `crew_thousandths` | How much of the damage a character takes. |
+| `row` | The row of `damagetypes.2da` that counts for the resistances and the immunities of a character. |
+
+The number for the armour is multiplied with the one for the hull or the part. kjk has the kinds
+`energy`, `ion` and `small_arms`. An ion shot does twice its damage to shields and to parts, 15% of it
+to the hull, and nothing to a character. `small_arms` is the kind of the blaster bolts that
+characters on foot fire at vehicles.
 
 ```toml
 schema = 1
@@ -928,8 +957,9 @@ width_m = 0.25
 ### Turrets
 
 A gun in a hardpoint with the field `arc` is a turret. `yaw_deg` is how far it turns to
-the right and to the left, `pitch_deg` is how far it turns down and up, and `turn_deg_s`
-is how fast it turns. The degrees count from the direction in which the hardpoint looks.
+the right and to the left, from -180 to 180. `pitch_deg` is how far it turns down and up, from -90 to
+90. An `arc` needs both. `turn_deg_s` is how many degrees the turret turns in a second, and it is 90
+when it is missing. The degrees count from the direction in which the hardpoint looks.
 
 ```toml
 [fields.hardpoints.turret_top]
@@ -944,16 +974,24 @@ turrets of a seat look the same way, and they turn as fast as the slowest of the
 does not fire while the player looks to a place outside of its arc.
 
 A record of the kind `gunner` describes a member of the crew who fires turrets. The
-gunner picks the enemy with the most points. `near` is the points for an enemy that is
-close, `attacker` those for an enemy that attacks the ship, and `weak` those for an enemy
-with a damaged hull. `aim_error_deg` is how far the gunner aims past the enemy at most,
-and `reaction_ms` is how long the gunner keeps the same mistake. The field `policy` can name a
-function of a mod, for example `my_mod:weakest`. This function then picks the enemy.
+gunner picks the enemy with the most points. No field is required.
+
+| Field of a `gunner` | Meaning | Without the field |
+|---|---|---|
+| `policy` | What picks the enemy. `threat` counts the points of the fields below. The field can also name a function of a mod, for example `my_mod:weakest`. This function then picks the enemy. | `threat` |
+| `near` | The points for an enemy right next to the ship. An enemy that is farther away has fewer points. An enemy at the end of the range has 0. | 1 |
+| `attacker` | The points for an enemy that attacks the ship. | 1 |
+| `weak` | The points for an enemy with almost no hull left. An enemy without damage has 0. | 0.5 |
+| `keep` | The points for the enemy that the gunner fires at already. | 0.3 |
+| `aim_error_deg` | How far the gunner aims past the enemy at most, in degrees. | 1 |
+| `reaction_ms` | How long the gunner keeps the same mistake, in milliseconds. | 600 |
+| `fire_angle_deg` | The gunner fires when the guns point closer to the right direction than this, in degrees. | 3 |
+| `range_share` | The gunner fires from this share of the reach of the guns on. | 0.8 |
 
 kjk has two gunners. `kjk.vehicles:gunner/regular` fires the turrets of all ships. A mod or a script
-can give a turret of one ship the gunner `kjk.vehicles:gunner/veteran`, who aims better and fires from
-farther away, or a gunner of its own. It names the ship, the seat and the gunner. A saved game keeps
-the new gunner.
+can choose another gunner for a turret of one ship. This can be `kjk.vehicles:gunner/veteran`, who
+aims better and fires from farther away, or a gunner of the mod. The mod or the script names the ship,
+the seat and the gunner. A saved game keeps the new gunner.
 
 ### Parts on parts
 
@@ -984,7 +1022,7 @@ right = "kjk.vehicles:part/light_laser_cannon"
 
 | Field of a place | Meaning |
 |---|---|
-| `kinds`, `size` | What fits here, as for a hardpoint of a vehicle. A part with places of its own does not fit, and neither does a dock port, a ramp or an escape pod. |
+| `kinds`, `size` | What fits here, as for a hardpoint of a vehicle. `kinds` is required, and it cannot have `dock`, `breach`, `ramp` and `pod`. A part with places of its own does not fit. |
 | `at`, `turn_deg` | Where the place is and which way it looks, seen from the hardpoint of the part below. All guns of a turret point where the turret points, so `turn_deg` counts only on a part that does not turn. |
 | `half` | Half the size of the box where a shot damages the part. |
 | `order`, `name` | The order in lists, and the name that the player reads. |
@@ -1000,43 +1038,47 @@ turret_top = "kjk.vehicles:part/modular_turret"
 "turret_top/left" = "kjk.vehicles:part/light_ion_cannon"
 ```
 
-These rules hold for a part on another part.
+These rules apply to a part on another part.
 
 - It belongs to the same group of guns as the hardpoint below, and the same seat fires it.
 - On a turret it goes around the turret when the turret turns.
 - It does not work while the part below is switched off or destroyed.
 - It has a permanent number, points, heat and power of its own, as every part has.
 - It has its own line on the vehicle screen, and a workshop can change it there.
-- A workshop that removes the part below also takes the parts on it, and pays for all of them.
+- A workshop that removes the part below also takes the parts on it. The player gets the credits for
+  all of them.
 
 A part can have 16 places. The records name up to 256 boxes on one vehicle that shots can hit,
 counting the places on every part that fits.
 
 ### Parts
 
-A part is a record of the kind `part`. Every part has these fields.
+A part is a record of the kind `part`. Every part needs `name` and `kind`. These are the fields.
 
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
-| `kind`, `size` | Where the part fits. A hardpoint takes the kinds in its list `kinds`, up to its `size`. |
-| `mass_kg` | The mass of the part. |
+| `kind`, `size` | Where the part fits. A hardpoint takes the kinds in its list `kinds`, up to its `size`. `size` is from 1 to 5, and it is 1 when it is missing. |
+| `mass_kg` | The mass of the part in kilograms. It is 0 when it is missing. |
 | `price` | How many credits a workshop asks for the part. Without this field the part costs nothing. |
-| `points` | How much damage the part takes. A part with less than half of its points works worse, and a part without any points does not work. |
-| `power_output` | How much power the part makes. A part with this field is a reactor. |
-| `power_draw` | How much power the part needs. |
+| `points` | How much damage the part takes. It is 100 when it is missing. A part that has lost too many of its points works worse, and a part without any points does not work. The rule `vehicles.guns.worn_at` says how many points these are. |
+| `gun` | The gun of a part of the kind `weapon`. See "Hardpoints, guns and shots". |
+| `shield` | The shield of a part of the kind `shield`. See "Shields". |
+| `power_output` | How much power the part makes, up to 10,000. A part with this field is a reactor. It is 0 when it is missing. |
+| `power_draw` | How much power the part needs, up to 10,000. It is 0 when it is missing. |
 | `priority` | Which parts stop first when the power is not enough. The part with the smallest number stops first. It is 0 when the record does not say. |
-| `heat_per_s` | How hot the part gets in a second of work, as a percentage of what it can take. |
-| `tuning_deltas` | How the part changes the numbers of the vehicle. |
+| `heat_per_s` | How hot the part gets in a second of work, as a percentage of what it can take, up to 1,000. A gun works from a shot until it can fire again. A part with `active` works while its effect lasts, an engine while the pilot boosts, and every other part always. It is 0 when it is missing. |
+| `tuning_deltas` | How the part changes the numbers of the vehicle. See "The effects of parts". |
+| `rolled` | The numbers that each part of this kind changes by chance. See "The effects of parts". |
 | `active` | What the part does when its key is pressed. |
 | `hook` | The function of a mod that does the work of the part, such as `cloak:stealth`. See "Events, damage and orders for mods". |
-| `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). |
+| `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). It is from 0.05 to 20. |
 | `pod` | The vehicle that an escape pod becomes when it leaves the ship. Every part of the kind `pod` needs this field. |
 | `audio` | The sounds of the part, each under the moment at which it plays. See "The sounds of vehicles". |
 | `hardpoints`, `loadout` | The places for other parts on this part, and the parts that a new part has there. See "Parts on parts". |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
-| `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
-| `lods` | Simpler models for a camera that is farther away. Each has a `model` and the distance `from_m` in metres. |
+| `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. `model_scale` is from 0.01 to 100, and it is 1 when it is missing. |
+| `lods` | Simpler models for a camera that is farther away. Each needs a `model` and the distance `from_m` in metres. Each distance is larger than the one before it. |
 | `paint` | The red, green and blue that the vehicle is painted in, from 0 to 1. The colours of its model are multiplied by them. When several parts have a paint, the first one counts. A room inside of a ship keeps its colours, and the pieces of a ship that breaks up have its paint. |
 | `glow` | The red, green and blue of the light that the part makes. |
 | `vfx` | The effects of the part, each under the moment at which it shows. See "The effects of parts". |
