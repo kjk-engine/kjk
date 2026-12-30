@@ -818,6 +818,12 @@ fn spawn(
         let Some(root) = entry.root else {
             continue;
         };
+        // A hidden cell comes into the world in parts over many frames. Its
+        // root has an id from the first part on, and may be there only
+        // later (`game_render::parted_spawn`).
+        if matches!(entry.state, scene::CellRenderState::PendingSpawn { .. }) {
+            continue;
+        }
         if spawned_cells.get(&cell) == Some(&(root, enhanced)) {
             continue;
         }
@@ -1406,6 +1412,10 @@ pub fn culling_probes() -> Checks {
             "grass_warmup_pairs_match_vertex_color_attribute",
             warmup_pairs_probe(),
         ),
+        (
+            "grass_waits_until_a_hidden_cell_is_complete",
+            hidden_cell_probe(),
+        ),
     ]
 }
 
@@ -1716,5 +1726,75 @@ fn warmup_pairs_probe() -> Result<String, String> {
         format!(
             "lightmapped pairs ok={lm_ok}, vertex-lit pairs ok={vl_ok}, stale skipped={skipped_stale}, valid kept={kept_valid}"
         ),
+    )
+}
+
+/// The grass of a hidden cell waits until all parts of the cell are in the
+/// world. Before that the root of the cell can have an id without being
+/// there.
+#[cfg(feature = "probes")]
+fn hidden_cell_probe() -> Result<String, String> {
+    let grass = SceneGrass {
+        texture: "probe".into(),
+        quad_size: 1.0,
+        ambient: Vec3::ZERO,
+        diffuse: Vec3::ZERO,
+        emissive: Vec3::ZERO,
+        wind: 1.0,
+        patches: vec![kjk_game::viewer::GrassPatch {
+            room: 0,
+            tufts: sample_tufts(),
+            lightmap: None,
+        }],
+        missing_texture: false,
+    };
+    let art = asset_odyssey::texture::TextureIr {
+        width: 4,
+        height: 4,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips: asset_odyssey::texture::made_mips(vec![255; 4 * 4 * 4], 4, 4),
+        cube: false,
+        frames: 1,
+        facts: asset_odyssey::texture::TextureFacts::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let loaded = kjk_game::viewer::LoadedScene {
+        textures: [("probe".to_string(), art)].into(),
+        grass: Some(grass),
+        ..Default::default()
+    };
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<GrassMaterial>()
+        .init_resource::<Culling>()
+        .add_systems(Update, spawn);
+    let world = app.world_mut();
+    let root = world.entity_allocator().alloc();
+    let mut scenes = ActiveScenes::default();
+    let cell = scenes.allocate_cell(None);
+    scenes.mount_hidden(cell, None, Box::new(loaded), [0; 3]);
+    if let Some(entry) = scenes.entry_mut(cell) {
+        entry.root = Some(root);
+    }
+    world.insert_resource(scenes);
+    app.update();
+    let count = |world: &mut World| {
+        let mut patches = world.query_filtered::<&ChildOf, With<GrassOf>>();
+        patches.iter(world).filter(|of| of.parent() == root).count()
+    };
+    let before = count(app.world_mut());
+    let world = app.world_mut();
+    let is_there = world.spawn_at(root, Transform::IDENTITY).is_ok();
+    if let Some(entry) = world.resource_mut::<ActiveScenes>().entry_mut(cell) {
+        entry.state = scene::CellRenderState::ResidentHidden;
+    }
+    app.update();
+    let after = count(app.world_mut());
+    check(
+        before == 0 && is_there && after > 0,
+        format!("{before} patches before the cell was complete, {after} after it"),
     )
 }
