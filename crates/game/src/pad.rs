@@ -229,9 +229,10 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// B step it back and on too (`PAD_MORE`). Block blocks there. LB with the D-pad's up tapped turns between the own eyes
 /// and the camera behind (View), and held is the camera's orbit (Free
 /// look): holding it orbits and its stick pushed up or down zooms. LB with
-/// the D-pad's down tapped swaps the camera's shoulder and held switches
-/// the combat mode. LB with the left stick's click is Solo mode, and LB
-/// with Select tapped is Ready and held opens the action bar's setup.
+/// the D-pad's down swaps the camera's shoulder. LB with the left stick's
+/// click is Solo mode, and LB with Select tapped opens the action bar's
+/// setup (Co-op ready while a check waits) and long held switches the
+/// combat mode.
 /// Security has no chord: X (Use's button) held on a lock picks it
 /// (`SECURITY_HOLD`). While the seat watches (spectating), the D-pad's
 /// right and left follow the next and the previous party member instead of

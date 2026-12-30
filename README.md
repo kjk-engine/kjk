@@ -45,7 +45,7 @@ Co-op supports up to 3 players. The host keeps the save, and players control the
 
 ## Controls
 
-Rebind any key or mouse button under **Options → Gameplay → Mouse and Keyboard**. See [`docs/COMBAT.md`](docs/COMBAT.md) for combat rules.
+Rebind any key or mouse button under **Options → Gameplay → Keyboard and Mouse**. See [`docs/COMBAT.md`](docs/COMBAT.md) for combat rules.
 
 | Key | Action |
 |---|---|

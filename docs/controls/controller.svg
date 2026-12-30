@@ -23,7 +23,7 @@
 </style>
 <rect class="bg" width="1360" height="760"/>
 <text x="24" y="34" class="title" text-anchor="start">kjk · controller (Real-Time Jedi Academy)</text>
-<text x="24" y="56" class="note" text-anchor="start">Xbox names; PlayStation: L1 R1 L2 R2 · Cross Circle Square Triangle</text>
+<text x="24" y="56" class="note" text-anchor="start">Power wheel open: D-pad up / down or X / B step the powers · D-pad left / right: target&#x27;s action · Y: next leader · View: close it</text>
 <g transform="translate(80 40)">
 <rect class="part" x="440" y="88" width="80" height="36" rx="12"/>
 <rect class="part" x="680" y="88" width="80" height="36" rx="12"/>
@@ -54,11 +54,11 @@
 <text x="715" y="136" class="glyph" text-anchor="middle">RB</text>
 </g>
 <text x="360" y="100" class="main" text-anchor="end"><tspan class="key">LT</tspan>  Alt attack (saber throw) · with a gun: aim</text>
-<text x="360" y="118" class="sub" text-anchor="end">LT+RT: kata · power wheel open: next power</text>
+<text x="360" y="118" class="sub" text-anchor="end">LT+RT: kata</text>
 <polyline class="lead" points="368,96 525,146"/>
 <circle class="dot" cx="525" cy="146" r="3"/>
 <text x="360" y="160" class="main" text-anchor="end"><tspan class="key">LB</tspan>  Hold: block · the chord modifier (LB+…)</text>
-<text x="360" y="178" class="sub" text-anchor="end">Power wheel open: previous power · menus: previous tab</text>
+<text x="360" y="178" class="sub" text-anchor="end">Menus: previous tab</text>
 <polyline class="lead" points="368,156 512,176"/>
 <circle class="dot" cx="512" cy="176" r="3"/>
 <text x="360" y="285" class="main" text-anchor="end"><tspan class="key">Left stick</tspan>  Move: push further to run</text>
@@ -66,17 +66,17 @@
 <polyline class="lead" points="368,281 520,305"/>
 <circle class="dot" cx="520" cy="305" r="3"/>
 <text x="335" y="340" class="glyph" style="font-size:15px">↑</text>
-<text x="316" y="345" class="main" text-anchor="end">Switch weapons · hold: low ready or holster</text>
+<text x="316" y="345" class="main" text-anchor="end">Next feat · hold: saber style or pistol grip</text>
 <text x="316" y="363" class="sub" text-anchor="end">LB: first person · LB, hold: free look</text>
 <text x="335" y="380" class="glyph" style="font-size:15px">↓</text>
-<text x="316" y="385" class="main" text-anchor="end">Saber style or pistol grip · hold: next Form</text>
-<text x="316" y="403" class="sub" text-anchor="end">LB: swap shoulder · LB, hold: switch combat mode</text>
+<text x="316" y="385" class="main" text-anchor="end">Switch weapons · hold: low ready or holster</text>
+<text x="316" y="403" class="sub" text-anchor="end">LB: swap shoulder</text>
 <text x="335" y="420" class="glyph" style="font-size:15px">←</text>
 <text x="316" y="425" class="main" text-anchor="end">Target&#x27;s action back · watching: follow previous</text>
-<text x="316" y="443" class="sub" text-anchor="end">Item slot held: item back</text>
+<text x="316" y="443" class="sub" text-anchor="end">LB: previous Form · item slot held: item back</text>
 <text x="335" y="460" class="glyph" style="font-size:15px">→</text>
 <text x="316" y="465" class="main" text-anchor="end">Target&#x27;s action on · watching: follow next</text>
-<text x="316" y="483" class="sub" text-anchor="end">Item slot held: next item</text>
+<text x="316" y="483" class="sub" text-anchor="end">LB: next Form · item slot held: next item</text>
 <polyline class="lead" points="368,400 582,385"/>
 <circle class="dot" cx="582" cy="385" r="3"/>
 <text x="1000" y="100" class="main" text-anchor="start"><tspan class="key">RT</tspan>  Attack</text>
@@ -84,7 +84,7 @@
 <polyline class="lead" points="992,96 835,146"/>
 <circle class="dot" cx="835" cy="146" r="3"/>
 <text x="1000" y="160" class="main" text-anchor="start"><tspan class="key">RB</tspan>  Kick · hold: power wheel</text>
-<text x="1000" y="178" class="sub" text-anchor="start">LB+RB: next feat · LB+RB held: bar slots 5-8 · menus: next tab</text>
+<text x="1000" y="178" class="sub" text-anchor="start">LB+RB: kick while blocking · held: bar slots 5-8</text>
 <polyline class="lead" points="992,156 848,176"/>
 <circle class="dot" cx="848" cy="176" r="3"/>
 <circle cx="1025" cy="215" r="10" fill="var(--a)" fill-opacity="0.22" stroke="var(--a)" stroke-width="1.6"/>
@@ -113,7 +113,7 @@
 <polyline class="lead" points="645,302 645,560"/>
 <circle class="dot" cx="645" cy="560" r="3"/>
 <text x="635" y="580" class="main" text-anchor="end"><tspan class="key">View</tspan>  Equipment · hold: map</text>
-<text x="635" y="598" class="sub" text-anchor="end">LB+View: co-op ready / accept · LB, hold: action bar setup</text>
+<text x="635" y="598" class="sub" text-anchor="end">LB+View: action bar setup / co-op ready · LB, long hold: combat mode</text>
 <polyline class="lead" points="715,302 715,560"/>
 <circle class="dot" cx="715" cy="560" r="3"/>
 <text x="725" y="580" class="main" text-anchor="start"><tspan class="key">Menu</tspan>  Game menu</text>

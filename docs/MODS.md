@@ -327,7 +327,7 @@ game does not look for clashes: a mode that puts Map on a button another
 control has should move that control too, or leave it out.
 
 A combat mode can call the game's own controls what they are in it, everywhere the
-controller menu and Mouse and Keyboard name them:
+controller menu and Keyboard and Mouse name them:
 
 ```toml
 [controls.names]
@@ -478,7 +478,7 @@ Look at the controller menu at 1280x720 and in your smallest window, such as
 characters; the game still takes it.
 
 Any mod with `[controls]` can list its controls in sections, on the Bindings
-tab, in the Layout tab's picker and on Mouse and Keyboard's page:
+tab, in the Layout tab's picker and on Keyboard and Mouse's page:
 
 ```toml
 [[controls.sections]]
@@ -501,7 +501,7 @@ A control with `LB` in its `default_gamepad` is on the chord modifier, and
 follows it when the player puts it on another button.
 
 `on` may name one of the game's own controls or one of the mod's
-`[inputs.<id>]`. `leaves_out` leaves a control out of Mouse and Keyboard's page
+`[inputs.<id>]`. `leaves_out` leaves a control out of Keyboard and Mouse's page
 for the set too.
 
 ## Replacing combat (`[sim]`)

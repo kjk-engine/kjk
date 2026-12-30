@@ -964,7 +964,7 @@ Running and checking:
   `kjk gui monkey k1` sends random input to the graphics menu from fixed
   seeds and checks the rules of its flow after every step
   (`--first`, `--seeds`, `--steps`). `--menu controller` and `--menu
-  keys` do the same on the controller menu and on Mouse and Keyboard,
+  keys` do the same on the controller menu and on Keyboard and Mouse,
   with the real settings code behind the screens and a settings file of
   the run's own (`launcher::gui_pad_monkey`). `KJK_MONKEY_STEPS` replays
   written steps in place of random ones.
@@ -980,7 +980,7 @@ Running and checking:
 - Settings live in the user's config folder (`KJK_SETTINGS` overrides it).
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
-  reverse box, drawn as the Mouse and Keyboard button is; `optsound`'s layout
+  reverse box, drawn as the Keyboard and Mouse button is; `optsound`'s layout
   with its sliders hidden and nine copies of its Advanced button in their
   place, `screens::stack_under` and `screens::raise_to`). The nine buttons
   open the Default Camera, Melee Camera and Guns Camera pages and the
@@ -1004,7 +1004,7 @@ Running and checking:
   has an "Always Face Forward" button above the sliders (`MOVEMENT.md`).
   The melee and guns' pages have a "Use Default Camera Settings" button above the
   sliders, which grays the sliders and the preset while it is on
-  (`Role::Unless`). Mouse and Keyboard (below), the
+  (`Role::Unless`). Keyboard and Mouse (below), the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to
   twice, 1 in the middle), the screen resolution (the graphics menu's
@@ -1088,10 +1088,10 @@ Running and checking:
   `display` shows the window. The main page's unused auto-pause button is
   Debug: it starts the combat sandbox alone (`SessionIntent::Sandbox`,
   `COMBAT.md`); only the main menu opens that page.
-- Mouse and Keyboard (`options_keymap`, `ui::screens::key_mapping`, the
+- Keyboard and Mouse (`options_keymap`, `ui::screens::key_mapping`, the
   layout `kjk:mouse_keyboard` in `data/ui/layouts/mouse_keyboard.toml`) is
   one screen for the mouse's settings and the keyboard's and mouse's
-  bindings. The gameplay page's Mouse and Keyboard button opens it (the
+  bindings. The gameplay page's Keyboard and Mouse button opens it (the
   layout's Mouse Settings button; its Key Mapping button is hidden, and
   the Controller button stands in that one's place). It is KOTOR's key
   mapping page with two tabs, Bindings and Settings, as the controller menu
@@ -1159,7 +1159,7 @@ Running and checking:
       the controller's rows are; one off the default's in the presets'
       colour (K1's mint, TSL's sky). The probes `kbm_buttons`,
       `kbm_back_leaves`, `kbm_discard`, `kbm_row_even`, `key_discard` and
-      the settings' "Mouse and Keyboard's edits kept at once" check it.
+      the settings' "Keyboard and Mouse's edits kept at once" check it.
 - The controller menu (`ui::screens::pad_menu`) is kjk's own: three
   screens that share one row of tabs, Layout, Bindings and Settings, where
   the key mapping has its tabs and drawn as those are. The gameplay
@@ -1169,7 +1169,7 @@ Running and checking:
   while the game plays. The bumpers step
   through the tabs (`Screen::tabs`) and a click opens one
   (`Intent::Swap`). With the focus on a tab, Left and Right step to the
-  tab beside it (`pad_menu::link`). Mouse and Keyboard
+  tab beside it (`pad_menu::link`). Keyboard and Mouse
   (`options_keymap`, above) has no controller rows.
   An update that moves the controller bindings onto a new layout can
   leave an action without a button: its new default was already another
@@ -1406,16 +1406,17 @@ Running and checking:
     one height on every page. Probe `pad_custom_names_mode`. Its drawing shows the bindings in use, with what
     differs from its own preset in the accent colour. It has no Apply.
     Its buttons are Save as new preset (A), which saves the bindings into
-    the first empty slot at once (with every slot full it opens the save
-    box with the slots alone), and Restore LT Block, which
-    asks "Restore LT Block? Your current bindings will be
-    lost." (its focus on No) and, on Yes, applies the page's own preset.
-    A saved preset's modified page has Save (A), which asks "Replace
-    Custom #2 with your current bindings?" (its focus on No) and on Yes
-    saves them back into it, Save as new preset beside it, and no
-    Delete. Once the bindings match a preset again, by a save, a
+    a new preset at once and asks its name (with every slot full a box says
+    so and saves nothing, `pad_presets::FULL_WORDS`), Default, and, where
+    they come from another preset, Restore LT Block, which asks first (its
+    focus on No) and, on Yes, applies that preset. Where they come from a
+    saved preset, Update Preset #2 (A) asks "Replace Preset #2 with your
+    current bindings?" and on Yes saves them back into it, with Save as new
+    preset beside it. Once the bindings match a preset again, by a save, a
     restore, an Apply or a change back on the list, the page is that
-    preset's as before. A built-in preset is never changed.
+    preset's as before. A built-in preset is never changed. The Custom
+    bindings are kept when another preset is applied: their page stays in
+    the list, to apply again or discard.
     Every button has a callout, and one with nothing bound says None,
     faintly. Each callout is a button of the screen's own
     (`BTN_PAD_South`) that the screen puts over the callout's words, so
@@ -1534,20 +1535,16 @@ Running and checking:
     (probe `pad_save_new_words`). Save as new is always the first
     empty slot (a gap before a saved slot first): the bindings in use are
     saved there at once (`pad.preset_save`), and then match it, the
-    preset they came from keeping its bindings and its name. With every slot
-    full it opens the save box, headed "All custom slots are full. Save
-    over a preset?" (`pad_unsaved::FULL_TITLE`); a slot picked there asks
-    before it is saved over. After any save into a slot
-    both tabs show that preset: the Layout tab its page, Active and
-    Preset active, the Bindings tab "Matches:" its name. Each save leaves
-    a note at the hint bar's left end for three seconds, fading at the
-    end, until the next key or press (`Screen::hint_note`,
-    `pad_presets::SavedNote`): "Saved to Custom #1." (a renamed one by
-    its name in quotes), "Saved as Custom #1. Press Y to rename." on the
-    Layout tab (Y as the pad in use names it, "Triangle" on a PlayStation
-    pad, and F2 while the keys play) and "Saved as Custom #1. Rename it on the Layout tab." on
-    the Bindings tab for a built-in preset's edits, "Saved as new:
-    Custom #2." and "Saved over Custom #3."; the hints shorten first to
+    preset they came from keeping its bindings and its name. A box then asks
+    its name, "Preset saved. Name it?", with its number offered. With every
+    slot full a box says "All preset slots are full. Delete an old preset to
+    save this one." After any save into a slot both tabs show that preset,
+    Active. Each save leaves a note at the hint bar's left end for three
+    seconds, fading at the end, until the next key or press
+    (`Screen::hint_note`, `pad_presets::SavedNote`): "Saved as Preset #1.
+    Press X to rename." (X as the pad in use names it, "Square" on a
+    PlayStation pad, and F2 while the keys play), and "Saved to "Duel"." for
+    one saved over, by its name; the hints shorten first to
     leave it room. The Save button lights as focused for 0.35 s, as
     Preset active where the save applied the preset, and the pad whose A
     saved pulses once, softly (0.35, 0.3 for 0.12 s), with Vibration on
@@ -1636,44 +1633,40 @@ Running and checking:
     (`settings::save_original`). Controller settings that are no binding
     (dead zone, look speed) stay. The slot is marked
     (`padpreset.<n>.old`, `pad_menu::ORIGINAL_MARK`), and its page says
-    "Your controller controls from before the update to the new default
-    layout, saved for you then. Apply this preset to go back to them.
-    Delete or save over this as desired." Saving over it or deleting it
+    that it holds the bindings from before the update
+    (`pad_menu::ORIGINAL_DESC`). Saving over it or deleting it
     drops the mark, and the page says what any saved preset says; a
     rename keeps it. Once, over the main menu, a box says so
-    (`pad_menu::ORIGINAL_NOTICE`, `ORIGINAL_BOX`): "Your controller
-    controls have a new default layout, and it is now in use. Your
-    previous controller controls are saved as the custom preset "Old
-    Controls". To go back to them, apply that preset on the Layout tab
-    of the Controller menu. Mouse and keyboard players can ignore
-    this." The probe "an update keeps the old controls" checks it.
-    After the two built-in presets come the four custom presets' slots,
-    `Custom #1` to `Custom #4` (`key_mapping::PAD_CUSTOM_MAX`). They are
-    always there, six pages in all, and each slot keeps its number
-    whether it holds a saved preset or is empty. An empty slot's page is
-    named "Custom #3 (empty)", says "An empty slot. Save your current
-    controller bindings here.", and draws the controller faintly with no
-    callouts, so nothing is edited there. Its button says Save current
+    (`pad_menu::ORIGINAL_NOTICE`, `ORIGINAL_BOX`, `ORIGINAL_WORDS`), with
+    two buttons: Keep my old controls applies Old Controls at once, in every
+    mode, and Use new controls closes it. Where the player had changed no
+    controller binding, the box waits until a controller plays, so a player
+    with keys alone never sees it. The probe "an update keeps the old controls" checks it.
+    After the built-in presets come the saved ones and one empty slot after
+    them, up to ten in each mode (`key_mapping::PAD_CUSTOM_MAX`), numbered
+    in the order saved. An empty slot's page is named "Preset #3 (empty)",
+    says "An empty slot. Save your current controller bindings here.", and
+    draws the controller faintly with no callouts, so nothing is edited
+    there. Its button says Save current
     bindings here: it asks "Save as a new preset?" and, on Yes, saves
     every binding of the game's own actions as that slot's preset (`pad.preset_save`):
     clicks, holds, chords, the chord modifier and what is unbound. The
     page then shows the saved preset. A saved preset is applied as a
-    built-in one is. Its page has a Delete preset button, which X on the
-    pad and the Delete key press too. Delete asks "Are you sure you want
-    to delete custom preset #N?" (with the name the player gave it after
-    the number: `... custom preset #1, "Duel"?`), with No focused, and on Yes the preset is deleted
+    built-in one is. Its page has a Delete preset button, which the Delete
+    key presses too. Delete asks "Delete Preset #1? This cannot be undone."
+    by the preset's name, with No focused, and on Yes the preset is deleted
     (`pad.preset_delete`): its slot is empty again and the page stays on
     it, and the other slots are as they were. The built-in presets'
     pages and the empty slots' have no Delete. A saved preset's page also has
-    Rename, which Y on the pad and F2 press too. It opens KOTOR's box for
+    Rename, which X on the pad and F2 press too. It opens KOTOR's box for
     a save's name, "Rename preset", holding the preset's name: what is typed
     goes after it, on the keyboard as on the pad (Steam's keyboard shows for a
     pad's player, as for a save's name). While a pad plays, the pad's
     keyboard stands under the box, as under the save rename box: the
     focus starts on its first letter key, and its keys, X (a letter taken
     away) and Y (a space) go after the name; Done does what OK does. OK keeps the name (`pad.preset_rename`, kept as
-    `padpreset.N.name`), cut to 20 letters with the spaces at its ends
-    dropped. An empty name, or the slot's own, gives back "Custom #N".
+    `padpreset.N.name`), cut to 32 letters with the spaces at its ends
+    dropped. An empty name, or the slot's own, gives back "Preset #N".
     Cancel and Back change nothing, and X and Y reach nothing under the
     box (without a pad they do nothing). The name shows wherever the
     preset's does: the page, "Based on <name>" and "Restore <name>",
@@ -1690,7 +1683,7 @@ Running and checking:
     4:3 window. While a pad
     plays, the hint bar names the same on the pad's buttons: A for Apply
     preset or Save current bindings here (`Screen::select_hint`), X for
-    Delete preset and Y for Rename where there are, and B for Back. The
+    Rename where there is one, and B for Back. The
     controller type is the Settings tab's alone: the Layout tab has no
     hint, button or press that steps it, so the pad's Select changes
     nothing there. Where the hints do not fit the window's width (800x600,
@@ -1700,9 +1693,7 @@ Running and checking:
     room of the longest any page has, so the drawing stands at one
     height on every page. The settings keep
     a saved preset as `padpreset.N.` and each binding's own setting
-    (`padpreset.1.pad.jump`), N from 1 to 4, so it lasts between runs. A
-    settings file with presets numbered past the fourth, which earlier
-    builds wrote, has them dropped when it is read.
+    (`padpreset.1.pad.jump`), so it lasts between runs.
   - **Bindings** (`pad_bindings`) is the key mapping's screen
     (`ui::screens::key_mapping`) on the controller's bindings alone: the
     list of actions with each one's buttons, worded as the Layout tab's
@@ -1711,9 +1702,9 @@ Running and checking:
     the entry that asks for a button, the question (Swap or Replace,
     `bind_more::Ask`) before it takes another action's.
     A line over the list, which stays as the list scrolls, names the
-    preset the bindings match: "Matches: LT Block" or
-    "Matches: Custom #2". When they match none it says "Custom
-    bindings (based on LT Block)". The bindings follow under their sections' headings,
+    preset the bindings match in a dropdown of them all, which View opens:
+    "Preset: LT Block". When they match none it says "Jedi Academy Custom
+    (based on LT Block)". The bindings follow under their sections' headings,
     Chords first. Previous power, Next
     power, the wheel's Previous and Next interaction, Switch leader and Cancel
     are under "Only
@@ -1725,15 +1716,14 @@ Running and checking:
     on the Layout tab does; where they then match no preset they are the
     modified page's. The buttons are the Layout tab's: Back; Save (on a
     custom preset's modified page, back into it once the player agrees)
-    and Save as new preset (the first empty slot at once, or the save
-    box with the slots alone when every slot is full), or Apply, or
+    and Save as new preset (the first empty slot at once), or Apply, or
     "Preset active", greyed, with nothing to save; Default; and Restore
     <preset> on the modified page. Default asks first ("Set your
     bindings back to Default's?") and on Yes applies the Default preset
     (`pad.preset`), which puts back every binding of the game's own
     actions, a second button, a "Guns" binding and a moved chord
     modifier alike; a mod's binding is left as it is. No Default changes
-    a saved preset, nor Mouse and Keyboard's. Back, and the pad's Menu,
+    a saved preset, nor Keyboard and Mouse's. Back, and the pad's Menu,
     leave at once, as on the other tabs.
     The section filter (`screens::section_filter`) stands at the right
     of the line over the list, its right edge on the list's frame, and
@@ -1876,7 +1866,7 @@ Running and checking:
     focused button or "+ Add" alone (probe `pad_underline_focus_only`). A
     click on the note switches to the "Guns" view, as X does, the row
     selected and the list where it was; the controller never focuses it,
-    and Mouse and Keyboard's list takes no such click
+    and Keyboard and Mouse's list takes no such click
     (`paint::on_aside`, `Screen::aside`). The button the highlight is on
     in a row stays across a switch of views, or the row's last where it has
     fewer (probe `pad_gun_note_click`). The
@@ -1910,7 +1900,7 @@ Running and checking:
     is a chord the player set for another action that may not share it
     (`settings::player_holds`; a layout 16 file with Jump set on the
     D-pad's up, where Next feat's old default was), the action the player
-    did not set takes its new default instead (Next feat: LB with RB), or
+    did not set takes its new default instead, or
     goes unbound where that is another action's already (Kick kept on LB
     with RB from before layout 19, as in most such files: `default_taken`);
     one the player set keeps it.
@@ -1933,7 +1923,7 @@ Running and checking:
     (`settings::pad_chords_named`). The built-in presets give each action
     one. The chord modifier has one button always; moving it moves every
     button of every action through it, Block's others staying where they
-    are. Mouse and Keyboard keeps one key an action.
+    are. Keyboard and Mouse keeps one key an action.
     The Bindings list's row shows its buttons as their pictures, in the
     glyphs of the pad played with last, joined with commas at its right
     end, unboxed (`paint::Row::commas`, `key_mapping::comma_shown`): a
@@ -2028,7 +2018,7 @@ Running and checking:
     conversation, where no play action does, so binding an action onto
     its button asks nothing about it and never moves it (Jump onto B
     asks about Crouch alone, and Leave stays on B), and Leave bound onto
-    a play action's button asks nothing either. Mouse and Keyboard is as
+    a play action's button asks nothing either. Keyboard and Mouse is as
     on main. Probe `leave a conversation shares any play action`. The Layout tab's drawing and picker read each button
     (`key_mapping::spread`), so a callout names the action on each of
     its buttons. Save, Save as new preset, Restore, Default, "Preset
@@ -2040,24 +2030,9 @@ Running and checking:
     a preset was last saved or applied (the game notes those:
     `pad.preset_snapshot`). Nothing asks about them on leaving: they stay
     in use as they are, and the Layout tab shows them as its modified
-    page. The save box (`pad_save_as`), titled "Save your changes?",
-    lists the four slots in order, an empty one as "Custom #3 (empty)",
-    and Cancel under the list. An empty slot takes the bindings at once
-    (`pad.preset_save`). A saved preset asks "Replace Custom #2 with
-    your current bindings?" first and, on Yes, replaces that preset
-    alone. Cancel stays where the box was opened. It opens when a preset
-    is applied over bindings that match none and come from none, with
-    "Discard and apply" as its last row, and a save there is followed by
-    the apply; its cursor starts on the first empty slot, else on
-    Discard and apply. It opens with the slots alone from Save as new
-    preset when every slot is full, its cursor on the first slot, whose
-    save asks first: a quick press never replaces a preset. The pad and
-    the arrow keys go round the box: Down on Cancel goes to the first
-    slot and Up on the first slot to Cancel. A question with two answers
+    page. A question with two answers
     (Yes and No: Replace, Delete, Restore, Default, Quit) stops at its
-    ends instead, so the lit answer is never in doubt. The pad's X does
-    nothing on the box and on its questions, whose hint bar names A
-    alone. The preset the bindings come from is kept in the settings
+    ends, so the lit answer is never in doubt. The preset the bindings come from is kept in the settings
     (`pad_base`, written only when it changes), so bindings changed from
     LT Block are still based on LT Block after a restart. A file from
     before it was kept shows them as based on Default. Switching tabs
@@ -2100,26 +2075,13 @@ Running and checking:
     lists one kind of controller (`game::pad::SteamPads`, asked by
     `steam_join`); without Steam it is as before. Its row names the pad it found ("Controller
     type: Automatic (PlayStation 5)" reads "Controller type: PlayStation
-    5 (automatic)"), in the same shorter words as the Layout tab's hint
-    where the row is too narrow for them (`options::pad_type_shorter`;
+    5 (automatic)"), in shorter words where the row is too narrow for them (`options::pad_type_shorter`;
     "Steam Controller (auto)" at 800x600). Any other type names every button prompt in the game
     as that pad's and draws its controller on the Layout tab, at once. It
     never changes a binding: the bindings are by a button's place, so the
     bottom face button jumps on every pad, named B on Nintendo's.
 
-    As a trial (`options::DEVICE_ROW_PAIRED`, on), the controller type and
-    Input Device share one row at the box's foot, half of it each with the
-    check boxes' gap between them, so the check-box rows get the row
-    freed (`options::pair_device_row`). There the type has no arrows:
-    Left and Right go between the two, Up to Hold Time and Down to Aim
-    Assist Tuning, and a press (or a click) steps the type on and wraps.
-    Both show their words on one line, the longest that fits
-    (`options::pad_type_paired`, `input_paired`): "Controller: Xbox
-    (automatic)" and "Input: Automatic" where there is room, "Xbox
-    (automatic)" where less, and at 800x600 "Auto: Xbox",
-    "PS5", "Deck", "Steam Controller" or "Switch Pro" beside "Input: Auto",
-    "Controller only" or "Keys/mouse". The const off puts them back on a row
-    each, as above. The help scrolls by whole lines, so no line is cut
+    The help scrolls by whole lines, so no line is cut
     through over "Changes take effect immediately." at any size.
 
   The probes `pad_menu`, `pad_presets_screen`, `pad_presets_callouts`,
@@ -2648,11 +2610,11 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   Second set's chord
   (LB with RB held by default, `Action::SecondSet`, `pad::SECOND_SET`)
   held, A, B, X and Y use slots 5 to 8 at once, on their press. LB with
-  RB let go within the Hold Time with no face button is Next feat; held
-  longer with none, letting go does nothing; once a slot is used, letting
-  go never changes the feat. RB pressed first, then LB within the Hold
+  RB let go within the Hold Time with no face button kicks through the
+  block; held longer with none, letting go does nothing; once a slot is
+  used, letting go never kicks. RB pressed first, then LB within the Hold
   Time, is the same chord; LB pressed after that (the wheel open) is not.
-  Probe `LB with RB: Next feat on a tap, slots 5 to 8 held` drives each
+  Probe `LB with RB: Kick on a tap, slots 5 to 8 held` drives each
   case at the default, shortest and longest Hold Time. Once Second set has
   been held for the Hold Time, the two sets go round each other on an orbit
   and change places and sizes (`SET_SWAP_MS`, 220 ms, eased in and out,
@@ -2681,7 +2643,7 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   (`sim::combat::forms`, `docs/COMBAT.md`). [verify] KOTOR 2 keeps its
   stance column fixed on the HUD.
 - The feat attack in use shows only on a bar slot that holds it. The
-  next-feat key (T, LB with RB tapped on a pad, `Next feat attack` in
+  next-feat key (T, the D-pad's up on a pad, `Next feat attack` in
   the key map) moves on the feat attack the weapon in hand makes
   (`Action::NextFeat`, wire 57; `game::feat_view`), and a label over that
   slot names it. With no feat attack on the bar, the HUD shows no sign of
@@ -2862,7 +2824,7 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   choice, and then lays that kind. The mines slot on the bar and the next
   lay keep the chosen kind until the party has none of it left. The mouse
   wheel, or Previous power and Next power on a pad (the D-pad's up and
-  LB, and its down and LT, by default, `pad::WHEEL_ONLY`, `pad::PAD_MORE`),
+  X, and its down and B, by default, `pad::WHEEL_ONLY`, `pad::PAD_MORE`),
   steps through the arc. Next power steps clockwise, round the ring as
   through an arc. Where the ring shows every entry (28 or fewer) and the
   highlighted entry has no arc, the steps move the highlight round the

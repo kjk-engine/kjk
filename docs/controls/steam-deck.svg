@@ -67,29 +67,29 @@
 <rect class="hole" x="1160" y="486" width="40" height="16" rx="6"/>
 <text x="1180" y="495" class="glyph" text-anchor="middle">R5</text>
 <text x="270" y="90" class="main" text-anchor="end"><tspan class="key">L2</tspan>  Alt attack · gun: aim</text>
-<text x="270" y="108" class="sub" text-anchor="end">L2+R2: kata · wheel: next power</text>
+<text x="270" y="108" class="sub" text-anchor="end">L2+R2: kata</text>
 <polyline class="lead" points="278,86 350,158"/>
 <circle class="dot" cx="350" cy="158" r="3"/>
 <text x="270" y="145" class="main" text-anchor="end"><tspan class="key">L1</tspan>  Hold: block · chords (L1+…)</text>
-<text x="270" y="163" class="sub" text-anchor="end">Wheel: previous power · menus: tab</text>
+<text x="270" y="163" class="sub" text-anchor="end">Menus: previous tab</text>
 <polyline class="lead" points="278,141 334,190"/>
 <circle class="dot" cx="334" cy="190" r="3"/>
 <text x="270" y="205" class="main" text-anchor="end"><tspan class="key">View</tspan>  Equipment · hold: map</text>
-<text x="270" y="223" class="sub" text-anchor="end">L1+View: co-op ready · L1, hold: bar setup</text>
+<text x="270" y="223" class="sub" text-anchor="end">L1+View: bar setup · long hold: mode</text>
 <polyline class="lead" points="278,201 466,216"/>
 <circle class="dot" cx="466" cy="216" r="3"/>
 <text x="245" y="260" class="glyph" style="font-size:15px">↑</text>
-<text x="226" y="265" class="main" text-anchor="end">Switch weapons · hold: holster</text>
+<text x="226" y="265" class="main" text-anchor="end">Next feat · hold: saber style</text>
 <text x="226" y="283" class="sub" text-anchor="end">L1: first person · hold: free look</text>
 <text x="245" y="300" class="glyph" style="font-size:15px">↓</text>
-<text x="226" y="305" class="main" text-anchor="end">Saber style · hold: next Form</text>
-<text x="226" y="323" class="sub" text-anchor="end">L1: shoulder · hold: combat mode</text>
+<text x="226" y="305" class="main" text-anchor="end">Switch weapons · hold: holster</text>
+<text x="226" y="323" class="sub" text-anchor="end">L1: swap shoulder</text>
 <text x="245" y="340" class="glyph" style="font-size:15px">←</text>
 <text x="226" y="345" class="main" text-anchor="end">Action back · watching: previous</text>
-<text x="226" y="363" class="sub" text-anchor="end">Item slot held: item back</text>
+<text x="226" y="363" class="sub" text-anchor="end">L1: previous Form · slot held: item back</text>
 <text x="245" y="380" class="glyph" style="font-size:15px">→</text>
 <text x="226" y="385" class="main" text-anchor="end">Action on · watching: next</text>
-<text x="226" y="403" class="sub" text-anchor="end">Item slot held: next item</text>
+<text x="226" y="403" class="sub" text-anchor="end">L1: next Form · slot held: next item</text>
 <polyline class="lead" points="278,262 354,262"/>
 <circle class="dot" cx="354" cy="262" r="3"/>
 <text x="270" y="435" class="main" text-anchor="end"><tspan class="key">Left stick</tspan>  Move: push further to run</text>
@@ -104,7 +104,7 @@
 <polyline class="lead" points="1282,86 1210,158"/>
 <circle class="dot" cx="1210" cy="158" r="3"/>
 <text x="1290" y="145" class="main" text-anchor="start"><tspan class="key">R1</tspan>  Kick · hold: power wheel</text>
-<text x="1290" y="163" class="sub" text-anchor="start">L1+R1: next feat · held: slots 5-8</text>
+<text x="1290" y="163" class="sub" text-anchor="start">L1+R1: kick (blocking) · held: slots 5-8</text>
 <polyline class="lead" points="1282,141 1226,190"/>
 <circle class="dot" cx="1226" cy="190" r="3"/>
 <text x="1290" y="205" class="main" text-anchor="start"><tspan class="key">Menu</tspan>  Game menu</text>
@@ -143,7 +143,7 @@
 <polyline class="lead" points="1060,457 1060,540"/>
 <circle class="dot" cx="1060" cy="540" r="3"/>
 <text x="1052" y="560" class="main" text-anchor="end"><tspan class="key">···</tspan>  Steam&#x27;s quick access</text>
-<text x="780" y="520" class="note" text-anchor="middle">L4 L5 R4 R5 (back): free; bind any key to them in Steam Input</text>
+<text x="780" y="520" class="note" text-anchor="middle">Power wheel open: D-pad up / down or X / B step, Y: next leader, View: close · L4 L5 R4 R5: free</text>
 <rect class="box" x="24" y="610" width="1512" height="166"/>
 <text x="44" y="638" class="main" text-anchor="start">Menus and conversations</text>
 <text x="44" y="662" class="note" text-anchor="start">D-pad or left stick: move · A: choose · X: use / buy / equip the row · B: back · L1 / R1: tabs · right stick: scroll · A, B or Menu skips a movie</text>

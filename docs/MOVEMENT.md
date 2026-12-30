@@ -323,7 +323,7 @@ walker going round a body it overlapped stopped and started step by step). `moti
   stick pushed up or down while the orbit's chord is held) steps the range 10 units; one
   step in at the nearest goes into the own eyes, one out of them comes back
   at the nearest.
-- Orbit (held Left Alt; a pad has no chord for it by default; only while
+- Orbit (held Left Alt; LB with the D-pad's up held on a pad; only while
   the third-person camera has the view): the mouse or the stick turns the
   camera around the character (pitch ±60° over the view), not the
   character, which keeps facing and moving as before; no crosshair, the
@@ -332,11 +332,10 @@ walker going round a body it overlapped stopped and started step by step). `moti
   player binds Saber style to the orbit's chord, that chord tapped
   without turning is Saber style, on its release. Saber style and the
   orbit lost the right stick's click to Lock-On in key layout 10, and
-  Saber style took it back in layout 16. Layout 19 put the orbit on LB with
-  the D-pad's down held, and Saber style on the D-pad's down.
+  Saber style took it back in layout 16. Now the orbit is LB with
+  the D-pad's up held, and Saber style the D-pad's up held alone.
 - Lock-On (the middle mouse button; a click of a pad's right stick;
-  layout 16 moved it to a click of RB, and layout 19 back, with Kick on
-  that click; `lock_on`): the camera locks onto the enemy nearest the middle of the
+  Kick is a click of RB; `lock_on`): the camera locks onto the enemy nearest the middle of the
   screen, up to 25 metres away and in sight, and follows it with some
   give. The mouse and the right stick do not turn the camera while
   locked on. The character always faces forward, whatever Always Face
