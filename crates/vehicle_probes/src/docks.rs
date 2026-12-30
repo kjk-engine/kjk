@@ -85,12 +85,12 @@ pub fn level_of(name: &str, solids: BoxWorld, catalog: &Arc<VehicleCatalog>) -> 
 }
 
 /// The level of `cell` in the universe of a [`Voyage`]. `space` is the level that
-/// the ship and the station fly in. Its scripts also run in the insides when they know vehicles.
+/// the ship and the station fly in. The insides have its script library too, as the rooms do that
+/// the universe makes.
 pub fn level_at(cell: CellId, space: &Level, catalog: &Arc<VehicleCatalog>) -> Level {
     let inside = |solids| {
         let level = level_of("inside", solids, catalog).with_mods(space.mods().cloned());
-        let scripts = (space.scripts()).filter(|scripts| scripts.knows_vehicles());
-        match (scripts, crate::empty_module()) {
+        match (space.scripts(), crate::empty_module()) {
             (Some(scripts), Ok(module)) => {
                 (level.with_module(module)).with_scripts(Arc::clone(scripts))
             }
