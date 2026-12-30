@@ -22,7 +22,7 @@ use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
     Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, SeatLook, Seated, Travel, VehicleCamera,
     VehicleUse, angles_of, between, chase, look_view_angles, looking, nearby, next_aim,
-    seat_camera, seated, side_turn, steer, turn_rates, turned_on_way,
+    seat_camera, seated, side_turn, steer, stopped_by_hulls, turn_rates, turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -502,6 +502,50 @@ fn far() -> Result<String, String> {
         format!(
             "on a flight of {:.0} km and back the origin moved {moves} times and returned to the middle. The ship was at most {worst:.2} mm off its place before the camera. Without this it was up to {plain:.0} mm off",
             10_000.0 * 11.713 * 1.05 / 1_000.0
+        ),
+    )
+}
+
+/// A character stands 2 m beside a vehicle, and the camera would be 4 m behind the character. The
+/// camera stops outside of the hull of a ship that stands still. It goes on when the ship flies
+/// past, when nothing is in the way, and when the vehicle is only a bike.
+fn camera_beside_a_ship() -> Result<String, String> {
+    let camera = |mut drive: Drive, speed: f32, side: f32| {
+        let (body, catalog) = (drive.body()?, drive.catalog());
+        let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;
+        let at = DVec3::new(40.0, -70.0, 3.0);
+        let craft = DrawnCraft {
+            class: body.class,
+            at: at.as_vec3(),
+            exact: at,
+            rot: Quat::from_rotation_z(1.0),
+            vel: Vec3::X * speed,
+            moving: catalog.moving(&body),
+            aims: Vec::new(),
+        };
+        let place = |beside: f32| {
+            let (mut far, step) = (0.0, 0.05);
+            while vehicle.holds([0.0, far, 0.0], 0.1) {
+                far += step;
+            }
+            (craft.at + craft.rot * Vec3::new(0.0, far + beside, 0.0)).to_array()
+        };
+        let (from, to) = (place(2.0), place(2.0 + side * 4.0));
+        let crafts = [(sim::SimId(3), craft.clone())].into();
+        let shown = Vec3::from_array(stopped_by_hulls(catalog, &crafts, from, to));
+        let gone = shown.distance(Vec3::from_array(from));
+        let seen = craft.rot.inverse() * (shown - craft.at);
+        Ok::<_, String>((gone, vehicle.holds(seen.to_array(), 0.05)))
+    };
+    let beside = camera(Drive::flying()?, 0.0, -1.0)?;
+    let past = camera(Drive::flying()?, 30.0, -1.0)?;
+    let away = camera(Drive::flying()?, 0.0, 1.0)?;
+    let bike = camera(Drive::bike()?, 0.0, -1.0)?;
+    let whole = |(gone, _): (f32, bool)| (gone - 4.0).abs() < 0.01;
+    check(
+        (1.5..2.2).contains(&beside.0) && !beside.1 && whole(past) && whole(away) && whole(bike),
+        format!(
+            "how far the camera is from the character in metres, and whether it is in the hull: {beside:?} beside a ship, {past:?} when the ship flies past, {away:?} on the other side of the character, {bike:?} beside a bike"
         ),
     )
 }
@@ -1241,6 +1285,10 @@ pub fn probes() -> Checks {
         (
             "the camera in a cockpit leans with the vehicle",
             from_cockpit(),
+        ),
+        (
+            "the camera on foot stays out of the hull of a ship",
+            camera_beside_a_ship(),
         ),
         ("the camera around a vehicle does not steer it", around()),
         ("the camera on a path stays on it", on_rail()),

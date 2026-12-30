@@ -795,6 +795,16 @@ impl Look {
             None => Look { pitch: 0.0, yaw },
         }
     }
+
+    /// The look after a module came into play as `snapshot`. A save that is loaded during play
+    /// (`from_save`) brings its own view, as a load from the menu does. A vehicle steers to where
+    /// its pilot looks, so with the view from before the load it would leave its course.
+    fn installed(self, snapshot: &Snapshot, seat: Seat, from_save: bool) -> Look {
+        match from_save {
+            true => Look::resumed(snapshot, seat, self.yaw),
+            false => self,
+        }
+    }
 }
 
 /// Says in the log which globals the module's scripts set that
@@ -1032,6 +1042,10 @@ pub fn look_probes() -> sim::probe::Checks {
         "a look resumed from a save keeps the save's view",
         resumed_view(world.snapshot()),
     ));
+    checks.push((
+        "a save loaded during play brings its view",
+        view_after_load(world.snapshot()),
+    ));
     checks
 }
 
@@ -1061,6 +1075,32 @@ fn resumed_view(mut snapshot: Snapshot) -> Result<String, String> {
             "saved view {:.1}° pitch, {:.1}° yaw; resumed {:.1}° pitch, {:.1}° yaw",
             saved[0], saved[1], view[0], view[1]
         ),
+    )
+}
+
+/// The player looked elsewhere before the load. The view is then the one of the save. On the way
+/// into another module it stays as it was.
+#[cfg(feature = "probes")]
+fn view_after_load(mut snapshot: Snapshot) -> Result<String, String> {
+    let host = (snapshot.entities.iter_mut())
+        .find(|entity| entity.kind == sim::Kind::Avatar(Seat(0)))
+        .and_then(|entity| entity.player.as_mut())
+        .ok_or("no host")?;
+    host.command_angles = view_angles(-10.0, 170.0);
+    let before = Look {
+        pitch: 5.0,
+        yaw: 90.0,
+    };
+    let [loaded, walked] = [true, false].map(|from_save| {
+        let look = before.installed(&snapshot, Seat(0), from_save);
+        [look.pitch, look.yaw]
+    });
+    let is_near = |look: [f32; 2], wanted: [f32; 2]| {
+        (0..2).all(|axis| sim::combat::mind::turn(look[axis], wanted[axis]).abs() < 0.1)
+    };
+    sim::probe::check(
+        is_near(loaded, [-10.0, 170.0]) && walked == [5.0, 90.0],
+        format!("pitch and yaw after a load {loaded:?}, and after a door {walked:?}"),
     )
 }
 
@@ -4588,6 +4628,7 @@ fn advance(
                 presented.0 = Presented::shared(after.clone());
                 presented.1 = vec![after.clone()];
                 authority.reset_clock(after.tick);
+                authority.look = authority.look.installed(&after, authority.seat, was_reload);
                 authority.last = after;
                 authority.generation += 1;
                 if was_reload {

@@ -65,10 +65,12 @@ itself on foot, frees the mouse pointer and has a camera of its own. While the c
 sits in a vehicle, all of these belong to the vehicle, and the screen of the classic mode is
 hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
 mode picks the next target with E. When the screen offers to enter a vehicle or to repair
-one, E does that instead.
+one, E does that instead. This is also so while the mode has somebody else selected.
+
 On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
 key Z does this ("Pause" in the options), also after the game has paused by itself because an
-enemy came into sight.
+enemy came into sight. The space bar ends such a pause in a vehicle too. It does not start a
+pause there, because it is the key for a jump or for moving up.
 
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
@@ -79,9 +81,9 @@ again, how the power is shared, and which parts do not work.
 
 ### The vehicle screen
 
-The key N opens this screen in every seat of a vehicle. The screen closes when the character
-leaves the seat. In a game that one person plays alone, the world stands still while the screen is
-open. The screen has three pages.
+The key N opens this screen in every seat of a vehicle, and it closes the screen again. The screen
+also closes when the character leaves the seat. In a game that one person plays alone, the world
+stands still while the screen is open. The screen has three pages.
 The pilot's display names the key while the ship is at a dock port, and while the player leads
 a squad.
 
@@ -852,6 +854,8 @@ place that an arm or a leg cannot reach is as far away as it goes.
   the ground. A ship can only be turned with a joystick or by an order.
 - A vehicle without a path has the camera `rail` at a fixed place behind it.
 - A mod can move the camera further (`docs/modding-sdk/tier3-spec.md`).
+- The camera of a character on foot stops in front of the hull of a ship that stands still, as it
+  does at a wall. This is so in the classic combat mode.
 
 The console command `seat` shows the cameras without a change to the record. `seat pilot` gets the
 player's character into the seat with the name `pilot`, and `seat 2` into the second one.

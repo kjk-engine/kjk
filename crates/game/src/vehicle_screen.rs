@@ -1,9 +1,9 @@
 //! What the screen for a vehicle shows (`ui::screens::vehicle`), and the key that opens it.
 //!
-//! [`show`] opens the screen when the player presses [`SCREEN_KEY`] in a seat of a vehicle, and
-//! closes it when the character leaves the seat. While the screen is open it fills
-//! `ViewModel::vehicle` in every frame from the newest snapshot. The orders of the player go
-//! through `loot::action` to the simulation, which decides about them.
+//! [`show`] opens the screen when the player presses [`SCREEN_KEY`] in a seat of a vehicle. It
+//! closes the screen when the player presses the key again or the character leaves the seat. While
+//! the screen is open it fills `ViewModel::vehicle` in every frame from the newest snapshot. The
+//! orders of the player go through `loot::action` to the simulation, which decides about them.
 
 use bevy::prelude::*;
 use sim::craft::{CraftState, Order};
@@ -29,7 +29,8 @@ use crate::target_view::name_of;
 use crate::ui_view::Ui;
 use crate::vehicle_use::{Seated, VehicleUse, text_of};
 
-/// The key that opens the screen. A player who only watches follows the next character with it.
+/// The key that opens the screen and closes it again. A player who only watches follows the next
+/// character with it.
 pub const SCREEN_KEY: Key = Key::Follow;
 
 /// The area as the player's game knows it.
@@ -393,6 +394,16 @@ fn why(says: &[Misfit]) -> Vec<u8> {
     })
 }
 
+/// Whether the screen is open after this frame. `can_open` says that the player sits in a vehicle
+/// and that nothing else has the keys.
+pub(crate) const fn stays_open(is_open: bool, pressed: bool, can_open: bool) -> bool {
+    if is_open {
+        !pressed
+    } else {
+        pressed && can_open
+    }
+}
+
 /// Opens the screen, fills it, and closes it.
 pub(crate) fn show(
     (presented, universe, seat): (
@@ -412,11 +423,13 @@ pub(crate) fn show(
         .stack
         .screens()
         .any(|open| open.0 == ui::screens::vehicle::NAME);
-    let opens = !is_open
-        && !is_busy
-        && used.seated.is_some()
-        && actions.is_some_and(|actions| actions.pressed(SCREEN_KEY));
-    if !is_open && !opens {
+    let pressed = actions.is_some_and(|actions| actions.pressed(SCREEN_KEY));
+    let stays = stays_open(is_open, pressed, !is_busy && used.seated.is_some());
+    let opens = stays && !is_open;
+    if !stays {
+        if is_open {
+            ui.stack.close(ui::screens::vehicle::NAME);
+        }
         ui.vm.vehicle = None;
         return;
     }

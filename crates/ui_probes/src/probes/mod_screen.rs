@@ -31,6 +31,7 @@ pub fn all() -> Vec<Check> {
         check("mod_screen_presses", presses()),
         check("mod_screen_back", back()),
         check("mod_screen_files", files()),
+        check("mod_screen_title", title()),
         check("mod_screen_time", time()),
         check("mod_tables", tables()),
     ]
@@ -382,6 +383,44 @@ options = { table = "goods", columns = [{ width = 2 }, { width = 1.5, align = "r
             && names == [Some("market"), None, None],
     )
     .map(|()| faults.join("; "))
+}
+
+/// The title of the file stands in the label `LBL_TITLE`, also when the label is a copy of one of
+/// the game that has other words. A label with words of its own in the file keeps them.
+fn title() -> Result<String, String> {
+    let tokens = Tokens::read()?;
+    let read = |label: &str| {
+        let text = format!(
+            "[screen]\ntitle = \"Market\"\n[[control]]\ntag = \"LBL_TITLE\"\n\
+             part = \"optionsmain:LBL_TITLE\"\n{label}\n"
+        );
+        let screen = screen_files::parse(("my-mod", "market"), "market.toml", &text, &tokens)?;
+        Ok::<_, String>(screen.title)
+    };
+    let titles = [
+        read("")?,
+        read("text = \"The shop\"")?,
+        read("strref = 1")?,
+        read("bind_text = \"mod:my-mod:name\"")?,
+    ];
+    let copied = button("LBL_TITLE", [20, 0, 200, 20], b"Options");
+    let shown = |title: Option<String>| {
+        let mut shop = Shop::with(true, root(640, 480, vec![copied.clone()]));
+        if let Some(view) = &mut shop.vm.mod_screen {
+            view.title = title;
+        }
+        shop.stack = Stack::new(crate::screens::open);
+        shop.stack.open("mod_screen", &shop.vm);
+        shop.step(&keys(&[]));
+        let words = shop.stack.text_of("LBL_TITLE", &shop.vm);
+        words.map(|words| String::from_utf8_lossy(&words).into_owned())
+    };
+    let shown = titles.clone().map(shown);
+    let told = format!("the titles {titles:?} and the words of the label {shown:?}");
+    let is_right = titles == [Some("Market".to_string()), None, None, None]
+        && shown[0].as_deref() == Some("Market")
+        && shown[1].as_deref() != Some("Market");
+    expect(&told, is_right).map(|()| told)
 }
 
 /// A long table keeps the rows near the last page. A shorter one drops the rows past its end.
