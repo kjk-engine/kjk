@@ -18,6 +18,7 @@ use sim_world::craft_history::CraftHistory;
 use sim_world::factions::Allegiances;
 use sim_world::{Clock, NextId, Undo};
 
+use super::craft_repairs::FromInside;
 use super::history::History;
 use super::modes::ActiveSimModes;
 use super::scripts::Scripts;
@@ -54,8 +55,8 @@ macro_rules! resources {
 resources! {
     /// What a snapshot does not have: the lists that one system leaves for
     /// another, and what the mods have yet to tell the host. A world made from
-    /// a snapshot starts with the defaults. The views that a universe puts into
-    /// a cell before each run of a tick are not among them.
+    /// a snapshot starts with the defaults. What a universe puts into a cell
+    /// before each run of a tick is in [`Views`].
     #[derive(Default)]
     Beside {
         weapon_sets: super::sim_v7::ModWeaponSets,
@@ -146,6 +147,23 @@ resources! {
     }
 }
 
+resources! {
+    /// What a universe tells a cell before each run of a tick. A world made from a
+    /// snapshot has the defaults, such as the gravity and the air of its level in
+    /// place of those of its cell. A tick only reads all of this, apart from the
+    /// repairs, which it takes. So a cell that goes back keeps what it has.
+    Views {
+        people: sim_world::UniversePartyView,
+        neighbors: sim_world::PortalNeighborView,
+        physics: sim_world::craft::CellPhysics,
+        insides: super::craft_seats::Insides,
+        late: super::craft_seats::Late,
+        place: super::craft_facts::CellPlace,
+        own_ship: super::craft_facts::OwnShip,
+        repairs: FromInside,
+    }
+}
+
 /// A cell as it was before a tick ([`crate::CellWorld::rewind_point`]).
 pub struct RewindPoint {
     snapshot: Arc<Snapshot>,
@@ -158,6 +176,8 @@ pub struct RewindPoint {
     allegiances: Option<Arc<Allegiances>>,
     exact: Exact,
     beside: Beside,
+    /// The only one of the [`Views`] that a tick changes.
+    repairs: FromInside,
     /// How many notices waited for the host.
     notices: usize,
     /// How many events of mods waited for the host ([`KeptEvents`]).
@@ -181,6 +201,7 @@ impl SimWorld {
             scripts,
             exact: Exact::of(world),
             beside: Beside::of(world),
+            repairs: world.resource::<FromInside>().clone(),
             notices: world.resource::<Notices>().0.len(),
             kept_events: (world.resource::<KeptEvents>().0.as_ref()).map_or(0, Vec::len),
             poses: world.resource::<History>().before(tick),
@@ -190,8 +211,19 @@ impl SimWorld {
     /// Takes the last tick back. The campaign was `had` before that tick, and
     /// this world needs the one it goes on with next ([`Self::go_on_with`]). The
     /// scripts' report still tells of the tick, because it is no state. What
-    /// happened as the world loaded stays as well.
+    /// happened as the world loaded stays as well, and so does what the universe
+    /// told the world.
     pub(crate) fn put_back(&mut self, point: RewindPoint, had: &CampaignScriptState) {
+        let views = Views {
+            repairs: point.repairs.clone(),
+            ..Views::of(&self.world)
+        };
+        self.put_back_without_views(point, had);
+        views.put_into(&mut self.world);
+    }
+
+    /// [`Self::put_back`] for a world that the universe has yet to tell about its cell.
+    fn put_back_without_views(&mut self, point: RewindPoint, had: &CampaignScriptState) {
         let mut history = (self.world.remove_resource::<History>()).expect("a world has a history");
         let mut notices = std::mem::take(&mut self.world.resource_mut::<Notices>().0);
         let report = std::mem::take(&mut self.world.resource_mut::<Scripts>().report);
@@ -256,7 +288,9 @@ impl SimWorld {
         let mut point = self.rewind_point(next, Arc::new(snapshot));
         point.scripts.state.rebase(way);
         point.beside.rebase(way);
-        self.put_back(point, &campaign.scripts);
+        // The views have places from before the move. The universe makes new ones
+        // before the next tick.
+        self.put_back_without_views(point, &campaign.scripts);
         self.go_on_with(campaign);
         for (_, notice) in &mut self.world.resource_mut::<Notices>().0 {
             notice.rebase(way);
