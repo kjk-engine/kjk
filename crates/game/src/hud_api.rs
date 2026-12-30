@@ -188,8 +188,8 @@ pub use crate::hud::{gauges, item_icon};
 pub use crate::leader_view::{Busy, busy as leader_busy};
 pub use crate::loot::words;
 pub use crate::pad::{
-    Actions, Bits, Device, GunMode, PadMap, Prompts, Sampled as PadSampled, bit as pad_bit,
-    gate_keys, map_now, step as pad_step, wheel_badges, wheel_badges_held,
+    Actions, Bits, Device, GunMode, GunnedMap, PadMap, Prompts, Sampled as PadSampled,
+    bit as pad_bit, gate_keys, map_now, step as pad_step, wheel_badges, wheel_badges_held,
 };
 #[cfg(feature = "probes")]
 pub use crate::pad::{Taken, open_keys};

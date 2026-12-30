@@ -76,8 +76,8 @@ use ui::screens::wheel::{
 
 use kjk_game::hud_api::{
     ActionWheelState, Actions, ActiveModeCapabilities, ActiveRules, BarUse, BarUsed, GunMode,
-    KeyAction as Key, MouseFeel, MovieShowing as Showing, Outgoing, OwnSeat, PadMap, PadSampled,
-    Picked, PresentedSnapshot, ReplyInput, SceneSwap, Targeted, Ui, UiStepped,
+    GunnedMap, KeyAction as Key, MouseFeel, MovieShowing as Showing, Outgoing, OwnSeat, PadMap,
+    PadSampled, Picked, PresentedSnapshot, ReplyInput, SceneSwap, Targeted, Ui, UiStepped,
     WheelReleased as Released, body_sheet, item_icon, map_now, wheel_badges, wheel_badges_held,
     wheel_turned,
 };
@@ -1173,10 +1173,11 @@ pub(crate) fn show(
         Option<Res<SceneSwap>>,
         Option<Res<Picking>>,
     ),
-    (actions, pad_map, gun, mut facts, active): (
+    (actions, pad_map, gun, gunned, mut facts, active): (
         Option<Res<Actions>>,
         Option<Res<PadMap>>,
         Option<Res<GunMode>>,
+        Option<Res<GunnedMap>>,
         ResMut<console::DumpFacts>,
         Option<Res<ActiveRules>>,
     ),
@@ -1218,7 +1219,11 @@ pub(crate) fn show(
     });
     // The steps' badges name the buttons that step it now, with a gun in
     // hand its "With guns" bindings (`pad::map_now`).
-    let map_now = map_now(pad_map.as_deref(), gun.is_some_and(|gun| gun.0));
+    let map_now = map_now(
+        pad_map.as_deref(),
+        gun.is_some_and(|gun| gun.0),
+        gunned.as_deref(),
+    );
     ui.vm.wheel = shown.map(|(entries, arc)| ui::vm::WheelView {
         entries,
         first: wheel.first,

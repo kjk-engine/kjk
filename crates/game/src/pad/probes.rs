@@ -24,6 +24,10 @@ pub(super) fn checks() -> sim::probe::Checks {
             round_eight::stray_counts_start_again(),
         ),
         (
+            "a stick resting off its middle leaves the mouse the device",
+            round_eight::resting_stick_leaves_mouse(),
+        ),
+        (
             "every chord fires with the chord modifier moved",
             round_eight::moved_modifier_fires(),
         ),

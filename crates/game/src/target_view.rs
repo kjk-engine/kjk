@@ -1966,13 +1966,14 @@ fn target(
         Option<Res<crate::shots::OwnFire>>,
     ),
     mut ui: ResMut<Ui>,
-    (mut wheel, actions, picking, power_wheel, pad_map, gun): (
+    (mut wheel, actions, picking, power_wheel, pad_map, gun, gunned): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
         Option<Res<crate::hud_api::ActionPickState>>,
         Option<Res<crate::hud_api::ActionWheelState>>,
         Option<Res<crate::pad::PadMap>>,
         Option<Res<crate::pad::GunMode>>,
+        Option<Res<crate::pad::GunnedMap>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
         ResMut<Autopilot>,
@@ -2999,7 +3000,7 @@ fn target(
     let cycle = (choices.len() > 1 && !kotor_controls)
         .then(|| {
             let gun = gun.as_ref().is_some_and(|gun| gun.0);
-            let map = crate::pad::map_now(pad_map.as_deref(), gun);
+            let map = crate::pad::map_now(pad_map.as_deref(), gun, gunned.as_deref());
             crate::pad::cycle_badges(actions.as_deref(), map.as_deref())
         })
         .flatten();

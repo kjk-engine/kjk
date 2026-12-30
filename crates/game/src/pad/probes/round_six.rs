@@ -226,8 +226,16 @@ pub(super) fn gun_wheel_badges() -> Result<String, String> {
         device: Device::Pad(PadKind::Xbox),
         ..Actions::default()
     };
+    let kept = GunnedMap(Some((map.clone(), map.gunned())));
+    // The map kept is the one read, never a copy made for the frame.
+    let kept_read = [false, true].map(|gun| {
+        matches!(
+            map_now(Some(&map), gun, Some(&kept)),
+            Some(std::borrow::Cow::Borrowed(_))
+        )
+    });
     let badges = |gun: bool| {
-        let now = map_now(Some(&map), gun);
+        let now = map_now(Some(&map), gun, Some(&kept));
         wheel_badges(Some(&actions), now.as_deref())
     };
     let (gun, blade) = (badges(true), badges(false));
@@ -236,9 +244,12 @@ pub(super) fn gun_wheel_badges() -> Result<String, String> {
         .is_some_and(|[back, on]| back.is_empty() && on.ends_with("dpaddown"))
         && blade
             .as_ref()
-            .is_some_and(|[back, on]| back.ends_with("dpadup") && on.ends_with("dpaddown"));
+            .is_some_and(|[back, on]| back.ends_with("dpadup") && on.ends_with("dpaddown"))
+        && kept_read == [true; 2];
     check(
         ok,
-        format!("(back, on) with a gun {gun:?}, without {blade:?}"),
+        format!(
+            "(back, on) with a gun {gun:?}, without {blade:?}; the map kept read, not a copy, without a gun and with one: {kept_read:?}"
+        ),
     )
 }

@@ -309,6 +309,50 @@ pub(super) fn stray_counts_start_again() -> Result<String, String> {
     )
 }
 
+/// A stick that rests off its middle (a worn pad, 30% to a side) does not
+/// take the device back from the mouse, frame after frame: the menus would
+/// hide the pointer and ignore its clicks. A button takes it at once, and so
+/// does the stick once it has come back to the middle and is pushed anew.
+pub(super) fn resting_stick_leaves_mouse() -> Result<String, String> {
+    use bevy::input::gamepad::GamepadAxis;
+    use bevy::input::mouse::MouseMotion;
+    let (mut world, pad) = PadWorld::sampling();
+    let moved = |world: &mut PadWorld| {
+        world.0.world_mut().write_message(MouseMotion {
+            delta: Vec2::new(40.0, 0.0),
+        });
+        world.wait(16.0);
+    };
+    let on_pad = |world: &PadWorld| matches!(world.actions().device, Device::Pad(_));
+    // Pushed from near the middle, as a hand does: an axis first heard of far
+    // off it is taken for one parked there, and is not read.
+    world.axis(pad, GamepadAxis::RightStickX, 0.1);
+    world.axis(pad, GamepadAxis::RightStickX, 0.3);
+    let pushed = on_pad(&world);
+    moved(&mut world);
+    let mut mouse_kept = !on_pad(&world);
+    for _ in 0..30 {
+        world.wait(16.0);
+        mouse_kept &= !on_pad(&world);
+    }
+    world.button(pad, GamepadButton::South, true);
+    let pressed = on_pad(&world);
+    world.button(pad, GamepadButton::South, false);
+    moved(&mut world);
+    world.axis(pad, GamepadAxis::RightStickX, 0.0);
+    let let_go = !on_pad(&world);
+    world.axis(pad, GamepadAxis::RightStickX, 0.3);
+    let anew = on_pad(&world);
+    check(
+        pushed && mouse_kept && pressed && let_go && anew,
+        format!(
+            "the stick pushed 30%: pad {pushed}; the mouse moved, the stick still there 30 frames: \
+             mouse {mouse_kept}; a button: pad {pressed}; the mouse again, the stick let go: mouse \
+             {let_go}; pushed anew: pad {anew}"
+        ),
+    )
+}
+
 /// The buttons `moved_modifier_fires` puts the chord modifier on, its own
 /// first.
 const MODIFIERS_TRIED: [GamepadButton; 7] = [

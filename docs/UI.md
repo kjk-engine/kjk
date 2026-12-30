@@ -1443,12 +1443,12 @@ Running and checking:
     way, all drawn in the power wheel's colour. The panel names them "In
     wheel" instead where the longer names would not fit their rows beside
     what each does. Under its rows the panel says why the button is coloured, in that
-    colour, and only where it is (`pad_presets::panel_note`): "Unsaved
-    change to Tap (was: Jump). Save to keep it." in the accent for the
+    colour, and only where it is (`pad_presets::panel_note`): "Changed:
+    Tap (was: Jump)." in the accent for the
     rows the page's edits change, and "Default: Kick" for the row under the cursor, in the
     presets' colour for the rows the preset binds otherwise than Default. Each names every one of the button's ways (not the power
-    wheel's) that differs, by its row's name ("Unsaved changes to Hold
-    (was: nothing) and With LB (was: Slot 1). Save to keep them."), and a
+    wheel's) that differs, by its row's name ("Changed: Hold
+    (was: nothing) and With LB (was: Slot 1)."), and a
     button with both kinds has both, the change first. A
     plain button's panel says nothing there. The words wrap rather than
     being cut, and the panel is as tall as they make it while it is open. Their picker
@@ -2773,7 +2773,7 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   `pad_quick_load_long_words`). The keyboard's Quick load is
   a key press as before. Probes `long hold: Quick load on LB with
   Start`, `long hold rumble`, `long hold names`.
-- Switch combat mode on a pad is a long hold too, of 0.75 s
+- Switch combat mode on a pad is a long hold too, of 1 s
   (`pad::MODE_HOLD_MS`), on LB with Select in every preset of every mode but
   Old Controls, so that the same buttons switch back, with the same ring
   and rumble. A click beside it (Action bar setup, Co-op ready)

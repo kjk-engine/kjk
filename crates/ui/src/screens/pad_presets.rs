@@ -1958,12 +1958,12 @@ const AGAIN: &str = "Select {action} again";
 /// (`panel_note`), where `{was}` and `{default}` are what the preset as
 /// saved and Default have on the first of its ways that differs, or
 /// `NOTHING`.
-/// The panel's words for a button with changes not yet saved, each way
-/// that has one in `UNSAVED_WAY` (`listed`), and for one whose preset binds
-/// it otherwise than Default.
-const UNSAVED_NOTE: &str = "Unsaved change to {ways}. Save to keep it.";
-const UNSAVED_NOTES: &str = "Unsaved changes to {ways}. Save to keep them.";
-const UNSAVED_WAY: &str = "{way} (was: {was})";
+/// The panel's words for a button changed from its preset, each way that is
+/// in `CHANGED_WAY` (`listed`), and for one whose preset binds it otherwise
+/// than Default. A change is in use and kept as it is made, so they ask for
+/// nothing.
+const CHANGED_NOTE: &str = "Changed: {ways}.";
+const CHANGED_WAY: &str = "{way} (was: {was})";
 const DEFAULT_NOTE: &str = "Default: {does}";
 
 /// `items` as a list in words: "A", "A and B", "A, B and C".
@@ -3183,10 +3183,10 @@ impl PadPresets {
             .map(|(tag, _)| tag.clone())
     }
 
-    /// The panel's words under its rows. A change not yet saved (the accent),
+    /// The panel's words under its rows. A change from the preset (the accent),
     /// with what the preset has there as saved: it names every one of the
-    /// button's ways that differs, by its row's name ("Unsaved change to Hold
-    /// (was: nothing)."). Then how to choose what a slot on the button has
+    /// button's ways that differs, by its row's name ("Changed: Hold (was:
+    /// nothing)."). Then how to choose what a slot on the button has
     /// (`picks_note`), whichever row the cursor is on, as a new player would
     /// not know to look for it: the cursor's own row's slot, else the first.
     /// Then, of the row under the cursor alone and in the presets' colour as
@@ -3212,29 +3212,24 @@ impl PadPresets {
         let ways: Vec<Slot> = (slots(&rows, button).into_iter())
             .filter(|slot| !slot.wheel)
             .collect();
-        // Each way changed and not yet saved, by its row's name, with what the
+        // Each way changed from the preset, by its row's name, with what the
         // preset has there.
-        let mut unsaved = Vec::new();
+        let mut changed = Vec::new();
         for slot in &ways {
             let had = |other: &[KeyRow]| does(other, *slot).unwrap_or_else(|| NOTHING.to_string());
             let way = slot_label(*slot, (rows.as_slice(), button.as_str()), vm, false);
             if does(&rows, *slot) != does(&saved, *slot) {
-                unsaved.push(
-                    UNSAVED_WAY
+                changed.push(
+                    CHANGED_WAY
                         .replace("{way}", &way)
                         .replace("{was}", &had(&saved)),
                 );
             }
         }
         let mut paragraphs = Vec::new();
-        if !unsaved.is_empty() {
-            let note = if unsaved.len() == 1 {
-                UNSAVED_NOTE
-            } else {
-                UNSAVED_NOTES
-            };
+        if !changed.is_empty() {
             paragraphs.push((
-                note.replace("{ways}", &listed(&unsaved)),
+                CHANGED_NOTE.replace("{ways}", &listed(&changed)),
                 crate::paint::accent(),
             ));
         }

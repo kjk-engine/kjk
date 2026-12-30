@@ -126,7 +126,7 @@ pub const HOLD_SUFFIX: &str = ui::screens::key_mapping::HOLD_SUFFIX;
 pub const LONG_HOLD_MS: f32 = 1500.0;
 /// The same for Switch combat mode: longer than any Hold Time, and shorter
 /// than Quick load's, as a switch by mistake is soon switched back.
-pub const MODE_HOLD_MS: f32 = 750.0;
+pub const MODE_HOLD_MS: f32 = 1000.0;
 
 /// The actions whose hold on a controller is a long one, each with how long
 /// (ms): a held chord of theirs acts once held that long, not the Hold Time. The presets give them holds; a
@@ -581,11 +581,19 @@ fn keep_gunned(pad_map: Option<Res<PadMap>>, mut gunned: ResMut<GunnedMap>) {
 
 /// `pad_map` as it acts now: with a gun equipped (`gun`, `GunMode`), its
 /// "Guns" bindings over the rest (`PadMap::gunned`), so that a badge
-/// names the button that does the action with the gun in hand.
-pub fn map_now(pad_map: Option<&PadMap>, gun: bool) -> Option<std::borrow::Cow<'_, PadMap>> {
+/// names the button that does the action with the gun in hand. It is the one
+/// `gunned` keeps, not made anew each frame.
+pub fn map_now<'a>(
+    pad_map: Option<&'a PadMap>,
+    gun: bool,
+    gunned: Option<&'a GunnedMap>,
+) -> Option<std::borrow::Cow<'a, PadMap>> {
     let map = pad_map?;
     Some(if gun && map.has_gun() {
-        std::borrow::Cow::Owned(map.gunned())
+        gunned.map_or_else(
+            || std::borrow::Cow::Owned(map.gunned()),
+            |gunned| gunned.of(map),
+        )
     } else {
         std::borrow::Cow::Borrowed(map)
     })

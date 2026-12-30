@@ -232,8 +232,7 @@ pub(super) fn live_edits() -> Vec<Check> {
 /// - One change there (the bindings in use, its modified page) turns that
 ///   button alone to the accent. Saved, it has the presets' colour (it
 ///   differs from Default); restored, the page is as it was.
-/// - The panel of the edited button says "Unsaved change to Tap (was:
-///   Jump). Save to keep it." in the accent; of a button the preset moves,
+/// - The panel of the edited button says "Changed: Tap (was: Jump)." in the accent; of a button the preset moves,
 ///   "Default: Kick" on its Tap row in the presets' colour; of a
 ///   plain button nothing.
 pub(super) fn colours() -> Vec<Check> {
@@ -313,8 +312,8 @@ pub(super) fn colours() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("the panels' words {unsaved_note:?}, {preset_note:?}, {plain_note:?}"),
-                unsaved_note.0.starts_with("Unsaved change to ")
-                    && unsaved_note.0.ends_with("). Save to keep it.")
+                unsaved_note.0.starts_with("Changed: ")
+                    && unsaved_note.0.ends_with(").")
                     && unsaved_note.1 == Some(crate::paint::accent())
                     && preset_note.0.starts_with("Default: ")
                     && preset_note.1
@@ -646,7 +645,7 @@ pub(super) fn row_colours() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("the panel's words {note:?}"),
-                note == "Unsaved changes to Hold (was: nothing) and With LB (was: Low ready or holster). Save to keep them.",
+                note == "Changed: Hold (was: nothing) and With LB (was: Low ready or holster).",
             )
         })
         .map(|()| {
