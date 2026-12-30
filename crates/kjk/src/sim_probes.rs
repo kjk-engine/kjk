@@ -341,6 +341,7 @@ const GROUPS: &[Group] = &[
     ("forced docks", vehicle_probes::forced::probes),
     ("escape pods", vehicle_probes::pods::probes),
     ("a raid", vehicle_probes::raid::probes),
+    ("ships that are taken", vehicle_probes::captures::probes),
     ("six travellers", vehicle_probes::travellers::probes),
     ("two universes", vehicle_probes::handoffs::probes),
     ("money between universes", vehicle_probes::purses::probes),

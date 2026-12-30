@@ -29,7 +29,7 @@ use crate::{
     soles, vehicles,
 };
 
-const POD: &str = "kjk.vehicles:vehicle/boarding_pod";
+pub(crate) const POD: &str = "kjk.vehicles:vehicle/boarding_pod";
 
 /// The two players in the pod.
 pub(crate) const RAIDER: Seat = Seat(0);
