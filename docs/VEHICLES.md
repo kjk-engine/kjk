@@ -691,6 +691,7 @@ has such a seat for a distance of at most 80 m.
   there.
 - When the vehicle goes to another area or to another part of space, the character stays behind.
 - The seat has no `enter_ms`, no `leave_ms` and no `open`.
+- A vehicle with an `inside` cannot have such a seat. The game refuses its record and names the field.
 
 The droid that KOTOR 2 lets the player steer in some scenes has nothing to do with this. It works
 as in the game.

@@ -1870,6 +1870,12 @@ pub(crate) fn with_seats(
         .collect();
     for seat in &seats {
         seat.check()?;
+        if seat.is_remote() && record.inside.is_some() {
+            return Err(FieldError::new(
+                join(&join("seats", &seat.name), "remote_m"),
+                "the vehicle has an `inside`, and such a vehicle cannot have a seat from a distance",
+            ));
+        }
     }
     seats.sort_by(|a, b| (a.record.order, &a.name).cmp(&(b.record.order, &b.name)));
     if seats.len() > MAX_SEATS {
