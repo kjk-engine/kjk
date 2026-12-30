@@ -408,6 +408,14 @@ summary = "A gun that is about to break needs {vehicles.guns.worn_delay} times a
 source = "ours"
 see = "sim::world::craft_guns::vehicle_weapons"
 
+[guns.worn_jump]
+name = "Jump Time of a Worn Jump Drive"
+value = 2.0
+range = [1.0, 10.0]
+summary = "A ship whose jump drive is about to break needs {vehicles.guns.worn_jump} times as long for a jump to another star system. A ship with a less worn drive needs less time."
+source = "ours"
+see = "vehicle_api::VehicleCatalog::jump_time"
+
 [sensors]
 title = "Sensors"
 summary = """
@@ -1029,7 +1037,8 @@ see = "sim::world::craft_objects::run"
 title = "AI Pilots"
 summary = """
 An AI pilot updates its target plan and sensor scan once every
-{vehicles.pilots.plan_ticks} ticks, staggered across crafts by entity ID.
+{vehicles.pilots.plan_ticks} ticks, staggered across crafts by entity ID. It flies around the
+ships in its way, and it slows down to turn to a target behind it.
 """
 
 [pilots.plan_ticks]
@@ -1040,6 +1049,22 @@ range = [1, 120]
 summary = "An AI pilot updates its plan and sensors once every {vehicles.pilots.plan_ticks} ticks."
 source = "ours"
 see = "sim::world::craft_pilots::vehicle_pilots"
+
+[pilots.room]
+name = "Room between Ships"
+value = 1.5
+range = [1.0, 10.0]
+summary = "An AI pilot flies around another ship when their middles would come closer than {vehicles.pilots.room} times the size of both hulls. It comes closer to its own target, up to the size of both hulls."
+source = "ours"
+see = "vehicle_ai::Fighter::steer"
+
+[pilots.turns_at]
+name = "Speed while Turning Around"
+value = 0.5
+range = [0.0, 1.0]
+summary = "An AI pilot whose target is behind the ship flies at {vehicles.pilots.turns_at} times the speed that it otherwise has, until the ship has turned."
+source = "ours"
+see = "vehicle_ai::Fighter::steer"
 
 [run_over]
 title = "Running People Over"
@@ -1196,6 +1221,15 @@ range = [0.0, 500.0]
 summary = "A character runs away from an enemy vehicle with guns that is within {vehicles.minds.flee_m} when its own weapon cannot damage the hull."
 source = "ours"
 see = "sim::world::craft_minds::Traffic::flight"
+
+[minds.flee_turn_deg]
+name = "Ways Around an Obstacle"
+value = 40.0
+unit = "°"
+range = [1.0, 90.0]
+summary = "A character that runs away from a vehicle runs straight away from it. When a wall is in the way, the character turns {vehicles.minds.flee_turn_deg} to one side or to the other, and then twice as far."
+source = "ours"
+see = "sim::world::minds::beside_traffic"
 
 [minds.board_m]
 name = "Distance to a Seat with Guns"

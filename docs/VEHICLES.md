@@ -1482,13 +1482,13 @@ A player in a seat leaves in the first pod that has a free way. A player who wal
 inside of the ship has to stand near `enter_at` of a pod. The part is gone after that. A crew
 cannot repair it, and only a station with a workshop puts a new pod in its place.
 
-```toml
-[fields.hardpoints.pod_left]
-kinds = ["pod"]
 Nobody can leave a ship in a pod while the ship is landing or taking off. The pod would stay behind
 in space at a place that nobody can reach. The player reads "Nobody can leave the ship while it is
 landing or taking off."
 
+```toml
+[fields.hardpoints.pod_left]
+kinds = ["pod"]
 at = [6.5, 3.2, 0.0]
 turn_deg = [90.0, 0.0, 0.0]
 enter_at = [6.5, 2.0, -1.0]

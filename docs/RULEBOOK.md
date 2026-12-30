@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `594b40689c974860`.
+Edition `a51b64955ffae3f3`.
 
 ## Contents
 
@@ -14038,6 +14038,12 @@ A gun that is about to break needs 2 times as long between two shots. A gun that
 
 <sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
 
+<a id="vehicles-guns-worn-jump"></a>**Jump Time of a Worn Jump Drive** = **2** · `vehicles.guns.worn_jump`
+
+A ship whose jump drive is about to break needs 2 times as long for a jump to another star system. A ship with a less worn drive needs less time.
+
+<sub>Source: ours. Code: `vehicle_api::VehicleCatalog::jump_time`.</sub>
+
 ### <a id="vehicles-sensors"></a>Sensors
 
 A ship with sensors finds other ships within the range in its record. A planet or
@@ -14482,13 +14488,26 @@ An automatic space object checks for nearby ships once every 4 ticks.
 ### <a id="vehicles-pilots"></a>AI Pilots
 
 An AI pilot updates its target plan and sensor scan once every
-10 ticks, staggered across crafts by entity ID.
+10 ticks, staggered across crafts by entity ID. It flies around the
+ships in its way, and it slows down to turn to a target behind it.
 
 <a id="vehicles-pilots-plan-ticks"></a>**AI Pilot Planning Interval** = **10** · `vehicles.pilots.plan_ticks`
 
 An AI pilot updates its plan and sensors once every 10 ticks.
 
 <sub>Source: ours. Code: `sim::world::craft_pilots::vehicle_pilots`.</sub>
+
+<a id="vehicles-pilots-room"></a>**Room between Ships** = **1.5** · `vehicles.pilots.room`
+
+An AI pilot flies around another ship when their middles would come closer than 1.5 times the size of both hulls. It comes closer to its own target, up to the size of both hulls.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::steer`.</sub>
+
+<a id="vehicles-pilots-turns-at"></a>**Speed while Turning Around** = **0.5** · `vehicles.pilots.turns_at`
+
+An AI pilot whose target is behind the ship flies at 0.5 times the speed that it otherwise has, until the ship has turned.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::steer`.</sub>
 
 ### <a id="vehicles-run-over"></a>Running People Over
 
@@ -14594,6 +14613,12 @@ A character runs away from a vehicle only where no wall is within 1.5 m.
 A character runs away from an enemy vehicle with guns that is within 25 m when its own weapon cannot damage the hull.
 
 <sub>Source: ours. Code: `sim::world::craft_minds::Traffic::flight`.</sub>
+
+<a id="vehicles-minds-flee-turn-deg"></a>**Ways Around an Obstacle** = **40°** · `vehicles.minds.flee_turn_deg`
+
+A character that runs away from a vehicle runs straight away from it. When a wall is in the way, the character turns 40° to one side or to the other, and then twice as far.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
 
 <a id="vehicles-minds-board-m"></a>**Distance to a Seat with Guns** = **15 m** · `vehicles.minds.board_m`
 
