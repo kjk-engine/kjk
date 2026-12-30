@@ -291,6 +291,15 @@ impl Servers {
     /// The server `nth` stops at once and starts again from its last save. Its players try to
     /// come back. The answer is how many ticks are lost.
     fn restart(&mut self, nth: usize) -> Result<u64, String> {
+        let (lost, tokens) = self.restart_alone(nth)?;
+        for token in tokens {
+            self.rigs[nth].join_with(token);
+        }
+        Ok(lost)
+    }
+
+    /// The same without the players. The answer has their tokens too.
+    fn restart_alone(&mut self, nth: usize) -> Result<(u64, Vec<Option<u64>>), String> {
         let old = self.rigs.remove(nth);
         let tick = old.host.tick();
         let tokens: Vec<_> = old.guests.iter().map(|one| one.client.token).collect();
@@ -318,12 +327,9 @@ impl Servers {
         if !stranded.map_err(|why| why.to_string())?.is_empty() {
             return Err("somebody was left behind".to_string());
         }
-        let mut rig = self.start(nth, universe)?;
-        for token in tokens {
-            rig.join_with(token);
-        }
+        let rig = self.start(nth, universe)?;
         self.rigs.insert(nth, rig);
-        Ok(lost)
+        Ok((lost, tokens))
     }
 
     /// From now on no save of the server `nth` gets into its database, or they do so again.
@@ -791,6 +797,37 @@ fn a_stop_after_the_return() -> Result<String, String> {
     )
 }
 
+/// The first server starts again while the ship is on its way to a server that does not run.
+/// Its players come back after more than a minute, the second one first. Then the second server
+/// runs and turns the ship down.
+fn players_who_come_late() -> Result<String, String> {
+    let mut servers = Servers::begin(false)?;
+    let before = servers.characters(0);
+    servers.jump();
+    servers.until("the other server can see the ship", 30.0, |servers| {
+        servers.has_file(".ship")
+    })?;
+    let (_, tokens) = servers.restart_alone(0)?;
+    let first = &mut servers.rigs[0];
+    first.run(70.0);
+    let open = first.server.open_seats();
+    for token in tokens.into_iter().rev() {
+        first.join_with(token);
+        first.run(1.0);
+    }
+    let there_s = servers.until("the players have their ship again", 40.0, |servers| {
+        servers.players(0) == 2
+    })?;
+    let after = servers.characters(0);
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && open.is_empty() && after == before,
+        format!(
+            "70 s after the start the seats {open:?} were free. The players had their ship again {there_s:.2} s after the second server ran, with the characters {after:?} instead of {before:?}. {detail}"
+        ),
+    )
+}
+
 /// A server stops at each moment in which a ship can be lost or doubled.
 pub fn stops() -> Checks {
     vec![
@@ -818,6 +855,10 @@ pub fn stops() -> Checks {
         (
             "two servers and a stop after the return",
             a_stop_after_the_return(),
+        ),
+        (
+            "two servers and players who come late",
+            players_who_come_late(),
         ),
     ]
 }

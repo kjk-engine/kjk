@@ -142,12 +142,18 @@ impl Harbour {
     }
 
     /// Sends the players who belong to another server there, as soon as its address is known.
+    /// Those whose ship can still come back keep their seats, also when they are not here.
     fn tell_away(&mut self, now: NetTime, server: &mut Server) {
         (self.away)
             .retain(|_, away| !matches!(away.knows, Knows::Everything(until) if until < now));
         for (key, away) in &mut self.away {
-            if !matches!(away.knows, Knows::NoAddress) {
-                continue;
+            match away.knows {
+                Knows::Nothing => {
+                    server.reserve(away.seat, *key, now.plus(RECONNECT_US));
+                    continue;
+                }
+                Knows::NoAddress => {}
+                Knows::Everything(_) => continue,
             }
             let to = self.addresses.get(&away.to);
             if let Some(to) = to.or_else(|| self.homes.get(&away.to)) {
@@ -205,10 +211,6 @@ impl UniverseHost {
             .collect();
         for one in gone.iter().filter(|one| !here.contains(&one.key)) {
             let waits = harbour.ferry.under_way().contains(&one.key);
-            if waits {
-                // The player gets no new character in this seat.
-                server.reserve(one.seat, one.key, now.plus(RECONNECT_US));
-            }
             let away = Away {
                 seat: one.seat,
                 to: one.to,
