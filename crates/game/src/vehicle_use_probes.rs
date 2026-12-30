@@ -613,6 +613,99 @@ fn screen() -> Result<String, String> {
     )
 }
 
+/// By default the same key opens the screen for a vehicle and refuses what the game asks. While
+/// another group asks for a duel, or another player calls to a conversation, the key refuses, and no
+/// screen opens in front of the question. A player with another key for refusing can open the
+/// screen meanwhile.
+fn refusal() -> Result<String, String> {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Asks {
+        Nothing,
+        Duel,
+        Call,
+    }
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let calm = drive.snapshot()?;
+    let own = calm.body(sim::Seat(0)).ok_or("the player has no body")?.id;
+    let used = seated(&calm, drive.catalog(), drive.player());
+    let used = used.ok_or("the player sits in no vehicle")?;
+    let opens = |asks: Asks, keys: &[Key]| -> Result<bool, String> {
+        let mut snapshot = calm.clone();
+        match asks {
+            Asks::Nothing => {}
+            Asks::Duel => {
+                let question = sim::module::Question {
+                    number: 1,
+                    kind: sim_core::faction::AgreementKind::Duel,
+                    sides: [own.0, own.0 + 1].map(|id| sim::module::Owner::Holder(sim::SimId(id))),
+                    waits_for: vec![own.0],
+                };
+                let mut all = (snapshot.standing.allegiances.as_deref().cloned())
+                    .unwrap_or_else(Default::default);
+                all.asked = vec![question];
+                Arc::make_mut(&mut snapshot.standing).allegiances = Some(Arc::new(all));
+            }
+            Asks::Call => {
+                let call = sim::script::dialogue::Conversation {
+                    asking: script_ncs::vm::ObjectId(own.0 + 1),
+                    ..Default::default()
+                };
+                snapshot.talk.conversations = vec![call];
+            }
+        }
+        let mut actions = Actions::default();
+        for key in keys {
+            actions.set_pressed(*key);
+        }
+        let mut world = World::new();
+        let shown = sim::Presented::shared(Arc::new(snapshot));
+        world.insert_resource(PresentedSnapshot(shown, Vec::new()));
+        world.insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)));
+        world.insert_resource(SceneSwap {
+            generation: 1,
+            session_generation: 1,
+            cell_rev: 0,
+            body: None,
+            level: drive.level().clone(),
+            scene: true,
+            resolver: None,
+            step: None,
+        });
+        world.insert_resource(VehicleUse {
+            seated: Some(used),
+            ..VehicleUse::default()
+        });
+        world.insert_resource(actions);
+        world.insert_resource(crate::ui_view::Ui::new(
+            ui::screen::Stack::new(ui::screens::open),
+            None,
+            ui::vm::ViewModel::default(),
+            true,
+        ));
+        (world.run_system_cached(crate::vehicle_screen::show))
+            .map_err(|error| error.to_string())?;
+        let ui = world.resource::<crate::ui_view::Ui>();
+        Ok(ui.stack.has(ui::screens::vehicle::NAME))
+    };
+    let mut seen = Vec::new();
+    for asks in [Asks::Nothing, Asks::Duel, Asks::Call] {
+        let screen = crate::vehicle_screen::SCREEN_KEY;
+        let same = opens(asks, &[screen, Key::EndCall])?;
+        seen.push((asks, same, opens(asks, &[screen])?));
+    }
+    let wanted = [
+        (Asks::Nothing, true, true),
+        (Asks::Duel, false, true),
+        (Asks::Call, false, true),
+    ];
+    check(
+        seen == wanted,
+        format!(
+            "what is asked, whether the screen opens with the key that also refuses, and whether it opens with a key of its own: {seen:?}"
+        ),
+    )
+}
+
 /// The camera of the player at `pilot`, who looks along `view` with the field of view of 60
 /// degrees, and the vehicle as it is drawn.
 fn camera(pilot: &mut Pilot, view: [f32; 3], first: bool) -> Result<(Chase, DrawnCraft), String> {
@@ -1212,6 +1305,7 @@ pub fn probes() -> Checks {
             "the screen shows the crew, the squad and the parts",
             screen(),
         ),
+        ("the key that refuses a duel opens no screen", refusal()),
         ("the pilot can jump to generated systems", generated_goals()),
         (
             "the room of a ship knows generated systems",

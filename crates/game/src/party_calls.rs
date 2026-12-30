@@ -149,6 +149,14 @@ fn question(snapshot: &Snapshot, seat: Seat) -> Option<&Question> {
     (asked.iter()).find(|question| question.waits_for.binary_search(&own).is_ok())
 }
 
+/// Whether the keys that accept and refuse answer something for `seat` now. That is a question, or
+/// the call of another player to a conversation.
+pub(crate) fn waits_for_answer(snapshot: &Snapshot, seat: Seat) -> bool {
+    let is_called = snapshot.request_wait().is_none()
+        && !crate::dialogue_view::asking(snapshot, seat).is_empty();
+    is_called || question(snapshot, seat).is_some()
+}
+
 /// The line of a question: what the player is asked to join, against whom, and the two keys.
 fn question_line(
     question: &Question,

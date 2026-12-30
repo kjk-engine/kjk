@@ -29,7 +29,8 @@ use crate::target_view::name_of;
 use crate::ui_view::Ui;
 use crate::vehicle_use::{Seated, VehicleUse, text_of};
 
-/// The key that opens the screen. A player who only watches follows the next character with it.
+/// The key that opens the screen. A player who only watches follows the next character with it. While
+/// the game asks the player something, the same key can refuse it (`Key::EndCall`).
 pub const SCREEN_KEY: Key = Key::Follow;
 
 /// The area as the player's game knows it.
@@ -412,15 +413,18 @@ pub(crate) fn show(
         .stack
         .screens()
         .any(|open| open.0 == ui::screens::vehicle::NAME);
+    let snapshot = presented.0.current();
+    let refuses = |actions: &Actions| {
+        actions.pressed(Key::EndCall) && crate::party_calls::waits_for_answer(snapshot, seat.0)
+    };
     let opens = !is_open
         && !is_busy
         && used.seated.is_some()
-        && actions.is_some_and(|actions| actions.pressed(SCREEN_KEY));
+        && actions.is_some_and(|actions| actions.pressed(SCREEN_KEY) && !refuses(&actions));
     if !is_open && !opens {
         ui.vm.vehicle = None;
         return;
     }
-    let snapshot = presented.0.current();
     let rules = book.as_ref().map(|book| &book.0.vehicles.workshop);
     let trade_in = rules.map(|rules| rules.trade_in);
     let stands_m_s = rules.map(|rules| rules.stands_m_s);
