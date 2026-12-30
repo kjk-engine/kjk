@@ -667,25 +667,27 @@ These rules apply to such a ship.
 
 ### Fields of a seat
 
+Every seat needs `kind` and `at`. A field that is `true` or `false` is `false` when it is missing.
+
 | Field | Meaning |
 |---|---|
-| `order` | The place of the seat in lists. The seat with the smallest number is the first one. |
+| `order` | The place of the seat in lists. The seat with the smallest number is the first one. It is 0 when it is missing. Seats with the same number are in the order of their names. |
 | `name` | The name of the seat that the player reads on the vehicle screen. Without it the player reads the seat's name in the record. |
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
-| `at`, `facing_deg` | Where the character sits, and which way the character looks. |
-| `remote_m` | Only for an `operator`. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
+| `at`, `facing_deg` | Where the character sits, and which way the character looks. `facing_deg` counts in degrees to the left of the front, and it is 0 when it is missing. |
+| `remote_m` | Only for an `operator`. It is more than 0. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
 | `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. `animloop01` sits as on a chair, and so does a character whose model lacks the animation or whose seat names none. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
-| `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. See "Entering and leaving". |
-| `leave`, `leave_ms` | The animation of leaving the seat and how long it takes. |
-| `ik` | What the hands and the feet hold on to. See "Hands and feet". |
+| `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. `enter` needs `enter_ms`. See "Entering and leaving". |
+| `leave`, `leave_ms` | The animation of leaving the seat and how long it takes in milliseconds. `leave` needs `leave_ms`. |
+| `ik` | Where the hands and the feet are. See "Hands and feet". |
 | `exits` | Where a character can stand after leaving. The first place that is not blocked is used. |
 | `open` | With `true`, the character sits in the open. Bolts, shots and characters outside of the vehicle can hit the character there, and the character can use a pistol. Without this field the seat is closed. See "Pistols from open seats". |
-| `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
+| `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `turret` turns the turrets of its groups, and at least one hardpoint of these groups needs an `arc`. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
 | `camera` | Where the camera is. It is `chase`, `chase_low`, `turret`, `cockpit`, `orbit` or `rail`. See "The cameras of a seat". |
 | `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. In a pod the player looks through the port from there. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
-| `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. A mod or a script can choose another gunner for one vehicle (`set_craft_gunner`, `SetVehicleGunner`). |
-| `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. This crew member repairs nothing while the vehicle is out of action. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
-| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
+| `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire, unless the seat has `crew_skill`. The seat needs a weapon channel, and it cannot have `flight`. A mod or a script can choose another gunner for one vehicle (`set_craft_gunner`, `SetVehicleGunner`). |
+| `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. The seat needs the channel `repair`, or a weapon channel without `flight`. This crew member repairs nothing while the vehicle is out of action. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
+| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. `rank` needs `faction`. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
 | `locked` | With `true`, nobody can enter the seat until a mod or a script unlocks it. See "Locked seats and checks". |
 | `check` | The name of a script that decides whether a character can enter the seat. See "Locked seats and checks". |
 
@@ -773,8 +775,8 @@ milliseconds. The character then stands at one of the `exits`. It can enter and 
 the record has none of these fields.
 
 - A character that changes from one seat to another does not play an animation.
-- A character leaves at once when the vehicle is faster than 3 m/s. The number is
-  `jump_off_m_s` in the section `vehicles.seats` of the rules.
+- A character leaves a fast vehicle at once. The rule `vehicles.seats.jump_off_m_s` says from which
+  speed on.
 - A companion that is still on its way into the vehicle leaves at once when the player leaves.
 - A script or a mod that takes a character out of a vehicle does so at once.
 - A character that walks through a dock port plays no animation of a seat.
@@ -800,7 +802,8 @@ feet_at = [[-1.2, 0.3, -0.3], [-1.2, -0.3, -0.3]]
 | `hands`, `feet` | The names of nodes in the model of the vehicle. The hands and feet go along when such a node moves, as handles do that turn with the wheel. |
 | `hands_at`, `feet_at` | Places in metres. They count from the nodes when the record names nodes, and from the middle of the vehicle when it does not. The hands are held at the palms, and the feet at the ankles. |
 
-Each list has the left side first and then the right side. The left is the left of the character. A
+All four fields can be missing. Each list has at most two entries, the left side first and then the
+right side. The left is the left of the character. A
 place that an arm or a leg cannot reach is as far away as it goes.
 
 ### The cameras of a seat
@@ -844,37 +847,40 @@ kjk play --stage space --headless --cmds "seat pilot; wait 1s; seat leave; wait 
 
 ### Fields of a wheel
 
+Every wheel needs `at` and `radius_m`.
+
 | Field | Meaning |
 |---|---|
 | `at` | Where the middle of the wheel is while the vehicle stands on level ground. |
-| `radius_m`, `width_m` | Half the height of the wheel, and how wide it is. |
-| `steers` | Whether the wheel turns to the side with the steering. It only changes what the player sees. |
-| `drives` | Whether the engine drives the wheel. A vehicle speeds up and brakes only with wheels that it drives and that touch the ground. |
+| `radius_m`, `width_m` | Half the height of the wheel, and how wide it is, in metres. `width_m` is 0.3 when it is missing. |
+| `steers` | Whether the wheel turns to the side with the steering. It only changes what the player sees. It is `false` when it is missing. |
+| `drives` | Whether the engine turns the wheel. A vehicle speeds up and brakes only with such wheels, and only while they touch the ground. It is `true` when it is missing. |
 | `node` | The part of the vehicle's model that is the wheel. The game turns it and moves it up and down. A vehicle without a model gets plain wheels. |
 
-A vehicle has at most 16 wheels. It needs at least one wheel that it drives.
+A vehicle has at most 16 wheels. At least one of them has to have `drives = true`.
 
 ### Hardpoints, guns and shots
 
-A hardpoint is a place for a part. These are its fields.
+A hardpoint is a place for a part. Its name cannot have a `/`. Every hardpoint needs `kinds`. These
+are its fields.
 
 | Field | Meaning |
 |---|---|
-| `order` | The place of the hardpoint in lists. |
+| `order` | The place of the hardpoint in lists. It is 0 when it is missing. |
 | `name` | The name of the place that the player reads on the vehicle screen. Without it the player reads the hardpoint's name in the record. |
 | `kinds` | What fits here, such as `weapon`, `dock`, `breach`, `ramp` or `pod`. |
-| `size` | The largest part that fits. |
-| `at`, `turn_deg` | Where the hardpoint is, and which way it looks. |
-| `half` | Half the size of the part's box. A shot that hits this box damages the part. For a dock port and a ramp it is half the depth, the width and the height of the doorway. |
+| `size` | The largest part that fits, from 1 to 5. It is 1 when it is missing. |
+| `at`, `turn_deg` | Where the hardpoint is, and which way it looks: yaw, pitch and roll in degrees. All of these numbers are 0 when they are missing. |
+| `half` | Half the size of the part's box. A shot that hits this box damages the part. Without this field no shot can hit the part. For a dock port and a ramp it is half the depth, the width and the height of the doorway, and it is `[0.5, 0.8, 1.25]` when it is missing. |
 | `door_at` | Only for a ramp. The middle of the doorway inside of the ship that leads to the ramp. |
-| `faction`, `rank` | Only for a dock port. Only a ship with a member of this faction in one of its seats can dock here. `rank` is the name of the lowest rank that is enough. Every ship can dock at a vehicle that is out of action. |
-| `breaches` | Only for a dock port. Whether it also docks at the `breach` hardpoints of other ships. |
+| `faction`, `rank` | Only for a dock port. Only a ship with a member of this faction in one of its seats can dock here. `rank` is the name of the lowest rank that is enough, and it needs `faction`. Every ship can dock at a vehicle that is out of action. |
+| `breaches` | Only for a dock port. Whether it also docks at the `breach` hardpoints of other ships. It is `false` when it is missing. |
 | `shut_by` | Only for a dock port and a `breach`. The component of a mod that shuts the port, such as `my_mod:hatch`. See "Dock ports". |
 | `enter_at` | Only for an escape pod. Where a character inside of the ship stands to get into it. |
 | `group` | The group of guns that fire together. It is 0 when the record does not say. |
 | `arc` | How far a turret here can turn. See "Turrets". |
 | `repair_at` | Where a character stands to repair the part. Without this field only an engineer and a station can repair it. |
-| `required` | Whether the vehicle must have a part here. A vehicle with `disabled_by = "parts"` is out of action when it has lost all of these parts. |
+| `required` | Whether the vehicle must have a part here. A vehicle with `disabled_by = "parts"` is out of action when it has lost all of these parts. It is `false` when it is missing. |
 | `socket` | The node of the vehicle's model at which the part is drawn. Without it, or when the model has no such node, the part is drawn at `at`. |
 
 A gun is a part with the field `gun`. The gun says which shot it fires (`shot`)
