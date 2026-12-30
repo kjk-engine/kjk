@@ -130,6 +130,29 @@ struct Made {
     all: Arc<Snapshot>,
 }
 
+impl Made {
+    /// It was made for a tick for which the cell itself has no snapshot.
+    fn is_between(&self) -> bool {
+        self.all.tick != self.own.tick
+    }
+}
+
+/// A tick and its time in milliseconds. All cells have the same clock.
+type Moment = (u64, u64);
+
+fn moment(snapshot: &Snapshot) -> Moment {
+    (snapshot.tick, snapshot.time_ms)
+}
+
+/// How many ticks are between the two snapshots of a picture. A picture with only one snapshot
+/// stands still, so it has the most.
+fn gap(shown: &Presented) -> u64 {
+    match shown.current().tick.abs_diff(shown.previous().tick) {
+        0 => u64::MAX,
+        ticks => ticks,
+    }
+}
+
 /// The snapshots of one cell with the people of others.
 #[derive(Default)]
 struct Shown {
@@ -144,12 +167,13 @@ impl Shown {
         Some(Arc::clone(&made.own))
     }
 
-    /// `own` of `level` with the people of `others`. Each snapshot is a copy, which takes time, so
-    /// it is made once.
+    /// `own` of `level` with the people of `others`, for the moment `at`. Each snapshot is a copy,
+    /// which takes time, so it is made once.
     fn with(
         &mut self,
         (own, level): (&Arc<Snapshot>, &Level),
         others: &[(SeenDoorway, &Level, Arc<Snapshot>)],
+        at: Moment,
     ) -> Arc<Snapshot> {
         if others.is_empty() {
             return Arc::clone(own);
@@ -157,6 +181,7 @@ impl Shown {
         let is_it = |made: &&Made| {
             let theirs = made.doors.iter().zip(&made.theirs);
             Arc::ptr_eq(&made.own, own)
+                && moment(&made.all) == at
                 && made.doors.len() == others.len()
                 && (theirs.zip(others)).all(|((door, theirs), other)| {
                     *door == other.0 && Arc::ptr_eq(theirs, &other.2)
@@ -172,7 +197,9 @@ impl Shown {
                 way: door.way,
             })
             .collect();
-        let all = Arc::new(self.people.with((own, level), &cells));
+        let mut all = self.people.with((own, level), &cells);
+        (all.tick, all.time_ms) = at;
+        let all = Arc::new(all);
         if self.made.len() >= KEPT {
             self.made.pop_front();
         }
@@ -193,8 +220,12 @@ impl Shown {
 #[derive(Default)]
 pub(crate) struct Kept {
     cells: BTreeMap<CellId, Shown>,
-    /// The last snapshots of each cell behind a doorway, by rising tick.
+    /// The last snapshots of the shown cell and of each cell behind a doorway, by rising tick.
     seen: BTreeMap<CellId, VecDeque<Arc<Snapshot>>>,
+    /// The new snapshots of the shown cell that are later than the picture.
+    later: Vec<Arc<Snapshot>>,
+    /// The tick of the last new snapshot that the views got.
+    told: u64,
     /// The shown cell in the last frame, and the doorways that it had then.
     last: Option<(CellId, u32, Vec<SeenDoorway>)>,
     expected_s: f32,
@@ -214,6 +245,11 @@ impl Kept {
             let (from, to) = (own(own_from, from), own(own_to, to));
             presented.0 = Presented::between(from, to, shown.alpha());
         }
+        let is_between = |all: &Arc<Snapshot>| {
+            let mut made = self.cells.values().flat_map(|shown| &shown.made);
+            made.any(|made| made.is_between() && Arc::ptr_eq(&made.all, all))
+        };
+        presented.1.retain(|fresh| !is_between(fresh));
         for fresh in &mut presented.1 {
             if let Some(own) = plain(fresh) {
                 *fresh = own;
@@ -221,12 +257,46 @@ impl Kept {
         }
     }
 
-    /// The snapshot of `cell` for the tick of `own`. It is the nearest one while the client has
-    /// none of the same tick.
-    fn beside(&self, cell: CellId, own: &Snapshot) -> Option<Arc<Snapshot>> {
+    /// The snapshot of `cell` for `tick`. The host sends a cell in which nothing changes less often.
+    /// So the last one before `tick` is right while there is none of the same tick.
+    fn at(&self, cell: CellId, tick: u64) -> Option<&Arc<Snapshot>> {
         let seen = self.seen.get(&cell)?;
-        let nearest = seen.iter().min_by_key(|seen| seen.tick.abs_diff(own.tick));
-        nearest.cloned()
+        let after = seen.partition_point(|seen| seen.tick <= tick);
+        seen.get(after.saturating_sub(1))
+    }
+
+    /// The new snapshots for the views, each with the moment for which it counts, by rising tick.
+    /// `fresh` are those of the shown cell. `between` is the cell with the snapshots that the
+    /// picture is drawn from, when it is not the shown one. The shown cell counts as unchanged for
+    /// each new tick of that cell. `last` is the later tick of the picture.
+    fn tell(
+        &mut self,
+        (shown, fresh): (CellId, &mut Vec<Arc<Snapshot>>),
+        between: Option<CellId>,
+        last: u64,
+    ) -> Vec<(Arc<Snapshot>, Moment)> {
+        self.later.append(fresh);
+        let Some(cell) = between else {
+            let all = self.later.drain(..);
+            let all: Vec<_> = all.map(|own| (Arc::clone(&own), moment(&own))).collect();
+            self.told = all.last().map_or(self.told, |(_, (tick, _))| *tick);
+            return all;
+        };
+        let due = self.later.extract_if(.., |own| own.tick <= last);
+        let mut all: Vec<_> = due.map(|own| (Arc::clone(&own), moment(&own))).collect();
+        let theirs = self.seen.get(&cell).into_iter().flatten();
+        for at in theirs.map(|theirs| moment(theirs)) {
+            let is_new = at.0 > self.told && at.0 <= last;
+            if is_new
+                && all.iter().all(|(_, (tick, _))| *tick != at.0)
+                && let Some(own) = self.at(shown, at.0)
+            {
+                all.push((Arc::clone(own), at));
+            }
+        }
+        all.sort_by_key(|(_, (tick, _))| *tick);
+        self.told = all.last().map_or(self.told, |(_, (tick, _))| *tick);
+        all
     }
 
     fn note(&mut self, cell: CellId, shown: &Presented) {
@@ -323,6 +393,7 @@ pub(crate) fn bring_into(
         let through = step(kept.last.as_ref(), shown, swap.generation).filter(|_| is_whole);
         *to.step = through.map(|(step, _)| step);
         back = through.map(|(_, back)| back);
+        kept.later.clear();
     }
     if !to.before.0.is_empty() {
         to.before.0.clear();
@@ -336,7 +407,11 @@ pub(crate) fn bring_into(
             *to.people = People::default();
             to.expected.0.clear();
             to.walls.clear();
+            let mut later = std::mem::take(&mut kept.later);
+            later.append(&mut to.presented.1);
+            to.presented.1 = later;
         }
+        kept.told = to.presented.0.current().tick;
         kept.last = Some((shown, swap.generation, Vec::new()));
         return had;
     }
@@ -368,26 +443,48 @@ pub(crate) fn bring_into(
             kept.note(door.cell, &picture.shown);
         }
     }
+    // The host sends a cell in which nothing changes only a few times in a second. The picture
+    // follows the cell whose snapshots are closest together, so that the people behind a doorway
+    // also move smoothly while nobody moves on this side.
+    let own_shown = to.presented.0.clone();
+    let finest = (doors.iter())
+        .filter(|door| cells.level(door.cell).is_some())
+        .filter_map(|door| pictures(door.cell))
+        .min_by_key(|picture| gap(&picture.shown))
+        .filter(|picture| gap(&picture.shown) < gap(&own_shown));
+    let drawn = finest.map_or(&own_shown, |picture| &picture.shown);
+    let now = drawn.current().tick;
+    let fresh = kept.tell(
+        (shown, &mut to.presented.1),
+        finest.map(|picture| picture.cell),
+        now,
+    );
     let mut here = kept.cells.remove(&shown).unwrap_or_default();
-    let mut with_people = |own: &Arc<Snapshot>| {
+    let mut with_people = |own: &Arc<Snapshot>, at: Moment| {
         let others: Vec<(SeenDoorway, &Level, Arc<Snapshot>)> = (doors.iter())
             .filter_map(|door| {
-                let theirs = kept.beside(door.cell, own)?;
-                Some((*door, cells.level(door.cell)?, theirs))
+                let theirs = kept.at(door.cell, at.0)?;
+                Some((*door, cells.level(door.cell)?, Arc::clone(theirs)))
             })
             .collect();
-        here.with((own, &swap.level), &others)
+        here.with((own, &swap.level), &others, at)
     };
-    let own_shown = to.presented.0.clone();
-    let [from, current] =
-        [own_shown.previous_shared(), own_shown.current_shared()].map(&mut with_people);
+    let own_ends = [own_shown.previous_shared(), own_shown.current_shared()];
+    let own_ends = match finest {
+        Some(_) => [drawn.previous(), drawn.current()]
+            .map(|end| kept.at(shown, end.tick).unwrap_or(own_ends[1])),
+        None => own_ends,
+    };
+    let own_now = Arc::clone(own_ends[1]);
+    let from = with_people(own_ends[0], moment(drawn.previous()));
+    let current = with_people(own_ends[1], moment(drawn.current()));
     to.people.behind.clear();
     for door in &doors {
-        let Some(theirs) = kept.beside(door.cell, own_shown.current()) else {
+        let Some(theirs) = kept.at(door.cell, now) else {
             continue;
         };
         for entity in theirs.all_drawn() {
-            if own_shown.current().get(entity.id).is_none() && current.drawn(entity.id).is_some() {
+            if own_now.get(entity.id).is_none() && current.drawn(entity.id).is_some() {
                 (to.people.behind.entry(entity.id)).or_insert(door.portal);
             }
         }
@@ -396,16 +493,16 @@ pub(crate) fn bring_into(
     to.people.came_through = me.and_then(|me| to.people.behind.remove(&me));
     if is_step && let Some(seen) = kept.seen.get(&shown) {
         let first = seen.len().saturating_sub(BEFORE);
-        to.before.0 = seen.range(first..).map(&mut with_people).collect();
+        let before = seen.range(first..);
+        to.before.0 = before.map(|own| with_people(own, moment(own))).collect();
     }
-    to.presented.0 = Presented::between(from, current, own_shown.alpha());
-    for fresh in &mut to.presented.1 {
-        *fresh = with_people(fresh);
-    }
+    to.presented.0 = Presented::between(from, current, drawn.alpha());
+    let fresh = fresh.iter().map(|(own, at)| with_people(own, *at));
+    to.presented.1.extend(fresh);
     let is_open = |door: &&SeenDoorway| shut.iter().all(|shut| shut.portal != door.portal);
     to.walls
         .show(doors.iter().filter(is_open).filter_map(|door| {
-            let theirs = kept.beside(door.cell, own_shown.current())?;
+            let theirs = Arc::clone(kept.at(door.cell, now)?);
             Some((*door, cells.level(door.cell)?, theirs))
         }));
     kept.expected_s += passed_s;
@@ -415,16 +512,16 @@ pub(crate) fn bring_into(
         kept.expected_s = 0.0;
         (to.expected.0).retain(|cell, _| doors.iter().any(|door| door.cell == *cell));
         for door in &doors {
-            let (Some(level), Some(theirs)) = (
-                cells.level(door.cell),
-                kept.beside(door.cell, own_shown.current()),
-            ) else {
+            let level = cells.level(door.cell);
+            let theirs = kept.at(door.cell, now).cloned();
+            let (Some(level), Some(theirs)) = (level, theirs) else {
                 continue;
             };
             let back = door.from_behind(shown);
             let there = kept.cells.entry(door.cell).or_default();
-            let own = Arc::clone(own_shown.current_shared());
-            let all = there.with((&theirs, level), &[(back, &swap.level, own)]);
+            let own = Arc::clone(&own_now);
+            let at = moment(&theirs);
+            let all = there.with((&theirs, level), &[(back, &swap.level, own)], at);
             let coming = Coming {
                 level: level.clone(),
                 snapshot: all,

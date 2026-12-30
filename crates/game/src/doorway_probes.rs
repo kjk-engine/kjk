@@ -28,7 +28,7 @@ use sim::script::dialogue::Conversation;
 use sim::snapshot::Spawned;
 use sim::target::{Look, Looker};
 use sim::{
-    CellId, DetQuat, EntityState, InGalaxy, Instances, InternId, Kind, Level, ObjectState,
+    CellId, Command, DetQuat, EntityState, InGalaxy, Instances, InternId, Kind, Level, ObjectState,
     Presented, Rebase, RigidXform, Seat, SimId, Snapshot, Universe, frame_xform,
 };
 use space_api::Spot;
@@ -71,6 +71,9 @@ const TICK_M: f32 = 0.09;
 /// The sim moves a character into the other cell when it is this far behind the opening, in metres
 /// (`BOX_M` in `crates/sim/src/universe_docks.rs`).
 const CROSSED_M: f32 = 0.1;
+
+/// The host sends a cell in which nothing changes only once in so many ticks.
+const STILL_TICKS: u64 = 64;
 
 /// How large the camera is for the walls, in units, and how far behind the head it is, in metres.
 const CAMERA_UNITS: f32 = 4.0;
@@ -137,6 +140,11 @@ struct Walk {
     /// of `told` are those that are drawn.
     late: usize,
     told: VecDeque<BTreeMap<CellId, Arc<Snapshot>>>,
+    /// The player stands still, and nothing changes in the shown cell. This is its last snapshot
+    /// that the host sent, and the tick of the last one that the views got.
+    is_still: bool,
+    still: Option<Arc<Snapshot>>,
+    given: u64,
     /// The doorway is shut, there is none, or the scene behind it is not ready.
     is_shut: bool,
     is_alone: bool,
@@ -237,6 +245,9 @@ impl Walk {
             last: BTreeMap::new(),
             late: 0,
             told: VecDeque::new(),
+            is_still: false,
+            still: None,
+            given: 0,
             is_shut: false,
             is_alone: false,
             is_whole: true,
@@ -316,11 +327,33 @@ impl Walk {
                 })
             })
             .collect();
-        self.presented = PresentedSnapshot(picture(shown), vec![Arc::clone(&now[&shown])]);
+        self.presented = match self.is_still {
+            true => self.still_picture(&now[&shown], shown),
+            false => PresentedSnapshot(picture(shown), vec![Arc::clone(&now[&shown])]),
+        };
         self.doors = doors;
         self.bring();
         self.last = now;
         Ok(())
+    }
+
+    /// The picture of the shown cell at `now` while nothing changes in it. The client has a later
+    /// snapshot of it only when the host has sent one already.
+    fn still_picture(&mut self, now: &Arc<Snapshot>, shown: CellId) -> PresentedSnapshot {
+        let is_sent = |one: &Arc<Snapshot>| one.tick.is_multiple_of(STILL_TICKS);
+        if is_sent(now) || self.still.is_none() {
+            self.still = Some(Arc::clone(now));
+        }
+        let from = Arc::clone(self.still.as_ref().unwrap_or(now));
+        let mut told = self.told.iter().map(|told| &told[&shown]);
+        let next = told.find(|one| one.tick > from.tick && is_sent(one));
+        let to = Arc::clone(next.unwrap_or(&from));
+        let ticks = to.tick - from.tick;
+        let alpha = (now.tick - from.tick) as f32 / ticks.max(1) as f32;
+        let is_new = to.tick > self.given;
+        self.given = self.given.max(to.tick);
+        let fresh = is_new.then(|| Arc::clone(&to)).into_iter().collect();
+        PresentedSnapshot(Presented::between(from, to, alpha), fresh)
     }
 
     /// Puts the people behind the doorways into the snapshots that are there.
@@ -787,6 +820,45 @@ fn place_after_a_step() -> Result<String, String> {
     )
 }
 
+/// The player stands still in the ship, and the guard walks in the station. The host sends the ship
+/// only once in `STILL_TICKS` ticks then. The guard is still drawn at the right place in each
+/// frame, and the views get each tick of the station once and in order.
+fn still_player() -> Result<String, String> {
+    const LATE: usize = 12;
+    let mut walk = Walk::new()?;
+    (walk.late, walk.is_still) = (LATE, true);
+    let way = walk.doors.first().ok_or("there is no doorway")?.way;
+    let (mut most, mut path) = (0.0_f32, 0.0_f32);
+    let mut last: Option<Vec3> = None;
+    let mut ticks: Vec<u64> = Vec::new();
+    for frame in 0..300 {
+        walk.voyage.drive.step(Command::default(), None);
+        walk.frame()?;
+        if frame <= LATE {
+            continue;
+        }
+        ticks.extend(walk.presented.1.iter().map(|fresh| fresh.tick));
+        let now = walk.told.front().ok_or("no snapshots")?;
+        let guard = now[&INSIDE].get(GUARD_ID).ok_or("the guard is gone")?;
+        let there = Vec3::from_array(way.apply_metres(guard.position));
+        let mut drawn = walk.presented.0.entities();
+        let drawn = drawn.find(|one| one.id == GUARD_ID);
+        let drawn = Vec3::from_array(drawn.ok_or("nobody draws the guard")?.position);
+        most = most.max(drawn.distance(there));
+        path += last.map_or(0.0, |last| last.distance(there));
+        last = Some(there);
+    }
+    let is_in_order = ticks.windows(2).all(|two| two[1] == two[0] + 1);
+    check(
+        most < 0.001 && path > 1.0 && is_in_order && ticks.len() > 250,
+        format!(
+            "the guard walks {path:.2} m and is drawn at most {:.1} mm away from the right place. The views get {} new snapshots, each tick once and in order: {is_in_order}",
+            most * 1_000.0,
+            ticks.len()
+        ),
+    )
+}
+
 /// The player in the ship looks for the guard in the station: through the open doorway, with the
 /// wall of the ship between them, and with the door shut. The guard can be chosen only where the
 /// player sees them.
@@ -1206,6 +1278,10 @@ pub fn probes() -> Checks {
         (
             "the player chooses a target through a doorway",
             guard_as_target(),
+        ),
+        (
+            "a player who stands still sees the people behind a doorway walk smoothly",
+            still_player(),
         ),
         (
             "the player's place is right after a step",
