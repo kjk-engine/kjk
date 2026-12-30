@@ -451,6 +451,11 @@ The game loads the area when a ship with a player on board is at the port. The w
 the ship begins 60 cm behind the place where people come out, and it is open as long as the ship
 is there. Whoever is in the area when the ship leaves stays there.
 
+The area is not at the place of the station in the universe. So the doorway itself says how the two
+cells lie to each other (`Portal::way` and `Joint::Opening` in `sim_core`). The dock port of the ship
+and the place with the `door` look at each other there, and both floors are at the same height. The
+frame of the area does not change for this, so two ports of a station can lead into the same area.
+
 An escape pod or a boarding pod has no inside, so there is no way to walk back into it. A player
 who stands close to the place where people come out can take a seat of the pod with the key for
 seats. The game shows the name of the pod and the key there, as beside every other vehicle. The

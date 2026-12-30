@@ -792,6 +792,14 @@ session in the classic form does not run this code.
 - What is drawn: only the cell with the player's own character. The level and the
   creatures behind a doorway are not drawn yet, and the sounds and explosions of
   other cells are not played.
+- The doorways of the shown cell (`SeenDoorways` in `kjk_game::doorways`): the client works
+  them out in each frame from the portals that the host told with the cell
+  (`net::session::client::Frame::doorways`). The host sends nothing more for them. Each
+  doorway has the number of its portal, the cell behind it, the way from that cell to the
+  shown one, and the place and the size of its opening. The ways are those of the pictures of
+  the other cells at the same moment. A portal that is shut is not in the list. A doorway into
+  a cell that the client does not have yet is only there when the portal itself says how the
+  two cells lie to each other (`sim::Joint::Opening`).
 - The loading screen: when a cell for which the character waits is not ready after
   4 seconds, the player sees the loading screen of its module. The same happens
   when the character is in a cell whose scene is not there.

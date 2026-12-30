@@ -287,8 +287,18 @@ impl<'a> Known<'a> {
         Some(self.origin(cell, us)?.seen_from(self.origin(to, us)?))
     }
 
+    /// The newest frame of `cell`.
+    pub fn newest(&self, cell: CellId) -> Option<&'a CellFrame> {
+        Some(&self.ring(cell)?.newest()?.frame)
+    }
+
+    /// The frame in which the picture of `cell` is painted at `us`, unless the cell is shown.
+    pub fn spot(&self, cell: CellId, us: i64) -> Option<Spot> {
+        Some(Spot::of(&self.ends(cell, us)?[1].frame))
+    }
+
     /// The way from one frame to another at `us`.
-    fn way_between(&self, from: Spot, to: Spot, us: i64) -> Option<RigidXform> {
+    pub fn way_between(&self, from: Spot, to: Spot, us: i64) -> Option<RigidXform> {
         let way = self.way(from.cell?, to.cell?, us)?;
         let at = minus(way.apply(back(from.moved_steps)), back(to.moved_steps));
         Some(RigidXform {

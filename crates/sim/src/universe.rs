@@ -634,7 +634,9 @@ impl Universe {
     /// that is wanted again stays as it is.
     pub fn replace_portals(&mut self, mut wanted: Vec<Portal>, replaces: impl Fn(&Portal) -> bool) {
         wanted.sort_by_key(|portal| portal.spec.id);
-        let same = |(old, new): (&Portal, &Portal)| old.spec == new.spec && old.rest == new.rest;
+        let same = |(old, new): (&Portal, &Portal)| {
+            (&old.spec, old.joint, old.rest) == (&new.spec, new.joint, new.rest)
+        };
         let had = || self.portals.iter().filter(|portal| replaces(portal));
         if had().count() == wanted.len() && had().zip(&wanted).all(same) {
             return;

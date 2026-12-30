@@ -58,6 +58,7 @@ pub mod newcomers;
 pub mod news;
 pub mod objects;
 pub mod on_foot;
+mod openings;
 pub mod orders;
 pub mod parallel;
 pub mod parts;

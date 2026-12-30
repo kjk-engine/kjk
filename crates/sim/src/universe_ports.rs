@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use collision::UNIT;
 use sim_core::math::{Vec3, fmin};
-use sim_core::universe::{CrossingEntry, Portal, PortalSpec};
+use sim_core::universe::{CrossingEntry, Joint, Portal, PortalSpec};
 use sim_core::{CellId, CraftPos, InternId, SimId};
 use sim_world::craft::RigidState;
 use vehicle_api::records::AreaDoor;
@@ -49,7 +49,10 @@ use crate::world::craft_seats;
 pub(crate) const BACK_M: [f32; 2] = [0.1, 1.6];
 
 /// How far the way back reaches below and above the floor of the area, in metres.
-pub(crate) const HIGH_M: [f32; 2] = [0.5, 2.5];
+pub(crate) const HIGH_M: [f32; 2] = [BELOW_M, 2.5];
+
+/// How far the opening of a port in an area reaches below the floor, in metres.
+const BELOW_M: f32 = 0.5;
 
 /// A port of a station with an area behind it, and the ship that is there.
 pub(crate) struct Gate {
@@ -139,14 +142,25 @@ impl End {
     }
 
     /// The corners of the box that leads to the other end, in units and along the axes of the
-    /// port. The doorway has half the width `side` and half the height `up`.
-    fn way_out(&self, side: f32, up: f32) -> [Vec3; 2] {
+    /// opening. It has half the width `side` and half the height `up`, and its middle is `middle`
+    /// metres above the floor.
+    fn way_out(&self, [side, up]: [f32; 2], middle: f32) -> [Vec3; 2] {
         let units = |metres: f32| metres / UNIT;
-        let ([near, far], [low, high]) = match self.is_area {
-            true => (BACK_M.map(units), HIGH_M.map(units)),
-            false => (BOX_M.map(units), [up; 2]),
+        let ([near, far], low) = match self.is_area {
+            true => (BACK_M.map(units), units(middle + BELOW_M)),
+            false => (BOX_M.map(units), up),
         };
-        [[near, -side, -low], [far, side, high]]
+        [[near, -side, -low], [far, side, up]]
+    }
+
+    /// The middle of the opening, which is `middle` metres above the floor of an area.
+    fn opening(&self, middle: f32) -> Option<RigidState> {
+        let at = &self.port.at;
+        if !self.is_area {
+            return Some(*at);
+        }
+        let middle = CraftPos::from_metres(at.point([0.0, 0.0, middle]))?;
+        Some(RigidState::at(middle, at.rot))
     }
 }
 
@@ -183,11 +197,16 @@ pub fn port_inside(inside: &Level, vehicle: &VehicleDef, port: &DockPort) -> Opt
 }
 
 /// The way between `ends`. `held` is the craft that the other one holds. The rooms of two ships
-/// meet at their ports, and an area is at another place.
+/// meet at their ports. An area is at another place, and its floor is as high in the opening as
+/// that of the ship.
 pub(crate) fn way_between(held: SimId, ends: [End; 2]) -> Option<Portal> {
     // The narrower of the two doors is the one that everybody has to fit through.
-    let least = |axis: usize| fmin(ends[0].port.half[axis], ends[1].port.half[axis]) / UNIT;
-    let [[a_min, a_max], [b_min, b_max]] = ends.map(|end| end.way_out(least(1), least(2)));
+    let least = |axis: usize| fmin(ends[0].port.half[axis], ends[1].port.half[axis]);
+    let is_area = ends.iter().any(|end| end.is_area);
+    let room = ends.iter().find(|end| !end.is_area);
+    let middle = room.map_or(least(2), |room| room.port.half[2]);
+    let half = [1, 2].map(|axis| least(axis) / UNIT);
+    let [[a_min, a_max], [b_min, b_max]] = ends.map(|end| end.way_out(half, middle));
     let mut portal = Portal::new(PortalSpec {
         id: DOORWAY | held.0,
         cell_a: ends[0].cell,
@@ -196,14 +215,20 @@ pub(crate) fn way_between(held: SimId, ends: [End; 2]) -> Option<Portal> {
         a_to_b_max_units: a_max,
         b_to_a_min_units: b_min,
         b_to_a_max_units: b_max,
-        band_half_depth_units: match ends.iter().any(|end| end.is_area) {
+        band_half_depth_units: match is_area {
             true => 0.0,
             false => BAND_M / UNIT,
         },
         open: true,
     });
+    if is_area {
+        portal.joint = Joint::Opening;
+    }
     let [a, b] = ends;
-    portal.rest = [way_in(a.cell, &a.port.at)?, way_in(b.cell, &b.port.at)?];
+    portal.rest = [
+        way_in(a.cell, &a.opening(middle)?)?,
+        way_in(b.cell, &b.opening(middle)?)?,
+    ];
     Some(portal)
 }
 
@@ -439,7 +464,7 @@ impl Universe {
         // The box reaches down to the floor of a room, and below that of an area.
         let is_area = (self.cell(to)).is_some_and(|cell| cell.sim().level().module().is_some());
         let floor = match is_area {
-            true => 0.0,
+            true => low * UNIT + BELOW_M,
             false => low * UNIT,
         };
         let places: Vec<Vec3> = (BEHIND_M.iter())

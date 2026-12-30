@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use sim::action::Action;
 use sim::{
-    Announcement, CellFrame, CellId, Level, Portal, Presented, RigidXform, Seat, Snapshot,
+    Announcement, CellFrame, CellId, Level, Opening, Portal, Presented, RigidXform, Seat, Snapshot,
     TickInput, TickRate,
 };
 
@@ -50,6 +50,7 @@ use super::super::drawn::{self, Tracks};
 use super::super::msg::{CommandRun, Commands, Message, Payload};
 use super::super::parts::{Assembly, CellPart, MAX_PARTS, PART};
 use super::super::spots::{Framed, FramesAhead, Spot, moved};
+use super::openings::openings;
 use super::pictures::{CellPicture, Known, Pictures};
 use super::{
     Client, ClientEvent, ClientStats, Failure, Kept, Memory, REBUILDS, RebaseOn, Session, State,
@@ -451,6 +452,8 @@ pub(super) struct CellSet {
     /// Something came since `Session::follow_cells`.
     changed: bool,
     pub(super) pictures: Pictures,
+    /// The doorways out of the cell that is shown, at the time of `pictures`.
+    openings: Vec<Opening>,
     /// The picture that the caller got last (`Kept::rebuilt`), if it is in the
     /// frame that is shown now.
     given: Option<[Arc<Snapshot>; 2]>,
@@ -601,6 +604,7 @@ impl CellSet {
             crossings: &self.crossings,
         };
         self.pictures.draw(&known, self.news, us, view);
+        self.openings = openings(&self.records, &known, us, view);
         let (Some(kept), Some(ends)) = (kept, self.pictures.of(view)) else {
             return;
         };
@@ -914,6 +918,11 @@ impl Session {
     /// The cells besides the one that is shown, as they are drawn.
     pub(super) fn other_pictures(&self) -> &[CellPicture] {
         self.cells().map_or(&[], |set| &set.pictures.others)
+    }
+
+    /// The doorways out of the cell that is shown.
+    pub(super) fn openings(&self) -> &[Opening] {
+        self.cells().map_or(&[], |set| &set.openings)
     }
 
     /// Rises with everything that the client can confirm to the host. In the

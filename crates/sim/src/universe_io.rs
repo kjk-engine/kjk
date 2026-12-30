@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use sim_core::tables::Tables;
 use sim_core::universe::{
-    CellFrame, CrossingEntry, ModuleTransition, Portal, PortalSpec, RigidXform, TimeRule,
+    CellFrame, CrossingEntry, Joint, ModuleTransition, Portal, PortalSpec, RigidXform, TimeRule,
     TransitionRule, UniverseMode,
 };
 use sim_core::{
@@ -1374,6 +1374,8 @@ fn decode_transitions(r: &mut Reader<'_>) -> Result<Transitions, DecodeError> {
 /// frames (`Portal::placed`).
 pub(crate) fn encode_portal(portal: &Portal, out: &mut Writer) {
     encode_portal_spec(&portal.spec, out);
+    // The lowest bit says whether the portal is open, and the others have the joint.
+    out.u8(u8::from(portal.spec.open) | (portal.joint as u8) << 1);
     for rest in portal.rest {
         for mm in rest.delta_mm {
             out.u64(mm as u64);
@@ -1390,6 +1392,9 @@ pub(crate) fn encode_portal(portal: &Portal, out: &mut Writer) {
 fn decode_portal(r: &mut Reader<'_>) -> Result<Portal, DecodeError> {
     let at = r.at();
     let mut portal = Portal::new(decode_portal_spec(r)?);
+    let state = r.u8()?;
+    portal.spec.open = state & 1 != 0;
+    portal.joint = Joint::from_u8(state >> 1).ok_or_else(|| r.invalid("joint of a portal", at))?;
     for rest in &mut portal.rest {
         for mm in &mut rest.delta_mm {
             *mm = r.u64()? as i64;
@@ -1403,6 +1408,7 @@ fn decode_portal(r: &mut Reader<'_>) -> Result<Portal, DecodeError> {
     portal.checked().map_err(|broken| r.beyond(broken, at))
 }
 
+/// The numbers of a portal. Whether it is open comes behind them.
 fn encode_portal_spec(p: &PortalSpec, out: &mut Writer) {
     out.u32(p.id);
     out.u32(p.cell_a.0);
@@ -1420,7 +1426,6 @@ fn encode_portal_spec(p: &PortalSpec, out: &mut Writer) {
         out.f32(v);
     }
     out.f32(p.band_half_depth_units);
-    out.u8(u8::from(p.open));
 }
 
 fn decode_portal_spec(r: &mut Reader<'_>) -> Result<PortalSpec, DecodeError> {
@@ -1432,7 +1437,6 @@ fn decode_portal_spec(r: &mut Reader<'_>) -> Result<PortalSpec, DecodeError> {
     let b_to_a_min_units = [r.f32()?, r.f32()?, r.f32()?];
     let b_to_a_max_units = [r.f32()?, r.f32()?, r.f32()?];
     let band_half_depth_units = r.f32()?;
-    let open = r.u8()? != 0;
     Ok(PortalSpec {
         id,
         cell_a,
@@ -1442,7 +1446,7 @@ fn decode_portal_spec(r: &mut Reader<'_>) -> Result<PortalSpec, DecodeError> {
         b_to_a_min_units,
         b_to_a_max_units,
         band_half_depth_units,
-        open,
+        open: false,
     })
 }
 

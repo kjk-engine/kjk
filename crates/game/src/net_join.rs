@@ -40,6 +40,7 @@ use net::session::{Cause, Client, ClientConfig, ClientEvent, InstallRequest, Lev
 use net::{NetTime, Peer, Transport};
 use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
+use crate::doorways::SeenDoorways;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
 use crate::own_character::Turn;
@@ -1065,6 +1066,7 @@ pub fn install(
         moved: None,
         walkers: None,
     });
+    app.insert_resource(SeenDoorways::default());
     app.insert_resource(OwnSeat(seat));
     if joining.has_campaign() {
         // This player can save and load, because the campaign runs in this program.
@@ -1250,7 +1252,7 @@ pub(crate) fn advance(
         Local<crate::ship_inside::Crew>,
         Option<Res<crate::vehicle_use::Cockpit>>,
     ),
-    mut own: ResMut<OwnView>,
+    (mut own, mut doorways): (ResMut<OwnView>, ResMut<SeenDoorways>),
     mut facts: ResMut<DumpFacts>,
     (mut loading, mut states, mut swap, mut commands, mut selected, mut replies): (
         ResMut<Loading>,
@@ -1837,6 +1839,7 @@ pub(crate) fn advance(
         own.correction = frame.correction;
         own.others.clear();
         own.others.extend_from_slice(frame.cells);
+        doorways.show(frame.doorways);
     }
     if let Some(snap) = client.authority_arc().filter(|_| shows) {
         authority.0 = snap;
@@ -2082,6 +2085,7 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     world.remove_resource::<Joined>();
     world.remove_resource::<OwnView>();
+    world.insert_resource(SeenDoorways::default());
 }
 
 /// The run ends: the host is told this player left (straight through the

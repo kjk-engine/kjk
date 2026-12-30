@@ -100,7 +100,7 @@ pub(crate) const SITE: &str = "probe.trade:site/hall";
 pub(crate) const HALL: CellId = CellId(21);
 
 /// Where the airlock of the hall is, in metres. Whoever comes out of it looks along the Y axis.
-const AIRLOCK_AT: [f32; 2] = [10.0, 5.0];
+pub(crate) const AIRLOCK_AT: [f32; 2] = [10.0, 5.0];
 
 /// In the middle of the hall, and behind its airlock.
 const IN_HALL: [f32; 2] = [10.0, 10.0];
@@ -507,6 +507,7 @@ pub fn probes() -> Checks {
             into_a_guarded_pod(),
         ),
     ];
+    all.extend(crate::openings::probes());
     all.extend(crate::port_crews::probes());
     all.extend(crate::game_ports::probes());
     all

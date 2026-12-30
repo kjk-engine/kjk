@@ -52,6 +52,20 @@ pub(crate) fn lets_over(portal: &Portal, is_character: bool, is_craft: bool) -> 
     !is_way || is_character || portal.is_seamless() && !is_craft
 }
 
+/// Half the width and half the height of the doorways of a ramp, in units.
+pub(crate) fn half_of(ramp: &PortalSpec) -> [f32; 2] {
+    let [_, side, up] = ramp.b_to_a_max_units;
+    [side, up - UNEVEN_M[1] / collision::UNIT]
+}
+
+/// The way over the ramp `portal`, which leads from the frame of `from` to that of the cell on the
+/// other side. The door inside of the ship and the foot of the ramp look the same way. The door
+/// can be at another place than the foot.
+pub(crate) fn ramp_way(portal: &Portal, from: CellId) -> Option<RigidXform> {
+    let there = portal.other_side(from)?;
+    portal.axes(from)?.inverse().then(portal.axes(there)?)
+}
+
 const fn number(ship: SimId, nth: usize) -> u32 {
     (nth as u32) << 31 | RAMP | ship.0
 }
