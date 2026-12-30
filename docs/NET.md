@@ -44,6 +44,13 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   100 ms RTT and 375 at 300; the sim rewinds at most 400, and holds blade hits
   on that seat for the defender's grace, at most 100). A missing one: the seat's last
   for 16 ticks, then its idle command (`Command::idle`, `COOP.md`).
+- A command that comes after the step of its tick began is late. The host can
+  still be stepping this tick on a thread beside the network. What the player
+  pressed in a late command is pressed in the next command of the seat, and the
+  late command is repeated until one comes in time. So a press counts once, also
+  when the key stays down over several late commands. A press does not count when
+  its command comes more than 250 ms late (`PRESS_US`). Two presses of the same
+  key in one late packet count as one.
 - Client lead: slack + loss margin; remote view D = interval + p95 jitter
   + 4 ms behind arriving snapshots. The host measures each command's slack
   when its tick is stepped (a late one's too, negative); the loss margin
