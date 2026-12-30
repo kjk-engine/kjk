@@ -562,7 +562,7 @@ pub(super) fn vehicles(
             .collect()
     });
     let states = door_states(&level.0, &objects);
-    level.0.with(states.as_deref(), |world| {
+    level.0.with_for_crafts(states.as_deref(), |world| {
         for (id, craft, stats, systems, seats, creature, travel) in &mut crafts {
             if let Some(creature) = creature {
                 super::craft_mounts::follow(craft, &creature.0, clock.msec);

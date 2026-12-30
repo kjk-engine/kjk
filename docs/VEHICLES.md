@@ -2262,7 +2262,8 @@ character cannot hurt. A mod changes the numbers with records of the same names.
 
 A ship has touched down when its belly is on the ground, the ground is not too steep, and the ship
 does not sink too fast. The rules `vehicles.landing.slope_deg` and `vehicles.landing.sink_m_s` set
-these limits. Rays under the four corners of the hull look for the ground.
+these limits. Rays under the four corners of the hull look for the ground. On uneven ground a ship
+also stands when only a part of its hull is on the ground, because it can sink no further.
 
 In air every ship can do this. In space a ship needs landing gear, which is the field
 `hover_height_m` of its handling record. The courier, the freighter and the boarding pod have it.

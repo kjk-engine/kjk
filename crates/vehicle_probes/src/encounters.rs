@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use collision::BoxWorld;
+use collision::{BoxWorld, Solid};
 use record::parse_record_toml;
 use sim::fight_trial;
 use sim::minigame::{Follower, Kind, Rules, ShipFight};
@@ -122,7 +122,8 @@ fn turret_fight() -> Rules {
     }
 }
 
-/// The module `name` with the vehicles and the fights of `catalog`.
+/// The module `name` with the vehicles and the fights of `catalog`. As in the area of the game, a
+/// wall with the picture of the stars is around the ship of the players. Here it is 700 m ahead.
 fn module(
     name: &str,
     minigame: Option<Rules>,
@@ -131,7 +132,8 @@ fn module(
     let mut module = empty_module()?;
     module.name = name.into();
     let library = sim::probe::library_of([], sim::inventory::Catalog::default());
-    let ground = BoxWorld::floor(50.0, 0.0, 1.0);
+    let stars = Solid::level([-2_000.0, 900.0, -2_000.0], [2_000.0, 920.0, 2_000.0]);
+    let ground = BoxWorld::floor(50.0, 0.0, 1.0).with(stars);
     let level = Level::new(name, Arc::new(ground), Arc::new(AnimTable::stand_in()))
         .with_stage_plugins(Vec::new())
         .with_module(module)
@@ -224,6 +226,29 @@ fn craft(snapshot: &Snapshot, id: SimId) -> Result<&CraftState, String> {
 fn dead(fight: &ShipFight) -> usize {
     let points = fight.hit_points.iter().skip(1);
     points.filter(|points| points.unwrap_or(0) <= 0).count()
+}
+
+/// The enemies come from behind the wall with the stars. They fly through it and get close to the
+/// ship of the players.
+fn come_through_the_stars() -> Result<String, String> {
+    let mut story = Story::new(FIGHT)?;
+    let installed = story.go(TURRET, Some(turret_fight()))?;
+    let player = installed.body(PLAYER).ok_or("there is no player")?.id;
+    let on = (craft(&installed, player)?.attached).ok_or("the player sits nowhere")?;
+    let mut nearest = f32::INFINITY;
+    for _ in 0..40 {
+        story.run(1.0);
+        let now = story.world.snapshot();
+        let place = |id| Some(craft(&now, id).ok()?.body?.body.pos.metres_f32());
+        let own = place(on.parent).ok_or("the ship is gone")?;
+        for enemy in piloted(&now, false).into_iter().filter_map(place) {
+            nearest = nearest.min(length(sub(enemy, own)));
+        }
+    }
+    check(
+        nearest < 500.0,
+        format!("an enemy came as close as {nearest:.0} m, and the stars are 700 m away"),
+    )
 }
 
 /// The player sits in the pilot's seat of the freighter at once and can fly it. The area is
@@ -582,5 +607,9 @@ pub fn probes() -> Checks {
         ("a wrong carrier is named", wrong_carriers()),
         ("mistakes in a fight are named", mistakes()),
         ("a fight can be played without a player", tried()),
+        (
+            "enemies fly through the stars around the area",
+            come_through_the_stars(),
+        ),
     ]
 }
