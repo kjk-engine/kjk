@@ -644,6 +644,8 @@ most_s = 600
 lanes_only = 1
 ```
 
+Only the field `model` is required. Its value is `hyperdrive` for the rules of this table.
+
 | Field | Usual value | Meaning |
 |---|---|---|
 | `charge_s` | 6 | How long the drive charges before a jump, in seconds. |
@@ -668,7 +670,7 @@ lanes_only = 1
 | `arrive_km`, `arrive_radii` | 15, 0.1 | How far from a surface a ship comes out. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
 
 A ship waits before it comes out of a jump or rises from an area when 300 other ships are
-already within 20 km of that place. It asks again every second and comes out as soon as there
+already close to that place. The rule `space.cells.split_m` says how close. The ship asks again every second and comes out as soon as there
 are fewer. The limit is a number of ships and not the time that the computer needs for them,
 because a recording must have the same result on every computer. Rules of another crate can
 have another limit (`TravelRules::waits`), and a mod can change the answer. The check is `a ship
@@ -708,13 +710,16 @@ pilot = "kjk.vehicles:pilot/regular"
 count = 2
 ```
 
+A `lane` needs the fields `from` and `to`.
+
 | Field | Meaning |
 |---|---|
-| `from`, `to` | A system, or a body or a station in it. |
-| `one_way` | With `true` the lane leads only from `from` to `to`. |
+| `from`, `to` | A system, or a body or a station in it. The two have to be in different systems. |
+| `name` | The name that the player reads. |
+| `one_way` | With `true` the lane leads only from `from` to `to`. It is `false` without this field. |
 | `kind` | `lane`, `route` or `gate`. The usual value is `lane`. See below. |
-| `time_s` | How long the jump takes. Without this field the travel rules say it. |
-| `danger_thousandths` | How likely it is at each stage that something pulls the ship out, in thousandths. |
+| `time_s` | How long the jump takes, in whole seconds. With 0 or without this field the travel rules say it. |
+| `danger_thousandths` | How likely it is at each stage that something pulls the ship out, from 0 to 1,000 thousandths. It is 0 without this field. |
 | `ambush` | The fight that waits then: a record of the kind `encounter` without `ship` and without `replaces`. Its groups come around the ship ([`VEHICLES.md`](VEHICLES.md)). |
 
 The kind of a lane says what a ship needs for it.
@@ -787,46 +792,77 @@ A market asks more for a good when it has little of it, and less when it has muc
 economy `kjk.space:economy/market` has the numbers for this. A `galaxy` record can name
 another one with `economy`.
 
-These are the fields of a `market`.
+This record makes prices that change half as much as usual.
+
+```toml
+[[records]]
+record = "my_mod:economy/calm"
+[records.fields]
+model = "market"
+spread = 0.25
+```
+
+Only the field `model` of an `economy` is required. Its value is `market` for the rules of this
+table.
+
+| Field | Usual value | Meaning |
+|---|---|---|
+| `spread` | 0.5 | How far the price of a market goes above and below the usual price, from 0 to 1. With 0.5 a full market asks half of the usual price. An empty one asks one and a half times the usual price. |
+| `least_gain` | 0.05 | What a trade has to bring in, from 0 to 10. With 0.05 a trader carries goods only when the profit is more than 5% of what the goods cost. |
+| `misjudged` | 0.25 | How far a trader is wrong about the profit of a trip, from 0 to 1. With 0.25 the trader's guess is up to 25% too high or too low. Each guess is random, so traders do not all fly the same way. |
+
+A `good` needs both of its fields. `name` is the name that the player reads. `price` is what one unit
+usually costs, as a whole number of credits.
+
+These are the fields of a `market`. It needs `at` and `goods`. A place can have only one market, and a
+market can have each good only once.
 
 | Field | Meaning |
 |---|---|
 | `at` | The body or the station. |
-| `goods` | The goods. Each one has a name that the market chooses. |
+| `goods` | The goods. Each one has a name that the market chooses. Each one needs the fields `good` and `most`. |
 | `good` | A record of the kind `good`. |
-| `stock`, `most` | How many units there are at the start, and for how many the market has room. |
-| `per_hour` | How many units the place makes in an hour. With a number below 0 it uses so many up. |
+| `most` | For how many units the market has room, from 1 to 1,000,000,000. |
+| `stock` | How many units there are at the start. It is 0 without this field, and it cannot be more than `most`. |
+| `per_hour` | How many units the place makes in an hour. With a number below 0 it uses so many up. It is 0 without this field. |
 
-These are the fields of a `traffic` record.
+These are the fields of a `traffic` record. It needs `name`, `fleets`, `ship` and `places`.
 
 | Field | Meaning |
 |---|---|
+| `name` | The name of the ships that the player reads. |
 | `does` | `trade` ships carry goods from market to market. `patrol` ships fly from place to place. `raid` ships wait outside of a place for others. |
-| `fleets`, `count` | How many groups there are, and how many ships are in each of them. |
-| `ship`, `pilot`, `formation`, `faction` | The ships, their AI pilots, how they fly together, and their row in `repute.2da`. |
-| `places` | The bodies and the stations between which they fly. A trader needs a market at each of them. |
-| `hold`, `credits` | How many units each ship carries at most, and how many credits a group has at the start. |
-| `stay_s` | How long a group stays at a place, in seconds. Each time it is between half as long and half as long again. |
-| `again_s` | How long it takes until a new group comes for one that was lost, in seconds. A group that lost only some of its ships gets one of them again after about as long at a place. With 0 no ship comes. |
-| `meets` | How likely it is that a waiting group attacks an enemy that comes past, from 0 to 1. |
-| `repair_h` | How many hours a crew needs to repair a hull of which nothing was left. |
+| `fleets` | How many groups there are, from 1 to 10,000. |
+| `ship` | The ships of a group. It is a record of the kind `vehicle` or `loadout`. |
+| `count` | How many ships are in each group, from 1 to 32. It is 1 without this field. |
+| `places` | The bodies and the stations between which they fly. A trader needs a market at each of them. `trade` and `patrol` need at least two places, and `raid` needs at least one. |
+| `pilot` | The AI pilot of each ship. It is `kjk.vehicles:pilot/regular` without this field. |
+| `formation` | How the ships of a group fly together. It is `kjk.vehicles:formation/arrowhead` without this field. |
+| `faction` | The faction of the ships, which is a row of `repute.2da`. It is 5 without this field. |
+| `hold` | How many units of goods each ship carries at most. It is 100 without this field. |
+| `credits` | How many credits each group has at the start. It is 5,000 without this field. |
+| `stay_s` | How long a group stays at a place, from 1 to 86,400 seconds. It is 120 without this field. Each time it is between half as long and half as long again. |
+| `again_s` | How long it takes until a new group comes for one that was lost, in seconds. It is 1,800 without this field. A group that lost only some of its ships gets one of them again after about as long at a place. With 0 no ship comes. |
+| `meets` | How likely it is that a waiting group attacks an enemy that comes past, from 0 to 1. It is 0.5 without this field. Traders attack nobody. |
+| `repair_h` | How many hours a crew needs to repair a hull of which nothing was left. It is 6 without this field. With 0 the crew repairs nothing. |
 | `always` | With `true` the ships fly from the start of the game on. Otherwise they begin when a player comes into one of their star systems for the first time. |
 
-A group that comes within 9 km of a player becomes real ships with AI pilots. The ships go
-on without being seen when they are more than 12 km away from every player. At most 24 such
-ships are in one cell. The section `traffic` of the rulebook for open space has these
-numbers.
+A group that comes close to a player becomes real ships with AI pilots. The rule
+`space.traffic.near_m` says how close. The ships go on without being seen when they are farther
+than `space.traffic.far_m` away from every player. The rule `space.traffic.most` says how many such
+ships are in one cell at most. These rules are in the section `traffic` of `data/rules/space.toml`.
 
-Some sensors find a ship from more than 9 km away. The sensors of a frigate reach 12 km, for
-example, and they find a ship with a signature of 1.2 from 14.4 km away. Such a ship becomes
-real at that distance, so the sensors of a player never miss a group. It goes on without being
-seen when it is 3 km farther away than that. A ship becomes real at most 17 km away, because
-ships that are more than 20 km apart are in different cells. Damage, the use of power and the
-parts of the player's ship change the reach of its sensors, and the distance changes with it.
+Some sensors find a ship from farther away than `space.traffic.near_m`. The sensors of a frigate reach
+12 km, for example, and they find a ship with a signature of 1.2 from 14.4 km away. Such a ship becomes
+real at that distance, so the sensors of a player never miss a group. The distance at which it goes on
+without being seen then grows by the same number of metres. That distance is never larger than
+`space.cells.split_m`, because ships that are farther apart are in different cells. Damage, the use of
+power and the parts of the player's ship change the reach of its sensors, and the distance changes with
+it.
 
 Groups whose factions are enemies fight. A group attacks nobody while one of its ships has
-less than half of its hull. This number and the others for these fights are in the section
-`fights` of `data/rules/space.toml`. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
+less of its hull than the rule `space.fights.fit` says. This rule and the others for these fights are
+in the section `fights` of `data/rules/space.toml`. When no player is near, the engine works the fight out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
 how. A player who comes to a fight finds the ships as they are at that moment. The fight goes
 on without real ships when the last player leaves.
 
