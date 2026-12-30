@@ -53,11 +53,12 @@ enum Beside {
 /// world has beside the ports.
 type World = (&'static str, Game, Beside);
 
-const WORLDS: [World; 5] = [
+const WORLDS: [World; 6] = [
     ("port", Game::Kotor1, Beside::Nothing),
     ("land", Game::Kotor1, Beside::Stage),
     ("game", Game::Kotor1, Beside::Areas),
     ("tslp", Game::Kotor2, Beside::Nothing),
+    ("tsll", Game::Kotor2, Beside::Stage),
     ("tslg", Game::Kotor2, Beside::Areas),
 ];
 
