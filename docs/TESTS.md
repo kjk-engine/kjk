@@ -856,7 +856,11 @@ body part flickers back onto the frame that carries it. "One character
 starts the same sound at most once in its gap" checks that a character
 asked 30 times in 500 ms for one sound starts it 10 times, once in every
 50 ms. They are not approved tests, and they run only through
-`kjk sim probes`. `reconcile_numbers` was changed 2026-11-17 for issue
+`kjk sim probes`. The probe group "area walk" (3) was proposed 2026-12-30
+and awaits approval. It runs a script whose search begins with the whole
+area and goes on with a sphere, and checks whom its damage reaches. It is
+not an approved test, and it runs only through `kjk sim probes`.
+`reconcile_numbers` was changed 2026-11-17 for issue
 522, and the change awaits approval. It gained four checks, which take it
 from 11 checks to 15. A KOTOR 2 save whose main character is a man and
 whose globals lack `000_PLAYER_GENDER` gets that global set to TRUE when it
