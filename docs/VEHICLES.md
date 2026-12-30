@@ -1328,8 +1328,14 @@ The mod writes the state of the port into the row of the ship. The engine reads 
 | First byte | Meaning |
 |---|---|
 | 0, or no row | The port is open. |
-| 1 | The ship can dock, but nobody walks through the doorway. |
-| 2 or more | The port takes no ship, and nobody walks through the doorway. |
+| 1 | The ship can dock, but nobody gets through the port. |
+| 2 or more | The port takes no ship, and nobody gets through it. |
+
+A shut port lets nobody through in either direction. This is also so for a craft without an inside,
+such as an escape pod or a boarding pod. A player in the seat of the pod who presses the use key stays
+in the seat. A player on the other side of the port cannot take a seat of the pod. Both read "This
+port is shut, so nobody can get through it." The key for the seat is still shown beside the port, so
+that the player finds out why the way is blocked.
 
 The other bytes belong to the mod. It can keep there whether the port is locked, hacked, breached or
 sealed. The component needs `sync = "all_peers"`, so that the games of the players know the state too.

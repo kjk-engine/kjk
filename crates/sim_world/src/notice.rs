@@ -1039,6 +1039,8 @@ pub enum Notice {
     NotAMember,
     /// The ship is at a port of a station that the story of the game keeps shut now.
     PortShut,
+    /// A mod has shut the port between the craft and the other side, so nobody gets through.
+    PortLocked,
     /// The vehicle is not at a station with a workshop, so nobody can change its parts
     /// (`CraftOrder::Part`).
     NoWorkshop,

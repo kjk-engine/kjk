@@ -47,7 +47,7 @@ struct Beside {
     port: DockPort,
     /// The way through the port into the inside of the other craft or into the area.
     end: End,
-    /// Whether a mod has shut one of the two ports.
+    /// Whether a mod has shut one of the two ports. Nobody gets through then.
     is_shut: bool,
 }
 
@@ -170,7 +170,7 @@ impl Universe {
     /// Lets everybody who wants to leave a seat of a craft without an inside go through the
     /// port that it is at. `pressed` are the players that hold the use key, and `asked`
     /// those that want to sit down somewhere. Somebody for whom there is no room stays in
-    /// the seat.
+    /// the seat, and so does somebody at a port that a mod has shut.
     pub(crate) fn leave_through_ports(
         &mut self,
         pressed: &[Seat],
@@ -187,6 +187,12 @@ impl Universe {
             };
             let rising = craft_seats::rising(cell.peek(), beside.craft, (pressed, asked), true);
             for one in rising.iter().filter(|one| !one.falls) {
+                if beside.is_shut {
+                    if let Some(seat) = one.seat {
+                        self.tell(home, seat, Notice::PortLocked);
+                    }
+                    continue;
+                }
                 if self.is_held_back(one.seat, inside) {
                     continue;
                 }
@@ -221,6 +227,9 @@ impl Universe {
     }
 
     fn way_behind(&mut self, seat: Seat, beside: &Beside, nth: u8) -> Result<WayToSeat, Notice> {
+        if beside.is_shut {
+            return Err(Notice::PortLocked);
+        }
         let inside = beside.end.cell;
         let person = (self.cell_mut(inside))
             .and_then(|cell| craft_seats::person(cell.peek(), seat))
