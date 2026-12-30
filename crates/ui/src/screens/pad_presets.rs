@@ -5811,11 +5811,16 @@ impl SavedNote {
     }
 
     /// Notes a new save, on the Layout tab (`layout`) or the Bindings tab,
-    /// and the first edit that made Custom bindings (`CUSTOM_NOTE`).
+    /// and the first edit that made Custom bindings (`CUSTOM_NOTE`), whose
+    /// note ends once they are no longer in use.
     pub(super) fn watch(&mut self, vm: &ViewModel, layout: bool) {
+        let in_use = vm.pad_unsaved && vm.pad_matched.is_empty();
+        if self.custom && !in_use {
+            self.left = 0.0;
+            self.custom = false;
+        }
         if !self.custom
-            && vm.pad_unsaved
-            && vm.pad_matched.is_empty()
+            && in_use
             && vm.settings.get(CUSTOM_TOLD).map(String::as_str) != Some("true")
         {
             self.of = None;

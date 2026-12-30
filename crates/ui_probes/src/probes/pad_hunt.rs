@@ -862,7 +862,8 @@ pub(super) fn save_flow() -> Vec<Check> {
     // The first edit's note (`CUSTOM_NOTE`), once in a settings file: on
     // both tabs, told to the game, kept through a press while it is read,
     // ended by a press after (it holds the hints' room); not shown again
-    // once told.
+    // once told. Another preset applied ends it at once, as its words are
+    // of bindings in use.
     let note = |stack: &Stack| {
         (stack.hint_note()).map(|(words, _)| String::from_utf8_lossy(&words).into_owned())
     };
@@ -886,13 +887,22 @@ pub(super) fn save_flow() -> Vec<Check> {
         let mut again = with.clone();
         (again.settings).insert(pad_presets::CUSTOM_TOLD.into(), "true".into());
         let quiet = open(screen, &again, &mut assets).hint_note().is_none();
-        firsts.push((screen, told, shown, kept, ended, quiet));
+        let mut stack = open(screen, &with, &mut assets);
+        let before = note(&stack).as_deref() == Some(pad_presets::CUSTOM_NOTE);
+        let applied = ViewModel {
+            pad_unsaved: false,
+            pad_saved: None,
+            ..after.clone()
+        };
+        stack.step(&mut assets, &applied, &keys(&[]));
+        let left = before && note(&stack).is_none();
+        firsts.push((screen, told, shown, kept, ended, quiet, left));
     }
     out.push(check(
         "pad_custom_note",
         verdict(
-            (firsts.iter()).all(|(_, told, shown, kept, ended, quiet)| {
-                *told && *shown && *kept && *ended && *quiet
+            (firsts.iter()).all(|(_, told, shown, kept, ended, quiet, left)| {
+                *told && *shown && *kept && *ended && *quiet && *left
             }),
             format!("{firsts:?}"),
         ),
