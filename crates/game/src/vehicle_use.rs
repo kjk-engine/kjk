@@ -1769,7 +1769,7 @@ impl Chase {
         };
         let ahead = (to - from).try_normalize().unwrap_or(Vec3::X);
         let angles = [
-            (-ahead.z).asin().to_degrees(),
+            (-ahead.z).clamp(-1.0, 1.0).asin().to_degrees(),
             ahead.y.atan2(ahead.x).to_degrees(),
             0.0,
         ];
