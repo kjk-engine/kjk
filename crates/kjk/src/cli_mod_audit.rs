@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kjk_game::profile::LoadedProfile;
-use sim::event_log::{LogEntry, LogFilter};
+use sim::event_log::{LogEntry, LogFilter, count_json, count_line};
 use sim::{Recording, UniverseRecording};
 
 use crate::levels::Installers;
@@ -15,7 +15,7 @@ use crate::levels::Installers;
 /// Which part of the log somebody wants, and how.
 #[derive(Debug, Clone, clap::Args)]
 pub struct AuditArgs {
-    /// One or more recordings (`.kjkr`), in the order in which they were made.
+    /// One or more recordings (`.kjkf` or `.kjkr`), in the order in which they were made.
     #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Only events with this topic, such as `character.died`. `faction.*` means every topic that
@@ -92,8 +92,8 @@ pub fn run(args: &AuditArgs, profile: Option<&Arc<LoadedProfile>>) -> Result<Str
     if args.count {
         for (topic, count) in &counted.topics {
             let written = match args.json {
-                true => writeln!(out, r#"{{"topic":"{topic}","count":{count}}}"#),
-                false => writeln!(out, "{count:>8}  {topic}"),
+                true => writeln!(out, "{}", count_json(topic, *count)),
+                false => writeln!(out, "{}", count_line(topic, *count)),
             };
             failed = failed.or(written.err());
         }

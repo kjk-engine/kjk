@@ -63,6 +63,9 @@ The line has these parts.
 
 A thing that is gone after the tick has only its number.
 
+Each event is one line. A line break in a text of a mod is written as `\n`, and the other control
+characters are written as in JSON.
+
 The same event with `--json` is one line:
 
 ```json
@@ -71,6 +74,9 @@ The same event with `--json` is one line:
 
 An event of a mod has `text` in place of `facts`, or `bytes` with hexadecimal digits when its
 payload is no text. An event with less than two actors has `null` for the others.
+
+With `--count` and `--json` each topic is one line, such as
+`{"topic":"character.died","count":3}`.
 
 ## When the replay differs
 
