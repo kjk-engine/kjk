@@ -61,6 +61,7 @@ use crate::scene::{Headless, set_primary_scene_commands};
 use crate::settings::{Action, MouseFeel};
 use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, Wait, WorldSlot};
 use crate::solo::Solo;
+use crate::teardown::SessionResources;
 #[cfg(feature = "probes")]
 pub use crate::view_clock::probes as view_clock_unit_probes;
 pub use crate::view_clock::view_ms;
@@ -1570,8 +1571,12 @@ impl Plugin for SimHostPlugin {
             .init_resource::<CameraAim>()
             .init_resource::<crate::preload::PreloadIntent>()
             .init_resource::<ReloadRequest>()
-            .init_resource::<VehicleReload>()
-            .init_resource::<ModCostsAsked>()
+            .init_session_resource::<VehicleReload>()
+            .init_session_resource::<ModCostsAsked>()
+            .init_session_resource::<crate::doorways::SeenDoorways>()
+            .init_session_resource::<crate::doorways::ShutDoorways>()
+            .init_session_resource::<crate::hatches::Hatch>()
+            .init_session_resource::<crate::ship_inside::Crew>()
             .init_resource::<crate::save_view::SaveRequest>()
             .init_resource::<crate::save_view::SaveOutcome>()
             .init_resource::<crate::save_view::Autosaved>()
@@ -1583,7 +1588,8 @@ impl Plugin for SimHostPlugin {
             .init_resource::<crate::net_graph::HostGraph>()
             .init_resource::<CursorState>()
             .init_resource::<AutosaveDue>()
-            .init_resource::<crate::campaign_view::Writes>()
+            .init_session_resource::<crate::campaign_view::Writes>()
+            .init_session_resource::<crate::campaign_view::Asked>()
             .init_resource::<TranscriptWritten>()
             .add_systems(
                 Update,
@@ -5796,9 +5802,6 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     if let Some(mut r) = world.get_resource_mut::<ReloadRequest>() {
         *r = ReloadRequest::default();
-    }
-    if let Some(mut r) = world.get_resource_mut::<VehicleReload>() {
-        *r = VehicleReload::default();
     }
     if let Some(mut r) = world.get_resource_mut::<Frozen>() {
         *r = Frozen::default();

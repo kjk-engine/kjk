@@ -29,6 +29,7 @@ use vehicle_api::Inside;
 use crate::lights::GpuLight;
 use crate::scene::{SceneLights, game_to_bevy};
 use crate::shadows::SUN_RADIUS;
+use crate::teardown::SessionResources;
 
 /// The buffer that the materials in the rooms of a ship bind.
 pub const EXTERIOR_SUN: Handle<ShaderBuffer> = uuid_handle!("5d0b7c1e-83f2-4a6d-9c47-e1f8b2a3706c");
@@ -281,6 +282,11 @@ pub fn is_sun(light: &GpuLight) -> bool {
     light.kind.x == 0 && light.position_radius.w >= SUN_RADIUS && light.color_multiplier.w > 0.0
 }
 
+/// The star and the windows as they were worked out last. The next ones are only worked out for
+/// another ship or when the star has moved.
+#[derive(Resource, Default)]
+struct Lit(Option<Made>);
+
 /// What the buffer was made for.
 struct Made {
     ship: InternId,
@@ -293,8 +299,10 @@ fn fill(
     mut rooms: ResMut<SunlitRooms>,
     lights: Option<Res<SceneLights>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-    (mut made, mut shown): (Local<Option<Made>>, Local<Option<ExteriorSun>>),
+    // `shown` is what is in the buffer. Every session has the same buffer.
+    (mut made, mut shown): (ResMut<Lit>, Local<Option<ExteriorSun>>),
 ) {
+    let made = &mut made.0;
     let mut new = None;
     let sun = lights.and_then(|lights| lights.all.iter().copied().find(is_sun));
     if let Some((rooms, sun)) = rooms.bypass_change_detection().0.take().zip(sun) {
@@ -335,11 +343,13 @@ pub struct ExteriorSunPlugin;
 
 impl Plugin for ExteriorSunPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SunlitRooms>().add_systems(
-            PostUpdate,
-            fill.in_set(SunShines)
-                .before(bevy::asset::AssetEventSystems),
-        );
+        app.init_resource::<SunlitRooms>()
+            .init_session_resource::<Lit>()
+            .add_systems(
+                PostUpdate,
+                fill.in_set(SunShines)
+                    .before(bevy::asset::AssetEventSystems),
+            );
     }
 }
 

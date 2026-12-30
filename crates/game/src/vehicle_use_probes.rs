@@ -593,9 +593,42 @@ fn screen() -> Result<String, String> {
     let snapshot = drive.snapshot()?;
     let seat = seated(&snapshot, drive.catalog(), drive.player());
     let seat = seat.ok_or("the player sits in no vehicle")?;
+    // Another companion stands in the room of the ship. Only the level of the room has the name.
+    let (room, inside) = {
+        let name = "Mission";
+        let record = sim::module::ObjectData {
+            name: name.into(),
+            ..sim::module::ObjectData::creature(
+                name,
+                name,
+                [0.0; 3],
+                sim::combat::Sheet::commoner(),
+            )
+        };
+        let body = drive.body()?;
+        let room = (drive.level().inside_of(body.class)).ok_or("the ship has no room")?;
+        let library = sim::probe::library_of([record], sim::inventory::Catalog::default());
+        let room = room.with_scripts(library);
+        let mut entities = snapshot.entities.iter();
+        let companion = entities.find(|entity| snapshot.follows(entity, sim::Seat(0)));
+        let mut companion = *companion.ok_or("nobody follows the player")?;
+        companion.id = sim::SimId(u32::MAX);
+        let number = room.placed().len() as u32;
+        companion.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, number);
+        let mut inside = snapshot.clone();
+        (inside.crafts, inside.entities) = (Vec::new(), vec![companion]);
+        inside.visitors = Default::default();
+        inside.spawned = Arc::new(vec![sim::snapshot::Spawned {
+            kind: sim::module::ObjectKind::Creature,
+            template: name.into(),
+            yaw: 0.0,
+            holds: Vec::new(),
+        }]);
+        (room, inside)
+    };
     let around = crate::vehicle_screen::Around {
         snapshot: &snapshot,
-        others: &[],
+        others: &[(&room, &inside)],
         level: drive.level(),
         resolver: None,
         trade_in: 0.5,
@@ -632,9 +665,7 @@ fn screen() -> Result<String, String> {
     check(
         seats.first().is_some_and(|(_, who)| who == "Player 1")
             && seats.iter().filter(|(_, who)| !who.is_empty()).count() == 2
-            && companions.len() == 1
-            && companions[0].1
-            && companions[0].0 == "Somebody"
+            && companions == [("Somebody".into(), true), ("Mission".into(), false)]
             && other.companions.is_empty()
             && ships == ["Attacks freely"]
             && own.leads
@@ -653,6 +684,127 @@ fn screen() -> Result<String, String> {
             own.workshop,
             own.credits,
             other.companions.len(),
+        ),
+    )
+}
+
+/// By default the same key opens the screen for a vehicle and refuses what the game asks. While
+/// another group asks for a duel, or another player calls to a conversation, the key refuses, and no
+/// screen opens in front of the question. A player with another key for refusing can open the
+/// screen meanwhile.
+fn refusal() -> Result<String, String> {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Asks {
+        Nothing,
+        Duel,
+        Call,
+    }
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let calm = drive.snapshot()?;
+    let own = calm.body(sim::Seat(0)).ok_or("the player has no body")?.id;
+    let used = seated(&calm, drive.catalog(), drive.player());
+    let used = used.ok_or("the player sits in no vehicle")?;
+    let opens = |asks: Asks, keys: &[Key]| -> Result<bool, String> {
+        let mut snapshot = calm.clone();
+        match asks {
+            Asks::Nothing => {}
+            Asks::Duel => {
+                let question = sim::module::Question {
+                    number: 1,
+                    kind: sim_core::faction::AgreementKind::Duel,
+                    sides: [own.0, own.0 + 1].map(|id| sim::module::Owner::Holder(sim::SimId(id))),
+                    waits_for: vec![own.0],
+                };
+                let mut all = (snapshot.standing.allegiances.as_deref().cloned())
+                    .unwrap_or_else(Default::default);
+                all.asked = vec![question];
+                Arc::make_mut(&mut snapshot.standing).allegiances = Some(Arc::new(all));
+            }
+            Asks::Call => {
+                let call = sim::script::dialogue::Conversation {
+                    asking: script_ncs::vm::ObjectId(own.0 + 1),
+                    ..Default::default()
+                };
+                snapshot.talk.conversations = vec![call];
+            }
+        }
+        let mut actions = Actions::default();
+        for key in keys {
+            actions.set_pressed(*key);
+        }
+        let mut world = World::new();
+        let shown = sim::Presented::shared(Arc::new(snapshot));
+        world.insert_resource(PresentedSnapshot(shown, Vec::new()));
+        world.insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)));
+        world.insert_resource(SceneSwap {
+            generation: 1,
+            session_generation: 1,
+            cell_rev: 0,
+            body: None,
+            level: drive.level().clone(),
+            scene: true,
+            resolver: None,
+            step: None,
+        });
+        world.insert_resource(VehicleUse {
+            seated: Some(used),
+            ..VehicleUse::default()
+        });
+        world.insert_resource(actions);
+        world.insert_resource(crate::ui_view::Ui::new(
+            ui::screen::Stack::new(ui::screens::open),
+            None,
+            ui::vm::ViewModel::default(),
+            true,
+        ));
+        (world.run_system_cached(crate::vehicle_screen::show))
+            .map_err(|error| error.to_string())?;
+        let ui = world.resource::<crate::ui_view::Ui>();
+        Ok(ui.stack.has(ui::screens::vehicle::NAME))
+    };
+    let mut seen = Vec::new();
+    for asks in [Asks::Nothing, Asks::Duel, Asks::Call] {
+        let screen = crate::vehicle_screen::SCREEN_KEY;
+        let same = opens(asks, &[screen, Key::EndCall])?;
+        seen.push((asks, same, opens(asks, &[screen])?));
+    }
+    let wanted = [
+        (Asks::Nothing, true, true),
+        (Asks::Duel, false, true),
+        (Asks::Call, false, true),
+    ];
+    check(
+        seen == wanted,
+        format!(
+            "what is asked, whether the screen opens with the key that also refuses, and whether it opens with a key of its own: {seen:?}"
+        ),
+    )
+}
+
+/// A mod writes its words in a file with any letter. The galaxy map, the screen for a vehicle and
+/// the banner of a duel show each letter by its byte in the game's font. A line of the talk table
+/// stays as it is.
+fn words_of_mods() -> Result<String, String> {
+    const WORDS: &str = "Caf\u{e9} \u{2013} \u{201c}Fuel\u{201d}";
+    const BYTES: &[u8] = b"Caf\xe9 \x96 \x93Fuel\x94";
+    let line = |_| Some(BYTES.to_vec());
+    let own = vehicle_api::ShownText::Text(WORDS.into());
+    let read = [
+        crate::script_screens::words_or(&own, line),
+        crate::script_screens::words_or(&vehicle_api::ShownText::Line(1), line),
+        crate::vehicle_screen::words(WORDS),
+        crate::vehicle_screen::words(&fmt_odyssey::code_page(BYTES)),
+        ui::strings::bytes(&crate::party_calls::of_a_mod(WORDS)),
+        ui::strings::bytes(&crate::party_calls::of_a_mod(&fmt_odyssey::code_page(
+            BYTES,
+        ))),
+    ];
+    let wrong: Vec<_> = read.iter().filter(|read| *read != BYTES).collect();
+    check(
+        wrong.is_empty(),
+        format!(
+            "{} texts of {WORDS:?} were read, and these are wrong: {wrong:?}",
+            read.len()
         ),
     )
 }
@@ -1300,6 +1452,8 @@ pub fn probes() -> Checks {
             "the screen shows the crew, the squad and the parts",
             screen(),
         ),
+        ("the key that refuses a duel opens no screen", refusal()),
+        ("the words of mods keep their letters", words_of_mods()),
         ("the pilot can jump to generated systems", generated_goals()),
         (
             "the room of a ship knows generated systems",

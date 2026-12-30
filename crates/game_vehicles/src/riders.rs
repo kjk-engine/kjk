@@ -252,7 +252,7 @@ fn point(
 
 /// Bodies moved under a `RenderOrigin`-centered root while seated so riders
 /// keep exact alignment with craft hulls far from the cell origin.
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub struct SeatedBodies {
     generation: u32,
     /// What seated bodies hang from when the render origin is shifted. It has
@@ -260,6 +260,7 @@ pub struct SeatedBodies {
     space: Option<Entity>,
     /// Original parent (`SceneRoot`, or `None` if unparented) of each reparented body root.
     reparented: BTreeMap<Entity, Option<Entity>>,
+    starts: Starts,
 }
 
 /// Restores a reparented body to its original parent (or detaches it when it had none).
@@ -330,7 +331,7 @@ pub fn sit(
     origin: Option<Res<RenderOrigin>>,
     (parents, limbs): (Query<&ChildOf>, Query<&Limbs>),
     mut transforms: Query<&mut Transform>,
-    (mut state, mut starts): (Local<SeatedBodies>, Local<Starts>),
+    mut state: ResMut<SeatedBodies>,
     mut commands: Commands,
 ) {
     if state.space.is_some_and(|space| !transforms.contains(space)) {
@@ -412,7 +413,7 @@ pub fn sit(
                 attach_to_space(root, &mut state, &parents, &mut kept, &mut commands);
             }
             let from = matches!(way, Way::In(_)).then(|| {
-                (starts.get(&who).copied())
+                (state.starts.get(&who).copied())
                     .or_else(|| start(&presented.0, who, craft, transform.rotation))
                     .unwrap_or_else(|| Stand::exit(vehicle, nth, 0, (craft, &swap.level)))
             });
@@ -436,7 +437,7 @@ pub fn sit(
             }
         }
     }
-    *starts = came;
+    state.starts = came;
     let walkers = own.as_ref().and_then(|own| own.walkers.as_ref());
     if let Some((walkers, craft)) =
         walkers.and_then(|walkers| Some((walkers, crafts.0.get(&cockpit.as_ref()?.0?)?)))

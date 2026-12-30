@@ -870,6 +870,7 @@ impl ActiveScenes {
         let old = self.primary;
         self.entries.clear();
         self.primary = None;
+        self.seen.clear();
         self.pending_teardowns.clear();
         self.draining = 0;
         self.turned_away.clear();

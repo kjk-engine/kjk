@@ -30,6 +30,7 @@ use crate::lifecycle_view::SceneCamera;
 use crate::scene::Headless;
 use crate::ship_sounds::{self, ShipMix, ShipSounds, SpaceSound};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, Waited, shown_ms};
+use crate::teardown::SessionResources;
 use crate::viewer_ja::Files;
 
 pub mod round;
@@ -863,8 +864,8 @@ impl Plugin for SoundPlugin {
             .init_resource::<HushAll>()
             .init_resource::<Now>()
             .init_resource::<Volumes>()
-            .init_resource::<ShipSounds>()
-            .init_resource::<ShipMix>()
+            .init_session_resource::<ShipSounds>()
+            .init_session_resource::<ShipMix>()
             .init_resource::<SpaceSound>()
             .init_resource::<RoomEcho>()
             .init_resource::<HeardBy>()
