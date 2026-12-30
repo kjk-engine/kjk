@@ -31,13 +31,13 @@ In PowerShell write `(Get-Content -Raw samples/trials/customs.txt)` in place of
 `"$(cat samples/trials/customs.txt)"`.
 
 The command `await` waits until a number of the game has a value, for example until the shields are
-empty. If this does not happen in the given time, the run stops with the exit code 1, and `log.txt`
+empty. If this does not happen in the given time, the run stops with the exit code 1, and `kjk.log`
 has an error of `console` with the number. In the second line of each trial, `await` waits until
 the loading screen is gone.
 
 A run ends with the exit code 0 when all of its commands ran. This does not say that every command
-did what it should. When the console refuses a command, `log.txt` has a warning of `console` with
-the reason. The file `log.txt`, the pictures and the dumps of a run are in the folder
+did what it should. When the console refuses a command, `kjk.log` has a warning of `console` with
+the reason. The file `kjk.log`, the pictures and the dumps of a run are in the folder
 `kjk-artifacts/runs/<time>-<number>`. No line of the file may say that a mod was switched off or that
 a function of a mod failed. A dump (`<picture>.json`) has the numbers of the ships under `vehicles`.
 `systems` there is the player's own ship, and `crafts` has all ships and objects in sight. The
@@ -45,7 +45,7 @@ credits and the items of the party are under `loot`.
 
 ## Customs Patrol (`customs`)
 
-The run takes about six minutes. It flies from Halvane to Corsin with three smuggled goods on board.
+The run takes four to six minutes. It flies from Halvane to Corsin with three smuggled goods on board.
 
 | Picture | What it has to show |
 |---|---|
@@ -62,7 +62,7 @@ The run takes about six minutes. It flies from Halvane to Corsin with three smug
 
 Pirates pull about one of four ships out of hyperspace on this way. The dump `4-in-corsin` then has
 two more ships, and no star or planet is close by. The run stops at this place with the exit code 1,
-and the error in `log.txt` has `await /vehicles/crafts/1/id == null`. In this case run the trial again.
+and the error in `kjk.log` has `await /vehicles/crafts/1/id == null`. In this case run the trial again.
 
 ## Podracer (`podracer`)
 
