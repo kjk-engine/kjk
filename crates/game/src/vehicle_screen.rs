@@ -1,13 +1,15 @@
 //! What the screen for a vehicle shows (`ui::screens::vehicle`), and the key that opens it.
 //!
 //! [`show`] opens the screen when the player presses [`SCREEN_KEY`] in a seat of a vehicle. It
-//! closes the screen when the player presses the key again or the character leaves the seat. While
-//! the screen is open it fills `ViewModel::vehicle` in every frame from the newest snapshot. The
-//! orders of the player go through `loot::action` to the simulation, which decides about them.
+//! closes the screen when the player presses the key again or the character leaves the seat. The
+//! key does nothing while another screen is open above it. While the screen is open it fills
+//! `ViewModel::vehicle` in every frame from the newest snapshot. The orders of the player go
+//! through `loot::action` to the simulation, which decides about them.
 
 use bevy::prelude::*;
 use sim::craft::{CraftState, Order};
 use sim::{Instances, InternId, Kind, Level, PartInstanceId, Seat, SimId, Snapshot};
+use ui::screen::ScreenId;
 use ui::vm::{
     PartChoiceView, PartPlaceView, SquadShipView, VehicleCompanionView, VehicleSeatView,
     VehicleView,
@@ -394,8 +396,9 @@ fn why(says: &[Misfit]) -> Vec<u8> {
     })
 }
 
-/// Whether the screen is open after this frame. `can_open` says that the player sits in a vehicle
-/// and that nothing else has the keys.
+/// Whether the screen is open after this frame. `pressed` says that the key was pressed and that no
+/// screen is open above this one. `can_open` says that the player sits in a vehicle and that
+/// nothing else has the keys.
 pub(crate) const fn stays_open(is_open: bool, pressed: bool, can_open: bool) -> bool {
     if is_open {
         !pressed
@@ -424,7 +427,11 @@ pub(crate) fn show(
     let refuses = |actions: &Actions| {
         actions.pressed(Key::EndCall) && crate::party_calls::waits_for_answer(snapshot, seat.0)
     };
-    let pressed = actions.is_some_and(|actions| actions.pressed(SCREEN_KEY) && !refuses(&actions));
+    // The keys belong to the screen on top. The console is above all of them.
+    let is_top = ui.stack.top() == Some(ScreenId(ui::screens::vehicle::NAME));
+    let has_keys = !is_open || is_top && ui.vm.console.is_none();
+    let pressed = has_keys
+        && actions.is_some_and(|actions| actions.pressed(SCREEN_KEY) && !refuses(&actions));
     let stays = stays_open(is_open, pressed, !is_busy && used.seated.is_some());
     let opens = stays && !is_open;
     if !stays {

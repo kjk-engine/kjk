@@ -688,6 +688,76 @@ fn screen() -> Result<String, String> {
     )
 }
 
+/// The first player in the seat `used` of a vehicle. The player presses `keys` in this frame, and no
+/// screen is open.
+fn in_the_seat(
+    level: &sim::Level,
+    (snapshot, used): (sim::Snapshot, Seated),
+    keys: &[Key],
+) -> World {
+    let mut actions = Actions::default();
+    for key in keys {
+        actions.set_pressed(*key);
+    }
+    let mut world = World::new();
+    let shown = sim::Presented::shared(Arc::new(snapshot));
+    world.insert_resource(PresentedSnapshot(shown, Vec::new()));
+    world.insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)));
+    world.insert_resource(SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level: level.clone(),
+        scene: true,
+        resolver: None,
+        step: None,
+    });
+    world.insert_resource(VehicleUse {
+        seated: Some(used),
+        ..VehicleUse::default()
+    });
+    world.insert_resource(actions);
+    world.insert_resource(crate::ui_view::Ui::new(
+        ui::screen::Stack::new(ui::screens::open),
+        None,
+        ui::vm::ViewModel::default(),
+        true,
+    ));
+    world
+}
+
+/// The key of the screen for a vehicle closes it. While another screen or the console is open above
+/// it, the key belongs to them, and the screen stays open.
+fn closes() -> Result<String, String> {
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let now = drive.snapshot()?;
+    let used = seated(&now, drive.catalog(), drive.player());
+    let used = used.ok_or("the player sits in no vehicle")?;
+    let mut stays = Vec::new();
+    for above in ["", "options_in_game", "console"] {
+        let keys = [crate::vehicle_screen::SCREEN_KEY];
+        let mut world = in_the_seat(drive.level(), (now.clone(), used), &keys);
+        let ui = &mut *world.resource_mut::<crate::ui_view::Ui>();
+        ui.vm.vehicle = Some(ui::vm::VehicleView::default());
+        ui.vm.console = (above == "console").then(ui::vm::ConsoleView::default);
+        let above_it = Some(above).filter(|name| !name.is_empty() && *name != "console");
+        for name in std::iter::once(ui::screens::vehicle::NAME).chain(above_it) {
+            if !ui.stack.open(name, &ui.vm) {
+                return Err(format!("the screen {name} does not open"));
+            }
+        }
+        (world.run_system_cached(crate::vehicle_screen::show))
+            .map_err(|error| error.to_string())?;
+        let ui = world.resource::<crate::ui_view::Ui>();
+        stays.push((above, ui.stack.has(ui::screens::vehicle::NAME)));
+    }
+    check(
+        stays == [("", false), ("options_in_game", true), ("console", true)],
+        format!("what is above the screen, and whether it stays open after the key: {stays:?}"),
+    )
+}
+
 /// By default the same key opens the screen for a vehicle and refuses what the game asks. While
 /// another group asks for a duel, or another player calls to a conversation, the key refuses, and no
 /// screen opens in front of the question. A player with another key for refusing can open the
@@ -728,35 +798,7 @@ fn refusal() -> Result<String, String> {
                 snapshot.talk.conversations = vec![call];
             }
         }
-        let mut actions = Actions::default();
-        for key in keys {
-            actions.set_pressed(*key);
-        }
-        let mut world = World::new();
-        let shown = sim::Presented::shared(Arc::new(snapshot));
-        world.insert_resource(PresentedSnapshot(shown, Vec::new()));
-        world.insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)));
-        world.insert_resource(SceneSwap {
-            generation: 1,
-            session_generation: 1,
-            cell_rev: 0,
-            body: None,
-            level: drive.level().clone(),
-            scene: true,
-            resolver: None,
-            step: None,
-        });
-        world.insert_resource(VehicleUse {
-            seated: Some(used),
-            ..VehicleUse::default()
-        });
-        world.insert_resource(actions);
-        world.insert_resource(crate::ui_view::Ui::new(
-            ui::screen::Stack::new(ui::screens::open),
-            None,
-            ui::vm::ViewModel::default(),
-            true,
-        ));
+        let mut world = in_the_seat(drive.level(), (snapshot, used), keys);
         (world.run_system_cached(crate::vehicle_screen::show))
             .map_err(|error| error.to_string())?;
         let ui = world.resource::<crate::ui_view::Ui>();
@@ -1457,6 +1499,7 @@ pub fn probes() -> Checks {
             screen(),
         ),
         ("the key that refuses a duel opens no screen", refusal()),
+        ("the key closes the screen only when it is on top", closes()),
         ("the words of mods keep their letters", words_of_mods()),
         ("the pilot can jump to generated systems", generated_goals()),
         (
