@@ -17,10 +17,15 @@
  ],
  "looks": [
   {"name": "k1_01", "label": "Brown", "items": [["k1", 1], ["tsl", 1]], "texture": "pfbc01",
-   "lights": {"k1_07": {"in": ["chest_flap", "vest", "back_pad", "pouch", "pouch_flap", "chest_strap"], "glow": [0.2, 0.7, 1.0]}},
+   "lights": {"k1_07": {"in": ["chest_flap", "vest", "back_pad", "pouch", "pouch_flap", "chest_strap", "chest_buckle"], "glow": [0.2, 0.7, 1.0]}},
+   "flush": {"k1_02": {"chest_flap": ["chest_strap", "chest_buckle"]}, "k1_03": {"chest_flap": ["chest_strap", "chest_buckle"]},
+    "k1_04": {"chest_flap": ["chest_strap", "chest_buckle"]},
+    "k1_05": {"chest_flap": ["chest_strap", "chest_buckle"]}, "k1_06": {"chest_flap": ["chest_strap", "chest_buckle"]},
+    "k1_07": {"chest_flap": ["chest_strap", "chest_buckle"]}, "tsl_09": {"chest_flap": ["chest_strap", "chest_buckle"]}},
+   "take_original": {"k1_05": ["chest_strap", "chest_buckle"], "k1_06": ["chest_strap", "chest_buckle"], "k1_07": ["chest_buckle"]},
    "unpainted_in": {"k1_02": ["suit", "upper_suit", "vest/piping"],
     "k1_03": ["suit", "upper_suit"],
-    "k1_04": ["suit", "upper_suit", "chest_strap"],
+    "k1_04": ["suit", "upper_suit"],
     "k1_05": ["suit", "upper_suit"],
     "k1_06": ["vest/piping"],
     "k1_07": ["suit", "upper_suit"],
@@ -28,11 +33,11 @@
     "tsl_09": ["suit", "upper_suit"]},
    "by_hand": {"k1_02": {"vest/piping": [0.48, 0.33, 0.13], "chest_flap/suede": [0.375, 0.34, 0.14], "chest_flap/suede_dark": [0.265, 0.24, 0.135]},
     "k1_05": {"chest_flap/suede": [0.14, 0.14, 0.145], "chest_flap/suede_dark": [0.15, 0.145, 0.14], "boot/gold": [0.2, 0.19, 0.17]},
-    "k1_04": {"suit/suit": [0.3, 0.155, 0.03], "suit/upper_suit": [0.37, 0.185, 0.03], "chest_strap/harness": [0.4, 0.4, 0.4]},
     "k1_06": {"vest/piping": [0.46, 0.26, 0.14]},
-    "k1_07": {"suit/suit": [0.07, 0.05, 0.09], "suit/upper_suit": [0.08, 0.055, 0.095], "chest_flap/suede": [0.1, 0.1, 0.105], "chest_flap/suede_dark": [0.13, 0.13, 0.12], "boot/gold": [0.2, 0.19, 0.17]},
-    "tsl_08": {"suit/suit": [0.135, 0.04, 0.115], "suit/upper_suit": [0.15, 0.04, 0.14], "vest/piping": [0.214, 0.102, 0.137], "chest_flap/suede": [0.237, 0.116, 0.138], "chest_flap/suede_dark": [0.2, 0.1, 0.125], "boot/gold": [0.2, 0.11, 0.12]},
-    "tsl_09": {"suit/suit": [0.14, 0.105, 0.02], "suit/upper_suit": [0.02, 0.1, 0.18], "boot/gold": [0.2, 0.14, 0.1]}},
+    "k1_07": {"chest_flap/suede": [0.1, 0.1, 0.105], "chest_flap/suede_dark": [0.13, 0.13, 0.12], "boot/gold": [0.2, 0.19, 0.17]},
+    "tsl_08": {"vest/piping": [0.214, 0.102, 0.137], "chest_flap/suede": [0.237, 0.116, 0.138], "chest_flap/suede_dark": [0.2, 0.1, 0.125], "boot/gold": [0.2, 0.11, 0.12]},
+    "tsl_09": {"vest/suit": [0.1, 0.08, 0.04], "boot/gold": [0.2, 0.14, 0.1]}},
+   "others": {"suit": {"weave": "fine", "least_light": 0.8, "darkest": 0.0005}, "upper_suit": {"weave": "fine", "least_light": 0.8, "darkest": 0.0005}},
    "always": ["hip_strap_back"], "materials": {
     "vest": {"like": "leather", "colour": [0.47, 0.28, 0.12], "rough": 0.5, "stains": 0.7},
     "suede": {"like": "leather", "colour": [0.6, 0.45, 0.28], "rough": 0.72, "stains": 0.6},
@@ -77,7 +82,7 @@
     {"in": "vest", "do": "step", "outline": [[84.2, 30], [84.6, 43], [83.6, 52], [80.8, 60], [78.2, 72], [77.2, 80], [80.8, 80], [81.8, 72], [84.4, 60], [87.2, 52], [88.2, 43], [87.8, 30]], "height": 0.8, "corner": 1, "material": "piping"},
     {"in": "vest", "do": "step", "outline": [[104.2, 34], [104.2, 42], [105.4, 50], [104.2, 62], [102.2, 74], [101.2, 78], [104.8, 78], [105.8, 74], [107.8, 62], [109.0, 50], [107.8, 42], [107.8, 34]], "height": 0.8, "corner": 1, "material": "piping"},
     {"in": "vest", "do": "step", "outline": [[126.2, 33], [126.2, 43], [124.8, 49], [126.9, 55], [124.2, 66], [122.2, 86], [125.8, 86], [127.8, 66], [130.5, 55], [128.4, 49], [129.8, 43], [129.8, 33]], "height": 0.8, "corner": 1, "material": "piping"},
-    {"in": "vest", "do": "step", "outline": [[152.2, 31], [152.2, 58], [155.8, 58], [155.8, 31]], "height": 0.8, "corner": 1, "material": "piping"},
+    {"in": "vest", "do": "step", "outline": [[152.2, 31], [152.2, 58], [155.8, 58], [155.8, 31]], "height": 0.8, "corner": 1, "material": "piping", "looks": ["k1_01", "k1_02", "tsl_08"]},
     {"in": "vest", "do": "step", "outline": [[29.2, 25], [31.2, 34], [33.2, 45.4], [36.8, 45.4], [34.8, 34], [32.8, 25]], "height": 0.8, "corner": 1, "material": "piping"},
     {"in": "vest", "do": "step", "outline": [[157.8, 92], [155.8, 97], [153.8, 103], [158.2, 103], [160.2, 97], [162.2, 92]], "height": 0.8, "corner": 1, "material": "piping"},
     {"in": "vest", "do": "step", "outline": [[129.2, 100], [126.2, 95], [125.2, 88], [124.8, 82], [128.4, 82], [128.8, 88], [129.8, 95], [132.8, 100]], "height": 0.8, "corner": 1, "material": "piping"},
@@ -87,6 +92,7 @@
     {"in": "belt", "do": "step", "outline": [[164, 34], [164, 46], [169, 46], [169, 34]], "height": 1.6, "corner": 1.5, "material": "steel"},
     {"in": "vest", "do": "stitch", "inset": 5, "pitch": 4.5},
     {"in": "vest", "do": "stitch", "line": [[0, 92.2], [60, 92.2], [80, 91.8]], "pitch": 4.5},
-    {"in": "vest", "do": "stitch", "line": [[119, 84.2], [180, 84.2]], "pitch": 4.5}]}
+    {"in": "vest", "do": "stitch", "line": [[119, 84.2], [180, 84.2]], "pitch": 4.5},
+    {"in": "vest", "do": "step", "outline": [[186, 40], [127.5, 40], [132, 46.6], [131.7, 51.5], [131, 57], [132.7, 60.4], [135.2, 68.7], [138.8, 77.5], [137.8, 85.7], [133, 94], [128.4, 98.4], [113, 99.6], [109, 103], [109, 107], [118, 110], [132, 114], [132, 130], [186, 130]], "height": 0, "corner": 1, "material": "suit", "looks": ["tsl_09"]}]}
  ]
 }

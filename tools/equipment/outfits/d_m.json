@@ -22,6 +22,7 @@
  ],
  "looks": [
   {"name": "k1_01", "label": "Orange", "items": [["k1", 1], ["tsl", 1]], "texture": "pmbd01",
+   "shine_painted_over": ["k1_03"],
    "unpainted_in": {"k1_02": ["suit", "upper_suit", "yellow_stripe"],
     "k1_03": ["suit", "upper_suit"],
     "k1_04": ["suit", "upper_suit"],

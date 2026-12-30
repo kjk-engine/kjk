@@ -8,6 +8,8 @@ where its texture has the colour that somebody wrote down for this part. So a ve
 first look also tells how much lighter our colours are than the painted textures of the game. A look gets at least 0.8 and at most 1.6 times
 the brightness of its texture. A material can name another lower limit with "least_light", such as a black suit that looks too grey in the game.
 This darkening fades away on looks whose suit is much brighter than the black one, so that a red or a grey suit keeps its light.
+No channel of a colour gets below 0.004 of linear light, which turns dark olive and navy grey. A material can name less with "darkest".
+The field `others` below can set both limits for the other looks alone.
 
 The panel lines, stripes and signs of a look are not written down at all. A painter paints them (`overpaint.py views h_m k1_02`), and the
 colour of a plate then comes from the painting. The details of the first look stay only where the original texture shows the same thing at
@@ -20,7 +22,8 @@ The first look can have six more fields for this tool:
   another part lies over this place in the original. It also counts more than `colour_of`.
 - `"always": ["placket", "ribs"]` names parts whose details stay in all looks, such as a zip or the ribs of a sleeve. They are part of the form.
 - `"others": {"quilt": {"like": "plate", "weave": null}}` changes a material in all other looks, and `null` takes a field away. Plates take their
-  whole colour from the painting, and cloth and leather only take lines and signs from it.
+  whole colour from the painting, and cloth and leather only take lines and signs from it. `"suit": {"weave": "fine"}` gives dark leather the
+  soft shine of cloth. The game lets leather mirror white light, and on dark olive or navy leather this grey light covers the colour.
 - `"layers_hang": true` is for clothes with loose layers, such as a skirt over trousers. The original only has one sheet there, and it shows the
   skirt. Places of the trousers below the skirt then do not count for the colour of the trousers.
 - `"seen_in": {"trousers": [[-0.3, 0.44, 0.02], [0.3, 0.62, 0.3]]}` names a box around the places of a part where the original shows it, as its
@@ -168,10 +171,10 @@ def follow(own: np.ndarray, was: np.ndarray, now: np.ndarray) -> np.ndarray:
     return np.exp(own + np.clip(now.mean() - was.mean(), np.log(0.2), np.log(5)) + share * (c - b)) - 0.004
 
 
-def written_as(light: np.ndarray) -> list:
+def written_as(light: np.ndarray, darkest: float = 0.004) -> list:
     """A colour as the outfit files hold it. A colour that is too bright gets darker as a whole. If each of its three channels were
-    held on its own, cream would turn into white."""
-    return [round(float(x), 3) for x in np.maximum(light * min(1.0, 0.72 / max(light.max(), 1e-6)), 0.004) ** (1 / 2.2)]
+    held on its own, cream would turn into white. `darkest` is the least light of a channel."""
+    return [round(float(x), 3) for x in np.maximum(light * min(1.0, 0.72 / max(light.max(), 1e-6)), darkest) ** (1 / 2.2)]
 
 
 def hard(materials: dict, kind: str) -> bool:
@@ -286,11 +289,11 @@ def make(name: str) -> list:
             was, now = (old_all[i], new_all[i]) if everywhere else (old[i], new[i])
             cloth, soft = (not hard(m, kind) for m in (first["materials"], others))
             before, after = max(middle(was, cloth).mean(), 0.004), middle(now, cloth).mean()
-            light = np.clip(lin(p["colour"]).mean() / before, p.get("least_light", 0.8), 1.6)
+            light = np.clip(lin(p["colour"]).mean() / before, others.get(kind, p).get("least_light", 0.8), 1.6)
             if light < 1:
                 # A black suit is darker than its texture, because black looks grey in the game. A red or a grey suit has to keep its light.
                 light += (1 - light) * np.clip((after / before - 1.3) / 1.2, 0, 1)
-            colours[key] = written_as(middle(now, cloth) * light)
+            colours[key] = written_as(middle(now, cloth) * light, others.get(kind, p).get("darkest", 0.004))
             average[key] = [round(float(x), 4) for x in now.mean(0)]
             if key in his.get("average", {}) and key in his["colours"]:
                 other = np.log((np.array(average[key]) + 0.004) / (np.array(his["average"][key]) + 0.004))

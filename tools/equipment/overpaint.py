@@ -38,10 +38,12 @@ Some fields of the first look help with clothes:
   body then leaves out cloth that only one of them has, such as the back of a skirt below a coat, and it bends each part until all edges meet.
   Without the field a hem can show the last centimetre of the other hem stretched over several centimetres (`onto_parts`, `bent`).
 
-Two fields help with armor whose first look has raised plates that the other looks do not show:
+Three fields help with armor whose first look has raised plates that the other looks do not show:
 - `"flush": {"k1_04": {"back": ["back_panel"]}}` names, for one look, the plates that belong to the plate below them there (`flush.py`).
+- `"take_original": {"k1_06": ["chest_strap"]}` names flush plates that the painter drew all the same. The original counts there (`flush.fill`).
 - `"shine_painted_over": true` is for glossy plates with a pattern. The picture below shows our lamps on them as white spots, and a painter
   leaves most of these out where the original has a pattern. Without the field the missing light counts as dark paint (`shine_kept`).
+  A list such as `["k1_03"]` names the looks that need it.
 
 The games paint the same pattern on the man and on the woman. So one set of pictures of such a look serves both. When a garment has no
 pictures of its own for a look, `back` takes those of the other body and moves every painted dot over to this one, part by part.
@@ -529,9 +531,10 @@ def unpainted_plates(c: Seen, name: str, look: dict, at_home) -> dict:
     for p, seen in views.items():
         _, k, i, mask, view, size = max(seen, key=lambda x: x[0])
         was, now = (np.asarray(Image.open(at_home / f"{k}{e}.png").convert("RGB").resize((size[1], size[1]), Image.LANCZOS))[:, i * size[0] : (i + 1) * size[0]] for e in ("", "_painted"))
-        if not flush.left_out(now, was, mask):
+        named = {c.names[p], c.names[p][:-2]} & {*look.get("take_original", {}).get(look["name"], [])}
+        if not named and not flush.left_out(now, was, mask):
             continue
-        say(f"    {c.names[p]}: the painter left this plate as it was, so the original counts there")
+        say(f"    {c.names[p]}: {'the outfit file takes this plate from the original' if named else 'the painter left this plate as it was, so the original counts there'}")
         m = original(canvas_of(name).o, c.side, d["texture"], d.get("game"))
         m.plain = True
         there = renderer().look([m], *view, size, ground=(0.5, 0.5, 0.5))
@@ -596,6 +599,12 @@ def shine_kept(c: Seen, shine: torch.Tensor, new: torch.Tensor, zone: torch.Tens
     return high, kept
 
 
+def painted_over(look: dict) -> bool:
+    """Whether `"shine_painted_over"` counts for a look. The field is true for all looks of an outfit, or it lists their names."""
+    said = look.get("shine_painted_over", False)
+    return look["name"] in said if isinstance(said, list) else said
+
+
 def without_shine(name: str, c: Seen, look: dict, broad: torch.Tensor, below: torch.Tensor, zone: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
     """The numbers of `gather` as if the highlights that the painter left out had never been in the picture below. For flush plates also the painted
     colour without any shine. `below` is the plain colour that the garment had in that picture."""
@@ -607,7 +616,7 @@ def without_shine(name: str, c: Seen, look: dict, broad: torch.Tensor, below: to
         nor = nor.clone()
         for i, flat, w, _ in slopes:
             shine[i], nor[i] = (shine[flat] * w).sum(1), unit((c.nor[flat] * w[..., None]).sum(1))
-    high, kept = shine_kept(c, shine, broad[:, 9:12], zone, sure) if look.get("shine_painted_over") else (torch.zeros_like(shine), torch.ones_like(shine))
+    high, kept = shine_kept(c, shine, broad[:, 9:12], zone, sure) if painted_over(look) else (torch.zeros_like(shine), torch.ones_like(shine))
     gone = ((1 - kept) * high)[:, None]
     less = (broad[:, 6:9] - gone).clamp_min(0)
     broad[:, :3] += torch.log((broad[:, 6:9] + 0.004) / (less + 0.004))
@@ -773,7 +782,7 @@ def laid(now: Canvas, name: str, look: dict, who: str) -> tuple[torch.Tensor, to
     shown = 100 * float((sure > 0.5).float().mean())
     then, fields = plain(who, look, c, True) if c.flat else (None, None)
     under, zone = plain(who, look, c)
-    if c.flat or look.get("shine_painted_over"):
+    if c.flat or painted_over(look):
         broad, paint = without_shine(who, c, look, broad, *((then, fields) if c.flat else (under, zone)), sure)
     if look.get("drawn_as_now"):
         # The colours are those of the pictures, so nobody has to guess them from the light in there. The factor alone tells what is new.
