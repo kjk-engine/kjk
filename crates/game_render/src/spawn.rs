@@ -161,6 +161,7 @@ impl Plugin for ScenePlugin {
                 kjk_game::detail_normals::DetailNormalsPlugin,
                 crate::shadow_rays::ShadowRaysPlugin,
                 kjk_game::surroundings::SurroundingsPlugin,
+                crate::doorway_view::DoorwayViewPlugin,
             ))
             .add_plugins(crate::atmosphere::WeatherAndFogPlugin)
             .add_systems(Startup, kjk_game::scene_camera::spawn_camera)

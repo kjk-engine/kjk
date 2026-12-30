@@ -612,6 +612,24 @@ impl LevelData {
         Ok(())
     }
 
+    /// The same with `areas` as the first layer of its areas. What the mods add to these areas
+    /// comes after it, so an entry of a mod takes the place of one with the same name.
+    pub fn with_first<'a>(
+        &self,
+        owner: &str,
+        areas: impl IntoIterator<Item = &'a AreaFile>,
+    ) -> Self {
+        let mut all = self.clone();
+        for area in areas {
+            let of_mods = self.areas.get(&area.module).map(|own| ("the mods", own));
+            let layers = std::iter::once((owner, area)).chain(of_mods);
+            if let Some(merged) = level_data::merge_areas(layers) {
+                all.areas.insert(area.module.clone(), merged.value);
+            }
+        }
+        all
+    }
+
     /// Lazily opens and caches the Jedi Academy [`vfs::ja::JaStack`] from the
     /// explicit Jedi Academy install supplied to this [`LevelData`].
     pub fn ja_stack(&self) -> Result<Arc<vfs::ja::JaStack>, String> {

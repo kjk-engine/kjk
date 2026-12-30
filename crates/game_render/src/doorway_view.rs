@@ -1,0 +1,930 @@
+//! Draws the cell behind a doorway together with the shown cell.
+//!
+//! `kjk_game::doorways::SeenDoorways` says which doorways lead from the
+//! shown cell into another one. The scene of the other cell is a hidden
+//! scene of `ActiveScenes` with all its entities. While the camera can see
+//! through the doorway, this module does the following in each frame.
+//!
+//! - It puts the root of that scene where the doorway leads, and makes it
+//!   visible (`place`).
+//! - It draws each mesh of both cells that can be on the wrong side of the
+//!   opening with a copy of its material. The copy leaves out each point
+//!   that the camera does not see there (`odyssey_doorway.wesl`). A copy for
+//!   the other cell also binds the lights and the probes of that cell
+//!   (`light`). Every other mesh of the shown cell keeps its material
+//!   (`cut`).
+//! - It takes the meshes that cannot be seen at all out of the list of the
+//!   scene camera (`leave_out`).
+//!
+//! A door closes the opening until all of that can be drawn (`doors`,
+//! `ready`).
+//!
+//! The game counts the character as being in one of the two cells, and the
+//! third-person camera can still be in the other one. The rules are then
+//! turned round (`kjk_game::doorway_cut`). So the picture stays the same
+//! when the shown cell changes.
+//!
+//! Without a doorway nothing here runs, and no mesh has a copy. The test
+//! makes a surface slower to draw. So no mesh of the shown cell has a copy
+//! while the opening is not in the picture. A wall of the shown cell has one
+//! only while a part of it is seen through the opening
+//! (`kjk_game::doorway_cut::Walls`).
+//!
+//! A mesh with another material is drawn whole or not at all, as its middle
+//! is seen or not. A material whose shader leaves out the points itself is
+//! marked with `CutsItself` and reads the openings from `Cuts`. The grass
+//! does that (`crates/game_grass`).
+
+use std::any::TypeId;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use bevy::asset::AssetEventSystems;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{RenderLayers, VisibilitySystems, VisibleEntities};
+use bevy::ecs::system::SystemParam;
+use bevy::math::Affine3A;
+use bevy::mesh::MeshTag;
+use bevy::platform::collections::{HashMap, HashSet};
+use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
+use bevy::transform::TransformSystems;
+
+use kjk_game::doorway_cut::{Cut, Opening, Walls, box_of, root_through};
+use kjk_game::doorways::{Behind, OnBothSides, SeenDoorway, SeenDoorways};
+use kjk_game::first_person::{NEAR_CUT_TAG, NearCutMesh};
+use kjk_game::scene::{
+    ActiveFrameResolver, ActiveScenes, CellMember, CellRootXform, CellSceneRoot, ControlledAt,
+    FlyCamera, RenderCell, RenderOrigin, RoomOf, RoomPart, cell_root_transform, to_bevy_world,
+};
+use kjk_game::shadows::OWNER_TAG;
+use kjk_game::viewer::LoadedScene;
+
+use crate::material::{CellAir, OdysseyMaterial, ThroughDoorway};
+use crate::motion_proxy::{MotionProxy, ProxiesSynced};
+use crate::sky_box::SkyBox;
+use crate::warmup::StandIn;
+
+#[cfg(feature = "probes")]
+mod by_hand;
+mod doors;
+mod light;
+mod ready;
+
+/// The character's middle is so far above the feet, in metres.
+const MIDDLE_M: f32 = 1.0;
+
+/// The rooms of the other cell are picked for a place that is so far behind
+/// the opening, in metres.
+const BEHIND_M: f32 = 0.5;
+
+/// The copies of the materials are kept for so long after the last doorway
+/// went away. The player may come back to it.
+const KEPT_FOR: Duration = Duration::from_secs(20);
+
+pub struct DoorwayViewPlugin;
+
+impl Plugin for DoorwayViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<SeenDoorways>()
+            .init_resource::<View>()
+            .init_resource::<Looks>()
+            .init_resource::<Cuts>()
+            .init_resource::<doors::Doors>()
+            .init_resource::<ready::Ready>()
+            .add_systems(
+                PostUpdate,
+                (
+                    ready::read
+                        .after(kjk_game::play_view::Drawn)
+                        .before(crate::warmup::warm_doorways),
+                    doors::slide
+                        .after(crate::warmup::warm_doorways)
+                        .before(place),
+                    place
+                        .after(kjk_game::play_view::Drawn)
+                        .before(TransformSystems::Propagate)
+                        .before(VisibilitySystems::VisibilityPropagate),
+                    cut.after(TransformSystems::Propagate)
+                        .after(VisibilitySystems::VisibilityPropagate)
+                        .in_set(DoorwaysCut)
+                        .before(ProxiesSynced)
+                        .before(VisibilitySystems::CheckVisibility)
+                        .before(AssetEventSystems),
+                    leave_out.after(VisibilitySystems::CheckVisibility),
+                ),
+            );
+        #[cfg(feature = "probes")]
+        by_hand::add(app);
+    }
+}
+
+/// The step that writes `Cuts` (`PostUpdate`).
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DoorwaysCut;
+
+/// The openings that the shown cell and each cell behind a doorway are cut
+/// at (`kjk_game::doorway_cut::Cut`), for the meshes with `CutsItself`. It
+/// is empty without a doorway. A buffer stays the same while the doorway is
+/// there, and only what is in it changes.
+#[derive(Resource, Default, Debug, PartialEq)]
+pub struct Cuts(BTreeMap<RenderCell, Handle<ShaderBuffer>>);
+
+impl Cuts {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The openings for a mesh of `cell`. There are none for a cell that
+    /// has no doorway in the picture.
+    pub fn of(&self, cell: RenderCell) -> Option<&Handle<ShaderBuffer>> {
+        self.0.get(&cell)
+    }
+}
+
+/// The shader of this mesh leaves out the points that a doorway hides.
+#[derive(Component)]
+pub struct CutsItself;
+
+/// This mesh is left out exactly when that one is.
+#[derive(Component)]
+pub struct DrawnWith(pub Entity);
+
+/// What the doorways show in this frame.
+#[derive(Resource, Default)]
+pub(crate) struct View {
+    eye: Vec3,
+    /// The camera is in the other cell already or still.
+    is_across: bool,
+    /// The openings that the shown cell is cut at.
+    shown: Openings,
+    /// Those of them that are in the picture.
+    in_picture: Vec<InPicture>,
+    /// The cells that are seen.
+    others: BTreeMap<RenderCell, Other>,
+    /// The cell behind each doorway that is seen, by the number of its
+    /// portal.
+    portals: BTreeMap<u32, RenderCell>,
+}
+
+/// The line from the camera to a point goes through one of the first ones,
+/// and through none of the others (`Cut::new`).
+#[derive(Default, Debug, Clone, PartialEq)]
+struct Openings {
+    through: Vec<Opening>,
+    not_through: Vec<Opening>,
+}
+
+/// An opening in the picture.
+struct InPicture {
+    portal: u32,
+    opening: Opening,
+    /// The way from the opening to the shown cell (`SeenDoorway::at`).
+    at: Affine3A,
+}
+
+/// A cell that is seen through a doorway.
+struct Other {
+    openings: Openings,
+    /// The openings in the picture through which it is seen.
+    in_picture: Vec<Opening>,
+    root: CellRootXform,
+    own_from_world: Affine3A,
+    /// The places from which its rooms are picked, in the drawn world.
+    from: Vec<Vec3>,
+}
+
+impl View {
+    /// What the camera at `eye` sees through `doorways` while the character
+    /// is at `character`. `cell_of` finds the scene behind a doorway that can
+    /// be drawn. `clip_from_world` is how the camera makes its picture.
+    fn of(
+        doorways: &[SeenDoorway],
+        origin: Option<&RenderOrigin>,
+        (eye, character): (Vec3, Vec3),
+        clip_from_world: &Mat4,
+        cell_of: impl Fn(&SeenDoorway) -> Option<RenderCell>,
+    ) -> View {
+        let all: Vec<(&SeenDoorway, RenderCell, Opening)> = (doorways.iter())
+            .filter_map(|doorway| {
+                let cell = cell_of(doorway)?;
+                Some((doorway, cell, Opening::of(doorway, origin)))
+            })
+            .collect();
+        let across = (all.iter())
+            .find(|(.., opening)| opening.is_passed(character, eye))
+            .map(|(_, cell, _)| *cell);
+        let mut view = View {
+            eye,
+            is_across: across.is_some(),
+            ..View::default()
+        };
+        for (doorway, cell, opening) in all {
+            if across.is_some_and(|across| across != cell) || !opening.faces(eye, view.is_across) {
+                continue;
+            }
+            let other = view.others.entry(cell).or_insert_with(|| {
+                let root = root_through(doorway, origin);
+                Other {
+                    openings: Openings::default(),
+                    in_picture: Vec::new(),
+                    root,
+                    own_from_world: Affine3A::from_mat4(root.to_cell_local_bevy_mat()),
+                    from: Vec::new(),
+                }
+            });
+            if opening.is_in_picture(clip_from_world) {
+                other.in_picture.push(opening);
+                view.in_picture.push(InPicture {
+                    portal: doorway.portal,
+                    opening,
+                    at: doorway.at,
+                });
+            }
+            let into = opening.from_world.inverse().matrix3.x_axis;
+            if view.is_across {
+                view.shown.through.push(opening);
+                other.openings.not_through.push(opening);
+                other.from = vec![eye];
+            } else {
+                view.shown.not_through.push(opening);
+                other.openings.through.push(opening);
+                (other.from).push(opening.middle() + Vec3::from(into) * BEHIND_M);
+            }
+            view.portals.insert(doorway.portal, cell);
+        }
+        view
+    }
+
+    fn is_empty(&self) -> bool {
+        self.others.is_empty()
+    }
+}
+
+/// It is neither the root of a scene nor a camera.
+type NoRoot = (Without<CellSceneRoot>, Without<FlyCamera>);
+
+/// Puts the cells behind the doorways where they are seen, and makes them
+/// visible. A cell that is not seen any more is put back.
+#[allow(clippy::too_many_arguments)]
+fn place(
+    (doorways, mut view): (Res<SeenDoorways>, ResMut<View>),
+    doors: Res<doors::Doors>,
+    mut scenes: ResMut<ActiveScenes>,
+    (origin, frames): (Option<Res<RenderOrigin>>, Option<Res<ActiveFrameResolver>>),
+    cameras: Query<(&Transform, &Projection), With<FlyCamera>>,
+    character: Option<Res<ControlledAt>>,
+    mut roots: Query<(&CellSceneRoot, &mut Transform, &mut Visibility), Without<FlyCamera>>,
+    mut rooms: Query<(&CellMember, &mut Visibility), (With<RoomOf>, Without<CellSceneRoot>)>,
+    mut skies: Query<(&CellMember, &mut Transform), (With<SkyBox>, NoRoot)>,
+) {
+    if doorways.0.is_empty() && view.is_empty() {
+        return;
+    }
+    let origin = origin.as_deref();
+    let next = cameras.single().ok().map(|(camera, projection)| {
+        let eye = camera.translation;
+        let clip_from_world = projection.get_clip_from_view() * camera.to_matrix().inverse();
+        let feet = character.and_then(|character| character.0);
+        let character = feet.map_or(eye, |feet| to_bevy_world(feet + Vec3::Z * MIDDLE_M, origin));
+        let cell_of = |doorway: &SeenDoorway| {
+            let is_open = doors.is_open(doorway.portal);
+            is_open.then(|| scenes.hidden_of(doorway.cell)).flatten()
+        };
+        View::of(
+            &doorways.0,
+            origin,
+            (eye, character),
+            &clip_from_world,
+            cell_of,
+        )
+    });
+    let before = std::mem::replace(&mut *view, next.unwrap_or_default());
+    let no_frames = ActiveFrameResolver::default();
+    let frames = frames.as_deref().unwrap_or(&no_frames);
+    let no_origin = RenderOrigin::default();
+    let origin = origin.unwrap_or(&no_origin);
+    for (&CellSceneRoot(cell), mut transform, mut visibility) in &mut roots {
+        if let Some(other) = view.others.get(&cell) {
+            transform.set_if_neq(other.root.to_transform());
+            visibility.set_if_neq(Visibility::Inherited);
+        } else if before.others.contains_key(&cell)
+            && let Some(entry) = scenes.entry(cell)
+        {
+            let own = cell_root_transform(entry.frame, entry.origin_mm, origin, frames);
+            transform.set_if_neq(own.unwrap_or_default());
+            if scenes.is_hidden(cell) {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
+        }
+    }
+    // The rooms that were hidden when the player left the cell.
+    for (member, mut visibility) in &mut rooms {
+        if view.others.contains_key(&member.0) {
+            visibility.set_if_neq(Visibility::Inherited);
+        }
+    }
+    // A box with a sky is around the camera (`sky_box`).
+    for (member, mut transform) in &mut skies {
+        if let Some(other) = view.others.get(&member.0) {
+            transform.translation = other.root.to_cell_local_game(view.eye);
+        }
+    }
+    if !before.others.keys().eq(view.others.keys()) {
+        let seen: BTreeSet<RenderCell> = view.others.keys().copied().collect();
+        scenes.bypass_change_detection().see(seen);
+    }
+}
+
+/// How a mesh is drawn with a copy of its material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Look {
+    /// It belongs to the shown cell.
+    Shown,
+    /// It is a person of the shown cell, or something on one.
+    ShownPerson,
+    /// It belongs to this cell behind a doorway.
+    Behind(RenderCell),
+    /// It is a person of that cell, or something else that lives there
+    /// (`Behind`).
+    BehindPerson(RenderCell),
+}
+
+/// How a mesh is drawn in this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawn {
+    /// With its own material.
+    Whole,
+    As(Look),
+    Not,
+}
+
+/// What a model of a scene is, as far as it matters here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Kind {
+    #[default]
+    Thing,
+    /// A creature, or its head, its clothes or its weapon.
+    Person,
+    /// A box with a sky around the camera (`sky_box`).
+    Sky,
+}
+
+/// What each model of `scene` is.
+fn kinds(scene: &LoadedScene) -> Vec<Kind> {
+    let kind = |placed: &kjk_game::viewer::Placed| {
+        if placed.envmap.is_some() || placed.hook.is_some() {
+            Kind::Person
+        } else if crate::sky_box::is_sky(&placed.ir.name) {
+            Kind::Sky
+        } else {
+            Kind::Thing
+        }
+    };
+    scene.models.iter().map(kind).collect()
+}
+
+/// What a mesh with the tag `tag` belongs to: a model, or a room.
+fn owner(tag: Option<&MeshTag>) -> (Option<usize>, Option<usize>) {
+    let tag = tag.map_or(0, |tag| tag.value & !NEAR_CUT_TAG);
+    if tag & OWNER_TAG != 0 {
+        (Some((tag & !OWNER_TAG) as usize), None)
+    } else {
+        (None, (tag as usize).checked_sub(1))
+    }
+}
+
+/// The material that a mesh had, and the copy that it is drawn with.
+struct Swapped {
+    original: Handle<OdysseyMaterial>,
+    copy: AssetId<OdysseyMaterial>,
+    look: Look,
+}
+
+/// A copy of a material.
+struct Copied {
+    handle: Handle<OdysseyMaterial>,
+    /// The cell of the mesh that it was made for.
+    cell: RenderCell,
+}
+
+/// The copies of the materials, and what they bind.
+#[derive(Resource, Default)]
+struct Looks {
+    copies: HashMap<(AssetId<OdysseyMaterial>, Look), Copied>,
+    cuts: HashMap<Look, (Handle<ShaderBuffer>, Cut)>,
+    lit: BTreeMap<RenderCell, light::Lit>,
+    swapped: HashMap<Entity, Swapped>,
+    /// The meshes that the camera does not see through any opening.
+    left_out: HashSet<Entity>,
+    kinds: BTreeMap<RenderCell, Vec<Kind>>,
+    /// What the walls of a shown cell have behind each opening, by that cell
+    /// and the number of the portal.
+    walls: BTreeMap<(RenderCell, u32), Walls>,
+    /// `ActiveScenes::structure_rev` when the copies of cells that are gone
+    /// were dropped.
+    structure: u64,
+    /// For how long there was no doorway.
+    unused: Duration,
+}
+
+impl Looks {
+    /// The own material of a mesh that is drawn with a copy now.
+    fn original(&self, mesh: Entity) -> Option<&Handle<OdysseyMaterial>> {
+        self.swapped.get(&mesh).map(|swapped| &swapped.original)
+    }
+
+    /// Puts the openings of `view` into the buffers.
+    fn write_cuts(&mut self, view: &View, buffers: &mut Assets<ShaderBuffer>) {
+        let shown = Cut::new(&view.shown.through, &view.shown.not_through);
+        let mut now = vec![
+            (Look::Shown, shown),
+            (Look::ShownPerson, shown.for_people()),
+        ];
+        for (cell, other) in &view.others {
+            let openings = &other.openings;
+            let cut = Cut::new(&openings.through, &openings.not_through);
+            let cut = cut.in_cell(&other.own_from_world);
+            now.push((Look::Behind(*cell), cut));
+            now.push((Look::BehindPerson(*cell), cut.for_people()));
+        }
+        for (look, cut) in now {
+            match self.cuts.get_mut(&look) {
+                Some((_, had)) if *had == cut => {}
+                Some((buffer, had)) => {
+                    if let Some(mut buffer) = buffers.get_mut(&*buffer) {
+                        kjk_game::shader_data::set(&mut buffer, &cut);
+                    }
+                    *had = cut;
+                }
+                None => {
+                    let buffer = buffers.add(kjk_game::shader_data::buffer_of(&cut));
+                    self.cuts.insert(look, (buffer, cut));
+                }
+            }
+        }
+    }
+
+    fn cut(&self, look: Look) -> Option<&Cut> {
+        self.cuts.get(&look).map(|(_, cut)| cut)
+    }
+
+    /// The buffers for the meshes that cut themselves, while `shown` is the
+    /// shown cell.
+    fn buffers(&self, view: &View, shown: RenderCell) -> Cuts {
+        if view.is_empty() {
+            return Cuts::default();
+        }
+        let behind = view.others.keys().map(|cell| (*cell, Look::Behind(*cell)));
+        let all = behind.chain([(shown, Look::Shown)]);
+        let buffer = |(cell, look)| Some((cell, self.cuts.get(&look)?.0.clone()));
+        Cuts(all.filter_map(buffer).collect())
+    }
+
+    /// The copy of the material `original` for `look`, for a mesh of
+    /// `cell`. `air` is that of the cell for a person who is behind.
+    fn copy(
+        &mut self,
+        (original, look): (AssetId<OdysseyMaterial>, Look),
+        (cell, air): (RenderCell, Option<&CellAir>),
+        materials: &mut Assets<OdysseyMaterial>,
+    ) -> Option<Handle<OdysseyMaterial>> {
+        if let Some(copied) = self.copies.get(&(original, look)) {
+            return Some(copied.handle.clone());
+        }
+        let copy = self.made(look, materials.get(original)?, air)?;
+        let handle = materials.add(copy);
+        let copied = Copied {
+            handle: handle.clone(),
+            cell,
+        };
+        self.copies.insert((original, look), copied);
+        Some(handle)
+    }
+
+    /// `original` as it is drawn for `look`.
+    fn made(
+        &self,
+        look: Look,
+        original: &OdysseyMaterial,
+        air: Option<&CellAir>,
+    ) -> Option<OdysseyMaterial> {
+        let own = match look {
+            Look::Shown | Look::ShownPerson => None,
+            Look::Behind(cell) | Look::BehindPerson(cell) => {
+                Some(self.lit.get(&cell)?.light.clone())
+            }
+        };
+        let (cut, _) = self.cuts.get(&look)?;
+        let doorway = ThroughDoorway {
+            cut: cut.clone(),
+            own,
+        };
+        Some(original.through(doorway, air))
+    }
+
+    /// Makes the copies of the materials anew that changed since the last
+    /// frame.
+    fn follow_originals(
+        &mut self,
+        events: &mut MessageReader<AssetEvent<OdysseyMaterial>>,
+        airs: &BTreeMap<RenderCell, CellAir>,
+        materials: &mut Assets<OdysseyMaterial>,
+    ) {
+        let changed: BTreeSet<AssetId<OdysseyMaterial>> = (events.read())
+            .filter_map(|event| match event {
+                AssetEvent::Modified { id } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        for (&(original, look), copied) in &self.copies {
+            let air = match look {
+                Look::BehindPerson(cell) => airs.get(&cell),
+                _ => None,
+            };
+            if changed.contains(&original)
+                && let Some(new) = materials.get(original)
+                && let Some(new) = self.made(look, new, air)
+                && let Some(mut copy) = materials.get_mut(&copied.handle)
+            {
+                *copy = new;
+            }
+        }
+    }
+
+    /// Drops the copies for the cells that are gone.
+    fn drop_gone(&mut self, scenes: &ActiveScenes, materials: &Assets<OdysseyMaterial>) {
+        if self.structure == scenes.structure_rev() {
+            return;
+        }
+        self.structure = scenes.structure_rev();
+        let is_there = |look: &Look| match look {
+            Look::Shown | Look::ShownPerson => true,
+            Look::Behind(cell) | Look::BehindPerson(cell) => scenes.contains(*cell),
+        };
+        self.copies.retain(|(original, look), copied| {
+            scenes.contains(copied.cell) && is_there(look) && materials.contains(*original)
+        });
+        self.cuts.retain(|look, _| is_there(look));
+        self.lit.retain(|cell, _| scenes.contains(*cell));
+        self.kinds.retain(|cell, _| scenes.contains(*cell));
+        self.walls.retain(|(cell, _), _| scenes.contains(*cell));
+    }
+
+    /// Whether the camera at `eye` may see a part of each wall of the shown
+    /// cell `shown` through `seen` (`Walls::seen`).
+    fn walls_seen(
+        &mut self,
+        seen: &InPicture,
+        (shown, scene): (RenderCell, &LoadedScene),
+        eye: Vec3,
+    ) -> BTreeMap<usize, bool> {
+        let key = (shown, seen.portal);
+        let walls = self.walls.entry(key);
+        let walls = walls.or_insert_with(|| Walls::of(scene, seen.at));
+        if walls.at != seen.at {
+            *walls = Walls::of(scene, seen.at);
+        }
+        walls.seen(&seen.opening, eye)
+    }
+
+    /// The kinds of the models of `cell`. Models are only ever added.
+    fn note_kinds(&mut self, cell: RenderCell, scene: &LoadedScene) {
+        let had = self.kinds.get(&cell).map_or(0, Vec::len);
+        if had != scene.models.len() {
+            self.kinds.insert(cell, kinds(scene));
+        }
+    }
+
+    fn kind(&self, cell: RenderCell, model: Option<usize>) -> Kind {
+        let kinds = self.kinds.get(&cell);
+        let kind = kinds.zip(model).and_then(|(kinds, model)| kinds.get(model));
+        kind.copied().unwrap_or_default()
+    }
+}
+
+/// A mesh that a copy of its material can be drawn on.
+type MeshRow = (
+    Entity,
+    &'static GlobalTransform,
+    &'static InheritedVisibility,
+    Option<&'static Aabb>,
+    Option<&'static MeshTag>,
+    Option<&'static CellMember>,
+    Option<&'static RoomPart>,
+    Option<&'static mut MeshMaterial3d<OdysseyMaterial>>,
+    Option<&'static RenderLayers>,
+    (Has<NearCutMesh>, Has<CutsItself>, Has<OnBothSides>),
+);
+
+/// The proxies follow their meshes (`motion_proxy`), as `DrawnWith` does, and
+/// nobody sees the stand-ins of the warm-up.
+type NoCopies = (
+    With<Mesh3d>,
+    Without<MotionProxy>,
+    Without<DrawnWith>,
+    Without<StandIn>,
+);
+
+/// What is behind a doorway besides the scene of the other cell.
+#[derive(SystemParam)]
+struct Livers<'w, 's> {
+    roots: Query<'w, 's, (Entity, &'static Behind)>,
+    leaves: Query<'w, 's, Entity, With<doors::Leaf>>,
+    children: Query<'w, 's, &'static Children>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    scenes: Query<'w, 's, &'static CellSceneRoot>,
+    cameras: Query<'w, 's, &'static Children, With<FlyCamera>>,
+}
+
+impl Livers<'_, '_> {
+    /// Each entity at or below a `Behind`, with the number of the portal.
+    fn all(&self) -> HashMap<Entity, u32> {
+        let mut all = HashMap::default();
+        for (root, Behind(portal)) in &self.roots {
+            all.insert(root, *portal);
+            all.extend((self.children.iter_descendants(root)).map(|below| (below, *portal)));
+        }
+        all
+    }
+
+    /// The cell in whose scene `mesh` is, for one that does not name it.
+    fn cell_of(&self, mesh: Entity) -> Option<RenderCell> {
+        let mut above = self.parents.iter_ancestors(mesh);
+        let root = above.find_map(|above| self.scenes.get(above).ok())?;
+        Some(root.0)
+    }
+
+    /// What is there on both sides of the opening. That is everything below
+    /// the two halves of a door, because they stand in the opening. It is
+    /// also what hangs on the camera and covers the whole picture, such as
+    /// the smear of Force Speed.
+    fn never_cut(&self) -> HashSet<Entity> {
+        let below = |leaf| self.children.iter_descendants(leaf);
+        let doors = self.leaves.iter().flat_map(below);
+        doors
+            .chain(self.cameras.iter().flatten().copied())
+            .collect()
+    }
+}
+
+/// Whether the camera of `view` may see something in the box `at` through
+/// one of `openings`. A mesh without a box may be anywhere.
+fn shows(openings: &[Opening], eye: Vec3, at: Option<(Vec3, [Vec3; 3])>) -> bool {
+    openings
+        .iter()
+        .any(|opening| at.is_none_or(|(middle, axes)| opening.shows_box(eye, middle, axes)))
+}
+
+/// Draws each mesh as the doorways show it.
+#[allow(clippy::too_many_arguments)]
+fn cut(
+    view: Res<View>,
+    (mut looks, mut cuts): (ResMut<Looks>, ResMut<Cuts>),
+    scenes: Res<ActiveScenes>,
+    (time, mut events): (Res<Time<Real>>, MessageReader<AssetEvent<OdysseyMaterial>>),
+    mut meshes: Query<MeshRow, NoCopies>,
+    livers: Livers,
+    (mut materials, mut buffers, mut images): (
+        ResMut<Assets<OdysseyMaterial>>,
+        ResMut<Assets<ShaderBuffer>>,
+        ResMut<Assets<Image>>,
+    ),
+    surroundings: light::Surroundings,
+) {
+    let looks = &mut *looks;
+    looks.left_out.clear();
+    if view.is_empty() && looks.swapped.is_empty() && livers.roots.is_empty() {
+        // Nobody asks what changed while there are no copies.
+        events.clear();
+        cuts.set_if_neq(Cuts::default());
+        if !looks.copies.is_empty() || !looks.lit.is_empty() {
+            looks.unused += time.delta();
+            looks.drop_gone(&scenes, &materials);
+            if looks.unused > KEPT_FOR {
+                *looks = Looks::default();
+            }
+        }
+        return;
+    }
+    looks.unused = Duration::ZERO;
+    looks.drop_gone(&scenes, &materials);
+    let Some(shown) = scenes.primary_cell() else {
+        return;
+    };
+    let seen = (view.others.iter()).filter_map(|(cell, other)| {
+        let entry = scenes.entry(*cell)?;
+        Some((*cell, other, entry, entry.area_data.as_ref()?))
+    });
+    let mut airs = BTreeMap::new();
+    let mut picked: BTreeMap<RenderCell, Vec<bool>> = BTreeMap::new();
+    let mut has_own_sky: BTreeMap<RenderCell, bool> = BTreeMap::new();
+    let is_windowed = |cell| scenes.get(cell).is_some_and(|scene| scene.windowed);
+    for (cell, other, entry, area) in seen {
+        looks.note_kinds(cell, &entry.scene);
+        airs.insert(cell, CellAir::of(&entry.scene));
+        // Two ships in open space have the same stars around them.
+        has_own_sky.insert(cell, !(is_windowed(cell) && is_windowed(shown)));
+        let mut rooms = vec![false; entry.scene.rooms.len()];
+        for at in &other.from {
+            let at = other.root.to_cell_local_game(*at);
+            let fog = kjk_game::scene::fog_far(&entry.scene);
+            let from = area.culling.seen_from(&entry.scene.rooms, at, fog);
+            for (room, seen) in rooms.iter_mut().zip(from) {
+                *room |= seen;
+            }
+        }
+        picked.insert(cell, rooms);
+        let lit = looks.lit.remove(&cell);
+        let at = (other.own_from_world, other.from[0]);
+        let lit = surroundings.light(lit, (entry, area), at, (&mut buffers, &mut images));
+        looks.lit.insert(cell, lit);
+    }
+    // The walls of the shown cell that are cut at each opening. The camera
+    // sees little of that cell when it is in the other one, and all of that
+    // is cut.
+    let mut walls_cut: Vec<Option<BTreeMap<usize, bool>>> = Vec::new();
+    if let Some(scene) = scenes.primary() {
+        looks.note_kinds(shown, scene);
+        let mut cut = |seen| looks.walls_seen(seen, (shown, scene), view.eye);
+        let all = view.in_picture.iter();
+        walls_cut = (all.map(|seen| (!view.is_across).then(|| cut(seen)))).collect();
+    }
+    looks.write_cuts(&view, &mut buffers);
+    cuts.set_if_neq(looks.buffers(&view, shown));
+    looks.follow_originals(&mut events, &airs, &mut materials);
+    let keeps_sky = has_own_sky.values().any(|has_own| !has_own);
+
+    let behind = livers.all();
+    let never_cut = livers.never_cut();
+    // The meshes of the menus and the fade are for cameras of their own.
+    let scene_layers = RenderLayers::default();
+    let eye = view.eye;
+    let mut swapped = std::mem::take(&mut looks.swapped);
+    let mut still = HashMap::default();
+    for row in &mut meshes {
+        let (entity, at, inherited, aabb, tag, member, part, material, layers, marks) = row;
+        let (is_near_cut, cuts_itself, is_on_both_sides) = marks;
+        let had = swapped.remove(&entity);
+        let portal = behind.get(&entity);
+        let is_in_scene = layers.is_none_or(|layers| layers.intersects(&scene_layers));
+        let can_be_cut = is_in_scene && !is_on_both_sides && !never_cut.contains(&entity);
+        if had.is_none() && !(inherited.get() && can_be_cut) {
+            continue;
+        }
+        let (model, room) = owner(tag);
+        let room = part.map_or(room, |part| Some(part.0));
+        let bounds = aabb.map(|aabb| box_of(aabb, at));
+        let cell = (member.map(|member| member.0))
+            .or_else(|| livers.cell_of(entity))
+            .unwrap_or(shown);
+        let (drawn, cell) = if !can_be_cut {
+            (Drawn::Whole, cell)
+        } else if let Some(portal) = portal {
+            // Whatever lives in the other cell.
+            match view.portals.get(portal) {
+                None => (Drawn::Not, cell),
+                Some(&behind) => {
+                    let other = &view.others[&behind];
+                    let is_seen = view.is_across || shows(&other.in_picture, eye, bounds);
+                    let look = Drawn::As(Look::BehindPerson(behind));
+                    (if is_seen { look } else { Drawn::Not }, behind)
+                }
+            }
+        } else if let Some(other) = view.others.get(&cell) {
+            let is_picked = room.is_none_or(|room| {
+                let rooms = picked.get(&cell);
+                rooms.is_none_or(|rooms| rooms.get(room).copied().unwrap_or(true))
+            });
+            let kind = looks.kind(cell, model);
+            let is_there = match kind {
+                Kind::Thing => is_picked,
+                // The people who live there have `Behind`.
+                Kind::Person => false,
+                Kind::Sky => has_own_sky.get(&cell).copied().unwrap_or(true),
+            };
+            let is_seen = view.is_across || shows(&other.in_picture, eye, bounds);
+            let look = Drawn::As(Look::Behind(cell));
+            (
+                if is_there && is_seen {
+                    look
+                } else {
+                    Drawn::Not
+                },
+                cell,
+            )
+        } else if cell != shown {
+            // A hidden cell that is not seen, or not seen any more.
+            (Drawn::Whole, cell)
+        } else {
+            let kind = looks.kind(cell, model);
+            // The grass of a room is not among its walls.
+            let of_room = || {
+                let room = room.filter(|_| part.is_none())?;
+                scenes.primary()?.rooms.get(room)?.model
+            };
+            let wall = model.or_else(of_room);
+            let is_cut = view.in_picture.iter().zip(&walls_cut).any(|(seen, walls)| {
+                let is_seen = wall.zip(walls.as_ref());
+                let is_seen = is_seen.and_then(|(wall, walls)| walls.get(&wall));
+                is_seen.copied().unwrap_or(true)
+                    && shows(std::slice::from_ref(&seen.opening), eye, bounds)
+            });
+            let look = match kind {
+                Kind::Person => Look::ShownPerson,
+                _ => Look::Shown,
+            };
+            let drawn = match kind {
+                Kind::Sky if keeps_sky => Drawn::Whole,
+                _ if is_near_cut => Drawn::Whole,
+                _ if is_cut => Drawn::As(look),
+                _ if view.is_across => Drawn::Not,
+                _ => Drawn::Whole,
+            };
+            (drawn, cell)
+        };
+        let Some(mut material) = material else {
+            // Most materials of another kind cannot be cut. Such a mesh is
+            // drawn whole when its middle is seen.
+            let is_drawn = match drawn {
+                Drawn::Whole => true,
+                Drawn::As(_) if cuts_itself => true,
+                Drawn::Not => false,
+                Drawn::As(look) => {
+                    let middle = bounds.map_or(at.translation(), |(middle, _)| middle);
+                    looks.cut(look).is_none_or(|cut| cut.draws(eye, middle))
+                }
+            };
+            if !is_drawn {
+                looks.left_out.insert(entity);
+            }
+            continue;
+        };
+        // Something else may have changed the material meanwhile.
+        let had = had.filter(|had| material.0.id() == had.copy);
+        match drawn {
+            Drawn::Not => {
+                looks.left_out.insert(entity);
+                if let Some(had) = had {
+                    still.insert(entity, had);
+                }
+            }
+            Drawn::Whole => {
+                if let Some(had) = had {
+                    material.0 = had.original;
+                }
+            }
+            Drawn::As(look) => {
+                if had.as_ref().is_some_and(|had| had.look == look) {
+                    still.extend(had.map(|had| (entity, had)));
+                    continue;
+                }
+                let original = had.map_or_else(|| material.0.clone(), |had| had.original);
+                let air = match look {
+                    Look::BehindPerson(cell) => airs.get(&cell),
+                    _ => None,
+                };
+                let copy = looks.copy((original.id(), look), (cell, air), &mut materials);
+                let Some(copy) = copy else {
+                    material.0 = original;
+                    continue;
+                };
+                let id = copy.id();
+                material.0 = copy;
+                let swap = Swapped {
+                    original,
+                    copy: id,
+                    look,
+                };
+                still.insert(entity, swap);
+            }
+        }
+    }
+    // The meshes that are left in the old list are gone.
+    looks.swapped = still;
+}
+
+/// Takes the meshes that no opening shows out of the scene camera's list,
+/// and what is drawn with them.
+fn leave_out(
+    looks: Res<Looks>,
+    mut cameras: Query<&mut VisibleEntities, With<FlyCamera>>,
+    followers: Query<AnyOf<(&MotionProxy, &DrawnWith)>>,
+) {
+    if looks.left_out.is_empty() {
+        return;
+    }
+    for mut visible in &mut cameras {
+        visible.get_mut(TypeId::of::<Mesh3d>()).retain(|entity| {
+            let mesh = match followers.get(*entity) {
+                Ok((Some(proxy), _)) => MotionProxy::of(proxy),
+                Ok((_, Some(DrawnWith(mesh)))) => *mesh,
+                _ => *entity,
+            };
+            !looks.left_out.contains(&mesh)
+        });
+    }
+}

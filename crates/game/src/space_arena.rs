@@ -19,9 +19,10 @@ use asset_odyssey::texture::TextureIr;
 use bevy::math::{DMat3, DQuat, DVec3};
 use collision::nav::NavMesh;
 use collision::{Brush, BrushWorld, Ground, Surface};
+use sim::craft::RigidState;
 use sim::{InternId, LevelCraft};
 use space_api::UniverseCatalog;
-use vehicle_api::{VehicleCatalog, VehicleDef};
+use vehicle_api::{VehicleCatalog, VehicleDef, turned};
 
 use crate::installs::Install;
 use crate::space_sky::{Body, Look};
@@ -189,6 +190,45 @@ pub fn whole(ship: &VehicleDef) -> LevelCraft {
         is_wreck: false,
         ..wreck(ship)
     }
+}
+
+/// How far apart the two ports of [`before_port`] are, in metres. It is less than the rule
+/// `vehicles.dock.reach_m`.
+const BEFORE_PORT_M: f64 = 2.0;
+
+/// The pod with the record `id` beside the pad in the place of the courier, and the waystation. The
+/// front port of the station is close to the port of the pod.
+pub fn before_port(catalog: &VehicleCatalog, id: &str) -> Result<Vec<LevelCraft>, String> {
+    const WAYSTATION: &str = "kjk.vehicles:vehicle/waystation";
+    let port_of = |id: &str| {
+        let vehicle = (catalog.vehicle(InternId::of(id)))
+            .ok_or_else(|| format!("there is no vehicle `{id}`"))?;
+        let port = (vehicle.docks().next())
+            .filter(|port| port.at == RigidState::at(port.at.pos, turned([0.0; 3])))
+            .ok_or_else(|| format!("the vehicle `{id}` has no dock port at its front"))?;
+        Ok::<_, String>((vehicle, port.at.pos.metres()))
+    };
+    let (pod, [ahead, side, up]) = port_of(id)?;
+    let (station, port) = port_of(WAYSTATION)?;
+    // The pod looks away from the pad, so that the station is not in the way of the pad.
+    let pod = LevelCraft {
+        yaw_deg: 180.0,
+        ..whole(pod)
+    };
+    let [x, y, z] = pod.at;
+    let at = [
+        x - ahead - BEFORE_PORT_M - port[0],
+        y - side - port[1],
+        z + up - port[2],
+    ];
+    let station = LevelCraft {
+        vehicle: station.id,
+        at,
+        yaw_deg: 0.0,
+        pilot: None,
+        is_wreck: false,
+    };
+    Ok(vec![pod, station])
 }
 
 /// Where the station of [`fleet`] is. It is 5 km ahead of the courier.

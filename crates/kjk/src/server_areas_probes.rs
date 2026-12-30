@@ -60,9 +60,10 @@ fn all_areas() -> Result<String, String> {
     let begun = Instant::now();
     let ports = ports()?;
     let server = Kotor::open([&one.root, &two.root], &ports)?;
+    let server = server.with_areas(crate::engine().registry());
     let opened = begun.elapsed().as_secs_f64();
     let anims = Arc::new(AnimTable::stand_in());
-    let game = Installer::new(&discovery, Game::Kotor1, anims)?;
+    let game = Installer::new(&discovery, Game::Kotor1, anims)?.in_space();
     let areas = areas(ports.stars(), "");
     let gone: Vec<&str> = (areas.iter())
         .map(|area| area.module.as_str())

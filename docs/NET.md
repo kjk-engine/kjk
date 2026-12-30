@@ -516,7 +516,12 @@ with one module has the same bytes as before.
   message has a list. For each craft it has the number of the craft, its first free seat, its
   record and the record of the port. The client knows from the record of the port where the
   craft is in the area. A player in the rooms of the station gets the same list with only the
-  numbers, because nobody gets into these crafts from the rooms. The host looks every 25 ticks
+  numbers, because nobody gets into these crafts from the rooms. The players in the cell with
+  the craft get a third form when a player sits in it. It has the portal through the port of
+  the craft, which leads into the area or into the rooms of another ship. The places at its
+  first side are measured from the middle of the craft along its axes, so it does not change
+  while the craft flies. The game of the player in the seat draws the doorway from it
+  (`sim::CraftAtPort::looks_out`). The host looks every 25 ticks
   and sends the list only when it changed. The message goes inside message 32 too. After a load
   the host forgets which places and lists it told, and tells both again.
 
@@ -524,6 +529,7 @@ with one module has the same bytes as before.
   |---|---|---|
   | A player in an area with a craft at one of its ports | 18 to 22, and 19 with a usual number | Once when the player comes or the craft docks, and again when the first free seat changes or the craft leaves |
   | A player in the rooms of the station | 2 to 6, and 3 with a usual number | Once when the player comes or the craft docks, and again when it leaves |
+  | A player in the cell with a craft at a port, while a player sits in the craft | About 192 | Once when the craft docks and the cell behind the port runs, and again when it leaves or everybody has got out |
   | Every other player | 0 | Never |
 
   One byte for the length of the list and the head of message 32 come on top of this for each
@@ -595,6 +601,25 @@ needs (`Server::set_interest`).
   4 m.
 - Bolts: a bolt goes through a portal when it flies towards the other cell. It
   stays while somebody who stays in the doorway is in front of it.
+- The port of a station leads into an area that is somewhere else in the universe. The
+  portal has the way between its two cells itself (`sim::Joint::Opening`), and everything
+  above works in the same way there. Only the space of 8 m behind the box does not count
+  at the end in the area, because the area goes on behind the opening.
+- What an area behind a port adds: a player within 30 m of an open port is sent the people
+  in the area, as with the doorway between two ships. Each send then has up to 300 bytes for
+  the people whose rows changed, 1 byte for each one that waits, and less than 100 bytes for
+  the rest of the cell. The table is for 64 players in front of one doorway who are each sent
+  the world 62 times in a second. It was measured with the session "64 players see a full
+  area through a doorway" (`universe_host::probes::crowds`).
+
+  | Doorway | Bytes for each player in a second | Bytes until the player has the area |
+  |---|---|---|
+  | Shut | 9,743 | 0 |
+  | Open, with 60 creatures behind it | 35,930 | 4,242 in 0.21 s |
+  | Open, with 200 creatures behind it, which is the most a cell can have | 45,223 | 8,256 in 0.21 s |
+
+  The host sends 23 Mbit/s to all 64 players together in the last case. The oldest state of a
+  creature that a player had was 102 ticks old.
 - Which form: a session starts in the classic form. A session in open space changes to
   the cell form after its first step. In every other session, after the first step with two
   active cells the host tells every loaded player that its module is now a cell.
@@ -740,7 +765,9 @@ field `cell` says which cell it shows.
   restores the players, everything that touches the own character, and the 6
   nearest others within 12 m. The rest of the cell does not move in the predicted
   world. `kjk net pilot SPACE INTERIOR` measures it with recordings of two modules,
-  once for corrections in one cell and once for those that go through a portal.
+  once for corrections in one cell and once for those that go through a portal. The
+  port of a station that leads into an area is predicted too. The client uses the way of
+  the portal and the host's rule for the room behind it (`sim::interest::way_with_room`).
 - Not predicted: a portal of the new cell that the host has not named yet, a
   character that a power throws or that is on a link, and the rule that takes a
   fighter at a portal into the cell of its enemy.
@@ -790,8 +817,33 @@ session in the classic form does not run this code.
   fit. The pause doubles each time, up to 64 seconds, and starts over when the
   player was in the cell. Until then the player comes into the cell behind the
   loading screen.
-- What is drawn: only the level of the cell with the player's own character. The
-  people behind a doorway are drawn too (the next section).
+- What is drawn: the cell with the player's own character, and the part of another cell
+  that the player sees through a doorway. `game::doorways::SeenDoorways` lists the
+  doorways of each frame. The renderer puts the hidden scene of the other cell where the
+  doorway leads and draws it in the same picture (`game_render::doorway_view`). It
+  leaves out each point that the camera does not see through the opening. The other cell
+  has its own lights, light probes, ambient light and fog. The two cells can be turned
+  against each other by any angle.
+- The camera and the character can be on different sides of a doorway. The renderer then
+  draws what the camera sees through the opening from the other side. The picture stays
+  the same when the shown cell changes.
+- A door is in the opening while the other cell cannot be drawn. That is so while its
+  scene is loading, while its pipelines are being compiled, on a hardware tier with one
+  scene, and while video memory is short. The two halves of the door slide aside when the
+  cell is ready. They also open 10 seconds after the scene came, and surfaces whose
+  pipelines are missing then appear later. A player who comes through a doorway finds it
+  open behind them.
+- The scene of a cell behind a doorway that is at most 30 m away from the character is
+  spawned before the scenes of other cells for which nobody waits. It also takes the place
+  of such a scene (`NetCells::look_into`).
+- The doorways of the shown cell (`SeenDoorways` in `kjk_game::doorways`): the client works
+  them out in each frame from the portals that the host told with the cell
+  (`net::session::client::Frame::doorways`). The host sends nothing more for them. Each
+  doorway has the number of its portal, the cell behind it, the way from that cell to the
+  shown one, and the place and the size of its opening. The ways are those of the pictures of
+  the other cells at the same moment. A portal that is shut is not in the list. A doorway into
+  a cell that the client does not have yet is only there when the portal itself says how the
+  two cells lie to each other (`sim::Joint::Opening`).
 - The loading screen: when a cell for which the character waits is not ready after
   4 seconds, the player sees the loading screen of its module. The same happens
   when the character is in a cell whose scene is not there.

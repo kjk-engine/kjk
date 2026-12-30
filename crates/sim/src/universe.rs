@@ -634,7 +634,9 @@ impl Universe {
     /// that is wanted again stays as it is.
     pub fn replace_portals(&mut self, mut wanted: Vec<Portal>, replaces: impl Fn(&Portal) -> bool) {
         wanted.sort_by_key(|portal| portal.spec.id);
-        let same = |(old, new): (&Portal, &Portal)| old.spec == new.spec && old.rest == new.rest;
+        let same = |(old, new): (&Portal, &Portal)| {
+            (&old.spec, old.joint, old.rest) == (&new.spec, new.joint, new.rest)
+        };
         let had = || self.portals.iter().filter(|portal| replaces(portal));
         if had().count() == wanted.len() && had().zip(&wanted).all(same) {
             return;
@@ -1988,7 +1990,7 @@ impl Universe {
             for (src, dst) in [(one, other), (other, one)] {
                 let (Some(dst_cache), Some(to_neighbor), Some(portal_entry_units)) = (
                     caches.get(&dst),
-                    frame_xform(&self.frames, src, dst),
+                    portal.way(&self.frames, src),
                     portal.middle(src),
                 ) else {
                     continue;
@@ -2617,7 +2619,7 @@ impl Universe {
                     pinned.insert(sim_id);
                     continue;
                 }
-                if self.rehome_entity(sim_id, other, owner) {
+                if self.rehome_entity_along(sim_id, (other, owner), portal.own_way(other)) {
                     waiting = None;
                     pinned.insert(sim_id);
                     to_migrate.push(CrossingEntry {
@@ -2644,15 +2646,37 @@ impl Universe {
     /// All who are attached to it go along, or nobody goes. What is attached to
     /// something else goes only together with that.
     pub fn rehome_entity(&mut self, sim_id: SimId, src_id: CellId, dst_id: CellId) -> bool {
-        !self.is_attached(sim_id, src_id) && self.rehome_anchor_too(sim_id, src_id, dst_id)
+        self.rehome_entity_along(sim_id, (src_id, dst_id), None)
+    }
+
+    /// The same along `way`, which an opening says ([`Portal::own_way`]). Without one the frames
+    /// of the two cells say how the entity goes.
+    fn rehome_entity_along(
+        &mut self,
+        sim_id: SimId,
+        (src_id, dst_id): (CellId, CellId),
+        way: Option<RigidXform>,
+    ) -> bool {
+        !self.is_attached(sim_id, src_id) && self.rehome_anchor_too(sim_id, (src_id, dst_id), way)
     }
 
     /// Moves `sim_id` alone ([`Self::rehome_entity`]).
     pub(crate) fn rehome_one(&mut self, sim_id: SimId, src_id: CellId, dst_id: CellId) -> bool {
+        self.rehome_along(sim_id, (src_id, dst_id), None)
+    }
+
+    /// The same along the way of an opening, if there is one. Its two sides do not move against
+    /// each other, so whoever goes through has the same speed on both.
+    pub(crate) fn rehome_along(
+        &mut self,
+        sim_id: SimId,
+        (src_id, dst_id): (CellId, CellId),
+        opening: Option<RigidXform>,
+    ) -> bool {
         if src_id == dst_id {
             return false;
         }
-        let Some(way) = frame_xform(&self.frames, src_id, dst_id) else {
+        let Some(way) = opening.or_else(|| frame_xform(&self.frames, src_id, dst_id)) else {
             return false;
         };
         let Some(dst) = self.cells.get(&dst_id) else {
@@ -2666,8 +2690,10 @@ impl Universe {
         let Some(at) = src.and_then(|cell| Some(cell.entity(sim_id)?.position)) else {
             return false;
         };
-        let [src_moves, dst_moves] = [(src_id, at), (dst_id, way.apply_metres(at))].map(|place| {
-            anchor::moving(&self.frames, &mut self.cells, &self.index.entities, place)
+        let places = [(src_id, at), (dst_id, way.apply_metres(at))];
+        let [src_moves, dst_moves] = places.map(|place| match opening {
+            Some(_) => Moving::default(),
+            None => anchor::moving(&self.frames, &mut self.cells, &self.index.entities, place),
         });
 
         let src = self.cells.get_mut(&src_id).unwrap().sim_mut();

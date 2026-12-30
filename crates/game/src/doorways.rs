@@ -12,6 +12,8 @@
 //!   [`SeenDoorway::way`] gives. It leaves out every point that the camera does not see through
 //!   the opening. So the other cell can be larger than the hull around it, and it is seen neither
 //!   beside the doorway nor through a window.
+//!   The shown cell can have walls, doors and people behind the opening too, because an area of the
+//!   game goes on there. They are left out where the camera sees them through the opening.
 //! - Whatever else is drawn for that cell has [`Behind`], such as its people, their weapons and
 //!   their shots. The renderer cuts it in the same way.
 
@@ -19,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bevy::math::Affine3A;
 use bevy::prelude::*;
-use sim::{CellId, RigidXform};
+use sim::{CellId, Opening, RigidXform};
 
 /// A doorway from the shown cell into another one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,7 +116,27 @@ impl SeenDoorway {
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct SeenDoorways(pub Vec<SeenDoorway>);
 
+impl From<&Opening> for SeenDoorway {
+    fn from(opening: &Opening) -> SeenDoorway {
+        let rot = opening.at.rotation().unit().map(|part| part as f32);
+        let middle = Vec3::from_array(opening.at.apply_metres([0.0; 3]));
+        SeenDoorway {
+            portal: opening.portal,
+            cell: opening.cell,
+            way: opening.way,
+            at: Affine3A::from_rotation_translation(Quat::from_array(rot).normalize(), middle),
+            half: Vec2::from_array(opening.half),
+        }
+    }
+}
+
 impl SeenDoorways {
+    /// Shows these doorways from now on. They are those of the session in this frame.
+    pub(crate) fn show(&mut self, openings: &[Opening]) {
+        self.0.clear();
+        self.0.extend(openings.iter().map(SeenDoorway::from));
+    }
+
     /// The doorway with the number `portal`.
     pub fn get(&self, portal: u32) -> Option<&SeenDoorway> {
         self.0.iter().find(|doorway| doorway.portal == portal)

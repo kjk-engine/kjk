@@ -35,7 +35,7 @@ use sim::{
 
 use super::super::cells_msg::MAX_CELLS;
 use super::super::crossings::{ClientCrossings, drawn};
-use super::super::spots::Spot;
+use super::super::spots::{Joints, Spot};
 use super::{SNAP_UNITS, UNITS_PER_METRE, tick_at, time_us};
 use crate::codec::{CellRebuilt, ClientRing};
 
@@ -108,6 +108,15 @@ impl Pose {
         }
     }
 
+    /// The frame that `way` leads from, in the one that it leads to.
+    fn along(way: RigidXform) -> Pose {
+        let less = way.delta_um.map(|um| f64::from(um) / 1e6);
+        Pose {
+            at: way.to.inverse().turn(plus(metres(way.delta_mm), less)),
+            rot: way.rotation(),
+        }
+    }
+
     /// A place in this frame, seen from the outer one.
     fn apply(self, place: Place) -> Place {
         plus(self.at, self.rot.turn(place))
@@ -176,6 +185,7 @@ pub(super) struct Known<'a> {
     pub rate: TickRate,
     pub rings: Vec<(CellId, &'a ClientRing<CellRebuilt>)>,
     pub crossings: &'a ClientCrossings,
+    pub joints: &'a Joints,
 }
 
 /// The two snapshots that the picture of a cell is between. They are the same
@@ -279,16 +289,29 @@ impl<'a> Known<'a> {
     }
 
     /// The frame of `cell` seen from that of `to` at `us`, both as they were
-    /// before their origins ever moved.
+    /// before their origins ever moved. An opening between the two says it itself.
     fn way(&self, cell: CellId, to: CellId, us: i64) -> Option<Pose> {
         if cell == to {
             return Some(Pose::default());
         }
+        if let Some(way) = self.joints.way(cell, to) {
+            return Some(Pose::along(way));
+        }
         Some(self.origin(cell, us)?.seen_from(self.origin(to, us)?))
     }
 
+    /// The newest frame of `cell`.
+    pub fn newest(&self, cell: CellId) -> Option<&'a CellFrame> {
+        Some(&self.ring(cell)?.newest()?.frame)
+    }
+
+    /// The frame in which the picture of `cell` is painted at `us`, unless the cell is shown.
+    pub fn spot(&self, cell: CellId, us: i64) -> Option<Spot> {
+        Some(Spot::of(&self.ends(cell, us)?[1].frame))
+    }
+
     /// The way from one frame to another at `us`.
-    fn way_between(&self, from: Spot, to: Spot, us: i64) -> Option<RigidXform> {
+    pub fn way_between(&self, from: Spot, to: Spot, us: i64) -> Option<RigidXform> {
         let way = self.way(from.cell?, to.cell?, us)?;
         let at = minus(way.apply(back(from.moved_steps)), back(to.moved_steps));
         Some(RigidXform {
@@ -763,7 +786,7 @@ pub(crate) mod probes {
             Ok(ring)
         };
         let rings = [ring(STATION, 2)?, ring(ROOM, 2)?, ring(JOURNEY, from)?];
-        let crossings = ClientCrossings::default();
+        let (crossings, joints) = (ClientCrossings::default(), Joints::default());
         let (rate, mut pictures) = (TickRate::default(), Pictures::default());
         let view = Spot::of(&frame(ROOM, LAST));
         let (mut most_mm, mut seen) = (0.0_f64, [0; 2]);
@@ -782,6 +805,7 @@ pub(crate) mod probes {
                     .filter(|(cell, ring)| known(*cell, ring))
                     .collect(),
                 crossings: &crossings,
+                joints: &joints,
             };
             pictures.draw(&known, news as u64, us, view);
             if pictures.of(view).is_none() {

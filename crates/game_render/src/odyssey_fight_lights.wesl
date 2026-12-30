@@ -8,6 +8,7 @@ import kjk::odyssey_bindings::{
     COMBAT_WRAP, FAINT, FIGHT_CORE, GpuLight, HIGHLIGHT_GAIN, HIGHLIGHT_POWER, LIGHT_COMBAT,
     LIGHT_DYNAMIC_TYPE_ALL, MAX_LIGHTS, TILE_MASK_WORDS, lights, params, shadows
 };
+import kjk::odyssey_doorway::{eye_in_cell};
 import kjk::odyssey_helpers::{max3, safe_normalize};
 import kjk::odyssey_light_list::{combat_light_count, fight_point, light_at, reaches_room};
 import kjk::odyssey_casters::{Near};
@@ -492,7 +493,7 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         return vec3<f32>(0.0);
     }
     let normal = normalize(raw_normal);
-    let to_eye = safe_normalize(view.world_position - position, vec3<f32>(0.0, 0.0, 1.0));
+    let to_eye = safe_normalize(eye_in_cell() - position, vec3<f32>(0.0, 0.0, 1.0));
     let mirrored = reflect(-to_eye, normal);
     var sum = vec3<f32>(0.0);
     while mask != 0u {
@@ -521,7 +522,7 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         return vec3<f32>(0.0);
     }
     let normal = normalize(raw_normal);
-    let to_eye = safe_normalize(view.world_position - position, vec3<f32>(0.0, 0.0, 1.0));
+    let to_eye = safe_normalize(eye_in_cell() - position, vec3<f32>(0.0, 0.0, 1.0));
     let mirrored = reflect(-to_eye, normal);
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < cc; i++) {

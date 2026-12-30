@@ -100,7 +100,7 @@ pub(crate) const SITE: &str = "probe.trade:site/hall";
 pub(crate) const HALL: CellId = CellId(21);
 
 /// Where the airlock of the hall is, in metres. Whoever comes out of it looks along the Y axis.
-const AIRLOCK_AT: [f32; 2] = [10.0, 5.0];
+pub(crate) const AIRLOCK_AT: [f32; 2] = [10.0, 5.0];
 
 /// In the middle of the hall, and behind its airlock.
 const IN_HALL: [f32; 2] = [10.0, 10.0];
@@ -204,7 +204,7 @@ impl Trip {
 
     /// A player in a pod that is in front of the port of the station, with the records `text`. No
     /// ship there has a room, because nobody is aboard of the courier.
-    fn in_a_pod(text: &str) -> Result<(Self, SimId), String> {
+    pub(crate) fn in_a_pod(text: &str) -> Result<(Self, SimId), String> {
         // The collar is on the nose of the pod.
         let place = (STATION, [400.0, 0.0, 0.0]);
         Self::flies_a(POD, catalogs(text)?, place, |level| level)?.before_port(COLLAR, 180.0)
@@ -294,7 +294,7 @@ impl Trip {
     /// The host loads the area with the number `cell`.
     pub(crate) fn opens(&mut self, cell: CellId) -> Result<(), String> {
         let frame = CellFrame::root(cell);
-        let level = level_for(cell, &self.drive.level);
+        let level = (self.levels)(cell, &self.drive.level);
         let digest = level.id().digest;
         let config = WorldConfig::one_seat();
         (self.drive.universe).activate_cell(cell, frame, level, config)?;
@@ -328,10 +328,11 @@ impl Trip {
     }
 }
 
-/// Where somebody comes out who goes into the hall, and who goes back into the ship.
+/// Where somebody comes out who goes into the hall, and who goes back into the ship. It is right
+/// behind the opening.
 const COMES_OUT: [Place; 2] = [
-    (HALL, [AIRLOCK_AT[0], AIRLOCK_AT[1] + 1.0, 0.0]),
-    (ABOARD, [3.0, 2.0, FLOOR_M]),
+    (HALL, [AIRLOCK_AT[0], AIRLOCK_AT[1] + 0.1, 0.0]),
+    (ABOARD, [3.0, 2.9, FLOOR_M]),
 ];
 
 fn there_and_back() -> Result<String, String> {
@@ -507,6 +508,9 @@ pub fn probes() -> Checks {
             into_a_guarded_pod(),
         ),
     ];
+    all.extend(crate::openings::probes());
+    all.extend(crate::passages::probes());
+    all.extend(crate::hatches::probes());
     all.extend(crate::port_crews::probes());
     all.extend(crate::game_ports::probes());
     all

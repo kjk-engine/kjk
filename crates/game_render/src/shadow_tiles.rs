@@ -114,7 +114,7 @@ use bevy::render::{ExtractSchedule, Render, RenderApp, RenderStartup, RenderSyst
 use crate::material::OdysseyMaterial;
 use crate::skin_once::{self, SkinOnce};
 use kjk_game::asset_shelf::Shelf;
-use kjk_game::scene::to_mat4;
+use kjk_game::scene::{ActiveScenes, CellMember, to_mat4};
 use kjk_game::shadows::{
     CHARACTERS_LAYER, CasterSlots, HeldReach, KEPT_LAYER, KeptPlan, OWNER_TAG, PLACE_1, PLACE_2,
     PLACE_3, PlannedTile, ShadowAtlasConfig, TilePlan, slot_rect_for,
@@ -334,8 +334,18 @@ type TileMeshes<'w, 's> = Query<
         Option<&'static SkinnedMesh>,
         &'static MeshMaterial3d<OdysseyMaterial>,
         Option<&'static Baked>,
+        Option<&'static CellMember>,
     ),
 >;
+
+/// Whether a mesh belongs to a cell that is seen through a doorway. Its
+/// model has a number of its own cell, which is another model in the shown
+/// one.
+pub(crate) fn is_behind(scenes: Option<&ActiveScenes>, member: Option<&CellMember>) -> bool {
+    scenes
+        .zip(member)
+        .is_some_and(|(scenes, member)| scenes.is_seen(member.0))
+}
 
 /// The fewest meshes a shadow mesh is made of. One mesh alone is one draw
 /// call either way.
@@ -574,9 +584,11 @@ fn held_reach(
             &GlobalTransform,
             &InheritedVisibility,
             &MeshMaterial3d<OdysseyMaterial>,
+            Option<&CellMember>,
         ),
         Without<SkinnedMesh>,
     >,
+    scenes: Option<Res<ActiveScenes>>,
     materials: Res<Assets<OdysseyMaterial>>,
     mut reach: ResMut<HeldReach>,
 ) {
@@ -584,9 +596,12 @@ fn held_reach(
     for caster in &casters.bodies {
         let mut sphere: Option<Vec4> = None;
         for &entity in models.of(caster.model) {
-            let Ok((bounds, placed, shown, material)) = meshes.get(entity) else {
+            let Ok((bounds, placed, shown, material, member)) = meshes.get(entity) else {
                 continue;
             };
+            if is_behind(scenes.as_deref(), member) {
+                continue;
+            }
             if !shown.get() || materials.get(&material.0).and_then(casts).is_none() {
                 continue;
             }
@@ -752,6 +767,7 @@ fn casts_for_rays(material: &OdysseyMaterial) -> Option<Option<AssetId<Image>>> 
 struct Sources<'w, 's> {
     models: Res<'w, ModelMeshes>,
     meshes: TileMeshes<'w, 's>,
+    scenes: Option<Res<'w, ActiveScenes>>,
     materials: Res<'w, Assets<OdysseyMaterial>>,
     bones: Query<'w, 's, &'static GlobalTransform>,
     binds: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
@@ -963,11 +979,12 @@ fn draws_of(
         met.clear();
         placed_at.clear();
         for &entity in sources.models.of(model) {
-            let Ok((mesh, placed, shown, skin, material, baked)) = sources.meshes.get(entity)
+            let Ok((mesh, placed, shown, skin, material, baked, member)) =
+                sources.meshes.get(entity)
             else {
                 continue;
             };
-            if !shown.get() {
+            if !shown.get() || is_behind(sources.scenes.as_deref(), member) {
                 continue;
             }
             // While the structures are traced, no tile is drawn, and the

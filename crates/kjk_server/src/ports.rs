@@ -88,7 +88,7 @@ pub struct Ports {
 type MakesProgram = dyn Fn(u16) -> Result<Box<dyn Program>, String> + Send + Sync;
 
 /// Opens the files of a game for a world with these ports.
-type Opens<'a> = &'a dyn Fn(&server_port::Ports) -> Result<Arc<dyn AreaFiles>, String>;
+type Opens<'a> = &'a dyn Fn(&server_port::Ports, &Engine) -> Result<Arc<dyn AreaFiles>, String>;
 
 /// The area or the port `level` with the mods of the server. Nobody has files of Jedi Academy
 /// here, so all fights are those of KOTOR. No player can load a save of a server. Without a
@@ -134,8 +134,11 @@ impl Ports {
     /// The same for a server with the mods of a project.
     pub fn with_mods(settings: &Settings, mods: Mods) -> Result<Self, String> {
         let open = settings.games.as_ref().map(|[one, two]| {
-            move |ports: &server_port::Ports| -> Result<Arc<dyn AreaFiles>, String> {
-                Ok(Arc::new(Kotor::open([one, two], ports)?))
+            move |ports: &server_port::Ports,
+                  engine: &Engine|
+                  -> Result<Arc<dyn AreaFiles>, String> {
+                let kotor = Kotor::open([one, two], ports)?;
+                Ok(Arc::new(kotor.with_areas(engine.registry())))
             }
         });
         let open = open.as_ref().map(|open| open as Opens<'_>);
@@ -180,7 +183,7 @@ impl Ports {
         });
         check_names(settings, &made)?;
         let hooks = mods.hooks;
-        let files = open.map(|open| open(&made)).transpose()?;
+        let files = open.map(|open| open(&made, &engine)).transpose()?;
         let files = files.map(|files| -> Arc<dyn AreaFiles> {
             Arc::new(WorldAreas {
                 ports: Arc::clone(&made),
@@ -351,8 +354,7 @@ impl World for Ports {
         if let Some(area) = self.areas.iter().find(|area| area.cell == cell) {
             return self.area(area);
         }
-        let is_area = (cells::FIRST_AREA..sim::FIRST_OWN_CELL).contains(&cell.0);
-        if is_area {
+        if cells::is_area(cell) {
             return Err(format!(
                 "the save has the area {} of KOTOR, and this server does not have it. Give the settings the folders of KOTOR again (`kotor1` and `kotor2`)",
                 cell.0

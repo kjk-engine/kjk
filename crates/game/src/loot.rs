@@ -938,6 +938,9 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         Notice::NotAMember => {
             "Only members of a certain faction with a high enough rank can do that.".into()
         }
+        Notice::PortShut => {
+            "This port is shut. It opens only while the story of the game is at this station.".into()
+        }
         Notice::NoWorkshop => {
             "The parts of a vehicle can only be changed at a workshop. It has to be docked at a station with a workshop, or stand beside a workshop on the ground."
                 .into()

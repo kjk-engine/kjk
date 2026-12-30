@@ -120,7 +120,12 @@ fn pod_at_the_port() -> Result<String, String> {
     let (near, asked) = at_port(3.0, &[])?;
     let (far, not_asked) = at_port(0.5, &[])?;
     let (craft, entry) = (there.pod, None);
-    let (shut, not_open) = at_port(3.0, &[CraftAtPort { craft, entry }])?;
+    let told = CraftAtPort {
+        craft,
+        entry,
+        hatch: None,
+    };
+    let (shut, not_open) = at_port(3.0, &[told])?;
     check(
         near.is_some()
             && asks_for(&asked, there.pod, 0)

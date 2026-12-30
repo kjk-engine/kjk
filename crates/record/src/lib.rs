@@ -35,7 +35,7 @@ pub use campaign::{
 };
 pub use content::{
     ContentFiles, ContentRecord, ContentRecords, GameRecords, RECORD_SCHEMA, RecordProblem,
-    animations, catalog_of, list_problems, own_records,
+    SpaceAreas, animations, catalog_of, list_problems, own_records,
 };
 pub use db::{
     BrokenRecords, ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, RecordScan,

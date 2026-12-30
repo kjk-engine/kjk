@@ -104,6 +104,9 @@ pub struct SpaceLife {
     /// The ships at a port of a station that leads into an area. It follows from the crafts, so
     /// it is not saved.
     pub(crate) at_ports: BTreeMap<SimId, AtGate>,
+    /// The players who were told that the port of their ship is shut, each with that ship. They
+    /// are still in front of the port. After a save they are told again.
+    pub(crate) before_shut: BTreeSet<(SimId, Seat)>,
     /// The ships that the story of the game has, each under its record
     /// (`crate::universe_story_ships`).
     pub(crate) story_ships: BTreeMap<InternId, StoryShip>,
@@ -307,6 +310,7 @@ impl SpaceLife {
             scenes: Scenes::decode(input)?,
             // The next tick finds out what is at the ports.
             at_ports: BTreeMap::new(),
+            before_shut: BTreeSet::new(),
             sought: BTreeSet::new(),
         })
     }

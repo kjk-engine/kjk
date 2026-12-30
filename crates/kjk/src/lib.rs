@@ -131,6 +131,8 @@ macro_rules! probes {
 #[cfg(feature = "probes")]
 mod classic_force_probes;
 #[cfg(feature = "probes")]
+mod doorway_pictures;
+#[cfg(feature = "probes")]
 mod grapple_probes;
 #[cfg(feature = "probes")]
 mod gui_catalogue;

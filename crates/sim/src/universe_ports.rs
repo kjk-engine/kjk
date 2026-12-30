@@ -2,10 +2,15 @@
 //!
 //! A record of the kind `port` names a dock port of a station and one of the station's areas.
 //! Whoever leaves a ship through this port comes into that area, and not into the inside of the
-//! station. The area is a cell of its own, and it is not where the station is. So the way through
-//! the port is a portal like a ramp to a door at another place (`crate::universe_ramps`). People
-//! come out at the door or the waypoint that the record names, and nobody looks or shoots
-//! through. The way back to the ship begins behind that place.
+//! station. The area is a cell of its own, and it is not where the station is. So the portal itself
+//! says how the ship and the area lie to each other (`Joint::Opening`), and no frame does. Two
+//! ships at two ports of a station can have ways into the same area.
+//!
+//! The opening in the area is at the door or the waypoint that the record names, and its floor is
+//! as high as the one in the ship. People walk, look, shoot and fight through it as through the
+//! doorway between two ships. Whoever goes through comes out where they went in, with the same
+//! speed. Behind the opening the area needs a free space of 0.9 m. Whoever is in this space is in
+//! the ship in the next tick, and a bolt flies less than that in one tick.
 //!
 //! The inside of a ship can be an area of the game too (`InsideArea`). Its record says at which
 //! door of the area people come in who come through a port or over a ramp of the ship.
@@ -15,11 +20,14 @@
 //! doorway between two ships, the portal follows from the crafts alone.
 //!
 //! The story of a game can keep a port shut (`Universe::story_opens`). A ship can dock there, but
-//! the host does not load the area, and nobody gets into it.
+//! the host does not load the area, and nobody gets into it. A player in front of the port is told
+//! why (`Universe::tell_of_shut_ports`).
 //!
 //! A craft without an inside, such as a boarding pod, has no portal. A player in the area gets
 //! into it with the key for seats. The snapshot of the area does not have the craft, so the host
-//! tells the player's game of it ([`Universe::crafts_at_ports`]).
+//! tells the player's game of it ([`Universe::crafts_at_ports`]). A player in a seat of the craft
+//! sees through the port. The host tells that player's game where the port leads
+//! ([`CraftAtPort::hatch`]).
 //!
 //! The way back stays open while a player is in the area, also when nobody is aboard of the ship
 //! any more. The cell of the ship keeps running then, and so does the inside of the ship. When
@@ -29,27 +37,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use bevy_ecs::prelude::World;
 use collision::UNIT;
 use sim_core::math::{Vec3, fmin};
-use sim_core::universe::{CrossingEntry, Portal, PortalSpec};
+use sim_core::universe::{CellFrame, CrossingEntry, Joint, Portal, PortalSpec, RigidXform};
 use sim_core::{CellId, CraftPos, InternId, SimId};
 use sim_world::craft::RigidState;
 use vehicle_api::records::AreaDoor;
 use vehicle_api::{DockPort, VehicleDef, turned};
 
+use crate::cell_world::CellWorld;
 use crate::universe::Universe;
-use crate::universe_boarding::BEHIND_M;
 use crate::universe_docks::{BAND_M, BOX_M, DOORWAY, is_doorway, way_in};
-use crate::world::Level;
+use crate::universe_openings::{Opening, opening};
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
+use crate::world::{Level, SimWorld};
 
-/// How far behind the place where people come out the way back begins and ends, in metres.
-/// Whoever comes out is in front of it, so nobody goes back in the next tick.
-pub(crate) const BACK_M: [f32; 2] = [0.1, 1.6];
+/// How far the opening of a port in an area reaches below the floor, in metres.
+const BELOW_M: f32 = 0.5;
 
-/// How far the way back reaches below and above the floor of the area, in metres.
-pub(crate) const HIGH_M: [f32; 2] = [0.5, 2.5];
+/// How much higher somebody comes out of an opening when something low is in the way, in
+/// millimetres.
+const LIFTS_MM: [i64; 4] = [0, 5, 100, 300];
 
 /// A port of a station with an area behind it, and the ship that is there.
 pub(crate) struct Gate {
@@ -59,7 +69,7 @@ pub(crate) struct Gate {
     /// The one of the two crafts that the other one holds. The doorway has its number.
     pub held: SimId,
     /// The port of the ship.
-    port: DockPort,
+    pub port: DockPort,
     pub station: SimId,
     /// The port of the station.
     of_station: DockPort,
@@ -68,8 +78,8 @@ pub(crate) struct Gate {
     pub site: InternId,
     /// The name of the area.
     pub area: String,
-    /// The tag of the door or the waypoint where people come out.
-    door: Option<String>,
+    /// Where people come out in that area.
+    door: AreaDoor,
     /// Whether the story keeps the port shut now.
     pub is_shut: bool,
 }
@@ -88,14 +98,33 @@ pub(crate) struct AtGate {
     pub behind: Option<CellId>,
 }
 
-/// A craft without an inside at a port of a station that leads into an area. The games of the
-/// players near it have to know it ([`Universe::crafts_at_ports`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A craft without an inside at a port of a station that leads into an area, or at a port of a ship
+/// with rooms. The games of the players near it have to know it ([`Universe::crafts_at_ports`]).
+#[derive(Debug, Clone, PartialEq)]
 pub struct CraftAtPort {
     pub craft: SimId,
     /// How a player in the area gets into it. There is none for a player in the rooms of the
     /// station. Nobody gets into the craft from there, although it is at a port of these rooms.
     pub entry: Option<PortEntry>,
+    /// Where the port leads, for the players in the cell with the craft. Its first side is the cell
+    /// with the craft, and the places there are measured from the middle of the craft, along its
+    /// axes. Nobody walks through it, because nobody stands in the craft. It is only for looking.
+    /// There is none for the players in the other cells.
+    pub hatch: Option<Portal>,
+}
+
+impl CraftAtPort {
+    /// What somebody in a seat of the craft sees through its port. The way and the opening lead to
+    /// the axes of the craft ([`Opening::seen_with`]).
+    pub fn looks_out(&self) -> Option<Opening> {
+        let hatch = self.hatch.as_ref()?;
+        let (home, other) = (hatch.spec.cell_a, hatch.spec.cell_b);
+        // The portal itself says how its two sides lie to each other. The frames only say that
+        // both cells are known.
+        let frames = [home, other].map(|cell| (cell, CellFrame::root(cell)));
+        let frames = BTreeMap::from(frames);
+        opening(&hatch.placed(&frames)?, &frames, home)
+    }
 }
 
 /// How somebody in an area gets into a craft at a port.
@@ -139,14 +168,25 @@ impl End {
     }
 
     /// The corners of the box that leads to the other end, in units and along the axes of the
-    /// port. The doorway has half the width `side` and half the height `up`.
-    fn way_out(&self, side: f32, up: f32) -> [Vec3; 2] {
-        let units = |metres: f32| metres / UNIT;
-        let ([near, far], [low, high]) = match self.is_area {
-            true => (BACK_M.map(units), HIGH_M.map(units)),
-            false => (BOX_M.map(units), [up; 2]),
+    /// opening. It has half the width `side` and half the height `up`, and its middle is `middle`
+    /// metres above the floor.
+    fn way_out(&self, [side, up]: [f32; 2], middle: f32) -> [Vec3; 2] {
+        let [near, far] = BOX_M.map(|metres| metres / UNIT);
+        let low = match self.is_area {
+            true => (middle + BELOW_M) / UNIT,
+            false => up,
         };
-        [[near, -side, -low], [far, side, high]]
+        [[near, -side, -low], [far, side, up]]
+    }
+
+    /// The middle of the opening, which is `middle` metres above the floor of an area.
+    fn opening(&self, middle: f32) -> Option<RigidState> {
+        let at = &self.port.at;
+        if !self.is_area {
+            return Some(*at);
+        }
+        let middle = CraftPos::from_metres(at.point([0.0, 0.0, middle]))?;
+        Some(RigidState::at(middle, at.rot))
     }
 }
 
@@ -158,11 +198,17 @@ fn door_in(level: &Level, tag: Option<&str>) -> Option<RigidState> {
     Some(RigidState::at(at, turned([place.yaw + 180.0, 0.0, 0.0])))
 }
 
+/// Where people come into `area` at `door`, or else where the area begins.
+fn place_of(area: &Level, door: Option<&AreaDoor>) -> Option<RigidState> {
+    let own = door.and_then(AreaDoor::place);
+    own.or_else(|| door_in(area, door.and_then(|door| door.tag.as_deref())))
+}
+
 /// Where somebody in `area` gets into a craft at the port of a station with the record `port`.
 /// There is no place when the game does not have this record.
 pub fn port_in_area(area: &Level, port: InternId) -> Option<RigidState> {
     let port = area.universe().port(port)?;
-    door_in(area, port.record.door.as_deref())
+    place_of(area, Some(&port.record.way_in()))
 }
 
 /// Where somebody in `inside` sees the dock port `port` of the ship around them, which has the
@@ -178,16 +224,20 @@ pub fn port_inside(inside: &Level, vehicle: &VehicleDef, port: &DockPort) -> Opt
     if module.is_some_and(|module| !module.eq_ignore_ascii_case(inside.name())) {
         return None;
     }
-    let own = door.and_then(AreaDoor::place);
-    own.or_else(|| door_in(inside, door.and_then(|door| door.tag.as_deref())))
+    place_of(inside, door)
 }
 
 /// The way between `ends`. `held` is the craft that the other one holds. The rooms of two ships
-/// meet at their ports, and an area is at another place.
+/// meet at their ports. An area is at another place, and its floor is as high in the opening as
+/// that of the ship.
 pub(crate) fn way_between(held: SimId, ends: [End; 2]) -> Option<Portal> {
     // The narrower of the two doors is the one that everybody has to fit through.
-    let least = |axis: usize| fmin(ends[0].port.half[axis], ends[1].port.half[axis]) / UNIT;
-    let [[a_min, a_max], [b_min, b_max]] = ends.map(|end| end.way_out(least(1), least(2)));
+    let least = |axis: usize| fmin(ends[0].port.half[axis], ends[1].port.half[axis]);
+    let is_area = ends.iter().any(|end| end.is_area);
+    let room = ends.iter().find(|end| !end.is_area);
+    let middle = room.map_or(least(2), |room| room.port.half[2]);
+    let half = [1, 2].map(|axis| least(axis) / UNIT);
+    let [[a_min, a_max], [b_min, b_max]] = ends.map(|end| end.way_out(half, middle));
     let mut portal = Portal::new(PortalSpec {
         id: DOORWAY | held.0,
         cell_a: ends[0].cell,
@@ -196,20 +246,55 @@ pub(crate) fn way_between(held: SimId, ends: [End; 2]) -> Option<Portal> {
         a_to_b_max_units: a_max,
         b_to_a_min_units: b_min,
         b_to_a_max_units: b_max,
-        band_half_depth_units: match ends.iter().any(|end| end.is_area) {
-            true => 0.0,
-            false => BAND_M / UNIT,
-        },
+        band_half_depth_units: BAND_M / UNIT,
         open: true,
     });
+    if is_area {
+        portal.joint = Joint::Opening;
+    }
     let [a, b] = ends;
-    portal.rest = [way_in(a.cell, &a.port.at)?, way_in(b.cell, &b.port.at)?];
+    portal.rest = [
+        way_in(a.cell, &a.opening(middle)?)?,
+        way_in(b.cell, &b.opening(middle)?)?,
+    ];
     Some(portal)
+}
+
+/// The way through the port `own` of the craft `craft`, which has no inside and is in the cell
+/// `home`, to `other` ([`CraftAtPort::hatch`]).
+pub(crate) fn hatch(craft: SimId, (home, own): (CellId, &DockPort), other: End) -> Option<Portal> {
+    let own = End {
+        cell: home,
+        port: *own,
+        is_area: false,
+    };
+    let mut hatch = way_between(craft, [own, other])?;
+    // The craft moves through its cell, so the frames of the two cells do not say the way.
+    hatch.joint = Joint::Opening;
+    Some(hatch)
 }
 
 /// Whether `portal` leads through a port into an area or out of one.
 pub(crate) fn is_gate(portal: &Portal) -> bool {
-    is_doorway(portal) && !portal.is_seamless()
+    is_doorway(portal) && portal.joint == Joint::Opening
+}
+
+/// The way of a character who goes through an opening along `way` into the cell with the world
+/// `there`. `at` is where the character is before, in metres. When something low is in the way
+/// there, they come out a little higher. There is no way when a wall or a closed door is in the
+/// way. The client of a player asks this too, so it expects the same as the host.
+pub fn way_with_room(there: &mut SimWorld, way: RigidXform, at: Vec3) -> Option<RigidXform> {
+    way_to_room(&mut there.world, way, at)
+}
+
+fn way_to_room(there: &mut World, way: RigidXform, at: Vec3) -> Option<RigidXform> {
+    let [x, y, z] = way.apply_metres(at);
+    let mut fits = |lift: &i64| {
+        let higher = *lift as f32 / 1000.0;
+        craft_seats::fits(there, [x, y, z + higher])
+    };
+    let lift = LIFTS_MM.into_iter().find(|lift| fits(lift))?;
+    way.then(RigidXform::by_mm([0, 0, lift]))
 }
 
 impl Universe {
@@ -253,7 +338,7 @@ impl Universe {
                 record: own.id,
                 site: site.id,
                 area: site.area.clone(),
-                door: own.record.door.clone(),
+                door: own.record.way_in(),
                 is_shut: !self.story_opens(site),
             })
         })
@@ -267,20 +352,15 @@ impl Universe {
             return None;
         }
         let area = self.area_of(&gate.area)?;
-        let place = self.door_of_area(area, gate.door.as_deref())?;
+        let place = self.door_of(area, Some(&gate.door))?;
         Some(End::in_area(area, place, &gate.of_station))
     }
 
-    /// Where people come into the area `area` at `door`, which belongs to the record of a ship,
-    /// or else where the area begins. The place is on the floor and looks out of the area.
-    pub(crate) fn door_of_ship(&self, area: CellId, door: Option<&AreaDoor>) -> Option<RigidState> {
-        let own = door.and_then(AreaDoor::place);
-        own.or_else(|| self.door_of_area(area, door.and_then(|door| door.tag.as_deref())))
-    }
-
-    /// The same at the door or the waypoint with the tag `tag`.
-    fn door_of_area(&self, area: CellId, tag: Option<&str>) -> Option<RigidState> {
-        door_in(self.cell(area)?.sim().level(), tag)
+    /// Where people come into the area `area` at `door`, which belongs to the record of a ship or
+    /// of a port, or else where the area begins. The place is on the floor and looks out of the
+    /// area.
+    pub(crate) fn door_of(&self, area: CellId, door: Option<&AreaDoor>) -> Option<RigidState> {
+        place_of(self.cell(area)?.sim().level(), door)
     }
 
     /// The end of the way through `port` in the cell `inside` of `craft`, which is in the cell
@@ -307,13 +387,20 @@ impl Universe {
             Some(module) => self.area_of(module)?,
             None => inside,
         };
-        let place = self.door_of_ship(deck, door)?;
+        let place = self.door_of(deck, door)?;
         Some(End::in_area(deck, place, port))
     }
 
     /// The area into which people come who leave the ship `ship` through the port that it is at.
     pub(crate) fn area_at_port(&self, ship: SimId) -> Option<CellId> {
         self.space.at_ports.get(&ship)?.behind
+    }
+
+    /// Where the port of `craft` is in the area behind it, in metres of the area.
+    pub(crate) fn port_behind(&self, craft: SimId) -> Option<Vec3> {
+        let at = self.space.at_ports.get(&craft)?;
+        let area = self.cell(at.behind?)?.sim().level();
+        Some(port_in_area(area, at.port)?.pos.metres_f32())
     }
 
     /// The ships at a port that leads into an area with a player.
@@ -345,23 +432,29 @@ impl Universe {
     /// The crafts without an inside at the ports of stations that lead into an area, for the
     /// players in each cell. In the area these are the crafts with a free seat that somebody can
     /// get into there. In the rooms of the station they are the crafts that nobody gets into from
-    /// the rooms. Every list goes by rising number. A game without such a craft has no list.
+    /// the rooms. In the cell of the craft they are the crafts with a player, who looks through the
+    /// port into an area or into the rooms of another ship. Every list goes by rising number. A game
+    /// without such a craft has no list.
     pub fn crafts_at_ports(&mut self) -> BTreeMap<CellId, Vec<CraftAtPort>> {
         let mut all: BTreeMap<CellId, Vec<CraftAtPort>> = BTreeMap::new();
-        if self.space.at_ports.is_empty() {
+        let insides = self.insides();
+        if self.space.at_ports.is_empty() && insides.is_empty() {
             return all;
         }
-        let insides = self.insides();
+        for (home, craft) in self.hatches() {
+            all.entry(home).or_default().push(craft);
+        }
         let decks = self.decks();
         for (craft, at) in self.space.at_ports.clone() {
             if insides.contains_key(&craft) {
                 continue;
             }
             for (deck, _) in decks.iter().filter(|(_, ship)| **ship == at.station) {
-                let entry = None;
-                all.entry(*deck)
-                    .or_default()
-                    .push(CraftAtPort { craft, entry });
+                all.entry(*deck).or_default().push(CraftAtPort {
+                    craft,
+                    entry: None,
+                    hatch: None,
+                });
             }
             let entry = at.behind.and_then(|area| {
                 let state = self.craft(craft)?;
@@ -373,11 +466,15 @@ impl Universe {
                 Some((area, PortEntry { class, port, seat }))
             });
             if let Some((area, entry)) = entry {
-                let entry = Some(entry);
-                all.entry(area)
-                    .or_default()
-                    .push(CraftAtPort { craft, entry });
+                all.entry(area).or_default().push(CraftAtPort {
+                    craft,
+                    entry: Some(entry),
+                    hatch: None,
+                });
             }
+        }
+        for list in all.values_mut() {
+            list.sort_by_key(|at| at.craft);
         }
         all
     }
@@ -422,41 +519,26 @@ impl Universe {
         (self.portals().iter()).any(|portal| portal.spec.id == id && is_gate(portal))
     }
 
-    /// Lets somebody go through a port into the area behind it or back, together with all who are
-    /// attached to them. The result is who went. Nobody does when there is no
-    /// room on the other side.
+    /// Lets somebody or a shot go through a port into the area behind it or back, together with
+    /// all who are attached to them. They come out where they went in, as the opening says. The
+    /// result is who went. A character does not go when there is no room on the other side.
     pub(crate) fn go_through_gate(&mut self, over: &CrossingEntry) -> Vec<SimId> {
         let (from, to) = (over.source_cell, over.target_cell);
         let portal = (self.portals().iter()).find(|portal| portal.spec.id == over.portal_id);
-        let Some(portal) = portal else {
+        let Some(mut way) = portal.and_then(|portal| portal.own_way(from)) else {
             return Vec::new();
         };
-        let [a, b] = portal.rest;
-        let (way, low) = match to == portal.spec.cell_b {
-            true => (b, portal.spec.b_to_a_min_units[2]),
-            false => (a, portal.spec.a_to_b_min_units[2]),
-        };
-        // The box reaches down to the floor of a room, and below that of an area.
-        let is_area = (self.cell(to)).is_some_and(|cell| cell.sim().level().module().is_some());
-        let floor = match is_area {
-            true => 0.0,
-            false => low * UNIT,
-        };
-        let places: Vec<Vec3> = (BEHIND_M.iter())
-            .map(|&[back, side]| way.apply_metres([-back, side, floor]))
-            .map(craft_seats::origin_over)
-            .collect();
-        let place = (self.cell_mut(to))
-            .and_then(|cell| craft_seats::room_at(cell.peek(), over.sim_id, &places));
-        let Some(place) = place else {
-            return Vec::new();
-        };
-        let went = self.rehome_with_riders(over.sim_id, from, to);
-        if !went.is_empty()
-            && let Some(cell) = self.cell_mut(to)
-        {
-            craft_seats::put_beside(&mut cell.sim_mut().world, over.sim_id, place);
+        let state = self
+            .cell_mut(from)
+            .and_then(|cell| cell.entity(over.sim_id));
+        if let Some(character) = state.filter(|state| state.player.is_some()) {
+            let there = self.cell_mut(to).map(CellWorld::peek);
+            let with_room = there.and_then(|there| way_to_room(there, way, character.position));
+            let Some(higher) = with_room else {
+                return Vec::new();
+            };
+            way = higher;
         }
-        went
+        self.go_with_riders(over.sim_id, (from, to), Some(way))
     }
 }

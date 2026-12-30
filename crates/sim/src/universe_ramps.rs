@@ -20,13 +20,20 @@ use vehicle_api::Ramp;
 
 use crate::universe::Universe;
 use crate::universe_docks::{BAND_M, BOX_M, way_in};
-use crate::universe_ports::{BACK_M, HIGH_M, is_gate};
+use crate::universe_ports::is_gate;
 use crate::world::craft_docks::ramps_down;
 use crate::world::craft_seats;
 
 /// The bit that the number of every ramp has. The highest bit tells which of the ship's
 /// two ramps it is, and the lower ones are the number of the ship.
 const RAMP: u32 = 1 << 30;
+
+/// How far behind the door of a ramp in an area of the game the way out begins and ends, in
+/// metres. Whoever comes in is in front of it, so nobody goes back in the next tick.
+const BACK_M: [f32; 2] = [0.1, 1.6];
+
+/// How far this way out reaches below and above the floor of the area, in metres.
+const HIGH_M: [f32; 2] = [0.5, 2.5];
 
 /// How far the ground at the foot of a ramp can be lower and higher than where the ship
 /// expects it, in metres.
@@ -45,11 +52,25 @@ pub(crate) const fn is_ramp(portal: u32) -> bool {
 }
 
 /// Whether what comes to `portal` can go through it: a character, a craft or a shot. A
-/// craft does not fit on a ramp. A shot flies up a ramp that is a part of the inside. Only
-/// characters go through the port of a station into an area.
+/// craft does not fit on a ramp, nor through the port of a station into an area. A shot flies
+/// through that port, and up a ramp that is a part of the inside.
 pub(crate) fn lets_over(portal: &Portal, is_character: bool, is_craft: bool) -> bool {
     let is_way = is_ramp(portal.spec.id) || is_gate(portal);
     !is_way || is_character || portal.is_seamless() && !is_craft
+}
+
+/// Half the width and half the height of the doorways of a ramp, in units.
+pub(crate) fn half_of(ramp: &PortalSpec) -> [f32; 2] {
+    let [_, side, up] = ramp.b_to_a_max_units;
+    [side, up - UNEVEN_M[1] / collision::UNIT]
+}
+
+/// The way over the ramp `portal`, which leads from the frame of `from` to that of the cell on the
+/// other side. The door inside of the ship and the foot of the ramp look the same way. The door
+/// can be at another place than the foot.
+pub(crate) fn ramp_way(portal: &Portal, from: CellId) -> Option<RigidXform> {
+    let there = portal.other_side(from)?;
+    portal.axes(from)?.inverse().then(portal.axes(there)?)
 }
 
 const fn number(ship: SimId, nth: usize) -> u32 {
@@ -102,7 +123,7 @@ impl Universe {
         let mut ramps = vehicle.hardpoints.iter().filter(|h| h.is_ramp());
         let door = vehicle.door_inside(&ramps.nth(nth)?.name);
         // The place is on the floor, and the middle of the doorway is above it.
-        let door = self.door_of_ship(inside, door)?;
+        let door = self.door_of(inside, door)?;
         let middle = door.point([0.0, 0.0, ramp.half[2]]);
         Some(Seen {
             ramp: Ramp {

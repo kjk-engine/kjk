@@ -41,7 +41,7 @@ use sim::{
 use vehicle_api::{Inside, VehicleCatalog};
 
 use crate::doorway_walls::WallsBehind;
-use crate::exterior_sun::{Rooms, SunShines, SunlitRooms};
+use crate::exterior_sun::{Rooms, RoomsOfScene, SunShines, SunlitRooms};
 use crate::lifecycle_view::SceneCamera;
 use crate::net_join::Joined;
 use crate::scene::{ControlledAt, RenderOrigin, game_to_bevy, to_bevy_exact, to_game_world};
@@ -50,7 +50,7 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_view;
 use crate::vehicle_shots::{self, DrawnShot, DrawnShots, OwnShots};
 use crate::vehicle_use::{self, DrawnCraft, DrawnCrafts};
-use crate::viewer::LoadedScene;
+use crate::viewer::{LoadedScene, Placed};
 
 /// The light of the lamps in a room.
 const LAMPS: [f32; 3] = [0.62, 0.62, 0.66];
@@ -75,10 +75,14 @@ pub fn scene(name: &str, level: &Level, ship: InternId, at: Option<&InGalaxy>) -
         room.is_static = false;
         room.ir = ship_rooms::shutters(inside);
         scene.models.push(room.clone());
-        let (rooms, pictures) = ship_rooms::model(&light_name(ship), inside);
-        room.ir = rooms;
-        scene.models.push(room);
+        let docks = vehicle.into_iter().flat_map(|vehicle| vehicle.docks());
+        let ports: Vec<Affine3A> = docks.map(|port| ship_rooms::of_port(&port.at)).collect();
+        let (models, pictures) = ship_rooms::split_at_ports(&light_name(ship), inside, &ports);
+        for ir in models.into_iter().filter(|ir| !ir.meshes.is_empty()) {
+            scene.models.push(Placed { ir, ..room.clone() });
+        }
         scene.textures.extend(pictures);
+        scene.builds.insert(Arc::new(RoomsOfScene(inside.clone())));
     }
     scene.ambient = LAMPS;
     scene.windowed = true;

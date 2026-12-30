@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use record_types::{FieldError, join};
+use sim_core::math::{fmax, fmin};
 use sim_core::{CraftPos, GravityField, InternId};
 use sim_world::craft::RigidState;
 
@@ -43,6 +44,11 @@ const THROUGH_M: f32 = 0.5;
 const FRAME_M: f32 = 0.1;
 /// How far this frame stands out from the wall and into the doorway, in metres.
 const FRAME_OUT_M: [f32; 2] = [0.03, 0.01];
+
+/// How thick the walls of a cabin are ([`VehicleDef::cabin`]), in metres.
+const CABIN_WALL_M: f32 = 0.1;
+/// The colour of the lamp in a cabin, and how bright it is.
+const CABIN_LAMP: ([f32; 3], f32) = ([1.0, 0.95, 0.86], 0.8);
 
 /// A place is on the floor when it is at most so far over or under it, in metres.
 const NEAR_FLOOR_M: f32 = 0.1;
@@ -311,6 +317,73 @@ fn places_of(hardpoint: &HardpointDef) -> Vec<(&'static str, [f32; 3])> {
 }
 
 impl VehicleDef {
+    /// What somebody in a seat sees around them while they look out of the first dock port of a
+    /// vehicle without rooms, such as an escape pod. It is one room as large as the first box of the
+    /// hull, with a lamp and with a hole at the port. It is only drawn, and nobody can stand in it.
+    /// There is none when the port is not in a wall of this box.
+    pub fn cabin(&self) -> Option<Inside> {
+        let hull = self.record.hull.first()?;
+        let port = self.docks().next()?;
+        if hull.turn_deg != [0.0; 3] {
+            return None;
+        }
+        let corner = |side: f32| -> [f32; 3] {
+            let inner = hull.half.map(|half| side * (half - CABIN_WALL_M));
+            std::array::from_fn(|axis| hull.at[axis] + inner[axis])
+        };
+        let room = RoomRecord {
+            from: corner(-1.0),
+            to: corner(1.0),
+            wall_m: CABIN_WALL_M,
+            walls: None,
+            floor: None,
+            ceiling: None,
+        };
+        let [_, side, up] = port.half;
+        let ends = [[-CABIN_WALL_M, -side, -up], [0.0, side, up]];
+        let [rear, front] = ends.map(|end| port.at.point(end).map(|part| part as f32));
+        let mut hole = BoxRecord {
+            from: std::array::from_fn(|axis| fmin(rear[axis], front[axis])),
+            to: std::array::from_fn(|axis| fmax(rear[axis], front[axis])),
+        };
+        // A port can be as large as the vehicle. The hole then leaves room for its frame.
+        let through = thinnest(hole.from, hole.to);
+        for axis in (0..3).filter(|axis| *axis != through) {
+            hole.from[axis] = fmax(hole.from[axis], room.from[axis] + FRAME_M);
+            hole.to[axis] = fmin(hole.to[axis], room.to[axis] - FRAME_M);
+        }
+        ordered("", hole.from, hole.to).ok()?;
+        let mut walls = room.shell();
+        let whole = walls.len();
+        cut(&mut walls, &hole);
+        if walls.len() == whole {
+            return None;
+        }
+        let [x, y, _] = hull.at;
+        let (color, light) = CABIN_LAMP;
+        let lamp = PlacedShape {
+            kind: ShapeKind::Box,
+            at: [x, y, room.to[2] - 0.02],
+            half: [0.3, 0.05, 0.02],
+            along: ShapeAxis::X,
+            pitch_deg: 0.0,
+            facing_deg: 0.0,
+            color,
+            glows: true,
+        };
+        Some(Inside {
+            walls,
+            air: vec![room.inner(), hole.clone()],
+            frames: frame(&hole),
+            furniture: vec![Piece {
+                solids: Vec::new(),
+                shapes: vec![lamp],
+                light,
+            }],
+            ..Inside::default()
+        })
+    }
+
     /// The exits, the doorways and the places for repairs that are not on the floor of the rooms
     /// inside of the vehicle. There are none when the record describes no rooms. An area of the
     /// game has floors of its own.

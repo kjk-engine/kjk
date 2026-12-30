@@ -46,6 +46,9 @@ pub const WRECK: &str = "wreck:";
 /// `--stage ship:<ship>` shows a ship from outside (`Stage::ship`).
 pub const SHIP: &str = "ship:";
 
+/// `--stage hatch:<pod>` has a pod in front of a port of a station (`Stage::hatch`).
+pub const HATCH: &str = "hatch:";
+
 /// `--stage fleet:<body>` shows 64 ships and a station in front of a body (`Stage::fleet`).
 pub const FLEET: &str = "fleet:";
 
@@ -81,6 +84,10 @@ impl<'a> View<'a> {
         })
     }
 }
+
+/// An area of a game in a world with flights, such as `in-space:liv_m99aa`. A player who joins a
+/// server and is in such an area loads it by this name.
+pub const IN_SPACE: &str = "in-space:";
 
 /// A small module of KOTOR 2, for a stage with the ships of that game.
 const TSL_MODULE: &str = "001ebo";
@@ -158,7 +165,9 @@ pub fn is_area(name: &str) -> bool {
         crate::space_arena::NAME,
         crate::arena::SANDBOX,
     ];
-    let of_others = ["ja:", "arena:", "arena@", ROOMS, SKY, WRECK, SHIP, FLEET];
+    let of_others = [
+        "ja:", "arena:", "arena@", ROOMS, SKY, WRECK, SHIP, HATCH, FLEET,
+    ];
     !built.contains(&name)
         && !server_port::is_port(name)
         && !of_others.iter().any(|start| name.starts_with(start))
@@ -313,9 +322,15 @@ impl Stage {
         bake: Option<&std::path::Path>,
         combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
+        let in_space = module.strip_prefix(IN_SPACE);
+        let module = in_space.unwrap_or(module);
         let installer = crate::launch_times::timed("kotor stage/installer", || {
             let game = crate::installs::game_of_module_for(discovery, module, profile);
             Installer::open_with_profile(discovery, game, anims, true, profile).map(|installer| {
+                let installer = match in_space {
+                    Some(_) => installer.in_space(),
+                    None => installer,
+                };
                 installer
                     .with_bake_folder(bake.map(std::path::Path::to_path_buf))
                     .with_combat_modes(combat_modes.clone())
@@ -664,6 +679,25 @@ impl Stage {
         Err(why)
     }
 
+    /// The space stage with a pod in front of a port of the waystation, to look out of the pod. `pod`
+    /// is as in [`Self::rooms`]. The pod floats beside the pad in the place of the courier. A pilot
+    /// who presses the key for docking is at the port in the next moment.
+    fn hatch(
+        discovery: &Discovery,
+        pod: &str,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        let stage = Self::space(discovery, anims, seats, profile, combat_modes)?;
+        let crafts = crate::space_arena::before_port(stage.level.vehicles(), &ship_id(pod))?;
+        Ok(Stage {
+            level: (stage.level.clone()).with_crafts(crafts),
+            ..stage
+        })
+    }
+
     /// The pad of the space stage near a body of a star system, to look at that body. `view` is the
     /// id of the record of the body or the last part of it, such as `grand_ammar`. The number
     /// behind an `@` is the distance from the middle of the body in its radii, which is 4 without
@@ -747,7 +781,8 @@ impl Stage {
         use crate::server_ports;
         let installer = Arc::new(
             Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
-                .with_combat_modes(combat_modes.clone()),
+                .with_combat_modes(combat_modes.clone())
+                .in_space(),
         );
         let level = server_ports::level(&installer, name)?;
         Ok(Self::in_port(level, 0, installer, seats))
@@ -987,6 +1022,9 @@ impl Stage {
             }
             _ if let Some(ship) = name.strip_prefix(SHIP) => {
                 Stage::ship(discovery, ship, anims, seats, profile, combat_modes)
+            }
+            _ if let Some(pod) = name.strip_prefix(HATCH) => {
+                Stage::hatch(discovery, pod, anims, seats, profile, combat_modes)
             }
             _ if let Some(view) = name.strip_prefix(FLEET) => {
                 Stage::fleet(discovery, view, anims, seats, profile, combat_modes)

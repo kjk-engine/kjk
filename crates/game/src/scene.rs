@@ -325,6 +325,13 @@ impl Culling {
         }
     }
 
+    /// Which of `rooms` somebody at `at` (game space) may see, one flag per
+    /// room. The doorways ask it for the place right behind an opening.
+    pub fn seen_from(&self, rooms: &[RoomView], at: Vec3, fog_far: f32) -> Vec<bool> {
+        let here = self.eye_rooms(rooms, at);
+        self.pick(rooms, here.as_deref(), at, fog_far)
+    }
+
     /// Which of `rooms` show to an eye at `eye` (game space), one flag per
     /// room, before the occlusion queries. `here` holds the rooms whose
     /// lists decide what shows (`shown_from`). The fog ends `fog_far`
@@ -2638,7 +2645,7 @@ pub fn cull_rooms(
 
 /// How far from the eye, in metres, the fog of `scene` hides everything.
 /// In an area without fog it is infinite.
-fn fog_far(scene: &LoadedScene) -> f32 {
+pub fn fog_far(scene: &LoadedScene) -> f32 {
     scene.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
 }
 
