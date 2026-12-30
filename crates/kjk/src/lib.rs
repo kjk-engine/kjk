@@ -141,6 +141,8 @@ mod gui_monkey;
 #[cfg(feature = "probes")]
 mod gui_verbs;
 #[cfg(feature = "probes")]
+mod mod_check_probes;
+#[cfg(feature = "probes")]
 mod mod_event_probes;
 #[cfg(feature = "probes")]
 mod net_host_space_probes;

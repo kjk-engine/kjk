@@ -1617,6 +1617,12 @@ impl VehicleCatalog {
         self.vehicles.values()
     }
 
+    /// Every vehicle, and then every mount in the form that vehicles have. All of them have seats.
+    pub fn with_seats(&self) -> impl Iterator<Item = &VehicleDef> {
+        let mounts = self.mounts.values().map(|mount| &mount.seats);
+        self.vehicles.values().chain(mounts)
+    }
+
     /// The seats and the dock ports that only members of a faction can use, whose faction or
     /// rank does not exist. `has_rank` says whether a faction has a rank with this name. Without
     /// a name it says whether the faction exists.
@@ -1625,7 +1631,7 @@ impl VehicleCatalog {
         has_rank: impl Fn(&str, Option<&str>) -> bool,
     ) -> Vec<CatalogError> {
         let mut errors = Vec::new();
-        for vehicle in self.vehicles.values() {
+        for vehicle in self.with_seats() {
             let seats =
                 (vehicle.seats.iter()).map(|seat| (join("seats", &seat.name), seat.access()));
             let ports = (vehicle.hardpoints.iter())
@@ -1653,24 +1659,33 @@ impl VehicleCatalog {
         errors
     }
 
-    /// The seats whose pose is an animation of a mod that does not exist. `has` says whether there
-    /// is an animation with this id. The name of an animation of the game has no colon.
-    pub fn unknown_poses(&self, has: impl Fn(&str) -> bool) -> Vec<CatalogError> {
-        let seats = self.vehicles.values().flat_map(|vehicle| {
-            let poses =
-                (vehicle.seats.iter()).filter_map(|seat| Some((seat, seat.record.pose.as_ref()?)));
-            poses.map(move |(seat, pose)| (vehicle, seat, pose))
-        });
-        let unknown = seats.filter(|(_, _, pose)| pose.contains(':') && !has(pose));
-        unknown
-            .map(|(vehicle, seat, pose)| CatalogError {
-                record: vehicle.name.clone(),
-                field: FieldError::new(
-                    join(&join("seats", &seat.name), "pose"),
-                    format!("there is no animation record `{pose}`"),
-                ),
-            })
-            .collect()
+    /// The seats with an animation of a mod that does not exist, as their pose or for getting in or
+    /// out. `has` says whether there is an animation with this id. The name of an animation of the
+    /// game has no colon.
+    pub fn unknown_animations(&self, has: impl Fn(&str) -> bool) -> Vec<CatalogError> {
+        let mut errors = Vec::new();
+        for vehicle in self.with_seats() {
+            for seat in &vehicle.seats {
+                let SeatRecord {
+                    pose, enter, leave, ..
+                } = &seat.record;
+                for (field, name) in [("pose", pose), ("enter", enter), ("leave", leave)] {
+                    let Some(name) = name.as_ref().filter(|name| name.contains(':')) else {
+                        continue;
+                    };
+                    if !has(name) {
+                        errors.push(CatalogError {
+                            record: vehicle.name.clone(),
+                            field: FieldError::new(
+                                join(&join("seats", &seat.name), field),
+                                format!("there is no animation record `{name}`"),
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        errors
     }
 
     /// A new `vehicle` that stands still at `body`, with nobody in it and the

@@ -58,6 +58,47 @@ rank = "gaurd"
 faction = "city:faction/wacht"
 "#;
 
+/// A creature of the watch that two characters ride.
+const DEWBACK: &str = r#"
+schema = 1
+
+[[records]]
+record = "city:mount/dewback"
+[records.fields]
+name = "Dewback"
+creatures = ["city_dewback"]
+size_m = [4.0, 2.0, 2.6]
+turn_deg_s = 60.0
+accel_m_s2 = 3.0
+brake_m_s2 = 6.0
+rest_s = 10.0
+[records.fields.gaits.walk]
+speed_m_s = 2.0
+[records.fields.seats.rider]
+kind = "pilot"
+at = [0.2, 0.0, 2.2]
+channels = ["flight"]
+faction = "city:faction/watch"
+rank = "guard"
+[records.fields.seats.passenger]
+order = 1
+kind = "passenger"
+at = [-0.7, 0.0, 2.2]
+faction = "city:faction/watch"
+"#;
+
+/// The same creature with a rank and a faction that do not exist.
+const DEWBACK_MISSPELT: &str = r#"
+schema = 1
+
+[[records]]
+record = "city:mount/dewback"
+[records.fields.seats.rider]
+rank = "gaurd"
+[records.fields.seats.passenger]
+faction = "city:faction/wacht"
+"#;
+
 const WATCH: InternId = InternId::of("city:faction/watch");
 const DOCKS: InternId = InternId::of("faction-ledger:faction/dock_guild");
 /// The files of the sample Faction Ledger with its guilds and its speeder.
@@ -219,44 +260,69 @@ fn misspelt() -> Result<String, String> {
         Ok::<_, String>(fields.collect::<Vec<_>>())
     };
     let mut notes = Notes::default();
-    notes.same("right names", unknown(&[CITY])?, Vec::new());
-    let found = unknown(&[CITY, MISSPELT])?;
+    notes.same("right names", unknown(&[CITY, DEWBACK])?, Vec::new());
     let says = [
         "there is no faction record `city:faction/wacht`",
         "the faction `city:faction/watch` has no rank `gaurd`",
     ];
-    let all = found.len() == 2
-        && says
-            .iter()
-            .all(|says| found.iter().any(|own| own.contains(says)));
-    notes.same(&format!("the problems {found:?}"), all, true);
-    notes.end("A wrong faction and a wrong rank are named")
+    for (what, files) in [
+        ("a station", [CITY, DEWBACK, MISSPELT]),
+        ("a mount", [CITY, DEWBACK, DEWBACK_MISSPELT]),
+    ] {
+        let found = unknown(&files)?;
+        let all = found.len() == 2
+            && says
+                .iter()
+                .all(|says| found.iter().any(|own| own.contains(says)));
+        notes.same(&format!("the problems {found:?} of {what}"), all, true);
+    }
+    notes.end("A wrong faction and a wrong rank are named, also in the seats of a mount")
 }
 
-/// A seat can name an animation of a mod. One that does not exist is a fault, and the name of an
-/// animation of the game is none.
-fn poses() -> Result<String, String> {
+/// A seat can name animations of a mod, as its pose and for getting in and out. One that does not
+/// exist is a fault, and the name of an animation of the game is none.
+fn animations() -> Result<String, String> {
     const SEATS: &str = r#"
 schema = 1
 [[records]]
 record = "kjk.vehicles:vehicle/speeder_bike"
 [records.fields.seats.pilot]
 pose = "city:anim/ride"
+enter = "city:anim/mont"
+leave = "city:anim/ride"
 [records.fields.seats.passenger]
 pose = "city:anim/rid"
+enter = "sit"
+[[records]]
+record = "city:mount/dewback"
+[records.fields.seats.rider]
+pose = "city:anim/ride"
+leave = "city:anim/dismont"
 "#;
-    let vehicles = checked(&with(vehicle_builtin::records()?, &[SEATS])?)?;
-    let errors = vehicles.unknown_poses(|name| name == "city:anim/ride");
+    let vehicles = checked(&with(vehicle_builtin::records()?, &[CITY, DEWBACK, SEATS])?)?;
+    let errors = vehicles.unknown_animations(|name| name == "city:anim/ride");
+    let missing = |record: &str, field: &str, name: &str| {
+        format!("{record}: field `{field}`: there is no animation record `{name}`")
+    };
+    let mut found: Vec<String> = (errors.iter())
+        .map(|error| format!("{}: {}", error.record, error.field))
+        .collect();
+    found.sort();
     let mut notes = Notes::default();
     notes.same(
         "the problems",
-        errors.iter().map(|error| error.field.to_string()).collect(),
+        found,
         vec![
-            "field `seats.passenger.pose`: there is no animation record `city:anim/rid`"
-                .to_string(),
+            missing(
+                "city:mount/dewback",
+                "seats.rider.leave",
+                "city:anim/dismont",
+            ),
+            missing(BIKE, "seats.passenger.pose", "city:anim/rid"),
+            missing(BIKE, "seats.pilot.enter", "city:anim/mont"),
         ],
     );
-    notes.end("The seat with a wrong animation is named")
+    notes.end("Each seat with a wrong animation is named, also that of a mount")
 }
 
 /// Every row of the table of factions of both games (`repute.2da`) has a record, so a mod can name
@@ -277,6 +343,6 @@ pub fn probes() -> Checks {
         ("the speeder of the Dock Guild", speeder()),
         ("a dock port for members", ports()),
         ("names of factions and ranks", misspelt()),
-        ("poses of mods in seats", poses()),
+        ("animations of mods in seats", animations()),
     ]
 }

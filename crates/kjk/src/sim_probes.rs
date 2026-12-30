@@ -493,6 +493,7 @@ const GROUPS: &[Group] = &[
     ("sith bleed", crate::sith_bleed_probes::probes),
     ("space stage", crate::net_host_space_probes::probes),
     ("areas of a server", crate::server_areas_probes::probes),
+    ("mod check", crate::mod_check_probes::probes),
     ("mod events", crate::mod_event_probes::events),
     ("mod campaigns", crate::mod_event_probes::campaigns),
     ("mod factions", crate::mod_event_probes::factions),
