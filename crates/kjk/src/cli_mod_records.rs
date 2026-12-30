@@ -198,7 +198,7 @@ pub(crate) fn check(
         faction_builtin::catalog(&records).map_err(|problems| list_problems(&problems))?;
     let animations = record::animations(&records).map_err(|problems| list_problems(&problems))?;
     let mut unknown = vehicles.unknown_factions(|faction, rank| factions.has(faction, rank));
-    unknown.extend(vehicles.unknown_poses(|name| animations.get(name).is_some()));
+    unknown.extend(vehicles.unknown_animations(|name| animations.get(name).is_some()));
     if !unknown.is_empty() {
         let problems = (unknown.into_iter()).map(|error| RecordProblem::new(&records, error));
         return Err(list_problems(&problems.collect::<Vec<_>>()));
@@ -274,18 +274,18 @@ fn loose_channels(mods: &[record::SolvedMod], vehicles: &VehicleCatalog) -> Vec<
         })
     };
     let has = |channel: &str| {
-        let mut seats = vehicles.vehicles().flat_map(|vehicle| &vehicle.seats);
+        let mut seats = vehicles.with_seats().flat_map(|vehicle| &vehicle.seats);
         seats.any(|seat| seat.controls(channel))
     };
     let mut loose: Vec<String> = keys()
         .filter(|(_, _, channel)| !has(channel))
         .map(|(id, input, channel)| {
             format!(
-                "{id}: no vehicle has a seat with the channel `{channel}`, so the key `[inputs.{input}]` never does anything"
+                "{id}: no vehicle and no mount has a seat with the channel `{channel}`, so the key `[inputs.{input}]` never does anything"
             )
         })
         .collect();
-    for vehicle in vehicles.vehicles() {
+    for vehicle in vehicles.with_seats() {
         for seat in &vehicle.seats {
             for channel in seat.channels() {
                 let owner = channel.split_once(':').map(|(owner, _)| owner);

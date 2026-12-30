@@ -58,11 +58,53 @@ rank = "gaurd"
 faction = "city:faction/wacht"
 "#;
 
+/// A creature of the watch that two characters ride.
+const DEWBACK: &str = r#"
+schema = 1
+
+[[records]]
+record = "city:mount/dewback"
+[records.fields]
+name = "Dewback"
+creatures = ["city_dewback"]
+size_m = [4.0, 2.0, 2.6]
+turn_deg_s = 60.0
+accel_m_s2 = 3.0
+brake_m_s2 = 6.0
+rest_s = 10.0
+[records.fields.gaits.walk]
+speed_m_s = 2.0
+[records.fields.seats.rider]
+kind = "pilot"
+at = [0.2, 0.0, 2.2]
+channels = ["flight"]
+faction = "city:faction/watch"
+rank = "guard"
+[records.fields.seats.passenger]
+order = 1
+kind = "passenger"
+at = [-0.7, 0.0, 2.2]
+faction = "city:faction/watch"
+"#;
+
+/// The same creature with a rank and a faction that do not exist.
+const DEWBACK_MISSPELT: &str = r#"
+schema = 1
+
+[[records]]
+record = "city:mount/dewback"
+[records.fields.seats.rider]
+rank = "gaurd"
+[records.fields.seats.passenger]
+faction = "city:faction/wacht"
+"#;
+
 const WATCH: InternId = InternId::of("city:faction/watch");
 const DOCKS: InternId = InternId::of("faction-ledger:faction/dock_guild");
 /// The files of the sample Faction Ledger with its guilds and its speeder.
 const GUILDS: &str = include_str!("../../../samples/mods/faction-ledger/records/guilds.rec.toml");
 const SPEEDER: &str = include_str!("../../../samples/mods/faction-ledger/records/speeder.rec.toml");
+const SPEEDER_ID: &str = "faction-ledger:vehicle/dock_speeder";
 const RECRUIT: i16 = 0;
 const GUARD: i16 = 1;
 
@@ -141,24 +183,31 @@ fn seats() -> Result<String, String> {
 }
 
 /// The speeder of the sample Faction Ledger. Its passenger is any member of the Dock Guild, and its
-/// pilot has the second rank.
+/// pilot has the second rank. Both sit in animations that come with kjk.
 fn speeder() -> Result<String, String> {
     const ID: &str = "faction-ledger";
     let factions = with_mod(faction_builtin::records()?, ID, &[GUILDS])?;
     let factions = faction_builtin::catalog(&factions);
     let factions = factions.map_err(|problems| record::list_problems(&problems))?;
-    let vehicles = checked(&with_mod(vehicle_builtin::records()?, ID, &[SPEEDER])?)?;
+    let records = with_mod(vehicle_builtin::records()?, ID, &[SPEEDER])?;
+    let animations = record::animations(&records);
+    let animations = animations.map_err(|problems| record::list_problems(&problems))?;
+    let vehicles = checked(&records)?;
     let unknown = vehicles.unknown_factions(|faction, rank| factions.has(faction, rank));
+    let speeder = vehicles.vehicle(InternId::of(SPEEDER_ID));
+    let seats = &speeder.ok_or("there is no speeder")?.seats;
+    let poses = seats.iter().map(|seat| seat.record.pose.as_deref());
+    let without: Vec<_> = poses
+        .filter(|pose| pose.is_none_or(|pose| animations.get(pose).is_none()))
+        .map(|pose| pose.map(str::to_string))
+        .collect();
     let level = level_on(ground(), vehicles)?.with_faction_records(Arc::new(factions));
     let drive = Drive::in_level(level, false)?;
-    let mut drive = drive.parked(
-        "faction-ledger:vehicle/dock_speeder",
-        [0.0, 2.0, 0.9],
-        false,
-    )?;
+    let mut drive = drive.parked(SPEEDER_ID, [0.0, 2.0, 0.9], false)?;
     let who = drive.player;
     let mut notes = Notes::default();
     notes.same("wrong names in the record", unknown.len(), 0);
+    notes.same("poses that kjk does not have", without, Vec::new());
     for (what, rank, seat, wanted) in [
         ("a stranger behind", None, 1, None),
         ("a dock hand in front", Some(0), 0, None),
@@ -211,44 +260,72 @@ fn misspelt() -> Result<String, String> {
         Ok::<_, String>(fields.collect::<Vec<_>>())
     };
     let mut notes = Notes::default();
-    notes.same("right names", unknown(&[CITY])?, Vec::new());
-    let found = unknown(&[CITY, MISSPELT])?;
+    notes.same("right names", unknown(&[CITY, DEWBACK])?, Vec::new());
     let says = [
         "there is no faction record `city:faction/wacht`",
         "the faction `city:faction/watch` has no rank `gaurd`",
     ];
-    let all = found.len() == 2
-        && says
-            .iter()
-            .all(|says| found.iter().any(|own| own.contains(says)));
-    notes.same(&format!("the problems {found:?}"), all, true);
-    notes.end("A wrong faction and a wrong rank are named")
+    for (what, files) in [
+        ("a station", [CITY, DEWBACK, MISSPELT]),
+        ("a mount", [CITY, DEWBACK, DEWBACK_MISSPELT]),
+    ] {
+        let found = unknown(&files)?;
+        let all = found.len() == 2
+            && says
+                .iter()
+                .all(|says| found.iter().any(|own| own.contains(says)));
+        notes.same(&format!("the problems {found:?} of {what}"), all, true);
+    }
+    notes.end("A wrong faction and a wrong rank are named, also in the seats of a mount")
 }
 
-/// A seat can name an animation of a mod. One that does not exist is a fault, and the name of an
-/// animation of the game is none.
-fn poses() -> Result<String, String> {
+/// A seat can name animations of a mod, as its pose and for getting in and out. One that does not
+/// exist is a fault, and the name of an animation of the game is none.
+fn animations() -> Result<String, String> {
     const SEATS: &str = r#"
 schema = 1
 [[records]]
 record = "kjk.vehicles:vehicle/speeder_bike"
 [records.fields.seats.pilot]
 pose = "city:anim/ride"
+enter = "city:anim/mont"
+leave = "city:anim/ride"
 [records.fields.seats.passenger]
 pose = "city:anim/rid"
+enter = "sit"
+[[records]]
+record = "city:mount/dewback"
+[records.fields.seats.rider]
+pose = "city:anim/ride"
+leave = "city:anim/dismont"
+leave_ms = 800
 "#;
-    let vehicles = checked(&with(vehicle_builtin::records()?, &[SEATS])?)?;
-    let errors = vehicles.unknown_poses(|name| name == "city:anim/ride");
+    let vehicles = checked(&with(vehicle_builtin::records()?, &[CITY, DEWBACK, SEATS])?)?;
+    // The passenger of the bike still gets out with the animation of the bike's own record.
+    let there = ["city:anim/ride", "kjk.vehicles:anim/dismount"];
+    let errors = vehicles.unknown_animations(|name| there.contains(&name));
+    let missing = |record: &str, field: &str, name: &str| {
+        format!("{record}: field `{field}`: there is no animation record `{name}`")
+    };
+    let mut found: Vec<String> = (errors.iter())
+        .map(|error| format!("{}: {}", error.record, error.field))
+        .collect();
+    found.sort();
     let mut notes = Notes::default();
     notes.same(
         "the problems",
-        errors.iter().map(|error| error.field.to_string()).collect(),
+        found,
         vec![
-            "field `seats.passenger.pose`: there is no animation record `city:anim/rid`"
-                .to_string(),
+            missing(
+                "city:mount/dewback",
+                "seats.rider.leave",
+                "city:anim/dismont",
+            ),
+            missing(BIKE, "seats.passenger.pose", "city:anim/rid"),
+            missing(BIKE, "seats.pilot.enter", "city:anim/mont"),
         ],
     );
-    notes.end("The seat with a wrong animation is named")
+    notes.end("Each seat with a wrong animation is named, also that of a mount")
 }
 
 /// Every row of the table of factions of both games (`repute.2da`) has a record, so a mod can name
@@ -269,6 +346,6 @@ pub fn probes() -> Checks {
         ("the speeder of the Dock Guild", speeder()),
         ("a dock port for members", ports()),
         ("names of factions and ranks", misspelt()),
-        ("poses of mods in seats", poses()),
+        ("animations of mods in seats", animations()),
     ]
 }

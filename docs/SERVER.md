@@ -60,7 +60,7 @@ A server needs the settings `folder`, `secret` and `directory`, and at least one
 | `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in the port where new players begin. |
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
-| `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. The highest number is 100,000. A number from 1 to 9 counts as 10. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
+| `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. A limit is a number from 10 to 100,000. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
 | `hide_unknown_ships` | false | With `true` a player in space is sent only the ships that the sensors of the player's ship have found, so a changed game cannot show the others. See "Ships that the sensors have not found" below. |
 | `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
 | `kotor1`, `kotor2` | none | The folders of KOTOR 1 and KOTOR 2. With them ships can land in areas of KOTOR 1. A server needs both folders or none. The section about the world says more. |
@@ -161,15 +161,8 @@ reads them too.
 kjk-server audit 1 saves/recordings/universe-1/000000005417.kjkr server.toml --actor "player 1"
 ```
 
-| Option | What it does |
-|---|---|
-| `--topic <topic>` | Only events with this topic. `faction.*` means every topic that begins with `faction.`. The option can be there more than once. |
-| `--actor <name>` | Only events about this character, ship or object. |
-| `--from <mod>` | Only events that this mod sent, by its id. |
-| `--json` | Writes each event as one line of JSON. |
-
-The command has no other options. `docs/modding-sdk/event-log.md` describes the lines of the list and
-the names for `--actor`. It also describes the options of `kjk mod audit`, which has more of them.
+It has the options of `kjk mod audit`, and `kjk-server audit --help` lists them.
+`docs/modding-sdk/event-log.md` describes the options and the lines of the list.
 
 A cell alone does not know what comes from another cell, such as a ship that arrives. The
 recording of the cell ends at such a tick, and the next one begins right after it.

@@ -246,14 +246,15 @@ and fill tables with what it knows, for example the settings of the mod. The fun
 |---|---|
 | `open(name)`, `close()` | Opens or closes a screen of the mod itself. The host hears of it. |
 | `open_one(buffer)` | The name of the mod's screen that is open. |
-| `set_len(table, rows)` | How many rows the table has. |
+| `set_len(table, rows)` | How many rows the table has, up to 4,096. Call it before the two functions below. They leave out a row past the end without an error. |
 | `set_key(table, row, key)` | The key of a row. |
 | `set_cell(table, (row, column), cell)` | What a cell shows. It cannot be a text of the game by its number. |
 | `table(name)` | How many rows a table has, which rows the player sees, and which one is chosen. |
 
 A table that a view module fills never asks the host for rows, and it stays when the screen closes.
 A view module can fill at most 4,096 rows, and it can make 1,024 changes in a frame. A page of 20
-rows with 12 cells and a key each has 260 changes.
+rows with 12 cells and a key each has 260 changes. The functions answer with an error when a table or
+the number of a row is past these limits.
 
 ## Limits
 
@@ -261,6 +262,7 @@ rows with 12 cells and a key each has 260 changes.
 |---|---|
 | The name of a table, a value, a button or a list | 48 bytes |
 | Rows of a table | 100,000 |
+| Rows of a table that a view module fills | 4,096 |
 | Rows of a page | 64 |
 | Bytes of a page | 8,192 |
 | Cells of a row | 12 |
