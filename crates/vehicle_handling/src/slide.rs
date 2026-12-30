@@ -59,7 +59,7 @@ fn go(body: &mut RigidState, way: Vec3) {
 }
 
 /// The first thing that any sphere of the hull meets on `way`.
-fn first_touch(
+pub(crate) fn first_touch(
     body: &RigidState,
     vehicle: &VehicleDef,
     step: &HandlingStep<'_>,
