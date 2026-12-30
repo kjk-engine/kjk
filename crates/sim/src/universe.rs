@@ -1726,8 +1726,9 @@ impl Universe {
                 _ => {
                     // Forward remaining universe actions to primary cell's Step 2. A
                     // universe that brings players to other areas has them everywhere, so the
-                    // cell of the player who acts gets it.
-                    let to = match self.moves_players {
+                    // cell of the player who acts gets it. A cheat is for the character of the
+                    // player who asks, which can have flown away from the first cell.
+                    let to = match self.moves_players || matches!(act.bare(), Action::Cheat(_)) {
                         true => cell_of(*seat),
                         false => self.primary_cell,
                     };

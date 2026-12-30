@@ -117,12 +117,12 @@ pub fn seen(universe: &UniverseCatalog, at: &InGalaxy) -> Vec<Body> {
         return Vec::new();
     };
     let lean = crate::space_view::lean(at);
-    let bodies = Body::all(universe, system, at_mm, at.galaxy_ms).unwrap_or_default();
+    let bodies = Body::all(universe, system, at_mm, at.galaxy_ms);
     let leaning = |body: Body| Body {
         look: body.look.leaning(lean),
         ..body
     };
-    bodies.into_iter().map(leaning).collect()
+    bodies.into_iter().flatten().map(leaning).collect()
 }
 
 /// A body on its way to the place where it is now.

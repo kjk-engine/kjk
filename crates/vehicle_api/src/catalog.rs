@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use collision::BoxTree;
 use collision::box_tree::EXTENSION;
+use collision::player::SOLE_Z;
+use collision::{BoxTree, UNIT};
 use record_types::{CatalogError, FieldError, FromRecord, Value, join, listed};
 use sim_core::craft::{SEAT_CHANNELS, STAT_CHANGE, Stat};
 use sim_core::math::{fmax, fmin};
@@ -486,23 +487,39 @@ impl VehicleDef {
     /// side of the hull, the right side, the rear and the top. The exits in the
     /// record of a ship whose inside is an area are places in this area.
     pub fn exits(&self, nth: usize) -> Vec<[f32; 3]> {
+        self.places_beside(nth, false)
+    }
+
+    /// The same places, and before the top the three sides once more at the height of the floor
+    /// under the seat. A ship can float beside a platform that is higher than the lowest part of
+    /// its hull, and then only these are free.
+    pub fn ways_out(&self, nth: usize) -> Vec<[f32; 3]> {
+        self.places_beside(nth, true)
+    }
+
+    /// The places of [`VehicleDef::exits`], or those of [`VehicleDef::ways_out`] when
+    /// `to_platforms` is true.
+    fn places_beside(&self, nth: usize, to_platforms: bool) -> Vec<[f32; 3]> {
         let Some(seat) = self.seats.get(nth) else {
             return Vec::new();
         };
-        let ([x, y, _], (low, high)) = (seat.record.at, self.bounds);
+        let ([x, y, z], (low, high)) = (seat.record.at, self.bounds);
+        let mut places = match self.inside_area() {
+            Some(_) => Vec::new(),
+            None => seat.record.exits.clone(),
+        };
         // Wheels and legs reach further down than the hull.
         let ground = fmin(low[2], -self.rest_height);
-        let around = [
-            [x, high[1] + STEP_OUT_M, ground],
-            [x, low[1] - STEP_OUT_M, ground],
-            [low[0] - STEP_OUT_M, y, ground],
-            [x, y, high[2]],
-        ];
-        let own = match self.inside_area() {
-            Some(_) => &[],
-            None => seat.record.exits.as_slice(),
-        };
-        [own, &around].concat()
+        let floor = to_platforms.then_some(z + SOLE_Z * UNIT);
+        for height in [ground].into_iter().chain(floor) {
+            places.extend([
+                [x, high[1] + STEP_OUT_M, height],
+                [x, low[1] - STEP_OUT_M, height],
+                [low[0] - STEP_OUT_M, y, height],
+            ]);
+        }
+        places.push([x, y, high[2]]);
+        places
     }
 
     /// Where a character can stand inside of the vehicle after it left the seat

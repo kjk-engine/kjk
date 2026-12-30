@@ -625,7 +625,7 @@ impl Tracks {
         let mut had = sim::places(old_rows, rows.iter().map(|row| row.id));
         let mut places = places.iter().peekable();
         let mut known = BTreeMap::new();
-        let mut moved: Vec<(usize, RigidState, Option<(u8, bool)>)> = Vec::new();
+        let mut moved: Vec<Shown> = Vec::new();
         for (at, (id, craft)) in snapshot.crafts.iter().enumerate() {
             let had = had.next().flatten();
             let place = places.next_if(|place| place.at == at);
@@ -693,9 +693,11 @@ impl Tracks {
     }
 }
 
-/// `snapshot` with some of its crafts at other places. Each has its place in the list, its body
-/// and its engines.
-fn put(snapshot: &Snapshot, moved: &[(usize, RigidState, Option<(u8, bool)>)]) -> Snapshot {
+/// A craft that is shown at another place: its place in the list, its body and its engines.
+type Shown = (usize, RigidState, Option<(u8, bool)>);
+
+/// `snapshot` with some of its crafts at other places.
+fn put(snapshot: &Snapshot, moved: &[Shown]) -> Snapshot {
     let mut shown = snapshot.clone();
     for (at, there, engines) in moved {
         let (id, craft) = &mut shown.crafts[*at];

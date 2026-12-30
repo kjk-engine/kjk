@@ -364,11 +364,16 @@ fn problems(patches: Vec<RecordPatch>) -> Result<Vec<String>, String> {
         Ok(vehicles) => {
             let kept = space_api::GeneratedGalaxies::default();
             let universe = space_builtin::catalog(&records, &vehicles, &plugins.space, &kept);
-            found.extend(universe.err().unwrap_or_default());
+            found.extend(universe.err().into_iter().flatten());
         }
     }
-    found.extend(faction_builtin::catalog(&records).err().unwrap_or_default());
-    found.extend(record::animations(&records).err().unwrap_or_default());
+    found.extend(
+        faction_builtin::catalog(&records)
+            .err()
+            .into_iter()
+            .flatten(),
+    );
+    found.extend(record::animations(&records).err().into_iter().flatten());
     let known = |problem: &String| NOT_SHOWN.iter().any(|name| problem.contains(name));
     let found = found.iter().map(ToString::to_string);
     Ok(found.filter(|problem| !known(problem)).collect())

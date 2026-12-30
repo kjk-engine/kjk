@@ -13,8 +13,8 @@
 //! universe finds the characters there before the cells step (`universe_aboard`), and
 //! the ship's cell gets their work in [`FromInside`].
 //!
-//! The workshop is no part of the scripts' stage, because open space has no scripts of KOTOR in
-//! most games.
+//! The workshop is no part of the scripts' stage, because a server without the files of a game has
+//! no scripts of KOTOR.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

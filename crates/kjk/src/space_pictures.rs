@@ -169,9 +169,14 @@ struct Apart {
     mean: f64,
 }
 
+/// The pixels of a picture, each with its red, green and blue.
+fn pixels_of(picture: &[u8]) -> std::slice::Iter<'_, [u8; 3]> {
+    picture.as_chunks().0.iter()
+}
+
 fn apart(one: &[u8], other: &[u8], limit: u8) -> Apart {
     let (mut changed, mut sum) = (0_usize, 0_u64);
-    for (one, other) in one.chunks_exact(3).zip(other.chunks_exact(3)) {
+    for (one, other) in pixels_of(one).zip(pixels_of(other)) {
         let steps = [0, 1, 2].map(|channel| one[channel].abs_diff(other[channel]));
         sum += steps.iter().map(|step| u64::from(*step)).sum::<u64>();
         changed += usize::from(steps.iter().any(|step| *step > limit));
@@ -187,20 +192,18 @@ fn apart(one: &[u8], other: &[u8], limit: u8) -> Apart {
 /// direction. A thing that moves changes a pixel once, and only one that flickers changes it back.
 fn blinks(before: &[u8], now: &[u8], after: &[u8]) -> Vec<usize> {
     let far = i16::from(CHANGED);
-    let light = |pixel: &[u8]| {
+    let light = |pixel: &[u8; 3]| {
         let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(i16::from);
         (r + 2 * g + b) / 4
     };
-    (now.chunks_exact(3)
-        .zip(before.chunks_exact(3))
-        .zip(after.chunks_exact(3)))
-    .enumerate()
-    .filter(|(_, ((now, before), after))| {
-        let (up, down) = (light(now) - light(before), light(now) - light(after));
-        (up > far && down > far) || (up < -far && down < -far)
-    })
-    .map(|(at, _)| at)
-    .collect()
+    (pixels_of(now).zip(pixels_of(before)).zip(pixels_of(after)))
+        .enumerate()
+        .filter(|(_, ((now, before), after))| {
+            let (up, down) = (light(now) - light(before), light(now) - light(after));
+            (up > far && down > far) || (up < -far && down < -far)
+        })
+        .map(|(at, _)| at)
+        .collect()
 }
 
 /// What one run of the game left.
@@ -312,7 +315,7 @@ impl Shoot<'_> {
     /// Every film has a sun or a planet in its sky.
     fn has_sky(report: &mut Report, dump: &Value) {
         let bodies = dump["facts"]["vehicles"]["sky_bodies"].as_u64();
-        let bodies = bodies.unwrap_or_default();
+        let bodies = bodies.unwrap_or(0);
         report.check(
             bodies > 0,
             format!("{bodies} suns and planets are in the sky"),

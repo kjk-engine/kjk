@@ -502,6 +502,12 @@ fn vehicles(world: &mut World) -> Vec<Vehicle> {
     vehicles
 }
 
+/// The seats of `entity`. A craft that never had seats has none.
+fn seats_of(world: &World, entity: Entity) -> Seats {
+    let seats = world.get::<Seats>(entity).cloned();
+    seats.unwrap_or_else(Seats::default)
+}
+
 /// Gives every craft as many seats as its record has. A saved game can have more or fewer of them,
 /// when a mod was changed or taken away since then. Nobody could get out of a seat without a
 /// record, because only the record has its exits.
@@ -521,13 +527,13 @@ fn fit_the_seats(world: &mut World) {
     changed.sort_unstable_by_key(|(id, ..)| *id);
     let aim = |class, nth| (catalog.vehicle(class)).map_or([0; 2], |def| def.first_aim(nth));
     for (id, entity, class, wanted) in changed {
-        let seats = world.get::<Seats>(entity).cloned().unwrap_or_default();
+        let seats = seats_of(world, entity);
         for (nth, seat) in seats.0.iter().enumerate().skip(wanted) {
             if let (Some(who), Ok(nth)) = (seat.occupant, u8::try_from(nth)) {
                 seat_again(world, who, (id, nth));
             }
         }
-        let mut seats = world.get::<Seats>(entity).cloned().unwrap_or_default();
+        let mut seats = seats_of(world, entity);
         seats.0.truncate(wanted);
         let new = (seats.0.len()..wanted).map(|nth| SeatState {
             aim: aim(class, nth),
@@ -928,13 +934,13 @@ fn begin_to_leave(
 }
 
 /// Where the soles of a character are that left the seat `nth` of `vehicle`
-/// (`VehicleDef::exits`). A seat without a record has those of the first seat.
+/// (`VehicleDef::ways_out`). A seat without a record has those of the first seat.
 fn exits_of(world: &World, vehicle: &Vehicle, nth: u8) -> Vec<Vec3> {
     let level = &world.resource::<Static>().0;
     let def = level.vehicles().vehicle(vehicle.craft.class);
     def.map_or_else(Vec::new, |def| {
         let nth = Some(usize::from(nth)).filter(|nth| *nth < def.seats.len());
-        def.exits(nth.unwrap_or(0))
+        def.ways_out(nth.unwrap_or(0))
     })
 }
 
@@ -1531,15 +1537,13 @@ pub(crate) fn rising(
 }
 
 /// Where the character `one` stands inside of its craft, a `def`, after it stood
-/// up, as its origin in units. `world` is the cell inside of the craft. An area of the game is
-/// larger than its ship, so its walls can stand between a seat and its exits.
+/// up, as its origin in units. `world` is the cell inside of the craft. Something can stand
+/// between the seat and its exits, such as the back of the chair or the floor under a turret.
 pub(crate) fn way_inside(world: &mut World, def: &VehicleDef, one: &Rising) -> Option<Vec3> {
     let (people, vehicles) = (people(world), vehicles(world));
     let ship = def.seen_inside();
-    let seat = point(&ship, one.at.pos.metres_f32());
-    let place = (def.inside_area().is_none().then_some(seat), &ship);
     let exits = def.exits_inside(usize::from(one.nth));
-    Some(way_out(world, &people, one.id, &vehicles, place, &exits)?.0)
+    Some(way_out(world, &people, one.id, &vehicles, (None, &ship), &exits)?.0)
 }
 
 /// Takes the character `who`, who drifts in space, into a free seat of `craft`, however far away

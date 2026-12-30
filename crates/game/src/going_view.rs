@@ -214,7 +214,7 @@ pub fn lies_on(level: &sim::Level, facts: Option<&sim::module::ObjectData>) -> b
 /// Each frame: the things going drawn as faded as their time left says
 /// (the dead taken away whole, those done lying faded), and the module's
 /// placeables gone hidden.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn fade<M: ViewMaterial>(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,

@@ -114,7 +114,7 @@ impl CellPhysics {
         } else {
             1.0
         };
-        let own = own.unwrap_or_default();
+        let own = own.unwrap_or([0.0; 3]);
         Some(std::array::from_fn(|axis| {
             own[axis] + (felt[axis] * share) as f32
         }))
