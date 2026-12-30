@@ -761,6 +761,19 @@ class Flat:
         return np.stack([self.id[k, r], self.id[k + 1, r], self.id[k, r + 1], self.id[k + 1, r + 1]], 1), np.stack([(1 - t) * (1 - q), t * (1 - q), (1 - t) * q, t * q], 1)
 
 
+def on_belt(o: dict) -> set:
+    """The parts that lie on top of the panels: the belt, the strings of beads, and everything that is fixed on them, such as the rivets of
+    a buckle."""
+    below = {q["name"]: q.get("on_top_of") for q in o["parts"]}
+
+    def lowest(name):
+        while below.get(name):
+            name = below[name]
+        return name
+
+    return {n for n in below if lowest(n).startswith(("belt", "bead"))}
+
+
 def guide(name: str) -> list:
     """Writes cloth.npz for the first panel and cloth_<name>.npz for each other one."""
     o = pt.load(name)
@@ -770,7 +783,7 @@ def guide(name: str) -> list:
         b = {k: z[k] for k in z.files}
     with np.load(BUILD / name / "light.npz") as z:
         x, part = z["source"].astype(float), z["point_part"]
-    names = [str(n) for n in m["names"]]
+    names, lying = [str(n) for n in m["names"]], on_belt(o)
     made = [Flat(p) for p in o["costume"]["panels"]]
     if sum(len(q.flat) for q in made) > guides.MOST:
         raise SystemExit(f"The guides have {sum(len(q.flat) for q in made)} points, and the game allows {guides.MOST}.")
@@ -791,7 +804,7 @@ def guide(name: str) -> list:
         links, much = q.links(x)
         share = np.where(part == own, STEP(0.0, q.g.get("soft", 40) / 1000, q.top - x[:, 1]), 0)
         # The belt, the buckle and all that is on them lie on top of the cloth. So does the upper end of the panel (see `guides.make`).
-        above = (part == own) | np.array([n.startswith(("belt", "buckle", "stud", "bead")) for n in names] + [False])[part]
+        above = (part == own) | np.array([n.removesuffix("_l").removesuffix("_r") in lying for n in names] + [False])[part]
         share[above & (share <= 0)] = guides.ABOVE
         got = {"name": np.array(p["name"]), "kind": np.array("skirt"), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": q.held, "bones": b["bones"], "weight": np.einsum("pk,pkb->pb", c, b["weight"][ids[i]]).astype("f4"),
                "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", c, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(q.g.get("keep", p["thick"] / 2) / 1000), "links": links.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
