@@ -44,7 +44,7 @@ pub fn session_rules<'a>(mods: impl IntoIterator<Item = &'a record::ModManifest>
 /// What the section `[session]` of a mod says.
 fn rules_of(session: &record::SessionSection) -> SessionRules {
     SessionRules {
-        own_credits: session.own_credits,
+        credits: owner(session.credits),
         approval_ms: session.trade_approval_s.map(|seconds| seconds * 1000),
         clock: match session.clock {
             record::ClockRule::Free => ClockRule::Free,
@@ -211,7 +211,8 @@ impl Campaign {
         if let Some((id, rules)) = &self.session {
             let approval = rules.approval_ms.map_or(0, u64::from);
             let fixed_clock = rules.clock == ClockRule::Fixed;
-            let flags = [rules.own_credits, fixed_clock].map(u8::from);
+            let own_credits = rules.credits == Belonging::Character;
+            let flags = [own_credits, fixed_clock].map(u8::from);
             line(&["session", id, &format!("{approval} {flags:?}")]);
             // The hash of a profile without these rules stays the same.
             let own = (rules.reputation, rules.players, rules.attack_mark_ms);
@@ -221,7 +222,10 @@ impl Campaign {
             }
             // Whatever else a project decides, all of it at once.
             let known = SessionRules {
-                own_credits: rules.own_credits,
+                credits: match own_credits {
+                    true => rules.credits,
+                    false => none.credits,
+                },
                 approval_ms: rules.approval_ms,
                 reputation: rules.reputation,
                 players: rules.players,
@@ -234,10 +238,21 @@ impl Campaign {
                 ..none
             };
             if *rules != known {
-                line(&["rules", &format!("{rules:?}")]);
+                line(&["rules", &form_of(rules)]);
             }
         }
     }
+}
+
+/// The rules as the hash of a profile has them. Credits had two owners at first, and a profile
+/// with one of these keeps its hash.
+fn form_of(rules: &SessionRules) -> String {
+    let (now, was) = match rules.credits {
+        Belonging::Group => ("{ credits: Group,", "{ own_credits: false,"),
+        Belonging::Character => ("{ credits: Character,", "{ own_credits: true,"),
+        Belonging::World => return format!("{rules:?}"),
+    };
+    format!("{rules:?}").replacen(now, was, 1)
 }
 
 fn owner(of: ReputationOwner) -> Belonging {

@@ -24,7 +24,7 @@ use super::craft_seats::Insides;
 use super::mod_campaign::{Reader, SCRIPTS, cell_of, is_cell, tell};
 use super::scene::{Held, HeldExt as _};
 use super::scripts::Scripts;
-use super::{Away, Clock, Fighting, Id, RuleBookRes, Static, Talking};
+use super::{Avatar, Away, Benched, Clock, Fighting, Id, RuleBookRes, Static, Talking};
 use crate::Level;
 use crate::events::Told;
 use crate::hooks::Hooks;
@@ -33,7 +33,7 @@ use crate::module::{Adjustments, Repute, Side, Standing, relation};
 use crate::script::factions::{
     Asked, FactionBook, FactionLedger, Mark, Present, Running, day_of, pair,
 };
-use crate::script::mods::{HeldTrade, Refusal, refusals};
+use crate::script::mods::{HeldTrade, LAST_GROUP, Refusal, refusals};
 
 /// What the area worked out last, so that it does nothing while nothing changes.
 #[derive(Resource, Default)]
@@ -508,6 +508,35 @@ fn players(world: &World) -> Vec<(Seat, SimId)> {
             .collect(),
         None => super::mod_screens::players(world),
     }
+}
+
+/// The own characters of all players in these areas by their seats, also of the players who are
+/// away. For a player who plays somebody else in the place of the own character, it is that one.
+pub(crate) fn own_characters(worlds: &[&World]) -> BTreeMap<u8, u32> {
+    type Players = Or<(With<Avatar>, With<Benched>)>;
+    let mut own = BTreeMap::new();
+    let mut waiting = Vec::new();
+    for world in worlds {
+        // The components are known as soon as the world has done a tick.
+        let people = world
+            .try_query_filtered::<(&Id, Option<&Avatar>, Option<&Benched>), (Players, Allow<Away>)>(
+            );
+        let Some(mut people) = people else {
+            continue;
+        };
+        for (id, avatar, benched) in people.iter(world) {
+            match (avatar, benched) {
+                (Some(avatar), _) => drop(own.insert(avatar.0.0, id.0.0)),
+                (None, Some(benched)) => waiting.push((benched.0.0, id.0.0)),
+                (None, None) => {}
+            }
+        }
+    }
+    waiting.sort_unstable();
+    for (seat, who) in waiting {
+        own.entry(seat).or_insert(who);
+    }
+    own
 }
 
 /// The players' characters who decide for a side of an agreement. For a craft these are the
@@ -1092,13 +1121,15 @@ pub(super) fn change(
             if !reader.is_party(who) {
                 return Err(refusals::ACTOR);
             }
-            let groups = &mut ledger_mut(world).groups;
-            let was = match group {
-                0 => groups.remove(&who.0),
-                _ => groups.insert(who.0, group),
-            };
-            let was = was.unwrap_or(0);
-            if was != group {
+            if group > LAST_GROUP {
+                return Err(refusals::GROUP);
+            }
+            if own.ledger.group(who.0) != group {
+                let everybody = own_characters(&reader.worlds);
+                let mut scripts = world.resource_mut::<Scripts>();
+                scripts.state.part_groups(everybody);
+                let was = scripts.state.change_group(who.0, group);
+                scripts.gather_goods_again();
                 let facts = [
                     ("group", group.to_string()),
                     ("old_group", was.to_string()),

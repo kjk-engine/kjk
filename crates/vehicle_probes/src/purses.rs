@@ -9,7 +9,7 @@ use sim::probe::Checks;
 use sim::{
     Beginning, Command, Level, RuleBook, Seat, StepReason, TickInput, Universe, WorldConfig,
 };
-use sim_core::campaign::{Owner, PurseId, SessionRules};
+use sim_core::campaign::{Belonging, Owner, PurseId, SessionRules};
 use sim_core::universe::CellFrame;
 use sim_core::{IdShare, InternId, SimId, UniverseId};
 
@@ -27,7 +27,7 @@ impl ModHooks for OwnCredits {
     fn hooks(&self) -> Hooks {
         Hooks {
             session: SessionRules {
-                own_credits: true,
+                credits: Belonging::Character,
                 ..SessionRules::default()
             },
             ..Hooks::default()

@@ -44,7 +44,7 @@ fn each_project_has_the_rules_of_its_kind_of_game() {
     };
     assert_eq!(rules("frontier"), alone);
     assert_eq!(rules("wayfarers/rules/alone"), alone);
-    assert!(!alone.own_credits);
+    assert_eq!(alone.credits, ReputationOwner::Group);
 
     let company = rules("gatelanes");
     assert_eq!(
@@ -70,7 +70,7 @@ fn each_project_has_the_rules_of_its_kind_of_game() {
         "settlers/mod",
     ] {
         let rules = rules(own);
-        assert!(rules.own_credits, "{own}");
+        assert_eq!(rules.credits, ReputationOwner::Character, "{own}");
         assert_eq!(rules.items, ReputationOwner::Character, "{own}");
     }
     // Only the program of Settlers approves trades.

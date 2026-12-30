@@ -25,7 +25,9 @@ use sim::{
     Beginning, CellFrame, CellId, Kind, Level, Origin, SimId, Snapshot, Universe,
     UniverseLoadPolicy, WorldConfig,
 };
-use sim_core::campaign::{Good, Leg, Owner, PurseId, Request, SessionRules, Trade, credits};
+use sim_core::campaign::{
+    Belonging, Good, Leg, Owner, PurseId, Request, SessionRules, Trade, credits,
+};
 use sim_core::cold_cx::{ColdCx, DeferredModEvent};
 use sim_core::events::{EventSubscription, fact, topics};
 use sim_core::hooks::HookKey;
@@ -148,7 +150,7 @@ impl ModHooks for Teller {
         let mut hooks = Hooks::default();
         hooks.mod_ids.insert(0, BANK.to_string());
         hooks.session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             ..SessionRules::default()
         };
         hooks.event_hooks.push(EventSubscription {
