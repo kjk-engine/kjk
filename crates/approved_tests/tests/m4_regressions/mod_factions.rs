@@ -518,6 +518,34 @@ fn a_mod_changes_a_rank_of_another_one() {
     );
 }
 
+/// A mod removes the rank of the captain, and another mod clears a number of this rank. The rank
+/// does not come back as an empty table, which would keep the game from loading. In the other order
+/// it is gone too. (proposed 2026-12-31, awaiting approval)
+#[test]
+fn a_cleared_field_does_not_bring_a_table_back() {
+    const WITHOUT: &str = r#"
+schema = 1
+[[records]]
+record = "city:faction/watch"
+[records.fields.ranks]
+captain = { clear = true }
+"#;
+    const FREE: &str = r#"
+schema = 1
+[[records]]
+record = "city:faction/watch"
+[records.fields.ranks.captain]
+max_infamy = { clear = true }
+"#;
+    let (without, free) = (("without", WITHOUT), ("free", FREE));
+    for mods in [[without, free], [free, without]] {
+        let changed = records(&[("city", CITY), mods[0], mods[1]]);
+        let watch = changed.get(WATCH).expect("the watch is there");
+        let ranks: Vec<&str> = watch.record.ranks.keys().map(|name| &**name).collect();
+        assert_eq!(ranks, ["guard", "recruit"], "{:?}", mods.map(|(id, _)| id));
+    }
+}
+
 /// Members of two factions that are at war fight each other, and a mod can end that. The clients
 /// give the same answers as the host, and a save keeps all of it.
 #[test]
