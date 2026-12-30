@@ -457,7 +457,8 @@ crates/sim/src/interest.rs MOST_TOUCHING  # what a co-op client is sent, not wha
 crates/sim/src/interest.rs PORTAL_M  # what a co-op client is sent, not what happens: how near a portal is when the cell behind it goes to the player's client
 crates/sim/src/interest.rs SEEN_RADII  # what a co-op client is sent, not what happens: from how many of its radii away a player sees a ship without sensors
 crates/sim/src/interest.rs TOUCH_S  # what a co-op client is sent, not what happens: in how many seconds a ship that goes as it is could touch the own one
-crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables a thread keeps
+crates/sim/src/instance.rs KEPT_LEVELS  # a buffer's size: of how many levels a thread keeps instance tables
+crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables of one level that a thread keeps
 crates/sim/src/inventory.rs BELT  # an equipment slot number
 crates/sim/src/inventory.rs BODY  # an equipment slot number
 crates/sim/src/inventory.rs COUNT  # the slot numbers' count
@@ -937,6 +938,7 @@ crates/sim/src/script/party.rs NPC_AISTYLE_MELEE_ATTACK  # the scripts' own cons
 crates/sim/src/script/party.rs NPC_AISTYLE_DEFAULT_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
 crates/sim/src/script/party.rs OFFERED_AI_STYLES  # the scripts' own AI style numbers that the Character Sheet's selector lists
 crates/sim/src/seen_cells.rs FREE  # so many object numbers stay free for the shown cell before those of people from other cells
+crates/sim/src/seen_cells.rs TALK_CELL  # the bits of such a number that say from which of the seen cells the conversation is
 crates/sim/src/seen_cells.rs TALK_ELSEWHERE  # the bit that the number of a conversation of another cell has while a view shows it
 crates/sim_world/src/combat/picks.rs SINGLE_BLADE_BIT  # a bit flag in Picks::player for a single blade's style, no number the game plays by
 crates/mod_abi/src/lib.rs MAX_MOD_ACTION_PAYLOAD  # mod action wire payload cap (bytes), an ABI limit, not a game rule

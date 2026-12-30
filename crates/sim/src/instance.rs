@@ -57,10 +57,14 @@ struct Crossed {
     away: BTreeMap<SimId, u32>,
 }
 
-/// How many tables a thread keeps (`Instances::of`). Two cover the
-/// snapshots of one frame on either side of an object being made. With
+/// How many tables of one level a thread keeps (`Instances::of`). Two cover
+/// the snapshots of one frame on either side of an object being made. With
 /// visitors each of them has a table without the visitors too.
 const KEPT_TABLES: usize = 4;
+
+/// Of how many levels a thread keeps tables. A client that sees other cells
+/// through doorways asks for the tables of each of them in every frame.
+const KEPT_LEVELS: usize = 3;
 
 thread_local! {
     /// The tables this thread made last, each with the template sources it
@@ -166,11 +170,21 @@ impl Instances {
     /// Keeps this table, which was made from `sources`, for this thread.
     fn keep(&self, sources: TemplateSources) {
         TABLES.with_borrow_mut(|tables| {
-            // A table of another level is let go at once.
-            tables.retain(|(from, _)| *from == sources);
-            if tables.len() >= KEPT_TABLES {
-                tables.remove(0);
+            let is_of_level = |(from, _): &(TemplateSources, Instances)| *from == sources;
+            if tables.iter().filter(|kept| is_of_level(kept)).count() >= KEPT_TABLES
+                && let Some(oldest) = tables.iter().position(is_of_level)
+            {
+                tables.remove(oldest);
             }
+            // The levels for which a table was made last keep theirs.
+            let mut levels = vec![sources.clone()];
+            for (from, _) in tables.iter().rev() {
+                if !levels.contains(from) {
+                    levels.push(from.clone());
+                }
+            }
+            levels.truncate(KEPT_LEVELS);
+            tables.retain(|(from, _)| levels.contains(from));
             tables.push((sources, self.clone()));
         });
     }
