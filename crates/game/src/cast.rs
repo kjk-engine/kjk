@@ -4166,16 +4166,20 @@ impl InScene {
         self.holdings.rearm((owner, None), sheet, arms, commands)
     }
 
-    /// The bodies of the players. They are `seats` in a scene that was not shown
-    /// and in which nobody was dressed again.
+    /// The body of each player. They are `seats` in a scene that was not shown
+    /// and in which nobody was dressed again. A body that a player wore before
+    /// that is not among them.
     pub fn seat_bodies(&self, seats: &[usize]) -> Vec<usize> {
-        match &self.seats {
-            Some((bodies, _)) => (0..bodies.seats)
-                .filter_map(|seat| bodies.of(Seat(seat)))
-                .chain(bodies.at.iter().copied())
-                .collect(),
-            None => seats.to_vec(),
+        let Some((bodies, _)) = &self.seats else {
+            return seats.to_vec();
+        };
+        let mut now = bodies.at.clone();
+        for (seat, body) in &bodies.dressed {
+            if let Some(was) = now.get_mut(usize::from(seat.0)) {
+                *was = *body;
+            }
         }
+        now
     }
 }
 

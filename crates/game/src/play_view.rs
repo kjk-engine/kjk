@@ -2532,6 +2532,13 @@ impl View {
                 })
                 .unwrap_or_default();
             for (_, redress) in ready {
+                // Nobody sees the body from before again.
+                let seat = usize::from(redress.seat);
+                let was = hidden.cast.seat_bodies(&entry.bodies).get(seat).copied();
+                if let Some((root, _)) = was.and_then(|was| hidden.models.get(was)?.clone()) {
+                    hidden.concealed.remove(&root);
+                    commands.entity(root).try_insert(Visibility::Hidden);
+                }
                 let rig = rig_for(&redress, scene, &self.cast.rig);
                 self.cast.dress_hidden(
                     &mut hidden.cast,
