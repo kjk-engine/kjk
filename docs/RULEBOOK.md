@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `f6078a6b91a23d0c`.
+Edition `8d4d2390b5a6125e`.
 
 ## Contents
 
@@ -14028,7 +14028,7 @@ A shot damages a part that is up to 1 m behind the place where the shot hits the
 
 <a id="vehicles-guns-worn-at"></a>**Worn Part** = **50%** (`500 ‰`) · `vehicles.guns.worn_at`
 
-A part works normally until it has fewer than 500 ‰ of its points left. A part without points does not work at all.
+A part works normally until it has fewer than 50% of its points left. A part without points does not work at all.
 
 <sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
 
@@ -14060,7 +14060,7 @@ Sensors scan a ship from 0.15 of their range on.
 
 <a id="vehicles-sensors-scan-ms"></a>**Length of a Scan** = **5 seconds** (`5000 ms`) · `vehicles.sensors.scan_ms`
 
-A ship has to stay within the range of a scan for 5000 ms until the scan is complete.
+A ship has to stay within the range of a scan for 5 seconds until the scan is complete.
 
 <sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
 
@@ -14072,7 +14072,7 @@ Sensors lose a ship that they have found only when it is more than 1.1 times the
 
 <a id="vehicles-sensors-forget-ms"></a>**Memory of the Sensors** = **3 seconds** (`3000 ms`) · `vehicles.sensors.forget_ms`
 
-A ship that the sensors do not see any more stays in their list for 3000 ms.
+A ship that the sensors do not see any more stays in their list for 3 seconds.
 
 <sub>Source: ours. Code: `sim::world::craft_sensors::look_around`.</sub>
 
@@ -14146,18 +14146,18 @@ With 8 points of power for the systems the sensors reach further by 0.25 of thei
 ### <a id="vehicles-heat"></a>Heat
 
 Some parts get hot while they work. A part that is as hot as it can get stops and
-has to cool down before it works again. A part has 100 ‰ of
-the heat that it can take less after each second.
+has to cool down before it works again. In each second a part loses
+10% of the heat that it can take.
 
 <a id="vehicles-heat-cool-per-s"></a>**Cooling** = **10%** (`100 ‰`) · `vehicles.heat.cool_per_s`
 
-In a second a part gets rid of 100 ‰ of the heat that it can take.
+In a second a part gets rid of 10% of the heat that it can take.
 
 <sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::run_parts`.</sub>
 
 <a id="vehicles-heat-cooled-at"></a>**Restart of a Hot Part** = **50%** (`500 ‰`) · `vehicles.heat.cooled_at`
 
-A part that got too hot works again when it has no more than 500 ‰ of the heat that it can take.
+A part that got too hot works again when it has no more than 50% of the heat that it can take.
 
 <sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::run_parts`.</sub>
 
@@ -14313,10 +14313,10 @@ Dexterity and Awareness take away at most 0.6 of the mistake in a companion's ai
 
 A character repairs a damaged part of a ship at the repair spot of the part, while
 the use key is held within 1.5 m of the spot. A crew member in an
-engineer's seat repairs the part that is damaged the most and needs no key. Every part
-has 1000‰ of its strength when it is whole. A character gives back
-10 ‰ in a second, and 2 ‰ more for each
-point of Repair. In flight a part can be repaired up to 750 ‰.
+engineer's seat repairs the part that is damaged the most and needs no key. In a second a
+character without the Repair skill restores 1% of the full strength
+of a part. Each point of Repair adds 0.2%. In flight a part can be
+repaired up to 75% of its full strength.
 A station with a workshop repairs a docked ship completely, its hull too. A workshop on the
 ground does the same for a vehicle that stands beside it.
 
@@ -14328,25 +14328,25 @@ A character has to be within 1.5 m of a repair spot to repair the part.
 
 <a id="vehicles-repair-per-s"></a>**Repair Speed** = **1%** (`10 ‰`) · `vehicles.repair.per_s`
 
-A character without the Repair skill gives a part 10 ‰ of its strength back in a second.
+A character without the Repair skill restores 1% of the full strength of a part in a second.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::speed`.</sub>
 
 <a id="vehicles-repair-per-rank"></a>**Repair Speed of a Rank** = **0.2%** (`2 ‰`) · `vehicles.repair.per_rank`
 
-Each point of Repair, with the Intelligence modifier, adds 2 ‰ in a second.
+Each point of Repair, with the Intelligence modifier, adds 0.2% of the full strength of a part in a second.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::speed`.</sub>
 
 <a id="vehicles-repair-field-most"></a>**Limit of Repairs in Flight** = **75%** (`750 ‰`) · `vehicles.repair.field_most`
 
-A crew can repair a part up to 750 ‰ of its strength. The rest needs a station.
+A crew can repair a part up to 75% of its full strength. The rest needs a station.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
 
 <a id="vehicles-repair-station-per-s"></a>**Repair Speed of a Workshop** = **2.5%** (`25 ‰`) · `vehicles.repair.station_per_s`
 
-A workshop gives the hull and each part of a vehicle 25 ‰ of their strength back in a second.
+A workshop restores 2.5% of the full strength of the hull and of each part of a vehicle in a second.
 
 <sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
 
@@ -14659,7 +14659,7 @@ Two groups of ships come into one cell when they are within 10000 m of each othe
 
 <a id="space-cells-tell-m"></a>**Distance to Tell Clients** = **14000 m** · `space.cells.tell_m`
 
-In a session, the clients of the players get the other cell when two groups are within 14000 m of each other.
+In a session, the clients of the players get the other cell when two groups of small ships are within 14000 m of each other. This is earlier than the groups come into one cell, which happens at 10000 m. With a big ship the groups come into one cell at 40000 m, and the clients get the other cell the same distance earlier.
 
 <sub>Source: ours. Code: `sim::universe_space`.</sub>
 
