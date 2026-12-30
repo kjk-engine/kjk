@@ -40,23 +40,27 @@ kjk-server universe 1 server.toml
 ```
 
 `check` reads the settings, says what is wrong with them and ends. The directory tells the
-processes where the others are and gives them a common clock. Ctrl+C stops a process. A
-universe is saved before its process ends.
+processes where the others are. It also tells them the current tick of the whole server, so the
+time is the same in all universes. Ctrl+C stops a process. A universe is saved before its process
+ends.
 
 ## Settings
 
+A server needs the settings `folder`, `secret` and `directory`, and at least one table
+`[[universes]]`. All other settings can be left out, and then the usual value counts.
+
 | Setting | Usual value | What it does |
 |---|---|---|
-| `folder` | none | The folder of the saves. All processes have to reach it. A path begins at the folder of the settings file. |
-| `secret` | none | The processes of the server know each other by it. It needs at least 16 letters. |
-| `directory` | none | The address where the directory waits for the processes. |
+| `folder` | required | The folder of the saves. All processes have to reach it. A path begins at the folder of the settings file. |
+| `secret` | required | The processes of the server know each other by it. It needs at least 16 letters. |
+| `directory` | required | The address where the directory waits for the processes. |
 | `seats` | 32 | How many players a universe can have, from 1 to 64. |
 | `cells` | 16 | How many cells of a universe can run at the same time, from 4 to 16. A cell is an area or a part of space. |
 | `traffic` | true | Whether traders, raiders and patrols fly about. |
 | `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in the port where new players begin. |
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
-| `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. The lowest limit is 10. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
+| `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. The highest number is 100,000. A number from 1 to 9 counts as 10. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
 | `hide_unknown_ships` | false | With `true` a player in space is sent only the ships that the sensors of the player's ship have found, so a changed game cannot show the others. See "Ships that the sensors have not found" below. |
 | `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
 | `kotor1`, `kotor2` | none | The folders of KOTOR 1 and KOTOR 2. With them ships can land in areas of KOTOR 1. A server needs both folders or none. The section about the world says more. |
@@ -64,14 +68,15 @@ universe is saved before its process ends.
 | `save_every_s` | 30 | A universe is saved at least once in so many seconds, from 1 to 3,600. |
 | `recordings` | 0 | How many recordings of each universe are kept, from 0 to 10,000. Each one has a minute. With 0 the server records nothing. |
 
-Each `[[universes]]` table has these settings. The first one is the universe 0.
+A server has 1 to 64 `[[universes]]` tables. Each one has these settings. The first one is the
+universe 0.
 
-| Setting | What it does |
-|---|---|
-| `planet` | The record of a planet, a moon or a station. New players begin in its port. |
-| `systems` | The star systems of this universe. A star system that no universe names belongs to the universe 0. |
-| `listen` | The address where the process waits for players, over UDP. |
-| `address` | The address where players find the process from outside. Without it that is `listen`. |
+| Setting | Usual value | What it does |
+|---|---|---|
+| `planet` | required | The record of a planet, a moon or a station with a port. New players begin in this port. The planet has to be in a star system of the same universe. The section about the world says which stations have a port. |
+| `listen` | required | The address where the process waits for players, over UDP. |
+| `systems` | none | The star systems of this universe. Two universes cannot name the same star system. A star system that no universe names belongs to the universe 0. |
+| `address` | the same as `listen` | The address where players find the process from outside. It is required when `listen` has the address `0.0.0.0` or the port 0, because no player can connect to these. |
 
 A setting with a wrong name is an error.
 
@@ -156,7 +161,15 @@ reads them too.
 kjk-server audit 1 saves/recordings/universe-1/000000005417.kjkr server.toml --actor "player 1"
 ```
 
-`docs/modding-sdk/event-log.md` describes the lines of the list and the options.
+| Option | What it does |
+|---|---|
+| `--topic <topic>` | Only events with this topic. `faction.*` means every topic that begins with `faction.`. The option can be there more than once. |
+| `--actor <name>` | Only events about this character, ship or object. |
+| `--from <mod>` | Only events that this mod sent, by its id. |
+| `--json` | Writes each event as one line of JSON. |
+
+The command has no other options. `docs/modding-sdk/event-log.md` describes the lines of the list and
+the names for `--actor`. It also describes the options of `kjk mod audit`, which has more of them.
 
 A cell alone does not know what comes from another cell, such as a ship that arrives. The
 recording of the cell ends at such a tick, and the next one begins right after it.
@@ -169,8 +182,9 @@ replayed with the same version of `kjk-server` and the same settings.
 ## The world
 
 The program has a small world of its own (`Ports`). It needs no files of a game. The star systems
-are those of kjk and of KOTOR 1. Every planet and moon in them has a port, and so has every
-station that is not a ship itself. A port is a flat field with 16 landing places. A player can
+are those of kjk and of KOTOR 1. Every planet and moon in them has a port. A station has a port when
+its record has no `vehicle`. Ships dock at the other stations instead, and all stations of kjk and of
+KOTOR 1 are of this kind. A port is a flat field with 16 landing places. A player can
 walk, board a ship, fly into space, jump to another star system and land in any port. The ships
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
@@ -203,7 +217,7 @@ at 12 o'clock. The code is in `crates/game/src/port_sky.rs`, and the group `day 
 `kjk sim probes` checks it.
 
 The space stage of the game has the same ports (`docs/VEHICLES.md`, "Travel to other places").
-Only the waystation of Halvane has none there, because the stage is an area of this station. The
+The stage itself is an area of the waystation of Halvane, so ships can also land there. The
 names of these ports begin with `land` instead of `port`.
 
 The server sends only the name of a port, and the game makes the port by itself. The crate
