@@ -118,41 +118,51 @@ fn camera() -> Result<String, String> {
     )
 }
 
-/// The view turns to the port once. A player who looks elsewhere keeps that view until the pod is
-/// at a port again.
+/// Turns the view until it stands still. At the start it is `left` away from the port of `craft`,
+/// and the player turns it by `own` in each frame. Returns the frames and how far the view is from
+/// the port then.
+fn turn_all(
+    turning: &mut Turning,
+    craft: sim::SimId,
+    mut left: Vec2,
+    own: Vec2,
+) -> Result<(usize, f32), String> {
+    for frame in 0..1_000 {
+        left -= own;
+        let turn = turning.step(Some((craft, left)), own, FRAME_S);
+        if turn == Vec2::ZERO {
+            return Ok((frame, left.length()));
+        }
+        left -= turn;
+    }
+    Err(format!("the view still turns {left} off the port"))
+}
+
+/// The view turns to the port once. A player who turns the view on the way keeps it until the pod
+/// is at a port again. A small movement of the mouse does not stop the turn.
 fn turns() -> Result<String, String> {
     let pod = at_the_port()?;
     let mut turning = Turning::default();
-    let mut left = Vec2::new(-120.0, 30.0);
-    let mut frames = 0;
-    loop {
-        let turn = turning.step(Some((pod.pod, left)), FRAME_S);
-        if turn == Vec2::ZERO {
-            break;
-        }
-        left -= turn;
-        frames += 1;
-        if frames > 1_000 {
-            return Err(format!("the view is still {left} off"));
-        }
-    }
+    let far = Vec2::new(-120.0, 30.0);
+    let (frames, reached) = turn_all(&mut turning, pod.pod, far, Vec2::ZERO)?;
     let seconds = frames as f32 * FRAME_S;
-    let reached = left.length();
     // The player looks away afterwards.
-    let later = turning.step(Some((pod.pod, Vec2::new(50.0, 0.0))), FRAME_S);
-    // At the next port the player moves the mouse while the view turns.
-    let shut = turning.step(None, FRAME_S);
-    let far = Vec2::new(90.0, 0.0);
-    let again = turning.step(Some((pod.pod, far)), FRAME_S);
-    let away = turning.step(Some((pod.pod, far - again + Vec2::new(5.0, 0.0))), FRAME_S);
-    let kept = turning.step(Some((pod.pod, far)), FRAME_S);
+    let (later, _) = turn_all(&mut turning, pod.pod, far, Vec2::ZERO)?;
+    // The pod leaves the port and comes to one again. The hand of the player shakes.
+    turning.step(None, Vec2::ZERO, FRAME_S);
+    let (_, shaken) = turn_all(&mut turning, pod.pod, far, Vec2::new(0.01, 0.0))?;
+    // At the third port the player turns the view by one degree in each frame.
+    turning.step(None, Vec2::ZERO, FRAME_S);
+    let (stopped, away) = turn_all(&mut turning, pod.pod, far, Vec2::new(1.0, 0.0))?;
     check(
         reached < 1.0
             && (0.5..2.0).contains(&seconds)
-            && [later, shut, away, kept] == [Vec2::ZERO; 4]
-            && again.x > 0.0,
+            && later == 0
+            && shaken < 1.0
+            && (4..7).contains(&stopped)
+            && away > 50.0,
         format!(
-            "the view was {reached:.2} degrees off the port after {seconds:.2} s. It turned by {later} when the player looked elsewhere later, and by {away} and {kept} when the player looked elsewhere on the way"
+            "the view was {reached:.2} degrees off the port after {seconds:.2} s and turned for {later} frames later. It was {shaken:.2} degrees off with a hand that shakes. When the player turned it, it stopped after {stopped} frames and was {away:.0} degrees off"
         ),
     )
 }

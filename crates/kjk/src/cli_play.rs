@@ -507,7 +507,6 @@ pub(crate) fn run(
         || stage.starts_with(kjk_game::stage::WRECK)
         || stage.starts_with(kjk_game::stage::FLEET)
         || stage.starts_with(kjk_game::stage::SHIP)
-        || stage.starts_with(kjk_game::stage::HATCH)
         || stage == kjk_game::arena::SANDBOX
         || stage.starts_with("arena:")
         || stage.starts_with("arena@");

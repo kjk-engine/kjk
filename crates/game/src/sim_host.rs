@@ -4926,8 +4926,11 @@ fn advance(
     if is_steer_protected && let Some(steer) = mod_look_steer.as_deref_mut() {
         steer.0 = None;
     }
+    // The camera of a combat mode still has its place on the frame in which the player sits down.
+    // The view belongs to the vehicle from then on.
     let rig_yaw = (!autopilot_active
         && !is_steer_protected
+        && !crate::vehicle_use::sits(input.vehicle())
         && matches!(authority.driver, Driver::Player(None)))
     .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
     .flatten();

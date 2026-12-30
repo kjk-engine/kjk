@@ -842,7 +842,10 @@ session in the classic form does not run this code.
   (`net::session::client::Frame::doorways`). The host sends nothing more for them. Each
   doorway has the number of its portal, the cell behind it, the way from that cell to the
   shown one, and the place and the size of its opening. The ways are those of the pictures of
-  the other cells at the same moment. A portal that is shut is not in the list. A doorway into
+  the other cells at the same moment. A portal that is shut is not in this list. It is in a
+  second one (`ShutDoorways`, from `Frame::shut_doorways`), as long as the client has the cell
+  behind it. Nobody sees through a shut doorway, but the game can play the sounds behind it more
+  quietly. The host does not send a cell because of a shut doorway alone. A doorway into
   a cell that the client does not have yet is only there when the portal itself says how the
   two cells lie to each other (`sim::Joint::Opening`).
 - The loading screen: when a cell for which the character waits is not ready after

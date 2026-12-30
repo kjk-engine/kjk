@@ -40,7 +40,7 @@ use net::session::{Cause, Client, ClientConfig, ClientEvent, InstallRequest, Lev
 use net::{NetTime, Peer, Transport};
 use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
-use crate::doorways::SeenDoorways;
+use crate::doorways::{self, SeenDoorways, ShutDoorways};
 use crate::hatches::Hatch;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
@@ -1068,6 +1068,7 @@ pub fn install(
         walkers: None,
     });
     app.insert_resource(SeenDoorways::default());
+    app.insert_resource(ShutDoorways::default());
     app.insert_resource(Hatch::default());
     app.insert_resource(OwnSeat(seat));
     if joining.has_campaign() {
@@ -1255,7 +1256,12 @@ pub(crate) fn advance(
         Local<crate::ship_inside::Crew>,
         Option<Res<crate::vehicle_use::Cockpit>>,
     ),
-    (mut own, mut doorways, mut hatch): (ResMut<OwnView>, ResMut<SeenDoorways>, ResMut<Hatch>),
+    (mut own, mut doorways, mut hatch, mut shut): (
+        ResMut<OwnView>,
+        ResMut<SeenDoorways>,
+        ResMut<Hatch>,
+        ResMut<ShutDoorways>,
+    ),
     mut facts: ResMut<DumpFacts>,
     (mut loading, mut states, mut swap, mut commands, mut selected, mut replies): (
         ResMut<Loading>,
@@ -1702,10 +1708,14 @@ pub(crate) fn advance(
     if is_steer_protected && let Some(steer) = mod_look_steer.as_deref_mut() {
         steer.0 = None;
     }
-    let rig_yaw =
-        (!autopilot_active && !is_steer_protected && matches!(joined.driver, Driver::Player(None)))
-            .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
-            .flatten();
+    // The camera of a combat mode still has its place on the frame in which the player sits down.
+    // The view belongs to the vehicle from then on.
+    let rig_yaw = (!autopilot_active
+        && !is_steer_protected
+        && !crate::vehicle_use::sits(input.vehicle())
+        && matches!(joined.driver, Driver::Player(None)))
+    .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
+    .flatten();
     let mod_steer = mod_look_steer.as_deref().and_then(|s| s.0);
     let suppress_look = rig_yaw.is_some()
         || (matches!(joined.driver, Driver::Player(None))
@@ -1844,7 +1854,10 @@ pub(crate) fn advance(
         own.correction = frame.correction;
         own.others.clear();
         own.others.extend_from_slice(frame.cells);
-        doorways.show(frame.doorways);
+        doorways::show(
+            (&mut *doorways, frame.doorways),
+            (&mut *shut, frame.shut_doorways),
+        );
         let seated = input.vehicle().and_then(|used| used.seated.as_ref());
         let catalog: &vehicle_api::VehicleCatalog = swap.level.vehicles();
         let doorways = &mut *doorways;
@@ -2095,6 +2108,7 @@ pub(crate) fn uninstall(world: &mut World) {
     world.remove_resource::<Joined>();
     world.remove_resource::<OwnView>();
     world.insert_resource(SeenDoorways::default());
+    world.insert_resource(ShutDoorways::default());
     world.insert_resource(Hatch::default());
 }
 

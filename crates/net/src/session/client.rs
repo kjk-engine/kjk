@@ -531,6 +531,8 @@ pub struct Frame<'a> {
     /// The open doorways out of `cell` at remote time, by rising number of their portals. The
     /// player looks through them into the other cells.
     pub doorways: &'a [Opening],
+    /// The same for the doorways that are shut. The player does not look through them.
+    pub shut_doorways: &'a [Opening],
     /// Added to this seat's avatar and the camera as drawn (units).
     pub correction: [f32; 3],
     /// Ticks this frame made commands for (stepped beside it).
@@ -2786,12 +2788,14 @@ impl Session {
     /// What a frame shows that made commands for `stepped` ticks.
     fn shown(&self, stepped: u64) -> Option<Frame<'_>> {
         let play = self.play.as_ref()?;
+        let [doorways, shut_doorways] = self.openings();
         Some(Frame {
             predicted: &play.predicted,
             remote: &play.remote,
             cell: self.view().cell,
             cells: self.other_pictures(),
-            doorways: self.openings(),
+            doorways,
+            shut_doorways,
             correction: play.correction,
             stepped,
         })

@@ -3,10 +3,11 @@
 //! Fighters reach each other only in the same cell. Whoever is near an enemy at
 //! a portal, or attacks near anybody there, is therefore taken into one of the
 //! portal's two cells, its owner (`PortalSpec::band_owner`), if the owner has a
-//! floor at that place. An enemy counts only when neither a wall nor a closed
-//! door of the owner's level is between the two. Who is an enemy is decided as in
-//! every other fight (`object::relation`), with the factions of the owner's
-//! module.
+//! floor at that place. Behind an opening in an area the character also needs room,
+//! because a wall or a closed hatch is close behind such an opening. An enemy
+//! counts only when neither a wall nor a closed door of the owner's level is
+//! between the two. Who is an enemy is decided as in every other fight
+//! (`object::relation`), with the factions of the owner's module.
 //!
 //! The same rule keeps a character in the owner cell, although it stands in the
 //! doorway. Otherwise it would go through and be taken back again and again. The
@@ -26,7 +27,7 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::Without;
 use collision::UNIT;
-use sim_core::math::{dot, sub};
+use sim_core::math::{add, dot, sub};
 use sim_core::universe::{CellFrame, FrameMotion, Joint, Portal, RigidXform};
 use sim_core::{CellId, CrossingEntry, SimId};
 use sim_world::craft::Attached;
@@ -40,6 +41,7 @@ use crate::combat::sheet::{Sheet, factions};
 use crate::motion::EYE_HEIGHT;
 use crate::snapshot::{EntityState, Snapshot};
 use crate::universe::{Universe, seam_engagement};
+use crate::universe_ports::has_room;
 use crate::world::scripts::Scripts;
 use crate::{Instances, Level};
 
@@ -47,6 +49,13 @@ use crate::{Instances, Level};
 /// many times as far away as when it was taken. Without a difference it would go
 /// to and fro at that distance.
 const LETS_GO: f32 = 1.25;
+
+/// How far a character needs room behind an opening in an area for a fight there, in metres. A wall
+/// or a closed hatch is close behind the opening. The first number is for a character that the owner
+/// cell takes, and the second one is for a character that it keeps. So a character that walks away
+/// from an enemy goes through the doorway just before it reaches the hatch. Without a difference
+/// between the numbers it would go to and fro there.
+const ROOM_M: [f32; 2] = [0.3, 0.05];
 
 /// The components of a character that can fight.
 pub(crate) type Body<'a> = (
@@ -179,6 +188,7 @@ impl<'a> Band<'a> {
             && (self.is_near(there, 1.0, |other| self.are_enemies(who.side, other))
                 || seam_engagement(who.fighter, self.now_ms) && self.is_near(there, 1.0, |_| true))
             && has_floor(&self.place.level, there)
+            && self.has_room(there, ROOM_M[0])
     }
 
     /// Whether the owner cell keeps `who`, who is in it.
@@ -200,6 +210,23 @@ impl<'a> Band<'a> {
             && self.portal.in_seam_band(self.owner, who.at)
             && self.is_near(who.at, LETS_GO, |other| self.are_enemies(who.side, other))
             && has_floor(&self.place.level, who.at)
+            && self.has_room(who.at, ROOM_M[1])
+    }
+
+    /// Whether a character at `at` in the owner cell has room there and `further` metres behind it,
+    /// away from the opening. This is asked only for an opening in an area.
+    fn has_room(&self, at: [f32; 3], further: f32) -> bool {
+        if self.portal.joint != Joint::Opening {
+            return true;
+        }
+        let Some(axes) = self.portal.axes(self.owner) else {
+            return false;
+        };
+        let (at, behind) = (metres(at), axes.turn([further, 0.0, 0.0]));
+        let doors = self.place.doors.as_deref();
+        [[0.0; 3], behind]
+            .iter()
+            .all(|step| has_room(&self.place.level, doors, add(at, *step)))
     }
 
     /// Whether one of the two is hostile to the other. In an area without a

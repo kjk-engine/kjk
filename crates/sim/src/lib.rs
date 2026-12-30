@@ -184,7 +184,7 @@ pub use universe_io::{
     read_portals,
 };
 pub use universe_newcomer::NewCharacter;
-pub use universe_openings::{Opening, opening};
+pub use universe_openings::{Opening, opening, shut_opening};
 pub use universe_ports::{CraftAtPort, PortEntry, port_in_area, port_inside};
 pub use universe_space::{FIRST_OWN_CELL, SpaceLife, THROUGH_SPACE};
 pub use universe_stash::{IncrementalStash, StashedCellEntry};

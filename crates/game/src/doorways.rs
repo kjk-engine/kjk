@@ -130,13 +130,18 @@ impl From<&Opening> for SeenDoorway {
     }
 }
 
-impl SeenDoorways {
-    /// Shows these doorways from now on. They are those of the session in this frame.
-    pub(crate) fn show(&mut self, openings: &[Opening]) {
-        self.0.clear();
-        self.0.extend(openings.iter().map(SeenDoorway::from));
+/// Puts the doorways of the session in this frame into the two lists.
+pub(crate) fn show(
+    (seen, open): (&mut SeenDoorways, &[Opening]),
+    (closed, shut): (&mut ShutDoorways, &[Opening]),
+) {
+    for (all, openings) in [(&mut seen.0, open), (&mut closed.0, shut)] {
+        all.clear();
+        all.extend(openings.iter().map(SeenDoorway::from));
     }
+}
 
+impl SeenDoorways {
     /// The doorway with the number `portal`.
     pub fn get(&self, portal: u32) -> Option<&SeenDoorway> {
         self.0.iter().find(|doorway| doorway.portal == portal)

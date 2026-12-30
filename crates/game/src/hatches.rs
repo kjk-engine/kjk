@@ -8,16 +8,21 @@
 //!
 //! The camera is then at the eyes of the player in the seat (`vehicle_use::seat_camera`), and the
 //! walls of the pod are drawn around it (`vehicle_api::VehicleDef::cabin`). The view
-//! turns to the port once when the port opens ([`look`]). It stops when the player looks elsewhere.
+//! turns to the port once when the port opens ([`look`]). It stops when the player turns the view.
 //! With the key for seats the player goes through the port, and with the key for docking the pod
 //! leaves it. The seat then has its usual camera again.
 
+use bevy::ecs::system::SystemParam;
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
+use bevy::window::{CursorOptions, PrimaryWindow};
 use sim::craft::RigidState;
 use sim::{CraftPos, DetQuat, Opening, SimId};
 
 use crate::doorways::{SeenDoorway, SeenDoorways};
-use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot};
+use crate::pad::Actions;
+use crate::settings::MouseFeel;
+use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, grabbed, mouse_look};
 use crate::vehicle_use::{self, DrawnCraft, DrawnCrafts, Seated, VehicleUse};
 
 /// How fast the view turns to the port. When it is one degree away, it turns with this many
@@ -27,8 +32,9 @@ const TURNS_HZ: f32 = 4.0;
 /// The view looks through the port when it is within this angle, in degrees.
 const THERE_DEG: f32 = 1.0;
 
-/// The player looks elsewhere when the view goes away from the port by this angle, in degrees.
-const AWAY_DEG: f32 = 2.0;
+/// The player looks elsewhere when the player's own mouse or pad has turned the view by this angle
+/// while the view turns to the port, in degrees. A hand that rests on a mouse moves it a little.
+const AWAY_DEG: f32 = 5.0;
 
 /// The open port of the craft in which the player sits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,31 +139,55 @@ pub(crate) fn follow(
 pub(crate) struct Turning {
     /// The craft whose port the view has turned to, or turns to now.
     craft: Option<SimId>,
-    /// How far the view was from the port at best, in degrees, while it turns.
-    left_deg: Option<f32>,
+    /// How far the player has turned the view since the port opened, in degrees to the right and
+    /// down. There is none when the view does not turn to the port any more.
+    moved: Option<Vec2>,
 }
 
 impl Turning {
     /// The turn of the view in a frame of `seconds`, in degrees to the right and down. `open` is
     /// the craft with an open port and the turn that is left until the player looks through it.
-    fn step(&mut self, open: Option<(SimId, Vec2)>, seconds: f32) -> Vec2 {
+    /// `own` is the turn of the player in this frame.
+    fn step(&mut self, open: Option<(SimId, Vec2)>, own: Vec2, seconds: f32) -> Vec2 {
         let craft = open.map(|(craft, _)| craft);
         if self.craft != craft {
             *self = Turning {
                 craft,
-                left_deg: craft.map(|_| f32::INFINITY),
+                moved: craft.map(|_| Vec2::ZERO),
             };
         }
-        let Some(((_, way), best)) = open.zip(self.left_deg) else {
+        let Some(((_, way), before)) = open.zip(self.moved) else {
             return Vec2::ZERO;
         };
-        let left = way.length();
-        if left < THERE_DEG || left > best + AWAY_DEG {
-            self.left_deg = None;
+        let moved = before + own;
+        if way.length() < THERE_DEG || moved.length() > AWAY_DEG {
+            self.moved = None;
             return Vec2::ZERO;
         }
-        self.left_deg = Some(best.min(left));
+        self.moved = Some(moved);
         way * (1.0 - (-TURNS_HZ * seconds).exp())
+    }
+}
+
+/// The mouse and the pad of the player.
+#[derive(SystemParam)]
+pub(crate) struct Hands<'w, 's> {
+    motion: Option<Res<'w, AccumulatedMouseMotion>>,
+    feel: Option<Res<'w, MouseFeel>>,
+    windows: Query<'w, 's, &'static CursorOptions, With<PrimaryWindow>>,
+    actions: Option<Res<'w, Actions>>,
+}
+
+impl Hands<'_, '_> {
+    /// How far they turn the view in this frame, in degrees to the right and down.
+    fn turn(&self) -> Vec2 {
+        let mouse = mouse_look(
+            self.motion.as_deref(),
+            self.feel.as_deref(),
+            grabbed(&self.windows),
+        );
+        let pad = self.actions.as_deref();
+        mouse + pad.map_or(Vec2::ZERO, |actions| actions.turn + actions.look)
     }
 }
 
@@ -166,6 +196,7 @@ impl Turning {
 pub(crate) fn look(
     (hatch, crafts): (Res<Hatch>, Res<DrawnCrafts>),
     (own, seat, time): (Res<OwnView>, Res<OwnSeat>, Res<Time>),
+    hands: Hands,
     mut used: ResMut<VehicleUse>,
     mut turning: Local<Turning>,
 ) {
@@ -179,7 +210,7 @@ pub(crate) fn look(
         let way = vehicle_use::turn_to(own.presented.current(), seat.0, out)?;
         Some((open.craft, way))
     });
-    let turn = turning.step(way, time.delta_secs());
+    let turn = turning.step(way, hands.turn(), time.delta_secs());
     if turn != Vec2::ZERO {
         used.turned += turn;
     }

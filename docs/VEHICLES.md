@@ -1395,22 +1395,24 @@ others as the factions do.
 
 A pod has no inside. While it is at a port of a ship with rooms, or at a port of a station that
 leads into an area, the player in its seat looks through the port. The camera is at the eyes of
-the character then, and the view turns to the port once. It stops turning when the player looks
-elsewhere. The player sees the rooms and the people in them as through the doorway between two
-ships. Nobody sees the player from there, because the people in the rooms see no opening. When a mod
-has shut the port, the seat keeps its usual camera. Another camera that the console asked for stays
-too. The code is in `crates/game/src/hatches.rs`.
+the character then, and the view turns to the port once. It stops turning when the player turns the
+view by more than 5 degrees. The player sees the rooms and the people in them as through the doorway
+between two ships. Nobody sees the player from there, because the people in the rooms see no
+opening. When a mod has shut the port, the seat keeps its usual camera. Another camera that the
+console asked for stays too. The code is in `crates/game/src/hatches.rs`.
 
 The game draws a small cabin around the player in this time, and not the model of the pod. The cabin is
 as large as the first box in `hull`. It has a lamp, and it has a hole of the size of the first dock
 port (`VehicleDef::cabin`). A pod of a mod gets one without any new field. The port has to be on a side
 of this box, and the box must not be turned.
 
-`kjk play --stage hatch:boarding_pod` has a pod beside the landing pad and the waystation in front of
-the port of the pod. The key for docking (`H`) brings the pod to the port.
+A ship and a station have their rooms only in open space (`STAR-SYSTEMS.md`). A pod that docks beside
+the landing pad of the stage `space` therefore keeps its usual camera. To see the view in the game,
+start the game with this command. The pod is then in open space, and the waystation is about 15 km
+away. The key for docking (`H`) brings the pod to a port of the station when it is in front of it.
 
 ```
-kjk play --stage hatch:boarding_pod --headless --cmds "wait 2s; seat pilot; wait 1s; ui keys tap KeyH; wait 6s; screenshot hatch; quit"
+kjk play --stage space --cmds "wait 3s; vehicle boarding_pod; wait 1s; seat pilot; wait 2s; voyage launch"
 ```
 
 Who gets up from a seat in a pod comes out behind the port of the other
@@ -1624,8 +1626,10 @@ There are two ways to connect the ramp to the inside.
 - The inside of the ship has the ramp in it. People then walk down on the ramp and step onto
   the ground without a jump. They also see and fight through the doorway.
 - The inside has a door at another place. The field `door_at` is then the middle of this
-  door. Whoever walks through the door comes out at the foot of the ramp and looks the same
-  way as before. Nobody sees or shoots through such a door.
+  door. People see the ground at the foot of the ramp through the door, and they see the inside
+  of the ship from the foot of the ramp. Whoever walks through the door comes out at the foot of
+  the ramp. They walk and look on in the direction in which they saw the ground through the
+  door. Shots and blows do not go through such a door.
 
 ```toml
 [fields.hardpoints.ramp]
@@ -1637,7 +1641,8 @@ door_at = [3.0, 3.0, 0.25]
 ```
 
 When the inside is an area of the game, the record names the door in `inside.area.doors`, and
-`door_at` is not used.
+`door_at` is not used. Such a door can look into another direction than the ramp. The door of the
+Ebon Hawk is turned by 90 degrees against its ramp, for example.
 
 When something stands at the foot of the ramp, a character comes out beside it. A character
 for whom there is no room stays where it is.

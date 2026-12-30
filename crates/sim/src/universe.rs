@@ -2561,8 +2561,8 @@ impl Universe {
             let mut candidates: Vec<SimId> = Vec::new();
             let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
             let mut staying: BTreeSet<SimId> = BTreeSet::new();
-            // A ship in front of its own inside.
-            let mut ships: BTreeSet<SimId> = BTreeSet::new();
+            // A ship in front of its own inside, and whoever has no room behind an opening.
+            let mut refused: BTreeSet<SimId> = BTreeSet::new();
             let waiting_now = waiting.get_or_insert_with(|| Waiting::of(&waits, &mut self.cells));
             {
                 let world = self.cells.get_mut(&other).unwrap().peek();
@@ -2590,7 +2590,7 @@ impl Universe {
                         staying.insert(id.0);
                     }
                     if !anchor::lets_in(&self.frames, id.0, owner) {
-                        ships.insert(id.0);
+                        refused.insert(id.0);
                     }
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
@@ -2608,18 +2608,24 @@ impl Universe {
                 }
             }
             candidates.sort();
+            let mut ways: BTreeMap<SimId, RigidXform> = BTreeMap::new();
+            if let Some(way) = portal.own_way(other) {
+                ways = self.ways_with_room((other, owner), way, &candidates);
+                refused.extend(candidates.iter().filter(|who| !ways.contains_key(who)));
+            }
             with_partners(&mut staying, &lock_pairs);
-            with_partners(&mut ships, &lock_pairs);
+            with_partners(&mut refused, &lock_pairs);
             for sim_id in candidates {
                 // It is not pinned, because it can go through another doorway.
-                if ships.contains(&sim_id) {
+                if refused.contains(&sim_id) {
                     continue;
                 }
                 if staying.contains(&sim_id) {
                     pinned.insert(sim_id);
                     continue;
                 }
-                if self.rehome_entity_along(sim_id, (other, owner), portal.own_way(other)) {
+                let way = ways.get(&sim_id).copied();
+                if self.rehome_entity_along(sim_id, (other, owner), way) {
                     waiting = None;
                     pinned.insert(sim_id);
                     to_migrate.push(CrossingEntry {

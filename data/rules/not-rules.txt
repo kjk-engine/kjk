@@ -1466,6 +1466,7 @@ crates/sim/src/universe_docks.rs BAND_M  # in which of two cells a fight at the 
 crates/sim/src/universe_docks.rs BOX_M  # how far behind a doorway a character is in the other cell
 crates/sim/src/universe_docks.rs DOORWAY  # a bit flag in the number of a portal
 crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a portal is, not what happens in it: how much farther an enemy is when it no longer keeps a character
+crates/sim/src/universe_band.rs ROOM_M  # how far a character needs room behind an opening in an area, in metres, so that a fight there takes it or keeps it
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs IS_OPEN  # a bit flag of a stored move to another module: when its cell opened is stored too
 crates/sim/src/universe_io.rs MOVES_PLAYERS  # a bit flag beside the stored rule about whom a script moves to another module

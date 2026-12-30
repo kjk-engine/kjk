@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use collision::BoxWorld;
+use collision::{BoxWorld, Solid};
 use sim::action::Action;
 use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::probe::{Checks, check};
@@ -119,8 +119,18 @@ pub(crate) type Waypoint<'a> = (&'a str, [f32; 2], f32);
 
 /// An area with a flat floor and with `waypoints`.
 pub(crate) fn area(space: &Level, name: &str, waypoints: &[Waypoint<'_>]) -> Level {
-    let level = level_of(name, BoxWorld::floor(1_000.0, 0.0, 1.0), space.vehicles())
-        .with_universe(Arc::clone(space.universe()));
+    area_with(space, (name, &[]), waypoints)
+}
+
+/// The same with the walls `walls` on the floor.
+pub(crate) fn area_with(
+    space: &Level,
+    (name, walls): (&str, &[Solid]),
+    waypoints: &[Waypoint<'_>],
+) -> Level {
+    let mut world = BoxWorld::floor(1_000.0, 0.0, 1.0);
+    world.solids.extend_from_slice(walls);
+    let level = level_of(name, world, space.vehicles()).with_universe(Arc::clone(space.universe()));
     let Ok(mut module) = crate::empty_module() else {
         return level;
     };

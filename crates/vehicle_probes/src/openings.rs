@@ -5,7 +5,7 @@
 
 use collision::UNIT;
 use sim::probe::{Checks, check};
-use sim::{Opening, Universe, opening};
+use sim::{Opening, Universe, opening, shut_opening};
 use sim_core::CellId;
 use sim_core::math::{Vec3, length, sub};
 
@@ -169,6 +169,40 @@ fn along_with_a_ship() -> Result<String, String> {
     )
 }
 
+/// An opening whose door is shut is in the other list, at the same place.
+fn with_a_shut_door() -> Result<String, String> {
+    let mut docked = Voyage::new(crate::docks::GAP_M, 0.0)?.with_insides()?;
+    docked.dock()?;
+    let universe = &docked.drive.universe;
+    let (portals, frames) = (universe.portals(), universe.frames());
+    let open = portals.first().ok_or("there is no doorway")?;
+    let mut shut = open.clone();
+    shut.spec.open = false;
+    let of = |portal| {
+        [ABOARD, INSIDE].map(|cell| {
+            (
+                opening(portal, frames, cell),
+                shut_opening(portal, frames, cell),
+            )
+        })
+    };
+    let (open, shut) = (of(open), of(&shut));
+    let is_right = (open.iter().zip(&shut)).all(|(open, shut)| {
+        open.0.is_some() && open.1.is_none() && shut.0.is_none() && shut.1 == open.0
+    });
+    let places = |lists: &[(Option<Opening>, Option<Opening>); 2]| {
+        lists.map(|(seen, heard)| [seen, heard].map(|one| one.map(|one| middle(&one))))
+    };
+    check(
+        is_right,
+        format!(
+            "the open doorway is at {:.2?} in the two lists from both sides, and the shut one is at {:.2?}",
+            places(&open),
+            places(&shut)
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         (
@@ -180,5 +214,6 @@ pub fn probes() -> Checks {
             "the opening between two ships that turn",
             along_with_a_ship(),
         ),
+        ("a doorway whose door is shut", with_a_shut_door()),
     ]
 }

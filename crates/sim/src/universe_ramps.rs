@@ -8,9 +8,11 @@
 //! The inside of a ship is where its hull is. When it has the ramp in it, people walk
 //! down on the ramp and step onto the ground, as through every other portal. The
 //! insides of the games have a door that is at another place than the ramp of the
-//! model. People then come out at the foot of the ramp when they go through the door,
-//! and nobody looks or shoots through it. For a ship whose inside is an area of the game, the
-//! record names the door or the waypoint of the area (`InsideArea::doors`).
+//! model. People then come out at the foot of the ramp when they go through the door.
+//! They see the ground through it, but shots and blows do not go through. For a ship whose
+//! inside is an area of the game, the record names the door or the waypoint of the area
+//! (`InsideArea::doors`). This door can look into another direction than the ramp. People
+//! then walk and look on in the direction in which they saw the ground through the door.
 
 use sim_core::math::Vec3;
 use sim_core::universe::{CrossingEntry, Portal, PortalSpec, RigidXform, frame_xform};
@@ -66,8 +68,9 @@ pub(crate) fn half_of(ramp: &PortalSpec) -> [f32; 2] {
 }
 
 /// The way over the ramp `portal`, which leads from the frame of `from` to that of the cell on the
-/// other side. The door inside of the ship and the foot of the ramp look the same way. The door
-/// can be at another place than the foot.
+/// other side. Whoever walks out through the door inside of the ship walks away from the ship at
+/// the foot of the ramp. The door can be at another place than the foot, and an area of the game
+/// can have it turned into another direction.
 pub(crate) fn ramp_way(portal: &Portal, from: CellId) -> Option<RigidXform> {
     let there = portal.other_side(from)?;
     portal.axes(from)?.inverse().then(portal.axes(there)?)
@@ -142,7 +145,11 @@ impl Universe {
         let Some(place) = self.other_end(over) else {
             return Vec::new();
         };
-        let went = self.rehome_with_riders(over.sim_id, from, to);
+        let portal = (self.portals().iter()).find(|portal| portal.spec.id == over.portal_id);
+        // A door at another place can be turned against the foot of the ramp.
+        let turned = portal.filter(|portal| !portal.is_seamless());
+        let turned = turned.and_then(|portal| ramp_way(portal, from));
+        let went = self.go_with_riders(over.sim_id, (from, to), turned);
         if !went.is_empty()
             && let Some(cell) = self.cell_mut(to)
         {
