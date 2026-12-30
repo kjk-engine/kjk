@@ -935,7 +935,9 @@ are close to the character.
   on the entity above all hulls. The renderer can leave them out in the whole opening, so that the
   hull of a docked ship is no wall in the doorway.
 - The ship that is not drawn is the one that the camera is in. After a step the camera can be in
-  the ship before for a moment. The ships outside of the windows keep their models at a step.
+  the ship before for a moment. The ships outside of the windows keep their models at a step. They
+  belong to the cell that is shown now (`left_scenes::join`), so the opening does not cut them as things
+  of the other cell.
 - Targets: the player can choose somebody behind an open doorway as a target. The line to them
   goes through the opening, and only the walls of the cell in which that part of the line
   is can block it. The people in the seats of a ship are still no targets from its rooms.
@@ -961,6 +963,9 @@ the new one.
   the place of which.
 - The camera can still be in the cell that the character has left. The doorway is then seen
   from its other side.
+- With the Classic controls, the body turns separately from the heading of the player's keys. The
+  sim turns both at a crossing (`MotionState::heading`), so a character who runs towards the camera
+  goes on in the same direction.
 - The scene of a ship has its own lights, with the star as it was when the scene was made. Two docked
   ships do not look the same way. So `space_view` turns the star for the shown ship after the lights
   of a new scene are there and before the shader gets them.

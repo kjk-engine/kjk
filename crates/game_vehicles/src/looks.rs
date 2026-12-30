@@ -34,6 +34,7 @@ use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::hud_api::{
     Cockpit, DrawnCrafts, Hatch, OwnView, PresentedSnapshot, SceneCamera, SceneSwap,
 };
+use kjk_game::left_scenes::join;
 use kjk_game::lights::AreaLight;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact, to_mat4};
@@ -326,6 +327,8 @@ pub fn load<H: RenderHub>(
         if !goes_on {
             looks.classes.clear();
             gone.extend(std::mem::take(&mut looks.crafts).into_values());
+        } else if let (Some(space), Some(cell)) = (looks.space, primary.cell()) {
+            commands.queue(move |world: &mut World| join(world, space, cell));
         }
     }
     let catalog = swap.level.vehicles();

@@ -2494,6 +2494,8 @@ struct Wield {
     /// It was just put on the belt from the hand: its swing starts by
     /// settling against the leg.
     settle: bool,
+    /// It was hung again in the frame of a step through a doorway (`go_on`).
+    hung_again: bool,
 }
 
 impl Wield {
@@ -2506,6 +2508,16 @@ impl Wield {
             }
             _ => true,
         }
+    }
+
+    /// The node that it hangs from as `hung` says, and its place under it.
+    fn place(&self, hung: Hung) -> (Entity, Transform) {
+        match hung {
+            Hung::Belt => self.belt,
+            Hung::Rest => self.rest,
+            Hung::Hand => None,
+        }
+        .unwrap_or((self.hand, self.local))
     }
 }
 
@@ -2889,6 +2901,7 @@ impl Wielded {
                 hip,
                 swing: None,
                 settle: false,
+                hung_again: false,
             })
         });
         Wielded {
@@ -3006,13 +3019,18 @@ impl Wielded {
     /// Goes on where `before` was, the same weapons in another scene. So a
     /// hilt on the belt does not fall onto the leg again. The blades go into
     /// `twins`.
-    pub fn go_on(&mut self, before: &Carried, twins: &mut Twins) {
+    pub fn go_on(&mut self, before: &Carried, twins: &mut Twins, commands: &mut Commands) {
         self.out = before.out;
         for (wield, before) in self.slots.iter_mut().zip(&before.slots) {
             let (Some(wield), Some((root, blades, hung))) = (wield, before) else {
                 continue;
             };
             wield.hung = *hung;
+            // `new` hangs it from the hand after this frame's `draw` has looked
+            // where it hangs, so it is hung here again.
+            let (to, local) = wield.place(*hung);
+            hang(commands, wield.root, to, Some(local));
+            wield.hung_again = true;
             twins.pair([*root], [wield.root]);
             if blades.len() == wield.blades.len() {
                 twins.pair_blades(blades, &wield.blades);
@@ -3251,12 +3269,7 @@ impl Wielded {
                 _ => {
                     let returned = std::mem::take(&mut wield.away);
                     let changed = hung != wield.hung;
-                    let (to, local) = match hung {
-                        Hung::Belt => wield.belt,
-                        Hung::Rest => wield.rest,
-                        Hung::Hand => None,
-                    }
-                    .unwrap_or((wield.hand, wield.local));
+                    let (to, local) = wield.place(hung);
                     let local = Transform {
                         scale: local.scale * scale,
                         ..local
@@ -3349,6 +3362,7 @@ impl Wielded {
         transforms: &mut Query<&mut Transform>,
         globals: &Query<&GlobalTransform>,
         world_down: Vec3,
+        commands: &mut Commands,
     ) {
         for (slot, wield) in self.slots.iter_mut().enumerate() {
             let Some(wield) = wield else { continue };
@@ -3392,8 +3406,13 @@ impl Wielded {
                     pose
                 }
             };
+            let placed = pose.transform(&shape, hip.rig);
             if let Ok(mut transform) = transforms.get_mut(wield.root) {
-                *transform = pose.transform(&shape, hip.rig);
+                *transform = placed;
+            }
+            // The commands of `go_on` run after this and put it elsewhere.
+            if std::mem::take(&mut wield.hung_again) {
+                commands.entity(wield.root).try_insert(placed);
             }
         }
     }

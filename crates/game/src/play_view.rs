@@ -3632,8 +3632,13 @@ pub(crate) fn draw(
     );
     // The hilts on the belts hang from the bodies as posed, a cutscene's
     // stunts too.
-    view.cast
-        .hang_hilts(ms, &mut transforms, &globals, root.iter().next());
+    view.cast.hang_hilts(
+        ms,
+        &mut transforms,
+        &globals,
+        root.iter().next(),
+        &mut commands,
+    );
     // A cutscene's next staged line is a cut, which puts every robe back on
     // its target.
     let line = staged_line(view);
