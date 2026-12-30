@@ -60,10 +60,21 @@ pass and in the prepass, so the depth, the normals and the motion vectors have t
 Only a mesh that can be on both sides of an edge of the opening needs the test. It is drawn with a copy
 of its material (`game_render::doorway_view`). The test makes a surface slower to draw, because the
 prepass then needs a fragment stage. So no mesh of the shown cell has a copy while the opening is not in
-the picture. A wall of the shown cell has one only while a part of it is seen through the opening
-(`doorway_cut::Walls`). The parts of a ship behind its ports are a model of their own for that
-(`ship_rooms::split_at_ports`). The other surfaces of the shown cell are drawn before the copies, so that the
-walls around the opening hide most of the other cell. A copy has these switches in its key.
+the picture, and the other cell is not visible then. A wall of the shown cell has one only while a part
+of it is seen through the opening (`doorway_cut::Walls`). The parts of a ship behind its ports are a
+model of their own for that (`ship_rooms::split_at_ports`). The other surfaces of the shown cell are
+drawn before the copies, so that the walls around the opening hide most of the other cell.
+
+A mesh has its copy only from the end of `PostUpdate` until the next frame begins. `doorway_view::put_back`
+then gives it its own material again. A system that puts another material on a mesh, such as the fade of
+the player's body, never sees a copy. In `PostUpdate` such a system has to be in the set
+`view_material::MaterialsSwapped`, so that it runs before the copies are put on.
+
+A person whose copy needs a pipeline that is not compiled yet is drawn without the cut until it is
+compiled (`warmup::DoorwayPipelines`). A substitute (`substitute.rs`) changes only the material of the
+person itself, and the copy always has the person's own look.
+
+A copy has these switches in its key.
 
 | Switch | Which copies have it | What it does |
 |---|---|---|

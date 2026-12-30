@@ -2702,8 +2702,47 @@ pub(crate) struct DoorwayPairs {
     pub now: BTreeSet<String>,
     /// Those for the picture once the player went through the doorway.
     pub later: BTreeSet<String>,
+    /// Those of somebody who came later, such as a creature that was just
+    /// made. They are not among the pairs that the door waits for.
+    more: BTreeSet<String>,
     /// All pairs in `now` are compiled, or failed to compile.
     pub are_compiled: bool,
+    /// What the pipelines are compiled for.
+    camera_key: Option<CameraPipelineKey>,
+}
+
+/// Says whether a mesh that is cut at a doorway can be drawn already.
+#[derive(SystemParam)]
+pub(crate) struct DoorwayPipelines<'w> {
+    meshes: Res<'w, Assets<Mesh>>,
+    shapes: Option<Res<'w, Shapes>>,
+    warmed: Option<Res<'w, WarmedSet>>,
+    pairs: Option<ResMut<'w, DoorwayPairs>>,
+}
+
+impl DoorwayPipelines<'_> {
+    /// Whether all pipelines of `mesh` with `material` are compiled. Those
+    /// that are not are compiled from now on.
+    pub fn are_compiled(&mut self, mesh: &Handle<Mesh>, material: &OdysseyMaterial) -> bool {
+        let (Some(shapes), Some(warmed), Some(pairs)) =
+            (&self.shapes, &self.warmed, &mut self.pairs)
+        else {
+            return true;
+        };
+        let (Some(key), Some((shape, _))) =
+            (pairs.camera_key, shape_line((&self.meshes, shapes), mesh))
+        else {
+            return true;
+        };
+        let known = warmed.of(key);
+        let mut missing = own_lines(material, &shape);
+        missing.retain(|pair| known.is_none_or(|known| !known.lines.contains(pair)));
+        if missing.is_empty() {
+            return true;
+        }
+        pairs.more.extend(missing);
+        false
+    }
 }
 
 /// Draws the pairs of `DoorwayPairs` whose pipelines are not compiled yet.
@@ -2737,23 +2776,24 @@ pub(crate) fn warm_doorways(
     let missing = |pairs: &BTreeSet<String>| -> Vec<String> {
         pairs.iter().filter(is_missing).cloned().collect()
     };
-    let now = missing(&pairs.now);
-    let are_compiled = now.is_empty();
-    let (missing, background) = if are_compiled {
-        (missing(&pairs.later), true)
-    } else {
-        (now, false)
+    let mut urgent = missing(&pairs.now);
+    let are_compiled = urgent.is_empty();
+    add_missing(&mut urgent, missing(&pairs.more));
+    let (missing, background) = match urgent.is_empty() {
+        true => (missing(&pairs.later), true),
+        false => (urgent, false),
     };
-    if pairs.are_compiled != are_compiled {
-        pairs.are_compiled = are_compiled;
-    }
+    pairs.are_compiled = are_compiled;
+    pairs.camera_key = Some(camera_key);
     let is_warming = warmup.is_some_and(|warmup| warmup.scene);
     if missing.is_empty() || is_warming || (background && !gates.open()) {
         return;
     }
     drawing.for_camera(&mut commands, &watch, camera_key);
     if !background {
-        drawing.hurry(&mut commands, |pair| pairs.now.contains(pair));
+        drawing.hurry(&mut commands, |pair| {
+            pairs.now.contains(pair) || pairs.more.contains(pair)
+        });
     }
     // A pair that cannot be drawn is asked for once.
     if asked.0 != Some(camera_key) {

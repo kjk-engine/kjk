@@ -56,6 +56,7 @@ impl<M: ViewMaterial> Plugin for GoingViewPlugin<M> {
             PostUpdate,
             fade::<M>
                 .run_if(resource_exists::<crate::play_view::View>)
+                .in_set(crate::view_material::MaterialsSwapped)
                 .after(crate::play_view::Drawn)
                 .after(crate::dismemberment::Severed),
         );

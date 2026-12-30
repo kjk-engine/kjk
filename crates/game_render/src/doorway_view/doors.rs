@@ -15,7 +15,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 
 use kjk_game::doorway_cut::Opening;
-use kjk_game::doorways::{SeenDoorway, SeenDoorways};
+use kjk_game::doorways::{DrawnOpen, SeenDoorway, SeenDoorways};
 use kjk_game::fx_model::Spawning;
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::model_spawn::{Batch, SpawnModels};
@@ -65,6 +65,12 @@ impl Doors {
     pub fn is_open(&self, portal: u32) -> bool {
         self.doors.get(&portal).is_some_and(|door| door.open > 0.0)
     }
+}
+
+/// Tells the rest of the game which doors are open in the picture.
+pub(super) fn tell(doors: Res<Doors>, mut drawn: ResMut<DrawnOpen>) {
+    let open = doors.doors.keys().filter(|portal| doors.is_open(**portal));
+    drawn.set_if_neq(DrawnOpen(open.copied().collect()));
 }
 
 /// Opens and shuts the doors.

@@ -19,6 +19,7 @@ impl Plugin for NearCutPlugin {
         app.add_systems(
             PostUpdate,
             near_cut_tags
+                .in_set(kjk_game::view_material::MaterialsSwapped)
                 .after(kjk_game::play_view::Drawn)
                 .before(crate::motion_proxy::ProxiesSynced)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
