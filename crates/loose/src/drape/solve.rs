@@ -849,10 +849,9 @@ impl Drape {
             own.sum(|k| self.spin[k].0.y_axis),
             own.sum(|k| self.spin[k].0.z_axis),
         );
-        let prime = pattern.cut.samples[s].prime as usize;
         let offset = turn * own.hung + own.sum(|k| self.spin[k].1);
         (
-            offset + held_on(pattern, prime, own, &self.seams),
+            offset + held_on(own, &pattern.cut.sample_seam[s], &self.seams),
             turn * own.normal,
         )
     }
@@ -2325,13 +2324,16 @@ pub(super) fn seams(
     }
 }
 
-/// How far a prime point near a seam goes along with it. The cloth starts where the
+/// How far a point near a seam goes along with it. The cloth starts where the
 /// bones carry the seam, and it goes over to the place that the guides give it.
 #[inline]
-pub(super) fn held_on(pattern: &Pattern, prime: usize, own: &Carried, seams: &[Vec3A]) -> Vec3A {
+pub(super) fn held_on(
+    own: &Carried,
+    (links, weights): &([u16; 3], [f32; 3]),
+    seams: &[Vec3A],
+) -> Vec3A {
     let mut off = Vec3A::ZERO;
     if own.bone != u32::MAX {
-        let (links, weights) = &pattern.cut.seam[prime];
         for (&k, &w) in links.iter().zip(weights).filter(|(k, _)| **k != NONE) {
             off += seams[usize::from(k)] * w;
         }
