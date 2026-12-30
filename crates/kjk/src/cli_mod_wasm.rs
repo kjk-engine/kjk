@@ -572,6 +572,20 @@ pub fn campaigns_checked(
     Ok(())
 }
 
+/// Whether a mod has code on the host. A module and a script can both send notices to a view module.
+fn sends_notices(manifest: &ModManifest) -> bool {
+    manifest.wasm.is_some() || manifest.sim.is_some() || manifest.scripts.is_some()
+}
+
+/// The warning that the mod `target` never sends the notices that the view module of `manifest`
+/// waits for.
+fn silent(manifest: &ModManifest, target: &str) -> String {
+    format!(
+        "{}: `[view_wasm].notices` subscribes to `{target}`, which has no `[wasm]`, `[sim]` or `[scripts]` section",
+        manifest.id
+    )
+}
+
 /// Validates `[view_wasm]` sections across `mods`, checking each module's
 /// bytes against the view WASM sandbox (`wasm_host::validate_view` + ABI v1
 /// initialization) and checking `[view_wasm].notices` subscriptions.
@@ -590,22 +604,16 @@ pub fn view_mods_checked(
             return Err(kjk_game::mod_hooks::unsupported(&manifest.id));
         }
         for target_id in &section.notices {
-            if target_id == &manifest.id && manifest.wasm.is_none() && manifest.sim.is_none() {
-                warnings.push(format!(
-                    "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
-                    manifest.id
-                ));
+            if target_id == &manifest.id && !sends_notices(manifest) {
+                warnings.push(silent(manifest, target_id));
             } else if profile_check {
                 match mods.iter().find(|(other, _)| &other.id == target_id) {
                     None => warnings.push(format!(
                         "{}: `[view_wasm].notices` subscribes to `{target_id}`, which is not in this profile",
                         manifest.id
                     )),
-                    Some((other, _)) if other.wasm.is_none() && other.sim.is_none() => {
-                        warnings.push(format!(
-                            "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
-                            manifest.id
-                        ))
+                    Some((other, _)) if !sends_notices(other) => {
+                        warnings.push(silent(manifest, target_id));
                     }
                     Some(_) => {}
                 }
