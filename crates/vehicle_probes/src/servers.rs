@@ -4,6 +4,8 @@
 //! The hosts do all of this by themselves (`UniverseHost::sail_with`). The checks only play,
 //! and connect a player whom a server sent away to the other server.
 
+mod crowded;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -876,5 +878,6 @@ pub fn probes() -> Checks {
         ),
         ("two servers and a broken disk", a_broken_disk()),
     ]);
+    checks.extend(crowded::probes());
     checks
 }

@@ -369,6 +369,18 @@ kjk net cells --only hostile_cells --seed 1..200
   and is told of nothing that is hidden. All recordings replay to the same hashes.
 - It needs nothing else. CI plays the first three seeds for a short time.
 
+The second part has three ships in open space. Each of the two players flies one of them, and the
+third one is too far away for the sensors of both. The host sends the players only the ships that
+their sensors have found, as a server with the setting `hide_unknown_ships` does
+([`SERVER.md`](SERVER.md)).
+
+```sh
+cargo run --release -p vehicle_probes --example vehicles -- "a hostile client in space"
+```
+
+- Pass rule: the same as above. The hostile player is also never told of the third ship, and the
+  honest player still sits in the first ship at the end.
+
 ## E23 Six players in six places
 
 One computer steps six modules with 40 living characters each, for six players. In the second part

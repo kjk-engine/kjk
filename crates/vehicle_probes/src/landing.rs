@@ -3,6 +3,7 @@
 //! The area is a flat field on Dantooine with two landing places. A courier stands on the
 //! first one from the beginning.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use collision::UNIT;
@@ -300,6 +301,52 @@ fn from_the_ground() -> Result<String, String> {
         format!(
             "the ship flew {flew_m:.0} m in the area, came out {high_km:.1} km above Dantooine in the cell {home:?} and landed at {at:.1?} with {speed:.3} m/s. The same after loads: {is_same}. The player inside of it moved by at most {:.2} mm",
             trip.moved * 1_000.0
+        ),
+    )
+}
+
+/// A pilot who orders the start and stops it without an end uses one cell more and not all of
+/// them. The ship can still take off after that.
+fn keeps_one_berth() -> Result<String, String> {
+    let mut trip = Trip::in_area("field")?;
+    let [before, most, after] = trip.changes_its_mind(Goal::Launch)?;
+    trip.takes_off(|_| Ok(()))?;
+    check(
+        most == before + 1 && after == before,
+        format!(
+            "{before} cells were active before the orders, at most {most} meanwhile, and {after} after them"
+        ),
+    )
+}
+
+/// The guest comes on board while the ship prepares to take off, or gets out then.
+fn waits_for_its_crew() -> Result<String, String> {
+    let of = |comes: bool| Trip::in_area("field")?.changes_its_crew(Goal::Launch, SPACE, comes);
+    Ok(format!("{}. {}", of(true)?, of(false)?))
+}
+
+/// A ship flies down to an area of another server that never takes it in. When the host ends the way
+/// down, the ship turns round and comes back into space.
+fn turns_round() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let (ship, site) = (trip.ship, id(SITE));
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(10.0, TravelStep::Descending(site))?;
+    let ends_here = trip.drive.universe.interrupt_travel(ship);
+    (trip.drive.universe).set_elsewhere(BTreeMap::from([(site, 1)]));
+    trip.fly(Command::default(), 5.0)?;
+    let waits = matches!(trip.travel()?, Some(Travel::Descent(_)));
+    let ends = trip.drive.universe.interrupt_travel(ship);
+    trip.until_told(5.0, TravelStep::Launched(site))?;
+    trip.until_told(15.0, TravelStep::Risen(id(DANTOOINE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    trip.is_steered()?;
+    let (high_km, nose_deg) = trip.above_planet()?;
+    let left = trip.travel()?;
+    check(
+        !ends_here && waits && ends && left.is_none(),
+        format!(
+            "the host could end the way down to an area of its own: {ends_here}, and to an area of another server: {ends}. The ship had waited there for 5 seconds: {waits}. It came out {high_km:.1} km above Dantooine with its nose {nose_deg:.1} degrees away from the sky, and then {left:?}"
         ),
     )
 }
@@ -893,6 +940,18 @@ pub fn probes() -> Checks {
         (
             "a ship takes off from the area where the game begins",
             from_the_ground(),
+        ),
+        (
+            "starts that a pilot stops at once use one cell",
+            keeps_one_berth(),
+        ),
+        (
+            "a player who comes on board before the start",
+            waits_for_its_crew(),
+        ),
+        (
+            "a ship that no other server takes in turns round",
+            turns_round(),
         ),
         (
             "a player still has the items in space, in the ship and after a landing",

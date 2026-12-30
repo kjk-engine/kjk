@@ -101,8 +101,11 @@ beside the seat. These rules apply.
 
 **Squad** lists the ships of the player's squad. The player can order one ship, or the whole squad,
 to attack, to choose its own enemies, to follow, or to stay where it is. An order for one ship
-stays until the ship or the whole squad gets another order. Only the pilot of the ship that leads
-the squad can give these orders.
+stays until the ship or the whole squad gets another order. Only a player who commands the ship
+that leads the squad can give these orders. A gunner of that ship cannot give them.
+
+A player commands a vehicle from a seat with the channel `flight` or `helm`. This is the seat of the
+pilot, and in a large ship also the seat of the captain.
 
 **Parts** lists the places for parts of the vehicle. While the vehicle is at a workshop, the player
 can buy another part for a place, or sell the part that is there. A ship is at a workshop while it is
@@ -111,7 +114,8 @@ while it stands beside one. The console command `vehicle workshop` puts a worksh
 reaches the vehicles that are up to 7 m away from its middle. The workshop takes the old part for a
 share of its price, and for less when the part is damaged. The rule `vehicles.workshop.trade_in` sets
 this share. A part that does not fit is shown with the reason. A place that must have
-a part cannot be emptied. Every player in the vehicle can change its parts. For a crafted part the page
+a part cannot be emptied. Only a player who commands the vehicle can change its parts. A passenger or
+a gunner sees the parts and cannot buy or sell one. For a crafted part the page
 says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
 page says which numbers such a part can change and how far each change can go.
 
@@ -1954,8 +1958,8 @@ is out of action, the next ship leads.
 
 Every ship of a squad knows the enemies that the sensors of the others have found.
 
-A player who leads a squad can order all of its ships at once with keys. The vehicle screen can
-also give an order to one ship of the squad.
+A player who commands the ship that leads a squad can order all of its ships at once with keys. The
+vehicle screen can also give an order to one ship of the squad.
 
 ### Ship fights in the place of the turret fights
 

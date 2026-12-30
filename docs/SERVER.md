@@ -83,10 +83,11 @@ A setting with a wrong name is an error.
 ### Ships that the sensors have not found
 
 A player can change the own game so that it shows more than it should. With `hide_unknown_ships`
-the server therefore does not send these things to a player who is in a ship in space:
+the server therefore does not send these things to a player who can see a space stage:
 
 - a ship that the sensors of the player's ship have not found, and the people in its seats
-- the goods of a ship that the sensors have not scanned
+- the goods of a ship that the sensors have not scanned, also when that ship is the target, is
+  docked at the player's ship, or is on its tow cable
 
 Some ships are sent all the same. These are ships so close that the player sees them without
 sensors, which is 200 times their radius. A courier is seen from about 2 km away. The others are
@@ -95,6 +96,15 @@ group, and the ships of the player's squad. When somebody ordered the helm to ke
 ship, that ship is sent too. The goods of the ships in the squad are also sent. The sensors keep a
 list of 64 ships at most. When this list is full, ships behind the farthest one in the list are
 sent too, because the server does not know whether the sensors have found them.
+
+The same rule applies to every part of space that the server sends to the player. When two parts of
+space come near each other, the server sends the player ships from both. It leaves out the unknown
+ships of the other part too. A player without a ship in that part of space has no sensors there. This
+is the case for a player who waits for a seat in a ship, who floats in space, or who stands in a
+port. Such a player is sent only the ships that are close, and never their goods.
+
+The server looks for hidden ships at regular intervals. When a new ship comes into a part of space
+that a player sees, it looks again before it sends that ship.
 
 A ship that is not sent is not on the screen either. A ship with a cloak disappears from the
 screen, and a player without sensors sees only what is close. A ship with heavy goods still speeds
@@ -121,7 +131,8 @@ kjk join 203.0.113.5:7401
   has them. When the server has files in `records`, the player needs a mod with the same
   records. A player whose records differ cannot join, and the game says why.
 - Nobody is the host. So nobody can cheat, turn a mod on or off while the game runs, or move the
-  clock forward by resting. A player who tries it is told so.
+  clock forward by resting. Nobody can make other players leave an area before they are ready
+  either. A player who tries it is told so.
 - Nobody can pause the game on `kjk-server`. A project with a server of its own can allow it with
   `pause = "anyone"`, which is also what counts when the project says nothing
   (`docs/modding-sdk/campaign.md`).
@@ -359,6 +370,12 @@ part of your own that the section above describes.
   with a system that looks at the players in regular intervals.
 - When a new player gets a free seat whose old player left a character behind, that
   character becomes the new player's.
+- A ship from another universe can arrive when every free seat has the character of a player who is
+  gone. Its players then get such seats. The characters that were there are stored, and nobody can
+  play them again. A universe keeps as many of them as it has seats, and removes the oldest ones.
+- A ship cannot change the universe while somebody aboard fights, trades, talks or plays pazaak. After
+  30 seconds (`cells.leave_wait_ms` in `data/rules/space.toml`) its journey ends, so one player
+  cannot keep the others in a jump for ever. The pilot can start again.
 - The messages between the processes have a checksum but are not encrypted. Do not put the
   address of the directory on the public internet.
 

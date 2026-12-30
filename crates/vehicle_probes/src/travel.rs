@@ -29,7 +29,7 @@ use sim_world::travel::{Refusal, Travel};
 use space_api::{Arrival, Departure, GeneratedGalaxies, SpacePlugins, Spot, UniverseCatalog};
 use vehicle_api::apart;
 
-use crate::boarding::stand_in;
+use crate::boarding::{stand_at, stand_in};
 use crate::crew::turn_to;
 use crate::docks::{ABOARD, STATION, frame_of, level_at, level_of};
 use crate::guns::{WHOLE, put, put_as};
@@ -522,6 +522,87 @@ impl Trip {
         input.act(PILOT, Action::InCell { cell, action });
         self.tick(&input)?;
         Ok(self.refused.get(before).copied())
+    }
+
+    /// The pilot orders `goal` and stops it again, 30 times in each tick of 3 seconds. The answer
+    /// is how many cells were active before it, at most meanwhile, and 1.5 s after it.
+    pub fn changes_its_mind(&mut self, goal: Goal) -> Result<[usize; 3], String> {
+        let cell = (self.drive.universe.seat_cell(PILOT)).ok_or("the pilot is in no cell")?;
+        let mut input = TickInput::default();
+        for order in [TravelOrder::Go(goal), TravelOrder::Stop].repeat(30) {
+            let action = Box::new(Action::OrderTravel(order));
+            input.act(PILOT, Action::InCell { cell, action });
+        }
+        let count = |trip: &Self| trip.drive.universe.active_cell_ids().len();
+        let (before, heard) = (count(self), self.refused.len());
+        let mut most = before;
+        for _ in 0..3 * TICKS_A_SECOND {
+            self.tick(&input)?;
+            most = most.max(count(self));
+        }
+        if let Some(why) = self.refused.get(heard) {
+            return Err(format!("an order was refused: {why:?}, with {most} cells"));
+        }
+        self.fly(Command::default(), 1.5)?;
+        Ok([before, most, count(self)])
+    }
+
+    /// Whether the client of the player `seat` should load `cell`, because the player comes there.
+    fn is_coming(&self, seat: Seat, cell: CellId) -> bool {
+        (self.drive.universe.coming_cells(seat)).any(|coming| coming == cell)
+    }
+
+    /// The client of the player `seat` has loaded `cell`.
+    fn has_loaded(&mut self, seat: Seat, cell: CellId) -> Result<(), String> {
+        let mut input = TickInput::default();
+        input.act(seat, Action::CellReady { cell, ready: true });
+        self.tick(&input).map(|_| ())
+    }
+
+    /// The pilot orders `goal`. While the ship charges for it, the guest comes on board from the
+    /// cell `outside`, or gets out of the ship and goes there. The ship has to wait for the
+    /// client of a guest who is on board, and not for that of one who is not.
+    pub(crate) fn changes_its_crew(
+        &mut self,
+        goal: Goal,
+        outside: CellId,
+        comes: bool,
+    ) -> Result<String, String> {
+        const BESIDE: [f32; 3] = [-30.0, 30.0, 0.1];
+        self.stood = None;
+        self.drive.universe.set_portals_wait(true);
+        if comes {
+            stand_at(&mut self.drive, GUEST, (outside, BESIDE))?;
+        }
+        self.fly(Command::default(), 0.5)?;
+        self.goes(goal)?;
+        let Some(Travel::Charging { until_ms, .. }) = self.travel()? else {
+            return Err("the ship does not charge".to_string());
+        };
+        let berth = self.drive.universe.coming_cells(PILOT).next();
+        let berth = berth.ok_or("the ship has no cell for its way")?;
+        self.has_loaded(PILOT, berth)?;
+        let before = self.is_coming(GUEST, berth);
+        match comes {
+            true => stand_in(&mut self.drive, GUEST, GUEST_AT)?,
+            false => stand_at(&mut self.drive, GUEST, (outside, BESIDE))?,
+        }
+        self.fly(Command::default(), 1.1)?;
+        let after = self.is_coming(GUEST, berth);
+        // The limit of the wait is 30 seconds.
+        let now_ms = self.drive.universe.campaign().clock.time_ms;
+        let rest_s = until_ms.saturating_sub(now_ms) as f32 / 1_000.0;
+        self.fly(Command::default(), rest_s + 5.0)?;
+        let waits = matches!(self.travel()?, Some(Travel::Charging { .. }));
+        self.has_loaded(GUEST, berth)?;
+        self.fly(Command::default(), 0.1)?;
+        let leaves = !matches!(self.travel()?, Some(Travel::Charging { .. }));
+        check(
+            before != comes && after == comes && waits == comes && leaves,
+            format!(
+                "the guest comes on board: {comes}. Their computer was to load the cell of the way before that: {before}, and after it: {after}. 5 s after the charge the ship waited for them: {waits}. It left when their computer had the cell: {leaves}"
+            ),
+        )
     }
 
     /// The same for an order that nothing forbids.
@@ -1161,6 +1242,21 @@ fn waits_for_room() -> Result<String, String> {
     )
 }
 
+/// A pilot who orders and stops without an end uses one cell more and not all of them. The ship
+/// can still go after that.
+fn keeps_one_berth() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let [before, most, after] = trip.changes_its_mind(Goal::Cruise(None))?;
+    trip.goes(Goal::Cruise(None))?;
+    trip.until_told(15.0, TravelStep::Started(None))?;
+    check(
+        most == before + 1 && after == before,
+        format!(
+            "{before} cells were active before the orders, at most {most} meanwhile, and {after} after them"
+        ),
+    )
+}
+
 /// A project changes how many ships can be at a place before others wait. A ship takes off to a
 /// planet where another ship is.
 fn changed_room() -> Result<String, String> {
@@ -1268,6 +1364,16 @@ fn far_while_it_charges() -> Result<String, String> {
             begin && charges && stays
         ),
     )
+}
+
+/// The guest comes on board while the ship charges, or gets out then.
+fn waits_for_its_crew() -> Result<String, String> {
+    let of = |comes: bool| {
+        let mut trip = Trip::new(true)?;
+        trip.open_field()?;
+        trip.changes_its_crew(Goal::Cruise(None), FIELD, comes)
+    };
+    Ok(format!("{}. {}", of(true)?, of(false)?))
 }
 
 /// A mod ends a charge, a fast flight and a jump. The jump ends between the stars, and the
@@ -1401,6 +1507,10 @@ pub fn probes() -> Checks {
             waits_for_room(),
         ),
         (
+            "orders that a pilot stops at once use one cell",
+            keeps_one_berth(),
+        ),
+        (
             "a project changes how many ships can arrive",
             changed_room(),
         ),
@@ -1408,6 +1518,10 @@ pub fn probes() -> Checks {
         (
             "a ship flies far while its drive charges",
             far_while_it_charges(),
+        ),
+        (
+            "a player who comes on board while the ship charges",
+            waits_for_its_crew(),
         ),
         ("a mod ends the journey of a ship", interrupted()),
         ("a ship flies to the sun", to_the_sun()),

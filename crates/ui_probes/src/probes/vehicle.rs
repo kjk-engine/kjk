@@ -97,6 +97,7 @@ fn vehicle() -> VehicleView {
         ],
         credits: 2_000,
         workshop: true,
+        commands: true,
         power: own("There is no power for the Laser."),
     }
 }
@@ -263,6 +264,12 @@ fn parts() -> Result<String, String> {
     });
     away.press("BTN_TAB2");
     let closed = away.open_acts();
+    let mut passenger = Desk::open(VehicleView {
+        commands: false,
+        ..vehicle()
+    });
+    passenger.press("BTN_TAB2");
+    let forbidden = passenger.open_acts();
     let part = |part: Option<u64>| {
         vec![VehicleAct::Part {
             place: TURRET,
@@ -270,7 +277,7 @@ fn parts() -> Result<String, String> {
         }]
     };
     let told = format!(
-        "the parts {seen:?}, the text {about:?}, fits {fits:?}, out {out:?}, a part that is needed {needed:?}, without a workshop {closed:?}"
+        "the parts {seen:?}, the text {about:?}, fits {fits:?}, out {out:?}, a part that is needed {needed:?}, without a workshop {closed:?}, for a passenger {forbidden:?}"
     );
     let named = |name: &str, open| (name.to_string(), open);
     let is_right = seen
@@ -291,7 +298,8 @@ fn parts() -> Result<String, String> {
         && fits == part(Some(ION))
         && out == part(None)
         && needed.1[..2] == [false; 2]
-        && closed[..2] == [false; 2];
+        && closed[..2] == [false; 2]
+        && forbidden[..2] == [false; 2];
     expect(&told, is_right).map(|()| told)
 }
 

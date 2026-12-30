@@ -20,7 +20,8 @@ pub struct Asks {
     pub seats: Vec<Seat>,
     pub added: Arc<AddedInterest>,
     /// The cells of the players are wanted too. They are also read after every
-    /// tick in which somebody went to another cell.
+    /// tick in which somebody went to another cell. With `AddedInterest::by_sensors` they are
+    /// also read after every tick in which a new craft came.
     pub interest: bool,
     /// A copy of the universe is wanted, for a database.
     pub copy: bool,
@@ -169,6 +170,8 @@ fn left_out(
 #[derive(Debug, Default)]
 pub struct Viewer {
     portals: Arc<[Portal]>,
+    /// The crafts of the last tick, when the players are sent only what their sensors know.
+    crafts: BTreeSet<SimId>,
 }
 
 impl Viewer {
@@ -194,7 +197,10 @@ impl Viewer {
             .collect();
         let wanted_modules = universe.wanted_modules();
         let departing = universe.bound_elsewhere();
-        let interest = asks.interest || crossed;
+        // The table names what a player may not know. A craft that is not in it yet would be sent
+        // to everybody until the next one.
+        let has_new = asks.added.by_sensors && self.finds_new_craft(snapshots);
+        let interest = asks.interest || crossed || has_new;
         let inhabited = match interest {
             true => universe.cells_with_characters(),
             false => BTreeSet::new(),
@@ -260,6 +266,17 @@ impl Viewer {
     fn told(&self, mut gates: Vec<u32>) -> Vec<u32> {
         gates.retain(|gate| self.portals.iter().any(|portal| portal.spec.id == *gate));
         gates
+    }
+
+    /// Whether a craft is there that was not there in the last tick. Everybody may know of a
+    /// missile.
+    fn finds_new_craft(&mut self, snapshots: &BTreeMap<CellId, Arc<Snapshot>>) -> bool {
+        let crafts = snapshots.values().flat_map(|there| &there.crafts);
+        let crafts = crafts.filter(|(_, craft)| craft.body.is_some() && craft.missile.is_none());
+        let now: BTreeSet<SimId> = crafts.map(|(id, _)| *id).collect();
+        let has_new = !now.is_subset(&self.crafts);
+        self.crafts = now;
+        has_new
     }
 
     /// Makes the list of portals again if one of them changed.

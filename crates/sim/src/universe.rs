@@ -1432,6 +1432,12 @@ impl Universe {
             .map_err(|broken| broken.to_string())
     }
 
+    /// Keeps `entry` with the stored cells. Its cell is not active.
+    pub(crate) fn keep_stored(&mut self, entry: StashedCellEntry) {
+        self.frames.insert(entry.cell_id, entry.frame);
+        self.stashed_cells.insert(entry);
+    }
+
     /// Takes the cell out of the active ones.
     fn take_out(&mut self, cell_id: CellId) {
         self.gather_events_of(cell_id);
@@ -1712,7 +1718,8 @@ impl Universe {
                     self.campaign.paused_by = None;
                     self.campaign.mod_pause = None;
                 }
-                Action::Solo(on) => {
+                // The companions follow the first player, so nobody else turns this on or off.
+                Action::Solo(on) if *seat == crate::world::LEADER_SEAT => {
                     self.campaign.scripts.party.solo = *on;
                 }
                 Action::CellReady { cell, ready } => self.note_ready(*seat, *cell, *ready),
