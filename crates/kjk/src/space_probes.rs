@@ -749,15 +749,13 @@ fn planets(game: Game) -> Result<String, String> {
     }
     let mut areas = 0;
     for site in universe.sites() {
-        let ShownText::Line(line) = site.record.name else {
-            continue;
-        };
         areas += 1;
         let module = &site.record.module;
+        let own = &site.record.name;
         match area_name(&install.resolver(Some(module))?) {
-            Ok(name) if name == line => {}
+            Ok(name) if *own == ShownText::Line(name) => {}
             other => wrong.push(format!(
-                "{module}: named {line}, and the game says {other:?}"
+                "{module}: named {own:?}, and the game says {other:?}"
             )),
         }
     }
