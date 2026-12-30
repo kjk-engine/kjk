@@ -1,6 +1,7 @@
 """Cut, subdivide and fit existing MakeHuman OBJ meshes. Work in millimetres."""
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -15,8 +16,10 @@ from atlas import BANDS, SIZE
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import common as c
 
-ROOT = c.HERO / 'hair'
-SOURCE = c.WORK / 'mpfb_user_data/hair'
+# A trial writes into a folder of its own, so that nobody else's build sees half a style.
+ROOT = Path(os.environ.get('HAIR_ROOT', c.HERO / 'hair'))
+SOURCE = Path(os.environ.get('HAIR_SOURCE', c.WORK / 'mpfb_user_data/hair'))
+COUNT = None  # the most triangles of a style whose recipe names no number
 AUTHORS = ['Data Collection AB', 'Joel Palmius', 'Jonas Hauquier']
 
 
@@ -221,9 +224,9 @@ class Hair:
         items = []
         start = 0
         for item in self.items:
-            items.append(dict(item, f=item['f']+start))
+            items.append(dict(item, f=item['f']+start, tress=item.get('tress', np.zeros(len(item['v']), np.uint8))))
             start += len(item['v'])
-        return {key: np.concatenate([a[key] for a in items]) for key in items[0] if key not in ('care', 'grid')}
+        return {key: np.concatenate([a[key] for a in items]) for key in items[0] if key not in ('care', 'grid', 'cards')}
 
     def depth(self, v, body=False):
         """Like `closest`, but right at the neck, where the head and the body are open.
@@ -306,11 +309,15 @@ class Hair:
 
         alpha = cv2.imread(str(ROOT/self.name/'hair.png'), cv2.IMREAD_UNCHANGED)[..., 3]
         alpha = cv2.resize(alpha, (2048, 2048), interpolation=cv2.INTER_AREA)
-        return fewer.fewer(mesh, np.array([len(i['v']) for i in self.items]), self.origin, alpha, (self.face['v'], self.face['f']), count,
-                           weight=np.array([i.get('care', 1.) for i in self.items]))[0]
+        # One item can hold many equal cards, and each of them counts as a strip.
+        many = [i.get('cards', 1) for i in self.items]
+        size = np.repeat([len(i['v'])//k for i, k in zip(self.items, many)], many)
+        return fewer.fewer(mesh, size, self.origin, alpha, (self.face['v'], self.face['f']), count,
+                           weight=np.repeat([i.get('care', 1.) for i in self.items], many))[0]
 
     def export(self, sources, label, head, changes, lower=None, count=None):
         """Writes the style. With `count` it has at most that many triangles, and `hair_full.npz` holds all of them."""
+        count = count or COUNT
         folder = ROOT / self.name
         folder.mkdir(exist_ok=True)
         mesh = self.combine()

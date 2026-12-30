@@ -89,7 +89,7 @@ class Strips:
                     if np.array_equal(want, f) or np.array_equal(want[:, ::-1], f):
                         grid = rows, count//rows, not np.array_equal(want, f)
                         break
-            # A metal part that is no grid of points is reduced in another way.
+            # A piece that is no grid of points, such as metal or the woven parts of a plait, is reduced in another way.
             if grid is None and len(f):
                 self.rest.append(k)
             self.shape.append(grid[:2] if grid else (0, 0))
@@ -297,7 +297,7 @@ def fewer(mesh, size, origin, alpha, skin, count, *, tol=.4, turn=14., weight=No
     eyes = Eyes(s, alpha, skin)
     weight = np.ones(len(size)) if weight is None else weight
     s.straighten(.12, 20, metal=True)
-    metals = [metal(mesh, mesh['f'][s.piece == k], .3, .25) for k in s.rest]
+    metals = [metal(mesh, mesh['f'][s.piece == k], *((.3, .25) if s.part[k] == 2 else (.14, .7))) for k in s.rest]
     room = count-sum(len(f) for f in metals)
     say(f'{len(mesh["f"])} triangles. The metal now has {[s.cost(k) for k in np.flatnonzero(s.part == 2) if s.keep[k]]+[len(m) for m in metals]}.')
     groups = np.unique(s.group[s.keep & (s.part != 2)])
@@ -355,6 +355,10 @@ def fewer(mesh, size, origin, alpha, skin, count, *, tol=.4, turn=14., weight=No
     ks = np.flatnonzero(s.keep)
     f = np.concatenate([*(s.faces(k) for k in ks), *metals])
     part = np.concatenate([*(np.full(s.cost(k), s.part[k]) for k in ks), *(np.full(len(m), s.part[k]) for k, m in zip(s.rest, metals))]).astype(np.uint8)
+    # A strip that ends in a point has triangles without any area there.
+    a, b, d = (mesh['v'][f[:, k]] for k in range(3))
+    solid = np.linalg.norm(np.cross(b-a, d-a), axis=1) > 1e-11
+    f, part = f[solid], part[solid]
     ids, g = np.unique(f, return_inverse=True)
     out = {key: a[ids] for key, a in mesh.items() if key not in ('f', 'part')}
     return dict(out, f=g.reshape(-1, 3).astype(np.int32), part=part), s

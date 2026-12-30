@@ -375,6 +375,68 @@ Hair under hats, hoods and masks is rebuilt at the end of this step, because it 
 2. Add tests for the triangle counts, the number of draws, the file version and the memory.
 3. Update `docs/HERO-CHARACTERS-PLAN.md`, `docs/TEXTURE-MAPS.md` and `tools/hero_human/README.md`.
 
+## How we make the other styles quickly
+
+Bastila's hair took four days. The owner made 17 remarks about it, and most of them could have been avoided.
+
+| Kind of remark | Number | What prevents it now |
+|---|---|---|
+| The style was not the one of the original game. | 5 | A design sheet that the owner approves before anybody models |
+| The hair moved wrongly or not at all. | 4 | The movement test |
+| Hair went through skin, clothes or metal, or bare skin showed. | 4 | `check.py` and the clipping test |
+| The surface looked flat, or the hair had too much volume. | 2 | The hair shader, which all styles share |
+| The film showed the wrong body or compared the wrong versions. | 2 | One fixed film scene for every style |
+
+### The steps for one style
+
+1. **Design sheet.** It shows the original character's hair from four sides. A short list beside it names the parting, the ties, the metal, the loose locks and the hairline. The owner says yes or corrects the list. Nobody models before that.
+2. **Draft.** The recipe of the style puts shared parts together: the closed lowest layer, the parting, the ties and bands, the ponytails, the loose locks, the hairline and the painted scalp. `look.py` draws six views without the game in about 5 seconds. A draft and its pictures take about half a minute, so many tries fit into an hour.
+3. **Finished style.** One command reduces the style to 15,000 triangles, checks it and draws it. That takes about two minutes, and three styles run at the same time.
+4. **Checks.** The owner sees nothing before every check passes.
+5. **Game.** The head goes into the fixed film scene, which shows it standing in the wind, running and from all sides. This scene exists for Bastila. The men's styles need the same scene with Carth, which is still to be made.
+6. **Approval.** The owner gets one page for each style with the original beside the new hair.
+
+### Checks for every style
+
+| Fault | Check |
+|---|---|
+| Bare scalp, at rest or when the head bends | `check.py`, in eight poses and 26 directions |
+| Hair that cuts a metal band | `check.py` |
+| Holes in the painted scalp | `check.py` |
+| Too many triangles | `check.py`, at most 15,000 |
+| Blunt starts of locks that come to light | `fewer.py` puts the hair above them back |
+| Hair inside the skin | `build.py` stops with an error |
+| Whipping, trembling or stiff hair | The movement test, which measures the speed of the tips while she stands and runs |
+| Hair that goes into the clothes | The movement test, which measures how deep and how often |
+
+Each new fault that the owner finds first becomes a check. Then it is repaired in the shared code, so that all styles get the repair. Only after that is the single style changed. After every change of shared code all styles are built again.
+
+### A trial with all eleven other styles
+
+On 2026-12-30 all other styles went through the new steps as they are, without any change to their shape. The quick pictures show no clear difference between the full and the reduced versions.
+
+| Style | Triangles before | Triangles after | Result |
+|---|---|---|---|
+| Carth | 33,788 | 15,000 | All checks pass. |
+| Short cut | 36,416 | 15,000 | All checks pass. |
+| Bob | 32,320 | 14,958 | All checks pass. |
+| Long hair | 41,600 | 14,986 | All checks pass. |
+| Afro, male | 42,260 | 14,999 | All checks pass. |
+| Afro, female | 42,718 | 14,999 | All checks pass. |
+| Ponytail | 35,292 | 14,990 | Up to 32 mm² of scalp show at the front hairline. |
+| Braid | 41,170 | 14,999 | Up to 67 mm² of scalp show at the front hairline. |
+| Short and swept back | 40,888 | 15,000 | Up to 27 mm² of scalp show at the nape. |
+| Buzz cut, male | 28,080 | 28,080 | Its recipe does not use the shared reduction yet. |
+| Buzz cut, female | 31,072 | 31,072 | Its recipe does not use the shared reduction yet. |
+
+The checks do not judge the shape. Several of these styles still lie on the head like a cap, and none of them has moving parts yet. That is the real work on each style.
+
+### Order
+
+1. The five styles with a fault are repaired, and all styles get their 15,000 triangles. This needs no decision about the look.
+2. The styles follow in the order of the characters who wear them. Carth comes first.
+3. The styles of the character creator come after that, and the beards with them.
+
 ## Which files change
 
 | Part | Files |

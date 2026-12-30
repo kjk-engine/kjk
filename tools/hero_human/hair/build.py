@@ -7,6 +7,7 @@ import subprocess
 import numpy as np
 from PIL import Image
 
+import mesh
 from mesh import Hair, ROOT, c
 
 BLENDER = Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe')
@@ -147,5 +148,7 @@ if __name__ == '__main__':
     parser.add_argument('style')
     parser.add_argument('--cached',action='store_true',help='Reuse the cached head and the texture sheet.')
     parser.add_argument('--no-render',action='store_true')
+    parser.add_argument('--count',type=int,help='At most this many triangles. It needs the texture sheet of an earlier build.')
     args = parser.parse_args()
+    mesh.COUNT = args.count
     build(args.style,not args.cached,not args.no_render)

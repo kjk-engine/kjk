@@ -1,8 +1,9 @@
-"""Checks a finished head for the faults that hair had before. Run it after every build of a head, before anybody looks at a picture.
+"""Checks a hairstyle on a head for the faults that hair had before. Run it after every build, before anybody looks at a picture.
 
-    python check.py HEAD.glb STYLE_FOLDER [SHEET.png]
+    python check.py STYLE_FOLDER [--head HEAD.glb] [--sheet SHEET.png]
 
-`HEAD.glb` is the file that `build_head.py` packs, and `STYLE_FOLDER` holds the style's pictures. It measures these things and ends with an error when one fails.
+Without `--head` the style sits on the plain base head, which takes 5 seconds and needs no packing. `HEAD.glb` is a file that `build_head.py` packs. The check
+measures these things and ends with an error when one fails.
 
 1. No hair cuts through a metal band that moves with it.
 2. The painted scalp has no holes.
@@ -12,6 +13,7 @@
 
 The sheet shows the worst view of each pose. Scalp that shows is red there.
 """
+import argparse
 import json
 import struct
 import sys
@@ -73,6 +75,23 @@ def load(path):
             np.add.at(share, (np.arange(len(w)), column[joints[:, k]]), w[:, k])
         parts[n['name']] = dict(v=read(a['attributes']['POSITION']).astype(float)*1000, uv=read(a['attributes']['TEXCOORD_0']).astype(float), f=read(a['indices']).reshape(-1, 3).astype(int), share=share)
     return parts, pivots
+
+
+def fitted(style):
+    """The same as `load` for a style on the plain base head of its gender. Nothing is packed and nothing is written."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import build_head as b
+
+    b.c.KEEP = False
+    h = b.Head(json.loads((style/'hair.json').read_text(encoding='utf8'))['gender'])
+    weights = b.point_weights(h)
+    face = [(p, weights[p.source]) for p in h.parts.build(h.full, h.eyes, h.scale, h.ring, h.ring_n, h.prefix) if p.name in ('hd_face', 'hd_eyes')]
+    hook = b.model_axes(h.join.body['bones']['necklwr_g'])
+    top = b.model_axes(h.join.body['bones']['head_g'])-hook
+    parts = {}
+    for p, w in face+b.hair_parts(h, style, h.prefix, weights=weights):
+        parts[p.name] = dict(v=(b.model_axes(p.v)-hook)*1000, uv=np.c_[p.uv[:, 0], 1-p.uv[:, 1]], f=np.asarray(p.f), share=np.c_[w[:, :2], w[:, 2:].sum(1)])
+    return parts, np.array([0*top, .45*top, top])*1000
 
 
 def crossing(p0, p1, t):
@@ -211,9 +230,9 @@ def bare(parts, pivots, hair_picture, paint):
     return out
 
 
-def main(glb, style, sheet=None):
+def main(style, head=None, sheet=None):
     style = Path(style)
-    parts, pivots = load(glb)
+    parts, pivots = load(head) if head else fitted(style)
     picture = cv2.imread(str(style/'hair.png'), cv2.IMREAD_UNCHANGED)[..., 3]
     scalp = cv2.imread(str(style/'scalp_hair.png'), cv2.IMREAD_GRAYSCALE)
     look = lambda image: lambda uv: image[(uv[:, 1]*len(image)).astype(int) % len(image), (uv[:, 0]*len(image)).astype(int) % len(image)]/255.  # noqa: E731
@@ -245,4 +264,9 @@ def main(glb, style, sheet=None):
 
 
 if __name__ == '__main__':
-    sys.exit(1 if main(*sys.argv[1:]) else 0)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('style')
+    parser.add_argument('--head')
+    parser.add_argument('--sheet')
+    args = parser.parse_args()
+    sys.exit(1 if main(args.style, args.head, args.sheet) else 0)
