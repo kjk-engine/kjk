@@ -107,12 +107,70 @@ text editor show the fields of every kind.
 
 - A place goes around its `parent`. A star that a system lists needs no parent.
 - `orbit` is a circle around the parent. `radius_km` is its size and `period_days`
-  is how long one round takes. A place without an orbit stays at `at_km`.
+  is how long one round takes. A place without an orbit stays at `at_km`. A place cannot
+  have both.
 - Distances are in kilometres. A place can be up to 9,000,000,000 km from the middle
   of its system, which is about 60 times the distance from the Earth to the Sun.
 - `space_radius_km` says how close a ship has to be to move along with the place.
 - A place in a galaxy (`galaxy_km`) is in kilometres too. One light year is
   9,460,730,472,581 km.
+
+A `system` needs the fields `name`, `galaxy_km` and `stars`.
+
+| Field of a `system` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `galaxy_km` | Where the system is in its galaxy, as three whole numbers in kilometres. |
+| `stars` | The bodies of the kind `star` that the system has. It needs at least one, and the first one lights the system. A star can be in only one system. |
+| `galaxy` | The galaxy that the system is in. |
+| `look` | The sky of the system. |
+
+A `body` needs the fields `name`, `kind` and `radius_km`. Every body but a star that a system lists
+needs `parent` too.
+
+| Field of a `body` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `kind` | `star`, `planet`, `moon`, `belt` or `ring`. |
+| `radius_km` | How far the surface is from the middle, in kilometres. "Belts and rings" says what it is for these two kinds. |
+| `parent` | The body that it goes around. It cannot be a belt or a ring. |
+| `orbit` | The circle around the parent. The table below has its fields. |
+| `at_km` | Where a body without an orbit is, as three numbers in kilometres from the middle of its parent. It is `[0, 0, 0]` without this field. |
+| `spin` | How the body turns around itself. The table below has its fields. A body without this field does not turn. |
+| `space_radius_km` | A ship within this distance of the middle of the body moves along with it, in kilometres. It is 0 without this field, and then no ship does this. |
+| `width_km` | How wide a belt or a ring is, in kilometres. |
+| `sites` | The areas on the body. A site can be in the list of only one place. A belt and a ring have none. |
+| `map_rows` | The rows of `planetary.2da` that the body has ("The games' own planets on the galaxy map"). |
+| `look` | How the body looks. |
+
+A `station` needs the fields `name` and `parent`. Its fields `orbit`, `at_km`, `sites` and `map_rows`
+are those of a body.
+
+| Field of a `station` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `parent` | The body that the station goes around. |
+| `vehicle` | The record of the vehicle that the station is in space. Nobody can see or reach a station without this field in space. |
+| `space_radius_km` | A ship within this distance moves along with the station, in kilometres. It is 100 without this field. |
+| `turn_deg` | How the station is turned, as yaw, pitch and roll in degrees. |
+
+An `orbit` needs the field `radius_km`. All of its other numbers are 0 when they are left out.
+
+| Field of an `orbit` | Meaning |
+|---|---|
+| `radius_km` | How far the place is from the middle of its parent, in kilometres. |
+| `period_days` | How long one round takes, in days of 24 hours. With 0 the place stands still on its orbit. |
+| `phase_deg` | Where on the circle the place starts, in degrees. |
+| `tilt_deg` | How far the circle leans out of the plane of the system, in degrees. |
+| `node_deg` | The direction around which the circle leans, in degrees from the X axis. |
+
+No field of a `spin` is required.
+
+| Field of a `spin` | Meaning |
+|---|---|
+| `period_h` | How long one turn takes, in hours. With 0 the body does not turn. |
+| `tilt_deg` | How far the axis leans, in degrees. |
+| `phase_deg` | How far the body has turned at the start, in degrees. |
 
 ### Belts and rings
 
@@ -127,7 +185,7 @@ rings without a hit, because kjk only draws them.
   its planet.
 - `color` of the look is the colour of the rocks.
 
-This gives the planet Orsk of kjk a ring.
+This record adds a ring to kjk's moon Orsk.
 
 ```toml
 schema = 1
@@ -149,6 +207,21 @@ look = "my.mod:look/orsk_ring"
 ```
 
 ### How a body looks from space
+
+A record of the kind `look` describes a body or the sky of a system. None of its fields is required.
+Each colour is a list of red, green and blue, from 0 to 1.
+
+| Field of a `look` | Without the field | Meaning |
+|---|---|---|
+| `color` | `[1, 1, 1]` | The colour of the surface, of the rocks, or of the light of a star. |
+| `second_color` | `[1, 1, 1]` | A second colour of the surface. A planet with a radius of more than 20,000 km has bands of both colours. The continents of a smaller one have this colour. |
+| `light` | 1 | How strong the light of a star is. With 1 a planet that people live on is as bright as the Earth. |
+| `air_color` | `[0, 0, 0]` | The colour of the air. |
+| `air_km` | 0 | How high the air reaches above the surface, in kilometres. With 0 the body has no air and no clouds. |
+| `haze_color` | `[0, 0, 0]` | The colour of the clouds of gas between the stars, in the sky of a system. |
+| `stars` | 4,000 | How many stars the sky of a system has. The most is 20,000. |
+| `model`, `icon` | none | The model and the picture that the galaxy map of the games shows for the body. They count only when the body has `map_rows`. |
+| `texture` | none | The record can have this field, but kjk does not use it yet. |
 
 `kjk play --stage sky:grand_ammar` shows a body without a flight. The name behind the colon is the ID of
 the record of the body, or the last part of it. The body is over the horizon, and a free camera that looks
