@@ -12,7 +12,7 @@ use net::session::server::CellAbout;
 use server_port::cells::FIRST_AREA;
 pub use server_port::cells::{Area, areas};
 use sim::combat::Sheet;
-use sim::{CellId, InternId, NewCharacter, Seat, WorldConfig};
+use sim::{CellId, InternId, NewCharacter, Seat, Universe, WorldConfig};
 use universe_host::host::{CellChange, Cells, Used};
 
 use crate::cell_loader::HostLoader;
@@ -115,6 +115,10 @@ fn known_cell((game, key): (&str, &Key), area: &Area) -> KnownCell {
 }
 
 impl Cells for StageCells {
+    fn begins(&mut self, universe: &Universe) {
+        self.ports.begins(universe);
+    }
+
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
         self.of(cell).about(cell)
     }

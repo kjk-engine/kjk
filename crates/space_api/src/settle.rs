@@ -42,6 +42,11 @@ fn id_at(kind: &str, place: &str, entry: &str) -> String {
     format!("{owner}:{kind}/{}__{entry}", path.replacen('/', "_", 1))
 }
 
+/// The name of the copy of an area that the generated record `site` has.
+pub fn copy_at(site: InternId) -> String {
+    format!("{:016x}", site.0)
+}
+
 /// Whether the record `id` is among the `share` of all places that have such a record.
 fn is_drawn(id: &str, share: f32) -> bool {
     let number = mix64(InternId::of(id).0 ^ SHARES) >> 40;
@@ -82,8 +87,7 @@ pub(crate) fn settle(
                 continue;
             };
             // Each place has an area of its own, also when all of them look the same.
-            let copy = format!("{:016x}", InternId::of(&id).0);
-            site.insert("copy".into(), copy.into());
+            site.insert("copy".into(), copy_at(InternId::of(&id)).into());
             let sites = of
                 .entry("sites")
                 .or_insert_with(|| Value::Array(Vec::new()));

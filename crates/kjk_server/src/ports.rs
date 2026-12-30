@@ -12,7 +12,7 @@ use std::sync::Arc;
 use net::session::InstallRequest;
 use record::{RecordPatch, parse_record_toml};
 use server_port::Content;
-use server_port::cells::{self, Area, FIRST as PORT, GameAreas, PortCells};
+use server_port::cells::{self, Area, FIRST as PORT, GameAreas, Made, PortCells};
 use server_port::files::{AreaFiles, Kotor};
 use sim::hooks::ModHooks;
 use sim::motion::AnimTable;
@@ -24,6 +24,7 @@ use sim_world::engine::{Engine, EngineError, Register};
 use space_api::SpacePlugins;
 use universe_host::host::Cells;
 use vehicle_api::VehicleModels;
+use vfs::Game;
 
 use crate::{Program, Settings, World};
 
@@ -81,6 +82,8 @@ pub struct Ports {
     ports: Vec<Level>,
     /// The ports of all planets.
     others: Vec<(InternId, Level)>,
+    /// The areas in generated star systems.
+    made: Made,
     program: Option<Box<MakesProgram>>,
 }
 
@@ -156,7 +159,7 @@ impl Ports {
             None => engine(&[]).map_err(|error| error.to_string())?,
         };
         engine.check_several_cells()?;
-        let records = content_catalog::records_of(&engine, vfs::Game::Kotor1)?;
+        let records = content_catalog::records_of(&engine, Game::Kotor1)?;
         let mut own = Vec::new();
         for file in &settings.records {
             let name = file.display().to_string();
@@ -171,6 +174,7 @@ impl Ports {
             .unwrap_or_else(VehicleModels::default);
         let space = mods.space.unwrap_or_else(|| SpacePlugins::of(&engine));
         let content = Content {
+            game: Game::Kotor1,
             records,
             vehicles: &vehicles,
             space: &space,
@@ -202,10 +206,17 @@ impl Ports {
         let port = |planet: &str| of_server(made.level(planet), &hooks, &engine);
         let first = |own: &crate::UniverseSettings| port(&own.planet);
         let other = |planet: &String| (server_port::site(planet), port(planet));
+        let (ports, others) = (
+            settings.universes.iter().map(first).collect(),
+            made.planets().iter().map(other).collect(),
+        );
+        let stars = Arc::clone(made.stars());
+        let made = move |name: &str| Some(of_server(made.made(name)?, &hooks, &engine));
         Ok(Self {
             settings: settings.clone(),
-            ports: settings.universes.iter().map(first).collect(),
-            others: made.planets().iter().map(other).collect(),
+            ports,
+            others,
+            made: Made::of(&stars, made),
             areas,
             files,
             program: None,
@@ -233,8 +244,13 @@ impl Ports {
     }
 
     fn area(&self, area: &Area) -> Result<Level, String> {
-        let files = self.files.as_ref().ok_or("the server has no files")?;
-        files.level(&area.request(vfs::Game::Kotor1.key()))
+        let files = self.files.as_ref().ok_or_else(|| {
+            format!(
+                "the save has the area {} of KOTOR, and this server does not have it. Give the settings the folders of KOTOR again (`kotor1` and `kotor2`)",
+                area.module
+            )
+        })?;
+        files.level(&area.request(Game::Kotor1.key()))
     }
 
     /// Puts the ships into the first port of a new universe. They are not a part of its level,
@@ -350,9 +366,21 @@ impl World for Ports {
         Ok(universe)
     }
 
-    fn level_of(&self, nth: u16, cell: CellId, _: &str) -> Result<Level, String> {
+    fn level_of(
+        &self,
+        nth: u16,
+        cell: CellId,
+        place: Option<&CellFrame>,
+        _: &str,
+    ) -> Result<Level, String> {
         if let Some(area) = self.areas.iter().find(|area| area.cell == cell) {
             return self.area(area);
+        }
+        if let Some(area) = place.and_then(|place| self.made.area(place)) {
+            return match self.made.port(&area.module) {
+                Some(port) => Ok(port),
+                None => self.area(&area),
+            };
         }
         if cells::is_area(cell) {
             return Err(format!(
@@ -371,10 +399,11 @@ impl World for Ports {
         let begins = |seat| (player_at(seat), 90.0, WorldConfig::one_seat().sheet);
         let first = self.port(nth).name();
         let areas = self.files.as_ref().map(|files| {
-            let game = vfs::Game::Kotor1.key();
+            let game = Game::Kotor1.key();
             GameAreas::new(game, Arc::clone(files), &self.areas)
         });
-        Box::new(PortCells::new(first, &self.others, begins).with_areas(areas))
+        let cells = PortCells::new(first, &self.others, begins).with_areas(areas);
+        Box::new(cells.with_made(self.made.clone()))
     }
 
     fn settle(&self, nth: u16, universe: &mut Universe) {

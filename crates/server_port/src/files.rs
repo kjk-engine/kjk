@@ -2,17 +2,19 @@
 //! The game has its own installs with mods and profiles, and plans an area in the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use asset_odyssey::module::{Source, StyleRow};
 use fmt_odyssey::ResType;
 use fmt_odyssey::tlk::Tlk;
 use net::session::InstallRequest;
-use record::SpaceAreas;
+use record::{ModSources, RecordDB, SaberStyle, SolvedMod, SpaceAreas, TalkLine};
 use session::{AreaAdditions, AreaCache, Overrides, Request};
 use sim::Level;
 use sim::motion::AnimTable;
+use sim_core::campaign::files_of_area;
+use vfs::profile::{Profile, ProfileMount};
 use vfs::resolver::{ModNames, Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
 
@@ -131,11 +133,158 @@ pub trait AreaFiles: Send + Sync {
     fn level(&self, request: &InstallRequest) -> Result<Level, String>;
 }
 
-/// The files of KOTOR 1. The Force powers and the feats of KOTOR 2 are there too, as in the
-/// game. Mods in the folder `Override` count, and mods of kjk do not.
-pub struct Kotor {
+/// The mods of a profile, for a program that reads the files of the game with them.
+pub struct FileMods {
+    pub profile: Profile,
+    /// The paths in the profile begin here.
+    pub folder: PathBuf,
+    /// The mods in their load order, and those among them that change the simulation.
+    pub solved: Vec<SolvedMod>,
+    pub sim_indices: Vec<(u32, usize)>,
+    pub sources: ModSources,
+    /// The templates of the creatures that the mods can bring into an area.
+    pub creatures: Vec<String>,
+}
+
+/// The files of a KOTOR game with the changes of mods, before a program has a world.
+pub struct GameFiles {
+    game: Game,
     index: DirIndex,
     base: Resolver,
+    /// KOTOR 1 gets the Force powers and the feats of KOTOR 2 from here.
+    lender: Option<Resolver>,
+    records: Option<RecordDB>,
+    creatures: Vec<String>,
+}
+
+impl GameFiles {
+    /// Opens `game`. `folders` are those of KOTOR 1 and of KOTOR 2. Without `mods` only the mods in
+    /// the folder `Override` count.
+    pub fn open(game: Game, folders: [&Path; 2], mods: Option<&FileMods>) -> Result<Self, String> {
+        let [one, two] = folders;
+        let folder = match game {
+            Game::Kotor2 => two,
+            _ => one,
+        };
+        let named = |why: String| format!("{}: {why}", folder.display());
+        let install = vfs::install_at(game, folder).map_err(named)?;
+        let (index, mut base, mut records) = match mods {
+            None => {
+                let index = DirIndex::of_install(&install).map_err(|why| named(why.to_string()))?;
+                let base = Resolver::base(game, &index, TextureQuality::High);
+                (index, base.map_err(|why| named(why.to_string()))?, None)
+            }
+            Some(mods) => {
+                let index = DirIndex::of_install_for(&install, &mods.profile);
+                let index = index.map_err(|why| named(why.to_string()))?;
+                let mount = ProfileMount::stage_opened(
+                    mods.profile.clone(),
+                    Some(&mods.folder),
+                    &install.data_root,
+                    None,
+                    &mods.sources.archives(),
+                );
+                let mount = mount.map_err(|why| why.to_string())?;
+                let base = Resolver::base_with_profile(game, &index, TextureQuality::High, &mount);
+                let base = base.map_err(|why| named(why.to_string()))?;
+                let records = RecordDB::build_with_sim_indices(
+                    game,
+                    &index,
+                    &base,
+                    &mods.solved,
+                    &mods.sim_indices,
+                    &mods.sources,
+                );
+                (index, base, Some(records.map_err(|why| why.to_string())?))
+            }
+        };
+        records = records.filter(|records| !records.is_empty());
+        if let Some(layer) = records.as_ref().and_then(RecordDB::global_layer) {
+            base = base.with_layer(layer);
+        }
+        let lines = records.as_ref().map_or(&[][..], RecordDB::talk_lines);
+        if !lines.is_empty() {
+            let lines: Vec<_> = lines.iter().map(TalkLine::entry).collect();
+            base.talk = base.talk.adding(lines.into());
+        }
+        if let Some(mods) = mods {
+            let (mut shapes, mut styles) = (Vec::new(), Vec::new());
+            for &(load_index, place) in &mods.sim_indices {
+                let SolvedMod { manifest, root, .. } = &mods.solved[place];
+                let source = mods.sources.get(root)?;
+                shapes.extend(record::mod_power_shapes_in(&source, &manifest.id)?);
+                let own = record::mod_saber_styles_in(&source, &manifest.id)?;
+                styles.extend(own.into_iter().map(|style| SaberStyle {
+                    load_index,
+                    ..style
+                }));
+            }
+            base.power_shapes = shapes.into();
+            base.saber_styles = styles.into();
+        }
+        let lender = match game {
+            Game::Kotor1 => Some(Self::open(Game::Kotor2, folders, None)?.base),
+            _ => None,
+        };
+        Ok(Self {
+            game,
+            index,
+            base,
+            lender,
+            records,
+            creatures: mods.map_or_else(Vec::new, |mods| mods.creatures.clone()),
+        })
+    }
+
+    /// What the records of the mods change in the files, and the numbers of their lines of text.
+    pub fn records(&self) -> Option<&RecordDB> {
+        self.records.as_ref()
+    }
+
+    /// The row with the label `label` in a table of the game with the changes of the mods.
+    pub fn row(&self, table: &str, label: &str) -> Option<u16> {
+        u16::try_from(self.base.two_da(table)?.find("label", label)?).ok()
+    }
+
+    /// The areas for a world with `ports`.
+    pub fn areas(self, ports: &Ports) -> Result<Kotor, String> {
+        let mut base = self.base;
+        let vehicles = ports.vehicles();
+        base.mod_names = Arc::new(ModNames {
+            creatures: (self.creatures.into_iter())
+                .chain(vehicles.ridden())
+                .collect(),
+            scripts: vehicles.scripts(),
+            animations: Arc::clone(&ports.animations),
+        });
+        if let Some(lender) = &self.lender {
+            // The levels of the players' games have these too, and a level without them is
+            // another one.
+            base.lend(lender).map_err(|why| {
+                format!("KOTOR 1 does not get the Force powers of KOTOR 2: {why}")
+            })?;
+        }
+        let modules = base.all_modules().into_iter();
+        Ok(Kotor {
+            modules: modules.map(|name| name.to_ascii_lowercase()).collect(),
+            game: self.game,
+            index: self.index,
+            base,
+            records: self.records,
+            anims: Arc::clone(&ports.anims),
+            areas: AreaCache::default(),
+            more: BTreeMap::new(),
+        })
+    }
+}
+
+/// The areas of KOTOR 1 or KOTOR 2. The Force powers and the feats of KOTOR 2 are in KOTOR 1 too,
+/// as in the game.
+pub struct Kotor {
+    game: Game,
+    index: DirIndex,
+    base: Resolver,
+    records: Option<RecordDB>,
     modules: BTreeSet<String>,
     anims: Arc<AnimTable>,
     areas: AreaCache,
@@ -144,41 +293,16 @@ pub struct Kotor {
 }
 
 impl Kotor {
-    /// Opens KOTOR 1 and KOTOR 2 in their two `folders` for a world with `ports`.
+    /// The areas of KOTOR 1 without mods of kjk, for a world with `ports`. `folders` are those of
+    /// KOTOR 1 and of KOTOR 2.
     pub fn open(folders: [&Path; 2], ports: &Ports) -> Result<Self, String> {
-        let open = |game: Game, folder: &Path| {
-            let named = |why: String| format!("{}: {why}", folder.display());
-            let install = vfs::install_at(game, folder).map_err(named)?;
-            let index = DirIndex::of_install(&install).map_err(|why| named(why.to_string()))?;
-            let base = Resolver::base(game, &index, TextureQuality::High);
-            Ok::<_, String>((index, base.map_err(|why| named(why.to_string()))?))
-        };
-        let (index, mut base) = open(Game::Kotor1, folders[0])?;
-        let (_, other) = open(Game::Kotor2, folders[1])?;
-        let vehicles = ports.vehicles();
-        base.mod_names = Arc::new(ModNames {
-            creatures: vehicles.ridden().collect(),
-            scripts: vehicles.scripts(),
-            animations: Arc::clone(&ports.animations),
-        });
-        // The levels of the players' games have these too, and a level without them is another one.
-        base.lend(&other)
-            .map_err(|why| format!("KOTOR 1 does not get the Force powers of KOTOR 2: {why}"))?;
-        let modules = base.all_modules().into_iter();
-        Ok(Self {
-            modules: modules.map(|name| name.to_ascii_lowercase()).collect(),
-            index,
-            base,
-            anims: Arc::clone(&ports.anims),
-            areas: AreaCache::default(),
-            more: BTreeMap::new(),
-        })
+        GameFiles::open(Game::Kotor1, folders, None)?.areas(ports)
     }
 
     /// The same with what the crates of the program put into the areas of a world with flights. The
     /// games of the players have it too.
     pub fn with_areas(self, areas: Option<&SpaceAreas>) -> Self {
-        let areas = areas.into_iter().flat_map(|areas| areas.of(Game::Kotor1));
+        let areas = areas.into_iter().flat_map(|areas| areas.of(self.game));
         let more = areas.map(|area| {
             let additions = AreaAdditions {
                 area: Some(Arc::new(area.clone())),
@@ -195,22 +319,37 @@ impl Kotor {
 
 impl AreaFiles for Kotor {
     fn has(&self, module: &str) -> bool {
-        self.modules.contains(&module.to_ascii_lowercase())
+        self.modules
+            .contains(&files_of_area(module).to_ascii_lowercase())
     }
 
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
         let named = |why: String| format!("the area {}: {why}", request.module);
-        let resolver = self.base.with_module(&self.index, &request.module);
-        let resolver = resolver.map_err(|why| named(why.to_string()))?;
+        // A copy of an area is the same area under another name.
+        let files = files_of_area(&request.module);
+        let plan = Request {
+            module: files.to_string(),
+            ..planned(request)
+        };
+        let resolver = self.base.with_module(&self.index, files);
+        let mut resolver = resolver.map_err(|why| named(why.to_string()))?;
+        let records = self.records.as_ref();
+        if let Some(layer) = records.and_then(|records| records.module_layer(files)) {
+            resolver = resolver.with_layer(layer);
+        }
         let plan = session::plan_with_additions(
             &ResolverSource(&resolver),
-            &planned(request),
+            &plan,
             Arc::clone(&self.anims),
             Overrides::PLAY,
             Some(&self.areas),
-            self.more.get(&request.module.to_ascii_lowercase()),
+            self.more.get(&files.to_ascii_lowercase()),
             &|_| {},
         );
-        Ok(plan.map_err(|why| named(why.to_string()))?.level)
+        let level = plan.map_err(|why| named(why.to_string()))?.level;
+        Ok(match files == request.module {
+            true => level,
+            false => level.renamed(&request.module),
+        })
     }
 }

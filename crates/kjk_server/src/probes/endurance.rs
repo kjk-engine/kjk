@@ -116,7 +116,7 @@ impl World for Bank {
             max_active_cells: self.settings.cells,
             seats: self.settings.seats,
             root: CellFrame::root(port),
-            level: self.level_of(nth, port, "")?,
+            level: self.level_of(nth, port, None, "")?,
             config: WorldConfig::one_seat(),
             rules: Arc::new(rules::RuleBook::defaults()),
         })?;
@@ -126,8 +126,14 @@ impl World for Bank {
         Ok(universe)
     }
 
-    fn level_of(&self, nth: u16, cell: CellId, module: &str) -> Result<Level, String> {
-        let level = self.ports.level_of(nth, cell, module)?;
+    fn level_of(
+        &self,
+        nth: u16,
+        cell: CellId,
+        place: Option<&CellFrame>,
+        module: &str,
+    ) -> Result<Level, String> {
+        let level = self.ports.level_of(nth, cell, place, module)?;
         Ok(level.with_mods(Some(Arc::new(Teller))))
     }
 
@@ -268,7 +274,7 @@ impl Count {
             let claim = database.look(nth, None).map_err(text)?;
             let saved = keeper::load(&claim).map_err(|why| format!("{why:?}"))?;
             let (head, _) = saved.ok_or_else(|| format!("the universe {nth} was never saved"))?;
-            let levels = SavedLevels::new(world, nth);
+            let levels = SavedLevels::new(world, nth, &head);
             let level = |cell| levels.of(cell, "");
             let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
             let mut universe = levels.end(loaded.map_err(text))?.universe;

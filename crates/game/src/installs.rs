@@ -950,6 +950,7 @@ pub fn stage_ports_with(
     let plugins = Plugins::of(engine);
     let home = crate::space_arena::Home::in_stars(&catalogue(&records, &plugins)?.universe);
     let content = server_port::Content {
+        game: Game::Kotor1,
         records,
         vehicles: &plugins.vehicles,
         space: &plugins.space,
@@ -2319,6 +2320,7 @@ impl Install {
         home: &'a crate::space_arena::Home,
     ) -> Result<server_port::Content<'a>, String> {
         Ok(server_port::Content {
+            game: self.game,
             records: self.content_records()?,
             vehicles: &self.plugins.vehicles,
             space: &self.plugins.space,
