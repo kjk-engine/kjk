@@ -621,7 +621,7 @@ fn other_spots(game: Game) -> Result<String, String> {
         Game::Kotor1 => Game::Kotor2,
         _ => Game::Kotor1,
     };
-    let others = ship_spots(other)?.unwrap_or_default();
+    let others = ship_spots(other)?.unwrap_or_else(Vec::new);
     let mut lines = Vec::new();
     for (spot, level) in &spots {
         if !no_room(level, spot.at, spot.frame.facing_deg()).is_empty() {

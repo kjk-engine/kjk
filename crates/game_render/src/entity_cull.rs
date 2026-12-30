@@ -126,12 +126,16 @@ enum Owner {
 /// meshes rendering systems draw as parts of rooms, such as the grass.
 type RoomParts = Or<(With<RoomOf>, With<RoomPart>)>;
 
+/// The entities that are drawn like a sky, without a room that they belong to: the sky itself, and
+/// everything that the camera sees only through a doorway.
+type SkyParts = Or<(With<SkyBox>, With<Behind>)>;
+
 /// What finds the owner of a mesh (`Owners::of`).
 #[derive(SystemParam)]
 struct Owners<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     rooms: Query<'w, 's, (), RoomParts>,
-    skies: Query<'w, 's, (), Or<(With<SkyBox>, With<Behind>)>>,
+    skies: Query<'w, 's, (), SkyParts>,
     roots: Query<'w, 's, (), With<SceneRoot>>,
 }
 

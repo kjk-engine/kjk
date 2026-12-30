@@ -122,7 +122,7 @@ fn wrong_records() -> Result<String, String> {
         let text = format!("schema = 1\nrecord = \"{BIKE}\"\n[fields.seats.pilot{fields}\n");
         let own = parse_record_toml(&text, "seats.rec.toml")?;
         let records = vehicle_builtin::records()?.with(&[("probe.seats".to_string(), own)])?;
-        Ok(checked(&records).err().unwrap_or_default())
+        Ok(checked(&records).err().unwrap_or_else(String::new))
     };
     let no_time = says("]\nleave = \"kjk.vehicles:anim/dismount\"\nleave_ms = 0")?;
     let hands = says(".ik]\nhands_at = [[0, 0, 0], [0, 1, 0], [0, 2, 0]]")?;

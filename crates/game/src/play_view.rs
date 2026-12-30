@@ -2525,12 +2525,10 @@ impl View {
                 hidden.retired.extend(retired);
             }
             let is_spawned = |body: usize| hidden.models.get(body).is_some_and(Option::is_some);
-            let ready: Vec<_> = (redressed.as_deref_mut())
-                .map(|done| {
-                    done.extract_if(.., |(of, redress)| *of == cell && is_spawned(redress.body))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let ready: Vec<_> = (redressed.as_deref_mut()).map_or_else(Vec::new, |done| {
+                done.extract_if(.., |(of, redress)| *of == cell && is_spawned(redress.body))
+                    .collect()
+            });
             for (_, redress) in ready {
                 // Nobody sees the body from before again.
                 let seat = usize::from(redress.seat);

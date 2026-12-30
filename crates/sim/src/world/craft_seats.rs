@@ -497,6 +497,12 @@ fn vehicles(world: &mut World) -> Vec<Vehicle> {
     vehicles
 }
 
+/// The seats of `entity`. A craft that never had seats has none.
+fn seats_of(world: &World, entity: Entity) -> Seats {
+    let seats = world.get::<Seats>(entity).cloned();
+    seats.unwrap_or_else(Seats::default)
+}
+
 /// Gives every craft as many seats as its record has. A saved game can have more or fewer of them,
 /// when a mod was changed or taken away since then. Nobody could get out of a seat without a
 /// record, because only the record has its exits.
@@ -516,13 +522,13 @@ fn fit_the_seats(world: &mut World) {
     changed.sort_unstable_by_key(|(id, ..)| *id);
     let aim = |class, nth| (catalog.vehicle(class)).map_or([0; 2], |def| def.first_aim(nth));
     for (id, entity, class, wanted) in changed {
-        let seats = world.get::<Seats>(entity).cloned().unwrap_or_default();
+        let seats = seats_of(world, entity);
         for (nth, seat) in seats.0.iter().enumerate().skip(wanted) {
             if let (Some(who), Ok(nth)) = (seat.occupant, u8::try_from(nth)) {
                 seat_again(world, who, (id, nth));
             }
         }
-        let mut seats = world.get::<Seats>(entity).cloned().unwrap_or_default();
+        let mut seats = seats_of(world, entity);
         seats.0.truncate(wanted);
         let new = (seats.0.len()..wanted).map(|nth| SeatState {
             aim: aim(class, nth),

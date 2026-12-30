@@ -199,7 +199,7 @@ impl Play {
                 let costs = cell.sim().mod_costs();
                 let bad = costs.into_iter().find(|cost| cost.cost.faults > 0);
                 let why = |cost: sim::events::ModCost| {
-                    let why = cost.events.last_fault.unwrap_or_default();
+                    let why = cost.events.last_fault.unwrap_or_else(String::new);
                     format!("{}: {why}", cost.mod_id)
                 };
                 self.fault = bad.map(why);

@@ -318,6 +318,7 @@ fn tell(
 
 /// Makes the autosave that is owed since the player came into another area, or because a script
 /// asked for it. The rules are those of a game without flight (`AutosaveDue`).
+#[allow(clippy::type_complexity)]
 fn autosave(
     mut joined: ResMut<Joined>,
     (player, settings): (Option<Res<crate::crash::PlayerRun>>, Option<Res<Settings>>),
@@ -429,6 +430,7 @@ fn settle_choices(mut joined: ResMut<Joined>, settings: Option<Res<Settings>>) {
 
 /// Holds the game while a movie plays. When nobody else plays, a menu, the summary of a
 /// character's progress and photo mode hold it too, as in a game without flight.
+#[allow(clippy::type_complexity)]
 fn hold(
     mut joined: ResMut<Joined>,
     ui: Option<Res<Ui>>,

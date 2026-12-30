@@ -589,11 +589,11 @@ impl Chart {
     fn place(&self, face: &Face, texel: [u32; 2]) -> Vec3 {
         let [off, edge] = OFF_M;
         let mut place = face.normal * (face.normal.dot(face.corners[0]) + off);
-        for axis in 0..2 {
+        for (axis, texel) in texel.into_iter().enumerate() {
             let (long, size) = (self.long[axis], self.size[axis]);
             let along = match size {
                 1 => long / 2.0,
-                _ => long * texel[axis] as f32 / (size - 1) as f32,
+                _ => long * texel as f32 / (size - 1) as f32,
             };
             let edge = edge.min(long / 4.0);
             place += self.axes[axis] * (self.start[axis] + along.clamp(edge, long - edge));
@@ -798,7 +798,8 @@ fn lit_rooms() -> Result<String, String> {
             .ok_or("there is no lightmap")?;
         // How bright the texels with a face are, and how many of them are as bright as they can be.
         let (mut sum, mut full, mut count) = (0.0, 0, 0);
-        for texel in map.mips[0].chunks_exact(4).filter(|texel| texel[3] > 0) {
+        let texels = map.mips[0].as_chunks::<4>().0;
+        for texel in texels.iter().filter(|texel| texel[3] > 0) {
             let grey = texel[..3].iter().map(|part| f64::from(*part)).sum::<f64>() / 3.0;
             (sum, count) = (sum + grey, count + 1);
             full += usize::from(texel[..3].iter().all(|part| *part == 255));

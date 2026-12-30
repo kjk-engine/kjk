@@ -516,7 +516,7 @@ fn wrong_records() -> Result<String, String> {
     let problems = |text: &str| -> Result<String, String> {
         let own = parse_record_toml(&format!("schema = 1\n{text}"), "decks.rec.toml")?;
         let records = vehicle_builtin::records()?.with(&[("probe.decks".to_string(), own)])?;
-        Ok(checked(&records).err().unwrap_or_default())
+        Ok(checked(&records).err().unwrap_or_else(String::new))
     };
     let right = problems(DECKS)?;
     if !right.is_empty() {

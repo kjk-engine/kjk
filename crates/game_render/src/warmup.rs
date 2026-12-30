@@ -2749,6 +2749,7 @@ impl DoorwayPipelines<'_> {
 /// The door in front of the other cell stays shut until those in `now` are,
 /// so they are urgent. The others go in the background lane, when the pairs
 /// of a hidden cell may go there too (`warm_dormant`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn warm_doorways(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,

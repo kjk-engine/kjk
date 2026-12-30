@@ -395,7 +395,7 @@ impl Walk {
     }
 
     /// The way from the places of the ship to those of the shown cell.
-    fn from_ship(&self) -> Result<RigidXform, String> {
+    fn out_of_ship(&self) -> Result<RigidXform, String> {
         if self.cells.shown == ABOARD {
             return Ok(RigidXform::IDENTITY);
         }
@@ -596,7 +596,8 @@ fn nothing_without_a_doorway() -> Result<String, String> {
     let time = |is_alone: bool| -> Result<(f64, bool), String> {
         let mut walk = Walk::new()?;
         walk.is_alone = is_alone;
-        (walk.frame()?, walk.frame()?);
+        walk.frame()?;
+        walk.frame()?;
         let own = Arc::clone(&walk.last[&ABOARD]);
         let is_same = Arc::ptr_eq(walk.presented.0.current_shared(), &own);
         let is_empty = walk.people == People::default() && walk.walls.is_empty();
@@ -649,7 +650,7 @@ fn camera(aside: f32) -> Result<(Most, [usize; 2], [usize; 2]), String> {
     let mut last: Option<(CellId, Vec3)> = None;
     let back = Quat::from_rotation_z(aside.to_radians()) * Vec3::NEG_Y * CAMERA_M;
     let mut look = |walk: &Walk| -> Result<(), String> {
-        let from_ship = walk.from_ship()?;
+        let from_ship = walk.out_of_ship()?;
         let head = walk.place(walk.me)? + Vec3::Z * 0.8;
         let behind = Vec3::from_array(from_ship.turn((back + Vec3::Z * 0.2).to_array()));
         let ends = [head, head + behind].map(|at| (at / UNIT).to_array());
