@@ -157,6 +157,12 @@ pub(crate) fn waits_for_answer(snapshot: &Snapshot, seat: Seat) -> bool {
     is_called || question(snapshot, seat).is_some()
 }
 
+/// The words of a mod for the banner. A mod can write any letter, and the banner has one character
+/// for each byte of the game.
+pub(crate) fn of_a_mod(words: &str) -> String {
+    fmt_odyssey::code_page(&fmt_odyssey::written_bytes(words))
+}
+
 /// The line of a question: what the player is asked to join, against whom, and the two keys.
 fn question_line(
     question: &Question,
@@ -195,6 +201,7 @@ fn question_line(
         }
         (None, Owner::Faction(faction)) => (swap.level.faction_records().get(faction))
             .and_then(|def| crate::vehicle_use::text_of(&def.record.name, swap.resolver.as_deref()))
+            .map(|name| of_a_mod(&name))
             .unwrap_or_else(|| "another faction".into()),
         _ => "another group of players".into(),
     };

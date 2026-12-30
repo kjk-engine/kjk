@@ -91,8 +91,9 @@ impl Around<'_> {
     }
 }
 
-fn words(text: &str) -> Vec<u8> {
-    ui::strings::bytes(text)
+/// `text` as the game's bytes. A record of a mod can have any letter in it.
+pub(crate) fn words(text: &str) -> Vec<u8> {
+    fmt_odyssey::written_bytes(text)
 }
 
 /// `text` with a capital letter at its start.

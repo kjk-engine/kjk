@@ -737,6 +737,34 @@ fn refusal() -> Result<String, String> {
     )
 }
 
+/// A mod writes its words in a file with any letter. The galaxy map, the screen for a vehicle and
+/// the banner of a duel show each letter by its byte in the game's font. A line of the talk table
+/// stays as it is.
+fn words_of_mods() -> Result<String, String> {
+    const WORDS: &str = "Caf\u{e9} \u{2013} \u{201c}Fuel\u{201d}";
+    const BYTES: &[u8] = b"Caf\xe9 \x96 \x93Fuel\x94";
+    let line = |_| Some(BYTES.to_vec());
+    let own = vehicle_api::ShownText::Text(WORDS.into());
+    let read = [
+        crate::script_screens::words_or(&own, line),
+        crate::script_screens::words_or(&vehicle_api::ShownText::Line(1), line),
+        crate::vehicle_screen::words(WORDS),
+        crate::vehicle_screen::words(&fmt_odyssey::code_page(BYTES)),
+        ui::strings::bytes(&crate::party_calls::of_a_mod(WORDS)),
+        ui::strings::bytes(&crate::party_calls::of_a_mod(&fmt_odyssey::code_page(
+            BYTES,
+        ))),
+    ];
+    let wrong: Vec<_> = read.iter().filter(|read| *read != BYTES).collect();
+    check(
+        wrong.is_empty(),
+        format!(
+            "{} texts of {WORDS:?} were read, and these are wrong: {wrong:?}",
+            read.len()
+        ),
+    )
+}
+
 /// The camera of the player at `pilot`, who looks along `view` with the field of view of 60
 /// degrees, and the vehicle as it is drawn.
 fn camera(pilot: &mut Pilot, view: [f32; 3], first: bool) -> Result<(Chase, DrawnCraft), String> {
@@ -1337,6 +1365,7 @@ pub fn probes() -> Checks {
             screen(),
         ),
         ("the key that refuses a duel opens no screen", refusal()),
+        ("the words of mods keep their letters", words_of_mods()),
         ("the pilot can jump to generated systems", generated_goals()),
         (
             "the room of a ship knows generated systems",
