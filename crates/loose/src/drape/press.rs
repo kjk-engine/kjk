@@ -22,17 +22,17 @@ use crate::Frame;
 /// tangent of its angle.
 const SLOPE: [f32; 3] = [0.707, 0.707, 1.0];
 
-/// No arm is thicker than this with its sleeve, from its middle to its skin, in metres. The
+/// No arm is thicker than this with a wide sleeve, from its middle to its skin, in metres. The
 /// elbow of a robe with wide sleeves is 72 to 95 mm thick.
-const THICKEST: f32 = 0.095;
+pub(super) const SLEEVE: f32 = 0.095;
 
-/// No hand is thicker than this, in metres.
+/// No hand and no arm without a wide sleeve is thicker than this, in metres.
 pub(super) const HAND: f32 = 0.065;
 
 /// The most that a piece of an arm can be thick. `at` is its number among all `pieces`, and the
-/// last two are the hand.
-pub(super) fn thickest(at: usize, pieces: usize) -> f32 {
-    if at + 2 < pieces { THICKEST } else { HAND }
+/// last two are the hand. `sleeve` is the most for the others.
+pub(super) fn thickest(at: usize, pieces: usize, sleeve: f32) -> f32 {
+    if at + 2 < pieces { sleeve } else { HAND }
 }
 
 /// The valley ends this far beside the arm or the weapon, and it gets flatter over the last
@@ -250,7 +250,7 @@ impl Drape {
             });
             let pieces = line.windows(2).zip(&pattern.arm_thick[limb - 1]);
             rods.extend(pieces.enumerate().map(|(at, (w, thick))| Rod {
-                most: thickest(at, line.len() - 1),
+                most: thickest(at, line.len() - 1, pattern.sleeve[limb - 1]),
                 ..Rod::new([w[0], w[1]], *thick, limb)
             }));
             // The last piece ends at the tips of the fingers.
@@ -701,7 +701,7 @@ impl Drape {
                     let mut radius = rod.radius;
                     if rod.limb > 0 {
                         let arm = arms[rod.limb - 1].get_or_insert_with(|| {
-                            let far = size + THICKEST + WIDE;
+                            let far = size + pattern.sleeve[rod.limb - 1] + WIDE;
                             let seed = self.seeds[s][rod.limb];
                             (seed != NONE)
                                 .then(|| walk(&cut.skin.near, &skin.place, seed, middle, 12))
