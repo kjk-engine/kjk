@@ -322,6 +322,40 @@ fn stays() -> Result<String, String> {
     )
 }
 
+/// KOTOR's mode pauses the game by itself when an enemy comes into sight. Space ends this pause
+/// in a vehicle too. The press that did this is no jump, and Space starts no pause there.
+fn resumes() -> Result<String, String> {
+    let mut desk = Desk::new();
+    let space = |desk: &mut Desk, paused_by: Option<Seat>| {
+        let shown = desk.app.world().resource::<PresentedSnapshot>();
+        let mut snapshot = shown.0.current().clone();
+        snapshot.paused_by = paused_by;
+        let shown = PresentedSnapshot(sim::Presented::shared(Arc::new(snapshot)), Vec::new());
+        desk.app.insert_resource(shown);
+        desk.app.update();
+        desk.app.world_mut().resource_mut::<Outgoing>().0.clear();
+        desk.keyboard(KeyCode::Space, ButtonState::Pressed);
+        let jumps = desk.actions().held(Action::Jump);
+        desk.app.update();
+        let jumps = jumps || desk.actions().held(Action::Jump);
+        desk.keyboard(KeyCode::Space, ButtonState::Released);
+        let calls = std::mem::take(&mut desk.app.world_mut().resource_mut::<Outgoing>().0);
+        (calls, jumps)
+    };
+    use sim::action::Action as Call;
+    let on_foot = [None, Some(Seat(0))].map(|paused_by| space(&mut desk, paused_by));
+    desk.sit(true);
+    let seated = [None, Some(Seat(0)), None].map(|paused_by| space(&mut desk, paused_by));
+    let want_on_foot = [(vec![Call::Break], false), (vec![Call::Resume], false)];
+    let want_seated = [(vec![], true), (vec![Call::Resume], false), (vec![], true)];
+    check(
+        on_foot == want_on_foot && seated == want_seated,
+        format!(
+            "Space on foot, in play and in a pause: {on_foot:?}. Space in the seat, in play, in a pause and in play again: {seated:?}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         (
@@ -339,6 +373,10 @@ pub fn probes() -> Checks {
         (
             "in KOTOR's combat mode the press of E that got the player into a seat does not get them out",
             stays(),
+        ),
+        (
+            "in KOTOR's combat mode Space ends a pause in the seat of a vehicle and starts none",
+            resumes(),
         ),
     ]
 }

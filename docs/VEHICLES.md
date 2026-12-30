@@ -64,6 +64,11 @@ hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). 
 mode picks the next target with E. When the screen offers to enter a vehicle or to repair
 one, E does that instead.
 
+The classic mode can pause the game by itself, for example when an enemy comes into sight. The
+space bar ends this pause in a vehicle too. It does not start a pause there, because it is the
+key for a jump or for moving up. The Pause key, which is Z on a keyboard, starts and ends a
+pause in every seat.
+
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
 
