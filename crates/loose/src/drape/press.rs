@@ -513,6 +513,9 @@ impl Drape {
         (rods, normals): (&[Rod], &[Vec3A]),
         prime: &mut [Placed],
     ) {
+        /// The cloth is level this far beside the middle of the weapon, in metres. Without this,
+        /// the flat triangles between the drawn points cut a little into the round weapon.
+        const LEVEL: f32 = 0.005;
         if !self.under.contains(&true) {
             return;
         }
@@ -541,7 +544,8 @@ impl Drape {
                         .map(|(&s, &w)| outer(s) * w)
                         .sum::<Vec3A>()
                         .normalize_or(outer(s as u16));
-                    let seat = rod.sees(placed.place, -up);
+                    let mut seat = rod.sees(placed.place, -up);
+                    seat.beside = (seat.beside - LEVEL).max(0.0);
                     let over = seat.over(radius) + LAYER;
                     if over > 0.0 && seat.beside < radius + WIDE {
                         let lift = over * over / (over + 0.5 * LAYER);
