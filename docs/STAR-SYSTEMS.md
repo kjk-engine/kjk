@@ -400,7 +400,8 @@ without flights does not use the field.
 - The players can fly the ship anywhere. It stays there until the variable gets the number of
   another site, for example because the party chose a planet on the galaxy map. Then the ship is
   docked at that site. A ship in a jump arrives first. When a player sits in a ship that flies, the
-  ship goes to the site after the player has left the seat.
+  ship goes to the site after the player has left the seat. Other ships that fly fast together with
+  it do not go to the site. They stop where they are.
 - A ship that lands on the site where the story has it is docked there again. On every other site it
   lands on a landing place.
 - A flight does not change the variable, so the scripts of the game do not notice it. The door of

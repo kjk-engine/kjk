@@ -153,7 +153,8 @@ impl Universe {
     }
 
     /// Moors the ship `id` at `site`. The answer is false while it is docked, while it is in a
-    /// jump, between space and an area, and while a player sits in it.
+    /// jump, between space and an area, and while a player sits in it. A fast flight of several
+    /// ships ends, and the others stay where they are then.
     fn moor(
         &mut self,
         (cell, id): (CellId, SimId),
@@ -167,6 +168,15 @@ impl Universe {
         let is_away = matches!(ship.travel, Some(Travel::Jump(_) | Travel::Descent(_)));
         if is_away || self.is_attached(id, cell) || !is_moored && self.has_somebody((cell, id)) {
             return false;
+        }
+        if let Some(Travel::Cruise(cruise)) = ship.travel
+            && !self.is_alone(cell, &[id])
+        {
+            // The ships that fly along come out here. They do not go to the site.
+            let Some(sky) = self.sky(cell) else {
+                return false;
+            };
+            self.end_cruise((cell, id), &cruise, &ship, &sky);
         }
         let mut home = cell;
         if self.space.journeys.lead(cell) != Some(id) {

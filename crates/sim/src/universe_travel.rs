@@ -988,7 +988,7 @@ impl Universe {
     }
 
     /// Whether nothing is in `cell` but the ships in `group`.
-    fn is_alone(&mut self, cell: CellId, group: &[SimId]) -> bool {
+    pub(crate) fn is_alone(&mut self, cell: CellId, group: &[SimId]) -> bool {
         self.loose(cell).iter().all(|id| group.contains(id))
     }
 
@@ -1329,7 +1329,14 @@ impl Universe {
         }
     }
 
-    fn end_cruise(&mut self, (cell, id): (CellId, SimId), cruise: &Cruise, ship: &Ship, sky: &Sky) {
+    /// The fast flight of the ship `id` ends where it is now.
+    pub(crate) fn end_cruise(
+        &mut self,
+        (cell, id): (CellId, SimId),
+        cruise: &Cruise,
+        ship: &Ship,
+        sky: &Sky,
+    ) {
         let (origin, rel) = sky.origin_at(cruise.system, cruise.at_mm);
         let rot = self.frames().get(&cell).map(|frame| frame.rot);
         self.come_out(
