@@ -8,6 +8,7 @@ use record::ModManifest;
 use sim::probe::Checks;
 
 use crate::cli_mod::{OutputFormat, exec_check};
+use crate::cli_mod_pkg::{PackCompression, exec_pack};
 use crate::cli_mod_wasm::{never, view_mods_checked};
 use crate::sample_mods::{scratch, write_files};
 
@@ -162,9 +163,150 @@ fn notices_of_scripts() -> Result<String, String> {
     Ok("A warning comes only for a mod without code and for a missing one".to_string())
 }
 
+/// A mod with a map of one room, which a cut of the mod `cuts` makes.
+const LANE: &str = r#"
+[mod]
+id = "lane"
+name = "Lane"
+version = "1.0.0"
+game = "k1"
+tier = 1
+engine_api = "0.4"
+
+[requires]
+mods = ["cuts"]
+
+[capabilities]
+maps = true
+"#;
+
+const LANE_MAP: &str = r#"
+schema_version = 1
+module = "lane"
+title = "The Lane"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 90.0
+
+[[room]]
+ja_level = "maps/lane.bsp"
+ja_room = "hall"
+from = [0.0, 0.0, 0.0]
+position = [0.0, 0.0, 0.0]
+"#;
+
+const CUTS: &str = r#"
+[mod]
+id = "cuts"
+name = "Cuts"
+version = "1.0.0"
+game = "k1"
+tier = 1
+engine_api = "0.4"
+
+[capabilities]
+ja_assets = true
+"#;
+
+const LANE_CUT: &str = r#"
+schema_version = 1
+level = "maps/lane.bsp"
+digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+rest = "hall"
+"#;
+
+/// A mod with a module that is no module, so that only the reading of the file is tried.
+const STILL: &str = r#"
+[mod]
+id = "still"
+name = "Still"
+version = "1.0.0"
+game = "k1"
+tier = 3
+engine_api = "0.3"
+
+[capabilities]
+wasm = true
+
+[wasm]
+module = "still.wasm"
+"#;
+
+/// What `kjk mod` says when somebody calls it with `words` in `folder`.
+fn called(folder: &Path, words: &[&str]) -> Result<String, String> {
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new(program);
+    command.arg("mod").args(words).current_dir(folder);
+    let done = command.output().map_err(|error| error.to_string())?;
+    let text = [done.stdout, done.stderr].concat();
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// The commands find what they need when somebody names a mod from its own folder or from the one
+/// around it.
+fn short_paths() -> Result<String, String> {
+    const MISSING: &str = "no cut for Jedi Academy level";
+    let scratch = scratch("short-paths");
+    let around = scratch.path();
+    write_files(
+        around,
+        &[
+            ("lane/mod.toml", LANE),
+            ("lane/maps/lane.toml", LANE_MAP),
+            ("still/mod.toml", STILL),
+            ("still/still.wasm", "no module"),
+        ],
+    )?;
+    let lane = around.join("lane");
+    let alone = called(around, &["check", "lane"])?;
+    if !alone.contains(MISSING) {
+        return Err(format!("without the other mod: {alone}"));
+    }
+    let finds = |what: &str, folder: &Path, path: &str| {
+        let said = called(folder, &["check", path])?;
+        match said.contains(MISSING) || !said.contains("lane") {
+            true => Err(format!("{what} is not found from `{path}`: {said}")),
+            false => Ok(()),
+        }
+    };
+    let cuts = [
+        ("cuts/mod.toml", CUTS),
+        ("cuts/ja/cuts/lane.toml", LANE_CUT),
+    ];
+    write_files(around, &cuts)?;
+    finds("the folder beside the mod", around, "lane")?;
+    finds("the folder beside the mod", &lane, ".")?;
+    finds("the folder beside the mod", &lane, "mod.toml")?;
+    let (folder, package) = (around.join("cuts"), around.join("cuts-1.0.0.kjkmod"));
+    let packed = exec_pack(
+        &folder,
+        Some(&package),
+        PackCompression::Deflate,
+        None,
+        OutputFormat::Text,
+    );
+    let (ExitCode::SUCCESS, _) = packed else {
+        return Err(packed.1);
+    };
+    std::fs::remove_dir_all(&folder).map_err(|error| error.to_string())?;
+    finds("the package beside the mod", around, "lane")?;
+    finds("the package beside the mod", &lane, ".")?;
+    let bench = called(
+        &around.join("still"),
+        &["bench", "mod.toml", "--ticks", "1"],
+    )?;
+    if bench.contains("cannot be read") || !bench.contains("still") {
+        return Err(format!(
+            "the module beside `mod.toml` is not found: {bench}"
+        ));
+    }
+    Ok("The mods beside a mod and the module in its folder are found".to_string())
+}
+
 pub fn probes() -> Checks {
     vec![
         ("seats of mounts", seats_of_mounts()),
         ("notices of scripts", notices_of_scripts()),
+        ("short paths", short_paths()),
     ]
 }

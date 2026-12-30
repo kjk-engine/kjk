@@ -873,6 +873,13 @@ pub fn exec_check_with_discovery(
     exec_check_among(path, format, strict, discovery, &among)
 }
 
+/// The folder of the file `path`. A name alone is a file in the current folder.
+fn folder_of(path: &Path) -> &Path {
+    let folder = path.parent();
+    let folder = folder.filter(|folder| !folder.as_os_str().is_empty());
+    folder.unwrap_or_else(|| Path::new("."))
+}
+
 /// What else a check looks at, and what it may do.
 pub struct Among<'a> {
     /// The mod manager's folders, whose other mods can get in the way of the
@@ -910,13 +917,7 @@ pub fn exec_check_among(
             .is_some_and(|n| n.eq_ignore_ascii_case("mod.toml"));
 
     if path.is_dir() || is_mod_toml {
-        let mod_dir = if is_mod_toml {
-            path.parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-        } else {
-            path
-        };
+        let mod_dir = if is_mod_toml { folder_of(path) } else { path };
         if let Err(err) = mod_within_limits(mod_dir) {
             return check_error(path, "mod", format, &err);
         }
@@ -2525,9 +2526,11 @@ pub(crate) fn maps_and_cuts_checked(
         // When checking a single mod that declares required mods, also load
         // cuts from any required mod sitting beside it on disk.
         if alone && !manifest.requires_mods.is_empty() {
-            let parent = root.parent();
+            // The folder of a mod that is named as `my_mod` or `.` has no parent in its name.
+            let whole = std::path::absolute(root).map_err(|error| error.to_string())?;
             for req_id in &manifest.requires_mods {
-                let found_req = parent.and_then(|dir| find_sibling_mod(dir, req_id));
+                let beside = whole.parent();
+                let found_req = beside.and_then(|dir| find_sibling_mod(dir, req_id));
                 let Some(req_path) = found_req else {
                     has_unfound_required = true;
                     continue;
@@ -3110,11 +3113,7 @@ pub fn exec_bench(
         let (mod_dir, manifest_path) = if raw_path.is_dir() {
             (raw_path.to_path_buf(), raw_path.join("mod.toml"))
         } else {
-            let dir = raw_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."));
-            (dir, raw_path.to_path_buf())
+            (folder_of(raw_path).to_path_buf(), raw_path.to_path_buf())
         };
         let manifest_text = match fs::read_to_string(&manifest_path) {
             Ok(text) => text,
