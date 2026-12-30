@@ -27,7 +27,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 
 use kjk_game::doorway_cut::Opening;
-use kjk_game::doorways::{SeenDoorway, SeenDoorways};
+use kjk_game::doorways::{DrawnOpen, SeenDoorway, SeenDoorways};
 use kjk_game::scene::{ActiveScenes, ControlledAt, FlyCamera, RenderCell, RenderOrigin};
 use kjk_game::sim_host::SceneSwap;
 use kjk_game::stage::Stage;
@@ -102,7 +102,7 @@ fn open(
 /// Where the opening is, where the camera is, and how the camera makes its
 /// picture. The numbers of a matrix are its columns.
 fn facts(
-    (doorways, doors): (Res<SeenDoorways>, Res<super::doors::Doors>),
+    (doorways, open): (Res<SeenDoorways>, Res<DrawnOpen>),
     origin: Option<Res<RenderOrigin>>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
     mut facts: ResMut<console::DumpFacts>,
@@ -121,7 +121,7 @@ fn facts(
             "half": opening.half.to_array(),
             "eye": at.translation().to_array(),
             "world_from_clip": world_from_clip.to_cols_array(),
-            "is_open": doors.is_open(PORTAL),
+            "is_open": open.contains(PORTAL),
         }),
     );
 }

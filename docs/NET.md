@@ -804,7 +804,8 @@ session in the classic form does not run this code.
   scene, and while video memory is short. The two halves of the door slide aside when the
   cell is ready. They also open 10 seconds after the scene came, and surfaces whose
   pipelines are missing then appear later. A player who comes through a doorway finds it
-  open behind them.
+  open behind them. `game::doorways::DrawnOpen` names the doorways whose door was open in
+  the last picture.
 - The scene of a cell behind a doorway that is at most 30 m away from the character is
   spawned before the scenes of other cells for which nobody waits. It also takes the place
   of such a scene (`NetCells::look_into`).

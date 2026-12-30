@@ -17,7 +17,7 @@
 //!   scene camera (`leave_out`).
 //!
 //! A door closes the opening until all of that can be drawn (`doors`,
-//! `ready`).
+//! `ready`). `DrawnOpen` tells the rest of the game which doors are open.
 //!
 //! The game counts the character as being in one of the two cells, and the
 //! third-person camera can still be in the other one. The rules are then
@@ -51,7 +51,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::transform::TransformSystems;
 
 use kjk_game::doorway_cut::{Cut, Opening, Walls, box_of, root_through};
-use kjk_game::doorways::{Behind, OnBothSides, SeenDoorway, SeenDoorways};
+use kjk_game::doorways::{Behind, DrawnOpen, OnBothSides, SeenDoorway, SeenDoorways};
 use kjk_game::first_person::{NEAR_CUT_TAG, NearCutMesh};
 use kjk_game::scene::{
     ActiveFrameResolver, ActiveScenes, CellMember, CellRootXform, CellSceneRoot, ControlledAt,
@@ -91,6 +91,7 @@ impl Plugin for DoorwayViewPlugin {
             .init_resource::<Looks>()
             .init_resource::<Cuts>()
             .init_resource::<doors::Doors>()
+            .init_resource::<DrawnOpen>()
             .init_resource::<ready::Ready>()
             .add_systems(
                 PostUpdate,
@@ -101,6 +102,7 @@ impl Plugin for DoorwayViewPlugin {
                     doors::slide
                         .after(crate::warmup::warm_doorways)
                         .before(place),
+                    doors::tell.after(doors::slide),
                     place
                         .after(kjk_game::play_view::Drawn)
                         .before(TransformSystems::Propagate)
