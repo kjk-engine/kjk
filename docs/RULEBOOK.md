@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `2ba0b8a477abf1c1`.
+Edition `fdaed2c9c6f2e383`.
 
 ## Contents
 
@@ -13800,7 +13800,7 @@ A ship that flies off from the deck of another craft leaves it with 2 m/s.
 
 <a id="vehicles-landing-stands-m"></a>**Height of a Standing Ship** = **0.2 m** · `vehicles.landing.stands_m`
 
-A ship stands on the ground when its belly is less than 0.2 m above it. A ship that lands or that somebody calls is put 0.15 m above the ground.
+A ship stands on the ground when its belly is less than 0.2 m above it. On uneven ground it also stands when only a part of its hull is that close to the ground. A ship that lands or that somebody calls is put 0.15 m above the ground.
 
 <sub>Source: ours. Code: `vehicle_handling::ground::Under::carries`.</sub>
 

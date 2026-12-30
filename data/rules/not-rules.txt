@@ -2290,6 +2290,7 @@ crates/vehicle_handling/src/atmosphere.rs WIND_M_S  # A slower ship has no wind 
 crates/vehicle_handling/src/atmosphere.rs YAW  # model key index in KEYS table
 crates/vehicle_handling/src/ground.rs CORNER  # How far out the four rays are, as a share of the hull's half length and half width
 crates/vehicle_handling/src/ground.rs HEADROOM  # How far above the vehicle's middle the rays start, as a multiple of the height. A step in the ground can be higher than the vehicle's belly
+crates/vehicle_handling/src/ground.rs LEVEL  # The cosine of the steepest slope that counts as ground. What is steeper is a wall
 crates/vehicle_handling/src/ground.rs REACH  # How far down the rays look, as a multiple of the height
 crates/vehicle_handling/src/hover.rs ACCEL  # model key index in KEYS table
 crates/vehicle_handling/src/hover.rs AIR_CONTROL  # model key index in KEYS table
