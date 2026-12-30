@@ -1,4 +1,4 @@
-# The star system Lantern with two landing places, a station and three places to find. A ship jumps
+# The star system Lantern with a landing place, a station and three places to find. A ship jumps
 # there from the galaxy map or with the console command `voyage jump wayfarers:system/lantern`.
 schema = 1
 

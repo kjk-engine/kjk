@@ -619,16 +619,29 @@ pub(super) fn give_up(world: &mut World, seat: Seat) {
     }
 }
 
-/// The facts of an event about `owner`: its kind, and the number of a group.
-fn owner_facts(owner: Owner) -> (Option<u32>, [(&'static str, String); 2]) {
-    let (who, kind, group) = match owner {
-        Owner::Holder(who) => (Some(who.0), "character", String::new()),
-        Owner::Character(who) => (who.entity().map(|who| who.0), "character", String::new()),
-        Owner::Group(group) => (None, "group", group.to_string()),
-        Owner::Faction(faction) => (None, "faction", faction.0.to_string()),
-        Owner::World => (None, "world", String::new()),
+/// The character that `owner` is, when it is one.
+fn owner_actor(owner: Owner) -> Option<u32> {
+    match owner {
+        Owner::Holder(who) => Some(who.0),
+        Owner::Character(who) => who.entity().map(|who| who.0),
+        Owner::Group(_) | Owner::Faction(_) | Owner::World => None,
+    }
+}
+
+/// The facts of an event about `owner`: its kind, and the number of a group or the id of a
+/// faction.
+fn owner_facts(world: &World, owner: Owner) -> [(&'static str, String); 3] {
+    let (kind, group, faction) = match owner {
+        Owner::Holder(_) | Owner::Character(_) => ("character", String::new(), String::new()),
+        Owner::Group(group) => ("group", group.to_string(), String::new()),
+        Owner::Faction(faction) => ("faction", String::new(), name_of(world, faction)),
+        Owner::World => ("world", String::new(), String::new()),
     };
-    (who, [("owner", kind.to_string()), ("group", group)])
+    [
+        ("owner", kind.to_string()),
+        ("group", group),
+        ("owner_faction", faction),
+    ]
 }
 
 /// Tells the mods of a change.
@@ -658,10 +671,11 @@ fn set_reputation(
     if was == to {
         return;
     }
-    let (who, [kind, group]) = owner_facts(owner);
+    let [kind, group, own_faction] = owner_facts(world, owner);
     let facts = [
         kind,
         group,
+        own_faction,
         ("faction", name_of(world, faction)),
         ("fame", to.fame.to_string()),
         ("infamy", to.infamy.to_string()),
@@ -669,7 +683,8 @@ fn set_reputation(
         ("old_infamy", was.infamy.to_string()),
         ("reason", reason.to_string()),
     ];
-    say(world, topics::FACTION_REPUTATION, [who, None], &facts);
+    let actors = [owner_actor(owner), None];
+    say(world, topics::FACTION_REPUTATION, actors, &facts);
 }
 
 /// A faction as events write it when it is a side.
@@ -702,7 +717,7 @@ fn agreement_facts(world: &World, own: &Running, reason: &str) -> Vec<(&'static 
 
 fn say_agreement(world: &mut World, topic: &'static str, own: &Running, reason: &str) {
     let facts = agreement_facts(world, own, reason);
-    let actors = own.agreement.sides.map(|side| owner_facts(side).0);
+    let actors = own.agreement.sides.map(owner_actor);
     say(world, topic, actors, &facts);
 }
 
@@ -732,7 +747,7 @@ fn end(world: &mut World, order: u64, reason: &str, loser: Option<bool>) {
     };
     let mut facts = agreement_facts(world, &own, reason);
     facts.extend(loser.map(|is_second| ("loser", side_word(is_second).to_string())));
-    let actors = own.agreement.sides.map(|side| owner_facts(side).0);
+    let actors = own.agreement.sides.map(owner_actor);
     say(world, topics::AGREEMENT_ENDED, actors, &facts);
 }
 
@@ -1014,16 +1029,18 @@ pub(super) fn change(
                 None => wanted.remove(&(of, faction)),
             };
             if was != bounty {
-                let (who, [kind, group]) = owner_facts(of);
+                let [kind, group, own_faction] = owner_facts(world, of);
                 let facts = [
                     kind,
                     group,
+                    own_faction,
                     ("faction", name_of(world, faction)),
                     ("bounty", bounty.unwrap_or(0).to_string()),
                     ("wanted", bounty.is_some().to_string()),
                     ("reason", mod_id.to_string()),
                 ];
-                say(world, topics::WANTED_CHANGED, [who, None], &facts);
+                let actors = [owner_actor(of), None];
+                say(world, topics::WANTED_CHANGED, actors, &facts);
             }
         }
         FactionRequest::Group { who, group } => {

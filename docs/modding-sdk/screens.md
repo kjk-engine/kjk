@@ -34,7 +34,7 @@ title = "Galactic Commodity Exchange"
 cursor = "free"
 pause_policy = "single_player_only"
 close_on_esc = true
-open_input = "open_market"
+open_input = "market"
 
 [root]
 like = "optionsmain"
@@ -211,14 +211,14 @@ When the player looks at other rows and no page comes, the game asks again after
 
 The mod needs these events under `[events.subscribe]`. `"screen.*" = true` takes all of them. Only
 the mod that has the screen receives them. The first actor is the character of the player, and the
-second one is what `open_screen` got as `about`.
+second one is what `open_screen` got as `about`. Every event has the id of the mod as `mod`.
 
 | Event | Facts | When it comes |
 |---|---|---|
-| `screen.opened` | `screen` | The player has the screen open. |
-| `screen.closed` | `screen` | The player does not have the screen open any more. It does not come when the player leaves the game or when a save is loaded. |
-| `screen.page.asked` | `screen`, `table`, `first`, `rows` | The player sees rows that the game does not have yet. |
-| `screen.pressed` | `screen`, `control`, `number`, and with a chosen row `table` and `key` | The player pressed a button or chose a row. |
+| `screen.opened` | `mod`, `screen` | The player has the screen open. |
+| `screen.closed` | `mod`, `screen` | The player does not have the screen open any more. It does not come when the player leaves the game or when a save is loaded. |
+| `screen.page.asked` | `mod`, `screen`, `table`, `first`, `rows` | The player sees rows that the game does not have yet. |
+| `screen.pressed` | `mod`, `screen`, `control`, `number`, and with a chosen row `table` and `key` | The player pressed a button or chose a row. |
 
 `control` is the `tag` of the button or of the list. With a button, `table` and `key` tell which row
 is chosen in the list that the player used last.

@@ -12,7 +12,8 @@ has three ranks. Most of the mod is a script. Only the prices need a small modul
   enemies, so nobody can be a member of both.
 - A member gets 10 fame with the own guild for a kill, and 2 fame for a trade with a merchant.
 - "Rise in rank" asks for the next rank. The second rank needs 50 fame, and the third one needs
-  200.
+  200. The highest rank of the Dock Guild is Dock Master, and a character with more than 100 infamy
+  cannot have it.
 - Merchants sell to a member for less. The first rank saves 5 percent, the second one 10 percent
   and the third one 15 percent.
 - A member of the Dock Guild is an enemy of the Smugglers, and the other way round. The file

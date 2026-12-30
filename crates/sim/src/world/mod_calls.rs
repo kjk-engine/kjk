@@ -79,9 +79,4 @@ impl Calls<'_> {
         }
         answers
     }
-
-    /// Notes that something went wrong with an answer of the mod `of`.
-    pub fn fault<T: ?Sized>(&mut self, of: &ModHook<T>, why: String) {
-        self.tallies.entry(of.mod_index).or_default().fault(why);
-    }
 }
