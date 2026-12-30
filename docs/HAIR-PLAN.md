@@ -319,14 +319,31 @@ This step is done when all four situations stay within the budget.
 
 On 2026-12-28 the owner judged the second film. The hair whipped too fast in the wind. The ponytails went into her upper back, and the hair at the sides went into her cheek and jaw. The hair also had too much volume. "Flat" had meant the look of the surface and not the volume. Later versions answered these points, and on 2026-12-29 the owner said yes to the look. That version has 34,804 triangles and is the reference for everything after it.
 
-**Fewer triangles.** The tool `tools/hero_human/hair/fewer.py` makes level 0 from the approved hair. It works in four steps.
+**Fewer triangles.** The tool `tools/hero_human/hair/fewer.py` makes level 0 from the approved hair. It takes about 50 seconds and works in five steps.
 
 1. It cuts off the ends and sides of the strips that no direction of view shows.
 2. It keeps only the points that a strip needs for its bends. The error stays below 0.4 mm, and close to metal below 0.1 mm.
 3. It removes whole strips in nine rounds. Each round looks at the hair from many directions and takes the strips that the picture misses least. Strips that cover skin cost much more, because bare skin shows at once.
 4. It looks for spots where skin came to light and puts back the strips that cover them best.
+5. It stops with an error when too much skin still shows. The style then needs more triangles or a better lowest layer.
 
-About a third of the triangles were never visible or smaller than a pixel. Straighter strips alone would have saved only 8 percent. The result has 14,900 triangles, and 1,890 of them are metal. The levels for distance and a new measurement of the cost come next.
+The closed lowest layer always stays, because it covers the scalp from every direction.
+
+About a third of the triangles were never visible or smaller than a pixel. Straighter strips alone would have saved only 8 percent. The result has 15,000 triangles, and 1,890 of them are metal. The owner said yes to this version on 2026-12-30, also on Bastila's new face. The levels for distance and a new measurement of the cost come next.
+
+**The metal bands and the scalp.** On 2026-12-30 the owner found hair that came through the metal bands, and bare skin at the parting above the neck. Both had several causes, and each cause can return in any other hairstyle.
+
+| Fault | Cause | Repair |
+|---|---|---|
+| Hair came through a band at rest. | The hair was wider than the band. | `tails.cinch` ties the hair tightly at each band. |
+| Hair came through a band in the wind. | The band moves as one stiff piece, and each point of the hair moved on its own. | All hair inside a band now moves exactly as the band does (`Grip` in `crates/loose/src/tress.rs`). |
+| Skin came through the hair at the parting when she bent her head. | The skin of the nape follows the lower neck by half, and the hair followed only the head. | Hair that lies on the skin follows the same bones as that skin (`hair_fit.bone_shares`). |
+| A strip of skin beside the parting had no painted hair. | The painter treated the parting as an edge of the hair. | The scalp is dark on both sides of a parting, with a thin lighter line in the middle (`scalp.grow`). |
+| The reduction opened a gap beside the ponytail. | It looked for bare skin only under hair that never moves. | It judges skin in each view, counts the hair above a tie as cover, and always keeps the closed lowest layer. |
+
+The tool `tools/hero_human/hair/check.py` looks for all of these faults in a finished head. It bends and turns the head in eight ways and measures the scalp that shows. It also counts the hair that cuts a metal band, and it finds holes in the painted hair of the scalp. The finished head has 15,000 triangles, no cuts and no visible scalp in any of the eight poses.
+
+The first plan for this step had four parts.
 
 1. The owner makes the sculpt of her hair with Meshy. Her target picture and our own head with green skin are the input.
 2. Build the groom tool and the card tool with this one hairstyle.
