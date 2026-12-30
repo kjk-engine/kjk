@@ -166,12 +166,16 @@ impl Universe {
 
     /// The cell into which the ship `id` takes off from the area `cell`.
     fn launch_berth(&mut self, cell: CellId, id: SimId, ship: &Ship) -> Option<CellId> {
-        if let Some(known) = self.known_berth(id) {
-            return Some(known);
+        let known = self.known_berth(id);
+        if known.is_some() && self.has_passengers(id) {
+            return known;
         }
         let frame = self.frames().get(&cell).copied()?;
         let seats = self.crew_of(cell, id);
-        let new = self.new_cell_over(cell, place(&frame, ship.at))?;
+        let new = match known {
+            Some(known) => known,
+            None => self.new_cell_over(cell, place(&frame, ship.at))?,
+        };
         self.keep_berth(id, new, seats);
         Some(new)
     }

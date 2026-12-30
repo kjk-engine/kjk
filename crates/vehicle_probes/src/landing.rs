@@ -279,6 +279,20 @@ fn from_the_ground() -> Result<String, String> {
     )
 }
 
+/// A pilot who orders the start and stops it without an end uses one cell more and not all of
+/// them. The ship can still take off after that.
+fn keeps_one_berth() -> Result<String, String> {
+    let mut trip = Trip::in_area("field")?;
+    let [before, most, after] = trip.changes_its_mind(Goal::Launch)?;
+    trip.takes_off(|_| Ok(()))?;
+    check(
+        most == before + 1 && after == before,
+        format!(
+            "{before} cells were active before the orders, at most {most} meanwhile, and {after} after them"
+        ),
+    )
+}
+
 /// Every way in which a ship cannot land or take off.
 fn refuses() -> Result<String, String> {
     let mut wrong = Vec::new();
@@ -583,6 +597,10 @@ pub fn probes() -> Checks {
         (
             "a ship takes off from the area where the game begins",
             from_the_ground(),
+        ),
+        (
+            "starts that a pilot stops at once use one cell",
+            keeps_one_berth(),
         ),
         ("ships that cannot land", refuses()),
         (

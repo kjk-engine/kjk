@@ -917,10 +917,14 @@ impl Universe {
         self.told(id, TravelStep::Charging(goal));
     }
 
-    /// Ends the charge of a ship.
+    /// Ends the charge of a ship. Its berth stays for the next order, without players. A crew
+    /// that orders and stops without an end would otherwise make a new cell each time and use up
+    /// the cells of all others. `forget_journeys` ends a berth that no order needs again.
     pub(crate) fn stop(&mut self, cell: CellId, id: SimId, goal: Goal) {
         self.put_travel(cell, id, None);
-        self.space.journeys.berths.remove(&id);
+        if let Some(berth) = self.space.journeys.berths.get_mut(&id) {
+            berth.seats.clear();
+        }
         self.told(id, TravelStep::Stopped(goal));
     }
 
@@ -948,8 +952,9 @@ impl Universe {
     /// The cell into which the ships in `group` leave from `cell`. There is none when no more
     /// cells can be active.
     fn berth(&mut self, cell: CellId, lead: SimId, group: &[SimId]) -> Option<CellId> {
-        if let Some(known) = self.known_berth(lead) {
-            return Some(known);
+        let known = self.known_berth(lead);
+        if known.is_some() && self.has_passengers(lead) {
+            return known;
         }
         let frame = self.frames().get(&cell).copied()?;
         let mut ships = Vec::new();
@@ -958,9 +963,19 @@ impl Universe {
         }
         let (_, at) = *ships.iter().find(|(id, _)| *id == lead)?;
         let seats = self.crews(cell, &ships).into_iter().flatten().collect();
-        let new = self.new_cell_at(cell, at)?;
+        let new = match known {
+            Some(known) => known,
+            None => self.new_cell_at(cell, at)?,
+        };
         self.keep_berth(lead, new, seats);
         Some(new)
+    }
+
+    /// Whether the berth of the ship `id` waits for players. That of a ship that was stopped
+    /// does not.
+    pub(crate) fn has_passengers(&self, id: SimId) -> bool {
+        let berth = self.space.journeys.berths.get(&id);
+        berth.is_some_and(|berth| !berth.seats.is_empty())
     }
 
     /// The active cell that waits for the ship `id`.
