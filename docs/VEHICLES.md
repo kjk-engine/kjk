@@ -479,7 +479,7 @@ An inside needs at least one of `rooms`, `walls` and `area`. A room and every bo
 | `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. The walls are light grey without this field. The floor and the ceiling have the colour of the walls when they have none of their own. |
 | `doorways` | Boxes that are cut out of the walls, the floors and the ceilings. Each doorway gets a frame. The walls of the two rooms have to touch each other there. Otherwise there is a gap in the floor between them, and nobody finds a way through the doorway. |
 | `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. `color` is the colour of the steps, which are grey without it. |
-| `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
+| `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. Each ship has its own shutters. The windows of a docked ship look the same to somebody in front of its port as to its crew. |
 | `walls` | More boxes, such as a wall inside of a room. A box can have a `color`. A record without `rooms` can also make its whole room from such boxes. |
 | `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270, and it is 0 when it is missing. `size` and `color` change the piece. |
 | `gravity` | How strong the gravity inside is, from 0.1 to 3. 1 is the gravity of the KOTOR games, and the field has this value when it is missing. |
@@ -509,7 +509,8 @@ The star shines through the windows into the rooms of a ship. The patches of sun
 floor, the walls and the furniture when the ship turns. They have soft edges, which become wider with
 the distance from the window. The walls and the solid boxes of the furniture throw shadows. The star
 does not shine in while the shutters of the windows are closed, as in a jump. A player sees this light in
-the room that the character walks through and in the rooms around the camera `cockpit`.
+the room that the character walks through, in the rooms around the camera `cockpit`, and in the rooms of
+a docked ship behind a doorway.
 
 Some things are simpler than in reality.
 
@@ -816,7 +817,7 @@ feet_at = [[-1.2, 0.3, -0.3], [-1.2, -0.3, -0.3]]
 | Field | Meaning |
 |---|---|
 | `hands`, `feet` | The names of nodes in the model of the vehicle. The hands and feet go along when such a node moves, as handles do that turn with the wheel. |
-| `hands_at`, `feet_at` | Places in metres. They count from the nodes when the record names nodes, and from the middle of the vehicle when it does not. The hands are held at the palms, and the feet at the ankles. |
+| `hands_at`, `feet_at` | Places in metres. They count from the nodes when the record names nodes, and from the middle of the vehicle when it does not. The hands are held at the palms, and the feet at the soles. |
 
 All four fields can be missing. Each list has at most two entries, the left side first and then the
 right side. The left is the left of the character. A

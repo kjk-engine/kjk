@@ -507,6 +507,14 @@ impl VehicleUse {
 
 #[cfg(feature = "probes")]
 impl VehicleUse {
+    /// The seat that the character `who` has in `snapshot`, for the checks of the screen.
+    pub fn of(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Self {
+        Self {
+            seated: seated(snapshot, catalog, who),
+            ..Self::default()
+        }
+    }
+
     /// The seat of a pilot, for the checks of the devices.
     pub(crate) fn piloting() -> Self {
         Self {
@@ -1761,7 +1769,7 @@ impl Chase {
         };
         let ahead = (to - from).try_normalize().unwrap_or(Vec3::X);
         let angles = [
-            (-ahead.z).asin().to_degrees(),
+            (-ahead.z).clamp(-1.0, 1.0).asin().to_degrees(),
             ahead.y.atan2(ahead.x).to_degrees(),
             0.0,
         ];

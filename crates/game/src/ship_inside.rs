@@ -13,7 +13,8 @@
 //!
 //! A ship that has landed keeps its room. The game draws one area at a time, so the windows
 //! cannot show the ground around the ship. They have shutters, which are closed there
-//! ([`close_windows`]).
+//! ([`close_windows`]). Each ship has its own ones. Somebody in front of a docked ship looks
+//! through the doorway at its windows, and they are open then as they are for its crew.
 //!
 //! The character finds the seats and the damaged parts of the ship from the room. Their
 //! places count from the middle of the ship, which is the middle of the room ([`around`]).
@@ -40,17 +41,23 @@ use sim::{
 };
 use vehicle_api::{Inside, VehicleCatalog};
 
+use crate::active_scenes::{ActiveScenes, CellMember};
 use crate::doorway_walls::WallsBehind;
+use crate::doorways::SeenDoorways;
 use crate::exterior_sun::{Rooms, RoomsOfScene, SunShines, SunlitRooms};
 use crate::lifecycle_view::SceneCamera;
 use crate::net_join::Joined;
 use crate::scene::{ControlledAt, RenderOrigin, game_to_bevy, to_bevy_exact, to_game_world};
-use crate::ship_rooms;
+use crate::ship_rooms::{self, Shutters};
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_view;
 use crate::vehicle_shots::{self, DrawnShot, DrawnShots, OwnShots};
 use crate::vehicle_use::{self, DrawnCraft, DrawnCrafts};
 use crate::viewer::{LoadedScene, Placed};
+
+#[cfg(feature = "probes")]
+#[path = "ship_windows_probes.rs"]
+pub mod window_probes;
 
 /// The light of the lamps in a room.
 const LAMPS: [f32; 3] = [0.62, 0.62, 0.66];
@@ -104,17 +111,12 @@ pub fn cockpit(vehicle: InternId, inside: &Inside) -> (ModelIr, BTreeMap<String,
     (rooms, pictures)
 }
 
-/// How the entity `id` of `picture` is at the moment that is drawn, in the cell of the picture.
-fn craft_at(picture: &CellPicture, catalog: &VehicleCatalog, id: SimId) -> Option<DrawnCraft> {
-    drawn_at(&picture.shown, catalog, id)
-}
-
-/// How the craft `id` is at the moment that is drawn.
+/// How the entity `id` of the snapshots `shown` is at the moment that is drawn, in their cell.
 ///
 /// A ship that has just come into the cell is only in the later one of the two snapshots. It is
 /// moved back by the way that it still flies until then. The room inside of the ship is drawn
 /// where the ship is at this moment, so without this a fast ship would be too far away from it.
-fn drawn_at(shown: &Presented, catalog: &VehicleCatalog, id: SimId) -> Option<DrawnCraft> {
+fn craft_at(shown: &Presented, catalog: &VehicleCatalog, id: SimId) -> Option<DrawnCraft> {
     let (from, to) = (shown.previous(), shown.current());
     let mut craft = vehicle_use::between(catalog, (from, to, shown.alpha()), id)?;
     if own_craft(from, id).is_none() {
@@ -132,7 +134,7 @@ fn moved(way: RigidXform, at: DVec3) -> Option<DVec3> {
     Some(DVec3::from_array(there.metres()))
 }
 
-fn quat(rot: DetQuat) -> Quat {
+pub(crate) fn quat(rot: DetQuat) -> Quat {
     Quat::from_array(rot.unit().map(|part| part as f32)).normalize()
 }
 
@@ -167,23 +169,53 @@ fn ship_around<'a>(
     if own.others.is_empty() {
         return None;
     }
-    let classes = classes(level);
-    let catalog = level.vehicles();
-    let vehicle = catalog.vehicle(*classes.first()?)?;
-    let middle = moved(way, DVec3::from_array(vehicle.seen_inside().pos.metres()))?;
-    let is_it = |craft: &CraftState| craft.body.is_some_and(|body| classes.contains(&body.class));
-    let near = own.others.iter().flat_map(|picture| {
-        let crafts = picture.shown.current().crafts.iter();
-        crafts
-            .filter(|(_, craft)| is_it(craft))
-            .filter_map(move |(id, _)| {
-                let at = craft_at(picture, catalog, *id)?.exact;
-                let away = moved(picture.way, at)?.distance(middle);
-                (away <= SAME_PLACE_M).then_some((away, picture, *id))
-            })
+    let place = PlaceOfShip::of(level, way)?;
+    let near = own.others.iter().filter_map(|picture| {
+        let (away, ship) = place.nearest((&picture.shown, picture.way))?;
+        Some((away, picture, ship))
     });
     let (_, picture, ship) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
     Some((picture, ship))
+}
+
+/// Where the ship around a room is in the shown cell.
+struct PlaceOfShip<'a> {
+    classes: Vec<InternId>,
+    catalog: &'a VehicleCatalog,
+    middle: DVec3,
+}
+
+impl<'a> PlaceOfShip<'a> {
+    /// For the room `level`. `way` leads from its places to those of the shown cell.
+    fn of(level: &'a Level, way: RigidXform) -> Option<Self> {
+        let classes = classes(level);
+        let catalog = level.vehicles();
+        let vehicle = catalog.vehicle(*classes.first()?)?;
+        let middle = moved(way, DVec3::from_array(vehicle.seen_inside().pos.metres()))?;
+        Some(Self {
+            classes,
+            catalog,
+            middle,
+        })
+    }
+
+    /// The ship among the crafts of the snapshots `shown`, and how far it is from its place, in
+    /// metres. `way` leads from their cell to the shown one.
+    fn nearest(&self, (shown, way): (&Presented, RigidXform)) -> Option<(f64, SimId)> {
+        let is_it = |craft: &CraftState| {
+            let body = craft.body;
+            body.is_some_and(|body| self.classes.contains(&body.class))
+        };
+        let crafts = shown.current().crafts.iter();
+        let near = crafts
+            .filter(|(_, craft)| is_it(craft))
+            .filter_map(|(id, _)| {
+                let at = craft_at(shown, self.catalog, *id)?.exact;
+                let away = moved(way, at)?.distance(self.middle);
+                (away <= SAME_PLACE_M).then_some((away, *id))
+            });
+        near.min_by(|a, b| a.0.total_cmp(&b.0))
+    }
 }
 
 /// The world around the ship that has the room `level`, and the turn from there to the room.
@@ -191,6 +223,13 @@ pub(crate) fn world_around<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a S
     let (picture, _) = own_ship(own, level)?;
     let turn = quat(picture.way.rotation());
     Some((picture.shown.current(), turn))
+}
+
+/// The turn from the world around the ship that has the room `level` to the shown cell. `way` leads
+/// from the places of the room to those of the shown cell.
+pub(crate) fn turn_around(own: &OwnView, level: &Level, way: RigidXform) -> Option<Quat> {
+    let (picture, _) = ship_around(own, level, way)?;
+    Some(quat(picture.way.rotation()))
 }
 
 /// The ship around `level`, as somebody in there sees it: it does not turn, and its middle is
@@ -331,7 +370,7 @@ pub(crate) struct Flight {
 /// How the ship around `level` flies. There is none when `level` is no inside of a ship.
 pub(crate) fn flight(own: &OwnView, level: &Level) -> Option<Flight> {
     let (picture, ship) = own_ship(own, level)?;
-    let craft = craft_at(picture, level.vehicles(), ship)?;
+    let craft = craft_at(&picture.shown, level.vehicles(), ship)?;
     let (_, state) = around(own, level)?;
     Some(Flight {
         ship,
@@ -400,7 +439,7 @@ fn room_in<'a, 'l>(
     (shown, catalog, ship): (&Presented, &VehicleCatalog, SimId),
     level_of: impl Fn(CellId) -> Option<&'l Level>,
 ) -> Option<(&'l Level, &'a CellPicture)> {
-    let ship = drawn_at(shown, catalog, ship)?;
+    let ship = craft_at(shown, catalog, ship)?;
     let near = own.others.iter().filter_map(|picture| {
         let level = level_of(picture.cell).filter(|room| room.ship_around() == Some(ship.class))?;
         let away = moved(picture.way, DVec3::ZERO)?.distance(ship.exact);
@@ -678,45 +717,80 @@ pub(crate) fn is_in_rooms(level: &Level, at: Vec3) -> Option<bool> {
     Some(around.is_some_and(|(low, high)| holds(low, high)))
 }
 
-/// Closes the shutters of the windows while the ship is not in open space, and opens them there.
-/// While the client does not have the cell around the ship, they stay as they are.
+/// Whether the ship with the room `level` is in open space. `way` leads from the places of the room
+/// to those of the shown cell, which has the level `shown`. `in_space` says it of a cell that the
+/// client has. None while the client does not have the cell around the ship.
+fn is_in_space(
+    (own, shown): (&OwnView, &Level),
+    (level, way): (&Level, RigidXform),
+    in_space: impl Fn(CellId) -> Option<bool>,
+) -> Option<bool> {
+    if let Some((around, _)) = ship_around(own, level, way) {
+        return in_space(around.cell);
+    }
+    if sim::is_inside(shown.name()) {
+        return None;
+    }
+    // The ship is in the shown cell, or it is at a port that leads there. Only a station in space
+    // has such a port.
+    let place = PlaceOfShip::of(level, way)?;
+    let stands_here = place.nearest((&own.presented, RigidXform::IDENTITY));
+    Some(shown.is_open_space() || stands_here.is_none())
+}
+
+/// Closes the shutters of each ship that is not in open space, and opens them there. It does so for
+/// the room that is shown and for those behind its doorways. While the client does not have the cell
+/// around a ship, its shutters stay as they are.
 fn close_windows(
     (own, swap): (Res<OwnView>, Res<SceneSwap>),
-    joined: Option<Res<Joined>>,
-    mut models: Query<(&Name, &mut Visibility), Without<Camera>>,
+    (joined, doorways): (Option<Res<Joined>>, Option<Res<SeenDoorways>>),
+    scenes: Option<Res<ActiveScenes>>,
+    mut shutters: Query<(&CellMember, &mut Visibility), With<Shutters>>,
 ) {
-    let level = &swap.level;
-    if !sim::is_inside(level.name()) {
+    let Some(scenes) = scenes.filter(|_| !shutters.is_empty()) else {
         return;
-    }
-    let around = own_ship(&own, level).map(|(picture, _)| picture.cell);
-    let is_space = around.and_then(|cell| joined?.cells.is_open_space(cell));
-    let shown = match is_space {
-        Some(true) => Visibility::Hidden,
-        Some(false) => Visibility::Inherited,
-        None => return,
     };
-    let shutters = models
-        .iter_mut()
-        .filter(|(name, _)| name.as_str() == ship_rooms::SHUTTERS);
-    for (_, mut visibility) in shutters {
-        visibility.set_if_neq(shown);
+    let cells = joined.as_ref().map(|joined| &joined.cells);
+    let behind = doorways.iter().flat_map(|doorways| &doorways.0);
+    let behind = behind.filter_map(|doorway| {
+        let level = cells?.level(doorway.cell)?;
+        Some((scenes.hidden_of(doorway.cell)?, level, doorway.way))
+    });
+    let shown = scenes.primary_cell();
+    let shown = shown.map(|shown| (shown, &swap.level, RigidXform::IDENTITY));
+    for (room, level, way) in shown.into_iter().chain(behind) {
+        if !sim::is_inside(level.name()) {
+            continue;
+        }
+        let in_space = |cell| cells?.is_open_space(cell);
+        let is_open = is_in_space((&own, &swap.level), (level, way), in_space);
+        let visibility = match is_open {
+            Some(true) => Visibility::Hidden,
+            Some(false) => Visibility::Inherited,
+            None => continue,
+        };
+        for (member, mut shown) in &mut shutters {
+            if member.0 == room {
+                shown.set_if_neq(visibility);
+            }
+        }
     }
 }
 
 /// Lets the star shine into the room that is drawn, unless its shutters are closed.
 fn let_in(
     (swap, origin): (Res<SceneSwap>, Option<Res<RenderOrigin>>),
-    models: Query<(&Name, &Visibility), Without<Camera>>,
+    scenes: Option<Res<ActiveScenes>>,
+    shutters: Query<(&CellMember, &Visibility), With<Shutters>>,
     mut sunlit: ResMut<SunlitRooms>,
 ) {
     let level = &swap.level;
     let Some(ship) = level.ship_around() else {
         return;
     };
-    let is_shutter = |name: &Name| name.as_str() == ship_rooms::SHUTTERS;
-    let is_dark = (models.iter())
-        .any(|(name, visibility)| is_shutter(name) && *visibility != Visibility::Hidden);
+    let shown = scenes.and_then(|scenes| scenes.primary_cell());
+    let mut own = (shutters.iter()).filter(|(member, _)| Some(member.0) == shown);
+    let is_dark = own.any(|(_, visibility)| *visibility != Visibility::Hidden);
     let vehicle = level.vehicles().vehicle(ship).filter(|_| !is_dark);
     let Some(inside) = vehicle.and_then(|vehicle| vehicle.inside.clone()) else {
         return;
