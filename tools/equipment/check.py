@@ -73,13 +73,19 @@ def seen(tri, first, last):
 
 
 def moving(name: str, level: int):
-    """How far each point of a light mesh follows the moving cloth, from 0 to 1. The files of the guides tell it."""
+    """How far each point of a light mesh follows the moving cloth, from 0 to 1. The files of the guides tell it.
+
+    A file with another number of points belongs to an older light mesh. Without it the test would take the cloth for a stiff part and give
+    wrong numbers, so the test ends there."""
     with np.load(BUILD / name / "light.npz") as z:
         out, at = np.zeros(len(z["v"])), z[f"k{level}"]
     for path in sorted((BUILD / name).glob("cloth*.npz")):
         with np.load(path) as z:
-            if "share" in z.files and len(z["share"]) == len(out):
-                out = np.maximum(out, z["share"])
+            if "share" not in z.files:
+                continue
+            if len(z["share"]) != len(out):
+                raise SystemExit(f"{name}: {path.name} is for {len(z['share'])} points, and the light meshes have {len(out)}. Run the step `guides` first.")
+            out = np.maximum(out, z["share"])
     return out[at]
 
 
