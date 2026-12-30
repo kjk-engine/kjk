@@ -817,7 +817,7 @@ feet_at = [[-1.2, 0.3, -0.3], [-1.2, -0.3, -0.3]]
 | Field | Meaning |
 |---|---|
 | `hands`, `feet` | The names of nodes in the model of the vehicle. The hands and feet go along when such a node moves, as handles do that turn with the wheel. |
-| `hands_at`, `feet_at` | Places in metres. They count from the nodes when the record names nodes, and from the middle of the vehicle when it does not. The hands are held at the palms, and the feet at the ankles. |
+| `hands_at`, `feet_at` | Places in metres. They count from the nodes when the record names nodes, and from the middle of the vehicle when it does not. The hands are held at the palms, and the feet at the soles. |
 
 All four fields can be missing. Each list has at most two entries, the left side first and then the
 right side. The left is the left of the character. A
