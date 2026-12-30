@@ -1172,12 +1172,13 @@ def unglue(v, f, every: bool = False):
     return f, old
 
 
-def close_holes(s, most: float = 0.55, armpit: float = 0.9, top: float = 1.48, slits: bool = True, twice: bool = False):
+def close_holes(s, most: float = 0.55, armpit: float = 0.9, top: float = 1.48, slits: bool = True, twice: bool | float = False):
     """Closes the holes that the original has where nobody looked, such as in the armpits. The neck, the hands and the legs stay open.
 
     `most` is the longest edge of a hole in meters. A hole in the armpit may have an edge of up to `armpit` meters, because some
     suits are open from the chest to the shoulder blade there. The opening of a sleeve lies farther out and stays open. Holes above `top`
-    stay open too. Without `slits`, no hole is taken for a slit, which saves minutes for a large one. `twice` belongs to `lips`."""
+    stay open too. Without `slits`, no hole is taken for a slit, which saves minutes for a large one. `twice` belongs to `lips`,
+    and a number there is the widest gap of a slit in millimetres."""
     whole, old = unglue(s.v, s.f)
     v, v0, f, w = s.v[old], s.v0[old], whole, s.w[old]
     for l in layout.loops(whole):
@@ -1188,7 +1189,7 @@ def close_holes(s, most: float = 0.55, armpit: float = 0.9, top: float = 1.48, s
         limit = armpit if abs(m[0]) < 0.35 and m[1] > 1.2 else most
         if long > limit or abs(m[0]) > 0.45 or m[1] < 0.5 or m[1] > top:
             continue
-        same = lips(v, rim, twice=twice) if slits else None
+        same = lips(v, rim, 0.012 if isinstance(twice, bool) else twice / 1000, bool(twice)) if slits else None
         if same is not None:
             # The hole is only a slit. Its two lips are sewn together, point by point.
             _, who = cg.connected_components(sp.coo_matrix((np.ones(len(same)), same.T), (len(v), len(v))), directed=False)
