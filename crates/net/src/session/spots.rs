@@ -74,6 +74,16 @@ impl Joints {
         }
     }
 
+    /// The ways of openings for a check. Each one leads from the first cell to the second one.
+    #[cfg(feature = "probes")]
+    pub fn of(ways: &[(CellId, CellId, RigidXform)]) -> Joints {
+        let sorted = |&(from, to, way): &(CellId, CellId, RigidXform)| match from < to {
+            true => ([from, to], way),
+            false => ([to, from], way.inverse()),
+        };
+        Joints(ways.iter().map(sorted).collect())
+    }
+
     /// The client does not have `cell` any more.
     pub fn forget(&mut self, cell: CellId) {
         self.0.retain(|pair, _| !pair.contains(&cell));
@@ -86,6 +96,12 @@ impl Joints {
             true => way,
             false => way.inverse(),
         })
+    }
+
+    /// The cells that an opening joins to `cell`.
+    pub fn joined(&self, cell: CellId) -> impl Iterator<Item = CellId> {
+        let pairs = self.0.keys().filter(move |pair| pair.contains(&cell));
+        pairs.map(move |[a, b]| if *a == cell { *b } else { *a })
     }
 
     fn between(&self, from: Spot, to: Spot) -> Option<RigidXform> {

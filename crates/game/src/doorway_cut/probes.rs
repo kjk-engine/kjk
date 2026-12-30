@@ -345,8 +345,9 @@ fn people_are_whole() -> Result<String, String> {
 }
 
 /// The side of a docked ship lies in the opening, and a stripe on it stands out there. Neither is
-/// in front of the other cell. What is well behind the opening stays there for a camera that looks
-/// back.
+/// in front of the other cell. A camera close to the doorway sees the stripe from the side, past the
+/// edge of the opening, and it is left out there too. What is well behind the opening stays there
+/// for a camera that looks back.
 fn hulls_are_left_out() -> Result<String, String> {
     let opening = Opening {
         from_world: Affine3A::IDENTITY,
@@ -354,6 +355,9 @@ fn hulls_are_left_out() -> Result<String, String> {
     };
     let (ahead, back) = (Vec3::new(-3.0, 0.5, 0.4), Vec3::new(3.0, 0.5, 0.4));
     let stands_out = HULL_M - 0.05;
+    // The line to this place goes through the plane of the opening 0.22 m beside it.
+    let close = Vec3::new(-0.3, -0.6, 0.0);
+    let stripe = Vec3::new(-0.05, 0.75, 0.0);
     let is_wrong = [
         // From the shown cell.
         (ahead, Vec3::new(0.0, 0.2, 0.0), false),
@@ -362,15 +366,17 @@ fn hulls_are_left_out() -> Result<String, String> {
         (ahead, Vec3::new(0.0, 0.8 + HULL_GAP_M / 2.0, 0.0), false),
         (ahead, Vec3::new(0.0, 1.6, 0.0), true),
         (ahead, Vec3::new(-stands_out, 1.6, 0.0), true),
+        (close, stripe, false),
+        (close, stripe + Vec3::Y * 0.8, true),
         // From the other cell, while the character is still in the shown one.
         (back, Vec3::new(0.0, 0.2, 0.0), false),
         (back, Vec3::new(-stands_out, 0.2, 0.0), false),
         (back, Vec3::new(-6.0, 0.1, 0.0), true),
     ];
     for (eye, at, is_drawn) in is_wrong {
-        let cut = match eye == ahead {
-            true => Cut::new(&[], &[opening]),
-            false => Cut::new(&[opening], &[]),
+        let cut = match eye == back {
+            true => Cut::new(&[opening], &[]),
+            false => Cut::new(&[], &[opening]),
         };
         if cut.for_hulls().draws(eye, at) != is_drawn {
             return Err(format!("{at} seen from {eye} is drawn wrongly"));
@@ -384,6 +390,11 @@ fn hulls_are_left_out() -> Result<String, String> {
                 return Err(format!("the plate {out} m before the opening is missed"));
             }
         }
+    }
+    // A small part of a hull in the doorway, which is seen past the edge.
+    let small = [Vec3::X * 0.01, Vec3::Y * 0.01, Vec3::Z * 0.01];
+    if !opening.shows_hull(close, stripe, small) {
+        return Err("a small part of a hull in the doorway is missed".into());
     }
     Ok(format!("{} places on hulls", is_wrong.len()))
 }

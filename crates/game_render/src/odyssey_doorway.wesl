@@ -59,7 +59,10 @@ fn hidden_by_doorway(position: vec3<f32>) -> bool {
             is_drawn = is_drawn || (ahead > 0.0 && behind > stands_out && all(through <= o.half.xy));
         } else {
             let gap = select(0.0, o.half.w, stands_out > 0.0);
-            is_drawn = is_drawn && !(ahead > 0.0 && behind > -stands_out && all(through <= o.half.xy + gap));
+            // A camera close to the doorway sees what stands out of it past the edge of the opening.
+            let is_in_doorway = abs(at.x) < stands_out && all(abs(at.yz) <= o.half.xy + gap);
+            is_drawn = is_drawn && !is_in_doorway
+                && !(ahead > 0.0 && behind > -stands_out && all(through <= o.half.xy + gap));
         }
     }
     return !is_drawn;

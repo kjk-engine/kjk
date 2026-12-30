@@ -3,6 +3,7 @@
 //! The station has a hall. A record says that the front port of the station leads to the airlock
 //! of the hall. A courier docks there, and the second player walks out of it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use collision::{BoxWorld, Solid};
@@ -10,9 +11,11 @@ use sim::action::Action;
 use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::probe::{Checks, check};
 use sim::{
-    Command, Level, RecordedCellLifecycle, TickInput, UniverseRecording, WorldConfig, buttons,
+    Command, Level, RecordedCellLifecycle, Snapshot, TickInput, UniverseRecording, WorldConfig,
+    buttons,
 };
-use sim_core::universe::CellFrame;
+use sim_core::math::{Vec3, length, sub};
+use sim_core::universe::{CellFrame, RigidXform, frame_xform};
 use sim_core::{CellId, CraftPos, SimId};
 use sim_world::craft::{Contact, RigidState, vehicle_buttons};
 use sim_world::notice::Notice;
@@ -21,11 +24,12 @@ use vehicle_api::turned;
 
 use crate::docks::{ABOARD, AIRLOCK, DOCK_FRONT, FLOOR_M, level_of, port_of};
 use crate::guns::put_as;
+use crate::hatches::sent;
 use crate::pods::POD;
 use crate::ramps::{AT_DOOR, Place, THROUGH_DOOR, is_at};
 use crate::traffic::{catalogs, id};
-use crate::travel::{PILOT, Trip, level_for};
-use crate::{CELL as SPACE, holding, soles};
+use crate::travel::{GUEST, PILOT, Trip, level_for};
+use crate::{CELL as SPACE, COURIER, holding, soles};
 
 pub(crate) const STATION: &str = "kjk.space:station/halvane_waystation";
 
@@ -104,6 +108,8 @@ pub(crate) const AIRLOCK_AT: [f32; 2] = [10.0, 5.0];
 
 /// In the middle of the hall, and behind its airlock.
 const IN_HALL: [f32; 2] = [10.0, 10.0];
+/// So far away from the airlock that the player is not sent the ship behind it.
+const FAR_IN_HALL: [f32; 2] = [10.0, 40.0];
 const OUT_OF_HALL: [f32; 2] = [10.0, 2.0];
 
 /// How far the two ports are apart when the pilot docks, in metres.
@@ -371,6 +377,40 @@ fn there_and_back() -> Result<String, String> {
     )
 }
 
+/// The second player is sent the space around the docked ship in the hall too, as long as the ship
+/// itself. Its windows are seen from there, and whoever goes back into the ship needs that cell.
+fn space_seen_from_hall() -> Result<String, String> {
+    let (mut trip, station) = Trip::at_station()?;
+    trip.docks(station)?;
+    trip.opens_hall()?;
+    let mut seen = Vec::new();
+    for goal in [AT_DOOR, THROUGH_DOOR, IN_HALL, FAR_IN_HALL, IN_HALL] {
+        trip.walks(goal)?;
+        seen.push(sent(&mut trip.drive.universe, GUEST));
+    }
+    let ship = trip.drive.universe.craft(trip.ship);
+    let ship = (ship.and_then(|craft| craft.body)).ok_or("the ship is gone")?;
+    let ship = ship.body.pos.metres_f32();
+    let from_ship = |cells: &BTreeMap<CellId, Vec3>| {
+        let eye = cells.get(&SPACE);
+        eye.is_some_and(|eye| length(sub(*eye, ship)) < 0.1)
+    };
+    let all = [SPACE, ABOARD, HALL];
+    let is_right = |nth: usize, wanted: &[CellId]| {
+        let mut wanted = wanted.to_vec();
+        wanted.sort_unstable();
+        seen[nth].keys().eq(&wanted)
+    };
+    let near = [0, 1, 2, 4].map(|nth| is_right(nth, &all) && from_ship(&seen[nth]));
+    let far = is_right(3, &[HALL]);
+    check(
+        near == [true; 4] && far,
+        format!(
+            "before the port, behind it, in the hall and back in the hall the player is sent the ship, the space around it from where it is, and the hall: {near:?}. Far in the hall the player is sent only the hall: {far}"
+        ),
+    )
+}
+
 /// The way back is closed when the ship has left, and it is open again when the ship is back.
 fn left_in_hall() -> Result<String, String> {
     let (mut trip, station) = Trip::at_station()?;
@@ -498,6 +538,107 @@ fn into_a_guarded_pod() -> Result<String, String> {
     )
 }
 
+/// A cell of a ship at a port, as the computer of a player there has it.
+pub struct Near {
+    pub cell: CellId,
+    pub level: Level,
+    pub snapshot: Arc<Snapshot>,
+}
+
+/// The two sides of the port of a station: the ship at the port, and the area behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Ship,
+    Area,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Ship => Side::Area,
+            Side::Area => Side::Ship,
+        }
+    }
+}
+
+/// A courier at the port of a station whose area runs.
+pub struct AtBerth {
+    pub ship: SimId,
+    pub station: SimId,
+    pub portal: u32,
+    /// The space around the ship.
+    pub space: Near,
+    sides: [Near; 2],
+    /// Where the opening is for each of the two sides.
+    openings: [RigidXform; 2],
+    /// The way from the ship to the area, and from the space around the ship to the ship.
+    ways: [RigidXform; 2],
+}
+
+impl AtBerth {
+    pub fn side(&self, side: Side) -> &Near {
+        &self.sides[usize::from(side == Side::Area)]
+    }
+
+    /// The opening as `side` sees it.
+    pub fn opening(&self, side: Side) -> RigidXform {
+        self.openings[usize::from(side == Side::Area)]
+    }
+
+    /// The way from the places of the side `from` to those of the side `to`.
+    pub fn way(&self, from: Side, to: Side) -> RigidXform {
+        match (from, to) {
+            (Side::Ship, Side::Area) => self.ways[0],
+            (Side::Area, Side::Ship) => self.ways[0].inverse(),
+            _ => RigidXform::IDENTITY,
+        }
+    }
+
+    /// The way from the space around the ship to the places of `side`.
+    pub fn out(&self, side: Side) -> Option<RigidXform> {
+        self.ways[1].then(self.way(Side::Ship, side))
+    }
+}
+
+/// A courier with two players that has docked at a station. The area behind the port runs.
+pub fn at_berth() -> Result<AtBerth, String> {
+    let (mut trip, station) = Trip::at_station()?;
+    trip.docks(station)?;
+    trip.opens_hall()?;
+    let universe = &mut trip.drive.universe;
+    let mut near = |cell: CellId| {
+        let world = universe.cell_mut(cell).ok_or("a cell does not run")?;
+        let snapshot = Arc::new(world.snapshot());
+        let level = world.sim().level().clone();
+        Ok::<Near, String>(Near {
+            cell,
+            level,
+            snapshot,
+        })
+    };
+    let (space, mut sides) = (near(SPACE)?, [near(ABOARD)?, near(HALL)?]);
+    // The room of these checks does not say which ship is around it, as one of the game does.
+    let room = space.level.inside_of(id(COURIER));
+    sides[0].level = room.ok_or("the ship has no room")?;
+    let out = frame_xform(universe.frames(), SPACE, ABOARD).ok_or("the ship has no place")?;
+    let mut portals = universe.portals().iter();
+    let portal = portals.find(|portal| portal.other_side(ABOARD) == Some(HALL));
+    let portal = portal.ok_or("there is no way into the hall")?;
+    let into_area = portal.own_way(ABOARD).ok_or("the port has no way")?;
+    let [Some(of_ship), Some(of_area)] = [ABOARD, HALL].map(|cell| portal.axes(cell)) else {
+        return Err("the port has no place".into());
+    };
+    Ok(AtBerth {
+        ship: trip.ship,
+        station,
+        portal: portal.spec.id,
+        space,
+        sides,
+        openings: [of_ship, of_area],
+        ways: [into_area, out],
+    })
+}
+
 pub fn probes() -> Checks {
     let mut all: Checks = vec![
         (
@@ -505,6 +646,10 @@ pub fn probes() -> Checks {
             there_and_back(),
         ),
         ("a ship leaves somebody behind in a station", left_in_hall()),
+        (
+            "the space around a docked ship for people in the station",
+            space_seen_from_hall(),
+        ),
         (
             "a walk through a port that is saved, turned round and replayed",
             repeats(),

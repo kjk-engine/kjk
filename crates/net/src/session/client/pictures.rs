@@ -290,6 +290,8 @@ impl<'a> Known<'a> {
 
     /// The frame of `cell` seen from that of `to` at `us`, both as they were
     /// before their origins ever moved. An opening between the two says it itself.
+    /// The way to or from an area behind the port of a station goes through the
+    /// ship at that port.
     fn way(&self, cell: CellId, to: CellId, us: i64) -> Option<Pose> {
         if cell == to {
             return Some(Pose::default());
@@ -297,7 +299,44 @@ impl<'a> Known<'a> {
         if let Some(way) = self.joints.way(cell, to) {
             return Some(Pose::along(way));
         }
+        if self.top(cell, us) != self.top(to, us) {
+            if let Some((ship, way)) = self.ship_at(to, us) {
+                return Some(self.way(cell, ship, us)?.within(Pose::along(way)));
+            }
+            if let Some((ship, way)) = self.ship_at(cell, us) {
+                let back = Pose::along(way.inverse());
+                return Some(back.within(self.way(ship, to, us)?));
+            }
+        }
         Some(self.origin(cell, us)?.seen_from(self.origin(to, us)?))
+    }
+
+    /// The outermost cell around `cell` at `us`. It is `cell` itself when that is in no other one.
+    fn top(&self, cell: CellId, us: i64) -> Option<CellId> {
+        let mut top = cell;
+        // More parents than cells would go in a circle.
+        for _ in 0..MAX_CELLS {
+            let [now, _] = self.ends(top, us)?;
+            let Some(parent) = now.frame.parent else {
+                return Some(top);
+            };
+            top = parent;
+        }
+        None
+    }
+
+    /// The inside of a ship that is at a port into `area` at `us`, and the way from there to the
+    /// area. Such an area is in no other cell, and the ship is not in the area.
+    fn ship_at(&self, area: CellId, us: i64) -> Option<(CellId, RigidXform)> {
+        if self.top(area, us) != Some(area) {
+            return None;
+        }
+        let is_elsewhere = |ship: &CellId| {
+            let top = self.top(*ship, us);
+            top.is_some_and(|top| top != area && top != *ship)
+        };
+        let ship = self.joints.joined(area).find(is_elsewhere)?;
+        Some((ship, self.joints.way(ship, area)?))
     }
 
     /// The newest frame of `cell`.
@@ -737,6 +776,9 @@ pub(crate) mod probes {
     const STATION: CellId = CellId(0);
     const ROOM: CellId = CellId(1);
     const JOURNEY: CellId = CellId(2);
+    /// The area behind the port of the station. It is far away from the station.
+    const AREA: CellId = CellId(3);
+    const AREA_MM: i64 = 90_000_000;
     /// The ship goes into that cell in this tick.
     const GOES: u64 = 10;
     const LAST: u64 = 24;
@@ -753,6 +795,7 @@ pub(crate) mod probes {
         let (parent, x) = match (cell, tick < GOES) {
             (STATION, _) => (None, ORIGINS_MM[0]),
             (JOURNEY, _) => (None, ORIGINS_MM[1]),
+            (AREA, _) => (None, AREA_MM),
             (_, true) => (Some(STATION), ship - ORIGINS_MM[0]),
             (_, false) => (Some(JOURNEY), ship - ORIGINS_MM[1]),
         };
@@ -767,24 +810,25 @@ pub(crate) mod probes {
         }
     }
 
+    /// The snapshots of `cell` from the tick `from` on.
+    fn ring(cell: CellId, from: u64) -> Result<ClientRing<CellRebuilt>, String> {
+        let level = sim::determinism::proving_ground();
+        let world = SimWorld::new(WorldConfig::one_seat(), level);
+        let snapshot = world.map_err(|error| error.to_string())?.snapshot();
+        let mut ring = ClientRing::new(1, CELL_RING);
+        for tick in (from..=LAST).step_by(2) {
+            let mut then = snapshot.clone();
+            then.tick = tick;
+            let made = CellRebuilt::adopted(&Rebuilt::of(then), frame(cell, tick), None);
+            (ring.keep_cell(made)).map_err(|error| format!("{error:?}"))?;
+        }
+        Ok(ring)
+    }
+
     /// How far from their places the client draws the two cells in space, in millimetres at
     /// most, and in how many pictures it had both of them and only one of them. It gets the
     /// snapshots of the ship's new cell from the tick `from` on.
     fn draws(from: u64) -> Result<(f64, [usize; 2]), String> {
-        let level = sim::determinism::proving_ground();
-        let world = SimWorld::new(WorldConfig::one_seat(), level);
-        let mut world = world.map_err(|error| error.to_string())?;
-        let snapshot = world.snapshot();
-        let ring = |cell: CellId, from: u64| -> Result<ClientRing<CellRebuilt>, String> {
-            let mut ring = ClientRing::new(1, CELL_RING);
-            for tick in (from..=LAST).step_by(2) {
-                let mut then = snapshot.clone();
-                then.tick = tick;
-                let made = CellRebuilt::adopted(&Rebuilt::of(then), frame(cell, tick), None);
-                (ring.keep_cell(made)).map_err(|error| format!("{error:?}"))?;
-            }
-            Ok(ring)
-        };
         let rings = [ring(STATION, 2)?, ring(ROOM, 2)?, ring(JOURNEY, from)?];
         let (crossings, joints) = (ClientCrossings::default(), Joints::default());
         let (rate, mut pictures) = (TickRate::default(), Pictures::default());
@@ -829,6 +873,44 @@ pub(crate) mod probes {
         Ok((most_mm, seen))
     }
 
+    /// The ship is at the port of the station that leads into the area. The answer says how far
+    /// from its place the client draws a point of the space there for somebody in the area, and a
+    /// point of the area for somebody in space, in millimetres.
+    fn draws_at_port() -> Result<[f64; 2], String> {
+        const TICK: u64 = 6;
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let into_area = RigidXform {
+            from: DetQuat::about([0.0, 0.0, 1.0], half, half),
+            ..RigidXform::by_mm([7_000, -3_000, 1_000])
+        };
+        let into_room = RigidXform::by_mm([-(BEGINS_MM + MM_A_TICK * TICK as i64), 0, 0]);
+        let joints = Joints::of(&[(ROOM, AREA, into_area)]);
+        let rings = [ring(STATION, 2)?, ring(ROOM, 2)?, ring(AREA, 2)?];
+        let (crossings, rate) = (ClientCrossings::default(), TickRate::default());
+        let off = |view: CellId, other: CellId, wanted: RigidXform| {
+            let known = Known {
+                rate,
+                rings: [STATION, ROOM, AREA].into_iter().zip(&rings).collect(),
+                crossings: &crossings,
+                joints: &joints,
+            };
+            let mut pictures = Pictures::default();
+            let us = time_us(rate, TICK);
+            pictures.draw(&known, 1, us, Spot::of(&frame(view, TICK)));
+            let mut others = pictures.others.iter();
+            let drawn = others.find(|picture| picture.cell == other);
+            let drawn = drawn.ok_or("a cell is not drawn")?;
+            let at = [3.0, 2.0, 1.0];
+            let [is, wanted] = [drawn.way, wanted].map(|way| way.apply_metres(at).map(f64::from));
+            Ok::<f64, String>(length(minus(is, wanted)) * 1e3)
+        };
+        let whole = into_room.then(into_area).ok_or("too far")?;
+        Ok([
+            off(AREA, STATION, whole)?,
+            off(STATION, AREA, whole.inverse())?,
+        ])
+    }
+
     /// A ship leaves the cell at a station. The room inside of it is then measured from another
     /// cell than before.
     pub(crate) fn probes(probes: &mut Probes) {
@@ -845,6 +927,13 @@ pub(crate) mod probes {
             format!(
                 "farthest off in mm, and pictures with both cells and with one: {early:?}; with the new cell 6 ticks late {late:?}"
             ),
+        );
+        let at_port = draws_at_port();
+        probes.check(
+            "the space around a ship at a port",
+            "somebody in the area behind the port is drawn the space at its place outside of the ship, and the other way round",
+            at_port.as_ref().is_ok_and(|off| off.iter().all(|mm| *mm < 1.0)),
+            format!("off by so many mm for somebody in the area and in space: {at_port:?}"),
         );
     }
 }

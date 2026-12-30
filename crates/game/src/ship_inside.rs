@@ -42,7 +42,7 @@ use sim::{
 use vehicle_api::{Inside, VehicleCatalog};
 
 use crate::active_scenes::{ActiveScenes, CellMember};
-use crate::doorway_walls::WallsBehind;
+use crate::doorway_walls::{BehindDoorway, WallsBehind};
 use crate::doorways::SeenDoorways;
 use crate::exterior_sun::{Rooms, RoomsOfScene, SunShines, SunlitRooms};
 use crate::lifecycle_view::SceneCamera;
@@ -594,8 +594,9 @@ const MIDDLE_M: f32 = 1.0;
 /// doorways, to those that are drawn.
 ///
 /// The camera follows the character through a doorway, and is still in the cell before for a
-/// moment. The ship that is left out is the one that the camera is in. So the hulls stay as they
-/// are when the character steps through, and they change when the camera follows.
+/// moment. The ships that are drawn are those around the cell of the camera, and the ship that is
+/// left out is the one that the camera is in. So the hulls stay as they are when the character steps
+/// through, and they change when the camera follows.
 pub(crate) fn look_out(
     (own, swap): (Res<OwnView>, Res<SceneSwap>),
     joined: Option<Res<Joined>>,
@@ -605,31 +606,49 @@ pub(crate) fn look_out(
     mut crafts: ResMut<DrawnCrafts>,
     mut shots: ResMut<DrawnShots>,
 ) {
-    let level = &swap.level;
-    let around = own_ship(&own, level);
     let camera_in = || {
         let feet = character.as_ref()?.0?;
         let camera = to_game_world(cameras.iter().next()?.translation, origin.as_deref());
         (behind.as_ref()?).around(feet + Vec3::Z * MIDDLE_M, camera)
     };
     let camera_in = camera_in();
-    let without = match camera_in {
-        Some(behind) => ship_around(&own, behind.walls().0, behind.doorway().way),
-        None => around,
+    let in_space = |cell| {
+        let cells = joined.as_ref().map(|joined| &joined.cells);
+        cells.and_then(|cells| cells.is_open_space(cell)) == Some(true)
     };
-    let without = without.map(|(_, ship)| ship);
-    let mut to = (&mut *crafts, &mut *shots);
+    let cells = (&swap.level, behind.as_deref());
+    let to = (&mut *crafts, &mut *shots);
+    add_others(&own, cells, camera_in, in_space, to);
+}
+
+/// Adds the crafts and the shots of the other cells to those that are drawn. The player is in the
+/// cell with the level `shown`, and `behind` are the cells behind its doorways. The camera is in
+/// the cell `camera_in` of these, when it is not in the shown one. `in_space` says whether a cell
+/// is open space.
+fn add_others(
+    own: &OwnView,
+    (shown, behind): (&Level, Option<&WallsBehind>),
+    camera_in: Option<&BehindDoorway>,
+    in_space: impl Fn(CellId) -> bool,
+    mut to: (&mut DrawnCrafts, &mut DrawnShots),
+) {
+    let (level, around) = match camera_in {
+        Some(behind) => {
+            let level = behind.walls().0;
+            (level, ship_around(own, level, behind.doorway().way))
+        }
+        None => (shown, own_ship(own, shown)),
+    };
+    let without = around.map(|(_, ship)| ship);
     // An area of the game has no shutters. What stands beside the ship on the ground is not
     // where the windows of the area are.
-    let in_space = |cell| joined.as_ref()?.cells.is_open_space(cell);
-    let outside = around.filter(|(outside, _)| {
-        sim::is_inside(level.name()) || in_space(outside.cell) == Some(true)
-    });
+    let outside =
+        around.filter(|(outside, _)| sim::is_inside(level.name()) || in_space(outside.cell));
     if let Some((outside, _)) = outside {
         add_crafts(&outside.shown, (level, outside.way), without, &mut to);
     }
     let mut added = Vec::from_iter(outside.map(|(outside, _)| outside.cell));
-    for behind in behind.iter().flat_map(|behind| behind.iter()) {
+    for behind in behind.into_iter().flat_map(WallsBehind::iter) {
         let doorway = behind.doorway();
         let picture = own.others.iter().find(|own| own.cell == doorway.cell);
         if let Some(picture) = picture.filter(|_| !added.contains(&doorway.cell)) {
@@ -640,7 +659,7 @@ pub(crate) fn look_out(
     }
     // A character who has left a landed ship is in the cell in which the ship stands.
     if let Some(ship) = without.filter(|_| camera_in.is_some()) {
-        crafts.0.remove(&ship);
+        to.0.0.remove(&ship);
     }
 }
 
@@ -830,3 +849,7 @@ impl Plugin for ShipInsidePlugin {
         );
     }
 }
+
+#[cfg(feature = "probes")]
+#[path = "ship_inside_probes.rs"]
+pub mod probes;
