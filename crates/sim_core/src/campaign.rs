@@ -6,7 +6,10 @@
 //! are not possible. A hook that fails has asked for nothing.
 
 use mod_abi::campaign as abi;
-pub use mod_abi::campaign::{MOST_CREATURES, MOST_LEGS};
+pub use mod_abi::campaign::{
+    MOST_CREATURES, MOST_ITEMS, MOST_LEGS, MOST_NEW_ITEMS, MOST_PURSES, MOST_QUESTS,
+    MOST_WAITING_TRADES,
+};
 
 use crate::cold_cx::KvValue;
 use crate::craft::{CraftRequest, Crafts};

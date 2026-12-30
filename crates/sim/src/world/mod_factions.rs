@@ -1,7 +1,7 @@
 //! What mods read and change about factions, reputation, agreements and groups
 //! (`sim_core::faction`), and what each area works out from it for `module::relation`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
@@ -9,7 +9,7 @@ use bevy_ecs::query::Allow;
 use sim_core::campaign::{Conversations, HelperRule, ModRequest, Owner, Request, SessionRules};
 use sim_core::events::topics;
 use sim_core::faction::{
-    Agreement, AgreementKind, Ends, FactionRequest, Factions, MOST_AGREEMENTS,
+    Agreement, AgreementKind, Ends, FactionRequest, Factions, MOST_AGREEMENTS, MOST_ENTRIES,
     MOST_FACTION_NAME_BYTES, MOST_MEMBERSHIPS, MOST_NEW_FACTIONS, MOST_RELATION, Membership,
     Regard, Reputation,
 };
@@ -391,7 +391,8 @@ pub(crate) fn keep_up(world: &mut World) {
         ledger_mut(world).faded_day = day_of(campaign_ms);
     }
     for ((owner, faction), to) in faded {
-        set_reputation(world, (owner, faction), to, "time");
+        // The entry is there already, so there is room for it.
+        let _ = set_reputation(world, (owner, faction), to, "time");
     }
     for order in overdue {
         end(world, order, Ends::TIME, None);
@@ -643,7 +644,7 @@ fn set_reputation(
     (owner, faction): (Owner, InternId),
     to: Reputation,
     reason: &str,
-) {
+) -> Result<(), Refusal> {
     let today = day_of(super::state::moment(world).campaign_ms);
     let ledger = ledger_mut(world);
     if ledger.reputations.is_empty() {
@@ -652,11 +653,14 @@ fn set_reputation(
     let key = (owner, faction);
     let was = match to == Reputation::default() {
         true => ledger.reputations.remove(&key),
-        false => ledger.reputations.insert(key, to),
+        false => {
+            has_room(&ledger.reputations, &key)?;
+            ledger.reputations.insert(key, to)
+        }
     };
     let was = was.unwrap_or(Reputation::default());
     if was == to {
-        return;
+        return Ok(());
     }
     let (who, [kind, group]) = owner_facts(owner);
     let facts = [
@@ -670,6 +674,17 @@ fn set_reputation(
         ("reason", reason.to_string()),
     ];
     say(world, topics::FACTION_REPUTATION, [who, None], &facts);
+    Ok(())
+}
+
+/// Refuses one more entry of a list when it has the most that it can have
+/// ([`MOST_ENTRIES`]). An entry that is there already can still change.
+fn has_room<K: Ord, V>(list: &BTreeMap<K, V>, key: &K) -> Result<(), Refusal> {
+    if list.len() < MOST_ENTRIES || list.contains_key(key) {
+        Ok(())
+    } else {
+        Err(refusals::FULL)
+    }
 }
 
 /// A faction as events write it when it is a side.
@@ -752,6 +767,7 @@ fn kept(reader: &Reader<'_>, owner: Owner) -> Result<Owner, Refusal> {
     match owner {
         Owner::Character(who) => who.entity().map(Owner::Holder).ok_or(refusals::HOLDER),
         Owner::Holder(who) if reader.known_side(who).is_none() => Err(refusals::HOLDER),
+        Owner::Faction(faction) if reader.book().def(faction).is_none() => Err(refusals::NAME),
         owner => Ok(owner),
     }
 }
@@ -799,7 +815,7 @@ pub(super) fn change(
             exists(faction)?;
             let of = own.reputation_owner(kept(&reader, of)?, |who| reader.is_party(who));
             let to = own.reputation(of, faction).changed(fame, infamy);
-            set_reputation(world, (of, faction), to, mod_id);
+            set_reputation(world, (of, faction), to, mod_id)?;
         }
         FactionRequest::Pardon { of, faction } => {
             let def = own.def(faction).ok_or(refusals::NAME)?;
@@ -811,7 +827,7 @@ pub(super) fn change(
                 infamy: 0,
                 ..own.reputation(of, faction)
             };
-            set_reputation(world, (of, faction), to, mod_id);
+            set_reputation(world, (of, faction), to, mod_id)?;
         }
         FactionRequest::Relation {
             factions: [a, b],
@@ -823,6 +839,7 @@ pub(super) fn change(
                 return Err(refusals::RULES);
             }
             let to = to.clamp(-MOST_RELATION, MOST_RELATION);
+            has_room(&own.ledger.relations, &pair(a, b))?;
             ledger_mut(world).relations.insert(pair(a, b), to);
             if was != to {
                 let facts = [
@@ -846,6 +863,7 @@ pub(super) fn change(
                 return Err(refusals::FULL);
             }
             check_rank(&own, side, faction, rank)?;
+            has_room(&own.ledger.members, &who.0)?;
             let of = ledger_mut(world).members.entry(who.0).or_default();
             of.push(Membership { faction, rank });
             of.sort_unstable();
@@ -947,6 +965,9 @@ pub(super) fn change(
             if metres > 0 && reader.row(at).is_none() {
                 return Err(refusals::HOLDER);
             }
+            if metres > 0 {
+                has_room(&own.ledger.safe_zones, &at.0)?;
+            }
             let zones = &mut ledger_mut(world).safe_zones;
             let was = match metres {
                 0 => zones.remove(&at.0),
@@ -963,6 +984,10 @@ pub(super) fn change(
         FactionRequest::Protect { who, on } => {
             if on {
                 member(who)?;
+                let protected = &own.ledger.protected;
+                if protected.len() >= MOST_ENTRIES && !protected.contains(&who.0) {
+                    return Err(refusals::FULL);
+                }
             }
             let protected = &mut ledger_mut(world).protected;
             let is_new = match on {
@@ -986,6 +1011,7 @@ pub(super) fn change(
             if let Some(faction) = faction {
                 exists(faction)?;
                 member(who)?;
+                has_room(&own.ledger.disguises, &who.0)?;
             }
             let disguises = &mut ledger_mut(world).disguises;
             let was = match faction {
@@ -1008,6 +1034,9 @@ pub(super) fn change(
         } => {
             exists(faction)?;
             let of = kept(&reader, of)?;
+            if bounty.is_some() {
+                has_room(&own.ledger.wanted, &(of, faction))?;
+            }
             let wanted = &mut ledger_mut(world).wanted;
             let was = match bounty {
                 Some(bounty) => wanted.insert((of, faction), bounty),
