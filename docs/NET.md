@@ -559,8 +559,10 @@ needs (`Server::set_interest`).
   character, the cell of the craft that carries the player, the inside of this
   craft, the cells that the host adds as windows, and the cells behind open
   portals that are at most 30 m from the character. There are at most 4, in this
-  order. A craft carries whoever sits in one of its seats and whoever is in its
-  inside. Only the cell for which the character waits goes before the windows,
+  order. After them comes the cell around a ship whose inside is behind such a
+  portal. The player sees that cell through the windows of the ship, and needs it as
+  soon as the character goes in. A craft carries whoever sits in one of its seats and
+  whoever is in its inside. Only the cell for which the character waits goes before the windows,
   because the character cannot go on without it. The character waits for a cell
   when it stands in the doorway to it, or has walked on behind that doorway. The
   host reads the cells every 8 ticks, after every crossing, and at once when the
@@ -606,7 +608,8 @@ needs (`Server::set_interest`).
   above works in the same way there. Only the space of 8 m behind the box does not count
   at the end in the area, because the area goes on behind the opening.
 - What an area behind a port adds: a player within 30 m of an open port is sent the people
-  in the area, as with the doorway between two ships. Each send then has up to 300 bytes for
+  in the area, as with the doorway between two ships. A player in the area is sent the docked ship
+  and the space around it in the same way. Each send then has up to 300 bytes for
   the people whose rows changed, 1 byte for each one that waits, and less than 100 bytes for
   the rest of the cell. The table is for 64 players in front of one doorway who are each sent
   the world 62 times in a second. It was measured with the session "64 players see a full

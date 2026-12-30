@@ -57,7 +57,7 @@ pub enum Why {
     Craft,
     /// The player sees it through a window.
     Window,
-    /// It is behind an open portal near the character.
+    /// It is behind an open portal near the character, or around a ship whose inside is behind one.
     Portal,
 }
 
@@ -346,6 +346,16 @@ impl<'a> Doors<'a> {
             );
         }
         add_near(&mut set, &others);
+        // The inside of a ship has windows, and whoever goes in there is in a craft at once.
+        let behind = waits.iter().chain(&others);
+        let ships: Vec<(SimId, (CellId, [f32; 3]))> = behind
+            .filter_map(|(_, other)| self.decks.get(other))
+            .filter_map(|ship| Some((*ship, place(*ship)?)))
+            .filter(|(_, (cell, _))| *cell != home)
+            .collect();
+        for (_, (cell, at)) in &ships {
+            set.add(*cell, Why::Portal, eye(frames, *cell, Some(*at)));
+        }
         for has in &mut set.0 {
             has.waited_for = waits.iter().any(|(_, other)| *other == has.cell)
                 || self.universe.goes_to(seat) == Some(has.cell);
@@ -361,6 +371,8 @@ impl<'a> Doors<'a> {
             };
             set.always(cell, id);
         }
+        // A player outside of the ship sees through its windows what its crew sees.
+        let craft = craft.or_else(|| ships.first().map(|(ship, _)| *ship));
         for has in &mut set.0 {
             has.drawn = self.only_seen(has, craft, snapshots);
         }

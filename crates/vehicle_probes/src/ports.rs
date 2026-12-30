@@ -3,6 +3,7 @@
 //! The station has a hall. A record says that the front port of the station leads to the airlock
 //! of the hall. A courier docks there, and the second player walks out of it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use collision::{BoxWorld, Solid};
@@ -12,6 +13,7 @@ use sim::probe::{Checks, check};
 use sim::{
     Command, Level, RecordedCellLifecycle, TickInput, UniverseRecording, WorldConfig, buttons,
 };
+use sim_core::math::{Vec3, length, sub};
 use sim_core::universe::CellFrame;
 use sim_core::{CellId, CraftPos, SimId};
 use sim_world::craft::{Contact, RigidState, vehicle_buttons};
@@ -21,10 +23,11 @@ use vehicle_api::turned;
 
 use crate::docks::{ABOARD, AIRLOCK, DOCK_FRONT, FLOOR_M, level_of, port_of};
 use crate::guns::put_as;
+use crate::hatches::sent;
 use crate::pods::POD;
 use crate::ramps::{AT_DOOR, Place, THROUGH_DOOR, is_at};
 use crate::traffic::{catalogs, id};
-use crate::travel::{PILOT, Trip, level_for};
+use crate::travel::{GUEST, PILOT, Trip, level_for};
 use crate::{CELL as SPACE, holding, soles};
 
 pub(crate) const STATION: &str = "kjk.space:station/halvane_waystation";
@@ -104,6 +107,8 @@ pub(crate) const AIRLOCK_AT: [f32; 2] = [10.0, 5.0];
 
 /// In the middle of the hall, and behind its airlock.
 const IN_HALL: [f32; 2] = [10.0, 10.0];
+/// So far away from the airlock that the player is not sent the ship behind it.
+const FAR_IN_HALL: [f32; 2] = [10.0, 40.0];
 const OUT_OF_HALL: [f32; 2] = [10.0, 2.0];
 
 /// How far the two ports are apart when the pilot docks, in metres.
@@ -371,6 +376,40 @@ fn there_and_back() -> Result<String, String> {
     )
 }
 
+/// The second player is sent the space around the docked ship in the hall too, as long as the ship
+/// itself. Its windows are seen from there, and whoever goes back into the ship needs that cell.
+fn space_seen_from_hall() -> Result<String, String> {
+    let (mut trip, station) = Trip::at_station()?;
+    trip.docks(station)?;
+    trip.opens_hall()?;
+    let mut seen = Vec::new();
+    for goal in [AT_DOOR, THROUGH_DOOR, IN_HALL, FAR_IN_HALL, IN_HALL] {
+        trip.walks(goal)?;
+        seen.push(sent(&mut trip.drive.universe, GUEST));
+    }
+    let ship = trip.drive.universe.craft(trip.ship);
+    let ship = (ship.and_then(|craft| craft.body)).ok_or("the ship is gone")?;
+    let ship = ship.body.pos.metres_f32();
+    let from_ship = |cells: &BTreeMap<CellId, Vec3>| {
+        let eye = cells.get(&SPACE);
+        eye.is_some_and(|eye| length(sub(*eye, ship)) < 0.1)
+    };
+    let all = [SPACE, ABOARD, HALL];
+    let is_right = |nth: usize, wanted: &[CellId]| {
+        let mut wanted = wanted.to_vec();
+        wanted.sort_unstable();
+        seen[nth].keys().eq(&wanted)
+    };
+    let near = [0, 1, 2, 4].map(|nth| is_right(nth, &all) && from_ship(&seen[nth]));
+    let far = is_right(3, &[HALL]);
+    check(
+        near == [true; 4] && far,
+        format!(
+            "before the port, behind it, in the hall and back in the hall the player is sent the ship, the space around it from where it is, and the hall: {near:?}. Far in the hall the player is sent only the hall: {far}"
+        ),
+    )
+}
+
 /// The way back is closed when the ship has left, and it is open again when the ship is back.
 fn left_in_hall() -> Result<String, String> {
     let (mut trip, station) = Trip::at_station()?;
@@ -505,6 +544,10 @@ pub fn probes() -> Checks {
             there_and_back(),
         ),
         ("a ship leaves somebody behind in a station", left_in_hall()),
+        (
+            "the space around a docked ship for people in the station",
+            space_seen_from_hall(),
+        ),
         (
             "a walk through a port that is saved, turned round and replayed",
             repeats(),

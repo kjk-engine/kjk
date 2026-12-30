@@ -60,7 +60,7 @@ fn seen_from(universe: &mut Universe, craft: SimId) -> Result<Opening, String> {
 }
 
 /// The cells that the player `seat` is sent, each with the place that the player looks from.
-fn sent(universe: &mut Universe, seat: Seat) -> BTreeMap<CellId, Vec3> {
+pub(crate) fn sent(universe: &mut Universe, seat: Seat) -> BTreeMap<CellId, Vec3> {
     let mut snapshots: BTreeMap<CellId, Arc<Snapshot>> = BTreeMap::new();
     for cell in universe.active_cell_ids() {
         let world = universe.cell_mut(cell);
