@@ -870,6 +870,12 @@ stays when the project writes its own galaxy into the field `galaxy` of that sys
 star system that stays to one that is left out is an error, and `kjk mod check` names it. The
 sample projects `samples/projects/frontier` and `samples/projects/gatelanes` have such a galaxy.
 
+`kjk play --stage space` starts beside a station of this galaxy. It is the waystation
+(`kjk.vehicles:vehicle/waystation`) whose star system is closest to the place `[0, 0, 0]` of the
+galaxy. So a project writes `galaxy_km = [0, 0, 0]` into the star system where its players begin,
+and puts a waystation into that system. When the galaxy has no waystation, the stage is beside the
+closest other station.
+
 A galaxy has far more star systems than a computer can hold. The game therefore makes only
 those that a ship can reach. A ship with a player on board has charts. They name the sector
 of the star system in which the ship is. The game knows every star system in that sector and
