@@ -41,7 +41,8 @@ WASI, no pooling allocator and no cache of Wasmtime's own. `wasmparser` is
 pinned to 0.263.0, the version Wasmtime 51 reads modules with.
 
 A newer Wasmtime may compile or count fuel differently. After an update,
-the three-system workflow (below) must pass again with equal digests, and
+the workflow `wasm-determinism` (section "The tests") must pass again on
+all four of its systems with equal digests, and
 `wasm_host::WASMTIME_VERSION` must name the new version, because the cache
 key uses it. The approved test checks that constant against `Cargo.lock`.
 
@@ -252,7 +253,7 @@ host is not canonicalized as a NaN made by the module is, so without these
 checks its bits could differ between x86 and ARM processors. The approved
 test calls the three imports with infinities and NaNs, one of them with the
 sign bit and a payload, and the digest of the results is pinned on all
-three systems.
+four systems of the workflow `wasm-determinism`.
 
 ## Init numbers
 
@@ -861,9 +862,9 @@ change a result. The console command `mods costs` shows them, and
 
 ## The adapters
 
-`WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`, `WasmAiTactic`,
-`WasmSaberMove`, `WasmModAction`, and `WasmComponentTick` each keep a
-`GuestHandle` and implement one hook trait.
+Each hook has an adapter in `crates/wasm_host/src`, for example
+`WasmDamageHook`, `WasmStatusEffect`, `WasmMotionHook`, `WasmCombatTick` and
+`WasmParts`. An adapter keeps a `GuestHandle` and implements one hook trait.
 Each hook call is one guest call, except that `WasmStatusEffect` writes
 `tick_all` and makes one guest call for every 85 entries of the step. Its
 `tick` passes a single entry the same way. `new(&handle)` refuses a guest
@@ -1049,8 +1050,9 @@ target, so `rustup` installs it. Where the target is missing, each test
 prints why and passes without running. With `KJK_WASM_TESTS=required` it
 fails instead.
 
-The guests:
-- `doubler` offers all five hooks. Each doubles a number of its input or its
+The guests of `phase2a3_wasm_host`:
+- `doubler` offers the hooks for damage, lasting effects, Force powers,
+  enemy tactics and lightsaber moves. Each doubles a number of its input or its
   output. Its status hook also writes over each entry's bearer and
   reserved number, which the host ignores. Its tactic hook bids scores
   above 1000, which the host lowers.
@@ -1059,9 +1061,15 @@ The guests:
   lightsaber move hook and its status hook.
 - `trig` calls the three trig imports, does float math with `+ - * /`, and
   makes a NaN by dividing 0 by 0. It writes the bits of every result.
+- `tally` has a small status hook. The timing test
+  `phase2a3_wasm_timing` compares it with a native hook that does the same.
+
+The other guests in the folder use the functions of one or more
+capabilities. The checks of the session layer and of the vehicles run them.
+The first lines of each guest's `src/lib.rs` name its check.
 
 The test pins the BLAKE3 digest of the outputs and the fuel of 27 fixed
-calls of `doubler`, `counter` and `trig`, and the digest of the four
+calls of `doubler`, `counter` and `trig`, and the digest of the five
 guests' bytes. One of the fixed status steps has 90 entries, so it is
 split into 2 calls. A change to a guest's source, to its link options or
 to a value type of `mod_abi` changes the second digest. A step of 200
@@ -1081,13 +1089,17 @@ The cache test changes a byte of a cached file, cuts one short and empties
 one, and each time the module is compiled again with the same outputs.
 
 The workflow `.github/workflows/wasm-determinism.yml` runs the WASM host,
-mod, ABI layout, timing, handshake, notice, view WASM, and sample view mod
-tests on Linux, Windows, and macOS when `crates/wasm_host`,
+mod, ABI layout, handshake, notice, view WASM, and sample view mod
+tests when `crates/wasm_host`,
 `crates/mod_abi`, `crates/sim_core`, the sample mod crates, sim hook and
 notice sources, `crates/record/src/manifest.rs`, `crates/session/src/mod_hooks.rs`,
 these tests, the manifest of `approved_tests`, `crates/collision/src/trig.rs`,
-`rust-toolchain.toml`, `Cargo.lock`, or the workflow change. A pull request
-that changes any of them therefore runs the WASM tests there. The same
+`rust-toolchain.toml`, `Cargo.lock`, or the workflow change. The first lines
+of the workflow have the whole list. On a pull request the tests run on
+Linux with an x86-64 processor. On `main`, and on a pull request with the
+label `cross-os`, they also run on Linux with an ARM processor, on Windows
+and on macOS. The timing test runs only when somebody starts the workflow by
+hand with the option `timing`. The same
 workflow also runs the checks of events, values and services
 (`session::interop_probes`) with the two bounty samples and the guest
 `relay`, and the checks of tables, systems, trades and prices
@@ -1096,8 +1108,8 @@ and the guest `broker`. It compares what they say and the hashes of the runs. Th
 workflow runs the non-WASM tests (`phase2a3_mod_abi_layout`,
 `phase3_handshake`, `phase3_net_notices`, `phase3_ui_data_bus`, and
 `phase3_ui_tokens_vfs`), which need no Wasmtime, and its clippy job checks
-`wasm_host`. Each system writes its digests to a file, and the last job
-compares the three files.
+`wasm_host`. Each system writes its digests to a file. When all four systems
+ran, the last job compares their files.
 
 ## Discrete mod notices (ABI v4)
 
