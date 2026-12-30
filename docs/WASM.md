@@ -1135,7 +1135,7 @@ snapshot reaches their tick.
 
 A mod with `capabilities.view_wasm = true` and a `[view_wasm]` section runs a
 sandboxed presentation module on the client (`crates/wasm_host/src/view.rs`).
-This section describes View ABI v1. The section "View ABI v2 and v3" below
+This section describes View ABI v1. The section "View ABI v2, v3 and v4" below
 lists the hostcalls that later versions add. View mods reuse the engine's
 `wasmtime::Engine` and compiled-module cache.
 
@@ -1157,7 +1157,8 @@ section.
 Required exports are `memory`, `kjk_view_abi_version() -> i32`,
 `kjk_view_init()`, and `kjk_view_frame()`. Allowed imports are the `"kjk"`
 trig functions, the functions for vehicles and star systems (section "Drawing
-vehicles and star systems"), and these `"kjk_view"` hostcalls:
+vehicles and star systems"), the functions for screens and tables (section
+"Screens and tables of a drawing module"), and these `"kjk_view"` hostcalls:
 
 - Reads:
   - `read_frame_info(dst_ptr) -> i32`: writes a 32-byte `ViewFrameInfo`.
@@ -1212,13 +1213,13 @@ vehicles and star systems"), and these `"kjk_view"` hostcalls:
     16 MiB per-mod decoded cache before decoding, decodes clips off the main
     thread (preloading `<mod_root>/audio/` at mount), and remembers up to 256
     failed or over-limit paths in a negative cache.
-- `UiDataBus` (64 distinct keys per mod; 128-byte UTF-8 text cap; per-frame
+- `UiDataBus` (256 distinct keys per mod; 128-byte UTF-8 text cap; per-frame
   writes coalesced in a map keyed by bus key):
   - `bus_set_bool`, `bus_set_i64`, `bus_set_f32`, `bus_set_ratio`,
     `bus_set_str`, `bus_set_color`, and `bus_remove(key_ptr, key_len) -> i32`.
   - Every key is automatically prefixed as `mod:<mod_id>:<key>`.
   - `bus_remove` deletes a key written by the mod and frees its slot in the
-    64-key limit. View ABI v1 has no icon or position values. View ABI v3
+    256-key limit. View ABI v1 has no icon or position values. View ABI v3
     adds them (section "The UI data bus, version 2").
 - Actions:
   - `send_mod_input(target_idx, input_id_ptr, input_id_len, payload_ptr, payload_len) -> i32`:
@@ -1228,7 +1229,9 @@ vehicles and star systems"), and these `"kjk_view"` hostcalls:
 - Camera:
   - `set_camera_additive` and `set_camera_override`: both limit the camera
     position to 5 m from the stock camera position and trace it against solid
-    walls. FOV delta is clamped to `-30..=+35`, override FOV to `20..=120`, and
+    walls. While the switchable `[sim]` mode of the module's own mod is on,
+    `set_camera_override` can put the camera up to 12 m from the player's
+    character instead. FOV delta is clamped to `-30..=+35`, override FOV to `20..=120`, and
     blend to `0..=1`. The player's `Aim` ray is recomputed from the final
     placed camera. Mod camera commands are ignored during conversations,
     cutscenes, fixed script cameras, spectating another player, and photo mode.
@@ -1268,8 +1271,8 @@ The list has only what the player may know, as on the usual display.
 A component of a mod with `sync = "all_peers"` can also be on a vehicle. `read_component_batch` gives
 the rows of the vehicles that the player knows of.
 
-The camera is at most 4 times the size of the vehicle away from its middle. A small vehicle allows
-12 m. The host keeps the camera out of walls. The last mod that asks for a camera counts. The field
+The camera is at most 4 times `ViewCraft::reach_m` away from the middle of the vehicle, and 12 m are
+always allowed. `reach_m` is how far the hull reaches from its middle. The host keeps the camera out of walls. The last mod that asks for a camera counts. The field
 of view is between 10 and 130 degrees, and 0 stands for the usual one.
 
 A game that is played alone does not know where an area is in its star system. `space()` then names
@@ -1290,7 +1293,10 @@ tables in a frame.
 View guests keep a live `Store` across frames, allow non-exported mutable
 globals and linear memory growth up to 16 MiB (256 pages via `ResourceLimiter`),
 and debit fuel inside every `"kjk_view"` hostcall (`50 + bytes/4` on batch
-reads, `20` on single reads and outputs, `VIEW_FRAME_FUEL = 2_000_000`). On
+reads, `20` on single reads and outputs, `250` on `has_los` and
+`pick_world_at_cursor`, `50` and `20` for each event on `read_ui_events`).
+`kjk_view_init` has 10,000,000 units of fuel (`VIEW_INIT_FUEL`), and each call
+of `kjk_view_frame` has 2,000,000 (`VIEW_FRAME_FUEL`). On
 `SceneSwap` or any trap or fuel exhaustion, partial frame outputs are
 discarded, the mod's `UiDataBus` keys are cleared, and the host instantiates a
 fresh `Store` from `InstancePre` and runs `kjk_view_init()`. Three consecutive
@@ -1424,11 +1430,13 @@ View ABI v3 adds seven hostcalls:
   holds the right mouse button, so the player can turn the camera.
 - `read_pointer_state` reads the cursor's position and its buttons.
 - `read_ui_events` reads the right-clicks and wheel ticks that the
-  player made over the mod's layout controls.
+  player made over the mod's layout controls. The host keeps at most 16 of
+  them for a frame.
 - `pick_world_at_cursor` finds the character or the point of the level
-  under the cursor.
+  under the cursor. It reaches at most 128 m, and a module can call it 4
+  times in a frame.
 - `project_world_to_screen` turns a point of the level into a point on
-  the screen.
+  the screen. A module can call it 64 times in a frame.
 - `bus_set_icon` and `bus_set_pos` write the two new values of the UI data
   bus (below).
 
