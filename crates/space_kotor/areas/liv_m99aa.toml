@@ -1,0 +1,98 @@
+# The airlock at the port of Yavin Station. It is there only in a world with flights.
+#
+# The middle of its opening is on the floor at [6.0, 4.9, 8.6], and people come out of it in
+# the direction 0 degrees. The record of the port has the same numbers
+# (`records/yavin_station.rec.toml`). The opening is 1.6 m wide and 2.5 m high, like the
+# dock ports. The hatch closes the airlock while no ship is there. It is 0.95 m or more behind the
+# opening, because the fastest shot flies 0.71 m in one step of the simulation. A shot that
+# goes into the ship must not hit the hatch.
+schema_version = 1
+module = "liv_m99aa"
+
+[[panel]]
+name = "kjk.space.airlock-left"
+texture = "lyv_wall03"
+position = [5.535, 5.925, 8.6]
+size = [0.45, 1.17, 2.95]
+yaw = -90.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-right"
+texture = "lyv_wall03"
+position = [5.535, 3.875, 8.6]
+size = [0.45, 1.17, 2.95]
+yaw = -90.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-top"
+texture = "lyv_wall03"
+position = [5.535, 4.9, 11.1]
+size = [1.6, 1.17, 0.45]
+yaw = -90.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-hatch"
+texture = "lyv_wall09"
+position = [4.99, 4.9, 8.6]
+size = [1.6, 0.08, 2.5]
+yaw = -90.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-trim-left"
+texture = "lyv_trim01"
+position = [6.14, 5.8, 8.6]
+size = [0.2, 0.04, 2.7]
+yaw = -90.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-trim-right"
+texture = "lyv_trim01"
+position = [6.14, 4.0, 8.6]
+size = [0.2, 0.04, 2.7]
+yaw = -90.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-trim-top"
+texture = "lyv_trim01"
+position = [6.14, 4.9, 11.1]
+size = [1.6, 0.04, 0.2]
+yaw = -90.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-lamp"
+texture = "lyv_lite01"
+position = [6.15, 4.9, 11.34]
+size = [1.0, 0.06, 0.14]
+yaw = -90.0
+scale = 1.0
+tile = 0.5
+offset = [0.0, 0.0]
+solid = false

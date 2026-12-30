@@ -67,11 +67,12 @@ size = 3
 at = [175.0, 0.0, 52.25]
 half = [0.5, 0.8, 1.25]
 
-# The port leads to the airlock of the administration level, where the story has the Harbinger dock.
+# The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
 [[records]]
 record = "kjk.space:port/peragus_mine_dock"
 [records.fields]
 station = "kjk.space:station/peragus_mine"
 hardpoint = "dock"
 site = "kjk.space:site/peragus_administration"
-door = "From_151HAR"
+at = [46.2, -78.4, 12.46]
+facing_deg = 90.0

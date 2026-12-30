@@ -2029,6 +2029,7 @@ crates/space_kotor/src/lib.rs STAR_FORGE  # embedded built-in K1 record file ent
 crates/space_kotor/src/lib.rs YAVIN_STATION  # embedded built-in K1 record file entry of Yavin Station
 crates/space_kotor/src/lib.rs PERAGUS_MINE  # embedded built-in TSL record file entry of the mine of Peragus
 crates/space_kotor/src/lib.rs CITADEL_STATION  # embedded built-in TSL record file entry of Citadel Station
+crates/space_kotor/src/lib.rs AREAS  # embedded built-in files with the airlocks in the areas of both games
 crates/space_kotor/src/lib.rs CAPITAL_SPACE  # embedded built-in record file entry of how a capital ship handles in space
 crates/space_kotor/src/lib.rs LEVIATHAN  # embedded built-in K1 record file entry of the Leviathan
 crates/space_kotor/src/lib.rs HARBINGER  # embedded built-in TSL record file entry of the Harbinger

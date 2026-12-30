@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use collision::{Contents, Extents};
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffValue};
 use fmt_odyssey::twoda::TwoDa;
@@ -296,19 +297,9 @@ fn no_room(
     at: [f32; 3],
     facing_deg: Option<f32>,
 ) -> Vec<([f32; 3], Option<[f32; 3]>)> {
-    no_room_within(level, at, facing_deg, OFF_FLOOR_M)
-}
-
-/// The same when the floor can be `off_m` metres above or below the spot.
-fn no_room_within(
-    level: &Level,
-    at: [f32; 3],
-    facing_deg: Option<f32>,
-    off_m: f32,
-) -> Vec<([f32; 3], Option<[f32; 3]>)> {
     (points(at, facing_deg).into_iter())
         .map(|point| (point, sim::standing_room(level, point)))
-        .filter(|(point, stands)| !stands.is_some_and(|at| (at[2] - point[2]).abs() < off_m))
+        .filter(|(point, stands)| !stands.is_some_and(|at| (at[2] - point[2]).abs() < OFF_FLOOR_M))
         .collect()
 }
 
@@ -366,47 +357,81 @@ pub fn ports() -> Checks {
         .collect()
 }
 
-/// How far the floor can be above or below the place where a port ends in an area, in metres. The
-/// waypoints of the games are not exactly on the floor.
-const OFF_PORT_M: f32 = 0.5;
+/// Where a character needs room at a port of a station, in metres behind the opening. The last place
+/// is in the airlock. Nobody comes further into it than that, because the game puts them into the
+/// ship before.
+const PORT_ROOM_M: [f32; 4] = [-3.0, -1.5, 0.0, 0.4];
 
-/// Every port leads to a door or a waypoint that its area has. A character has room there and on
-/// the way back behind it.
+/// How far a shot has to fly behind the opening without hitting anything, in metres. A sonic blaster
+/// has the fastest shots. They fly 0.71 m in one step of the simulation, and the game looks at the
+/// opening once in each step.
+const SHOT_ROOM_M: f32 = 0.9;
+
+/// Where shots fly through the opening: so far to the side and so high above the floor, in metres.
+const SHOTS_M: [[f32; 2]; 5] = [[0.0, 1.2], [-0.7, 0.3], [0.7, 0.3], [-0.7, 2.3], [0.7, 2.3]];
+
+/// Every port leads to a place that its area has in a world with flights. A character walks from the
+/// room into the opening there, and a shot flies through the opening. The hatch of the airlock is
+/// behind it.
 fn behind_ports(game: Game) -> Result<String, String> {
     let discovery = kjk_game::discover();
     let Ok(install) = kjk_game::installs::open(&discovery, game) else {
         return Ok("the game is not installed: skipped".into());
     };
-    let installer = crate::scenes::installer(&discovery, game.key())?;
+    let installer = crate::scenes::installer(&discovery, game.key())?.in_space();
     let universe = install.universe();
     let (mut wrong, mut right) = (Vec::new(), Vec::new());
     for port in universe.ports() {
         let site =
             (port.record.site.as_deref()).and_then(|site| universe.site(sim::InternId::of(site)));
-        let Some((site, tag)) = site.zip(port.record.door.as_deref()) else {
-            wrong.push(format!("{} names no door of an area", port.name));
+        let Some((site, place)) = site.zip(port.record.way_in().place()) else {
+            wrong.push(format!("{} has no place in an area", port.name));
             continue;
         };
         let request = installer.request(&site.area, None, 1);
         let plan = installer.plan_without_encounters(&request);
         let level = plan.map_err(|why| format!("{}: {why}", site.area))?.level;
-        let entry = level.module().map(|own| own.entry_for(Some(tag)));
-        let Some((place, Some(_))) = entry else {
-            wrong.push(format!("{} has no {tag}", site.area));
-            continue;
-        };
-        let blocked = no_room_within(&level, place.position, Some(place.yaw), OFF_PORT_M);
-        for (point, stands) in &blocked {
-            wrong.push(format!("{} {tag} {point:.2?}: {stands:.2?}", site.area));
+        let at = |[out, side, up]: [f32; 3]| place.point([out, side, up]).map(|part| part as f32);
+        let floors = PORT_ROOM_M.map(|out| {
+            let asked = at([out, 0.0, 0.0]);
+            (asked, sim::standing_room(&level, asked))
+        });
+        let mut faults = Vec::new();
+        for (asked, stands) in floors {
+            if !stands.is_some_and(|found| (found[2] - asked[2]).abs() < OFF_FLOOR_M) {
+                faults.push(format!("no room at {asked:.2?}: {stands:.2?}"));
+            }
         }
-        if blocked.is_empty() {
-            right.push(format!("{} to {tag} in {}", port.name, site.area));
+        let ends =
+            [&floors[0], &floors[floors.len() - 1]].map(|(asked, stands)| stands.unwrap_or(*asked));
+        if !sim::way_between(&level, ends[0], ends[1]) {
+            faults.push(format!("no way from {:.2?} to {:.2?}", ends[0], ends[1]));
+        }
+        let flies = |[side, up]: [f32; 2], to: f32| {
+            let ends = [-1.0, to].map(|out| at([out, side, up]));
+            let hit = (level.collision()).trace(ends[0], ends[1], &Extents::POINT, Contents::SOLID);
+            hit.fraction >= 1.0
+        };
+        for shot in SHOTS_M {
+            if !flies(shot, SHOT_ROOM_M) {
+                faults.push(format!("a shot at {shot:?} hits something in the airlock"));
+            }
+            if flies(shot, 2.0 * SHOT_ROOM_M) {
+                faults.push(format!("no hatch behind the opening at {shot:?}"));
+            }
+        }
+        match faults.is_empty() {
+            true => right.push(format!("{} in {}", port.name, site.area)),
+            false => wrong.extend(faults.iter().map(|fault| format!("{}: {fault}", site.area))),
         }
     }
     check(
         wrong.is_empty() && !right.is_empty(),
         match wrong.is_empty() {
-            true => format!("people come out and go back in at {}", right.join(", ")),
+            true => format!(
+                "people and shots go through the airlocks of {}",
+                right.join(", ")
+            ),
             false => wrong.join("; "),
         },
     )

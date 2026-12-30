@@ -1104,6 +1104,19 @@ fn join_with(
         ));
     }
     let profile = ways[way].profile.clone();
+    // The areas of the stations have airlocks in a world with flights, and the level has to be that
+    // of the host. The mods of the profile say whether ships fly in a campaign. A server has flights
+    // without a mod too.
+    let is_in_space = match &joining.begins {
+        net_join::Begins::Cell(cell, place) => {
+            server_port::cells::is_area(*cell) || matches!(place, CellPlace::Space { .. })
+        }
+        net_join::Begins::Module(_) | net_join::Begins::Stage(_) => false,
+    };
+    let loads = match is_in_space && stage::is_area(&stage) {
+        true => format!("{}{stage}", stage::IN_SPACE),
+        false => stage.clone(),
+    };
     joining.set_rules(std::sync::Arc::clone(&ways[way].rules));
     outln!("joined as seat {}: loading {stage}", joining.seat.0);
     joining.plan_delay = spec.plan_delay;
@@ -1118,7 +1131,7 @@ fn join_with(
         combat_modes: spec.combat_modes,
         force_stand_in: !joining.ja_assets,
         ..net_play_options(
-            &stage,
+            &loads,
             arrive.as_deref(),
             spec.moves,
             seats.max(1),

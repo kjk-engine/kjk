@@ -445,7 +445,9 @@ door = "wp_airlock"
 | `station` | The station. It needs the field `vehicle`, because only a vehicle has dock ports. |
 | `hardpoint` | The name of the dock port in the record of that vehicle. |
 | `site` | The area. It has to be in the list `sites` of the station. |
-| `door` | The tag of a door or a waypoint in the area. The doorway is there, and people come out of it in the direction of the door or the waypoint. Without this field it is where the area begins. |
+| `door` | The tag of a door or a waypoint in the area. The doorway is there, and people come out of it in the direction of the door or the waypoint. Without this field and without `at` it is where the area begins. |
+| `at` | The place of the doorway on the floor of the area, in metres. A port has either `door` or `at`. |
+| `facing_deg` | The direction in which people come out at `at`, in degrees. 0 is along the X axis of the area, and 90 is along its Y axis. |
 
 The game loads the area when a ship with a player on board is at the port. The doorway is open as
 long as the ship is there. Whoever is in the area when the ship leaves stays there.
@@ -484,15 +486,23 @@ with flights and in the space stage.
 These stations of the games have a hull and a port. The hulls consist of simple shapes, because the
 games have no model of the stations. Shots do not damage them.
 
-| Game | Station | The port leads to | People come out at |
-|---|---|---|---|
-| KOTOR | Yavin Station | The station's only area, `liv_m99aa` | `k_live1_ebon_hawk_transition` |
-| KOTOR | Star Forge | The first deck, `sta_m45aa` | `k_sta_ebon_hawk_transition` |
-| KOTOR 2 | Citadel Station | The docks, `201tel` | `wp_from_ebonhawk` |
-| KOTOR 2 | Peragus Mining Facility | The administration level, `101per` | `From_151HAR` |
+| Game | Station | The port leads to | Place of the airlock | People come out |
+|---|---|---|---|---|
+| KOTOR | Yavin Station | The station's only area, `liv_m99aa` | 6.0, 4.9 | at 0 degrees |
+| KOTOR | Star Forge | The first deck, `sta_m45aa` | 45.6, 157.9 | at 45 degrees |
+| KOTOR 2 | Citadel Station | The docks, `201tel` | -3.85, 11.6 | at 180 degrees |
+| KOTOR 2 | Peragus Mining Facility | The administration level, `101per` | 46.2, -78.4 | at 90 degrees |
 
-These are the waypoints where the games themselves put the party when it comes out of a ship. At
-Peragus that ship is the Harbinger, and at the other three it is the Ebon Hawk.
+The doors to the Ebon Hawk on Yavin Station and to the Harbinger at Peragus belong to the story. A
+docked ship in front of them would be in its way. The other two areas have no door to space at all.
+So each of the four areas has a short airlock of simple shapes. It stands in front of a wall where
+nobody of the story walks. It has a frame of 1.6 m by 2.5 m and a hatch that is closed while no ship
+is at the port, and it uses textures of its area.
+
+The airlocks are there only in a world with flights. In every other game the four areas stay as they
+are. The files are in the folder `areas` of `crates/space_kotor`, and they are written like those of a
+mod (`areas/<module>.toml`). A mod can replace a part of an airlock with an entry of the same name. A
+crate of a project adds files for areas in the same way (`record::SpaceAreas`).
 
 The story can keep a port shut. The rule uses the two fields of the site that also decide about
 landings and about the ships of the story.

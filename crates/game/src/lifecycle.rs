@@ -62,6 +62,9 @@ pub struct Installer {
     /// The star systems of every planned level, when they are not those of the
     /// install (`with_stars`).
     stars: Option<Arc<space_api::UniverseCatalog>>,
+    /// Whether ships fly in the world of the planned levels. The areas of the stations have
+    /// airlocks then (`Install::level_data_in_space`).
+    in_space: bool,
     /// Whether this session runs under a JA-free policy that locks
     /// Odyssey-native combat modes non-switchable on every planned level.
     odyssey_only: AtomicBool,
@@ -406,8 +409,19 @@ impl Installer {
             combat_modes: sim::CombatModeRegistry::new(),
             stage_plugins: None,
             stars: None,
+            in_space: crate::campaign_host::flies(profile),
             odyssey_only: AtomicBool::new(false),
         })
+    }
+
+    /// Every level planned by this installer is one of a world with flights. The levels of a
+    /// profile with a mod whose ships fly are so from the beginning. A server has flights for
+    /// every player, also for one without such a mod.
+    pub fn in_space(self) -> Self {
+        Installer {
+            in_space: true,
+            ..self
+        }
     }
 
     /// Every level planned by this installer has the star systems `stars`. The areas of the
@@ -415,7 +429,7 @@ impl Installer {
     pub fn with_stars(self, stars: Arc<space_api::UniverseCatalog>) -> Self {
         Installer {
             stars: Some(stars),
-            ..self
+            ..self.in_space()
         }
     }
 
@@ -508,9 +522,13 @@ impl Installer {
         &self.install
     }
 
-    /// The install's merged level data (`areas/`, `lighting/`, `bakes/`).
+    /// The install's merged level data (`areas/`, `lighting/`, `bakes/`), for the world of this
+    /// installer.
     pub fn level_data(&self) -> &Arc<crate::level_data::LevelData> {
-        self.install.level_data()
+        match self.in_space {
+            true => self.install.level_data_in_space(),
+            false => self.install.level_data(),
+        }
     }
 
     /// The install's files.
@@ -557,7 +575,7 @@ impl Installer {
     /// Studio collision and navigation additions for `module` from this
     /// install's `LevelData`.
     pub(crate) fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
-        let level_data = self.install.level_data();
+        let level_data = self.level_data();
         let module = files_of_area(module);
         let area = level_data.area(module).cloned().map(Arc::new);
         let ja_prop_triangles = level_data.ja_prop_triangles(module).to_vec();
@@ -627,7 +645,7 @@ impl Installer {
 
     /// Stable pointer identity of the merged Studio `LevelData` snapshot.
     pub fn level_data_identity(&self) -> usize {
-        Arc::as_ptr(self.install.level_data()) as usize
+        Arc::as_ptr(self.level_data()) as usize
     }
 
     /// Cheap stamp of `override/` (directory mtimes + entry count, plus per-file
@@ -748,7 +766,7 @@ impl Installer {
                         self.game,
                         ir,
                         area,
-                        Arc::clone(self.install.level_data()),
+                        Arc::clone(self.level_data()),
                         self.bake_folder.as_deref(),
                     );
                     (
@@ -763,7 +781,7 @@ impl Installer {
                     self.game,
                     ir,
                     area,
-                    Arc::clone(self.install.level_data()),
+                    Arc::clone(self.level_data()),
                     self.bake_folder.as_deref(),
                 );
                 let sound = if rules::task_budget::is_cancelled() {
@@ -791,7 +809,7 @@ impl Installer {
                     self.game,
                     ir,
                     area,
-                    Arc::clone(self.install.level_data()),
+                    Arc::clone(self.level_data()),
                     self.bake_folder.as_deref(),
                 );
                 (

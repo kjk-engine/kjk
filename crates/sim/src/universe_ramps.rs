@@ -123,7 +123,7 @@ impl Universe {
         let mut ramps = vehicle.hardpoints.iter().filter(|h| h.is_ramp());
         let door = vehicle.door_inside(&ramps.nth(nth)?.name);
         // The place is on the floor, and the middle of the doorway is above it.
-        let door = self.door_of_ship(inside, door)?;
+        let door = self.door_of(inside, door)?;
         let middle = door.point([0.0, 0.0, ramp.half[2]]);
         Some(Seen {
             ramp: Ramp {

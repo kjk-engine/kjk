@@ -65,10 +65,11 @@ fn records() -> Result<String, String> {
             });
             let site = (record.site.as_deref()).and_then(|site| universe.site(id(site)));
             let is_own = (site.zip(station)).is_some_and(|(site, station)| site.of == station.id);
-            if !is_dock || !is_own || record.door.is_none() {
+            let place = record.way_in().place();
+            if !is_dock || !is_own || place.is_none() {
                 wrong.push(format!(
-                    "{}: dock {is_dock}, site of the station {is_own}, door {:?}",
-                    port.name, record.door
+                    "{}: dock {is_dock}, site of the station {is_own}, place {:?}",
+                    port.name, record.at
                 ));
             }
             says.push(format!("{} {}", game.key(), port.name));

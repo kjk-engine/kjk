@@ -46,9 +46,9 @@ use vehicle_api::{DockPort, VehicleDef, turned};
 use crate::cell_world::CellWorld;
 use crate::universe::Universe;
 use crate::universe_docks::{BAND_M, BOX_M, DOORWAY, is_doorway, way_in};
-use crate::world::{Level, SimWorld};
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
+use crate::world::{Level, SimWorld};
 
 /// How far the opening of a port in an area reaches below the floor, in metres.
 const BELOW_M: f32 = 0.5;
@@ -74,8 +74,8 @@ pub(crate) struct Gate {
     pub site: InternId,
     /// The name of the area.
     pub area: String,
-    /// The tag of the door or the waypoint where people come out.
-    door: Option<String>,
+    /// Where people come out in that area.
+    door: AreaDoor,
     /// Whether the story keeps the port shut now.
     pub is_shut: bool,
 }
@@ -175,11 +175,17 @@ fn door_in(level: &Level, tag: Option<&str>) -> Option<RigidState> {
     Some(RigidState::at(at, turned([place.yaw + 180.0, 0.0, 0.0])))
 }
 
+/// Where people come into `area` at `door`, or else where the area begins.
+fn place_of(area: &Level, door: Option<&AreaDoor>) -> Option<RigidState> {
+    let own = door.and_then(AreaDoor::place);
+    own.or_else(|| door_in(area, door.and_then(|door| door.tag.as_deref())))
+}
+
 /// Where somebody in `area` gets into a craft at the port of a station with the record `port`.
 /// There is no place when the game does not have this record.
 pub fn port_in_area(area: &Level, port: InternId) -> Option<RigidState> {
     let port = area.universe().port(port)?;
-    door_in(area, port.record.door.as_deref())
+    place_of(area, Some(&port.record.way_in()))
 }
 
 /// Where somebody in `inside` sees the dock port `port` of the ship around them, which has the
@@ -195,8 +201,7 @@ pub fn port_inside(inside: &Level, vehicle: &VehicleDef, port: &DockPort) -> Opt
     if module.is_some_and(|module| !module.eq_ignore_ascii_case(inside.name())) {
         return None;
     }
-    let own = door.and_then(AreaDoor::place);
-    own.or_else(|| door_in(inside, door.and_then(|door| door.tag.as_deref())))
+    place_of(inside, door)
 }
 
 /// The way between `ends`. `held` is the craft that the other one holds. The rooms of two ships
@@ -296,7 +301,7 @@ impl Universe {
                 record: own.id,
                 site: site.id,
                 area: site.area.clone(),
-                door: own.record.door.clone(),
+                door: own.record.way_in(),
                 is_shut: !self.story_opens(site),
             })
         })
@@ -310,20 +315,15 @@ impl Universe {
             return None;
         }
         let area = self.area_of(&gate.area)?;
-        let place = self.door_of_area(area, gate.door.as_deref())?;
+        let place = self.door_of(area, Some(&gate.door))?;
         Some(End::in_area(area, place, &gate.of_station))
     }
 
-    /// Where people come into the area `area` at `door`, which belongs to the record of a ship,
-    /// or else where the area begins. The place is on the floor and looks out of the area.
-    pub(crate) fn door_of_ship(&self, area: CellId, door: Option<&AreaDoor>) -> Option<RigidState> {
-        let own = door.and_then(AreaDoor::place);
-        own.or_else(|| self.door_of_area(area, door.and_then(|door| door.tag.as_deref())))
-    }
-
-    /// The same at the door or the waypoint with the tag `tag`.
-    fn door_of_area(&self, area: CellId, tag: Option<&str>) -> Option<RigidState> {
-        door_in(self.cell(area)?.sim().level(), tag)
+    /// Where people come into the area `area` at `door`, which belongs to the record of a ship or
+    /// of a port, or else where the area begins. The place is on the floor and looks out of the
+    /// area.
+    pub(crate) fn door_of(&self, area: CellId, door: Option<&AreaDoor>) -> Option<RigidState> {
+        place_of(self.cell(area)?.sim().level(), door)
     }
 
     /// The end of the way through `port` in the cell `inside` of `craft`, which is in the cell
@@ -350,7 +350,7 @@ impl Universe {
             Some(module) => self.area_of(module)?,
             None => inside,
         };
-        let place = self.door_of_ship(deck, door)?;
+        let place = self.door_of(deck, door)?;
         Some(End::in_area(deck, place, port))
     }
 
@@ -474,7 +474,9 @@ impl Universe {
         let Some(mut way) = portal.and_then(|portal| portal.own_way(from)) else {
             return Vec::new();
         };
-        let state = self.cell_mut(from).and_then(|cell| cell.entity(over.sim_id));
+        let state = self
+            .cell_mut(from)
+            .and_then(|cell| cell.entity(over.sim_id));
         if let Some(character) = state.filter(|state| state.player.is_some()) {
             let there = self.cell_mut(to).map(CellWorld::peek);
             let with_room = there.and_then(|there| way_to_room(there, way, character.position));

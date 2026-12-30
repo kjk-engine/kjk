@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use level_data::AreaFile;
 use record_types::{CatalogError, FieldError};
 use serde_json::{Map, Number, Value};
 use vfs::Game;
@@ -269,6 +270,34 @@ impl GameRecords {
         (self.0.iter())
             .find(|(own, _)| *own == game)
             .map(|(_, records)| records)
+    }
+}
+
+/// What a crate that is part of a program puts into the areas of a game, such as the airlocks at
+/// the ports of the stations. The areas have it only in a world with flights. In every other game
+/// they stay as they are. A crate adds its files to the registry of the engine
+/// (`EngineBuilder::registry::<SpaceAreas>`), and they are written like those of a mod
+/// (`areas/<module>.toml`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpaceAreas(Vec<(Game, AreaFile)>);
+
+impl SpaceAreas {
+    /// Adds the area files `texts` of `game`. Every area has at most one of them.
+    pub fn add(&mut self, game: Game, texts: &[&str]) -> Result<(), String> {
+        for text in texts {
+            let area = AreaFile::parse(text)?;
+            if self.of(game).any(|own| own.module == area.module) {
+                return Err(format!("the area {} has two files", area.module));
+            }
+            self.0.push((game, area));
+        }
+        Ok(())
+    }
+
+    /// The files for `game`.
+    pub fn of(&self, game: Game) -> impl Iterator<Item = &AreaFile> {
+        let own = self.0.iter().filter(move |(own, _)| *own == game);
+        own.map(|(_, area)| area)
     }
 }
 
