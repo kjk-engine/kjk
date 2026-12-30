@@ -133,7 +133,7 @@ impl Material for SkyMaterial {
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
         ];
-        let mut switch = |name: &str| {
+        let mut switch = |name: &'static str| {
             descriptor.vertex.shader_defs.push(name.into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push(name.into());
