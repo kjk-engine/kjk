@@ -171,7 +171,7 @@ you get up, for example with the key "Power wheel". A journey to another place a
 without a pilot in the seat. To sit down again, go to a seat and press the use key.
 
 The console command `vehicle courier regular` calls a second courier with an enemy
-pilot. The command `refit courier_scout` gives the courier that you sit in other parts.
+pilot. The command `refit courier_scout` puts other parts into the courier that you sit in.
 It then has ion cannons, a sensor cloak and a shield overcharger. `refit courier` brings
 the usual parts back. A ship with no hull points left is out of action. It no longer steers or
 fires. In space it drifts on, and in air it falls down.
@@ -504,7 +504,7 @@ degrees to its left, so that the star shines through other windows.
 The star shines through the windows into the rooms of a ship. The patches of sunlight move over the
 floor, the walls and the furniture when the ship turns. They have soft edges, which become wider with
 the distance from the window. The walls and the solid boxes of the furniture throw shadows. The star
-gives no light while the shutters of the windows are closed, as in a jump. A player sees this light in
+does not shine in while the shutters of the windows are closed, as in a jump. A player sees this light in
 the room that the character walks through and in the rooms around the camera `cockpit`.
 
 Some things are simpler than in reality.
@@ -1768,11 +1768,11 @@ when. A pilot whose record has none of them fights until its ship is out of acti
 
 | Field of a `pilot` with the model `fighter` | Meaning |
 |---|---|
-| `flee_hull_share` | The pilot gives up when less than this share of the hull is left. |
-| `flee_odds` | The pilot gives up when its side has less than this share of the strength of both sides. With 0.5 it fights only as long as its side is the stronger one. |
-| `calls_for_help` | With `yes` a pilot who would give up first calls the ships of its side that are close. It fights on until they come. |
-| `drops_cargo` | With `yes` a pilot who gives up throws the cargo away, so that the enemies stop to take it. |
-| `yield_hull_share` | A pilot who gives up and cannot get away surrenders when less than this share of the hull is left. |
+| `flee_hull_share` | The pilot gives up when less than this share of the hull is left. 0.3 means 30%. It is 0 when it is missing. |
+| `flee_odds` | The pilot gives up when its side has less than this share of the strength of both sides. With 0.5 it fights only as long as its side is the stronger one. It is 0 when it is missing. |
+| `calls_for_help` | With `yes` a pilot who would give up first calls the ships of its side that are close. It fights on until they come. It is `no` when it is missing. |
+| `drops_cargo` | With `yes` a pilot who gives up throws the cargo away, so that the enemies stop to take it. It is `no` when it is missing. |
+| `yield_hull_share` | A pilot who gives up and cannot get away surrenders when less than this share of the hull is left. It is 0 when it is missing, and then the pilot never surrenders. |
 
 A pilot who gives up flees when its ship is fast enough to get away. The rule
 `vehicles.choices.gets_away` compares its speed with that of its fastest enemy. A pilot who flees
@@ -2566,7 +2566,7 @@ got too hot.
 
 `VehicleCatalog::supply` works out which parts have power, and `VehicleCatalog::stats`
 works out what the vehicle can do with them. Both need only what is in the snapshot. The
-computer of the player who steers therefore predicts an afterburner or a new share of the
+computer of the player who steers therefore predicts an afterburner or a new division of the
 power as well as the host does. Only the host charges shields and decides which missiles
 chaff leads astray.
 
@@ -2583,7 +2583,7 @@ A mount is not a `Craft`. It stays a creature and keeps its own movement, so it 
 on the ground, stops at walls and falls as any creature does. The stage of the seats
 gives it a `CraftBody` and `Seats`, and the stage of the vehicles copies its place and
 speed into them after it has moved. Seats, riders, the camera and the network
-therefore treat it like a vehicle. `CraftBody::model` has its pace and its stamina.
+therefore treat it like a vehicle. `CraftBody::model` has its gait and its stamina.
 
 A mount goes to another area with its riders (`world::craft_mounts::Ride`). In a universe with
 several cells it changes the cell as every other creature does. An install makes it anew from its
