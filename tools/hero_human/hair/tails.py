@@ -10,7 +10,7 @@ from scipy.interpolate import CubicSpline
 import layers
 import strands
 from layers import ramp
-from mesh import TAIL, unit
+from mesh import LOCK, TAIL, project, quads, tris, unit
 from parting import AXIS, RING, TIE
 
 # The middle of the tail on her left side, from the tie to the tip. It leans back over the collar, so that its whole thickness lies outside the back of her clothes.
@@ -19,8 +19,12 @@ HANG = np.array([(38, -80, -57), (41, -96, -66), (45, -117, -80.5), (49, -139, -
 THICK = ([0, .08, .20, .40, .58, .76, .90, 1], [10.5, 11.5, 15, 17.5, 15.5, 10.5, 5.5, 1.5])
 FLAT = .82  # the tail is a little flatter from front to back
 BAND = 21.  # the height of the band
+INSIDE = RING-1.3  # the most that the hair in the band reaches from the middle
+RIM = -.36*BAND-.2  # the height of the band's upper rim
+CONE = 3.5  # how fast the hair opens above the band, in millimetres outwards for each millimetre up
 # How much of the tail's swing the band and the hair around it take, how far from the tie that hair ends, and how far from the parting it stays.
 GIVE, REACH, APART = .33, 82., (5., 16.)
+OFF = 3.5, 12.  # hair closer to the skin than the first number does not move, and hair farther away than the second one moves freely
 
 
 def hang(sign):
@@ -45,8 +49,8 @@ def around(at, t, a, r):
 
 
 def loose(t):
-    """How far the tail follows the wind at each place. Under the band it starts with the band's own share."""
-    return GIVE+(1-GIVE)*ramp(.02, .52, t)
+    """How far the tail follows the wind at each place. In the band it moves as the band does."""
+    return GIVE+(1-GIVE)*ramp(.10, .55, t)
 
 
 def tail(hair, sign, rng):
@@ -97,8 +101,8 @@ def band(hair, sign, rings=5, around_=16):
     axis = AXIS*m
     side = unit(np.array([1., 0, 0])-axis*axis[0])
     out = np.cross(side, axis)
-    top, pitch = -.36*BAND, BAND/(rings+.55)
-    y, r, gold = [top-.2], [-1.8], [0]
+    top, pitch = RIM+.2, BAND/(rings+.55)
+    y, r, gold = [RIM], [-1.8], [0]
     for k in range(rings):
         last = k == rings-1
         high, wide = (1.9, pitch*1.5) if last else (1.35, pitch)
@@ -119,6 +123,77 @@ def band(hair, sign, rings=5, around_=16):
     layers.add(hair, p, n, uv, .05, swing=GIVE, part=2, depth=1.)
 
 
+def cut_across(item, at):
+    """Adds points to a strip at the given places along it, such as 2.4 for a place between the third and the fourth point."""
+    rows, cols = item['grid']
+    k = np.sort(np.r_[np.arange(cols), at])
+    j = np.minimum(k.astype(int), cols-2)
+    w = (k-j)[None, :, None]
+    flipped = not np.array_equal(item['f'], tris(quads(np.arange(rows*cols).reshape(rows, cols))))
+    for key in ('v', 'uv', 'n', 'depth', 'strand', 'swing', 'tress'):
+        q = item[key].reshape(rows, cols, -1)
+        new = (q[:, j]*(1-w)+q[:, j+1]*w).astype(q.dtype)
+        item[key] = new.reshape(rows*len(k), *item[key].shape[1:])
+    item['n'] = unit(item['n'])
+    f = tris(quads(np.arange(rows*len(k)).reshape(rows, len(k))))
+    item['f'] = f[:, ::-1] if flipped else f
+    item['part'] = np.full(len(f), item['part'][0], np.uint8)
+    item['grid'] = rows, len(k)
+
+
+def cinch(hair):
+    """Pulls the hair at each tie together until it fits inside the band. The strips get points at both ends of the band, so that none cuts the metal on its way in or out."""
+    top, low = RIM-1.8, RIM+BAND+2.7
+    planes = np.array([top-9, top-4, top-1, top, top+1, top+4, .5*(top+low), low, low+4, low+11])
+    for item in hair.items:
+        if item['grid'] is None or item['part'][0] == 2 or (item['tress'] == LOCK).any():
+            continue
+        for sign in (-1, 1):
+            axis = AXIS*[sign, 1, 1]
+
+            def place():
+                off = item['v']-TIE*[sign, 1, 1]
+                y = project(off, axis)
+                out = off-y[:, None]*axis
+                return y, out, np.maximum(np.linalg.norm(out, axis=1), 1e-6)
+            # Hair that comes in from the side first goes up, over the upper end of the band. The second time, only the way through the band is left.
+            for aside in (True, False):
+                y, out, r = place()
+                near = (r < 60) & (y > top-28) & (y < low+28)
+                if not near.any():
+                    break
+                rows, cols = item['grid']
+                y, near = y.reshape(rows, cols).mean(0), near.reshape(rows, cols).any(0)
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    share = (planes[:, None]-y[:-1])/np.diff(y)
+                new = [j+share[i, j] for i, j in np.argwhere((share > .06) & (share < .94) & near[:-1] & near[1:])]
+                if new:
+                    cut_across(item, new)
+                y, out, r = place()
+                # Below the band the hair spreads out again. The order of the layers stays as it was.
+                most = INSIDE+.55*np.maximum(y-low, 0)
+                x = r/most
+                tight = np.where(x > .7, .7+.3*(1-np.exp(-(x-.7)/.3)), x)*most
+                inward = (r-tight)*ramp(low+28, low+12, y)*ramp(30, 20, r)*(y >= top-.05)
+                up = np.maximum(y-top+np.maximum(r-INSIDE, 0)/CONE, 0)*ramp(60, 34, r)*(r > INSIDE)
+                # All points across a strip take the same way, or its triangles would run through the metal.
+                mean = lambda q: np.tile(q.reshape(item['grid']).mean(0), item['grid'][0])  # noqa: E731, B023
+                rise = aside & (mean(y) < low) & ((mean(y) < top) | (mean(up) < mean(inward)) | (mean(r) > 20))
+                item['v'] = item['v']-np.where(rise[:, None], up[:, None]*axis, out*(inward/r)[:, None])
+            # Wide strips turn into the band at a different height on each side. Their last points outside come closer until no edge cuts the rim.
+            edge = np.unique(np.sort(np.concatenate([item['f'][:, k] for k in ([0, 1], [1, 2], [2, 0])]), axis=1), axis=0)
+            for _ in range(20):
+                y, out, r = place()
+                a, b = np.where(y[edge[:, :1]] < y[edge[:, 1:]], edge, edge[:, ::-1]).T
+                over = (y[a] < RIM) & (y[b] >= RIM) & (r[b] < 20) & (r[a] < 40)
+                a, b = a[over], b[over]
+                at = out[a]+(out[b]-out[a])*((RIM-y[a])/(y[b]-y[a]))[:, None]
+                late = np.unique(a[np.linalg.norm(at, axis=1) > INSIDE+.3])
+                if not len(late):
+                    break
+                item['v'][late] -= .25*out[late]
+
+
 def metal_picture():
     """The colours of the metal. The band takes its steel at 0.30 of the width and its gold at 0.80. The edges are gold, because the other fittings use the corner."""
     a = np.full((16, 16, 3), (214, 160, 84), np.uint8)
@@ -127,7 +202,10 @@ def metal_picture():
 
 
 def give(hair):
-    """Lets the hair around each band follow the tail a little. The share falls to zero at `REACH` from the tie, and near the parting, so that the two sides never touch."""
+    """Lets the hair around each band follow the tail a little. The share falls to zero at `REACH` from the tie, and near the parting, so that the two sides never touch.
+
+    Hair that lies on the head does not move at all. It would sink into the skin, and the skin would show in its place.
+    """
     for item in hair.items:
         if item['tress'].any():
             continue
@@ -136,6 +214,8 @@ def give(hair):
         for sign in (-1, 1):
             far = np.linalg.norm(v-TIE*[sign, 1, 1], axis=1)
             share = np.maximum(share, GIVE*ramp(REACH, 14, far)*ramp(*APART, sign*v[:, 0]))
+        if share.any():
+            share *= ramp(*OFF, hair.closest(v)[0])
         item['swing'] = np.maximum(item['swing'], share)
         item['tress'] = TAIL*(item['swing'] > 0).astype(np.uint8)
 
@@ -148,3 +228,4 @@ def tails(hair, rng):
         tail(hair, sign, rng)
         band(hair, sign)
     hair.tress = 0
+    cinch(hair)

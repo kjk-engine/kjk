@@ -1056,6 +1056,97 @@ fn a_band_rides_on_its_ponytail_in_one_piece() {
     );
 }
 
+/// The hair that runs through a metal band moves exactly as the band does,
+/// so it never comes out through the metal. Below the band it is free again.
+#[test]
+fn hair_stays_inside_its_band() {
+    use glam::Vec3;
+    // Eight cards 15 cm long around one middle, each 8 mm from it, with
+    // different lengths, so that each has its points at other heights.
+    let empty = loose::Lock {
+        node: 0,
+        positions: Vec::new(),
+        normals: Vec::new(),
+        triangles: Vec::new(),
+        freedom: Vec::new(),
+        solid: true,
+        bundle: 0.008,
+    };
+    let around = |k: u32| {
+        let (y, x) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        Vec3::new(x, y, 0.0)
+    };
+    let mut tail = empty.clone();
+    for card in 0..8u32 {
+        let out = around(card);
+        let side = 0.002 * Vec3::Z.cross(out);
+        for k in 0..=20u32 {
+            let deep = (0.0075 - 0.0002 * card as f32) * k as f32;
+            for at in [0.008 * out - side, 0.008 * out + side] {
+                tail.positions.push(at - deep * Vec3::Z);
+                tail.normals.push(out);
+                tail.freedom.push(if k == 0 { 0.0 } else { 0.3 + deep });
+            }
+            if k > 0 {
+                let v = tail.positions.len() as u32;
+                tail.triangles.push([v - 4, v - 3, v - 2]);
+                tail.triangles.push([v - 3, v - 1, v - 2]);
+            }
+        }
+    }
+    let mut band = empty;
+    const HALF: f32 = 0.0105;
+    const MIDDLE: f32 = -0.05;
+    for k in 0..8u32 {
+        for z in [MIDDLE + HALF, MIDDLE - HALF] {
+            band.positions.push(0.011 * around(k) + z * Vec3::Z);
+            band.normals.push(around(k));
+            band.freedom.push(0.3);
+        }
+        let (a, b) = (2 * k, 2 * ((k + 1) % 8));
+        band.triangles.push([a, a + 1, b]);
+        band.triangles.push([b, a + 1, b + 1]);
+    }
+    let rest = loose::Frame::IDENTITY;
+    let skeleton = loose::Skeleton {
+        parents: vec![None],
+        rest: vec![rest],
+        anchor: 0,
+    };
+    let locks = [tail.clone(), band];
+    let (hair, settings) = (loose::Hair::default(), loose::Settings::default());
+    let tresses = loose::Tresses::new(&locks, &skeleton, None, hair, settings)
+        .expect("the locks are well made")
+        .expect("the tail swings");
+    let metal = tresses.carried(1, 0).expect("the tail carries the band");
+    let (mut inside, mut below) = (0, 0);
+    for (vertex, at) in tail.positions.iter().enumerate() {
+        let off = |one: [(usize, f32); 3]| {
+            (0..tresses.points())
+                .map(|node| {
+                    let of = |all: &[(usize, f32)]| {
+                        (all.iter().filter(|&&(n, _)| n == node))
+                            .map(|&(_, share)| share)
+                            .sum::<f32>()
+                    };
+                    (of(&one) - of(&metal)).abs()
+                })
+                .sum::<f32>()
+        };
+        let Some(carried) = tresses.carried(0, vertex) else {
+            continue;
+        };
+        if (at.z - MIDDLE).abs() <= HALF {
+            inside += 1;
+            assert!(off(carried) < 1e-4, "hair at {at} moves inside its band");
+        } else if at.z < MIDDLE - 5.0 * HALF {
+            below += 1;
+            assert!(off(carried) > 0.1, "hair at {at} is stuck to the band");
+        }
+    }
+    assert!(inside > 30 && below > 30, "{inside} inside, {below} below");
+}
+
 /// A ponytail that hangs beside the lower edge of a neck sways as calmly at
 /// every height of that edge. A strand point just below the edge once took the
 /// neck for farther away than it was. The neck then threw the ponytail out

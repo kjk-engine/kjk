@@ -113,6 +113,7 @@ def normals(p: np.ndarray, like: np.ndarray, share=0.8) -> np.ndarray:
 def add(hair, p, n, uv, strand, *, swing=0.0, part=0, depth=0.9) -> None:
     f = tris(quads(np.arange(p.shape[0] * p.shape[1]).reshape(p.shape[:2])))
     hair.add(p, f, uv, n, depth, strand, swing, part)
+    hair.items[-1]["grid"] = p.shape[:2]
 
 
 def shell(hair, s: Sheet, lo: float, hi: float, card: str, *, across: int, along: int, drop=1.0, sink=0.09, flip=False, start=0.0, end=1.0, bunch=1.3) -> None:

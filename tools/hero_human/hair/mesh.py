@@ -214,6 +214,7 @@ class Hair:
             vals[name] = sat(np.broadcast_to(np.asarray(value).ravel(), len(v)))
         vals['tress'] = np.full(len(v), self.tress, np.uint8)
         vals['care'] = self.care
+        vals['grid'] = None  # The rows and places of a strip (`layers.add`).
         self.items.append(vals)
 
     def combine(self):
@@ -222,7 +223,7 @@ class Hair:
         for item in self.items:
             items.append(dict(item, f=item['f']+start))
             start += len(item['v'])
-        return {key: np.concatenate([a[key] for a in items]) for key in items[0] if key != 'care'}
+        return {key: np.concatenate([a[key] for a in items]) for key in items[0] if key not in ('care', 'grid')}
 
     def depth(self, v, body=False):
         """Like `closest`, but right at the neck, where the head and the body are open.

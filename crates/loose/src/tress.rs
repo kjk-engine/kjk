@@ -7,11 +7,13 @@
 //! strand. A lock made of many separate cards joins the pieces that lie
 //! close together into one strand (`Lock::bundle`), so all the cards of a
 //! ponytail move as one. A piece that nothing holds, such as the metal band
-//! around a ponytail, rides on the strand beside it (`FITTING`). The strand's root is the middle of the held vertices that the
-//! piece touches. Its other points are the middles of the piece's vertices
-//! at even steps along the mesh from the root, about `SEGMENT` apart. Each
-//! point is a node of its own, added after the skeleton's nodes, so the
-//! strand solver moves it as it moves a cape's bone.
+//! around a ponytail, rides on the strand beside it (`FITTING`), and it
+//! grips the hair that runs through it (`Grip`). The strand's root is the
+//! middle of the held vertices that the piece touches. Its other points are
+//! the middles of the piece's vertices at even steps along the mesh from the
+//! root, about `SEGMENT` apart. Each point is a node of its own, added after
+//! the skeleton's nodes, so the strand solver moves it as it moves a cape's
+//! bone.
 //!
 //! Each free vertex rides on the three strand nodes nearest to it along the
 //! strand, as a skin would carry it. Their shares are those of a quadratic
@@ -42,6 +44,12 @@ const SHORTEST: f32 = 0.02;
 /// A piece of a bundled lock that has no strand of its own rides on another
 /// strand up to this far away (metres). It moves in one piece, as metal does.
 const FITTING: f32 = 0.05;
+/// A fitting grips the hair up to this share of its radius from its middle.
+/// Hair farther out does not run through it.
+const GRIP_AROUND: f32 = 1.35;
+/// How far past each end of a fitting its grip fades out, as a share of the
+/// fitting's height.
+const GRIP_FADE: f32 = 1.2;
 /// Vertices nearer than this (metres) are one place of the mesh, joined
 /// across its texture seams.
 const WELD: f32 = 1e-4;
@@ -170,6 +178,58 @@ impl Hair {
     }
 }
 
+/// Where a free vertex sits on its strand.
+#[derive(Debug, Clone, Copy)]
+struct Seat {
+    /// The strand's first node and the number of its nodes.
+    first: usize,
+    joints: usize,
+    /// The place along the strand, counted in nodes.
+    s: f32,
+    /// As `Ride::free`.
+    free: f32,
+}
+
+impl Seat {
+    fn ride(self) -> Ride {
+        let (nodes, shares) = spline(self.s, self.joints);
+        Ride {
+            nodes: nodes.map(|node| self.first + node),
+            shares,
+            free: self.free,
+        }
+    }
+}
+
+/// The hold of a fitting, such as a metal band, on the hair that runs
+/// through it. That hair moves exactly as the fitting does, or it would come
+/// out through the metal when the strand bends.
+struct Grip {
+    /// The node of the fitting's lock, the fitting's middle in that node's
+    /// space, and the way of the strand there.
+    node: usize,
+    middle: Vec3,
+    way: Vec3,
+    /// Half of its height along `way`, and its radius.
+    half: f32,
+    radius: f32,
+    seat: Seat,
+}
+
+impl Grip {
+    /// How firmly it holds a vertex at `at`, from 0 to 1.
+    fn on(&self, at: Vec3) -> f32 {
+        let off = at - self.middle;
+        let high = off.dot(self.way);
+        if (off - high * self.way).length() > GRIP_AROUND * self.radius {
+            return 0.0;
+        }
+        let past = (high.abs() - self.half) / (2.0 * GRIP_FADE * self.half).max(1e-6);
+        let fade = 1.0 - past.clamp(0.0, 1.0);
+        fade * fade * (3.0 - 2.0 * fade)
+    }
+}
+
 /// How one free vertex rides on its strand.
 #[derive(Debug, Clone, Copy)]
 struct Ride {
@@ -221,8 +281,8 @@ impl Tresses {
         let mut parents = skeleton.parents.clone();
         let mut rest = skeleton.rest.clone();
         let mut rig = Rig::default();
-        let mut bound = Vec::with_capacity(locks.len());
-        let mut middles = Vec::new();
+        let mut seated = Vec::with_capacity(locks.len());
+        let mut middles: Vec<(usize, Vec3)> = Vec::new();
         let mut strands = 0;
         // The pieces without a strand of their own, by their lock.
         let mut fittings: Vec<(usize, Piece)> = Vec::new();
@@ -235,7 +295,7 @@ impl Tresses {
             {
                 return Err(format!("lock {index}'s lists do not match"));
             }
-            let mut rides = vec![None; count];
+            let mut seats: Vec<Option<Seat>> = vec![None; count];
             let cards = cards(lock);
             for piece in pieces(lock) {
                 let Some(strand) = strand_of(lock, &piece) else {
@@ -301,24 +361,21 @@ impl Tresses {
                         true => slide(cards[vertex]),
                         false => 0.0,
                     };
-                    let s = along / strand.length * joints as f32 - 0.5 + slid;
-                    let (nodes, shares) = spline(s, joints);
-                    rides[vertex] = Some(Ride {
-                        nodes: nodes.map(|node| first + node),
-                        shares,
+                    seats[vertex] = Some(Seat {
+                        first,
+                        joints,
+                        s: (along / strand.length * joints as f32 - 0.5 + slid)
+                            .clamp(0.0, (joints - 1) as f32),
                         free: (lock.freedom[vertex] / piece.freest).min(1.0),
                     });
                 }
             }
-            bound.push(Bound {
-                rest: lock.positions.clone(),
-                normals: lock.normals.clone(),
-                rides,
-            });
+            seated.push(seats);
         }
         if strands == 0 {
             return Ok(None);
         }
+        let mut grips: Vec<(usize, Vec<usize>, Grip)> = Vec::new();
         for (index, piece) in fittings {
             let lock = &locks[index];
             let middle = (piece.vertices.iter())
@@ -327,25 +384,65 @@ impl Tresses {
                 / piece.vertices.len() as f32;
             // The vertex of a strand nearest to the piece's middle, with how
             // free its strand's freest vertex is.
-            let host = (locks.iter().zip(&bound))
+            let host = (locks.iter().zip(&seated))
                 .filter(|(other, _)| other.bundle > 0.0 && other.node == lock.node)
-                .flat_map(|(other, bound)| {
-                    (bound.rides.iter().zip(&other.positions).zip(&other.freedom))
-                        .filter_map(|((ride, at), free)| Some((ride.as_ref()?, at, free)))
+                .flat_map(|(other, seats)| {
+                    (seats.iter().zip(&other.positions).zip(&other.freedom))
+                        .filter_map(|((seat, at), free)| Some(((*seat)?, at, free)))
                 })
-                .map(|(ride, at, free)| (at.distance(middle), *ride, free / ride.free))
+                .map(|(seat, at, free)| (at.distance(middle), seat, free / seat.free))
                 .filter(|(far, ..)| *far < FITTING)
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            let Some((_, ride, freest)) = host else {
+            let Some((_, host, freest)) = host else {
                 continue;
             };
-            for &vertex in &piece.vertices {
-                bound[index].rides[vertex] = Some(Ride {
-                    free: (lock.freedom[vertex] / freest).min(1.0),
-                    ..ride
-                });
+            // A fitting is stiff, so all of it is as free as its middle.
+            let count = piece.vertices.len() as f32;
+            let free = piece.vertices.iter().map(|&v| lock.freedom[v]).sum::<f32>() / count;
+            let seat = Seat {
+                free: (free / freest).min(1.0),
+                ..host
+            };
+            grips.push((
+                index,
+                piece.vertices.clone(),
+                grip(
+                    lock,
+                    &piece,
+                    middle,
+                    seat,
+                    &middles[host.first - nodes..][..host.joints],
+                ),
+            ));
+        }
+        // Each fitting takes the hair that runs through it along.
+        for (_, _, grip) in &grips {
+            for (lock, seats) in locks.iter().zip(&mut seated) {
+                if lock.bundle <= 0.0 || lock.node != grip.node {
+                    continue;
+                }
+                for (seat, &at) in seats.iter_mut().zip(&lock.positions) {
+                    let Some(seat) = seat.as_mut().filter(|s| s.first == grip.seat.first) else {
+                        continue;
+                    };
+                    let hold = grip.on(at);
+                    seat.s += (grip.seat.s - seat.s) * hold;
+                    seat.free += (grip.seat.free - seat.free) * hold;
+                }
             }
         }
+        for (index, vertices, grip) in grips {
+            for vertex in vertices {
+                seated[index][vertex] = Some(grip.seat);
+            }
+        }
+        let bound: Vec<Bound> = (locks.iter().zip(seated))
+            .map(|(lock, seats)| Bound {
+                rest: lock.positions.clone(),
+                normals: lock.normals.clone(),
+                rides: seats.iter().map(|seat| seat.map(Seat::ride)).collect(),
+            })
+            .collect();
         let added = rest[nodes..].to_vec();
         let extended = Skeleton {
             parents: parents.clone(),
@@ -431,6 +528,32 @@ fn spline(s: f32, joints: usize) -> ([usize; 3], [f32; 3]) {
             0.5 * (0.5 + off) * (0.5 + off),
         ],
     )
+}
+
+/// The hold of the fitting `piece` of `lock`, which sits at `seat` on the
+/// strand whose nodes rest at `points`.
+fn grip(lock: &Lock, piece: &Piece, middle: Vec3, seat: Seat, points: &[(usize, Vec3)]) -> Grip {
+    let at = (seat.s.round() as usize).min(points.len() - 1);
+    let (above, below) = (at.saturating_sub(1), (at + 1).min(points.len() - 1));
+    let off = |v: usize| lock.positions[v] - middle;
+    // The strand may run a little askew through the fitting. The height and
+    // the radius measured along it then come out larger, never smaller, so
+    // all the hair inside the fitting is gripped.
+    let way = (points[below].1 - points[above].1).normalize_or(Vec3::NEG_Z);
+    let (mut half, mut radius) = (0.0f32, 0.0f32);
+    for &v in &piece.vertices {
+        let high = off(v).dot(way);
+        half = half.max(high.abs());
+        radius = radius.max((off(v) - high * way).length());
+    }
+    Grip {
+        node: lock.node,
+        middle,
+        way,
+        half,
+        radius,
+        seat,
+    }
 }
 
 /// How far card `card` lies along its strand from where it is drawn

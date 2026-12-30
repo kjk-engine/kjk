@@ -73,7 +73,8 @@ def grow(hair, lines, sheet, rng, count=9000, dense=(2.5, 12.0), short=(4.0, 9.0
 
     `lines` are the `layers.Hairline`s of the style, and `sheet` is the hair's surface, or a list of surfaces. The hairs stand thinly in front of a line and close together behind it.
     `lowest` gives the lowest height at which hair grows, for places from the back of the head to the front. It is for long hair that hangs over the face and the neck.
-    `partings` are the lines among `lines` that are partings. The roots on both sides darken the skin between them.
+    `partings` are the lines among `lines` that are partings. Hair grows on both sides of a parting, so the skin is as dark there as under the rest of the hair,
+    with only a thin lighter line in its middle.
     `fine` adds the finest hairs in front of a line, as tuples of the line, the greatest distance in millimetres, the number of hairs, their strength, and how far
     they turn away from the way of the hair, in degrees. They are close together at the line and thin out with the distance.
     """
@@ -91,7 +92,9 @@ def grow(hair, lines, sheet, rng, count=9000, dense=(2.5, 12.0), short=(4.0, 9.0
     x, y, z = pos.transpose(2, 0, 1)
     known = np.sum(pos*pos, axis=-1) > 40**2
     inside = np.full((half, half), -99., np.float32)
-    dist, _ = cKDTree(spots).query(pos[known], workers=4)
+    # The edge of the hair is where the hair ends. A parting is no such edge.
+    ends = np.repeat([not any(l is q for q in partings) for l in lines], 2400)
+    dist, nearest = cKDTree(spots[ends]).query(pos[known], workers=4)
     # A place lies under the hair when the nearest place of the hair's surface is not on its edge.
     sheets = sheet if isinstance(sheet, list) else [sheet]
     under, edge = [], []
@@ -109,21 +112,23 @@ def grow(hair, lines, sheet, rng, count=9000, dense=(2.5, 12.0), short=(4.0, 9.0
     under, edge = np.concatenate(under), np.concatenate(edge)
     # Only the edges on the given lines are hairlines. The crown and the tips are not, nor is an edge where two surfaces meet.
     if lowest or len(sheets) > 1:
-        edge &= cKDTree(spots).query(under, workers=4)[0] < 5
+        edge &= cKDTree(spots[ends]).query(under, workers=4)[0] < 5
+    if partings:
+        edge &= cKDTree(spots[~ends]).query(under, workers=4)[0] > 4
     away, near = cKDTree(under).query(pos[known], workers=4)
     # The dark skin ends a few millimetres outside the hair, also where no hairline is near, such as under a hair tie.
     inside[known] = np.minimum(np.where(edge[near], -1, 1)*np.minimum(dist, 25), (6-away)*3)
+    # Skin on the far side of the hairline is bare, also where hair hangs close over it.
+    past = np.sum((pos[known]-spots[ends][nearest])*into[ends][nearest], axis=1)
+    inside[known] = np.where((past < 0) & (dist < 30), np.minimum(inside[known], past), inside[known])
     if lowest:
         inside = np.where(y < np.interp(z, *lowest), np.minimum(inside, y-np.interp(z, *lowest)), inside)
     noise = rng.standard_normal((half, half)).astype('float32')
     noise = cv2.GaussianBlur(noise, (0, 0), 1.1)*2.2
     mask = c.smoothstep(dense[0], dense[1], inside+1.3*noise)*.92
     if partings:
-        gap, _ = cKDTree(np.concatenate([l.p for l in partings])).query(pos[known], workers=4)
-        # The skin shows a little in the middle of the parting. Its shade ends at the forehead, where the hairline has its own.
-        front = min((l.p[k] for l in partings for k in (0, -1)), key=lambda q: -q[2])
-        ahead = pos[known][:, 2]-front[2]
-        mask[known] = np.maximum(mask[known], .62*c.smoothstep(5.5, 2.5, gap)*c.smoothstep(1, -5, ahead))
+        gap, _ = cKDTree(spots[~ends]).query(pos[known], workers=4)
+        mask[known] *= 1-.55*np.exp(-(gap/(.75+.25*noise[known]))**2)
     ear = (np.abs(x) > 78.5) & (y < 2) & (z > -14) & (z < 34)
     mask[ear | ~known] = 0
     mask = cv2.resize(mask.astype('float32'), (size, size), interpolation=cv2.INTER_LINEAR)
