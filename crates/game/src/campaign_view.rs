@@ -239,6 +239,7 @@ fn write(
     let campaign_host::Copy { save, level, rest } = copy.ok_or(NO_ANSWER)??;
     let known = host.about().ok_or(NO_ANSWER)?.known.all();
     let mut task = task_of((save, level), (None, slot), names, made)?;
+    campaign_host::belongs(&mut task.meta, known.get(&rest.area()));
     task.beside = Some(Beside {
         file: campaign_host::FILE,
         bytes: Box::new(rest.into_file(known, keys)),

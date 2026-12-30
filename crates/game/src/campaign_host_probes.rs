@@ -1,6 +1,7 @@
 //! Checks of the file that a save of a campaign with flights has beside its world, and of the
 //! numbers that the modules of such a campaign get.
 
+use sim::InternId;
 use sim::probe::{Checks, check};
 
 use super::*;
@@ -92,6 +93,40 @@ fn needs_flights() -> Result<String, String> {
     )
 }
 
+/// A campaign can be saved while the ship of the player is in space. The save has the name of the
+/// planet there, and it belongs to the area in which the players begin who load it.
+fn saves_in_space() -> Result<String, String> {
+    let (mut universe, home) = vehicle_probes::landing::in_space()?;
+    let mut at = universe.in_galaxy(home).ok_or("the ship is nowhere")?;
+    let copy = copy(&mut universe, Seat(0))?;
+    // The names of the planets of KOTOR are in the files of the game. This one has its own.
+    let planet = InternId::of("kjk.space:body/halvane_prime");
+    let place = copy.level.universe().place_mm(planet, at.galaxy_ms);
+    at.spot = place.map(|at_mm| Spot::In {
+        system: InternId::of("kjk.space:system/halvane"),
+        at_mm,
+    });
+    let title = title_in_space(&copy.level, Some(&at), None);
+    let nowhere = title_in_space(&copy.level, None, None);
+    let on_ground = title_in_space(&sim::determinism::proving_ground(), None, None);
+    let known = Known::new([(FIRST, request("field"))].into());
+    let area = copy.rest.area();
+    let mut meta = saves::Meta::default();
+    belongs(&mut meta, known.all().get(&area));
+    check(
+        copy.save.level != sim::determinism::proving_ground().id()
+            && title.as_deref() == Some("Halvane Prime - Space")
+            && nowhere.as_deref() == Some("Space")
+            && on_ground.is_none()
+            && area == FIRST
+            && (meta.game.as_deref(), meta.module.as_str()) == (Some("k1"), "field"),
+        format!(
+            "the save is called {title:?}, and {nowhere:?} far away from everything. An area has the answer {on_ground:?}. The save belongs to the module {:?} of {:?}",
+            meta.module, meta.game
+        ),
+    )
+}
+
 /// A module keeps its cell, and a new one gets a number that nobody had.
 fn keeps_numbers() -> Result<String, String> {
     let known = Known::new(saved()?.known);
@@ -118,5 +153,6 @@ pub fn probes() -> Checks {
         ("the universe of a save is read again", is_read_again()),
         ("modules keep their cells", keeps_numbers()),
         ("a save made in space needs flights", needs_flights()),
+        ("a campaign is saved in space", saves_in_space()),
     ]
 }

@@ -261,6 +261,10 @@ in the same form as every other save. The file `universe.kjku` beside it has all
 the ships and open space. If the game cannot use this file, it goes on from the one area and
 says so. This happens when the file is damaged, or when the save was made with other records.
 
+The player can also save while the ship is in space, or from inside of the ship. The list of
+saves then shows the name of the planet nearby, such as "Dantooine - Space". The game makes
+autosaves only while the player is in an area.
+
 A save that was made in space needs the mod that turns flights on. Without such a mod the game does
 not load it. The message says that the save was made in space and that the mod has to be turned on
 in the profile. The save itself does not change, so it loads again when the mod is back.
