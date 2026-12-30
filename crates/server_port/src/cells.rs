@@ -303,12 +303,22 @@ where
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
         let ports = self.others.iter().map(|(cell, (site, _))| (*cell, *site));
-        let areas = self.areas.iter().flat_map(|areas| areas.all.values());
-        let all = ports.chain(areas.map(|area| (area.cell, area.site)));
-        let wanted = all.filter(|(_, site)| sites.iter().any(|(wanted, _)| wanted == site));
-        self.wanted = wanted.map(|(cell, _)| cell).collect();
+        let areas = self.areas.iter().flat_map(|areas| {
+            let loads = areas.all.values();
+            loads.filter(|area| !areas.broken.contains(&area.cell))
+        });
+        let all: BTreeMap<InternId, CellId> = (ports.map(|(cell, site)| (site, cell)))
+            .chain(areas.map(|area| (area.site, area.cell)))
+            .collect();
+        let known = sites.iter().filter_map(|(site, _)| all.get(site));
+        self.wanted = known.copied().collect();
+        // The first area always runs.
+        let missing = (sites.iter()).filter(|(site, area)| {
+            !all.contains_key(site) && !area.eq_ignore_ascii_case(&self.first)
+        });
+        missing.map(|(_, area)| area.clone()).collect()
     }
 
     fn new_character(&mut self, seat: Seat, active: &BTreeSet<CellId>) -> Option<NewCharacter> {

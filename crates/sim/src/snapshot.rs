@@ -2255,7 +2255,7 @@ impl Snapshot {
         let (Some(from), Some(to)) = (side(shooter, party[0]), side(target, party[1])) else {
             return true;
         };
-        let standing = level.module().map(|module| self.standings(module));
+        let standing = self.standings_in(level);
         shooter.fighter.as_ref().and_then(|fighter| fighter.target) == Some(target.id)
             || (from.party && to.party)
             || crate::module::relation(standing, from, to) == Relation::Hostile
@@ -2280,7 +2280,7 @@ impl Snapshot {
     ) -> Vec<collision::Body> {
         use crate::module::ObjectKind;
         use crate::script::{Holder, Hook};
-        let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+        let table = (level.script_module()).map_or(&[][..], |module| &module.traps[..]);
         self.entities
             .iter()
             .filter(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Trigger, _)))
@@ -3578,6 +3578,14 @@ impl Snapshot {
         module: &'a crate::module::ModuleData,
     ) -> crate::module::Standing<'a> {
         module.repute.with(&self.standing)
+    }
+
+    /// The same for `level`, which can also be open space or the room of a ship.
+    pub fn standings_in<'a>(
+        &'a self,
+        level: &'a crate::Level,
+    ) -> Option<crate::module::Standing<'a>> {
+        level.standing(&self.standing)
     }
 
     /// `seat`'s remote droid, if it flies one.

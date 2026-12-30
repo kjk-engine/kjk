@@ -31,12 +31,20 @@ The mod has to list these topics under `[events.subscribe]` to hear the answers.
 |---|---|
 | `trade.accepted` | `mod`, and `number`, which is the mod's own number for the trade |
 | `trade.refused` | `mod`, `number`, `reason` |
-| `change.refused` | `mod`, `change`, `reason`. A change of a vehicle also has `request`, and a new vehicle has `key`. |
+| `change.refused` | `mod`, `change`, `reason`. When `change` is `vehicle`, `faction`, `interact` or `screen`, there is also `request`. A new vehicle and a new object also have `key`. |
 
 `change` is `stock`, `time`, `quest`, `encounter`, `despawn`, `vehicle`, `faction`, `interact` or
 `screen`. `factions.md`, `interactions.md` and `screens.md` describe the changes of factions,
-characters and screens, and their reasons. For `vehicle` the fact
-`request` says what the mod wanted. It is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
+characters and screens, and their reasons. The fact `request` says more exactly what the mod
+wanted.
+
+For `faction` it is `reputation`, `pardon`, `relation`, `join`, `rank`, `leave`, `agreement`,
+`end`, `wanted`, `group`, `help`, `safe_zone`, `protect`, `disguise`, `create` or `remove`. For
+`interact` it is `paired_action`, `release`, `unconscious`, `wake`, `stealth`, `noise` or `blow`.
+For `screen` it is `open`, `close`, `value` or `page`. The event names the character that the
+change is about, when there is one.
+
+For `vehicle` it is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
 `order`, `create`, `create_object`, `remove`, `seat`, `unseat`, `crew_skill`, `gunner`, `lock`, `cargo`, `dock`, `undock` or
 `travel`, and the event names the vehicle or the character. `reason` is one of these words.
 
@@ -58,7 +66,7 @@ characters and screens, and their reasons. For `vehicle` the fact
 | `seat` | The seat is taken or does not exist, or the character sits in no seat. |
 | `room` | There is no free place. |
 | `range` | No port is within reach, or the ship is badly placed. |
-| `not_now` | The vehicle or the character is doing something else. |
+| `not_now` | The vehicle or the character is doing something else, or the change makes no sense now. |
 | `place` | The star system, the planet, the station or the landing area does not exist. |
 | `too_close`, `too_far` | The ship is too close to something, or too far away, for this journey. |
 | `no_way`, `no_drive` | No way leads there, or the ship has no jump drive that works. |
@@ -111,8 +119,8 @@ MiB. A mod above the limit is refused, and the message names the largest table.
 The rows are sorted by their keys. Numbers are sorted by their value and texts by their bytes. A
 scan reads the rows in this order from a given key on.
 
-The rows stay on the host. The other players' games never receive them, so a large table costs
-nothing in co-op.
+The rows stay on the host. The other players' games never receive them, so a large table sends
+nothing over the network in co-op.
 
 **A newer version of the mod.** When a save was made with a lower `schema_version`, the game
 calls the mod's function for older saves (`on_save_upgrade` in a script,
@@ -122,6 +130,10 @@ highest number of `[mod].schema_version` and of its tables.
 
 **A save without the mod.** The rows of a mod that is not in the profile stay in the save. They
 are there again when the mod comes back. `kjk save inspect` lists the tables of a save.
+
+**A server with several universes.** The tables and the values of a mod stay in their universe
+when a character flies to another one ([`SERVER.md`](../SERVER.md)). Store what has to go with the
+character in a component with `lifetime = "game"` ([`MODS.md`](../MODS.md)).
 
 ## Owners
 
@@ -304,8 +316,8 @@ credits = 500
 
 | Key | Meaning |
 |---|---|
-| `items` | With `true` the character brings what it wears and carries. Things that belong to a story stay behind. |
-| `credits` | The most credits that the character brings. |
+| `items` | With `true` the character brings what it wears and carries. Things that belong to a story stay behind. Without this key it brings nothing. |
+| `credits` | The most credits that the character brings, from 0 to 1,000,000,000. Without this key it brings none. |
 
 Without this section the party shares its credits as in KOTOR, and the game approves each trade
 that is possible. Two mods with `[session]` cannot be in one profile, and the message names both.

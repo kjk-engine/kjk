@@ -375,8 +375,7 @@ pub(crate) fn enemy(
     else {
         return false;
     };
-    level.module().is_some_and(|module| {
-        let standing = snapshot.standings(module);
+    (snapshot.standings_in(level)).is_some_and(|standing| {
         let faction = fighter.faction.unwrap_or(sheet.faction);
         let is_enemy = !sim::party_member(entity)
             && standing.hostile(faction, sim::combat::sheet::factions::PLAYER);

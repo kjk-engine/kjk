@@ -98,6 +98,11 @@ impl ContentRecord {
         let mut names = record_types::names(path);
         let last = names.pop().ok_or("a field has no name")?;
         for name in names {
+            // Another mod can have removed the table already. Clearing a field in it must not
+            // bring an empty table back.
+            if matches!(op, FieldOp::Clear) && !table.contains_key(name) {
+                return Ok(());
+            }
             let next = (table.entry(name.to_string()))
                 .or_insert_with(|| FieldValue::Table(BTreeMap::new()));
             let FieldValue::Table(inside) = next else {

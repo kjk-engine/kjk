@@ -77,6 +77,8 @@ impl Channel {
 pub struct PartRules {
     /// A part with fewer than so many thousandths of its points works worse.
     pub worn_at: u16,
+    /// How many times as long a jump takes with a drive that is about to break.
+    pub worn_jump: f32,
     /// How much better a channel works with 8 pips than with 4, and how much worse
     /// with none, in the order of [`Channel`].
     pub gain: [f32; 4],
@@ -105,6 +107,7 @@ impl Default for PartRules {
     fn default() -> Self {
         Self {
             worn_at: 0,
+            worn_jump: 1.0,
             gain: [0.0; 4],
             favoured: BALANCED[0],
             cool_per_s: 0,
@@ -480,15 +483,16 @@ impl VehicleCatalog {
     }
 
     /// How many times as long as usual a craft with these parts takes to jump to another star
-    /// system. A craft without a drive that works cannot jump. A damaged drive takes up to
-    /// twice as long.
+    /// system. A craft without a drive that works cannot jump. A damaged drive takes longer
+    /// ([`PartRules::worn_jump`]).
     pub fn jump_time(&self, systems: &CraftSystems, rules: &PartRules) -> Option<f32> {
         let supply = self.supply(systems, rules);
         (systems.parts.iter().take(MAX_PARTS).enumerate())
             .filter(|(nth, _)| supply.works(*nth))
             .filter_map(|(_, fitted)| {
                 let usual = self.part(fitted.part)?.record.jump_drive?;
-                Some(usual * (2.0 - share(fitted.integrity, rules.worn_at)))
+                let whole = share(fitted.integrity, rules.worn_at);
+                Some(usual * (rules.worn_jump - (rules.worn_jump - 1.0) * whole))
             })
             .reduce(|a, b| if b < a { b } else { a })
             .map(|times| times * self.times(systems, Some(&supply), Stat::JumpTime, rules))

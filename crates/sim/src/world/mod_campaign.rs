@@ -1156,7 +1156,7 @@ fn wait(world: &mut World, seat: Seat, seconds: u32) {
 /// Otherwise a set is everybody in one area. A cell alone needs nobody else.
 fn who_agrees(world: &mut World, clock: ClockRule) -> Vec<BTreeSet<Seat>> {
     let facts = world.get_resource::<sim_world::UniversePartyView>();
-    let facts = facts.cloned().unwrap_or_default();
+    let facts = (facts.cloned()).unwrap_or_else(sim_world::UniversePartyView::default);
     let mut sets: BTreeMap<(u32, u32), BTreeSet<Seat>> = BTreeMap::new();
     if clock != ClockRule::Agreed {
         for (seat, cell) in &facts.seat_cells {

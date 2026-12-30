@@ -1167,7 +1167,7 @@ fn play(
             scripted: current.area_sound.battle.state,
             talking: current.talk.here().next().is_some(),
         };
-        let standing = swap.level.module().map(|module| current.standings(module));
+        let standing = current.standings_in(&swap.level);
         let hostile = crate::battle_music::hostility(standing);
         let battle = ambience.fight.step(&moment, hostile);
         // The floors stage plays no music or ambience over its footsteps.

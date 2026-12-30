@@ -1,7 +1,7 @@
-# Tier-2 mods: scripts that react to the story
+# Tier-2 mods
 
-A Tier-2 mod is a Tier-1 mod (`tier1-spec.md`) that also brings a script. The game calls a
-function of the script when something happens, for example when the player enters a module, when
+A Tier-2 mod is a Tier-1 mod (`tier1-spec.md`) that also brings a script, which reacts to the
+story. The game calls a function of the script when something happens, for example when the player enters a module, when
 a creature dies or when a quest reaches a new stage. The script can keep values and tables in the
 save, send events to other mods, ask a mod with a service a question, and ask the game for trades,
 creatures and skips of time.
@@ -113,7 +113,7 @@ A script contains any of these functions. Each one gets one argument, `ctx`, wit
 | `on_item_use(ctx)` | Somebody uses an item. | `item`, `user`, `target` |
 | `on_dialog_action(ctx)` | A line of a conversation runs a script. | `tag` (the script's name in lower case letters), `speaker` |
 | `on_dialog_cond(ctx)` | A conversation asks a condition of `[scripts].conditions`. | `tag`, `speaker`, `listener` |
-| `on_event(ctx)` | Something happens that the mod listens to. | `topic`, `payload`, `binary`, `data`, `actors`, `emitter_mod_index`, `wave`, `sequence`, `tick` |
+| `on_event(ctx)` | Something happens that the mod listens to. | `topic`, `payload`, `payload_utf8`, `payload_bytes`, `binary`, `data`, `actors`, `emitter_mod_index`, `wave`, `sequence`, `tick`, `cell` |
 | `on_save_upgrade(from, to)` | A save of an older version of the mod is loaded. | |
 
 The numbers `victim`, `killer`, `actor`, `user`, `target` and `speaker` name a character or a
@@ -121,11 +121,15 @@ thing. They stay the same in one game. The number 4294967295 means that there is
 example when a creature dies without a killer.
 
 In `on_event`, `payload` is the text of the event. `binary` has the same payload as a `binary`
-value, for a mod that sends numbers instead of a text (section "Binary values"). `data` has the facts of an event of the game
+value, for a mod that sends numbers instead of a text (section "Binary values"). `payload_bytes` is
+an array with the same bytes as whole numbers from 0 to 255. New mods use `binary`, because it
+needs less work. `payload_utf8` is `false` when the bytes are no text. Then `payload` has only the
+part that can be read, and at most 960 bytes of it. `data` has the facts of an event of the game
 itself, for example `ctx.data.tag`, and is missing for the events of other mods. `actors` has two
 entries, and an entry is `()` when there is no character or thing. `emitter_mod_index` is
 4294967295 for the game itself. `wave` tells in which round of the tick the event is handled, and
-`sequence` numbers the events of one tick.
+`sequence` numbers the events of one tick. `tick` is the number of the tick, and `cell` is the
+number of the area in which the event happened. Both are whole numbers.
 
 `kjk mod check` warns about a script without any of these functions. It refuses a script with a
 function that the game would have to call every tick, such as `on_tick`.
@@ -408,6 +412,7 @@ factions ("Conditions of conversations").
 | `parse_int(text)` | The whole number that the text names, for example in the answer of a service. The call fails when the text is something else. |
 | `abs_i`, `min_i`, `max_i`, `clamp_i` | For whole numbers. |
 | `abs_f`, `min_f`, `max_f`, `clamp_f`, `sqrt_f`, `floor_i`, `round_i` | For numbers with a fraction. |
+| `canon_f32(number)` | The same number with a fraction, but -0.0 becomes 0.0, and every value that is no number becomes the same one. `kv_set` and `push_f32` do this by themselves. |
 | `sin_deg`, `cos_deg`, `sin_rad`, `cos_rad`, `atan2_deg` | Angles. They give the same result on every computer. |
 
 ## Events
@@ -452,17 +457,19 @@ The game itself sends these events. Their text has one fact on each line, for ex
 | `vehicle.destroyed` | The vehicle, and the one that did it. | `vehicle`, `reason` (`wreck` or `empty`) |
 | `vehicle.arrived` | The vehicle. | `vehicle` |
 | `vehicle.created` | The new vehicle, and the one near which it appeared. | `mod`, `key`, `vehicle` |
-| `space.cell.entered`, `space.cell.left` | The ship. | `vehicle`, `from`, `to` |
+| `space.cell.entered` | The ship. | `vehicle`, `from` |
+| `space.cell.left` | The ship. | `vehicle`, `to` |
 | `space.travel.started`, `space.travel.ended` | The ship. | `vehicle`, `kind` (`cruise`, `landing` or `launch`), `to`, `from` |
 | `space.jump.charging`, `space.jump.stopped`, `space.jump.entered`, `space.jump.exited` | The ship. | `vehicle`, `to` |
-| `space.jump.interdicted` | The ship. | `vehicle`, `lane` |
+| `space.jump.interdicted` | The ship. | `vehicle`, and `lane` when the ship was on a hyperspace lane |
 | `space.dock.requested` | The ship. | `vehicle` |
 | `space.dock.granted` | The ship, and the one with the port. | `vehicle`, `to`, `port`, `by` (`port` or `beam`) |
 | `space.dock.refused` | The ship. | `vehicle`, `reason` (`out_of_reach`, `badly_placed`, `no_clearance` or `held`) |
-| `space.undocked` | The ship, and the one with the port. | `vehicle`, `to`, `port` |
+| `space.undocked` | The ship, and the one with the port. | `vehicle`, `to`, `port`, `by` (`port` or `beam`) |
 | `space.tow.began` | The ship with the tow line, and what it tows. | `vehicle`, `to` |
 | `space.tow.ended` | The ship with the tow line, and what it towed. | `vehicle`, `to`, `reason` (`let_go`, `torn`, `broken`, `gone`, `manned` or `moved`) |
-| `space.contact.detected`, `space.contact.scanned`, `space.contact.lost` | The ship, and what it found. | `vehicle`, `level`, `contact`, `cargo` |
+| `space.contact.detected`, `space.contact.scanned` | The ship, and what it found. | `vehicle`, `level` (`detected`, `identified` or `scanned`), `contact`, `cargo` |
+| `space.contact.lost` | The ship, and what it no longer finds. | `vehicle` |
 | `space.object.created` | The new object, and the vehicle near which it appeared. | `mod`, `key`, `object` |
 | `space.object.interacted` | The ship and the object. | `object`, `vehicle`, `by` (`key` or `near`), `who`, and `rescued` with the number of people whom the ship took on board |
 | `space.object.destroyed` | The object, and the ship that did it. | `object`, `reason` (`damage`, `used` or `time`) |

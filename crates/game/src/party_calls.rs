@@ -249,6 +249,7 @@ fn send(mut asked: ResMut<Asked>, outgoing: Option<ResMut<Outgoing>>) {
 
 /// The banner and the menu's button, the states, the dump and the log,
 /// from the presented snapshot.
+#[allow(clippy::too_many_arguments)]
 fn show(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,

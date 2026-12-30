@@ -103,7 +103,7 @@ impl Stand {
     fn exit(vehicle: &VehicleDef, nth: usize, exit: u8, (craft, level): Around) -> Self {
         let exits = match vehicle.record.inside {
             Some(_) => vehicle.exits_inside(nth),
-            None => vehicle.exits(nth),
+            None => vehicle.ways_out(nth),
         };
         let seat = Self::seat(&vehicle.seats[nth].record);
         let at = exits.get(usize::from(exit));
@@ -256,7 +256,7 @@ fn point(
 pub struct SeatedBodies {
     generation: u32,
     /// What seated bodies hang from when the render origin is shifted. It has
-    /// the axes of the game, and its middle is the render origin (`looks.space`).
+    /// the axes of the game, and its middle is the render origin (`looks::Roots`).
     space: Option<Entity>,
     /// Original parent (`SceneRoot`, or `None` if unparented) of each reparented body root.
     reparented: BTreeMap<Entity, Option<Entity>>,

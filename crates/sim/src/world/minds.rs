@@ -572,7 +572,7 @@ pub(super) fn think(
     let has_links = level.0.nav().is_some_and(|nav| !nav.links.is_empty());
     let ground_nav = modes.ground_nav();
     let table = super::move_rates(&level.0);
-    let Some(module) = level.0.module.clone() else {
+    let Some(module) = level.0.walked_module().cloned() else {
         driven.0.clear();
         if !mod_nav_goals.0.is_empty() {
             let now = clock.time_ms;
@@ -1393,7 +1393,7 @@ pub(super) fn think(
         };
         let eye = mind::eye(ps);
         let distance = |other: &MotionState| math::length(math::sub(other.origin, ps.origin));
-        let standing = module.repute.with(&scripts.state.reputation);
+        let standing = level.0.standing(&scripts.state.reputation);
         let me_side = crate::module::Side {
             id: id.0.0,
             faction: mine,
@@ -1402,7 +1402,7 @@ pub(super) fn think(
         let hostile = |entry: &Seen| {
             entry.alive
                 && !traffic.is_shut_in(entry.id)
-                && crate::module::relation(Some(standing), me_side, entry.side())
+                && crate::module::relation(standing, me_side, entry.side())
                     == crate::combat::Relation::Hostile
         };
         // How far it spots a foe (its `PerceptionRange`'s sight) and how far
@@ -3832,11 +3832,11 @@ fn ring_allows(level: &crate::Level, origin: Vec3, target: Vec3, ahead: Vec3) ->
 }
 
 fn fights(
-    standing: crate::module::Standing<'_>,
+    standing: Option<crate::module::Standing<'_>>,
     own: crate::module::Side,
     other: crate::module::Side,
 ) -> bool {
-    crate::module::relation(Some(standing), own, other) == crate::combat::Relation::Hostile
+    crate::module::relation(standing, own, other) == crate::combat::Relation::Hostile
 }
 
 /// A gun that somebody shoots at vehicles with.
@@ -3932,7 +3932,8 @@ fn beside_traffic(
         let way = traffic.flight(who, own.gun.is_some(), book, sides, &sees);
         // Straight away from it, or past whatever is there.
         let away = way.and_then(|yaw| {
-            let turns = [0.0, 40.0, -40.0, 80.0, -80.0];
+            let aside = rules.flee_turn_deg;
+            let turns = [0.0, aside, -aside, 2.0 * aside, -2.0 * aside];
             turns.into_iter().find_map(|turn| runs(yaw + turn))
         });
         if away.is_some() {

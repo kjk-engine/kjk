@@ -9,13 +9,13 @@ use sim::probe::{Checks, check};
 use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy};
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
-use sim_world::craft::CraftPilot;
+use sim_world::craft::{ControlFrame, CraftPilot};
 use vehicle_api::{Detail, DetailLook, DetailNumbers, DetailPolicy};
 
 use crate::battle::line_up;
-use crate::guns::{Fight, WHOLE, put};
+use crate::guns::{Fight, STATION, WHOLE, put};
 use crate::matchups::{self, LONGEST_S, MATCHUPS, Summary};
-use crate::{COURIER, PLAYER, TICK_MS, TICKS_A_SECOND, length};
+use crate::{CELL, COURIER, PLAYER, TICK_MS, TICKS_A_SECOND, length};
 
 /// How far away from the player a large battle is, in metres.
 pub(crate) const FAR_M: f32 = 9_000.0;
@@ -27,6 +27,9 @@ const NEAR_M: f32 = 3_000.0;
 /// So many ships have full detail in the battles of these checks. The rule says 300, and a battle
 /// with more ships than that would take long.
 const DETAILED: i32 = 64;
+
+/// How many stations are in the battle of [`among_stations`].
+const STATIONS: u8 = 6;
 
 /// How many shots of a simple ship fly as one (`volley` in the same file).
 pub(crate) const VOLLEY: u8 = 4;
@@ -187,6 +190,73 @@ fn goes_on() -> Result<String, String> {
     )
 }
 
+/// A large battle does every tick twice, as a cell does when another cell took the same thing. The
+/// crews of the simple ships press the same both times.
+fn is_done_again() -> Result<String, String> {
+    let mut fight = Fight::new()?;
+    fewer(&mut fight)?;
+    line_up(&mut fight, 80, FAR_M)?;
+    let before = watch(&mut fight, 16)?;
+    let first = fight.drive.tick + 1;
+    let cell = fight.drive.universe.cell_mut(CELL).ok_or("no cell")?;
+    let mut input = TickInput::default();
+    input.insert(PLAYER, Command::default());
+    for tick in first..first + TICKS_A_SECOND {
+        let campaign = cell.extract_campaign();
+        let point = cell.rewind_point(tick);
+        let once = cell.step(tick, &input, TICK_MS, StepReason::Authority);
+        cell.rewind(point, &campaign, &campaign);
+        let again = cell.step(tick, &input, TICK_MS, StepReason::Authority);
+        if once.crafts != again.crafts || once.shots != again.shots {
+            return Err(format!("the battle differs in tick {tick}"));
+        }
+    }
+    check(
+        before.far.contains_key(&VOLLEY),
+        "the same for 1 s in which every tick was done twice".into(),
+    )
+}
+
+/// The crews of simple ships keep to what they pressed in the last tick, also when it takes
+/// stations to make the battle a large one. Nobody can sit in such a station.
+fn among_stations() -> Result<String, String> {
+    let mut fight = Fight::new()?;
+    fewer(&mut fight)?;
+    let own = fight.drive.craft;
+    // Together with the ship of the player these are as many as can have full detail.
+    let ships = usize::try_from(DETAILED - 1).map_err(|error| error.to_string())?;
+    line_up(&mut fight, ships, FAR_M)?;
+    for nth in 0..STATIONS {
+        let at = [-6_000.0, 0.0, nth as f32 * 1_000.0];
+        put(
+            &mut fight.drive,
+            STATION,
+            at,
+            (0.0, [0.0; 3]),
+            (WHOLE, None),
+        )?;
+    }
+    fight.drive.run(Command::default(), 2.0);
+    let (mut idle, mut all) = (0, 0);
+    for _ in 0..TICKS_A_SECOND {
+        fight.drive.step(Command::default(), None);
+        let now = fight.drive.snapshot()?;
+        let flown = (now.crafts.iter())
+            .filter(|(id, craft)| *id != own && craft.pilot.is_some())
+            .filter_map(|(_, craft)| craft.body);
+        for craft in flown {
+            all += 1;
+            idle += usize::from(craft.control == ControlFrame::default());
+        }
+    }
+    check(
+        all > 0 && idle == 0,
+        format!(
+            "with {STATIONS} stations the pilots of {ships} ships let go of the controls {idle} times in {all}"
+        ),
+    )
+}
+
 /// Ships with simple detail take about as many points away from each other as others do, and
 /// about as many fights end the same way.
 fn as_strong() -> Result<String, String> {
@@ -245,6 +315,8 @@ pub fn probes() -> Checks {
         ("only far ships are simple", far_ships_are_simple()),
         ("another policy", another_policy()),
         ("a saved battle goes on", goes_on()),
+        ("a battle whose ticks are done again", is_done_again()),
+        ("a battle among stations", among_stations()),
         ("the same fight twice", is_repeated()),
         ("simple ships are as strong", as_strong()),
     ]

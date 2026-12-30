@@ -10,7 +10,7 @@
 // The guests' panic handler.
 use kit as _;
 
-use mod_abi::screens::{Cell, MOST_TABLE_ROWS, TableState, view_screens as screens};
+use mod_abi::screens::{Cell, MOST_VIEW_TABLE_ROWS, TableState, view_screens as screens};
 use mod_abi::view::host;
 
 mod_abi::export_view_mod!();
@@ -61,8 +61,9 @@ pub extern "C" fn kjk_view_frame() {
         screens::open("other-mod:market"),
         screens::open("Not a name"),
         screens::set_len("Not a name", 2),
-        screens::set_len(TABLE, MOST_TABLE_ROWS + 1),
-        screens::set_key(TABLE, MOST_TABLE_ROWS, 1),
+        screens::set_len(TABLE, MOST_VIEW_TABLE_ROWS + 1),
+        screens::set_key(TABLE, MOST_VIEW_TABLE_ROWS, 1),
+        screens::set_cell(TABLE, (MOST_VIEW_TABLE_ROWS, 0), Cell::Text("too far down")),
         screens::set_cell(TABLE, (0, 99), Cell::Text("too far to the right")),
         screens::set_cell(TABLE, (0, 0), Cell::Icon("no/icon")),
         screens::set_cell(TABLE, (0, 0), Cell::Decimal(f32::NAN)),

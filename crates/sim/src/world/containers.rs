@@ -157,7 +157,7 @@ pub(super) fn containers(
     events.taken.clear();
     events.put.clear();
     events.took_all.clear();
-    if level.0.module.is_none() {
+    if level.0.walked_module().is_none() {
         return;
     }
     let reacher_of = |id: &Id, player: &Player, fighting: Option<&Fighting>| Reacher {

@@ -414,10 +414,9 @@ fn build_facts(
         let hostile = reticle_icon.as_deref() == Some("hostilereticle")
             || (target_ent.fighter.is_some()
                 && swap
-                    .and_then(|s| s.level.module().map(|m| (s, m)))
-                    .is_some_and(|(s, module)| {
+                    .and_then(|s| Some((s, snap.standings_in(&s.level)?)))
+                    .is_some_and(|(s, standings)| {
                         let instances = sim::Instances::in_snapshot(&s.level, snap);
-                        let standings = snap.standings(module);
                         let faction = target_ent
                             .fighter
                             .as_ref()

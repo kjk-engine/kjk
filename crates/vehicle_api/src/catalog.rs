@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use collision::BoxTree;
 use collision::box_tree::EXTENSION;
+use collision::player::SOLE_Z;
+use collision::{BoxTree, UNIT};
 use record_types::{CatalogError, FieldError, FromRecord, Value, join, listed};
 use sim_core::craft::{SEAT_CHANNELS, STAT_CHANGE, Stat};
 use sim_core::math::{fmax, fmin};
@@ -495,23 +496,39 @@ impl VehicleDef {
     /// side of the hull, the right side, the rear and the top. The exits in the
     /// record of a ship whose inside is an area are places in this area.
     pub fn exits(&self, nth: usize) -> Vec<[f32; 3]> {
+        self.places_beside(nth, false)
+    }
+
+    /// The same places, and before the top the three sides once more at the height of the floor
+    /// under the seat. A ship can float beside a platform that is higher than the lowest part of
+    /// its hull, and then only these are free.
+    pub fn ways_out(&self, nth: usize) -> Vec<[f32; 3]> {
+        self.places_beside(nth, true)
+    }
+
+    /// The places of [`VehicleDef::exits`], or those of [`VehicleDef::ways_out`] when
+    /// `to_platforms` is true.
+    fn places_beside(&self, nth: usize, to_platforms: bool) -> Vec<[f32; 3]> {
         let Some(seat) = self.seats.get(nth) else {
             return Vec::new();
         };
-        let ([x, y, _], (low, high)) = (seat.record.at, self.bounds);
+        let ([x, y, z], (low, high)) = (seat.record.at, self.bounds);
+        let mut places = match self.inside_area() {
+            Some(_) => Vec::new(),
+            None => seat.record.exits.clone(),
+        };
         // Wheels and legs reach further down than the hull.
         let ground = fmin(low[2], -self.rest_height);
-        let around = [
-            [x, high[1] + STEP_OUT_M, ground],
-            [x, low[1] - STEP_OUT_M, ground],
-            [low[0] - STEP_OUT_M, y, ground],
-            [x, y, high[2]],
-        ];
-        let own = match self.inside_area() {
-            Some(_) => &[],
-            None => seat.record.exits.as_slice(),
-        };
-        [own, &around].concat()
+        let floor = to_platforms.then_some(z + SOLE_Z * UNIT);
+        for height in [ground].into_iter().chain(floor) {
+            places.extend([
+                [x, high[1] + STEP_OUT_M, height],
+                [x, low[1] - STEP_OUT_M, height],
+                [low[0] - STEP_OUT_M, y, height],
+            ]);
+        }
+        places.push([x, y, high[2]]);
+        places
     }
 
     /// Where a character can stand inside of the vehicle after it left the seat
@@ -1648,6 +1665,12 @@ impl VehicleCatalog {
         self.vehicles.values()
     }
 
+    /// Every vehicle, and then every mount in the form that vehicles have. All of them have seats.
+    pub fn with_seats(&self) -> impl Iterator<Item = &VehicleDef> {
+        let mounts = self.mounts.values().map(|mount| &mount.seats);
+        self.vehicles.values().chain(mounts)
+    }
+
     /// The seats and the dock ports that only members of a faction can use, whose faction or
     /// rank does not exist. `has_rank` says whether a faction has a rank with this name. Without
     /// a name it says whether the faction exists.
@@ -1656,7 +1679,7 @@ impl VehicleCatalog {
         has_rank: impl Fn(&str, Option<&str>) -> bool,
     ) -> Vec<CatalogError> {
         let mut errors = Vec::new();
-        for vehicle in self.vehicles.values() {
+        for vehicle in self.with_seats() {
             let seats =
                 (vehicle.seats.iter()).map(|seat| (join("seats", &seat.name), seat.access()));
             let ports = (vehicle.hardpoints.iter())
@@ -1684,24 +1707,33 @@ impl VehicleCatalog {
         errors
     }
 
-    /// The seats whose pose is an animation of a mod that does not exist. `has` says whether there
-    /// is an animation with this id. The name of an animation of the game has no colon.
-    pub fn unknown_poses(&self, has: impl Fn(&str) -> bool) -> Vec<CatalogError> {
-        let seats = self.vehicles.values().flat_map(|vehicle| {
-            let poses =
-                (vehicle.seats.iter()).filter_map(|seat| Some((seat, seat.record.pose.as_ref()?)));
-            poses.map(move |(seat, pose)| (vehicle, seat, pose))
-        });
-        let unknown = seats.filter(|(_, _, pose)| pose.contains(':') && !has(pose));
-        unknown
-            .map(|(vehicle, seat, pose)| CatalogError {
-                record: vehicle.name.clone(),
-                field: FieldError::new(
-                    join(&join("seats", &seat.name), "pose"),
-                    format!("there is no animation record `{pose}`"),
-                ),
-            })
-            .collect()
+    /// The seats with an animation of a mod that does not exist, as their pose or for getting in or
+    /// out. `has` says whether there is an animation with this id. The name of an animation of the
+    /// game has no colon.
+    pub fn unknown_animations(&self, has: impl Fn(&str) -> bool) -> Vec<CatalogError> {
+        let mut errors = Vec::new();
+        for vehicle in self.with_seats() {
+            for seat in &vehicle.seats {
+                let SeatRecord {
+                    pose, enter, leave, ..
+                } = &seat.record;
+                for (field, name) in [("pose", pose), ("enter", enter), ("leave", leave)] {
+                    let Some(name) = name.as_ref().filter(|name| name.contains(':')) else {
+                        continue;
+                    };
+                    if !has(name) {
+                        errors.push(CatalogError {
+                            record: vehicle.name.clone(),
+                            field: FieldError::new(
+                                join(&join("seats", &seat.name), field),
+                                format!("there is no animation record `{name}`"),
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        errors
     }
 
     /// A new `vehicle` that stands still at `body`, with nobody in it and the
@@ -1915,6 +1947,12 @@ pub(crate) fn with_seats(
         seat.check()?;
         let path = join(&join("seats", &seat.name), "exits");
         at_most(&path, "places", seat.record.exits.len(), MOST_EXITS)?;
+        if seat.is_remote() && record.inside.is_some() {
+            return Err(FieldError::new(
+                join(&join("seats", &seat.name), "remote_m"),
+                "the vehicle has an `inside`, and such a vehicle cannot have a seat from a distance",
+            ));
+        }
     }
     seats.sort_by(|a, b| (a.record.order, &a.name).cmp(&(b.record.order, &b.name)));
     if seats.len() > MAX_SEATS {

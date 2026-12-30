@@ -300,7 +300,7 @@ fn drawing(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Strin
     let is_right = !sees_other
         && opens == [Command::Open("painter:market".to_string())]
         && fills == wanted
-        && first == ["market", "0", "7", "9"]
+        && first == ["market", "0", "7", "10"]
         && then == ["1", "2", "1", "2", "1", "5"]
         && closes == [Command::Close]
         && refused.contains("kjk.view_tables@1");

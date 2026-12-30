@@ -3,8 +3,9 @@
 //! the guests `mechanic`, `spotter` and `crowd`. Words after the folder choose the checks whose
 //! names have one of them, and the word `costs` measures times too:
 //! `cargo run --release -p vehicle_probes --features mods --example mods -- FOLDER [WORD...]`
-//! With words, only the checks run whose names contain one of them. The word `fuel` measures
-//! how long a unit of fuel takes, and runs nothing else (experiment E11).
+//! With words, only the checks run whose names contain one of them. A word that is in no name is
+//! an error. The word `fuel` measures how long a unit of fuel takes, and runs nothing else
+//! (experiment E11).
 //!
 //! What the checks say is equal on every system. With `KJK_VEHICLE_MOD_DIGESTS` it is also
 //! written into that file, so that the workflow `wasm-determinism` can compare the systems.

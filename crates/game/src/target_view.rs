@@ -383,20 +383,17 @@ fn hostile_to_player(
     facts: &sim::module::ObjectData,
     me: sim::SimId,
 ) -> bool {
+    let standing = snapshot.standings_in(level);
     let against = |faction: u8| {
-        level.module().is_some_and(|module| {
-            snapshot
-                .standings(module)
-                .hostile(faction, sim::combat::sheet::factions::PLAYER)
-        })
+        standing
+            .is_some_and(|standing| standing.hostile(faction, sim::combat::sheet::factions::PLAYER))
     };
     let sheet = entity.sheet.or(facts.sheet);
     let fighter = entity.fighter.as_ref();
     let creature = fighter.zip(sheet).is_some_and(|(fighter, sheet)| {
         let faction = fighter.faction.unwrap_or(sheet.faction);
         let is_enemy = !sim::party_member(entity) && against(faction);
-        level.module().map_or(is_enemy, |module| {
-            let standing = snapshot.standings(module);
+        standing.map_or(is_enemy, |standing| {
             sim::target::is_enemy_of(standing, (entity, faction), Some(me), is_enemy)
         })
     });
@@ -2241,7 +2238,7 @@ fn target(
                 sim::math::length(sim::math::sub(candidate.feet, feet))
             };
             let instances = sim::Instances::in_snapshot(level, snapshot);
-            let standing = level.module().map(|module| snapshot.standings(module));
+            let standing = snapshot.standings_in(level);
             // A creature is hostile by its faction's standing with the
             // player. A placeable is hostile by `sim::target::hostile_placeable`.
             let is_hostile_object = |index: u32| -> bool {
@@ -2295,7 +2292,7 @@ fn target(
                         .is_none_or(|facts| facts.exit().is_none())
             };
 
-            let tsl = level.module().is_some_and(|module| module.game == "tsl");
+            let tsl = (level.script_module()).is_some_and(|module| module.game == "tsl");
             let hovered_object = cursor_pick.and_then(|pick| {
                 use mod_abi::view::pick_kind;
                 let interactive = matches!(
@@ -2543,7 +2540,7 @@ fn target(
     // TSL's mine on a lock, where the party carries a kit: each kit item
     // the party carries (its id, template and stack), as TSL's menu lists
     // them.
-    let tsl = level.module().is_some_and(|module| module.game == "tsl");
+    let tsl = (level.script_module()).is_some_and(|module| module.game == "tsl");
     let kits: Vec<(u32, String, u16)> = catalog
         .filter(|_| tsl)
         .map(|catalog| {
@@ -2603,7 +2600,7 @@ fn target(
             .and_then(|trap| level.module()?.traps.get(usize::from(trap.row)).cloned());
         // A placeable that fights the party (a turret, `sim::target`) is
         // hostile as well.
-        let standing = level.module().map(|module| snapshot.standings(module));
+        let standing = snapshot.standings_in(level);
         let hostile = hostile || sim::target::hostile_placeable(facts, &state, standing);
         let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
         let choices = sim::target::choices(
@@ -2673,7 +2670,7 @@ fn target(
         let facts = instances.of_entity(entity)?;
         let fighter = entity.fighter.as_ref();
         let state = entity.object.unwrap_or(sim::ObjectState::default());
-        let standing = level.module().map(|module| snapshot.standings(module));
+        let standing = snapshot.standings_in(level);
         let hostile = hostile_to_player((snapshot, level), entity, facts, me.id)
             || sim::target::hostile_placeable(facts, &state, standing);
         let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));

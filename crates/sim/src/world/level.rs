@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use sim_core::{CellFrame, CellId, CellKind, GravityField, InternId, Medium};
-use sim_world::object::Repute;
+use sim_world::object::{Adjustments, Repute, Standing};
 
 use super::*;
 
@@ -83,7 +83,7 @@ pub struct Level {
     pub(super) factions: Option<Arc<Repute>>,
     /// What the scripts of open space read instead of a module
     /// (`script_module`). It has the tables of the area that the ship left,
-    /// and none of its things. `None` where no script knows vehicles.
+    /// and none of its things. `None` when no game's module was there.
     pub(super) space: Option<Arc<ModuleData>>,
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
@@ -862,23 +862,22 @@ impl Level {
     }
 
     /// Open space with the vehicles, the star systems and the mods of this level. A ship
-    /// that leaves the area of this level flies there. A level of open space is its own
-    /// answer.
+    /// that leaves the area of this level flies there. It keeps the script library, because
+    /// the items, the powers, the feats and the classes of the characters aboard are in it.
+    /// A level of open space is its own answer.
     pub fn as_open_space(&self) -> Level {
         if self.is_open_space() {
             return self.clone();
         }
-        let scripts = (self.scripts.clone())
-            .filter(|scripts| scripts.knows_vehicles() || self.vehicles.has_scripts());
-        let space = (self.module.as_deref()).filter(|_| scripts.is_some());
+        let of_area = (self.module.as_deref()).map(|module| Arc::new(module.of_space()));
         Level {
-            space: space.map(|module| Arc::new(module.of_space())),
+            // A room of a ship has no module, but it already has these tables.
+            space: of_area.or_else(|| self.space.clone()),
             name: "space".to_string(),
             collision: Arc::new(collision::BoxWorld::new()),
             module: None,
             placed: Arc::new([]),
             nav: None,
-            scripts,
             minigame: None,
             arena: None,
             crafts: Arc::new([]),
@@ -937,16 +936,29 @@ impl Level {
         ships.find(|ship| inside_name(*ship) == name)
     }
 
-    /// What the scripts read of the module: that of the level, or the
-    /// tables that open space has instead.
-    pub(crate) fn script_module(&self) -> Option<&Arc<ModuleData>> {
+    /// What the scripts and the rules read of the module: that of the level, or the
+    /// tables that open space and the room of a ship have instead.
+    pub fn script_module(&self) -> Option<&Arc<ModuleData>> {
         self.module.as_ref().or(self.space.as_ref())
+    }
+
+    /// The same where people walk, which is in an area and in the room of a ship. Nobody walks in
+    /// open space.
+    pub(crate) fn walked_module(&self) -> Option<&Arc<ModuleData>> {
+        let is_walked = self.module.is_some() || self.nav.is_some();
+        self.script_module().filter(|_| is_walked)
     }
 
     /// Which factions attack each other here, if the level knows.
     pub fn repute(&self) -> Option<&Repute> {
         let own = self.module.as_ref().map(|module| &module.repute);
         own.or(self.factions.as_deref())
+    }
+
+    /// The same after what the scripts `changed`. The rules of combat ask this and not the
+    /// module, because open space and the room of a ship have no module.
+    pub fn standing<'a>(&'a self, changed: &'a Adjustments) -> Option<Standing<'a>> {
+        self.repute().map(|repute| repute.with(changed))
     }
 
     /// This level with the table that says which factions attack each other. Open space
@@ -1034,7 +1046,7 @@ impl Level {
             ObjectKind::Creature => (self.companions.get(template).cloned())
                 .or_else(|| self.scripts()?.creature(template).cloned()),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
-                remains::bag_facts(self.module()?, template).map(Arc::new)
+                remains::bag_facts(self.script_module()?, template).map(Arc::new)
             }
             ObjectKind::Placeable => (self.scripts()?.placeable(template).cloned()).or_else(|| {
                 let terminal = self.arena.as_ref()?.terminal.as_ref()?;
@@ -1042,7 +1054,9 @@ impl Level {
             }),
             ObjectKind::Waypoint => self.scripts()?.waypoint(template).cloned(),
             ObjectKind::Store => self.scripts()?.store(template).cloned(),
-            ObjectKind::Trigger => crate::traps::laid_facts(self.module()?, template).map(Arc::new),
+            ObjectKind::Trigger => {
+                crate::traps::laid_facts(self.script_module()?, template).map(Arc::new)
+            }
             _ => None,
         }
     }
@@ -1054,7 +1068,7 @@ impl Level {
         TemplateSources {
             placed: Arc::downgrade(&self.placed),
             scripts: self.scripts.as_ref().map(Arc::downgrade),
-            module: self.module.as_ref().map(Arc::downgrade),
+            module: self.script_module().map(Arc::downgrade),
             companions: Arc::downgrade(&self.companions),
         }
     }

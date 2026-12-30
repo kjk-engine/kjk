@@ -1,11 +1,12 @@
 //! Runs the probes of vehicles alone, without the game:
 //! `cargo run --release -p vehicle_probes --example vehicles`
 //!
-//! The names of groups behind `--` run only those, such as `-- hover ships`.
+//! The names of groups behind `--` run only those, such as `-- hover ships`. A name that no group
+//! has is an error.
 
 use std::process::ExitCode;
 
-use sim::probe::Checks;
+use sim::probe::{Checks, all_fit};
 
 fn main() -> ExitCode {
     #[allow(clippy::type_complexity)]
@@ -15,6 +16,7 @@ fn main() -> ExitCode {
         ("wheels and legs", vehicle_probes::rolling::probes),
         ("mounts", vehicle_probes::mounts::probes),
         ("run over", vehicle_probes::run_over::probes),
+        ("people and vehicles", vehicle_probes::on_foot::probes),
         ("vehicle orders", vehicle_probes::crew_orders::probes),
         ("dunes", || {
             let games = vfs::discover(|name| std::env::var(name).ok());
@@ -61,6 +63,7 @@ fn main() -> ExitCode {
         ("helm", vehicle_probes::helm::probes),
         ("travel", vehicle_probes::travel::probes),
         ("landing", vehicle_probes::landing::probes),
+        ("duels between ships", vehicle_probes::duels::probes),
         ("decks", vehicle_probes::decks::probes),
         ("ramps", vehicle_probes::ramps::probes),
         ("ports into areas", vehicle_probes::ports::probes),
@@ -69,6 +72,7 @@ fn main() -> ExitCode {
         ("forced docks", vehicle_probes::forced::probes),
         ("escape pods", vehicle_probes::pods::probes),
         ("a raid", vehicle_probes::raid::probes),
+        ("ships that are taken", vehicle_probes::captures::probes),
         ("six travellers", vehicle_probes::travellers::probes),
         ("two universes", vehicle_probes::handoffs::probes),
         ("money between universes", vehicle_probes::purses::probes),
@@ -98,6 +102,12 @@ fn main() -> ExitCode {
         ("generated systems", vehicle_probes::charts::probes),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(why) = all_fit(&wanted, |name| {
+        groups.iter().any(|(group, _)| *group == name)
+    }) {
+        eprintln!("{why}");
+        return ExitCode::FAILURE;
+    }
     let mut passed = true;
     for &(group, checks) in groups {
         if !wanted.is_empty() && !wanted.iter().any(|name| name == group) {

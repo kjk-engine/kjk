@@ -118,6 +118,38 @@ fn camera_goes_through() -> Result<String, String> {
     Ok(format!("{count} points, at most {worst} of 400 change"))
 }
 
+/// The camera is nearer to the opening than the hull stands out. What is beside the camera or behind
+/// it is not seen through the opening, so it is drawn, also at exactly the distance of the camera.
+fn nothing_beside_the_camera() -> Result<String, String> {
+    let mut numbers = Numbers(0x7e57_0001);
+    let opening = Opening {
+        from_world: Affine3A::IDENTITY,
+        half: Vec2::new(0.8, 1.25),
+    };
+    let cut = Cut::new(&[], &[opening]).for_hulls();
+    let mut count = 0;
+    for _ in 0..200 {
+        let part = numbers.place();
+        let eye = Vec3::new(-HULL_M * (0.1 + 0.8 * part.x.abs()), part.y * 0.7, part.z);
+        for back in [0.0, 0.01, 0.1, 2.0] {
+            let aside = numbers.place() * 0.5;
+            for aside in [aside, aside.with_y(0.0), aside.with_z(0.0), Vec3::ZERO] {
+                let at = Vec3::new(eye.x - back, eye.y + aside.y, eye.z + aside.z);
+                count += 1;
+                if !cut.draws(eye, at) {
+                    return Err(format!("{at} is left out, and the camera is at {eye}"));
+                }
+            }
+        }
+        // A point between the camera and the opening is left out.
+        let before = eye.with_x(eye.x / 2.0);
+        if cut.draws(eye, before) {
+            return Err(format!("{before} is drawn, and the camera is at {eye}"));
+        }
+    }
+    Ok(format!("{count} points beside and behind the camera"))
+}
+
 /// A box of which a point is drawn is never left out, and most boxes beside the opening are.
 fn boxes_are_left_out() -> Result<String, String> {
     let mut numbers = Numbers(0x1234_5679);
@@ -366,6 +398,10 @@ pub fn probes() -> Checks {
         ("the camera goes through a doorway", camera_goes_through()),
         ("boxes beside a doorway are left out", boxes_are_left_out()),
         ("people in a doorway are drawn whole", people_are_whole()),
+        (
+            "nothing beside the camera is in the doorway",
+            nothing_beside_the_camera(),
+        ),
         (
             "a doorway outside of the picture is found",
             openings_outside_of_the_picture(),

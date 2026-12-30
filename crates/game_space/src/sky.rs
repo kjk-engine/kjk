@@ -5,9 +5,16 @@
 //! them are at the same distance from the camera ([`AT`]), behind the ships of the cell and in
 //! front of the box of the stars. The camera draws a farther body before a nearer one, because the
 //! material of each place in the order has a bias of its own ([`SkyMaterial::depth_bias`]).
+//!
+//! Two skies can be in one picture when the player looks through a doorway. An area behind the port
+//! of a station has a sky of its own, and the ship at the port has space around it. Everything in
+//! the sky says to which of the two it belongs (`InSky`), and the shader leaves out what is on the
+//! other side of the opening ([`cut_at_doorways`]). A picture without such a doorway has a pipeline
+//! without that test.
 
 use std::collections::BTreeMap;
 
+use bevy::asset::AssetEventSystems;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -18,6 +25,9 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
+use game_render::doorway_view::{Cuts, CutsItself, DoorwaysCut, InSky};
+use game_render::material::NO_CUT;
+use kjk_game::doorway_cut::Cut;
 use kjk_game::hud_api::{DrawnCrafts, PlayViewDrawn, SceneCamera};
 use kjk_game::rolloff::{LightingMode, linear_main_active};
 use kjk_game::scene::game_to_bevy;
@@ -38,9 +48,10 @@ const AT: f32 = 30_000.0;
 /// what it draws. It is more than the largest difference between two places at the distance [`AT`].
 const STEP: f32 = 100_000.0;
 
-/// The kind of the warm-up's pairs for the two pipelines, without and with the rocks of a belt.
+/// The kind of the warm-up's pairs, and those for a body and for the rocks of a belt. The second one
+/// of each is the pipeline at a doorway, so that nothing is missing in the sky when a door opens.
 const WARMUP_KIND: &str = "sky";
-const WARMUP: [&[&str]; 2] = [&["sky 0"], &["sky 1"]];
+const WARMUP: [&[&str]; 2] = [&["sky 0", "sky 2"], &["sky 1", "sky 3"]];
 
 /// The light on far ships in a place without a star.
 const NO_STAR: Star = Star {
@@ -62,6 +73,10 @@ pub struct SkyMaterial {
     #[texture(2, dimension = "cube")]
     #[sampler(3)]
     surface: Option<Handle<Image>>,
+    /// The openings of the doorways that its sky is cut at, or `NO_CUT`. It has the number of the
+    /// main material's binding, because `odyssey_bindings.wesl` declares it for both.
+    #[storage(45, read_only)]
+    doorway: Handle<ShaderBuffer>,
     is_belt: bool,
     bias: f32,
 }
@@ -70,12 +85,14 @@ pub struct SkyMaterial {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SkyKey {
     is_belt: bool,
+    is_cut: bool,
 }
 
 impl From<&SkyMaterial> for SkyKey {
     fn from(material: &SkyMaterial) -> Self {
         Self {
             is_belt: material.is_belt,
+            is_cut: material.doorway != NO_CUT,
         }
     }
 }
@@ -115,12 +132,18 @@ impl Material for SkyMaterial {
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
         ];
+        let mut switch = |name: &str| {
+            descriptor.vertex.shader_defs.push(name.into());
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push(name.into());
+            }
+        };
         if key.bind_group_data.is_belt {
             attributes.push(Mesh::ATTRIBUTE_NORMAL.at_shader_location(2));
-            descriptor.vertex.shader_defs.push("BELT".into());
-            if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.push("BELT".into());
-            }
+            switch("BELT");
+        }
+        if key.bind_group_data.is_cut {
+            switch("DOORWAY");
         }
         descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
         // The camera is inside of the cube.
@@ -180,10 +203,12 @@ struct Drawn {
     mesh: Handle<Mesh>,
     surface: Option<Handle<Image>>,
     is_belt: bool,
+    sky: InSky,
 }
 
 /// Something that is in the sky now.
 struct Wanted {
+    sky: InSky,
     mesh: Handle<Mesh>,
     surface: Option<Handle<Image>>,
     is_belt: bool,
@@ -248,6 +273,7 @@ fn renew(
             list: list.clone(),
             slot: UVec4::new(wanted.slot as u32, 0, 0, 0),
             surface: wanted.surface.clone(),
+            doorway: NO_CUT,
             is_belt: wanted.is_belt,
             bias: wanted.bias,
         };
@@ -260,6 +286,7 @@ fn renew(
                 NoFrustumCulling,
                 NotShadowCaster,
                 NotShadowReceiver,
+                (CutsItself, wanted.sky),
                 game_render::warmup::WarmupMesh(WARMUP[usize::from(wanted.is_belt)]),
             ));
             drawn.push(Drawn {
@@ -268,6 +295,7 @@ fn renew(
                 mesh: wanted.mesh,
                 surface: wanted.surface,
                 is_belt: wanted.is_belt,
+                sky: wanted.sky,
             });
             continue;
         };
@@ -288,7 +316,11 @@ fn renew(
         if had.mesh != wanted.mesh {
             entity.try_insert(Mesh3d(wanted.mesh.clone()));
         }
-        (had.mesh, had.surface, had.is_belt) = (wanted.mesh, wanted.surface, wanted.is_belt);
+        if had.sky != wanted.sky {
+            entity.try_insert(wanted.sky);
+        }
+        (had.mesh, had.surface) = (wanted.mesh, wanted.surface);
+        (had.is_belt, had.sky) = (wanted.is_belt, wanted.sky);
     }
 }
 
@@ -314,6 +346,7 @@ type Lists<'w> = (
 );
 
 /// Draws what is in the sky now.
+#[allow(clippy::type_complexity)]
 fn draw(
     mut sky: ResMut<Sky>,
     (space, far, crafts): (Res<SpaceSky>, Res<FarCrafts>, Res<DrawnCrafts>),
@@ -326,7 +359,7 @@ fn draw(
     mut commands: Commands,
 ) {
     let sky = &mut *sky;
-    let is_empty = space.bodies.is_empty() && far.0.is_empty();
+    let is_empty = space.bodies.is_empty() && space.behind.is_empty() && far.0.is_empty();
     // The camera of the box of the stars (`game_render::sky_box`).
     let eyes = eyes.iter().filter(|(camera, _)| camera.is_active);
     let eye = eyes.min_by_key(|(camera, _)| camera.order);
@@ -351,15 +384,20 @@ fn draw(
         }
         return;
     };
-    let star = space
-        .star
-        .map_or(NO_STAR, |(way, color)| Star { way, color });
+    let star =
+        |star: Option<(Vec3, Vec3)>| star.map_or(NO_STAR, |(way, color)| Star { way, color });
     let mut skies = Skies::new(linear_main_active(lighting.as_deref(), &targets));
 
-    let bodies = without_ships(&space.bodies, &crafts);
+    let own = without_ships(&space.bodies, &crafts).into_iter();
+    let own = own.map(|shown| (InSky::Shown, star(space.star), shown));
+    let behind = space.behind.iter().flat_map(|behind| {
+        let (sky, star) = (InSky::Behind(behind.cell), star(behind.star));
+        behind.bodies.iter().map(move |shown| (sky, star, shown))
+    });
+    let bodies: Vec<_> = own.chain(behind).take(MOST).collect();
     let mut wanted = Vec::new();
     let mut planets: Vec<(InternId, &Ball, f32)> = Vec::new();
-    for (nth, shown) in bodies.iter().enumerate() {
+    for (nth, &(of, star, shown)) in bodies.iter().enumerate() {
         skies.bodies[nth] = SkyBody::of(&shown.look, star);
         let shape = Shape::of(shown);
         let mesh = match (shape, &shown.look) {
@@ -380,6 +418,7 @@ fn draw(
         };
         let way = game_to_bevy() * shown.look.place().0;
         wanted.push(Wanted {
+            sky: of,
             mesh,
             surface,
             is_belt: matches!(shape, Shape::Belt(_)),
@@ -389,7 +428,7 @@ fn draw(
         });
     }
     sky.surfaces.work(&planets, &mut images);
-    let is_seen = |id: &InternId| bodies.iter().any(|shown| shown.id == *id);
+    let is_seen = |id: &InternId| bodies.iter().any(|(.., shown)| shown.id == *id);
     sky.belts.retain(|id, _| is_seen(id));
     renew(
         &mut sky.bodies,
@@ -403,9 +442,10 @@ fn draw(
     let ships = ships.enumerate().map(|(nth, craft)| {
         // The ships fill the list from its end, so that a new one does not move the bodies.
         let slot = MOST - 1 - nth;
-        let (entry, half) = SkyBody::hull(craft, star);
+        let (entry, half) = SkyBody::hull(craft, star(space.star));
         skies.bodies[slot] = entry;
         Wanted {
+            sky: InSky::Ship,
             mesh: sky.square.clone(),
             surface: None,
             is_belt: false,
@@ -431,13 +471,49 @@ fn draw(
     }
 }
 
+/// Binds the openings of the doorways in the picture to everything whose sky ends there. Nothing
+/// changes while the same doorways are seen, since the camera's way changes only what is in the
+/// buffers.
+fn cut_at_doorways(
+    cuts: Res<Cuts>,
+    drawn: Query<(&InSky, &MeshMaterial3d<SkyMaterial>)>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    if cuts.is_empty() && !cuts.is_changed() {
+        return;
+    }
+    for (sky, material) in &drawn {
+        let wanted = cuts.of_sky(*sky).unwrap_or(&NO_CUT);
+        let had = materials.get(&material.0);
+        if had.is_some_and(|had| had.doorway != *wanted)
+            && let Some(mut material) = materials.get_mut(&material.0)
+        {
+            material.doorway = wanted.clone();
+        }
+    }
+}
+
 /// Gives a stand-in of the warm-up its material.
 fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
+    let (is_belt, is_cut) = match words.first() {
+        Some(&"1") => (true, false),
+        Some(&"2") => (false, true),
+        Some(&"3") => (true, true),
+        _ => (false, false),
+    };
+    // The pipeline depends on whether there is a buffer with openings. This one has none.
+    let doorway = if is_cut {
+        let nothing = shader_data::buffer_of(&Cut::default());
+        world.resource_mut::<Assets<ShaderBuffer>>().add(nothing)
+    } else {
+        NO_CUT
+    };
     let material = SkyMaterial {
         list: world.resource::<Sky>().list.clone(),
         slot: UVec4::ZERO,
         surface: None,
-        is_belt: words.first() == Some(&"1"),
+        doorway,
+        is_belt,
         bias: 0.0,
     };
     let material = world.resource_mut::<Assets<SkyMaterial>>().add(material);
@@ -459,9 +535,15 @@ impl Plugin for SkyPlugin {
             .init_resource::<DrawnCrafts>()
             .add_systems(
                 PostUpdate,
-                draw.after(PlayViewDrawn)
-                    .after(kjk_game::space_bodies::ShipsPlaced)
-                    .before(TransformSystems::Propagate),
+                (
+                    draw.after(PlayViewDrawn)
+                        .after(kjk_game::space_bodies::ShipsPlaced)
+                        .before(TransformSystems::Propagate),
+                    cut_at_doorways
+                        .run_if(resource_exists::<Cuts>)
+                        .after(DoorwaysCut)
+                        .before(AssetEventSystems),
+                ),
             );
     }
 }

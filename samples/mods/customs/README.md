@@ -34,8 +34,8 @@ looks for every item whose name begins with `contra_`, so another mod can add mo
 - `records/varn.rec.toml` adds the star system, the planet, the station, the checkpoint and the
   lane with the ambush. `records/patrol.rec.toml` adds the scanner, the ship of the patrol and the
   two groups of ships. `records/goods.rec.toml` adds an item. None of this needs a module.
-- The scanner is a part with a function. `[vehicle.parts.scanner]` in `mod.toml` gives each
-  scanner a turn once a second.
+- The scanner is a part with a function. The game calls the function once a second for each
+  scanner, because `[vehicle.parts.scanner]` in `mod.toml` has `every_ms = 1000`.
 - The function reads the contacts of its ship with `vehicle::contacts`, the star system with
   `space::ship` and the goods of the party with `economy::items`. It sends the ships of the patrol
   with `vehicle::send` and `vehicle::order`, and it asks for the fine with `economy::trade`.
@@ -49,8 +49,9 @@ looks for every item whose name begins with `contra_`, so another mod can add mo
   game of each player gets it.
 - The module in `view_wasm/` reads the ships with `view_vehicle::crafts` and the component `notice`.
   It writes words, colours and places to keys such as `mod:customs:name_1`.
-- The layout `ui/mipc28x6.toml` shows these keys on KOTOR 2's main screen. You can move the display or
-  give it other colours there without building a module.
+- The layout `ui/vehicle_hud.toml` shows these keys while the player sits in a vehicle, together with
+  the game's own lines about the vehicle. You can move the display or give it other colours there
+  without building a module.
 
 The guide is in `docs/modding-sdk/tier3-spec.md`, and `docs/WASM.md`, sections "Vehicles" and "Drawing
 vehicles and star systems", has all functions. Build the modules with `kjk mod build samples/mods/customs`, and add the folder to a

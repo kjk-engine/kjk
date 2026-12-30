@@ -283,7 +283,8 @@ vehicle and the seat together with the action
 seat").
 
 `kjk mod check` warns when a key belongs to a channel of the mod that no seat has.
-It also warns when a seat has a channel of the mod to which no key belongs.
+It also warns when a seat has a channel of the mod to which no key belongs. It looks
+at the seats of vehicles and of mounts.
 
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.
@@ -698,6 +699,8 @@ audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
   refuses any guest that has active client-only mods (`Refusal::ClientMods`),
   the refused guest lists its own client-only mods in the error message, and
   the host does not mount its own `[view_wasm]` mods.
+  A player who is alone in the game always has `allow_client_mods = true`, also
+  on the space stage.
 - `kjk mod check` prints whether each mod is `sim-affecting` or `client-only`
   and validates `[view_wasm]` modules (including `[view_wasm].notices`
   subscriptions), `ui/tokens.json`, and `ui/*.toml`. For TSLPatcher mods that

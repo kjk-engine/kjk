@@ -331,7 +331,9 @@ pub(super) fn shootable_bodies_with_rules<'a>(
 ) -> Vec<collision::Body> {
     use crate::module::ObjectKind;
     use collision::{Body, Contents};
-    let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+    let table = level
+        .script_module()
+        .map_or(&[][..], |module| &module.traps[..]);
     let mut out: Vec<Body> = mines
         .filter(|(_, object, _)| object.kind == ObjectKind::Trigger)
         .filter_map(|(id, object, placed)| {
@@ -619,7 +621,7 @@ pub fn next_kit(
     now_ms: u64,
     book: &rules::RuleBook,
 ) -> Option<crate::traps::LaidKit> {
-    let (library, module) = level.scripts().zip(level.module())?;
+    let (library, module) = level.scripts().zip(level.script_module())?;
     let now = crate::combat::effects::sheet_now_with_rules(*worn, fighter, now_ms, book);
     let in_combat = fighter.in_combat(now_ms);
     let reach = character_reach(library, (worn, &now), in_combat, book);
@@ -636,7 +638,7 @@ pub fn carried_kits(
     level: &Level,
     who: crate::SimId,
 ) -> Vec<crate::traps::LaidKit> {
-    let Some((library, module)) = level.scripts().zip(level.module()) else {
+    let Some((library, module)) = level.scripts().zip(level.script_module()) else {
         return Vec::new();
     };
     let kits = (goods, goods.pack_of(who.0));
