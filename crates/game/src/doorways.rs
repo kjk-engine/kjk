@@ -48,6 +48,11 @@ impl SeenDoorways {
     }
 }
 
+/// This mesh has things of the shown cell and of the cells behind its doorways, such as the marks
+/// and the sparks of a whole fight. The renderer draws it without a cut.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct OnBothSides;
+
 /// This entity and all below it are drawn only where the camera sees them through the doorway
 /// with this number. They are not drawn at all when there is no such doorway any more.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]

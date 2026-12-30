@@ -1305,8 +1305,9 @@ A port of a station can also lead straight into an area of the game. [`STAR-SYST
 "Ports that lead into an area", describes this. Whoever leaves an escape pod or a boarding pod at
 such a port stands in the area, and gets back into the pod from there with the key for seats.
 
-While two ships are docked, people walk through the doorway between their insides. A mod can shut
-this doorway. Its record names one of its components in the field `shut_by` of the port.
+While two ships are docked, people walk through the doorway between their insides. They also see
+the rooms of the other ship through it. A door of two halves is in the opening until those rooms can
+be drawn. A mod can shut the doorway. Its record names one of its components in the field `shut_by` of the port.
 
 ```toml
 schema = 1
@@ -2343,6 +2344,8 @@ run into (`world/craft_around.rs`). It also has the doorways between docked ship
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
 `crates/vehicle_api/src/inside.rs` makes the boxes of the rooms from the record.
 `crates/game/src/ship_rooms.rs` makes the model of the rooms and works out the light of the lamps.
+It also makes the door in front of the rooms of another ship. `crates/game_render/src/doorway_view.rs`
+draws what is behind a dock port, and `crates/game/src/doorway_cut.rs` works out which points are seen there.
 `crates/game/src/exterior_sun.rs` tells the main shader the windows, the walls and the furniture that
 the light of the star meets, and `odyssey_exterior_sun.wesl` works out the light of each point from
 them. The groups `light in rooms` and `sunlight in rooms` of `kjk sim probes` check both.

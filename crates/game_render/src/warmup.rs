@@ -48,6 +48,7 @@
 //! later warm-up and pre-warm draws them, so the next creature made with
 //! them shows at once with its own materials.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use bevy::asset::RenderAssetUsages;
@@ -102,12 +103,13 @@ impl Plugin for WarmupPlugin {
             .init_resource::<PrewarmInstallSeen>()
             .init_resource::<HeldStandIns>()
             .init_resource::<Substitutes>()
+            .init_resource::<DoorwayPairs>()
             .add_systems(
                 PostUpdate,
                 // After the made creatures are spawned (`made::track`), and
                 // before visibility is worked out, so that a creature whose
                 // pipelines are compiled shows in the frame it is spawned.
-                (show_when_compiled, warm_dormant)
+                (show_when_compiled, warm_dormant, warm_doorways)
                     .chain()
                     .after(kjk_game::play_view::Drawn)
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
@@ -287,9 +289,9 @@ fn canonical_surface(surface: Surface) -> Surface {
 
 /// How many flags an `odyssey` pair line has between its surface and its
 /// shape. Each flag is written as 0 or 1. Lines written by older builds,
-/// with 21, 28 or 30 flags, are still read, with the flags they lack off.
-const OLDER_ODYSSEY_FLAGS: [usize; 3] = [21, 28, 30];
-const ODYSSEY_FLAGS: usize = 31;
+/// with 21, 28, 30 or 31 flags, are still read, with the flags they lack off.
+const OLDER_ODYSSEY_FLAGS: [usize; 4] = [21, 28, 30, 31];
+const ODYSSEY_FLAGS: usize = 33;
 
 /// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
 fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
@@ -325,6 +327,8 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
         spec.room,
         spec.unlit,
         spec.windowed,
+        spec.doorway,
+        spec.doorway_own,
     ]
 }
 
@@ -362,6 +366,8 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         room,
         unlit,
         windowed,
+        doorway,
+        doorway_own,
     ] = flags;
     WarmupSpec {
         surface,
@@ -396,6 +402,8 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         room,
         unlit,
         windowed,
+        doorway,
+        doorway_own,
     }
 }
 
@@ -1431,7 +1439,8 @@ fn remember_shown(module: &str, shown: &HashSet<String>, anew: bool) {
     if !SHOWN_PAIRS_FIRST {
         return;
     }
-    let mut shown: Vec<String> = shown.iter().cloned().collect();
+    let shown = shown.iter().filter(|line| !is_cut_at_doorway(line));
+    let mut shown: Vec<String> = shown.cloned().collect();
     let key = shown_key(module);
     if !anew {
         remember(&key, &shown);
@@ -1543,7 +1552,7 @@ fn screens_mesh() -> Mesh {
 /// back), and whether the mesh is drawn skinned. The mesh is skinned when it
 /// has joint data, as Bevy tells it (`mesh_shapes`), whatever skin its
 /// entity has.
-fn shape_line(
+pub(crate) fn shape_line(
     (meshes, shapes): (&Assets<Mesh>, &Shapes),
     mesh: &Handle<Mesh>,
 ) -> Option<(String, bool)> {
@@ -1611,7 +1620,15 @@ fn remember_pairs(module: &str, new: &[String]) {
     remember(&pairs_key(module), new);
 }
 
-/// Adds `new` to the exact pairs remembered under `key` in the store.
+/// Whether the pair `line` is that of a mesh cut at a doorway into another
+/// cell (`doorway_view`).
+fn is_cut_at_doorway(line: &str) -> bool {
+    parse_odyssey_pair(line).is_some_and(|(spec, _)| spec.doorway)
+}
+
+/// Adds `new` to the exact pairs remembered under `key` in the store. The
+/// pairs of a doorway into another cell are not remembered. The loading
+/// screen would compile them on each visit, also when no ship is there.
 fn remember(key: &store::Key, new: &[String]) {
     let Some(store) = store::Store::open() else {
         return;
@@ -1619,7 +1636,7 @@ fn remember(key: &store::Key, new: &[String]) {
     let mut lines = remembered(&store, key);
     let before = lines.len();
     for line in new {
-        if !lines.contains(line) {
+        if !lines.contains(line) && !is_cut_at_doorway(line) {
             lines.push(line.clone());
         }
     }
@@ -2533,7 +2550,7 @@ const FORECASTS_IN_PLAY: bool = !cfg!(target_os = "macos");
 /// What World Streaming's own staging of a hidden cell checks before it
 /// works during play (`cell_streamer::tick_cell_upload_queue`).
 #[derive(SystemParam)]
-struct PlayGates<'w, 's> {
+pub(crate) struct PlayGates<'w, 's> {
     windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     presented: Option<Res<'w, kjk_game::sim_host::PresentedSnapshot>>,
     loading: Option<Res<'w, kjk_game::sim_host::Loading>>,
@@ -2675,6 +2692,92 @@ fn warm_dormant(
             &mut materials,
         )
     });
+}
+
+/// The pairs that the two cells at a doorway draw with, cut at the opening
+/// (`doorway_view`). `doorway_view::ready` writes them.
+#[derive(Resource, Default)]
+pub(crate) struct DoorwayPairs {
+    /// Those for the picture that the player sees now.
+    pub now: BTreeSet<String>,
+    /// Those for the picture once the player went through the doorway.
+    pub later: BTreeSet<String>,
+    /// All pairs in `now` are compiled, or failed to compile.
+    pub are_compiled: bool,
+}
+
+/// Draws the pairs of `DoorwayPairs` whose pipelines are not compiled yet.
+/// The door in front of the other cell stays shut until those in `now` are,
+/// so they are urgent. The others go in the background lane, when the pairs
+/// of a hidden cell may go there too (`warm_dormant`).
+pub(crate) fn warm_doorways(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut materials: WarmMaterials,
+    (warmup, watch, warmed, mut drawing): (
+        Option<Res<Warmup>>,
+        Res<PipelineWatch>,
+        Res<WarmedSet>,
+        ResMut<HeldStandIns>,
+    ),
+    features: kjk_game::scene_camera::SceneCameraFeatures,
+    gates: PlayGates,
+    mut pairs: ResMut<DoorwayPairs>,
+    mut asked: Local<(Option<CameraPipelineKey>, HashSet<String>)>,
+) {
+    if pairs.now.is_empty() && pairs.later.is_empty() {
+        return;
+    }
+    let camera_key = features.pipeline_key();
+    let known = warmed.of(camera_key);
+    let is_missing = |pair: &&String| {
+        known.is_none_or(|known| !known.lines.contains(*pair)) && !drawing.failed.contains(*pair)
+    };
+    let missing = |pairs: &BTreeSet<String>| -> Vec<String> {
+        pairs.iter().filter(is_missing).cloned().collect()
+    };
+    let now = missing(&pairs.now);
+    let are_compiled = now.is_empty();
+    let (missing, background) = if are_compiled {
+        (missing(&pairs.later), true)
+    } else {
+        (now, false)
+    };
+    if pairs.are_compiled != are_compiled {
+        pairs.are_compiled = are_compiled;
+    }
+    let is_warming = warmup.is_some_and(|warmup| warmup.scene);
+    if missing.is_empty() || is_warming || (background && !gates.open()) {
+        return;
+    }
+    drawing.for_camera(&mut commands, &watch, camera_key);
+    if !background {
+        drawing.hurry(&mut commands, |pair| pairs.now.contains(pair));
+    }
+    // A pair that cannot be drawn is asked for once.
+    if asked.0 != Some(camera_key) {
+        *asked = (Some(camera_key), HashSet::new());
+    }
+    let new: Vec<String> = (missing.into_iter())
+        .filter(|pair| asked.1.insert(pair.clone()))
+        .collect();
+    drawing.draw(
+        &mut commands,
+        &new,
+        background,
+        &watch,
+        |commands, pairs| {
+            spawn_pair_stand_ins(
+                commands,
+                pairs,
+                false,
+                &mut meshes,
+                &mut bindposes,
+                &mut materials,
+            )
+        },
+    );
 }
 
 /// Three vertices' values of zero in `format`, for a stand-in's triangle.

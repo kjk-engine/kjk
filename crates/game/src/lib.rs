@@ -83,6 +83,7 @@ pub mod dismemberment;
 pub mod display;
 #[cfg(dlss)]
 mod dlss_pass;
+pub mod doorway_cut;
 pub mod doorways;
 mod dotenv;
 pub mod draw_anim;

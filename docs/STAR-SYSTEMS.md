@@ -451,6 +451,11 @@ The game loads the area when a ship with a player on board is at the port. The w
 the ship begins 60 cm behind the place where people come out, and it is open as long as the ship
 is there. Whoever is in the area when the ship leaves stays there.
 
+A player in the ship sees the area through the open airlock, and a player in the area sees the
+rooms of the ship. The area can be much larger than the station. The game draws only the part of it
+that is seen through the opening of the port, so it is not seen through the windows of the ship. A
+door of two halves is in the opening until the area is loaded.
+
 An escape pod or a boarding pod has no inside, so there is no way to walk back into it. A player
 who stands close to the place where people come out can take a seat of the pod with the key for
 seats. The game shows the name of the pod and the key there, as beside every other vehicle. The

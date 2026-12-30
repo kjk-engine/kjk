@@ -789,9 +789,25 @@ session in the classic form does not run this code.
   fit. The pause doubles each time, up to 64 seconds, and starts over when the
   player was in the cell. Until then the player comes into the cell behind the
   loading screen.
-- What is drawn: only the cell with the player's own character. The level and the
-  creatures behind a doorway are not drawn yet, and the sounds and explosions of
-  other cells are not played.
+- What is drawn: the cell with the player's own character, and the part of another cell
+  that the player sees through a doorway. `game::doorways::SeenDoorways` lists the
+  doorways of each frame. The renderer puts the hidden scene of the other cell where the
+  doorway leads and draws it in the same picture (`game_render::doorway_view`). It
+  leaves out each point that the camera does not see through the opening. The other cell
+  has its own lights, light probes, ambient light and fog. The two cells can be turned
+  against each other by any angle.
+- The camera and the character can be on different sides of a doorway. The renderer then
+  draws what the camera sees through the opening from the other side. The picture stays
+  the same when the shown cell changes.
+- A door is in the opening while the other cell cannot be drawn. That is so while its
+  scene is loading, while its pipelines are being compiled, on a hardware tier with one
+  scene, and while video memory is short. The two halves of the door slide aside when the
+  cell is ready. They also open 10 seconds after the scene came, and surfaces whose
+  pipelines are missing then appear later. A player who comes through a doorway finds it
+  open behind them.
+- The scene of a cell behind a doorway that is at most 30 m away from the character is
+  spawned before the scenes of other cells for which nobody waits. It also takes the place
+  of such a scene (`NetCells::look_into`).
 - The loading screen: when a cell for which the character waits is not ready after
   4 seconds, the player sees the loading screen of its module. The same happens
   when the character is in a cell whose scene is not there.

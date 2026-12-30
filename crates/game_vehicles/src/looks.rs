@@ -31,12 +31,10 @@ use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneCamera, SceneSwap};
 use kjk_game::lights::AreaLight;
-use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact, to_mat4};
 use kjk_game::ship_inside;
 use kjk_game::space_bodies::{Far, FarCraft, FarCrafts, SpaceSky};
-use kjk_game::viewer::Placed;
 use sim::craft::CraftSystems;
 use sim::{DetQuat, InternId, SimId, Snapshot};
 use vehicle_api::{HardpointDef, Inside, PartDef, VehicleDef, model_place, turned};
@@ -191,15 +189,7 @@ fn socket(
 
 /// A model without clips and particles that can be drawn.
 pub fn plain_model(ir: ModelIr) -> Model {
-    Model {
-        placed: Placed::at(ir, [0.0; 3]),
-        rotating: true,
-        clips: BTreeMap::new(),
-        bound: Arc::default(),
-        fx: Arc::new(ModelFx::default()),
-        chunks: Arc::default(),
-        floor: 0.0,
-    }
+    Model::still(ir)
 }
 
 /// The first model of `names` that the game has, or the boxes of `plain`.

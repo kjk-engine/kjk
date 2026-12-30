@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use asset_odyssey::anim::{AnimationIr, sample_orientation, sample_position};
+use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
@@ -41,6 +42,19 @@ pub struct Model {
 }
 
 impl Model {
+    /// A model without clips and particles that can be drawn.
+    pub fn still(ir: ModelIr) -> Model {
+        Model {
+            placed: Placed::at(ir, [0.0; 3]),
+            rotating: true,
+            clips: BTreeMap::new(),
+            bound: Arc::default(),
+            fx: Arc::new(ModelFx::default()),
+            chunks: Arc::default(),
+            floor: 0.0,
+        }
+    }
+
     /// Another copy of it, to spawn again (a bolt's pool).
     pub fn copy(&self) -> Model {
         Model {

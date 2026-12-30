@@ -17,6 +17,11 @@
 //!   when the primary cell changes. Hidden resident cells carry [`DormantCell`]
 //!   and `Visibility::Hidden`. `probe_base` and `room_base` are reserved (`0`)
 //!   for Milestone 4 multi-visible-cell lighting.
+//! - **Hidden cells seen through a doorway:** such a cell stays
+//!   `ResidentHidden` and keeps its [`DormantCell`] marks. `game_render::doorway_view`
+//!   makes its root visible where the doorway leads, and names it with
+//!   [`ActiveScenes::see`]. Its surfaces bind their own lights and probes, so
+//!   the two bases stay `0`.
 //! - **Zero spurious change-detection resets (`B5`, `H8`, `H9`):**
 //!   [`PrimarySceneRev`] is a separate lightweight counter incremented ONLY
 //!   when the primary cell changes (replace/promote/clear/explicit rebuild),
@@ -31,7 +36,7 @@
 //!   `(72 m, 24 m, 72 m)` in Bevy Y-up (`(72_000, 72_000, 24_000)` mm in game
 //!   Z-up), `const`-asserted against every world-aligned grid in the engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -337,6 +342,8 @@ pub struct ActiveScenes {
     pending_removed: Vec<CellRemoved>,
     pending_primary_changed: Vec<PrimaryCellChanged>,
     needs_activate: bool,
+    /// The hidden cells that are seen through a doorway now.
+    seen: BTreeSet<RenderCell>,
 }
 
 impl ActiveScenes {
@@ -379,15 +386,41 @@ impl ActiveScenes {
         entry.is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
     }
 
+    /// Whether `cell` is seen through a doorway of the cell that is shown
+    /// (`doorways`). Its state is still that of a hidden cell.
+    pub fn is_seen(&self, cell: RenderCell) -> bool {
+        self.seen.contains(&cell) && self.is_hidden(cell)
+    }
+
+    /// Whether any cell is seen through a doorway.
+    pub fn sees_any(&self) -> bool {
+        !self.seen.is_empty()
+    }
+
+    /// `seen` are the cells that are seen through a doorway from now on.
+    pub fn see(&mut self, seen: BTreeSet<RenderCell>) {
+        self.seen = seen;
+    }
+
+    /// The hidden cell with entities that has the scene of `sim_cell`.
+    pub fn hidden_of(&self, sim_cell: sim::CellId) -> Option<RenderCell> {
+        let mut hidden =
+            (self.entries.values()).filter(|entry| entry.state == CellRenderState::ResidentHidden);
+        let found = hidden.find(|entry| entry.sim_cell == Some(sim_cell))?;
+        Some(found.cell)
+    }
+
     /// Whether nobody sees `cell`, with or without its entities. Such a cell may
     /// be taken down at any time.
     pub fn is_unseen(&self, cell: RenderCell) -> bool {
-        self.entry(cell).is_some_and(|entry| {
-            matches!(
-                entry.state,
-                CellRenderState::ResidentHidden | CellRenderState::PendingSpawn { hidden: true }
-            )
-        })
+        !self.is_seen(cell)
+            && self.entry(cell).is_some_and(|entry| {
+                matches!(
+                    entry.state,
+                    CellRenderState::ResidentHidden
+                        | CellRenderState::PendingSpawn { hidden: true }
+                )
+            })
     }
 
     /// Whether a scene waits for its entities.
