@@ -20,6 +20,11 @@ use crate::wire::WireError;
 /// is lost. A craft that starts its engines after a place is about 5 m farther by then.
 const MOST_OFF_M: [f32; 2] = [5.0, 10.0];
 const NEAR_M: f32 = 8_000.0;
+/// A craft whose speed changes by more than this many m/s from one snapshot of the host to the next
+/// has hit something. Engines change it by less than 2 m/s in that time.
+const HIT_M_S: f32 = 10.0;
+/// How many ticks before a snapshot the newest place in it can be from, when one place is lost.
+const OLD_PLACE_TICKS: u64 = 48;
 
 /// The epoch of every cell here.
 pub const EPOCH: u16 = 1;
@@ -53,6 +58,28 @@ impl Past {
     /// The states, by rising tick.
     pub fn states(&self) -> impl Iterator<Item = &CellState> {
         self.0.values().map(|(state, _)| state)
+    }
+
+    /// How many metres on each axis the hits of the craft `id` shortly before `tick` have moved it
+    /// away from where it would be without them. A player who has only an older place of the craft
+    /// cannot know of a hit yet.
+    fn knocked_m(&self, id: SimId, tick: u64) -> [f32; 3] {
+        let speeds = (self.0.range(tick.saturating_sub(OLD_PLACE_TICKS)..=tick))
+            .filter_map(|(at, (_, world))| Some((*at, craft_body(world, id)?.vel)));
+        let mut moved = [0.0; 3];
+        let mut before: Option<[f32; 3]> = None;
+        for (at, speed) in speeds {
+            if let Some(before) = before {
+                let change = [0, 1, 2].map(|axis| (speed[axis] - before[axis]).abs());
+                if change.iter().map(|part| part * part).sum::<f32>() > HIT_M_S * HIT_M_S {
+                    // The hit was at some time since the snapshot before this one.
+                    let since_s = (tick - at + 2) as f32 / sim::TICK_HZ as f32;
+                    moved = [0, 1, 2].map(|axis| moved[axis] + change[axis] * since_s);
+                }
+            }
+            before = Some(speed);
+        }
+        moved
     }
 
     /// What is wrong in a snapshot that a client rebuilt. `hidden` are the
@@ -104,9 +131,16 @@ impl Past {
                     way.iter().sum::<f32>() <= NEAR_M * NEAR_M
                 });
                 let most = MOST_OFF_M[usize::from(!is_near)];
+                let is_far = |off: [f32; 3], knocked: [f32; 3]| {
+                    !(off.iter().zip(knocked)).all(|(way, knocked)| *way < most + knocked)
+                };
                 fault(
                     "a craft far from the host's",
-                    is_followed && !off.is_some_and(|off| off.iter().all(|way| *way < most)),
+                    is_followed
+                        && off.is_none_or(|off| {
+                            is_far(off, [0.0; 3])
+                                && is_far(off, self.knocked_m(row.id, made.state.tick))
+                        }),
                 );
                 continue;
             }
@@ -160,8 +194,12 @@ fn keeps_body(made: &CellState, state: &CellState, id: SimId) -> bool {
 }
 
 fn craft_at(snapshot: &Snapshot, id: SimId) -> Option<sim::CraftPos> {
+    Some(craft_body(snapshot, id)?.pos)
+}
+
+fn craft_body(snapshot: &Snapshot, id: SimId) -> Option<&sim::craft::RigidState> {
     let at = (snapshot.crafts).binary_search_by_key(&id, |(id, _)| *id);
-    Some(snapshot.crafts[at.ok()?].1.body.as_ref()?.body.pos)
+    Some(&snapshot.crafts[at.ok()?].1.body.as_ref()?.body)
 }
 
 fn same_name(a: &ComponentSection, b: &ComponentSection) -> bool {
