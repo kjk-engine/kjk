@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `6aceb5f41b12e9b7`.
+Edition `2ba0b8a477abf1c1`.
 
 ## Contents
 
@@ -9843,8 +9843,8 @@ When a player walks into an exit, the party is asked to leave the area. A
 player counts as ready after walking into the exit, using it, standing at it
 or choosing Ready. A player with no character always counts as ready. The
 party leaves when every player is ready. The host can also force the party
-to leave 5 seconds after the request. The party cannot
-leave during combat.
+to leave 5 seconds after the request. Nobody can do that on
+a server without a host. The party cannot leave during combat.
 
 <a id="party-exits-force-after-ms"></a>**Force Exit** = **5 seconds** (`5000 ms`) · `party.exits.force_after_ms`
 
@@ -14360,8 +14360,11 @@ A workshop restores 2.5% of the full strength of the hull and of each part of a 
 
 A player can change the parts of a vehicle that is docked at a station with a workshop, or that
 stands beside a workshop on the ground. There the vehicle has to be slower than
-0.5 m/s. The player pays the price of the new part. The workshop takes the
-old part for ×0.5 of its price. It pays less when the part is damaged.
+0.5 m/s. Only a player in a seat that steers the vehicle or commands it can
+change its parts. The player pays the price of the new part. This price covers the usual parts on
+it, such as the guns of a turret. The workshop takes the old part for ×0.5
+of its price. It pays less when the part is damaged. A part and its usual parts are together worth
+the price of the part, also when they are sold one after the other.
 
 <a id="vehicles-workshop-stands-m-s"></a>**Speed at a Workshop** = **0.5 m/s** · `vehicles.workshop.stands_m_s`
 
@@ -14705,6 +14708,12 @@ A ship that sets out, comes out of a jump, lands or takes off waits until the co
 When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most 30 seconds and arrives then.
 
 <sub>Source: ours. Code: `sim::universe_travel`.</sub>
+
+<a id="space-cells-leave-wait-ms"></a>**Longest Try to Change the Server** = **30 seconds** (`30000 ms`) · `space.cells.leave_wait_ms`
+
+A ship cannot change the server while somebody on board fights, trades, talks or plays pazaak. It cannot change it either when the other server has no room. It tries for 30 seconds. Then it comes out of its jump, and a ship that was about to land or to take off turns around.
+
+<sub>Source: ours. Code: `sim::universe_travel::Universe::gives_up`.</sub>
 
 <a id="space-cells-area-wait-ms"></a>**Longest Wait for an Area** = **30 seconds** (`30000 ms`) · `space.cells.area_wait_ms`
 

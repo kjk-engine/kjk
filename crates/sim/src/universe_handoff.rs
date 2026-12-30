@@ -698,7 +698,7 @@ impl Universe {
         for (cell, everybody) in &stored[..over] {
             self.drop_cell(*cell);
             self.change_campaign(|campaign| {
-                Belongings::take(campaign, everybody, &BTreeSet::new());
+                Belongings::take(campaign, everybody, &BTreeSet::new(), &BTreeMap::new());
             });
         }
         Ok(())
