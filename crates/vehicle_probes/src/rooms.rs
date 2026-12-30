@@ -34,6 +34,7 @@ use crate::crew::{Crew, Doing, Goal, PILOT, StandUp, WALKER, Walk, craft_in, lin
 use crate::docks::{FLOOR_M, STATION, level_of};
 use crate::guns::put_as;
 use crate::helm::FRIGATE;
+use crate::news::Heard;
 use crate::squadron::board;
 use crate::turrets::FREIGHTER;
 use crate::{
@@ -190,6 +191,14 @@ fn sit_down(crew: &mut Crew) -> Result<f64, String> {
     })
 }
 
+/// What the mods heard about the seats, in the order of the alphabet.
+fn seats_told(crew: &mut Crew) -> Vec<String> {
+    let heard = Heard(std::mem::take(&mut crew.rig.mod_events));
+    let mut told = heard.list(&["vehicle."], &["vehicle", "seat", "reason"]);
+    told.sort();
+    told
+}
+
 /// The game is saved while two players are in `room`. It goes on in the same way after it was
 /// loaded, and one of the two walks about in it.
 fn saves(crew: &mut Crew, room: CellId) -> Result<(), String> {
@@ -274,6 +283,7 @@ fn plays() -> Result<String, String> {
     for guest in &mut crew.rig.guests {
         guest.client.cells.errors.remove("no baseline");
     }
+    crew.rig.change(|universe| universe.keep_mod_events(true));
     let up_s = stand_up(&mut crew, room)?;
     let place = |crew: &Crew| crew.own(WALKER).map(|own| own.at);
     walks(&mut crew, "the way to the rear", &TO_THE_REAR)?;
@@ -312,6 +322,18 @@ fn plays() -> Result<String, String> {
     );
     walks(&mut crew, "the way to the seats", &TO_THE_SEATS)?;
     let down_s = sit_down(&mut crew)?;
+    let told = seats_told(&mut crew);
+    let wanted = [
+        "vehicle.entered courier copilot",
+        "vehicle.entered courier pilot",
+        "vehicle.left courier copilot",
+        "vehicle.left courier pilot",
+        "vehicle.pilot_left courier left",
+    ];
+    expect(
+        &format!("the mods hear who gets up and who sits down: {told:?}"),
+        told == wanted,
+    );
 
     // The room is not in use now, but its players are still aboard.
     crew.rig.run(3.0);

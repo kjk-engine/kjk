@@ -28,9 +28,9 @@ use sim::combat::missiles::Missile;
 use sim::combat::sheet::{Sheet, Weapon};
 use sim::interest::AddedInterest;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, PortalSpec, Seat,
-    SimId, SimWorld, Snapshot, TickInput, Universe, UniverseHead, UniverseLoadPolicy,
-    UniverseRecording, WorldConfig,
+    Announcement, CellFrame, CellId, CellKind, Command, DeferredModEvent, FrameMotion, Level,
+    PortalSpec, Seat, SimId, SimWorld, Snapshot, TickInput, Universe, UniverseHead,
+    UniverseLoadPolicy, UniverseRecording, WorldConfig,
 };
 
 use super::compared::{Compared, World};
@@ -609,6 +609,9 @@ pub struct Rig {
     pub jobs: Vec<(usize, f64)>,
     pub host_events: Vec<HostEvent>,
     pub server_events: Vec<ServerEvent>,
+    /// What the mods were told in the finished ticks. It stays empty until the universe keeps
+    /// its events (`Universe::keep_mod_events`).
+    pub mod_events: Vec<DeferredModEvent>,
     /// How often a player's character went to another cell.
     pub crossings: u32,
     /// What did not happen in time.
@@ -676,6 +679,7 @@ impl Rig {
             jobs: Vec::new(),
             host_events: Vec::new(),
             server_events: Vec::new(),
+            mod_events: Vec::new(),
             crossings: 0,
             missed: Vec::new(),
         }
@@ -924,6 +928,7 @@ impl Rig {
                 serve_us: std::mem::take(&mut self.serve_us),
             });
             self.frames.extend(tick.frames);
+            self.mod_events.extend(tick.events);
             for (cell, snapshot) in &stepped.step.snapshots {
                 let world = self.past.entry(*cell).or_default();
                 world.newest = Some(snapshot.clone());

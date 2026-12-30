@@ -197,7 +197,7 @@ impl Universe {
                     continue;
                 };
                 if let Some(cell) = self.cell_mut(home) {
-                    craft_seats::let_out(&mut cell.sim_mut().world, one.id);
+                    craft_seats::rise(&mut cell.sim_mut().world, one.id);
                 }
                 went.extend(self.carry_over(one.id, (home, inside), place));
             }

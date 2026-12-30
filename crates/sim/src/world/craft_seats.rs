@@ -1575,6 +1575,31 @@ pub(crate) fn let_out(world: &mut World, who: SimId) {
     }
 }
 
+/// As [`let_out`], when the universe does it between two steps of the cells. The mods and the
+/// scripts hear of it, which they otherwise do only for what a step changes.
+pub(crate) fn rise(world: &mut World, who: SimId) {
+    let person = people(world).into_iter().find(|person| person.id == who);
+    if let Some(on) = person.and_then(|person| person.on) {
+        super::craft_news::after_change(world, on.parent, |world| let_out(world, who));
+    }
+}
+
+/// As [`sit`], when the universe does it between two steps of the cells. The mods and the scripts
+/// hear of it.
+pub(crate) fn sit_between_steps(
+    world: &mut World,
+    who: SimId,
+    (craft, nth): (SimId, u8),
+    changes: bool,
+) {
+    super::craft_news::after_change(world, craft, |world| {
+        if changes {
+            let_out(world, who);
+        }
+        sit(world, who, (craft, nth), changes);
+    });
+}
+
 /// Takes everybody out of the seats of `craft`. They stay at the places of their seats.
 pub(crate) fn empty(world: &mut World, craft: SimId) {
     let is_on = |person: &Person| person.on.is_some_and(|on| on.parent == craft);
