@@ -588,6 +588,11 @@ Some functions give maps, for example `table_scan`, `query_inventory`, `read_sto
 has 13 fields, so a ship with 20 contacts costs 260 operations. Each number that `list_crafts` gives
 counts as one operation too.
 
+The lines outside of the functions run once, when the game loads the script. They can do 50,000
+operations. All values that they leave for the functions can have 4,194,304 bytes together. Each
+value counts as 16 bytes, and a text or a `binary` value also counts its own bytes. The game does
+not load a script that needs more, and the message names the limit.
+
 One operation counts as 10 units of fuel in `mods costs`. A text has at most 1,024 bytes, an array
 at most 512 entries and a map at most 256.
 

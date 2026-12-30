@@ -772,6 +772,39 @@ fn on_event(ctx) {
     ))
 }
 
+/// What a script makes at its top, outside of its functions, stays in memory for as long as the
+/// game runs. So the work and the bytes there have limits.
+fn top(scratch: &Scratch) -> Result<(bool, String), String> {
+    let manifest = "[scripts]\nentry = \"main.rhai\"\n";
+    let blocks = |count: usize| {
+        format!(
+            "let blocks = [];\nfor n in 0..{count} {{ blocks.push(binary(4096)); }}\nfn on_event(ctx) {{ kv_set(\"said\", blocks.len()); }}\n"
+        )
+    };
+    let copies = |count: usize| {
+        let copies: String = (0..count).map(|n| format!("let c{n} = all;\n")).collect();
+        format!(
+            "let all = [];\nfor n in 0..512 {{ all.push(n); }}\n{copies}fn on_event(ctx) {{ kv_set(\"said\", c1.len()); }}\n"
+        )
+    };
+    let mut said = Vec::new();
+    for (name, script) in [("blocks", blocks(100)), ("copies", copies(400))] {
+        let mut run = Run::new(&[scratch.script(name, manifest, &script)?])?;
+        run.tell(0, "test.any", b"", [None, None]);
+        said.push(run.int(name, "said"));
+    }
+    let work = refusal(&[scratch.script("many-blocks", manifest, &blocks(200))?])?;
+    let bytes = refusal(&[scratch.script("many-copies", manifest, &copies(600))?])?;
+    Ok((
+        said == [100, 512]
+            && work.contains("50000 operations outside of its functions")
+            && bytes.contains("more than 4194304 bytes together"),
+        format!(
+            "100 values of 4,096 bytes and 400 copies of a list stay, and the scripts read {said:?}. 200 such values: {work} | 600 copies: {bytes}"
+        ),
+    ))
+}
+
 fn services(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let mut run = Run::new(&relays(scratch, &modules.relay, 5)?)?;
     let mut ask = |topic: &str, list: &str| {
@@ -1059,6 +1092,7 @@ pub fn probes(modules: &Modules) -> Checks {
     run("an event that many mods hear", &half_heard);
     run("a native host reads every event", &native);
     run("constants of a script", &constants);
+    run("limits at the top of a script", &top);
     run("the functions of a module", &|scratch| {
         functions(scratch, modules)
     });
