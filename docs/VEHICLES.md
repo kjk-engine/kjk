@@ -64,6 +64,9 @@ sits in a vehicle, all of these belong to the vehicle, and the screen of the cla
 hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
 mode picks the next target with E. When the screen offers to enter a vehicle or to repair
 one, E does that instead.
+On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
+key Z does this ("Pause" in the options), also after the game has paused by itself because an
+enemy came into sight.
 
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
