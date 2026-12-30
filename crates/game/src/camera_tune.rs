@@ -772,7 +772,7 @@ pub struct Orbit {
     pub(crate) turned: Vec2,
     /// Seconds left in which a swing or a shot keeps the character facing
     /// where the camera looks while it may stand (`ATTACK_FACING`).
-    attacking: f32,
+    pub(crate) attacking: f32,
 }
 
 /// How long after an attack button is let go the character keeps facing

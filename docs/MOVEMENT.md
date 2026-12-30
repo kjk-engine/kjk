@@ -263,7 +263,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
 - Each camera's page has a "First/Third Person" box with arrows
   (`camera.enter`, `camera.melee.enter`, `camera.gun.enter`): the view the
   camera starts in as it comes into use. Keep Current View (`keep`, the
-  default) stays in the view of the moment, as v0.25.0 did. Remember
+  default) stays in the view of the moment, as v0.25.0 did, and the game
+  starts in it again (`play_view::keep_view`). Remember
   starts in the view that camera was last in, kept for each camera apart
   (`camera.view`, `camera.melee.view`, `camera.gun.view`); First Person
   and Third Person always start there. The view key and the zoom still

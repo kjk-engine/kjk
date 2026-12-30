@@ -5706,7 +5706,7 @@ pub(super) fn camera_options() -> Vec<Check> {
         crate::strings::CAMERA_SWAY_OFF,
     ]
     .map(|words| Some(words.to_string()));
-    // Camera Glide steps from Steady to On, to Off and back to Steady.
+    // Camera Glide steps from Steady to Quick, to Off and back to Steady.
     let glides: Vec<_> = ["steady", "true", "false"]
         .into_iter()
         .map(|glide| {
@@ -5755,7 +5755,7 @@ pub(super) fn camera_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("Camera Glide steps Steady, On, Off: {glides:?}"),
+                &format!("Camera Glide steps Steady, Quick, Off: {glides:?}"),
                 glides == stepped,
             )
         })

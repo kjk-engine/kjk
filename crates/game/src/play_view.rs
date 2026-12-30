@@ -2272,7 +2272,9 @@ impl View {
         // framing follows that weapon alone, so a weapon whose camera is the
         // default one leaves the glide back as it was. The steady glide above
         // still runs for the crosshair (`Hands`) and the character's facing.
-        let tucked = readied.is_none() && armed;
+        // A grenade readied with the weapons already away is none of these:
+        // a glide back under way goes on under it.
+        let tucked = readied.is_none() && armed && !holstered_grenade;
         let own_camera = readied.map(|id| self.cast.gun_readied(id)).filter(|&gun| {
             if gun {
                 self.tune.gun.is_some()
@@ -2528,8 +2530,21 @@ impl View {
             glide_on: self.camera.glide_on,
             ..ThirdPerson::default()
         };
-        // A glide between the views was of the last place too.
+        // A glide between the views was of the last place too: it ends in the
+        // view it was headed for. The new place's camera comes into use anew
+        // (`view_keys`), cutting to the view it starts in.
+        if matches!(self.camera_mode, CameraMode::Third | CameraMode::First) {
+            self.camera_mode = if heads_first(self) {
+                CameraMode::First
+            } else {
+                CameraMode::Third
+            };
+        }
         self.view_glide = None;
+        self.entered = None;
+        self.kind = crate::camera_tune::Kind::Default;
+        self.grenade = false;
+        self.casting = false;
         self.last_shot = None;
         self.first.restart();
         self.me = None;
@@ -2716,6 +2731,24 @@ pub(crate) fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Op
     }
 }
 
+/// Keeps that the player looks through the own eyes, or not (`first`), in
+/// camera `kind` (`Settings::keep_view`). While the default camera keeps the
+/// current view (`camera_tune::Enter::Keep`), the view now is its too, in
+/// whichever camera it changed: the game starts in it
+/// (`Settings::first_person`), as it was when the player left.
+pub(crate) fn keep_view(
+    settings: &mut crate::settings::Settings,
+    tune: &crate::camera_tune::CameraTune,
+    kind: crate::camera_tune::Kind,
+    first: bool,
+) {
+    use crate::camera_tune::{Enter, Kind};
+    settings.keep_view(kind, first);
+    if tune.enters(Kind::Default) == Enter::Keep {
+        settings.keep_view(Kind::Default, first);
+    }
+}
+
 /// The camera's orbit taken, and its options while the player's options
 /// stand (`View::tuned`, `camera_tune`); the zoom asked for moves the
 /// camera's range, past its nearest into the own eyes and back out of
@@ -2772,7 +2805,11 @@ fn view_keys(
         view.lock_yaw = lock.as_deref().and_then(|lock| lock.camera_yaw);
         view.recentring = lock.as_deref().is_some_and(|lock| lock.recentring);
         view.lock_point = lock.as_deref().and_then(|lock| lock.point);
-        view.loose = orbit.may_stand;
+        // An attack, a block or an aim turns the character to face where the
+        // camera looks for as long as it lasts (`camera_tune::Orbit::attacking`):
+        // the camera is behind it then, and its crosshair line, the aim
+        // assist and the slower turn while aiming are the player's own.
+        view.loose = orbit.may_stand && orbit.attacking <= 0.0;
         // A turn just handed to the character: the camera holds its heading
         // until the view it follows has turned there. The mouse's turns
         // meanwhile, of the character or the camera around it, turn the
@@ -2810,6 +2847,7 @@ fn view_keys(
         && matches!(view.camera_mode, CameraMode::Third | CameraMode::First)
         && view.tuned
         && !kotor_rig
+        && view.me.is_some()
         && view.watched == view.me
         && let Some(settings) = settings.as_mut()
     {
@@ -2824,6 +2862,7 @@ fn view_keys(
             .first_person(settings.kept_view(kind), heading);
         // The camera glides to the view it starts in, or cuts (`turn_view`);
         // the first camera of all cuts.
+        keep_view(settings, &view.tune, kind, first);
         if first != heading && view.entered.is_some() {
             first = turn_view(&mut view, first);
         }
@@ -2883,6 +2922,19 @@ fn view_keys(
             first = turn_view(&mut view, !was_first);
         }
     }
+    // A glide into the own eyes that starts this frame takes the character's
+    // standing at once, as `gliding_in` does from the next frame on. With a
+    // wall holding the camera at the head, the glide is over by then, and
+    // the turn around the character would be dropped before the character
+    // took it (`camera_tune::steer`): the camera would swing round to where
+    // the character faces.
+    if !gliding_in
+        && (view.view_glide).is_some_and(|glide| glide.toward == Toward::Eyes)
+        && let Some(orbit) = orbit.as_deref_mut()
+    {
+        orbit.may_stand = false;
+        view.loose = false;
+    }
     // Kept at once (the view runs after the screens' settings are taken),
     // the camera and the screens' copy brought up to date.
     if let (Some(share), Some(settings)) = (ranged, settings.as_mut()) {
@@ -2915,7 +2967,7 @@ fn view_keys(
             }
         }
         if let Some(settings) = settings.as_mut() {
-            settings.keep_view(kind, first);
+            keep_view(settings, &view.tune, kind, first);
         }
     }
     if let Some(rig) = host_rig.as_deref_mut() {

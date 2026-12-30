@@ -1706,6 +1706,9 @@ fn next_feat_style() -> Result<String, String> {
 ///   starts in the view the camera was last in, else the view now.
 /// - Each camera keeps its own last view: keeping the melee camera's
 ///   leaves the default camera's and the guns' as they were.
+/// - The view changed in a weapon's camera is the one the game starts in
+///   (`play_view::keep_view`), while the default camera keeps the current
+///   view; on Remember, the default camera's own stays.
 fn camera_modes() -> Result<String, String> {
     use crate::camera_tune::{Enter, Kind};
     let kinds = [Kind::Default, Kind::Melee, Kind::Guns];
@@ -1754,6 +1757,16 @@ fn camera_modes() -> Result<String, String> {
     kept.keep_view(Kind::Melee, true);
     let after = kinds.map(|kind| kept.kept_view(kind));
 
+    let started = ["", "remember"].map(|enter| {
+        let mut settings = Settings::defaults();
+        settings.apply("camera.enter", enter);
+        [true, false].map(|first| {
+            let tune = settings.camera();
+            crate::play_view::keep_view(&mut settings, &tune, Kind::Melee, first);
+            (settings.first_person(), settings.kept_view(Kind::Melee))
+        })
+    });
+
     check(
         at_rest == ([true; 3], [Enter::Keep; 3], false)
             && free
@@ -1765,11 +1778,19 @@ fn camera_modes() -> Result<String, String> {
             && shared == (true, true)
             && enters == [Enter::Remember, Enter::Third, Enter::First]
             && starts == [true, false, true, true, false, true]
-            && after == [before[0], Some(true), before[2]],
+            && after == [before[0], Some(true), before[2]]
+            && started
+                == [
+                    [(true, Some(true)), (false, Some(false))],
+                    [(false, Some(true)), (false, Some(false))],
+                ],
         format!(
             "defaults {at_rest:?}; (free, locked, grenade) with melee off {free:?}; \
              melee free and guns facing with Use Default on and the default off {shared:?}; \
-             enters {enters:?}; starts {starts:?}; kept views {before:?} then {after:?}"
+             enters {enters:?}; starts {starts:?}; kept views {before:?} then {after:?}; \
+             (the game starts in first person, the melee camera's view) after a switch to \
+             first and to third person with a melee weapon, by the default camera's Keep \
+             Current View and Remember: {started:?}"
         ),
     )
 }
