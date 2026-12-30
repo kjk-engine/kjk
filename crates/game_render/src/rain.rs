@@ -641,7 +641,10 @@ pub fn wanted(scene: &LoadedScene) -> bool {
 /// Uploads the loaded area's rain map and hands it to `RainExposure`.
 pub(crate) fn update_rain_map(
     primary: kjk_game::scene::PrimaryScene,
-    origin: Option<Res<kjk_game::scene::RenderOrigin>>,
+    (origin, frames): (
+        Option<Res<kjk_game::scene::RenderOrigin>>,
+        Option<Res<kjk_game::scene::ActiveFrameResolver>>,
+    ),
     mut exposure: ResMut<RainExposure>,
     (mut intensity, mut area): (ResMut<RainIntensity>, ResMut<RainArea>),
     mut map_params: ResMut<MapParams>,
@@ -655,15 +658,12 @@ pub(crate) fn update_rain_map(
     let map = look.and_then(|_| primary.get()?.builds.shared::<RainMap>());
     let default_origin = kjk_game::scene::RenderOrigin::default();
     let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let default_frames = kjk_game::scene::ActiveFrameResolver::default();
+    let frames_ref = frames.as_deref().unwrap_or(&default_frames);
     let root_xf = primary
         .entry()
         .and_then(|entry| {
-            kjk_game::scene::cell_root_xform(
-                entry.frame,
-                entry.origin_mm,
-                origin_ref,
-                &kjk_game::scene::FlatFrames,
-            )
+            kjk_game::scene::cell_root_xform(entry.frame, entry.origin_mm, origin_ref, frames_ref)
         })
         .unwrap_or(kjk_game::scene::CellRootXform::IDENTITY);
     debug_assert_eq!(

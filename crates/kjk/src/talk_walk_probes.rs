@@ -6,10 +6,10 @@
 //! deep inside a long counter. The walk straight at her ends against the
 //! counter's far end, more than a conversation's reach from her.
 
+use ::sim_probes::uses::{Choosing, walk_and_choose_from};
 use sim::module::ObjectKind;
 use sim::probe::Checks;
 use sim::target::Choice;
-use sim::uses::{Choosing, walk_and_choose_from};
 
 /// A module of `game` as a plan reads it; `None` where this machine lacks
 /// the install.

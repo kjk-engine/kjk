@@ -276,7 +276,7 @@ impl Stage {
         if std::env::var_os("KJK_DEBUG_SCRIPTS").is_some() {
             let report = world.script_report();
             eprintln!("DEBUG runs {:?} faults {:?}", report.runs, report.faults);
-            for line in report.trace.iter().take(120) {
+            for line in report.first_lines(120) {
                 eprintln!("DEBUG {line}");
             }
         }

@@ -6,7 +6,9 @@
 //! none, which must all be exact; frame sizes by baseline distance; a
 //! host's and a client's rings over a lossy link; the codec's time per
 //! frame. Then seeded corruptions of valid frames through the decoder,
-//! which must never panic. Writes `facts.json`.
+//! which must never panic. It also prints a digest of 200 snapshot payloads
+//! (`net::session::digest::golden`), to compare two builds with. Writes
+//! `facts.json`.
 
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -60,6 +62,13 @@ pub fn codec(discovery: &vfs::Discovery) -> ExitCode {
         print(probe);
     }
     failed += synthetic.failed();
+    let golden = net::session::digest::golden();
+    outln!(
+        "golden payloads: {} ({} B), digest {}",
+        golden.payloads,
+        golden.bytes,
+        golden.digest
+    );
 
     let started = Instant::now();
     let mut runs: Vec<Recorded> = SEATS
@@ -133,6 +142,9 @@ pub fn codec(discovery: &vfs::Discovery) -> ExitCode {
     crate::run_files::write_facts(serde_json::json!({
         "verb": "net codec",
         "back": BACK,
+        "golden": {
+            "payloads": golden.payloads, "bytes": golden.bytes, "digest": golden.digest,
+        },
         "synthetic": synthetic.0.iter().map(|probe| serde_json::json!({
             "name": probe.name, "found": probe.found, "pass": probe.pass,
         })).collect::<Vec<_>>(),

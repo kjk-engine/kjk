@@ -31,23 +31,23 @@ fn unconditional_to(link: &Link, index: usize) -> bool {
 
 /// K1's Sandral and Matale quarrel on Dantooine (`dan14_cutscene`): its
 /// nodes and lines, and its fix.
-pub(crate) mod dan14 {
+pub mod dan14 {
     use super::unconditional_to;
     use fmt_odyssey::dlg::Dlg;
 
-    pub(crate) const ENTRY_SUCCESS: usize = 83;
-    pub(crate) const ENTRY_FAILURE: usize = 81;
-    pub(crate) const ENTRY_RAHASIA: usize = 84;
-    pub(crate) const REPLY_PERSUADE: usize = 99;
-    pub(crate) const REPLY_SILENT: usize = 102;
+    pub const ENTRY_SUCCESS: usize = 83;
+    pub const ENTRY_FAILURE: usize = 81;
+    pub const ENTRY_RAHASIA: usize = 84;
+    pub const REPLY_PERSUADE: usize = 99;
+    pub const REPLY_SILENT: usize = 102;
     /// The talk-table lines of the three entries and of the persuade reply.
-    pub(crate) const ENTRY_STRREFS: [(usize, u32); 3] = [
+    pub const ENTRY_STRREFS: [(usize, u32); 3] = [
         (ENTRY_SUCCESS, 8870),
         (ENTRY_FAILURE, 8868),
         (ENTRY_RAHASIA, 8871),
     ];
-    pub(crate) const PERSUADE_STRREF: u32 = 8984;
-    pub(crate) const ROLL: &str = "k_con_perseasy";
+    pub const PERSUADE_STRREF: u32 = 8984;
+    pub const ROLL: &str = "k_con_perseasy";
 
     /// K1's Sandral and Matale quarrel (`danm14ad`). The roll moves from the
     /// silent reply's link to Rahasia's entry onto the persuade reply's link to
@@ -89,23 +89,23 @@ pub(crate) mod dan14 {
 
 /// TSL's Handmaiden at the door of the Telos academy (`handmaiden`): the
 /// nodes of her demand that the party lay down its weapons, and its fix.
-pub(crate) mod handmaiden {
+pub mod handmaiden {
     use super::unconditional_to;
     use fmt_odyssey::dlg::Dlg;
 
     /// The entry that runs the imprisonment's second step: Atton and Kreia
     /// are put in cells, and the global `262TEL_Atton_Talk` is set to 1.
-    pub(crate) const ENTRY_IMPRISON: usize = 314;
+    pub const ENTRY_IMPRISON: usize = 314;
     /// "All right - we mean no harm.", which leads nowhere.
-    pub(crate) const REPLY_NO_HARM: usize = 464;
+    pub const REPLY_NO_HARM: usize = 464;
     /// "Very well. I did not come here to do battle.", which leads to the
     /// imprisonment.
-    pub(crate) const REPLY_VERY_WELL: usize = 467;
-    pub(crate) const NO_HARM_STRREF: u32 = 132352;
-    pub(crate) const VERY_WELL_STRREF: u32 = 49314;
+    pub const REPLY_VERY_WELL: usize = 467;
+    pub const NO_HARM_STRREF: u32 = 132352;
+    pub const VERY_WELL_STRREF: u32 = 49314;
     /// The script that runs the imprisonment, one step for each value of
     /// its first parameter.
-    pub(crate) const IMPRISON: &str = "a_262imprison";
+    pub const IMPRISON: &str = "a_262imprison";
 
     /// The reply "All right - we mean no harm." runs `a_262imprison` with
     /// no step and links to no entry, so the conversation ends with the

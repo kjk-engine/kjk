@@ -16,11 +16,11 @@ use crate::motion::Jam;
 /// Who walks through whom this step: each pair as (the body that ran into
 /// the other, the other), by their bodies' entities. A pair goes both
 /// ways: neither body meets the other.
-pub(super) struct Jams(Vec<(u32, u32)>);
+pub struct Jams(Vec<(u32, u32)>);
 
 impl Jams {
     /// The pairs the bodies' jams hold, each body by its entity.
-    pub(super) fn of<'a>(jams: impl Iterator<Item = (u32, &'a Jam)>) -> Jams {
+    pub fn of<'a>(jams: impl Iterator<Item = (u32, &'a Jam)>) -> Jams {
         Jams(
             jams.flat_map(|(own, jam)| {
                 jam.passing
@@ -33,7 +33,7 @@ impl Jams {
     }
 
     /// Whether `a` and `b` walk through each other.
-    pub(super) fn passes(&self, a: u32, b: u32) -> bool {
+    pub fn passes(&self, a: u32, b: u32) -> bool {
         self.0.iter().any(|pair| *pair == (a, b) || *pair == (b, a))
     }
 
@@ -84,7 +84,7 @@ impl Jams {
     /// moved freely). Running into the same character for `stuck_ms`
     /// without a break, it walks through that one from the next move on.
     #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-    pub(super) fn ran_into(&mut self, own: u32, jam: &mut Jam, by: Option<u32>, msec: u32) {
+    pub fn ran_into(&mut self, own: u32, jam: &mut Jam, by: Option<u32>, msec: u32) {
         self.ran_into_with_rules(own, jam, by, msec, &rules::DEFAULTS);
     }
 
@@ -138,7 +138,7 @@ fn parted(a: &Body, b: &Body, parted_m: f32) -> bool {
 /// (`trying`) by only `moved` (units) across, slower than `crawl_mps`. The
 /// one it ran into last (`last`) before any other.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-pub(super) fn blocked_by(
+pub fn blocked_by(
     trying: bool,
     moved: f32,
     msec: u32,

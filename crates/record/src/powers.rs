@@ -102,11 +102,10 @@ pub fn mod_power_shapes(mod_root: &Path, by: &str) -> Result<Vec<PowerShape>, St
 
 /// Every power shape the mod `by` declares, read from its opened `source`.
 pub fn mod_power_shapes_in(source: &ModSource, by: &str) -> Result<Vec<PowerShape>, String> {
-    let mut shapes = Vec::new();
-    for (rel, text) in source.texts("powers", ".toml", false)? {
-        shapes.extend(parse_power_toml(&text, &format!("{by}/{rel}"), by)?);
-    }
-    Ok(shapes)
+    let files = source.parsed("powers", ".toml", false, |rel, text| {
+        parse_power_toml(text, &format!("{by}/{rel}"), by)
+    })?;
+    Ok(files.concat())
 }
 
 /// Deterministic BLAKE3 digest of all declared `powers/*.toml` power shapes.

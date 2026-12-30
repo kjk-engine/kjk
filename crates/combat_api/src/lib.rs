@@ -17,5 +17,5 @@ pub use mode::{
 pub use registry::{CombatModeRegistry, CombatModeRegistryBuilder, RegisteredMode};
 pub use sim_core::ComponentRow;
 pub use sim_core::hooks::{
-    ComponentLifetime, ComponentSize, ComponentSync, HookKey, SimSettingValue,
+    ComponentLifetime, ComponentPlaces, ComponentSize, ComponentSync, HookKey, SimSettingValue,
 };

@@ -22,7 +22,7 @@ use fmt_odyssey::ResType;
 use studio_core::editor::{ADDABLE, EDITABLE};
 use studio_core::{
     BoxRole, Change, CollisionBox, Edit, Editor, Fixture, GitEntry as Entry, Kind, Light,
-    LightKind, Prop, Target, agent_link,
+    LightKind, Prop, Target, agent_link, mod_files,
 };
 use vfs::Game;
 use vfs::resolver::{Layer, Location, Rank, Resolver};
@@ -55,6 +55,8 @@ pub(crate) const TURN_DEG: f32 = 15.0;
 pub(crate) const MARKER_RISE: f32 = 0.35;
 /// The size a new collision box starts at, metres: a ledge.
 const NEW_BOX: [f32; 3] = [2.0, 1.0, 0.3];
+/// How far the camera stands from the first thing of a mod, metres.
+const FIRST_VIEW_M: f32 = 3.0;
 /// How far ahead of the camera something is placed when nothing is under
 /// the screen's centre, metres.
 const PLACE_AHEAD_M: f32 = 4.0;
@@ -118,6 +120,8 @@ pub struct EditSetup {
     /// `KJK_LIGHT_DATA` names, else the kjk checkout this program was built in.
     /// `None` when neither is found.
     pub light_data: Option<PathBuf>,
+    /// What the game was opened without, when kjk could not load all of it.
+    pub left_out: Option<LeftOut>,
     /// The bakes of the fitted lights found for this area (`kjk
     /// detail-bake`): each folder of baked lightmaps, for the Baked view.
     pub bakes: Vec<PathBuf>,
@@ -128,12 +132,41 @@ pub struct EditSetup {
     /// `probes` feature, a build from source): the containment audit and
     /// the bake. A player's build, as a release package holds, has not.
     pub tools: bool,
+    /// What the files of the mod have that Studio can show.
+    pub shown: studio_core::Shown,
+}
+
+impl EditSetup {
+    /// The things of `kind` that a record of the mod makes or changes. Studio
+    /// shows them and does not change them, because the record would change
+    /// them again when the game loads.
+    pub(crate) fn of_records(&self, kind: ResType) -> impl Iterator<Item = &studio_core::Thing> {
+        (self.shown.things.iter())
+            .filter(move |thing| thing.kind == kind && thing.file.starts_with("records/"))
+    }
+
+    /// The file of records that makes or changes `name`.
+    pub(crate) fn record_file(&self, kind: ResType, name: &str) -> Option<&str> {
+        (self.of_records(kind))
+            .find(|thing| thing.name.eq_ignore_ascii_case(name))
+            .map(|thing| thing.file.as_str())
+    }
 }
 
 /// Why the audit and the bake are not there with a player's build of kjk.
 pub(crate) const NO_TOOLS: &str = "Unavailable: adjacent kjk binary lacks editor tools \
                                    (bake/audit). Use the SDK package or build from \
                                    source.";
+
+/// What Studio opened the game without, because kjk could not load it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    pub why: String,
+    /// The scripts, records, textures and models of the project.
+    pub files: bool,
+    /// The mods of the chosen profile, and the mods that the project needs.
+    pub mods: bool,
+}
 
 /// Reference to a room cut out of a Jedi Academy level (`ja/cuts/`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,13 +319,13 @@ pub(crate) type Table = std::sync::Arc<fmt_odyssey::twoda::TwoDa>;
 type AuditResult = std::sync::Arc<std::sync::Mutex<Option<Result<std::process::Output, String>>>>;
 
 /// What a drawing shows of the editor's state: how many changes there
-/// have been, whether the collision and the navigation mesh are drawn, the
-/// lighting (`EditorState::shown_lights`), and whether the rooms are
-/// measured from it.
+/// have been, whether the collision, the navigation mesh and the rooms' echo
+/// are drawn, the lighting (`EditorState::shown_lights`), and whether the
+/// rooms are measured from it.
 type DrawWanted = (
     u64,
     bool,
-    bool,
+    (bool, bool, Option<(usize, bool)>),
     (kjk_game::light_mode::Mode, Option<PathBuf>, bool),
     bool,
     bool,
@@ -301,10 +334,14 @@ type DrawWanted = (
 /// The editor's state.
 #[derive(Resource)]
 pub struct EditorState {
+    /// A number of its own for each project and level that Studio opens.
+    pub(crate) session: u64,
+    /// How the last work of each kind ended, for an AI that waits for it.
+    pub(crate) ended: BTreeMap<crate::run::Job, Result<String, String>>,
     pub(crate) setup: EditSetup,
     /// The edits are made here.
     pub editor: Editor,
-    /// Unified command bus shared by GUI, `--cmds`, and agent link.
+    /// Unified command bus shared by GUI, `--cmds`, and AI access.
     pub bus: studio_core::bus::CommandBus,
     pub(crate) drawn: Drawn,
     pub(crate) built: u64,
@@ -326,6 +363,12 @@ pub struct EditorState {
     /// The rooms' copies made so far (`studio_core::map::room_copy`).
     made_rooms: MadeRooms,
     collision: Option<(u64, collision_odyssey::ModuleCollision)>,
+    /// The count of changes at which the collision did not build, so it is
+    /// not tried again every frame (`walls`).
+    walls_failed: Option<u64>,
+    /// The level as it stands still for the listener (`standing`), the count
+    /// of changes it was built at, and whether its doors are open.
+    standing: Option<((u64, bool), std::sync::Arc<kjk_game::sound::Standing>)>,
     pub(crate) show_collision: bool,
     shown_collision: bool,
     /// Viewer mode: the window draws only the view, with no panel, marker,
@@ -359,11 +402,17 @@ pub struct EditorState {
     /// viewer reads them again.
     pub(crate) script_errors: BTreeMap<String, String>,
     pub(crate) script_round: u32,
+    /// The look at the files of the project (`problems`).
+    pub(crate) look: crate::problems::Look,
     /// The scripts written in the script viewer, by name, as they are being
     /// edited (`script_edit`), and the names of the scripts in the
     /// project's folder.
     pub(crate) drafts: BTreeMap<String, crate::script_edit::Draft>,
     pub(crate) project_scripts: std::collections::BTreeSet<String>,
+    /// The names of the scripts that came along with objects from other
+    /// levels (`Project::brought`), as they were when the scripts were last
+    /// counted as changed (`script_round`).
+    brought: std::collections::BTreeSet<String>,
     /// A script being tried (`script try`), and how the last try went.
     pub(crate) script_try: Option<crate::script_edit::Try>,
     pub(crate) tried: Option<crate::script_edit::Outcome>,
@@ -374,7 +423,7 @@ pub struct EditorState {
     /// starts when the scene is next drawn (it bakes from the scene's
     /// lights).
     pub(crate) bake_job: Option<crate::bake::BakeJob>,
-    bake_request: Option<String>,
+    pub(crate) bake_request: Option<String>,
     /// Whether the shown scene was drawn from the project as it is. A moved
     /// or turned thing shown by moving its entity (`follow`) leaves the
     /// scene's own record of it behind, and a bake then draws the area again.
@@ -394,6 +443,17 @@ pub struct EditorState {
     /// it last was.
     pub(crate) show_nav: bool,
     shown_nav: bool,
+    /// The rooms' echo: whether each room's floor shows its kind of room, and
+    /// each room of the drawn scene with its kind
+    /// (`kjk_game::sound::room::KINDS`).
+    pub(crate) show_echo: bool,
+    shown_echo: bool,
+    pub(crate) room_echoes: Vec<(String, u8)>,
+    /// How loud the selected sound object is on every part of the floor is
+    /// shown, and for which sound and doors it was last drawn
+    /// (`crate::hearing::carries`).
+    pub(crate) show_carry: bool,
+    shown_carry: Option<(usize, bool)>,
     /// What the last drawing was to show, when it failed (`redraw`). It is
     /// not tried again until one of these changes.
     draw_failed: Option<DrawWanted>,
@@ -429,17 +489,13 @@ pub struct EditorState {
     /// A recovery copy an editor that did not close left of this project
     /// (`recover`), until it is taken or discarded.
     pub(crate) recovery: Option<PathBuf>,
-    /// Whether the command being run came through the agent link
-    /// (`agent`), not from the window or the command line. Such a command
+    /// Whether the command being run came from an AI (`run`), not from the
+    /// window or the command line. Such a command
     /// reads and writes files only in kjk's folder and the project's
     /// (`link_path`), and does not publish.
     pub(crate) from_link: bool,
     /// When this editor's own recovery copy was last written.
     pub(crate) autosave: crate::recover::Autosave,
-    /// Whether the last save did not write the project's own lighting
-    /// rules (`save_own_rules`). The project then counts as not saved
-    /// (`unsaved`), though its other files were written.
-    pub(crate) rules_unsaved: bool,
     /// What the panels ask for in every frame and nothing changes while
     /// the editor is open, each read once: the game's tables by name
     /// (`table`), the area's settings as the install has them
@@ -464,7 +520,7 @@ pub struct EditorState {
     /// An installed level's built-in lights and lamps from `data/lights/fittings.toml`
     /// shown read-only in Studio (decision D23).
     pub(crate) shipped_lights: (Vec<studio_core::Light>, Vec<studio_core::Lamp>),
-    /// The pictures the agent link or `--shot` asked for since the last
+    /// The pictures an AI or `--shot` asked for since the last
     /// frame (`picture::hand_over`).
     pub(crate) pictures_asked: Vec<crate::picture::Asked>,
     /// Where the panels stand with pictures of the view alone
@@ -484,11 +540,16 @@ pub struct EditorState {
     refused: Option<String>,
     /// What the editor plays for its user to hear (`listen`).
     pub(crate) listening: crate::listen::Listening,
+    /// The listener put into the level, and what they hear.
+    pub(crate) hearing: crate::hearing::Hearing,
     /// The install's templates read so far (`template_gff`), by name and
     /// type; `None` for one that does not read. The install does not change
     /// while the editor is open, so each is read and parsed once.
     pub(crate) install_templates:
         std::sync::Mutex<BTreeMap<(String, ResType), Option<fmt_odyssey::gff::Gff>>>,
+    /// The quests of the game and of the mods below this one, without the
+    /// project's own (`scripts::game_journal`).
+    game_journal: fmt_odyssey::gff::Gff,
     /// What the game's other levels have that this one does not, looked
     /// for when it is first asked for.
     elsewhere: std::sync::OnceLock<crate::elsewhere::Elsewhere>,
@@ -508,9 +569,11 @@ pub struct EditorState {
     /// A conversation changed since the creatures' markers were read
     /// (`creature_talks`), with the scene kept as it is drawn.
     talks_stale: bool,
-    /// How long the editor's work takes, for the agent link and the big
+    /// How long the editor's work takes, for `live.json` and the big
     /// level benchmark.
     pub(crate) timings: Timings,
+    /// How often the whole project was saved since the editor opened it.
+    pub(crate) saves: u64,
     /// The kept bake's facts as last found (`bake_facts`): when, for which
     /// count of changes, its folder, and whether it is stale.
     bake_seen: std::sync::Mutex<Option<BakeSeen>>,
@@ -528,7 +591,7 @@ pub struct EditorState {
     pub(crate) manual_reload_requested: bool,
     /// Forces a level-mode `redraw` on the next settle tick after mod remount.
     pub(crate) force_redraw: bool,
-    /// Character Preview Mode commands queued by the GUI panel or agent link,
+    /// Character Preview Mode commands queued by the GUI panel or an AI,
     /// drained in `Update` before `tick_hot_reload` and `picture::hand_over`.
     pub(crate) pending_char_commands: Vec<Vec<String>>,
     /// True when running in Character Preview Mode (`kjk-studio character`) so
@@ -540,6 +603,12 @@ pub struct EditorState {
 /// then, the kept bake's folder, and whether the bake is stale.
 type BakeSeen = (std::time::Instant, u64, Option<PathBuf>, bool);
 
+/// The next number for [`EditorState::session`]. The first one is 1.
+fn new_session() -> u64 {
+    static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl EditorState {
     /// Builds an `EditorState` for Character Preview Mode (`kjk-studio character`)
     /// without opening or creating a level project folder on disk.
@@ -549,9 +618,12 @@ impl EditorState {
         light_view: kjk_game::light_mode::Mode,
     ) -> EditorState {
         let project = setup.project.clone();
+        let game_journal = game_journal(&setup);
         let editor = Editor::new(project);
         let built = editor.changes();
         EditorState {
+            session: new_session(),
+            ended: BTreeMap::new(),
             setup,
             editor,
             bus: studio_core::bus::CommandBus::default(),
@@ -564,6 +636,8 @@ impl EditorState {
             creature_talks: BTreeMap::new(),
             made_rooms: BTreeMap::new(),
             collision: None,
+            walls_failed: None,
+            standing: None,
             show_collision: false,
             shown_collision: false,
             viewer,
@@ -571,6 +645,11 @@ impl EditorState {
             viewer_since: viewer.then(std::time::Instant::now),
             show_nav: false,
             shown_nav: false,
+            show_echo: false,
+            shown_echo: false,
+            room_echoes: Vec::new(),
+            show_carry: false,
+            shown_carry: None,
             draw_failed: None,
             light_view,
             bake: None,
@@ -583,8 +662,10 @@ impl EditorState {
             show_levels: false,
             script_errors: BTreeMap::new(),
             script_round: 0,
+            look: crate::problems::Look::default(),
             drafts: BTreeMap::new(),
             project_scripts: std::collections::BTreeSet::new(),
+            brought: std::collections::BTreeSet::new(),
             script_try: None,
             tried: None,
             module_facts: BTreeMap::new(),
@@ -608,7 +689,6 @@ impl EditorState {
             recovery: None,
             from_link: false,
             autosave: Default::default(),
-            rules_unsaved: false,
             tables: Default::default(),
             install_are: Default::default(),
             recovery_said: Default::default(),
@@ -625,7 +705,9 @@ impl EditorState {
             answer: None,
             refused: None,
             listening: Default::default(),
+            hearing: Default::default(),
             install_templates: Default::default(),
+            game_journal,
             elsewhere: Default::default(),
             links: Default::default(),
             names: Default::default(),
@@ -634,6 +716,7 @@ impl EditorState {
             redraws: 0,
             talks_stale: false,
             timings: Timings::default(),
+            saves: 0,
             bake_seen: Default::default(),
             reload_generation: 0,
             last_reload_ms: 0.0,
@@ -659,6 +742,7 @@ impl EditorState {
         viewer: bool,
     ) -> Result<(EditorState, LoadedScene), String> {
         let mut project = setup.project.clone();
+        let game_journal = game_journal(&setup);
         // Built-in lights and lamps from `data/lights/fittings.toml` are kept
         // strictly read-only in `shipped_lights` (decision D23): adding a mod
         // light saves only that mod light into `areas/<module>.toml`.
@@ -701,10 +785,12 @@ impl EditorState {
         if project.levels.is_empty() && !levels_original.is_empty() {
             project.levels = levels_original.clone();
         }
-        let project_scripts = crate::script_edit::project_scripts(&project.override_dir());
+        let project_scripts = crate::script_edit::project_scripts(&project);
         let recovery = crate::recover::found(&project.id);
         let editor = Editor::new(project);
         let mut state = EditorState {
+            session: new_session(),
+            ended: BTreeMap::new(),
             setup,
             editor,
             bus: studio_core::bus::CommandBus::default(),
@@ -717,6 +803,8 @@ impl EditorState {
             creature_talks: BTreeMap::new(),
             made_rooms: BTreeMap::new(),
             collision: None,
+            walls_failed: None,
+            standing: None,
             show_collision: false,
             shown_collision: false,
             viewer,
@@ -724,6 +812,11 @@ impl EditorState {
             viewer_since: viewer.then(std::time::Instant::now),
             show_nav: false,
             shown_nav: false,
+            show_echo: false,
+            shown_echo: false,
+            room_echoes: Vec::new(),
+            show_carry: false,
+            shown_carry: None,
             draw_failed: None,
             light_view: kjk_game::light_mode::Mode::Off,
             bake: None,
@@ -736,8 +829,10 @@ impl EditorState {
             show_levels: false,
             script_errors: BTreeMap::new(),
             script_round: 0,
+            look: crate::problems::Look::default(),
             drafts: BTreeMap::new(),
             project_scripts,
+            brought: std::collections::BTreeSet::new(),
             script_try: None,
             tried: None,
             module_facts: BTreeMap::new(),
@@ -761,7 +856,6 @@ impl EditorState {
             recovery,
             from_link: false,
             autosave: Default::default(),
-            rules_unsaved: false,
             tables: Default::default(),
             install_are: Default::default(),
             recovery_said: Default::default(),
@@ -778,7 +872,9 @@ impl EditorState {
             answer: None,
             refused: None,
             listening: Default::default(),
+            hearing: Default::default(),
             install_templates: Default::default(),
+            game_journal,
             elsewhere: Default::default(),
             links: Default::default(),
             names: Default::default(),
@@ -787,6 +883,7 @@ impl EditorState {
             redraws: 0,
             talks_stale: false,
             timings: Timings::default(),
+            saves: 0,
             bake_seen: Default::default(),
             reload_generation: 0,
             last_reload_ms: 0.0,
@@ -806,7 +903,11 @@ impl EditorState {
                 |tex, on| shipped_kind_for(&game, tex, on),
             );
         }
-        let scene = draw(&mut state)?;
+        let mut scene = draw(&mut state)?;
+        state.first_screen(&mut scene);
+        for note in state.editor.project.notes.clone() {
+            state.say(note);
+        }
         if !state.setup.program.is_file() {
             state.say(format!(
                 "kjk executable not found at {} (required for Play, Walk, and script/conversation \
@@ -828,6 +929,68 @@ impl EditorState {
         Ok((state, scene))
     }
 
+    /// Puts what the mod has on the screen as Studio opens it. The camera
+    /// starts at the first thing that the mod adds to the level. A mod without
+    /// a level of its own opens the window of its conversation, or of its items
+    /// and quests.
+    fn first_screen(&mut self, scene: &mut LoadedScene) {
+        if let Some(entry) = self.first_place(scene) {
+            scene.entry = Some(entry);
+        }
+        let shown = &self.setup.shown;
+        if self.viewer || !(shown.levels.is_empty() && shown.areas.is_empty()) {
+            return;
+        }
+        let first =
+            |kinds: &[ResType]| (shown.things.iter()).find(|thing| kinds.contains(&thing.kind));
+        if let Some(talk) = first(&[ResType::DLG]) {
+            self.pending_ui
+                .push(vec!["conversation".into(), talk.name.clone()]);
+        }
+        if first(&[ResType::UTI, ResType::JRL]).is_some() {
+            self.pending_ui.push(vec!["adventure".into()]);
+        }
+    }
+
+    /// Where the camera stands, and which way it faces, to see the first thing
+    /// that the mod adds to the level.
+    fn first_place(&self, scene: &LoadedScene) -> Option<([f32; 3], [f32; 2])> {
+        let project = &self.editor.project;
+        if project.map.is_some() {
+            return None;
+        }
+        let level = &project.area_file;
+        let added = (level.props.iter().map(|prop| prop.position))
+            .chain(level.panels.iter().map(|panel| panel.position))
+            .chain(level.lamps.iter().map(|lamp| lamp.at))
+            .chain(level.lights.iter().map(|light| light.at))
+            .chain(level.effects.iter().map(|effect| effect.at))
+            .next();
+        let at = Vec3::from_array(added.or_else(|| self.first_of_records())?);
+        let (entry, _) = scene.entry?;
+        let away = (Vec3::from_array(entry) - at).truncate();
+        let away = if away.length() < 0.1 {
+            Vec2::X
+        } else {
+            away.normalize()
+        };
+        let eye = at + (away * FIRST_VIEW_M).extend(0.0);
+        Some((eye.to_array(), (-away).to_array()))
+    }
+
+    /// Where the first object stands that a record of the mod adds to the
+    /// level.
+    fn first_of_records(&self) -> Option<[f32; 3]> {
+        self.setup.shown.changed.as_ref()?;
+        let bytes = (self.setup.resolver).read(&self.editor.project.area, ResType::GIT)?;
+        let whole = fmt_odyssey::gff::Gff::parse(&bytes).ok()?;
+        let own = self.editor.entries();
+        let count = |kind| own.iter().filter(|entry| entry.kind == kind).count();
+        (studio_core::git::entries(&whole).into_iter())
+            .find(|entry| entry.index >= count(entry.kind))
+            .map(|entry| entry.position)
+    }
+
     /// Synchronizes UI draft widgets from `editor.drafts` after undo/redo,
     /// command-bus draft edits, or recovery, reconciling both updates and
     /// removals (finding 48).
@@ -835,7 +998,8 @@ impl EditorState {
         self.drafts
             .retain(|name, draft| self.editor.drafts.contains_key(name) || !draft.changed());
         for (name, source) in &self.editor.drafts {
-            let saved = script_text_on_disk(self, name).unwrap_or_else(String::new);
+            let saved = self.editor.project.script(name);
+            let saved = saved.map_or_else(String::new, crate::script_edit::text_of);
             self.drafts.insert(
                 name.clone(),
                 crate::script_edit::Draft {
@@ -844,17 +1008,41 @@ impl EditorState {
                 },
             );
         }
+        self.sync_brought_scripts();
+    }
+
+    /// What was read of the scripts counts as old when an edit, an undo or a
+    /// recovery changed which scripts came along from other levels.
+    pub(crate) fn sync_brought_scripts(&mut self) {
+        let project = &self.editor.project;
+        if !self.brought.iter().eq(project.brought.keys()) {
+            // A script that goes with the next save comes along again with the
+            // next object that needs it.
+            for name in self.brought.iter().filter(|name| project.script_goes(name)) {
+                self.project_scripts.remove(name);
+            }
+            self.brought = project.brought.keys().cloned().collect();
+            self.script_round = self.script_round.wrapping_add(1);
+        }
+    }
+
+    /// The names of the project's scripts: those in its folder and those that
+    /// came along with an object from another level.
+    pub(crate) fn own_scripts(&self) -> std::collections::BTreeSet<String> {
+        let brought = self.editor.project.brought.keys();
+        (self.project_scripts.iter().chain(brought).cloned()).collect()
+    }
+
+    pub(crate) fn has_own_script(&self, name: &str) -> bool {
+        self.project_scripts.contains(name) || self.editor.project.brought.contains_key(name)
     }
 }
 
 impl EditorState {
-    /// Whether anything is not saved: the project's edits, a script
-    /// written in the viewer, or the lighting rules the last save could
-    /// not write (`rules_unsaved`).
+    /// Whether anything is not saved: the project's edits, a file that the
+    /// last save left alone, or a script written in the viewer.
     pub(crate) fn unsaved(&self) -> bool {
-        self.editor.unsaved()
-            || self.drafts.values().any(crate::script_edit::Draft::changed)
-            || self.rules_unsaved
+        self.editor.unsaved() || self.drafts.values().any(crate::script_edit::Draft::changed)
     }
 
     /// The game's table `name` (`NAME.2da`), read the first time it is
@@ -873,24 +1061,54 @@ impl EditorState {
         (self.recovery_said).get_or_init(|| crate::recover::describe(folder))
     }
 
-    /// Writes every script changed in the viewer to the project's `override/` folder.
-    pub(crate) fn write_drafts(&mut self) -> Result<(), String> {
-        let folder = self.editor.project.override_dir();
-        let has_changes = self.drafts.values().any(crate::script_edit::Draft::changed);
-        if has_changes {
-            std::fs::create_dir_all(&folder)
-                .map_err(|error| format!("{}: {error}", folder.display()))?;
-        }
+    /// Writes every script changed in the viewer to the project's `override/`
+    /// folder. Returns why each file that it left alone was left alone.
+    pub(crate) fn write_drafts(&mut self) -> Result<Vec<String>, String> {
+        let scripts = self.scripts_to_write();
+        let left = match scripts.is_empty() {
+            true => Vec::new(),
+            false => self.editor.save_scripts(&scripts)?,
+        };
+        self.scripts_written();
+        Ok(left)
+    }
+
+    /// The scripts that a save writes, each by its name and its bytes. An
+    /// unchanged script is there so that the save can say that its file is
+    /// gone.
+    fn scripts_to_write(&self) -> BTreeMap<String, Vec<u8>> {
+        let project = &self.editor.project;
+        (self.drafts.iter())
+            .filter(|(name, draft)| draft.changed() || project.script(name).is_some())
+            .map(|(name, draft)| (name.clone(), crate::script_edit::bytes_of(&draft.text).0))
+            .collect()
+    }
+
+    /// Notes which scripts the save wrote, and says what the player should know
+    /// about the save.
+    ///
+    /// The draft's text becomes the text as written, with a `?` for each
+    /// character that a script file cannot have.
+    fn scripts_written(&mut self) {
+        let project = &self.editor.project;
         let mut written = 0;
         let mut lost = Vec::new();
-        for (name, draft) in &mut self.drafts {
-            if draft.changed() {
-                let (_, replaced) = crate::script_edit::write(&folder, name, draft)?;
-                if replaced > 0 {
-                    lost.push(format!("{replaced} in {name}"));
-                }
-                written += 1;
+        for (name, draft) in self.drafts.iter_mut().filter(|(_, draft)| draft.changed()) {
+            let (bytes, replaced) = crate::script_edit::bytes_of(&draft.text);
+            if project.script(name).as_ref() != Some(&bytes) {
+                continue;
             }
+            draft.text = crate::script_edit::text_of(bytes);
+            draft.saved = draft.text.clone();
+            if replaced > 0 {
+                lost.push(format!("{replaced} in {name}"));
+            }
+            written += 1;
+        }
+        // The save also wrote the scripts that came along from other levels.
+        self.project_scripts = crate::script_edit::project_scripts(project);
+        for note in project.known.take_notes() {
+            self.say(note);
         }
         if !lost.is_empty() {
             self.say(format!(
@@ -899,11 +1117,9 @@ impl EditorState {
             ));
         }
         if written > 0 {
-            self.project_scripts = crate::script_edit::project_scripts(&folder);
             let scripts = if written == 1 { "script" } else { "scripts" };
             self.say(format!("Saved {written} {scripts}."));
         }
-        Ok(())
     }
 
     /// The script `name` held as a draft: the project's own, read from its
@@ -915,10 +1131,8 @@ impl EditorState {
         if let Some(problem) = crate::script_edit::name_problem(name) {
             return Err(problem);
         }
-        let text_of = |bytes: Vec<u8>| bytes.into_iter().map(char::from).collect::<String>();
-        let own = studio_core::scripts::file(&self.editor.project.override_dir(), name, "nss")
-            .and_then(|file| std::fs::read(file).ok())
-            .map(text_of);
+        let text_of = crate::script_edit::text_of;
+        let own = self.editor.project.read_script(name).map(text_of);
         let draft = match own {
             Some(text) => crate::script_edit::Draft {
                 saved: text.clone(),
@@ -957,6 +1171,13 @@ impl EditorState {
         self.messages.push(message);
         let over = self.messages.len().saturating_sub(8);
         self.messages.drain(..over);
+    }
+
+    /// Says how long work ended, and keeps it for an AI that waits for it.
+    pub(crate) fn end(&mut self, job: crate::run::Job, how: Result<String, String>) {
+        let (Ok(message) | Err(message)) = &how;
+        self.say(message);
+        self.ended.insert(job, how);
     }
 
     /// Says why an edit was refused, and keeps it for the command that
@@ -1082,7 +1303,7 @@ impl EditorState {
             }
             _ => return false,
         };
-        if self.show_collision || self.show_nav {
+        if self.show_collision || self.show_nav || self.show_echo || self.show_carry {
             return false;
         }
         let unlit = self.light_view == Mode::Off;
@@ -1131,6 +1352,7 @@ fn draws_nothing(edit: &Edit) -> bool {
     match edit {
         // A template no object of the area is made from.
         Edit::SetTemplate { .. } | Edit::DropTemplate(_) => true,
+        Edit::MarkQuestOwned(_) | Edit::UnmarkQuestOwned(_) => true,
         _ => changes_talk(edit),
     }
 }
@@ -1422,6 +1644,100 @@ impl EditorState {
             }
         }
         self.collision.as_ref().map(|(_, built)| built)
+    }
+
+    /// The navigation mesh as play bakes it, with the project's changes.
+    pub(crate) fn floor_mesh(&mut self) -> Option<collision::nav::NavMesh> {
+        let boxes = self.editor.project.area_file.boxes.clone();
+        // A new map's rooms cut from a Jedi Academy level are joined as
+        // play joins them.
+        let ja = (self.editor.project.map.iter())
+            .flat_map(|map| &map.rooms)
+            .any(|room| matches!(room.source, level_data::map::RoomSource::Ja { .. }));
+        let built = self.collision()?;
+        let floor = studio_core::nav::edited(built.collision.nav_faces(), &boxes);
+        let level = &built.collision.level;
+        let radius = sim::walk::CLEARANCE * collision::UNIT;
+        let walk = collision::nav::DEFAULT_WALK_RADIUS_M;
+        if ja {
+            let mut mesh = asset_ja::level_collision::joined_nav(&floor, level, radius, walk);
+            asset_ja::level_collision::mark_joined(&mut mesh, level);
+            return Some(mesh);
+        }
+        let rise = collision::nav::SEAM_RISE;
+        let mut mesh = collision::nav::NavMesh::build_unmeasured(&floor, radius, walk, rise);
+        mesh.mark(level);
+        Some(mesh)
+    }
+
+    /// Whether the level's walls are not known, because its collision never
+    /// built (`standing`).
+    pub(crate) fn walls_missing(&self) -> bool {
+        self.collision.is_none() && self.walls_failed.is_some()
+    }
+
+    /// The level as it stands still for the listener: its walls and its floor,
+    /// with each door as the level starts, or every one that can open open.
+    /// Also the count of changes it was built at. It is not built again while
+    /// the project is being changed, which would hold up a drag.
+    pub(crate) fn standing(
+        &mut self,
+        doors_open: bool,
+    ) -> Option<(std::sync::Arc<kjk_game::sound::Standing>, u64)> {
+        let changes = self.editor.changes();
+        let old = self.collision.as_ref().is_none_or(|(at, _)| *at != changes);
+        let settled = self.quiet >= SETTLE_FRAMES && !self.dragging;
+        if old && settled && self.walls_failed != Some(changes) && self.collision().is_none() {
+            self.walls_failed = Some(changes);
+        }
+        let (built, _) = self.collision.as_ref()?;
+        let built = *built;
+        if let Some((of, standing)) = &self.standing
+            && *of == (built, doors_open)
+        {
+            return Some((standing.clone(), built));
+        }
+        // The walls and the floor are the same however the doors stand. A
+        // project changed since is not built again here.
+        let kept = (self.standing.take())
+            .filter(|((at, _), _)| *at == built)
+            .map(|(_, standing)| (standing.walls.clone(), standing.floor.clone()));
+        let (walls, floor) = match kept {
+            Some(kept) => kept,
+            None => {
+                let floor = (built == changes).then(|| self.floor_mesh()).flatten();
+                let (_, module) = self.collision.as_ref()?;
+                let walls = std::sync::Arc::new(module.collision.level.clone());
+                (walls, floor.map(std::sync::Arc::new))
+            }
+        };
+        let (_, module) = self.collision.as_ref()?;
+        let mut doors = vec![0; walls.entities().count()];
+        let mut shut = std::collections::BTreeSet::new();
+        for entity in &module.collision.entities {
+            let instance = module.area().instances.get(entity.entity as usize);
+            if let Some(slot) = walls.slot(entity.entity)
+                && let Some(instance) = instance
+                && entity.kind == asset_odyssey::module::Kind::Door
+            {
+                doors[slot] = if doors_open {
+                    walls.state(entity.entity).unwrap_or(0)
+                } else {
+                    instance.animation_state as u8
+                };
+                if doors[slot] == 0 {
+                    shut.insert(entity.entity);
+                }
+            }
+        }
+        let standing = std::sync::Arc::new(kjk_game::sound::Standing {
+            walls,
+            doors,
+            floor,
+            shut,
+        });
+        self.standing = Some(((built, doors_open), standing.clone()));
+        Some((standing, built))
     }
 
     /// The tag an entry goes by: its own, else its template's.

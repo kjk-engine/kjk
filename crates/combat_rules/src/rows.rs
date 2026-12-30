@@ -77,15 +77,12 @@ impl<const WORDS: usize> Rows<WORDS> {
     /// The rows in the set, lowest first.
     #[inline]
     pub fn rows(&self) -> impl Iterator<Item = u16> + '_ {
-        // Only the bits that are set are visited. A step asks for a
-        // character's best row of a power several times, and most sets hold
-        // a few rows of the 512.
-        self.0.iter().enumerate().flat_map(|(at, word)| {
+        (self.0.iter().zip(0..)).flat_map(|(word, at): (&u64, u16)| {
             let mut left = *word;
             std::iter::from_fn(move || {
-                let bit = left.trailing_zeros();
-                left &= left.checked_sub(1)?;
-                Some((at * 64) as u16 + bit as u16)
+                let row = (left != 0).then(|| at * 64 + left.trailing_zeros() as u16);
+                left &= left.wrapping_sub(1);
+                row
             })
         })
     }

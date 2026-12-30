@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use sim::action::{Action, ArenaOrder};
-use sim::combat::saber::duel::tap;
+use ::sim_probes::combat::saber::duel::tap;
 use sim::combat::passive::Game;
 use sim::combat::saber::{Kit, SaberRules, Style};
 use sim::combat::sheet::{factions, flags};

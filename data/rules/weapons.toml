@@ -815,6 +815,6 @@ value = [20.0, 160.0]
 labels = ["walking", "running"]
 unit = "units/s"
 range = [0.0, 1000.0]
-summary = "For the spread of its shots, a character counts as walking when it moves faster than {weapons.bloom.pace[0]:m}. It counts as running when it moves faster than {weapons.bloom.pace[1]:m}. A character runs at {movement.ground.base_speed:m} in combat."
+summary = "For the spread of its shots, a character counts as walking when it moves faster than {weapons.bloom.pace[0]:m}. It counts as running when it moves faster than {weapons.bloom.pace[1]:m}. When the Same Speed in Combat option is off, a character in combat runs at {movement.ground.base_speed:m}."
 source = "kjk"
 see = "sim::combat::bloom::stance"

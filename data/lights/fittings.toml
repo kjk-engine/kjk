@@ -197,12 +197,10 @@ reason = "It glows less than the general threshold. It is a small display, or it
 game = "k1"
 texture = "lts_light01"
 on = "room"
-form = "faint"
-colour = [0.533, 1.0, 0.933]
-reach = 2.0
-strength = 0.4
-says = "A little light close by, about 2 m."
-reason = "It glows less than the general threshold. It is a small display, or it was never seen in a picture, so it stays a faint light."
+form = "glows"
+lamp = false
+says = "Not a light. It lights nothing."
+reason = "Only the Undercity of Taris uses it. Two of its 13 pieces there glow at 3% or less, and the rest do not glow. The light of those two filled a dark tunnel with green, which the original game does not show (21 December 2026)."
 
 [[fitting]]
 game = "k1"

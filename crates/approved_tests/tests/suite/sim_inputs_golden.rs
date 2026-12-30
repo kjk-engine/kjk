@@ -16,11 +16,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use approved_tests::dialogue::{dialogue, line};
 use fmt_ja::animation_cfg::{AnimationConfig, Sequence as CfgSequence};
 use fmt_ja::bsp::{Brush, BrushSide, Bsp, Entity, Model, Plane, STOPS_ALL, STOPS_BODIES, Shader};
 use fmt_ja::ghoul2::{Bone, Gla};
-use fmt_odyssey::dlg::{Call, Dlg, Kind, Link, Node, NodeFade};
-use fmt_odyssey::gff::LocString;
+use fmt_odyssey::dlg::Dlg;
 use fmt_odyssey::wav::Wav;
 use level_data::map::{MapFile, MapRoom, RoomSource};
 use script_ncs::catalog::Catalog;
@@ -291,71 +291,9 @@ fn synthetic_kotor_mp3_wav(mp3: &[u8]) -> Vec<u8> {
     out
 }
 
-fn synthetic_node(vo: &str, strref: u32) -> Node {
-    Node {
-        text: LocString {
-            strref,
-            strings: Vec::new(),
-        },
-        speaker: String::new(),
-        listener: String::new(),
-        script: Call::default(),
-        script2: Call::default(),
-        vo: vo.to_string(),
-        sound: String::new(),
-        delay: None,
-        wait_flags: 0,
-        camera_angle: 0,
-        camera_id: -1,
-        camera_animation: 0,
-        camera_fov: 0.0,
-        cam_height: 0.0,
-        target_height: 0.0,
-        cam_vid_effect: -1,
-        fade: NodeFade::default(),
-        quest: String::new(),
-        quest_entry: 0,
-        plot_index: -1,
-        plot_xp: 0.0,
-        anims: Vec::new(),
-        unskippable: false,
-        alien_race: 0,
-        emotion: 0,
-        links: Vec::new(),
-    }
-}
-
 fn synthetic_dialogue() -> BTreeMap<String, Dlg> {
-    let dlg = Dlg {
-        entries: vec![
-            synthetic_node("vo_alpha", 100),
-            synthetic_node("vo_beta", 101),
-        ],
-        replies: Vec::new(),
-        starts: vec![Link {
-            index: 0,
-            active: Call::default(),
-            active2: Call::default(),
-            logic: 0,
-            not: false,
-            not2: false,
-            is_child: false,
-        }],
-        kind: Kind::Cinematic,
-        computer: 0,
-        skippable: true,
-        on_end: String::new(),
-        on_abort: String::new(),
-        camera_model: String::new(),
-        animated_cut: false,
-        old_hit_check: false,
-        unequip_items: false,
-        unequip_headgear: false,
-        stunts: Vec::new(),
-        alien_race_owner: 0,
-        ambient_track: String::new(),
-    };
-    BTreeMap::from([("syn_talk".to_string(), dlg)])
+    let entries = vec![line("vo_alpha", 100), line("vo_beta", 101)];
+    BTreeMap::from([("syn_talk".to_string(), dialogue(entries, Vec::new()))])
 }
 
 #[test]

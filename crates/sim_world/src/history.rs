@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
 use collision::Body;
-use sim_core::SimId;
+use sim_core::{Rebase, RigidXform, SimId};
 
 use crate::combat::damage::FriendlyFire;
 use crate::math::Vec3;
+use crate::rebase::rebase_body;
 use crate::saber::blades::Sweep;
 use crate::world::Targets;
 
@@ -47,6 +48,15 @@ struct Pose {
     fence: Option<Fence>,
 }
 
+impl Rebase for Pose {
+    fn rebase(&mut self, way: RigidXform) {
+        if let Some(body) = &mut self.body {
+            rebase_body(body, way);
+        }
+        self.fence.rebase(way);
+    }
+}
+
 /// Rolling per-character pose and blade history for lag compensation.
 #[derive(Resource, Default)]
 pub struct History {
@@ -56,7 +66,58 @@ pub struct History {
     poses: BTreeMap<SimId, [Option<Pose>; HISTORY]>,
 }
 
+/// Lag-compensation pose history ring extracted from one cell and rebased into
+/// another cell's coordinate frame (`H10` / `S16`).
+#[derive(Debug, Clone)]
+pub struct RehomedHistory {
+    slots: [Option<Pose>; HISTORY],
+}
+
+/// What a tick writes over in a [`History`]: each character's pose in that
+/// tick's slot.
+#[derive(Debug, Clone)]
+pub struct Undo {
+    slot: usize,
+    poses: Vec<(SimId, Option<Pose>)>,
+}
+
+impl Rebase for History {
+    fn rebase(&mut self, way: RigidXform) {
+        for slots in self.poses.values_mut() {
+            slots.rebase(way);
+        }
+    }
+}
+
 impl History {
+    /// What `tick` will write over.
+    pub fn before(&self, tick: u64) -> Undo {
+        let slot = (tick % HISTORY as u64) as usize;
+        Undo {
+            slot,
+            poses: (self.poses.iter())
+                .map(|(id, slots)| (*id, slots[slot]))
+                .collect(),
+        }
+    }
+
+    /// Puts back what a tick wrote over. A character that the tick brought in
+    /// goes. None can be missing, because a tick keeps the poses of those who
+    /// left. Only a crossing ([`Self::take_and_rebase`]) and a restore remove
+    /// poses, and neither happens between [`Self::before`] and here.
+    pub fn undo(&mut self, undo: Undo) {
+        let Undo { slot, poses } = undo;
+        let kept: BTreeMap<_, _> = poses.into_iter().collect();
+        self.poses.retain(|id, slots| match kept.get(id) {
+            Some(pose) => {
+                slots[slot] = *pose;
+                true
+            }
+            None => false,
+        });
+        debug_assert_eq!(self.poses.len(), kept.len(), "a tick removed poses");
+    }
+
     /// Creates an empty history whose earliest rewind tick is `first_tick`.
     #[inline]
     pub fn new(first_tick: u64) -> History {
@@ -64,6 +125,21 @@ impl History {
             first_tick,
             poses: BTreeMap::new(),
         }
+    }
+
+    /// Removes `id`'s 64-tick lag-compensation pose history from this cell and
+    /// rebases every recorded `Body`, blade `Sweep`, and `Stand` origin by
+    /// `xform` (`src -> dst`) so cross-seam lag rewinds hit identically to a
+    /// single cell (`H10` / `S16`).
+    pub fn take_and_rebase(&mut self, id: SimId, xform: RigidXform) -> Option<RehomedHistory> {
+        let mut slots = self.poses.remove(&id)?;
+        slots.rebase(xform);
+        Some(RehomedHistory { slots })
+    }
+
+    /// Inserts a rebased [`RehomedHistory`] ring into the destination cell.
+    pub fn insert_rehomed(&mut self, id: SimId, rehomed: RehomedHistory) {
+        self.poses.insert(id, rehomed.slots);
     }
 
     /// Clears all stored pose slots in place and sets `first_tick`, reusing

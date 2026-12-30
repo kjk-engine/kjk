@@ -26,7 +26,7 @@
 //! (`replacement`). That file is then left out, and a room or a model that
 //! no file fits is drawn as it is without mods.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -365,8 +365,22 @@ impl Part for ReplacementsPart {
                 let Ok(names) = source.list_subdir(folder, "glb") else {
                     continue;
                 };
+                let texts = source
+                    .list_subdir(folder, "toml")
+                    .unwrap_or_else(|_| Vec::new());
+                // A `.glb` with a sidecar is a model of its own, which kjk
+                // converts to a `.mdl` (`mod_assets`).
+                let whole: BTreeSet<String> = (texts.iter())
+                    .map(|rel| rel.to_ascii_lowercase())
+                    .filter_map(|rel| {
+                        Some(format!("{}.glb", rel.strip_suffix(mod_assets::SIDECAR)?))
+                    })
+                    .collect();
                 for rel in names {
                     let key = rel.to_ascii_lowercase();
+                    if whole.contains(&key) {
+                        continue;
+                    }
                     let Some(name) = key
                         .strip_prefix(folder)
                         .and_then(|rest| rest.strip_prefix('/'))

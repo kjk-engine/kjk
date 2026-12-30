@@ -952,6 +952,7 @@ mod rig {
                     path: None,
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     kind: LayerKind::KjkMod,
@@ -959,6 +960,7 @@ mod rig {
                     path: Some(sim_path.clone()),
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     kind: LayerKind::KjkMod,
@@ -966,9 +968,12 @@ mod rig {
                     path: Some(bake_path.clone()),
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
             ],
             rules_override: None,
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let trust_ring = TrustRing::bundled();
         let tofu = TofuStore::default();
@@ -998,8 +1003,11 @@ mod rig {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             }],
             rules_override: None,
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let guest_empty_loaded =
             LoadedProfile::from_profile_with_trust(guest_empty_spec, None, &trust_ring, &tofu)
@@ -1169,6 +1177,7 @@ mod rig {
                     path: None,
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     name: "disabled-synced".to_string(),
@@ -1176,6 +1185,7 @@ mod rig {
                     path: Some(synced_paths[0].clone()),
                     namespace: None,
                     enabled: false,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     name: "old-loose".to_string(),
@@ -1183,9 +1193,12 @@ mod rig {
                     path: Some(old_folder),
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
             ],
             rules_override: None,
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let merged = profile_with_synced_archives(
             Some(&base_with_disabled_and_dup),
@@ -1216,6 +1229,8 @@ mod rig {
             game: Game::Kotor2,
             layers: Vec::new(),
             rules_override: None,
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let fallback =
             profile_with_synced_archives(Some(&wrong_game_base), Game::Kotor1, &synced_paths);
@@ -1322,6 +1337,7 @@ mod rig {
                     path: None,
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     kind: LayerKind::KjkMod,
@@ -1329,6 +1345,7 @@ mod rig {
                     path: Some(copied_path),
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     kind: LayerKind::KjkMod,
@@ -1336,6 +1353,7 @@ mod rig {
                     path: Some(copied_mod_path),
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     kind: LayerKind::ModFolder,
@@ -1343,6 +1361,7 @@ mod rig {
                     path: Some(loose_folder),
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
                 ProfileLayer {
                     kind: LayerKind::KjkMod,
@@ -1350,9 +1369,12 @@ mod rig {
                     path: Some(non_redist_path),
                     namespace: None,
                     enabled: true,
+                    hidden_files: Vec::new(),
                 },
             ],
             rules_override: Some(rules_override_path),
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let loaded = LoadedProfile::from_profile_with_trust(profile_spec, None, &trust_ring, &tofu)
             .expect("load profile");

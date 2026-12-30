@@ -28,10 +28,7 @@
 //! C11); confused it has no enemy (a mind trick).
 
 use crate::math::{DetFloat as _, fmin};
-mod choices;
-
-#[cfg(feature = "probes")]
-pub(super) use choices::probe_choice;
+pub mod choices;
 
 use std::collections::BTreeMap;
 
@@ -40,7 +37,7 @@ use collision::UNIT;
 use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
-    grapples, held_with_rules, sheet_of,
+    grapples, held_with_rules, sheet_of, slide,
 };
 use crate::combat::ai::FeatUse;
 use crate::combat::ai::{self, Cast, Mind, Task};
@@ -65,94 +62,94 @@ use sim_world::mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetVi
 
 /// Someone a mind may see.
 #[derive(Clone, Copy)]
-struct Seen {
-    id: SimId,
-    ps: MotionState,
-    faction: u8,
-    alive: bool,
+pub struct Seen {
+    pub id: SimId,
+    pub ps: MotionState,
+    pub faction: u8,
+    pub alive: bool,
     /// A party member that has fallen and lies at 0 hit points
     /// (`Fighter::downed`).
-    downed: bool,
+    pub downed: bool,
     /// Its hit points as a part of its maximum, from 0 to 1.
-    health: f32,
+    pub health: f32,
     /// It fights as a Boss (`pace::Tier::Boss`).
-    boss: bool,
-    stunned: bool,
+    pub boss: bool,
+    pub stunned: bool,
     /// It lies knocked down.
-    floored: bool,
+    pub floored: bool,
     /// Who hit it last, and when (`Fighter::last_attacker`).
-    hit_by: Option<(SimId, u64)>,
+    pub hit_by: Option<(SimId, u64)>,
     /// A Force Scream cannot make it cover its ears now
     /// (`ForceState::deaf`).
-    deaf: bool,
+    pub deaf: bool,
     /// The lowest level of the powers it could be dispelled of.
-    buff: Option<u8>,
+    pub buff: Option<u8>,
     /// What it has used of what it carries, and the grenade it is about to
     /// throw (`Pack::not_yet_taken`).
-    pack: items::Pack,
+    pub pack: items::Pack,
     /// Its body is a creature model's (`appearance.2da` model type S or
     /// L), which fights with its own strike (`world::strikes`).
-    beast: bool,
-    droid: bool,
+    pub beast: bool,
+    pub droid: bool,
     /// Slow's chain is on it.
-    slowed: bool,
+    pub slowed: bool,
     /// Whether an active, unspent energy shield is up on it.
-    shielded: bool,
-    seat: Option<Seat>,
+    pub shielded: bool,
+    pub seat: Option<Seat>,
     /// In the party (a player or a companion), and whom it fights.
-    party: bool,
-    target: Option<SimId>,
+    pub party: bool,
+    pub target: Option<SimId>,
     /// Its Stealth total while in stealth mode, whether it is hidden by
     /// `EnableRendering(FALSE)` / `WillNotRender` or invisible
     /// (`Modifies::Invisibility`), whether it stands still, and its
     /// `appearance.2da` size (what a spot check reads).
-    stealth: Option<i16>,
-    hidden: bool,
-    invisible: bool,
-    still: bool,
-    size: u8,
+    pub stealth: Option<i16>,
+    pub hidden: bool,
+    pub invisible: bool,
+    pub still: bool,
+    pub size: u8,
     /// Where its model is drawn, if JA does not pose it (`world::body`).
-    bulk: Option<crate::module::Bulk>,
+    pub bulk: Option<crate::module::Bulk>,
     /// Its personal space (metres, `movement::personal_space`).
-    space: f32,
+    pub space: f32,
     /// Its sheet as what runs on it changes it (a round's roll and damage
     /// are against it).
-    sheet: crate::combat::Sheet,
+    pub sheet: crate::combat::Sheet,
     /// What it holds, and whether its swing is under way (a blade
     /// wielder's mind paces itself by them, `combat::pace`).
-    arms: pace::Arms,
+    pub arms: pace::Arms,
     /// The damage types of the weapon it holds (`Weapon::damage_types`),
     /// with the types its properties add to each hit (`Weapon::extras`).
     /// Empty hands deal bludgeoning damage.
-    damage: u16,
-    swinging: bool,
+    pub damage: u16,
+    pub swinging: bool,
     /// What a duelling creature reads of its swing and its guard
     /// (`pace::Sight`): a kata or a spin, a stagger or an empty block, a
     /// bounce, a held block, a tired fighter.
-    special: bool,
-    reeling: bool,
-    swing_bounced: bool,
-    blocking: bool,
-    tired: bool,
+    pub special: bool,
+    pub reeling: bool,
+    pub swing_bounced: bool,
+    pub blocking: bool,
+    pub tired: bool,
     /// Whom its charge, or the wind-up of one, is at.
-    charging_at: Option<SimId>,
+    pub charging_at: Option<SimId>,
     /// When it last fired a shot (sim ms; 0: it has not).
-    shot_at: u64,
+    pub shot_at: u64,
     /// When it last used each kind of use that its side waits for
     /// (`Mind::used_at`).
-    used_at: [u64; 5],
+    pub used_at: [u64; 5],
     /// Below `grab::HURT_BELOW_PCT` of its health, and free to be grabbed
     /// (standing on the ground, not down, held or in a saber lock): a mind
     /// with bare hands under the Advanced rules grabs it (`grapples`).
-    hurt: bool,
+    pub hurt: bool,
     /// Hurt, yet holding a ready blade that parries a grab from in front
     /// (`grapples::blade_ready`). Worked out only for a hurt one.
-    parries: bool,
+    pub parries: bool,
 }
 
 impl Seen {
     /// What others aim at of it (`mind::chest_of`).
-    fn chest(&self) -> Vec3 {
+    pub fn chest(&self) -> Vec3 {
         mind::chest_of(&self.ps, self.bulk.as_ref())
     }
 
@@ -164,7 +161,7 @@ impl Seen {
         }
     }
 
-    fn target_view(&self) -> TargetView<'_> {
+    pub fn target_view(&self) -> TargetView<'_> {
         TargetView {
             id: self.id,
             ps: &self.ps,
@@ -186,11 +183,11 @@ impl Seen {
 }
 
 /// Level navigation and visibility bridge passed into [`ActionMind`].
-struct LevelMindNav<'a> {
-    level: &'a crate::Level,
-    states: Option<&'a [u8]>,
-    doors: &'a dyn crate::walk::Ways,
-    book: &'a rules::RuleBook,
+pub struct LevelMindNav<'a> {
+    pub level: &'a crate::Level,
+    pub states: Option<&'a [u8]>,
+    pub doors: &'a dyn crate::walk::Ways,
+    pub book: &'a rules::RuleBook,
 }
 
 impl MindNav for LevelMindNav<'_> {
@@ -288,18 +285,18 @@ impl MindNav for LevelMindNav<'_> {
 /// What a mind's eyes see through when it looks for foes. The default is
 /// no Awareness, no True Seeing and no sight of invisible creatures.
 #[derive(Debug, Clone, Copy, Default)]
-struct Eyes {
+pub struct Eyes {
     /// Its Awareness total, read by the spot check against a character in
     /// stealth mode.
-    awareness: i16,
+    pub awareness: i16,
     /// Its worn items have True Seeing. It then sees every character in
     /// stealth mode, as the scripts' perception does (`perceiving`).
-    true_seeing: bool,
+    pub true_seeing: bool,
     /// It sees invisible creatures (`Effects::sees_invisible`). True Seeing
     /// on its worn items does this, and so does an `EffectTrueSeeing` or
     /// `EffectSeeInvisible` on it. Only the worn True Seeing also beats
     /// stealth mode.
-    sees_invisible: bool,
+    pub sees_invisible: bool,
 }
 
 /// Whether a mind picking its own foes (no scripts' perception) spots
@@ -309,7 +306,7 @@ struct Eyes {
 /// creature that is not in stealth mode. It spots a creature in stealth mode
 /// when the spot check succeeds, with every roll at its middle
 /// (`stealth::Rolls::MEAN`).
-fn spots(
+pub fn spots(
     ps: &MotionState,
     eyes: Eyes,
     in_combat: bool,
@@ -355,7 +352,7 @@ fn spots(
 /// must spot the entry (`spots`, with the mind's `eyes` and whether it is
 /// `in_combat`). A mind picking its own foes uses this test, and an enemy
 /// tactic hook sees only the characters that pass it (`tactic_view`).
-fn in_sight(
+pub fn in_sight(
     (ps, sight): (&MotionState, f32),
     (eyes, in_combat): (Eyes, bool),
     visible: &dyn Fn(Vec3, Vec3) -> bool,
@@ -373,7 +370,7 @@ fn in_sight(
 /// something runs on it, and only when a script library is loaded or an
 /// enemy tactic hook is registered.
 #[derive(Clone, Copy)]
-struct OnIt {
+pub struct OnIt {
     id: SimId,
     spells: choose::RunningSpells,
     statuses: u16,
@@ -381,7 +378,7 @@ struct OnIt {
 
 impl OnIt {
     /// What runs on `fighter` at `now`, if anything does.
-    fn of(id: SimId, fighter: &crate::combat::Fighter, now: u64) -> Option<OnIt> {
+    pub fn of(id: SimId, fighter: &crate::combat::Fighter, now: u64) -> Option<OnIt> {
         use crate::hooks::status;
         let (force, effects) = (&fighter.force, &fighter.effects);
         let statuses = [
@@ -459,7 +456,20 @@ pub(super) fn think(
         ResMut<super::sim_v7::ModNavGoals>,
         ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs, personas, slots): (
+    (
+        talking,
+        world_held,
+        made_walls,
+        rules,
+        rulebook,
+        hooks,
+        modes,
+        inputs,
+        personas,
+        slots,
+        party_view,
+        portal_neighbors,
+    ): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
@@ -470,6 +480,8 @@ pub(super) fn think(
         Res<super::Inputs>,
         Res<super::Personas>,
         Query<(&Id, &super::PcSlot)>,
+        Option<Res<sim_world::UniversePartyView>>,
+        Option<Res<sim_world::PortalNeighborView>>,
     ),
     (objects, placed, bolts, mut missiles_buf): (
         Query<&Object>,
@@ -999,7 +1011,7 @@ pub(super) fn think(
         {
             fighting.0.target = None;
         }
-        let held_still = immobilized(&fighting.0, &player.0, now);
+        let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
         let script_goal = scripts.state.goals.get(&id.0.0).copied();
         let mod_goal = if script_goal.is_none()
             && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
@@ -1147,7 +1159,7 @@ pub(super) fn think(
                 }
                 continue;
             }
-            let held_still = immobilized(&fighting.0, &player.0, now);
+            let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
             let (link_caps, eff_run_mps) =
                 link_caps_for(id.0, avatar, object, sheet, &player.0, &fighting.0);
             let mind = &mut fighting.0.mind;
@@ -1221,6 +1233,9 @@ pub(super) fn think(
             driven.0.push(id.0);
         }
     }
+    let has_a_player = actors.iter().any(|(_, avatar, ..)| avatar.is_some());
+    let spreads_first_scripts =
+        crate::script::spreads_first_scripts(party_view.as_deref(), has_a_player);
     let mut minds: Vec<_> = actors
         .iter_mut()
         .filter(|(_, avatar, .., fighting)| {
@@ -1264,9 +1279,13 @@ pub(super) fn think(
         if fighter.force.confused_until > now {
             fighter.target = None;
         }
+        let facts = object.and_then(|object| object.facts.as_deref());
+        let spawn_script_waits =
+            spreads_first_scripts && scripts.state.spawn_script_waits(id.0.0, facts);
         // In a grapple finisher, holding or held, it starts nothing new
         // either: no shot, no talent and no change of weapons.
         if fighter.pain_until > now
+            || spawn_script_waits
             || fighter.force.stunned(now)
             || fighter.force.confused_until > now
             || fighter.grapple.is_some()
@@ -1323,7 +1342,6 @@ pub(super) fn think(
         // strikes within its own reach (`strikes`): each walks up and stands
         // there attacking, as KOTOR's creatures do, not stepping about as a
         // swing's keys would.
-        let facts = object.and_then(|object| object.facts.as_ref());
         let space = facts.map_or(0.0, |facts| facts.personal_space);
         // Its personal space as bodies keep it (`scene_stop`).
         let kept_space = super::movement::personal_space(object);
@@ -1577,7 +1595,7 @@ pub(super) fn think(
         // When its last round's swing began (sim ms): its next round waits
         // a round on (`begin_round`).
         let swung_at = scripts.state.swung.get(&id.0.0).copied();
-        let held_still = immobilized(fighter, ps, now);
+        let held_still = immobilized(fighter, ps, now, ground_nav);
         let (link_caps, eff_run_mps) = link_caps_for(id.0, avatar, object, sheet, ps, fighter);
         let mind = &mut fighter.mind;
         // What it did last step, for its leash (`ai::leashed`).
@@ -1634,12 +1652,32 @@ pub(super) fn think(
             .or(unmanned(avatar).then_some(super::LEADER_SEAT))
             .filter(|seat| led(*seat) != Some(id.0))
             .and_then(|seat| {
-                seen.iter().find(|entry| match led(seat) {
-                    Some(body) => entry.id == body,
-                    None => entry.seat == Some(seat),
-                })
-            })
-            .map(|entry| entry.ps);
+                seen.iter()
+                    .find(|entry| match led(seat) {
+                        Some(body) => entry.id == body,
+                        None => entry.seat == Some(seat),
+                    })
+                    .map(|entry| entry.ps)
+                    .or_else(|| {
+                        // Portal-aware companion follow (`PR 4.1b` / `H4` / `M4-10`):
+                        // when the leader crossed into an adjacent active cell, route
+                        // toward the connecting portal entry point so followers cross seamlessly.
+                        let pv = party_view.as_deref()?;
+                        let pn = portal_neighbors.as_deref()?;
+                        let leader_cell = match led(seat) {
+                            Some(body) => pv.entities.get(&body).map(|e| e.cell),
+                            None => pv.seat_cells.get(&seat).copied(),
+                        }?;
+                        let nbr = pn
+                            .neighbors
+                            .iter()
+                            .find(|n| n.neighbor_cell == leader_cell)?;
+                        let mut virtual_ps = *ps;
+                        virtual_ps.origin = nbr.portal_entry_units;
+                        virtual_ps.velocity = [0.0; 3];
+                        Some(virtual_ps)
+                    })
+            });
         let leashed = leader.is_some_and(|leader| {
             ai::leashed_with_rules(was, math::flat_distance(leader.origin, ps.origin), rulebook)
         });
@@ -2332,12 +2370,21 @@ pub(super) fn think(
                 // A grenade it carries, at another (creature or placeable):
                 // thrown at it as its button throws one, the row chosen, once
                 // it faces it; its burst casts the row's impact script. Once a
-                // round.
+                // round. In a held scene the thrower throws the grenade even
+                // if it carries none of that kind, as KOTOR's scene thrower
+                // does (`grenades::pull_unheld`). The Sith trooper in the
+                // Endar Spire's cutscene (`k_pend_cut2_3`) carries none.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook)
-                            .is_some_and(items::Use::thrown)
-                        && fighter.pack.left_of(&me.items, row).is_some() =>
+                        && match items::use_of_with_rules(row, rulebook) {
+                            Some(items::Use::Grenade) => {
+                                world_held || fighter.pack.left_of(&me.items, row).is_some()
+                            }
+                            Some(items::Use::Launcher) => {
+                                fighter.pack.left_of(&me.items, row).is_some()
+                            }
+                            _ => false,
+                        } =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");
                     let far = math::flat_distance(ps.origin, at_pos);
@@ -2713,8 +2760,11 @@ const CHOICE_SALT: u64 = 0x6368_6f69;
 /// goes straight in, as KOTOR's mover stops on the spot itself: the walker
 /// stood 0.3 m off the Unknown World's elder's mark, his move never done
 /// and his conversation paused on it.
-fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64) -> bool {
-    fighter.pain_until > now
+fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64, ground_nav: bool) -> bool {
+    // Under Classic movement a push slides its target back and knocks it down.
+    // A scripted walk waits until the target is on its feet again.
+    ground_nav && slide::helpless(ps, fighter)
+        || fighter.pain_until > now
         || fighter.force.stunned(now)
         || fighter.force.confused_until > now
         || fighter.grapple.is_some()
@@ -2913,7 +2963,7 @@ fn tactic_view(ctx: &ChoiceStep<'_>, ally: &dyn Fn(&Seen) -> bool) -> crate::hoo
 /// view, and if so whether as a foe. It lists itself, not as a foe. It
 /// lists a living character it sees (`sees`) that is `hostile` (a foe) or
 /// an `ally`.
-fn in_view(
+pub fn in_view(
     me: SimId,
     entry: &Seen,
     (hostile, ally): (Test<'_>, Test<'_>),
@@ -2930,7 +2980,7 @@ fn in_view(
 /// `me`, standing at `origin` and fighting `target`: the characters of
 /// `seen` that `listed` lists, the chooser first and then nearest first, at
 /// most `hooks::MOST_AI_SEEN`. `on_them` says what runs on each.
-fn view_of(
+pub fn view_of(
     (now, me, origin, target): (u64, SimId, Vec3, Option<SimId>),
     seen: &[Seen],
     listed: &dyn Fn(&Seen) -> Option<bool>,
@@ -3508,7 +3558,7 @@ fn scene_attack(
 /// grabs a healthy one, nor one in front of it (at `from`) whose ready
 /// blade would parry the grab. A mind that cannot grab now (`grabs` false:
 /// too little Stamina, its weapon timer running) punches instead.
-fn grab_if_hurt(mut command: Command, target: &Seen, from: Vec3, grabs: bool) -> Command {
+pub fn grab_if_hurt(mut command: Command, target: &Seen, from: Vec3, grabs: bool) -> Command {
     let punches = command.buttons & buttons::ATTACK != 0;
     let parried = target.parries && !grapples::behind(&target.ps, from);
     if grabs && punches && target.hurt && !parried && !target.beast && !target.droid {
@@ -3610,7 +3660,7 @@ fn engage(
 /// metres), as KOTOR's creatures keep apart: a katarn (`perspace` 1.3 m)
 /// brought to 1.4 m stood with its head through Jolee on Kashyyyk.
 #[cfg(feature = "probes")]
-fn scene_stop(close: mind::Attack, beast: bool, spaces: f32) -> f32 {
+pub fn scene_stop(close: mind::Attack, beast: bool, spaces: f32) -> f32 {
     scene_stop_with_rules(close, beast, spaces, &rules::DEFAULTS)
 }
 
@@ -3638,7 +3688,7 @@ fn scene_stop_with_rules(
 /// swing step does not leave it either: Saul Karath, swinging at the player
 /// by the Leviathan bridge's rail, stepped down into the crew pit and fought
 /// on from where nothing reached him.
-fn on_the_mesh(
+pub fn on_the_mesh(
     level: &crate::Level,
     ps: &MotionState,
     command: Command,
@@ -3850,8 +3900,3 @@ fn begin_round<'a>(
         shots: Default::default(),
     })
 }
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::{battle_ring_probes, probes, tactic_probes};

@@ -30,9 +30,6 @@
 
 use bevy_ecs::prelude::*;
 
-#[cfg(feature = "probes")]
-pub(crate) mod probes;
-
 use super::locks::lines;
 use super::{
     Avatar, Clock, Fighting, Id, Object, PlayerSheet, Static, keyed_by, scripts, sheet_of,
@@ -53,7 +50,7 @@ const LIKE_ATTACKS: u16 =
 
 /// This step's new presses of the skill buttons: by seat, its body, the
 /// buttons newly down.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Presses(pub Vec<(Seat, SimId, u16)>);
 
 /// See the module documentation.

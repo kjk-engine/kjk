@@ -150,6 +150,18 @@ pub fn assignable(sheet: &Sheet, rules: &Rules) -> Vec<Content> {
         .collect()
 }
 
+/// What the power wheel lists for a character with `sheet`, sorted by group
+/// (`Rules::group`). It lists the Force powers the character can cast, the
+/// kinds of items it carries, mines, stealth mode, the feat attacks that fit
+/// the weapon in `hand`, and the devices the party carries
+/// (`Rules::devices`). An entry that is on the action bar is left out, except
+/// a kind of item the character still carries (`carried`).
+///
+/// A device is listed for as long as the party carries it, as the original
+/// games list such an item in the personal action menu. The bar only offers
+/// a device once, in a free slot (`Bar::place_devices`), so a device that
+/// found the bar full, or that the player took off the bar, can still be
+/// used from the wheel.
 pub fn wheel(
     sheet: &Sheet,
     rules: &Rules,
@@ -162,11 +174,13 @@ pub fn wheel(
         Content::Item(shelf) if carried(*shelf) => true,
         _ => bar.slot_of(*content).is_none(),
     };
+    let devices = rules.devices.iter().copied().map(Content::Device);
     let mut listed: Vec<Content> = powers(sheet, rules)
         .into_iter()
         .filter(|row| !bar.hidden(sheet, rules, *row))
         .map(Content::Power)
         .chain(others(sheet, rules))
+        .chain(devices)
         .chain(feats.map(Content::Feat))
         .filter(kept)
         .collect();
@@ -215,7 +229,7 @@ fn decode_contents(input: &mut Reader) -> Result<Contents, DecodeError> {
     })
 }
 
-pub(crate) trait BarSimExt: Sized {
+pub trait BarSimExt: Sized {
     fn settle(&mut self, sheet: &Sheet, rules: &Rules, hand: u8) -> bool;
     fn encode(&self, out: &mut Writer);
     fn encode_as(&self, out: &mut Writer, versions: crate::wire::Versions);

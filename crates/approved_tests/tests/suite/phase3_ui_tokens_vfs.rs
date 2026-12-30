@@ -394,8 +394,11 @@ fn k1_skin_resolver_mounts_only_ui_files_art_and_fonts() {
             path: Some("k1_mod".into()),
             name: "k1-mod".into(),
             namespace: None,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let k1_index = Arc::new(DirIndex::build(&k1_root).unwrap());
     let k2_index = Arc::new(DirIndex::build(&k2_root).unwrap());
@@ -508,8 +511,11 @@ engine_api = "0.1"
             path: Some("k1_tlk_mod".into()),
             name: "k1-tlk-mod".into(),
             namespace: None,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount =
         ProfileMount::stage(profile.clone(), Some(tmp.path()), &k1_inst.data_root, None).unwrap();
@@ -626,6 +632,7 @@ fn p1_9_synthetic_token_errors_font_fallback_and_standalone_hud_logging() {
                 path: Some("mod_bad_json".into()),
                 name: "mod-bad-json".into(),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 kind: LayerKind::ModFolder,
@@ -633,9 +640,12 @@ fn p1_9_synthetic_token_errors_font_fallback_and_standalone_hud_logging() {
                 path: Some("mod_bad_font".into()),
                 name: "mod-bad-font".into(),
                 namespace: None,
+                hidden_files: Vec::new(),
             },
         ],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let index = Arc::new(DirIndex::build(&game_root).unwrap());
     let mount = ProfileMount::stage(profile, Some(tmp.path()), &game_root, None).unwrap();
@@ -732,8 +742,11 @@ fn t9_missing_mod_font_token_falls_back_logs_warning_and_opens_options_and_kjk_s
             path: Some("bad_font_mod".into()),
             name: "bad-font-mod".into(),
             namespace: None,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let k2_index = Arc::new(DirIndex::of_install(k2_inst).unwrap());
     let mount = ProfileMount::stage(profile, Some(tmp.path()), &k2_inst.data_root, None).unwrap();
@@ -871,8 +884,11 @@ fn l2_client_only_profile_reset_and_overlay_path_content_stamps() {
                 // Same overlay name in both profiles to test path/content stamp comparison.
                 name: "shared-layer-name".into(),
                 namespace: None,
+                hidden_files: Vec::new(),
             }],
             rules_override: None,
+            foundation: Default::default(),
+            manager: Default::default(),
         };
         let mount = ProfileMount::stage(profile, Some(tmp.path()), &game_root, None).unwrap();
         Resolver::base_with_profile(Game::Kotor2, &index, TextureQuality::High, &mount).unwrap()
@@ -1178,6 +1194,27 @@ fn l1_recolour_palette_matches_embedded_stock_tsl_palettes_and_action_bar_uses_a
             "stock TSL colour {name} must map to active custom K1 palette even when TSL tokens are overridden"
         );
     }
+    // In KOTOR 2 each colour of a layout becomes the mod's colour of the same
+    // palette, and every other colour stays, also a colour near a stock one
+    // while no mod is there.
+    let tokens = &custom;
+    for (stock, custom) in [
+        (embedded.tsl, custom.tsl),
+        (embedded.tsl_layout, custom.tsl_layout),
+        (embedded.tsl_engine, custom.tsl_engine),
+    ] {
+        for (incoming, expected) in [
+            (stock.base, custom.base),
+            (stock.hilight, custom.hilight),
+            (stock.disabled, custom.disabled),
+        ] {
+            assert_eq!(ui::skin::mod_colour(tokens, incoming), expected);
+            let near = incoming.map(|part| part + 0.004);
+            assert_eq!(ui::skin::mod_colour(embedded, near), near);
+        }
+    }
+    let gold = [0.94, 0.66, 0.3];
+    assert_eq!(ui::skin::mod_colour(tokens, gold), gold);
     // Overridden TSL colours are NOT treated as stock `.gui` source keys.
     assert_eq!(
         ui::skin::recolour_palette_with(&custom, custom.tsl.base),

@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::run::Job;
 
 /// Template resource type for a GIT object kind.
 pub(crate) fn kind_restype(kind: Kind) -> ResType {
@@ -18,14 +19,17 @@ pub(crate) fn kind_restype(kind: Kind) -> ResType {
 }
 
 /// Returns the project's kept bake directory (`<project>/bakes/<module>`) if it
-/// contains at least one baked lightmap file.
+/// contains at least one baked lightmap file. A bake with a link to a place
+/// outside the mod is not shown, because the game's code reads its files.
 pub(crate) fn kept_bake_dir(folder: &Path, module: &str) -> Option<PathBuf> {
     let dir = studio_core::project::kept_bake_path(folder, module);
-    let lit = std::fs::read_dir(&dir).ok()?.flatten().any(|entry| {
-        let name = entry.file_name();
-        entry.path().is_file() && name.to_str().is_some_and(level_data::is_baked_lightmap)
+    let files = mod_files::list(folder, &dir);
+    let inside = |file: &PathBuf| mod_files::check(folder, file, mod_files::To::Read).is_ok();
+    let lit = files.iter().any(|file| {
+        let name = file.file_name().and_then(|name| name.to_str());
+        file.is_file() && name.is_some_and(level_data::is_baked_lightmap)
     });
-    lit.then_some(dir)
+    (lit && files.iter().all(inside)).then_some(dir)
 }
 
 /// Metadata path storing what a project's kept bake was made from. Kept inside
@@ -243,6 +247,8 @@ pub(super) fn proving_ground_scene(
         area_data: Default::default(),
         dark_unlit: false,
         stored_lightmaps: BTreeMap::new(),
+        unlit_lightmaps: Default::default(),
+        unlit_room_meshes: BTreeMap::new(),
         water_sdf: None,
         surroundings: None,
         look: None,
@@ -250,6 +256,7 @@ pub(super) fn proving_ground_scene(
         entry: Some(([0.0, 0.0, 0.0], [0.0, 1.0])),
         missing_models: Vec::new(),
         rooms: Vec::new(),
+        acoustics: Vec::new(),
         own_fx: Vec::new(),
         instances: 0,
         creatures: 0,
@@ -263,6 +270,7 @@ pub(super) fn proving_ground_scene(
         pull_backs: Vec::new(),
         map: None,
         cutscene_models: BTreeMap::new(),
+        stunt_placeables: Default::default(),
         lit: true,
         blades: Vec::new(),
         shown: Vec::new(),
@@ -297,6 +305,13 @@ pub(super) fn colour_texture(rgba: [u8; 4]) -> TextureIr {
         faces: Vec::new(),
         frame_mips: Vec::new(),
     }
+}
+
+/// `texture` for a see-through layer on the floor. It is drawn before the
+/// triggers', which lie over it and would hide it otherwise.
+fn on_the_floor(mut texture: TextureIr) -> TextureIr {
+    texture.facts.sort_key = Some(asset_odyssey::texture::ON_THE_FLOOR);
+    texture
 }
 
 /// A model of one node and one mesh of `triangles` in its own space,
@@ -416,6 +431,82 @@ pub(super) const NAV_ISLANDS: [(&str, [u8; 4]); 6] = [
 /// A face under furniture, and one under a door or a placeable.
 pub(super) const NAV_COVERED: (&str, [u8; 4]) = ("kjk-editor-nav-covered", [200, 30, 30, 150]);
 pub(super) const NAV_HELD: (&str, [u8; 4]) = ("kjk-editor-nav-held", [130, 40, 160, 150]);
+/// A room's floor in the colour of the kind of room it is
+/// (`kjk_game::sound::room::KINDS`): browns and yellows for rooms, blues and
+/// purples for halls, greens for open country.
+pub(crate) const ECHO_FILLS: [(&str, [u8; 4]); 24] = [
+    ("kjk-editor-echo-00", [190, 190, 190, 140]),
+    ("kjk-editor-echo-01", [110, 70, 60, 140]),
+    ("kjk-editor-echo-02", [235, 185, 125, 140]),
+    ("kjk-editor-echo-03", [120, 240, 230, 140]),
+    ("kjk-editor-echo-04", [205, 115, 85, 140]),
+    ("kjk-editor-echo-05", [165, 155, 95, 140]),
+    ("kjk-editor-echo-06", [215, 100, 215, 140]),
+    ("kjk-editor-echo-07", [150, 60, 230, 140]),
+    ("kjk-editor-echo-08", [140, 85, 20, 140]),
+    ("kjk-editor-echo-09", [255, 50, 120, 140]),
+    ("kjk-editor-echo-10", [50, 100, 255, 140]),
+    ("kjk-editor-echo-11", [255, 155, 180, 140]),
+    ("kjk-editor-echo-12", [255, 220, 60, 140]),
+    ("kjk-editor-echo-13", [215, 145, 15, 140]),
+    ("kjk-editor-echo-14", [100, 120, 145, 140]),
+    ("kjk-editor-echo-15", [25, 140, 50, 140]),
+    ("kjk-editor-echo-16", [150, 200, 255, 140]),
+    ("kjk-editor-echo-17", [245, 245, 255, 140]),
+    ("kjk-editor-echo-18", [255, 115, 35, 140]),
+    ("kjk-editor-echo-19", [150, 235, 70, 140]),
+    ("kjk-editor-echo-20", [75, 70, 100, 140]),
+    ("kjk-editor-echo-21", [95, 130, 0, 140]),
+    ("kjk-editor-echo-22", [0, 165, 185, 140]),
+    ("kjk-editor-echo-23", [25, 25, 25, 140]),
+];
+/// How loud a sound is on the floor, from the loudest
+/// (`crate::hearing::CARRY_STEPS`).
+pub(crate) const CARRY_COLOURS: [[u8; 3]; 5] = [
+    [255, 235, 90],
+    [255, 160, 40],
+    [230, 70, 80],
+    [150, 50, 160],
+    [50, 60, 170],
+];
+const CARRY_ALPHA: f32 = 160.0;
+/// The texture that has these colours side by side.
+const CARRY_STRIP: &str = "kjk-editor-carry";
+/// How wide it is, and how many of its texels each colour has. After the last
+/// colour there is as much of nothing.
+const CARRY_WIDE: u32 = CARRY_EACH * (CARRY_COLOURS.len() as u32 + 1);
+const CARRY_EACH: u32 = 64;
+/// How far on either side of its edge a colour goes over into the next, as a
+/// share of its width.
+const CARRY_SOFT: f32 = 0.15;
+
+/// The sound map's colours from left to right, each going over into the next.
+fn carry_strip() -> TextureIr {
+    let last = CARRY_COLOURS.len() - 1;
+    let colour = |step: usize| {
+        let [r, g, b] = CARRY_COLOURS[step.min(last)].map(f32::from);
+        [r, g, b, if step > last { 0.0 } else { CARRY_ALPHA }]
+    };
+    let texel = |at: u32| {
+        let place = (at as f32 + 0.5) / CARRY_EACH as f32;
+        // The edge nearest to it, and how far past that edge it is.
+        let edge = place.round();
+        let past = (((place - edge) / CARRY_SOFT + 1.0) * 0.5).clamp(0.0, 1.0);
+        let (from, to) = (
+            colour((edge as usize).saturating_sub(1)),
+            colour(edge as usize),
+        );
+        std::array::from_fn::<u8, 4, _>(|part| {
+            (from[part] + (to[part] - from[part]) * past).round() as u8
+        })
+    };
+    let mut strip = colour_texture([0; 4]);
+    strip.width = CARRY_WIDE;
+    strip.height = 1;
+    strip.mips = vec![(0..CARRY_WIDE).flat_map(texel).collect()];
+    strip.facts.clamp = true;
+    strip
+}
 pub(super) const SOLID_FILL: (&str, [u8; 4]) = ("kjk-editor-solid", [255, 130, 60, 60]);
 pub(super) const WALL_FILL: (&str, [u8; 4]) = ("kjk-editor-wall", [90, 120, 255, 80]);
 
@@ -698,6 +789,46 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             scene.models.push(Placed::at(overlay, [0.0; 3]));
         }
     }
+    // How the rooms echo: each room's floor in the colour of its kind.
+    state.room_echoes = (scene.rooms.iter().zip(&scene.acoustics))
+        .map(|(room, kind)| (room.name.clone(), *kind))
+        .collect();
+    if state.show_echo && !state.viewer {
+        for (name, rgba) in ECHO_FILLS {
+            (scene.textures).insert(name.to_string(), on_the_floor(colour_texture(rgba)));
+        }
+        let mut floors: BTreeMap<u8, Vec<[[f32; 3]; 3]>> = BTreeMap::new();
+        for (room, kind) in scene.rooms.iter().zip(&scene.acoustics) {
+            let lifted = |t: &[[f32; 3]; 3]| t.map(|[x, y, z]| [x, y, z + 0.03]);
+            (floors.entry(*kind).or_default()).extend(room.floor.iter().map(lifted));
+        }
+        let mut overlay = flat_model("echo", &[], ECHO_FILLS[0].0, true);
+        overlay.meshes.clear();
+        for (kind, triangles) in floors {
+            let Some((texture, _)) = ECHO_FILLS.get(usize::from(kind)) else {
+                continue;
+            };
+            let mut part = flat_model("echo", &triangles, texture, true);
+            overlay.meshes.append(&mut part.meshes);
+        }
+        scene.models.push(Placed::at(overlay, [0.0; 3]));
+    }
+    // How far the selected sound carries.
+    state.shown_carry = crate::hearing::carry_wanted(state);
+    if state.shown_carry.is_some() && !state.viewer {
+        let pieces = crate::hearing::carries(state);
+        let lifted = |(corner, _): &(Vec3, f32)| (*corner + Vec3::Z * 0.03).to_array();
+        let triangles: Vec<_> = (pieces.iter())
+            .map(|piece| std::array::from_fn(|n| lifted(&piece[n])))
+            .collect();
+        let mut overlay = flat_model("carry", &triangles, CARRY_STRIP, true);
+        let whole = CARRY_COLOURS.len() as f32 + 1.0;
+        overlay.meshes[0].uv1 = (pieces.iter().flatten())
+            .map(|(_, place)| [place / whole, 0.5])
+            .collect();
+        (scene.textures).insert(CARRY_STRIP.to_string(), on_the_floor(carry_strip()));
+        scene.models.push(Placed::at(overlay, [0.0; 3]));
+    }
     // A bake asked for starts from the scene's lights, before the editor's
     // markers join the scene.
     if let Some(label) = state.bake_request.take() {
@@ -748,37 +879,10 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     if state.show_nav && !state.viewer {
         textures.extend(NAV_ISLANDS);
         textures.extend([NAV_COVERED, NAV_HELD]);
-        let boxes = state.editor.project.area_file.boxes.clone();
         let links = state.editor.project.area_file.links.clone();
         let entry = state.editor.project.map.as_ref().map(|map| map.entry);
-        // A new map's rooms cut from a Jedi Academy level are joined as
-        // play joins them.
-        let ja = (state.editor.project.map.iter())
-            .flat_map(|map| &map.rooms)
-            .any(|room| matches!(room.source, level_data::map::RoomSource::Ja { .. }));
-        if let Some(built) = state.collision() {
-            let floor = studio_core::nav::edited(built.collision.nav_faces(), &boxes);
-            let radius = sim::walk::CLEARANCE * collision::UNIT;
-            let mut nav = if ja {
-                asset_ja::level_collision::joined_nav(
-                    &floor,
-                    &built.collision.level,
-                    radius,
-                    collision::nav::DEFAULT_WALK_RADIUS_M,
-                )
-            } else {
-                collision::nav::NavMesh::build_unmeasured(
-                    &floor,
-                    radius,
-                    collision::nav::DEFAULT_WALK_RADIUS_M,
-                    collision::nav::SEAM_RISE,
-                )
-            };
-            if ja {
-                asset_ja::level_collision::mark_joined(&mut nav, &built.collision.level);
-            } else {
-                nav.mark(&built.collision.level);
-            }
+        let nav = state.floor_mesh();
+        if let (Some(nav), Some(built)) = (nav, state.collision()) {
             let mut checks: Vec<Result<studio_core::nav::LinkCheck, String>> =
                 Vec::with_capacity(links.len());
             let mut valid_edges: Vec<(u32, u32, bool)> = Vec::new();
@@ -890,6 +994,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     state.shown_collision = state.show_collision;
     state.shown_viewer = state.viewer;
     state.shown_nav = state.show_nav;
+    state.shown_echo = state.show_echo;
     state.redraws += 1;
     state.timings.redraw_ms = started.elapsed().as_secs_f32() * 1000.0;
     info!(
@@ -921,32 +1026,31 @@ pub(crate) fn redraw(
             Ok(bake) => {
                 // What the bake was made from, for telling a stale one.
                 if let Some(from) = state.bake_from.take() {
-                    let _ = crate::write_atomic(
-                        &made_from_path(&state.editor.project.folder, &state.editor.project.module),
-                        from.as_bytes(),
-                    );
+                    note_made_from(&state, &from);
                 }
                 forget_bake(&state);
                 state.setup.bakes.retain(|had| *had != bake);
                 state.setup.bakes.insert(0, bake.clone());
                 state.bake = Some(bake);
                 state.light_view = kjk_game::light_mode::Mode::Baked;
-                state.say(format!(
-                    "Bake \"{}\" finished in {seconds} s ({}).",
-                    job.label, job.status
-                ));
+                state.end(
+                    Job::Bake,
+                    Ok(format!(
+                        "Bake \"{}\" finished in {seconds} s ({}).",
+                        job.label, job.status
+                    )),
+                );
                 if std::mem::take(&mut state.bake_renew)
                     && let Err(why) = keep_shown_bake(&mut state)
                 {
-                    state.say(format!("Failed to save bake to project: {why}"));
+                    let why = format!("Failed to save bake to project: {why}");
+                    state.end(Job::Bake, Err(why));
                 }
             }
             Err(why) => {
                 state.bake_renew = false;
-                state.say(format!(
-                    "Bake \"{}\" failed after {seconds} s: {why}",
-                    job.label
-                ));
+                let why = format!("Bake \"{}\" failed after {seconds} s: {why}", job.label);
+                state.end(Job::Bake, Err(why));
             }
         }
     }
@@ -967,7 +1071,7 @@ pub(crate) fn redraw(
             (state.audit_job.take()).map_or(0, |(started, _)| started.elapsed().as_secs());
         match audited {
             Ok(output) => finish_audit(&mut state, &output, seconds),
-            Err(why) => state.say(why),
+            Err(why) => state.end(Job::Audit, Err(why)),
         }
     }
     // A try that ended is shown.
@@ -984,10 +1088,11 @@ pub(crate) fn redraw(
                 } else {
                     "finished with errors"
                 };
-                state.say(format!("{} {how}", outcome.script));
+                let says = format!("{} {how}", outcome.script);
                 state.tried = Some(outcome);
+                state.end(Job::Script, Ok(says));
             }
-            Err(why) => state.say(why),
+            Err(why) => state.end(Job::Script, Err(why)),
         }
     }
     if state.character_mode {
@@ -995,6 +1100,7 @@ pub(crate) fn redraw(
         // in `character::tick_hot_reload` and never runs level-editor `redraw`.
         return;
     }
+    crate::problems::follow(&mut state);
     // A bake asked for while the shown scene is drawn from the project as it
     // is starts from that scene's lights. Drawing the area again first would
     // give the same lights, and took 0.8 seconds on tat_m18aa.
@@ -1011,6 +1117,8 @@ pub(crate) fn redraw(
         && state.shown_collision == state.show_collision
         && state.shown_viewer == state.viewer
         && state.shown_nav == state.show_nav
+        && state.shown_echo == state.show_echo
+        && state.shown_carry == crate::hearing::carry_wanted(&state)
         && state.shown_lights == (state.light_view, state.bake.clone(), state.show_lights)
     {
         let label = state.bake_request.take().expect("checked above");
@@ -1029,6 +1137,8 @@ pub(crate) fn redraw(
         || state.shown_collision != state.show_collision
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
+        || state.shown_echo != state.show_echo
+        || state.shown_carry != crate::hearing::carry_wanted(&state)
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !stale || (!forced && (state.quiet < SETTLE_FRAMES || state.dragging)) {
         return;
@@ -1043,6 +1153,8 @@ pub(crate) fn redraw(
         || state.shown_collision != state.show_collision
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
+        || state.shown_echo != state.show_echo
+        || state.shown_carry != crate::hearing::carry_wanted(&state)
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !others_stale && state.followed == state.editor.changes() {
         state.drawn_exact = false;
@@ -1066,7 +1178,11 @@ pub(crate) fn redraw(
     let wanted: DrawWanted = (
         state.editor.changes(),
         state.show_collision,
-        state.show_nav,
+        (
+            state.show_nav,
+            state.show_echo,
+            crate::hearing::carry_wanted(&state),
+        ),
         (state.light_view, state.bake.clone(), state.show_lights),
         measure,
         state.viewer,
@@ -1123,7 +1239,8 @@ pub(crate) fn redraw(
             if state.bake_request.take().is_some() {
                 state.bake_from = None;
                 state.bake_renew = false;
-                state.say("Failed to start bake: area failed to render.");
+                let why = "Failed to start bake: area failed to render.";
+                state.end(Job::Bake, Err(why.into()));
             }
         }
     }
@@ -1140,6 +1257,8 @@ fn others_stale_but_lights(state: &EditorState, forced: bool, measure: bool, ask
         || state.shown_collision != state.show_collision
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
+        || state.shown_echo != state.show_echo
+        || state.shown_carry != crate::hearing::carry_wanted(state)
 }
 
 /// Each drawn thing's models and marker moved to where the project has it
@@ -1616,10 +1735,13 @@ pub(super) fn bake_facts(state: &EditorState) -> (Option<PathBuf>, bool) {
     let project = &state.editor.project;
     let kept = kept_bake_dir(&project.folder, &project.module);
     let stale = kept.as_ref().is_some_and(|bake| {
-        let marker = std::fs::read_to_string(made_from_path(&project.folder, &project.module))
-            .or_else(|_| std::fs::read_to_string(bake.join(".made-from")))
-            .ok();
-        marker.is_some_and(|from| from.trim() != light_digest(state))
+        let markers = [
+            made_from_path(&project.folder, &project.module),
+            bake.join(".made-from"),
+        ];
+        (markers.iter())
+            .find_map(|marker| mod_files::read_text(&project.folder, marker).ok())
+            .is_some_and(|from| from.trim() != light_digest(state))
     });
     if let Some(seen) = seen.as_deref_mut() {
         *seen = Some((std::time::Instant::now(), changes, kept.clone(), stale));
@@ -1635,6 +1757,13 @@ pub(super) fn forget_bake(state: &EditorState) {
     }
 }
 
+/// Notes what the bake of the edited level was made from.
+fn note_made_from(state: &EditorState, from: &str) {
+    let project = &state.editor.project;
+    let note = made_from_path(&project.folder, &project.module);
+    let _ = mod_files::write(&project.folder, &note, from.as_bytes());
+}
+
 /// Copies the bake that is shown into `<project>/bakes/<module>/`, in place
 /// of the bake kept there before (`studio_core::project::keep_bake`).
 pub(super) fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
@@ -1642,10 +1771,7 @@ pub(super) fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
         .ok_or("No bake previewed. Run a bake or choose one in Lighting first.")?;
     let project = &state.editor.project;
     let (kept, count) = studio_core::project::keep_bake(&shown, &project.folder, &project.module)?;
-    let _ = crate::write_atomic(
-        &made_from_path(&project.folder, &project.module),
-        light_digest(state).as_bytes(),
-    );
+    note_made_from(state, &light_digest(state));
     forget_bake(state);
     state.setup.bakes.retain(|had| *had != kept);
     state.setup.bakes.insert(0, kept.clone());
@@ -1874,13 +2000,6 @@ pub(super) fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
     Ok(())
 }
 
-/// The text of the project's script `name` as its `override/` folder holds it.
-pub(crate) fn script_text_on_disk(state: &EditorState, name: &str) -> Option<String> {
-    let file = studio_core::scripts::file(&state.editor.project.override_dir(), name, "nss")?;
-    let bytes = std::fs::read(file).ok()?;
-    Some(bytes.into_iter().map(char::from).collect())
-}
-
 /// Where a new thing goes: the level under the screen's centre, else a
 /// few metres ahead of the camera.
 pub(crate) fn place_point(
@@ -2005,7 +2124,7 @@ fn begin_bake(state: &mut EditorState, scene: &LoadedScene, label: String) {
         Err(why) => {
             state.bake_from = None;
             state.bake_renew = false;
-            state.say(format!("Failed to start bake: {why}"));
+            state.end(Job::Bake, Err(format!("Failed to start bake: {why}")));
         }
     }
 }

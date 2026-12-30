@@ -22,9 +22,13 @@ pub(crate) fn conversations_menu(
         .config(config)
         .ui(ui, |ui| {
             let names: Vec<String> = state.editor.project.conversations.keys().cloned().collect();
-            if names.is_empty() {
+            if names.is_empty() && state.setup.of_records(ResType::DLG).next().is_none() {
                 ui.label("No project conversations yet.");
             }
+            let of_records = (state.setup.of_records(ResType::DLG))
+                .map(|thing| thing.name.clone())
+                .filter(|name| !names.contains(name));
+            let names: Vec<String> = names.iter().cloned().chain(of_records).collect();
             for name in names {
                 if ui.button(&name).clicked() {
                     state.pending_ui.push(vec!["conversation".into(), name]);
@@ -172,7 +176,7 @@ fn condition_checks(state: &EditorState, script: &str) -> String {
     let view = crate::script_view::read(
         &state.setup.resolver,
         state.setup.catalog.as_ref(),
-        &state.editor.project.override_dir(),
+        &state.editor.project,
         script,
     );
     if view.listing.is_none() {
@@ -447,6 +451,8 @@ pub(crate) fn conversation_window(
     // the game has is shown as it is, to be read, and the project does not
     // change until Edit a copy copies it.
     let own = state.editor.project.conversations.contains_key(&name);
+    let record = (state.setup.record_file(ResType::DLG, &name))
+        .map(|file| state::by_record("this conversation", file));
     // The conversation is read again only after a change of the project.
     let changes = state.editor.changes();
     let dlg = match &ui_state.dialog_read {
@@ -506,7 +512,10 @@ pub(crate) fn conversation_window(
         .resizable(true)
         .open(&mut open)
         .show(ctx, |ui| {
-            if !own {
+            if let (false, Some(record)) = (own, &record) {
+                ui.label(record);
+                ui.separator();
+            } else if !own {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         "Read-only base game conversation.",
@@ -851,7 +860,7 @@ pub(crate) fn conversation_window(
                             }
                             let script = link.active.script.clone();
                             if !script.is_empty() && ui.small_button("Edit").on_hover_text("Open condition script (creates a new StartingConditional if needed).").clicked() {
-                                let known = state.project_scripts.contains(&script) || state.drafts.contains_key(&script) || state.setup.resolver.find(&script, ResType::NSS).is_some() || state.setup.resolver.find(&script, ResType::NCS).is_some();
+                                let known = state.has_own_script(&script) || state.drafts.contains_key(&script) || state.setup.resolver.find(&script, ResType::NSS).is_some() || state.setup.resolver.find(&script, ResType::NCS).is_some();
                                 command.push(if known { format!("script edit {script}") } else { format!("script new {script} conditional") });
                             }
                         });

@@ -376,7 +376,7 @@ mod probes {
             .copied()
             .ok_or("the arena has no protagonist")?;
         for &(slot, player) in owned {
-            let id = snapshot.take_id();
+            let id = snapshot.take_id().ok_or("no id is left")?;
             snapshot.entities.push(EntityState {
                 id,
                 kind: Kind::Avatar(sim::PcSlot(slot)),

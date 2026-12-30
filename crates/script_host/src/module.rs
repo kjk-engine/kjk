@@ -548,6 +548,20 @@ impl EventHook for ScriptModule {
             Dynamic::from(i64::from(event.emitter_mod_index)),
         );
         ctx.insert("sequence".into(), Dynamic::from(i64::from(event.sequence)));
+        ctx.insert(
+            "tick".into(),
+            Dynamic::from(i64::try_from(event.tick).unwrap_or(i64::MAX)),
+        );
+        ctx.insert("cell".into(), Dynamic::from(i64::from(event.cell.0)));
+        let actors: rhai::Array = event
+            .actors
+            .iter()
+            .map(|actor| match actor {
+                Some(id) => Dynamic::from(i64::from(id.0)),
+                None => Dynamic::UNIT,
+            })
+            .collect();
+        ctx.insert("actors".into(), Dynamic::from(actors));
         self.call_hook("on_event", (ctx,), cx, None)
             .map(|_| ())
             .map_err(|e| e.to_string())

@@ -222,6 +222,22 @@ fn ray_noise() -> vec3<f32> {
     );
 }
 
+// Two numbers from 0 to 1 for the shadow ray to one of a fragment's fitted
+// lamps, as the first two of `ray_noise`. `lamp` counts the fragment's traced
+// lamps from 0. The lamps of one strip are blocked by the same body, and with
+// the same numbers their errors added up. Here each lamp has its own numbers.
+// The two also move by different steps from frame to frame. With the step
+// `ray_noise` gives both of them, a pixel met only a narrow part of the lamp,
+// and a soft shadow on a face kept a grid of dots (21 December 2026).
+fn lamp_noise(lamp: u32) -> vec2<f32> {
+    let frame = f32(globals.frame_count % 1024u);
+    let own = f32(lamp);
+    return vec2<f32>(
+        fract(gradient_noise(ray_pixel) + 0.7548777 * frame + 0.3333333 * own),
+        fract(gradient_noise(ray_pixel.yx + vec2<f32>(31.0, 7.0)) + 0.5698403 * frame + 0.618034 * own),
+    );
+}
+
 // Whether a candidate hit on the mesh numbered `number` (`ray_number`)
 // stops a ray from `position` toward the light whose bit is `lights`. This
 // keeps step 2's rules. A hit on the fragment's own model is rejected. A

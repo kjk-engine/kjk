@@ -543,14 +543,7 @@ type Outline = (Vec<(Vec<String>, Declared)>, Vec<Reference>);
 /// the file names. The error lists `line: message` for a file that does not
 /// parse and for a probe item that the counter cannot remove.
 fn outline(source: &str, module: &[String]) -> Result<Outline, Vec<String>> {
-    let mut file = syn::parse_file(source).map_err(|error| {
-        let line = error.span().start().line;
-        vec![format!("{line}: the file cannot be read as Rust: {error}.")]
-    })?;
-    if is_probes(&file.attrs) {
-        file.items.clear();
-    }
-    DropProbes.visit_file_mut(&mut file);
+    let file = parse_without_probes(source).map_err(|error| vec![error])?;
     let mut declared = Vec::new();
     declare(&file.items, &mut module.to_vec(), &mut declared);
     let mut scan = Scan::default();
@@ -559,6 +552,20 @@ fn outline(source: &str, module: &[String]) -> Result<Outline, Vec<String>> {
         true => Ok((declared, scan.references)),
         false => Err(scan.problems),
     }
+}
+
+/// Reads the text of a file as Rust and removes what is marked for the probes.
+/// The error is `line: message`.
+pub fn parse_without_probes(source: &str) -> Result<syn::File, String> {
+    let mut file = syn::parse_file(source).map_err(|error| {
+        let line = error.span().start().line;
+        format!("{line}: the file cannot be read as Rust: {error}.")
+    })?;
+    if is_probes(&file.attrs) {
+        file.items.clear();
+    }
+    DropProbes.visit_file_mut(&mut file);
+    Ok(file)
 }
 
 /// Whether an attribute list holds `#[cfg(feature = "probes")]`.
@@ -726,7 +733,7 @@ fn declare(items: &[Item], module: &mut Vec<String>, out: &mut Vec<(Vec<String>,
 
 /// Adds the names that a `use` tree imports, with the path of each, to
 /// `out`. A glob imports no name the counter can see.
-fn imports(tree: &UseTree, mut prefix: Vec<String>, out: &mut BTreeMap<String, Vec<String>>) {
+pub fn imports(tree: &UseTree, mut prefix: Vec<String>, out: &mut BTreeMap<String, Vec<String>>) {
     match tree {
         UseTree::Path(path) => {
             prefix.push(path.ident.to_string());

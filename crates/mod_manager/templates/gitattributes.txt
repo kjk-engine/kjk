@@ -1,0 +1,3 @@
+# Git keeps every file as it is. Without this line, git on Windows changes the
+# line endings of text files, and a clone is then another mod than the original.
+* -text

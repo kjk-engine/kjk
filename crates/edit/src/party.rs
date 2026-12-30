@@ -103,7 +103,10 @@ impl Editor<'_> {
     /// `calls` run by the module when the save loads, after what waits.
     fn queue(&mut self, calls: Vec<Call>) -> Result<(), String> {
         let name = calls::queued(&[calls])?;
-        self.save.script.pending.push(Pending::new(&name, MODULE));
+        self.save
+            .script
+            .pending
+            .push_back(Pending::new(&name, MODULE));
         Ok(())
     }
 }

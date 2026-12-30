@@ -31,22 +31,26 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use console::{AnimationTime, DumpFacts};
 
 use crate::material::{self, OdysseyMaterial, OdysseyMaterialPlugin};
+use crate::parted_spawn::SpawnJobs;
 use crate::quad_list::{QuadList, Quads};
+use kjk_game::asset_shelf::Shelf;
+use kjk_game::left_scenes::{ForNow, Left};
 use kjk_game::lights::{AreaLight, GpuLight, LightList, Lighting, MAX_LIGHTS};
 use kjk_game::scene::{
     ActiveScenes, AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights,
     CellAdded, CellAreaData, CellMember, CellRemoved, CellRenderState, CellRootXform,
     CellSceneRoot, ControlledAt, ControlledRoom, Culling, DormantCell, DrawnBlades, EncodedView,
-    FlatFrames, FlyCamera, LightsPicked, LiveBlade, LiveBlades, PrimaryCellChanged, PrimaryScene,
+    FlyCamera, LightsPicked, LiveBlade, LiveBlades, PrimaryCellChanged, PrimaryScene,
     PrimarySceneRev, RenderCell, RenderOrigin, RetiredBlades, RoomOf, RoomsCulled, SceneEntity,
     SceneLights, SceneModel, SceneRoot, SceneSpawn, SharedImages, TEXTURE_SIDE, TeardownPolicy,
     VariantImages, add_cut_culling, animate, animation_seconds, animator, blade_mesh,
     cell_root_xform, cull_rooms, fill_variant, find_controlled, first_pose, flipbook_images, fly,
-    game_to_bevy, local_bounds, local_triangles, material_image, minimized_frame, odyssey_mesh,
-    placement, primary_scene_changed, reserve_variant, room_at, to_game_world, to_mat4, within,
+    game_to_bevy, local_bounds, local_triangles, material_image, material_image_named,
+    minimized_frame, odyssey_mesh, placement, primary_scene_changed, reserve_variant, room_at,
+    to_game_world, to_mat4, within,
 };
 use kjk_game::surface::Surface;
-use kjk_game::viewer::Placed;
+use kjk_game::viewer::{LoadedScene, Placed};
 
 /// How far from 1 a skinned vertex's weights may add up and still count as
 /// whole. A vertex whose weights do not add up is drawn pulled towards the
@@ -171,7 +175,10 @@ impl Plugin for ScenePlugin {
                 (
                     crate::vram_pressure::enforce_vram_pressure,
                     apply_render_origin_rebase,
-                    (spawn_cells, activate_area).chain().in_set(SceneSpawn),
+                    mark_hidden,
+                    (crate::parted_spawn::place_parts, spawn_cells, activate_area)
+                        .chain()
+                        .in_set(SceneSpawn),
                     crate::cell_streamer::tick_cell_teardown_queue,
                     crate::vram_pressure::promote_reduced,
                     crate::vram_pressure::rebind_replaced,
@@ -186,10 +193,10 @@ impl Plugin for ScenePlugin {
                     .before(kjk_game::scene_camera::apply_camera_request),
             )
             .init_resource::<ActiveScenes>()
+            .init_resource::<SpawnJobs>()
             .init_resource::<PrimarySceneRev>()
             .init_resource::<RenderOrigin>()
             .init_resource::<ActiveWaterSdfParams>()
-            .init_resource::<ActiveFittedGrid>()
             .init_resource::<TeardownPolicy>()
             .init_resource::<crate::vram_pressure::ReducedTextures>()
             .init_resource::<crate::vram_pressure::ReducedKeys>()
@@ -343,9 +350,8 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     if kjk_game::light_mode::note_grid(false)
         && let Some(mut buffers) = world.get_resource_mut::<Assets<ShaderBuffer>>()
-        && let Some(mut buffer) = buffers.get_mut(&crate::fitted_lights::GRID)
     {
-        let _ = kjk_game::shader_data::replace_bytes(&mut buffer, crate::fitted_lights::no_grid());
+        crate::fitted_lights::clear_grid(&mut buffers);
     }
     if let Some(mut r) = world.get_resource_mut::<crate::material::Animated>() {
         *r = Default::default();
@@ -395,6 +401,14 @@ type FlipbookEntry = (
     f32,
 );
 
+/// The scrolling materials, flip-books and mode-swapped materials that a
+/// spawner met.
+struct Moving {
+    scrolling: Vec<(Handle<OdysseyMaterial>, Vec2)>,
+    flipbooks: Vec<(Handle<OdysseyMaterial>, Vec<Handle<Image>>, f32)>,
+    mode_swapped: Vec<ModeSwapped>,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct AnimatedMaterials {
     /// Diffuse UVs that scroll, tagged by owning [`RenderCell`].
@@ -414,19 +428,19 @@ impl AnimatedMaterials {
     /// Takes over the scrolling materials and flip-books `spawner` met under
     /// `spawner.render_cell`.
     pub fn adopt(&mut self, spawner: &mut Spawner) {
-        self.adopt_for_cell(spawner.render_cell, spawner);
+        self.adopt_for_cell(spawner.render_cell, spawner.take_moving());
     }
 
     /// Takes over the scrolling materials, flip-books, and mode-swapped
-    /// materials `spawner` met, tagging every entry with `cell`.
-    pub fn adopt_for_cell(&mut self, cell: RenderCell, spawner: &mut Spawner) {
-        let scrolling = spawner.scrolling.drain(..);
+    /// materials of `moving`, tagging every entry with `cell`.
+    fn adopt_for_cell(&mut self, cell: RenderCell, moving: Moving) {
+        let scrolling = moving.scrolling.into_iter();
         self.scrolling
             .extend(scrolling.map(|(handle, dir)| (cell, handle.id(), dir)));
-        let flipbooks = spawner.flipbooks.drain(..);
+        let flipbooks = moving.flipbooks.into_iter();
         self.flipbooks
             .extend(flipbooks.map(|(handle, frames, fps)| (cell, handle.id(), frames, fps)));
-        let mode_swapped = spawner.mode_swapped.drain(..);
+        let mode_swapped = moving.mode_swapped.into_iter();
         self.mode_swapped.extend(mode_swapped.map(|mut entry| {
             entry.cell = cell;
             entry
@@ -552,28 +566,43 @@ const LIGHT_RADIUS_BIAS: f32 = 64.0;
 /// images go with their last handles.
 /// The asset stores spawning a model writes to.
 pub(crate) struct Stores<'a> {
-    pub meshes: &'a mut Assets<Mesh>,
-    pub materials: &'a mut Assets<OdysseyMaterial>,
-    pub bindposes: &'a mut Assets<SkinnedMeshInverseBindposes>,
+    pub meshes: &'a mut dyn Shelf<Mesh>,
+    pub materials: &'a mut dyn Shelf<OdysseyMaterial>,
+    pub bindposes: &'a mut dyn Shelf<SkinnedMeshInverseBindposes>,
     /// Emitters' particle lists (`model_fx::Spray`).
-    pub buffers: &'a mut Assets<ShaderBuffer>,
-    pub sway: &'a mut kjk_game::dangly::SwaySlots,
+    pub buffers: &'a mut dyn Shelf<ShaderBuffer>,
+    pub sway: Sway<'a>,
     /// Blades drawn as tubes (`saber_capsule`), and the box and materials
     /// they share.
-    pub capsules: &'a mut Assets<crate::saber_capsule::CapsuleMaterial>,
+    pub capsules: &'a mut dyn Shelf<crate::saber_capsule::CapsuleMaterial>,
     pub looks: &'a mut crate::saber_capsule::Looks,
+}
+
+/// How a mesh that dangles gets its place in the sway list.
+pub(crate) enum Sway<'a> {
+    Now(&'a mut kjk_game::dangly::SwaySlots),
+    /// On another thread, which has no sway list. The main thread takes the
+    /// places later (`parted_spawn`).
+    Later(&'a mut Vec<LateSway>),
+}
+
+/// A mesh that dangles and has no place in the sway list yet.
+pub(crate) struct LateSway {
+    pub mesh: AssetId<Mesh>,
+    pub entity: Entity,
+    pub dangly: asset_odyssey::model::DanglyIr,
 }
 
 /// The asset stores as a system takes them.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ModelAssets<'w> {
-    meshes: ResMut<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<OdysseyMaterial>>,
+    pub meshes: ResMut<'w, Assets<Mesh>>,
+    pub materials: ResMut<'w, Assets<OdysseyMaterial>>,
     images: ResMut<'w, Assets<Image>>,
-    bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
-    buffers: ResMut<'w, Assets<ShaderBuffer>>,
+    pub bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
+    pub buffers: ResMut<'w, Assets<ShaderBuffer>>,
     sway: ResMut<'w, kjk_game::dangly::SwaySlots>,
-    capsules: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
+    pub capsules: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
     looks: ResMut<'w, crate::saber_capsule::Looks>,
 }
 
@@ -584,12 +613,12 @@ impl ModelAssets<'_> {
         (
             &mut self.images,
             Stores {
-                meshes: &mut self.meshes,
-                materials: &mut self.materials,
-                bindposes: &mut self.bindposes,
-                buffers: &mut self.buffers,
-                sway: &mut self.sway,
-                capsules: &mut self.capsules,
+                meshes: &mut *self.meshes,
+                materials: &mut *self.materials,
+                bindposes: &mut *self.bindposes,
+                buffers: &mut *self.buffers,
+                sway: Sway::Now(&mut self.sway),
+                capsules: &mut *self.capsules,
                 looks: &mut self.looks,
             },
         )
@@ -1170,6 +1199,11 @@ pub(crate) struct Spawner<'t> {
     /// The stored lightmaps that baked ones replace in `irs`
     /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
     stored: &'t BTreeMap<String, TextureIr>,
+    /// Synthesized unlit room lightmap names loaded from `unlit_maps.txt`.
+    unlit_lightmaps: &'t BTreeSet<String>,
+    /// Room meshes with synthesized unlit lightmap coordinates applied, keyed
+    /// by model index in `LoadedScene::models`.
+    unlit_room_meshes: &'t BTreeMap<usize, Arc<Vec<asset_odyssey::model::MeshIr>>>,
     /// One image per frame for each flip-book diffuse, and its rate.
     frames: BTreeMap<&'t str, (Vec<Handle<Image>>, f32)>,
     area: AreaLight,
@@ -1263,22 +1297,21 @@ pub(crate) struct Spawner<'t> {
 fn build_cutouts(scenes: Option<Res<ActiveScenes>>, mut images: ResMut<Assets<Image>>) {
     let Some(scenes) = scenes else { return };
     for (_, entry) in scenes.iter() {
-        let jobs = std::mem::take(
-            &mut *entry
-                .scene
-                .images
-                .cutout_jobs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for (texture, handles) in jobs {
-            fill_variant(&texture, true, &handles, &mut images);
+        // The thread that makes a cell's entities builds these images too
+        // (`parted_spawn`).
+        if !matches!(entry.state, CellRenderState::PendingSpawn { .. }) {
+            entry.scene.images.fill_cutouts(&mut *images);
         }
     }
 }
 
 /// No stored lightmap, for a scene that shows no bake.
 static NO_STORED: BTreeMap<String, TextureIr> = BTreeMap::new();
+/// No synthesized unlit room lightmap names.
+static NO_UNLIT_LIGHTMAPS: BTreeSet<String> = BTreeSet::new();
+/// No synthesized unlit room mesh overrides.
+static NO_UNLIT_ROOM_MESHES: BTreeMap<usize, Arc<Vec<asset_odyssey::model::MeshIr>>> =
+    BTreeMap::new();
 
 /// The cut-out textures of one spawn whose mips are rescaled for Enhanced
 /// lighting (`rescaled_cutout_ir`). They are found only under Enhanced
@@ -1379,6 +1412,18 @@ fn weather_of(
 }
 
 impl<'t> Spawner<'t> {
+    /// Makes `entity` a member of the cell whose entities this spawns, if any.
+    fn join_cell(&self, commands: &mut Commands, entity: Entity) {
+        if self.render_cell == RenderCell::NONE {
+            return;
+        }
+        let mut entity = commands.entity(entity);
+        entity.insert(CellMember(self.render_cell));
+        if self.dormant {
+            entity.insert(DormantCell);
+        }
+    }
+
     /// Images for `textures` (each flip-book's frames too).
     pub fn new(
         textures: &'t BTreeMap<String, TextureIr>,
@@ -1387,13 +1432,18 @@ impl<'t> Spawner<'t> {
     ) -> Spawner<'t> {
         let handles = textures
             .iter()
-            .map(|(name, texture)| (name.as_str(), images.add(material_image(texture))))
+            .map(|(name, texture)| {
+                (
+                    name.as_str(),
+                    images.add(material_image_named(name, texture)),
+                )
+            })
             .collect();
         Self::with_images(textures, handles, area, images, None)
     }
 
-    /// `new`, taking each texture's image from the area's `shared` images
-    /// when one of that name is still loaded.
+    /// `new`, taking each texture's image (and flip-book frames) from the
+    /// area's `shared` images when still loaded.
     pub fn sharing(
         textures: &'t BTreeMap<String, TextureIr>,
         area: AreaLight,
@@ -1404,7 +1454,17 @@ impl<'t> Spawner<'t> {
             .iter()
             .map(|(name, texture)| (name.as_str(), shared.image(name, texture, images)))
             .collect();
-        let mut spawner = Self::with_images(textures, handles, area, images, Some(shared));
+        let frames = textures
+            .iter()
+            .filter_map(|(name, texture)| {
+                Some((
+                    name.as_str(),
+                    shared.flipbook_images(name, texture, images)?,
+                ))
+            })
+            .collect();
+        let mut spawner =
+            Self::with_images_and_frames(textures, handles, frames, area, images, Some(shared));
         spawner.maps = shared
             .maps
             .lock()
@@ -1425,37 +1485,27 @@ impl<'t> Spawner<'t> {
 
     /// `sharing`, additionally consulting process-wide `AssetTexturePool` for
     /// both base textures and flipbook frames (bypassed when `bypass_pool` is
-    /// true, e.g. in Studio), and recording acquired textures into
-    /// `CellVramLedger` under `slot`. Returns the spawner plus the weak
-    /// static texture entries for dormant-pool handoff on the next transition.
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    /// true, e.g. in Studio). Returns the spawner and the images it took
+    /// (`record_images`).
     pub(crate) fn sharing_pooled(
         textures: &'t BTreeMap<String, TextureIr>,
         area: AreaLight,
-        images: &mut Assets<Image>,
+        images: &mut dyn Shelf<Image>,
         shared: &'t SharedImages,
         mut pool: Option<&mut kjk_game::vram_pool::AssetTexturePool>,
-        ledger: Option<&mut kjk_game::vram_pool::CellVramLedger>,
-        slot: kjk_game::vram_pool::StreamSlot,
         bypass_pool: bool,
-    ) -> (
-        Spawner<'t>,
-        Vec<(kjk_game::vram_pool::TexturePoolKey, AssetId<Image>, usize)>,
-    ) {
+    ) -> (Spawner<'t>, Vec<TakenImage>) {
         let mut handles: BTreeMap<&'t str, Handle<Image>> = BTreeMap::new();
         let mut frames: BTreeMap<&'t str, (Vec<Handle<Image>>, f32)> = BTreeMap::new();
-        let mut static_entries = Vec::with_capacity(textures.len());
-        let mut ledger = ledger;
+        let mut taken = Vec::with_capacity(textures.len());
         for (name, texture) in textures {
-            let (handle, bytes, pkey) =
+            let (handle, bytes, key) =
                 shared.image_pooled(name, texture, images, pool.as_deref_mut(), bypass_pool);
-            if let Some(ledger) = ledger.as_deref_mut() {
-                ledger.record_slot_texture(slot, handle.id(), bytes);
-            }
-            kjk_game::video_memory::note_pending_image(images, handle.id());
-            if let Some(pk) = pkey {
-                static_entries.push((pk, handle.id(), bytes));
-            }
+            taken.push(TakenImage {
+                id: handle.id(),
+                bytes,
+                key,
+            });
             handles.insert(name.as_str(), handle);
 
             if let Some((fb_handles, fps, fb_recorded)) = shared.flipbook_images_pooled(
@@ -1465,15 +1515,13 @@ impl<'t> Spawner<'t> {
                 pool.as_deref_mut(),
                 bypass_pool,
             ) {
-                for (pk, fb_handle, fb_bytes) in fb_recorded {
-                    if let Some(ledger) = ledger.as_deref_mut() {
-                        ledger.record_slot_texture(slot, fb_handle.id(), fb_bytes);
-                    }
-                    kjk_game::video_memory::note_pending_image(images, fb_handle.id());
-                    if let Some(pk) = pk {
-                        static_entries.push((pk, fb_handle.id(), fb_bytes));
-                    }
-                }
+                taken.extend(
+                    (fb_recorded.into_iter()).map(|(key, handle, bytes)| TakenImage {
+                        id: handle.id(),
+                        bytes,
+                        key,
+                    }),
+                );
                 frames.insert(name.as_str(), (fb_handles, fps));
             }
         }
@@ -1494,7 +1542,15 @@ impl<'t> Spawner<'t> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        (spawner, static_entries)
+        (spawner, taken)
+    }
+
+    fn take_moving(&mut self) -> Moving {
+        Moving {
+            scrolling: std::mem::take(&mut self.scrolling),
+            flipbooks: std::mem::take(&mut self.flipbooks),
+            mode_swapped: std::mem::take(&mut self.mode_swapped),
+        }
     }
 
     fn with_images(
@@ -1516,7 +1572,7 @@ impl<'t> Spawner<'t> {
         handles: BTreeMap<&'t str, Handle<Image>>,
         frames: BTreeMap<&'t str, (Vec<Handle<Image>>, f32)>,
         area: AreaLight,
-        images: &mut Assets<Image>,
+        images: &mut dyn Shelf<Image>,
         shared: Option<&'t SharedImages>,
     ) -> Spawner<'t> {
         let enhanced = kjk_game::rolloff::enhanced_in_shaders();
@@ -1529,6 +1585,8 @@ impl<'t> Spawner<'t> {
             cutouts: Cutouts::default(),
             small_tex: BTreeMap::new(),
             stored: &NO_STORED,
+            unlit_lightmaps: &NO_UNLIT_LIGHTMAPS,
+            unlit_room_meshes: &NO_UNLIT_ROOM_MESHES,
             frames,
             area,
             cache: BTreeMap::new(),
@@ -1574,7 +1632,7 @@ impl<'t> Spawner<'t> {
     /// reserved, and `Cutouts::use_texture` has it built when a material uses it. A
     /// Spawner without shared images builds its cut-out images now, because
     /// no system would build them later.
-    pub(crate) fn prepare_enhanced(&mut self, enhanced: bool, images: &mut Assets<Image>) {
+    pub(crate) fn prepare_enhanced(&mut self, enhanced: bool, images: &mut dyn Shelf<Image>) {
         self.enhanced = enhanced;
         if !enhanced || !kjk_game::render_options::alpha_mip_coverage_enabled() {
             self.cutouts = Cutouts::default();
@@ -1585,10 +1643,13 @@ impl<'t> Spawner<'t> {
                 == asset_odyssey::texture::Blending::PunchThrough
                 || (kjk_game::render_options::binary_cutout_enabled()
                     && texture.facts.binary_alpha);
-            if !candidate
-                || !texture.can_rescale_alpha_mips()
-                || self.cutouts.images.contains_key(name.as_str())
-            {
+            if !candidate || self.cutouts.images.contains_key(name.as_str()) {
+                continue;
+            }
+            let already_loaded = self
+                .shared
+                .is_some_and(|shared| shared.has_loaded_variant(name, 1, texture, images));
+            if !already_loaded && !texture.can_rescale_alpha_mips() {
                 continue;
             }
             let (handles, pending) = reserve_variant(self.shared, (name, texture), 1, images);
@@ -1714,18 +1775,14 @@ impl<'t> Spawner<'t> {
                 .iter()
                 .map(|node| {
                     let [x, y, z, w] = node.rotation;
-                    let mut ec = commands.spawn((
+                    // No `CellMember`: no system asks a node for its cell, and
+                    // most entities of a cell are nodes. They go with the model.
+                    let node = commands.spawn((
                         Transform::from_translation(Vec3::from_array(node.translation))
                             .with_rotation(Quat::from_xyzw(x, y, z, w)),
                         Visibility::default(),
                     ));
-                    if self.render_cell != RenderCell::NONE {
-                        ec.insert(CellMember(self.render_cell));
-                        if self.dormant {
-                            ec.insert(DormantCell);
-                        }
-                    }
-                    ec.id()
+                    node.id()
                 })
                 .collect();
             for (node, &entity) in placed.ir.nodes.iter().zip(&nodes) {
@@ -1742,14 +1799,7 @@ impl<'t> Spawner<'t> {
             index,
             nodes: nodes.clone(),
         });
-        if self.render_cell != RenderCell::NONE {
-            commands
-                .entity(model_root)
-                .insert(CellMember(self.render_cell));
-            if self.dormant {
-                commands.entity(model_root).insert(DormantCell);
-            }
-        }
+        self.join_cell(commands, model_root);
         if let Some(bones) = self
             .rest_box
             .and_then(|rest| kjk_game::fixed_bounds::root_bones(&placed.ir, &nodes, rest))
@@ -1775,22 +1825,29 @@ impl<'t> Spawner<'t> {
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
         // A mod's replacement of the room or the model (`replacement`), drawn
-        // only. A room whose replacement gives its meshes new lightmaps is
-        // drawn replaced only under a bake, the one thing that can light
-        // them. A room's parts apply only under a bake.
-        let replaced = (self.area_data.as_deref())
-            .filter(|area_data| area_data.has_replacements())
-            .and_then(|area_data| {
-                let drawn = if self.area.baked {
-                    kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
-                } else {
-                    kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
-                }?;
-                (!is_room
-                    || self.area.baked
-                    || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
-                .then_some(drawn)
-            });
+        // only. When an accepted bake supplies synthesized lightmaps for unlit
+        // room meshes (`unlit_maps.txt`), those patched meshes already sit on
+        // top of any room replacement. A room whose replacement gives its
+        // meshes new lightmaps is drawn replaced only under a bake, the one
+        // thing that can light them. A room's parts apply only under a bake.
+        let unlit = (is_room && self.area.baked)
+            .then(|| self.unlit_room_meshes.get(&index).cloned())
+            .flatten();
+        let replaced = unlit.or_else(|| {
+            (self.area_data.as_deref())
+                .filter(|area_data| area_data.has_replacements())
+                .and_then(|area_data| {
+                    let drawn = if self.area.baked {
+                        kjk_game::replacement::draw_meshes(area_data, &placed.ir, is_room)
+                    } else {
+                        kjk_game::replacement::unbaked_meshes(area_data, &placed.ir, is_room)
+                    }?;
+                    (!is_room
+                        || self.area.baked
+                        || kjk_game::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
+                    .then_some(drawn)
+                })
+        });
         let draw: &[asset_odyssey::model::MeshIr] = replaced
             .as_deref()
             .map_or(&placed.ir.meshes, |meshes| meshes.as_slice());
@@ -1932,12 +1989,7 @@ impl<'t> Spawner<'t> {
                     Transform::IDENTITY,
                 ))
                 .id();
-            if self.render_cell != RenderCell::NONE {
-                commands.entity(child).insert(CellMember(self.render_cell));
-                if self.dormant {
-                    commands.entity(child).insert(DormantCell);
-                }
-            }
+            self.join_cell(commands, child);
             if let Some(room) = self.room {
                 commands.entity(child).insert(room_tag(room));
                 if key.ray_room {
@@ -1984,7 +2036,7 @@ impl<'t> Spawner<'t> {
         if self.bakes && self.owner.is_some() && self.area.shadowed {
             crate::shadow_tiles::bake(
                 commands,
-                (&mut *stores.meshes, &*stores.materials),
+                (stores.meshes, stores.materials),
                 (draw, &nodes, model_root),
                 &parts,
             );
@@ -2164,7 +2216,7 @@ impl<'t> Spawner<'t> {
                     let envmap = diffuse.and_then(|facts| facts.envmap.as_deref());
                     envmap
                         .and_then(|name| self.irs.get(name))
-                        .is_some_and(|texture| texture.faces.len() == 6)
+                        .is_some_and(TextureIr::is_cube)
                 })
                 .map(|(alpha, bump)| {
                     let bump = textures.get_key_value(bump).map(|(name, _)| *name);
@@ -2206,9 +2258,13 @@ impl<'t> Spawner<'t> {
         let room_flat = self.room.is_some() && !lit_as_object && lightmap.is_none();
         // Under the fitted lights' trial a room's lamp that the files do
         // not set to glow glows by how lit its stored lightmap shows it.
+        // Synthesized unlit room lightmaps have no vanilla stored lightmap.
         let switched = if is_room {
             crate::fitted_lights::switched_on(part, self.area.fitted, || {
                 let name = part.lightmap.as_deref()?;
+                if self.unlit_lightmaps.contains(&name.to_ascii_lowercase()) {
+                    return None;
+                }
                 kjk_game::viewer::stored_or_drawn(self.stored, self.irs, name).cloned()
             })
         } else {
@@ -2274,7 +2330,7 @@ impl<'t> Spawner<'t> {
                 }
             });
         let envmap = envmap_name.and_then(|name| self.irs.get_key_value(name));
-        let sphere = envmap.is_some_and(|(_, texture)| texture.faces.len() != 6);
+        let sphere = envmap.is_some_and(|(_, texture)| !texture.is_cube());
         let envmap = envmap.map(|(name, _)| name.as_str());
         let kind = match (envmap_name, sphere) {
             (None, _) => None,
@@ -2457,11 +2513,21 @@ impl<'t> Spawner<'t> {
                     .vertex_light(light.is_some())
                     .room_glow(placed.room_glow)
                     .culled(culled)
+                    .of_room(is_room)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
                             .and_then(|name| self.irs.get(name))
                             .map_or(0.0, |texture| 1.0 - texture.sort_key().clamp(0.0, 1.0)),
-                        (false, Surface::OpaqueAlpha) => crate::material::OBJECTS_RANK,
+                        (false, Surface::OpaqueAlpha) => {
+                            let key = texture
+                                .and_then(|name| self.irs.get(name))
+                                .map_or(1.0, |texture| texture.sort_key());
+                            if key == asset_odyssey::texture::ON_THE_FLOOR {
+                                crate::material::FLOOR_RANK
+                            } else {
+                                crate::material::OBJECTS_RANK
+                            }
+                        }
                         _ => 0.0,
                     })
                 };
@@ -2806,11 +2872,12 @@ impl<'t> Spawner<'t> {
         for (mut mesh, is_split_head) in sub_meshes {
             // A skinned danglymesh is left at rest, since the dangly shaders do not
             // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
-            let mut slotted = part
-                .dangly
-                .as_ref()
-                .filter(|_| skinned.is_none())
-                .and_then(|_| kjk_game::dangly::slot(&mut mesh, stores.sway));
+            let mut slotted = match &mut stores.sway {
+                Sway::Now(slots) if part.dangly.is_some() && skinned.is_none() => {
+                    kjk_game::dangly::slot(&mut mesh, slots)
+                }
+                _ => None,
+            };
             let (mesh, culled) = self.add_cached_mesh(
                 stores,
                 mesh,
@@ -2819,8 +2886,8 @@ impl<'t> Spawner<'t> {
                 is_split_head,
                 cacheable_base && slotted.is_none(),
             );
-            if let Some(slotted) = &mut slotted {
-                stores.sway.hold(mesh.id(), slotted);
+            if let (Sway::Now(slots), Some(slotted)) = (&mut stores.sway, &mut slotted) {
+                slots.hold(mesh.id(), slotted);
             }
             let spawned = (mesh.id(), material.clone());
             let (parent_entity, local_xform) =
@@ -2828,12 +2895,7 @@ impl<'t> Spawner<'t> {
             let child = commands
                 .spawn((Mesh3d(mesh), MeshMaterial3d(material.clone()), local_xform))
                 .id();
-            if self.render_cell != RenderCell::NONE {
-                commands.entity(child).insert(CellMember(self.render_cell));
-                if self.dormant {
-                    commands.entity(child).insert(DormantCell);
-                }
-            }
+            self.join_cell(commands, child);
             if is_split_head {
                 commands
                     .entity(child)
@@ -2894,6 +2956,14 @@ impl<'t> Spawner<'t> {
                     commands
                         .entity(child)
                         .insert(kjk_game::dangly::Dangly::new(dangly, slotted));
+                } else if let Sway::Later(late) = &mut stores.sway
+                    && skinned.is_none()
+                {
+                    late.push(LateSway {
+                        mesh: spawned.0,
+                        entity: child,
+                        dangly: dangly.clone(),
+                    });
                 }
                 if skinned.is_none()
                     && let Some(bounds) = kjk_game::fixed_bounds::dangly(part)
@@ -2946,15 +3016,22 @@ impl<'t> Spawner<'t> {
     /// The material one mesh of a blade a mod ships is drawn with
     /// (`BladeSpec::meshes`): by its texture's TXI, as KOTOR draws a hilt's
     /// mesh (its glows added), lit as `Lighting::shipped_blade` says, its
-    /// flip-book cycling. `None` when its texture did not load.
+    /// flip-book cycling. `plane` says for one of the blade's own planes
+    /// (`BladeSpec::planes`) whether it covers what is behind it. `None`
+    /// when its texture did not load.
     fn shipped_material(
         &mut self,
         stores: &mut Stores,
         part: &asset_odyssey::model::MeshIr,
+        plane: Option<bool>,
     ) -> Option<Handle<OdysseyMaterial>> {
         let (name, image) = self.textures.get_key_value(part.texture.as_deref()?)?;
         let facts = &self.irs.get(*name)?.facts;
-        let made = shipped_odyssey_material(Some(image.clone()), part, facts, &self.area);
+        let image = Some(image.clone());
+        let made = match plane {
+            Some(covers) => blade_plane_material(image, part, (facts, covers), &self.area),
+            None => shipped_odyssey_material(image, part, facts, &self.area),
+        };
         let material = stores.materials.add(made);
         if let Some((frames, fps)) = self.frames.get(*name) {
             self.flipbooks
@@ -2976,9 +3053,18 @@ impl<'t> Spawner<'t> {
     ) {
         let mut parts = Vec::new();
         let mut shipped = Vec::new();
+        let facts = |name: &str| self.irs.get(name).map(|texture| &texture.facts);
+        let planes = kjk_game::weapons::blade_planes(&spec.planes, facts);
+        let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
+        let reach = if spec.meshes.is_empty() {
+            kjk_game::weapons::planes_reach(&planes, origin, dir)
+        } else {
+            spec.reach
+        };
         if !spec.trail_only {
-            for part in &spec.meshes {
-                let Some(material) = self.shipped_material(stores, part) else {
+            let own = planes.iter().map(|&(plane, covers)| (plane, Some(covers)));
+            for (part, plane) in spec.meshes.iter().map(|part| (part, None)).chain(own) {
+                let Some(material) = self.shipped_material(stores, part, plane) else {
                     continue;
                 };
                 let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
@@ -3003,6 +3089,19 @@ impl<'t> Spawner<'t> {
             .own
             .as_deref()
             .and_then(|name| kjk_game::weapons::own_colour(name, self.irs.get(name)?));
+        // A blade of its own planes is as bright as those that add light, or
+        // as its texture is when none does.
+        let own = match planes.first().filter(|_| spec.meshes.is_empty()) {
+            Some((plane, covers)) => plane.texture.as_deref().and_then(|name| {
+                let texture = self.irs.get(name)?;
+                if *covers {
+                    Some(kjk_game::weapons::covering_colour(texture))
+                } else {
+                    kjk_game::weapons::own_colour(name, texture)
+                }
+            }),
+            None => own,
+        };
         // The trail keeps its texture: its colour is its vertices'.
         let material = |name: &str, recolour: bool, glow: f32| {
             let made = OdysseyMaterial::new(
@@ -3030,12 +3129,15 @@ impl<'t> Spawner<'t> {
             }
         };
         let mut list = |made: OdysseyMaterial, coloured: bool| {
-            let assets = (
-                &mut *stores.meshes,
-                &mut *stores.buffers,
-                &mut *stores.materials,
-            );
-            QuadList::new(made, coloured, assets)
+            QuadList::new(
+                made,
+                coloured,
+                (
+                    &mut *stores.meshes,
+                    &mut *stores.buffers,
+                    &mut *stores.materials,
+                ),
+            )
         };
         let glow = list(material(&spec.glow, true, BLADE_GLOW), false);
         let core = list(material(&spec.core, true, BLADE_CORE_GLOW), false);
@@ -3081,7 +3183,6 @@ impl<'t> Spawner<'t> {
             glow_parts.push(glow.drawn());
             glow_parts.push(core.drawn());
         }
-        let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
         if !spec.trail.is_empty() || spec.live {
             trail_parts.push(trail_quads.drawn());
             if let Some(core) = &trail_core {
@@ -3114,6 +3215,7 @@ impl<'t> Spawner<'t> {
                             .spawn((
                                 Mesh3d(mesh.clone()),
                                 MeshMaterial3d(material.clone()),
+                                crate::saber_capsule::guard_tag(spec.guard),
                                 Transform::IDENTITY,
                                 Visibility::Hidden,
                                 UNIT_BOX,
@@ -3144,12 +3246,7 @@ impl<'t> Spawner<'t> {
                 }
             })
             .id();
-        if self.render_cell != RenderCell::NONE {
-            commands.entity(parent).insert(CellMember(self.render_cell));
-            if self.dormant {
-                commands.entity(parent).insert(DormantCell);
-            }
-        }
+        self.join_cell(commands, parent);
         commands.entity(parent).insert(Blade {
             spec: index,
             live: spec.live.then(Live::default),
@@ -3184,7 +3281,7 @@ impl<'t> Spawner<'t> {
             glow_entities,
             trail_entities,
             shipped,
-            reach: spec.reach,
+            reach,
             capsule: capsule_parts,
         });
     }
@@ -3192,7 +3289,7 @@ impl<'t> Spawner<'t> {
 
 fn retire_blades(
     mut retired: ResMut<RetiredBlades>,
-    blades: Query<(Entity, &Blade)>,
+    blades: Query<(Entity, &Blade), Without<DormantCell>>,
     mut lives: ResMut<LiveBlades>,
     mut commands: Commands,
 ) {
@@ -3285,7 +3382,8 @@ impl SceneTextures {
 /// prunes CPU pixel buffers ONLY for `CellRenderState::Active` cells (`H4`) —
 /// keeping `ResidentHidden` cells' `SceneTextures` and pixels intact until they
 /// are promoted and laid out, and bypassing `ActiveScenes` change detection
-/// (`L1`).
+/// (`L1`). The handles of an active cell's laid-out effects stay, because
+/// `scene_fx` makes the effects again when the player comes back to the cell.
 pub(crate) fn forget_scene_textures(
     mut textures: ResMut<SceneTextures>,
     scenes: Option<ResMut<ActiveScenes>>,
@@ -3296,16 +3394,17 @@ pub(crate) fn forget_scene_textures(
         textures.0.clear();
         return;
     };
-    let active_cells: Vec<RenderCell> = scenes
-        .iter()
-        .filter(|(_, entry)| entry.state == CellRenderState::Active)
-        .map(|(&cell, _)| cell)
-        .collect();
     // Retain `SceneTextures` entries for `ResidentHidden` / `PendingSpawn` cells
     // so `scene_fx::spawn_laid_out` finds them upon later promotion (`H4`).
-    for &cell in &active_cells {
-        textures.0.remove(&cell);
-    }
+    textures.0.retain(|&cell, handles| {
+        let Some(entry) = scenes.entry(cell) else {
+            return false;
+        };
+        if entry.state == CellRenderState::Active {
+            handles.retain(|name, _| entry.scene.effects.blends.contains_key(name));
+        }
+        !handles.is_empty()
+    });
     if keep_pixels.is_some() {
         return;
     }
@@ -3320,9 +3419,12 @@ pub(crate) fn forget_scene_textures(
         if entry.pixels_pruned || entry.state != CellRenderState::Active {
             continue;
         }
-        entry.pixels_pruned = true;
-        let loaded = entry.scene.as_mut();
-        loaded.stored_lightmaps.clear();
+        let Some(loaded) = entry.scene_mut() else {
+            continue;
+        };
+        // The memory of the pixels is freed on another thread, because that
+        // takes too long for the frame that shows the cell.
+        let stored = std::mem::take(&mut loaded.stored_lightmaps);
         let mut keep_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Some(grass) = &loaded.grass {
             keep_keys.insert(grass.texture.clone());
@@ -3348,11 +3450,12 @@ pub(crate) fn forget_scene_textures(
                 keep_keys.insert(name.clone());
             }
         }
-        for (name, tex) in &mut loaded.textures {
-            if !keep_keys.contains(name.as_str()) {
-                kjk_game::viewer::strip_texture_pixels(tex);
-            }
-        }
+        let pixels: Vec<_> = (loaded.textures.iter_mut())
+            .filter(|(name, _)| !keep_keys.contains(name.as_str()))
+            .map(|(_, tex)| kjk_game::viewer::take_texture_pixels(tex))
+            .collect();
+        kjk_game::stream_loader::drop_off_thread((stored, pixels));
+        entry.pixels_pruned = true;
     }
 }
 
@@ -3370,8 +3473,8 @@ pub(crate) fn init_streaming_resources(app: &mut App) {
         .init_resource::<kjk_game::scene::PrimarySceneRev>()
         .init_resource::<kjk_game::scene::DeferredPrimaryRev>()
         .init_resource::<kjk_game::scene::RenderOrigin>()
-        .init_resource::<kjk_game::scene::TeardownPolicy>()
-        .init_resource::<ActiveFittedGrid>();
+        .init_resource::<kjk_game::scene::ActiveFrameResolver>()
+        .init_resource::<kjk_game::scene::TeardownPolicy>();
 }
 
 /// Bundled streaming resources for [`spawn_cells`] (keeping system param count
@@ -3383,6 +3486,7 @@ pub(crate) struct StreamingSpawnState<'w> {
     upload_queue: Option<ResMut<'w, crate::cell_streamer::CellUploadQueue>>,
     keep_pixels: Option<Res<'w, kjk_game::scene::KeepSceneTexturePixels>>,
     render_origin: Option<Res<'w, RenderOrigin>>,
+    frames: Option<Res<'w, kjk_game::scene::ActiveFrameResolver>>,
 }
 
 /// Phase 1 of multi-cell mounting (`B4`): spawns ECS geometry, GPU images,
@@ -3407,14 +3511,12 @@ pub(crate) fn spawn_cells(
     ),
     mut animated: Option<ResMut<AnimatedMaterials>>,
     mut streaming: StreamingSpawnState,
+    mut jobs: Option<ResMut<SpawnJobs>>,
 ) {
-    // A hidden neighbour waits while video memory is short, so that its
-    // textures do not take the room that freeing just made.
-    let short = kjk_game::video_memory::pressure() != kjk_game::video_memory::Pressure::Normal;
     let pending: Vec<(RenderCell, bool)> = scenes
         .iter()
         .filter_map(|(&cell, entry)| match entry.state {
-            CellRenderState::PendingSpawn { hidden } if !(hidden && short) => Some((cell, hidden)),
+            CellRenderState::PendingSpawn { hidden } => Some((cell, hidden)),
             _ => None,
         })
         .collect();
@@ -3422,342 +3524,505 @@ pub(crate) fn spawn_cells(
         return;
     }
 
+    // A hidden neighbour is not begun while video memory is short, so that its
+    // textures do not take the room that freeing just made. The one that mounted
+    // it tries again later.
+    let short = kjk_game::video_memory::pressure() != kjk_game::video_memory::Pressure::Normal;
     let origin = streaming
         .render_origin
         .as_deref()
         .copied()
         .unwrap_or(RenderOrigin::default());
+    let default_frames = kjk_game::scene::ActiveFrameResolver::default();
     let bypass_pool = streaming.keep_pixels.is_some();
     let enhanced = lighting.is_some_and(|l| l.enhanced());
 
     for (cell, hidden) in pending {
-        let started = std::time::Instant::now();
         let slot = cell.slot();
-        if let Some(ledger) = streaming.ledger.as_deref_mut() {
-            ledger.touch_slot(slot, !hidden);
+        // Another thread makes the entities of a hidden cell, and they come
+        // into the world in parts over many frames (`parted_spawn`).
+        let mut jobs = jobs.as_deref_mut().filter(|_| !bypass_pool);
+        let placed = jobs.as_deref_mut().and_then(|jobs| jobs.take_placed(cell));
+        let mut in_parts = jobs.filter(|jobs| hidden && jobs.takes(cell));
+        if hidden && placed.is_none() {
+            let waits = in_parts.as_deref().is_some_and(SpawnJobs::is_busy);
+            let is_begun = in_parts.as_deref().is_some_and(|jobs| jobs.works_on(cell));
+            if short && !is_begun {
+                scenes.turn_away(cell, 0);
+            }
+            if short || waits {
+                continue;
+            }
         }
-        let Some(entry) = scenes.entry_mut(cell) else {
+        let Some(entry) = scenes.entry(cell) else {
             continue;
         };
-        let cell_frame = entry.frame;
-        let origin_mm = entry.origin_mm;
-        let loaded = entry.scene.as_ref();
-        let culling = Culling::of_scene(loaded);
-
-        // Adopt any early-uploaded texture handles from `CellUploadQueue`
-        // (explicitly one active speculative staging queue at a time per `M4`).
-        let _adopted_stage = if !bypass_pool {
-            match (
+        let loaded = &entry.scene;
+        let root_xform = cell_root_xform(
+            entry.frame,
+            entry.origin_mm,
+            &origin,
+            streaming.frames.as_deref().unwrap_or(&default_frames),
+        )
+        .unwrap_or(CellRootXform::IDENTITY)
+        .to_transform();
+        let mut built = if let Some((built, images)) = placed {
+            if let Some(pool) = streaming.pool.as_deref_mut() {
+                pool.take_aside(images);
+            }
+            // The origin can have moved since the other thread began.
+            commands.entity(built.root).insert(root_xform);
+            built
+        } else {
+            if let Some(ledger) = streaming.ledger.as_deref_mut() {
+                ledger.touch_slot(slot, !hidden);
+            }
+            // Adopt any early-uploaded texture handles from `CellUploadQueue`
+            // (explicitly one active speculative staging queue at a time per `M4`).
+            let adopted = match (
                 streaming.upload_queue.as_deref_mut(),
                 streaming.ledger.as_deref_mut(),
             ) {
+                (Some(queue), Some(ledger)) if bypass_pool => {
+                    queue.cancel_active(ledger);
+                    None
+                }
                 (Some(queue), Some(ledger)) => {
                     queue.adopt_for_scene(&loaded.textures, &loaded.images, ledger)
                 }
                 _ => None,
+            };
+            let site = CellSite {
+                cell,
+                hidden,
+                root_xform,
+                enhanced,
+                bypass_pool,
+                keep_lit: keep_lit.is_some(),
+            };
+            let pool = streaming.pool.as_deref_mut();
+            if let Some(jobs) = &mut in_parts {
+                jobs.begin(loaded, site, (&mut assets, pool), adopted);
+                continue;
             }
-        } else {
-            if let (Some(queue), Some(ledger)) = (
-                streaming.upload_queue.as_deref_mut(),
-                streaming.ledger.as_deref_mut(),
-            ) {
-                queue.cancel_active(ledger);
+            let (images, stores) = assets.split();
+            let mut out = Out::World(&mut commands, stores);
+            let built = build_cell(loaded, site, (&mut *images, pool), &mut out);
+            for image in &built.taken {
+                kjk_game::video_memory::note_pending_image(images, image.id);
             }
-            None
+            built
         };
 
-        let (images, mut stores) = assets.split();
-        *loaded
-            .images
-            .look
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.look.clone();
-        *loaded
-            .images
-            .area_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.area_data.clone());
-        let t_images = std::time::Instant::now();
-        let (mut spawner, new_static_entries) = Spawner::sharing_pooled(
-            &loaded.textures,
-            loaded.area_light(),
-            images,
-            &loaded.images,
-            streaming.pool.as_deref_mut(),
-            streaming.ledger.as_deref_mut(),
-            slot,
-            bypass_pool,
-        );
-        let images_ms = t_images.elapsed().as_secs_f64() * 1000.0;
-        let t_area_maps = std::time::Instant::now();
-        let mut area_map_bytes = 0usize;
-        if !loaded.name.is_empty() {
-            spawner.maps = kjk_game::material_maps::AreaMaps::of_area(
-                loaded.look.as_deref().map(|look| &look.table),
-                &loaded.models,
-                &loaded.textures,
-                |aux| {
-                    let img = material_image(aux);
-                    area_map_bytes =
-                        area_map_bytes.saturating_add(kjk_game::vram_pool::image_vram_bytes(&img));
-                    images.add(img)
-                },
-            );
-            *loaded
-                .images
-                .maps
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
-        }
+        let area_data = &mut built.area_data;
+        area_data.static_handles = (built.taken.iter())
+            .filter_map(|image| Some((image.key.clone()?, image.id, image.bytes)))
+            .collect();
         if let Some(ledger) = streaming.ledger.as_deref_mut() {
-            ledger.set_slot_area_map_bytes(slot, area_map_bytes);
-        }
-        let area_maps_ms = t_area_maps.elapsed().as_secs_f64() * 1000.0;
-
-        let t_models_start = std::time::Instant::now();
-        spawner.in_scene_textures = true;
-        spawner.keep_lit = keep_lit.is_some();
-        spawner.default_envmap = loaded.default_envmap.as_deref();
-        spawner.prepare_enhanced(enhanced, images);
-        spawner.stored = &loaded.stored_lightmaps;
-        spawner.render_cell = cell;
-        spawner.dormant = hidden;
-        spawner.ray_slot = Some(slot);
-
-        let cell_root_xf = cell_root_xform(cell_frame, origin_mm, &origin, &FlatFrames)
-            .unwrap_or(CellRootXform::IDENTITY);
-        // Lights stored in unshifted module-local Bevy space (`H2`) so hidden
-        // cells never go stale across `RenderOrigin` rebases; `activate_area`
-        // applies `cell_root_xform(entry.frame, entry.origin_mm, ...)` exactly once.
-        let mut lights = Vec::new();
-        let mut light_rooms = Vec::new();
-        let mut flagged = 0usize;
-        let mut surfaces = vec![Vec::new(); loaded.rooms.len()];
-        let mut dynamic_types: BTreeMap<String, usize> = BTreeMap::new();
-        for (index, placed) in loaded.models.iter().enumerate() {
-            let frame = placement(placed);
-            let room = loaded
-                .rooms
-                .iter()
-                .position(|room| room.model == Some(index));
-            if let Some(room) = room
-                && loaded.lit
-                && (!loaded.rooms[room].floor.is_empty()
-                    || loaded.rooms[room].floor_error.is_some())
-            {
-                surfaces[room] = kjk_game::shadows::surfaces(placed, game_to_bevy(), frame);
+            for image in &built.taken {
+                ledger.record_slot_texture(slot, image.id, image.bytes);
             }
-            let carried_body = (loaded.own_fx.iter()).any(|own| {
-                own.model == index && matches!(own.plays, kjk_game::viewer::Plays::Body)
-            });
-            for light in placed.ir.lights.iter().filter(|light| {
-                if carried_body {
-                    return false;
+            ledger.set_slot_area_map_bytes(slot, area_data.area_maps_bytes);
+            if built.mesh_bytes > 0 {
+                ledger.add_slot_mesh_bytes_advisory(slot, built.mesh_bytes);
+            }
+        }
+        scene_textures.0.insert(cell, area_data.textures.clone());
+        // The bake swap (`bake_swap`) works on the shown cell's meshes.
+        if !hidden {
+            *light_meshes = built.light_meshes;
+        }
+        if let Some(animated) = animated.as_deref_mut() {
+            animated.adopt_for_cell(cell, built.moving);
+        } else {
+            let mut next_animated = AnimatedMaterials::default();
+            next_animated.adopt_for_cell(cell, built.moving);
+            commands.insert_resource(next_animated);
+        }
+        if !hidden {
+            kjk_game::launch_times::record(
+                "scene spawn (images, meshes, materials)",
+                built.total_ms,
+            );
+            kjk_game::launch_times::mark("scene spawned");
+        }
+
+        if let Some(entry) = scenes.entry_mut(cell) {
+            entry.root = Some(built.root);
+            entry.area_data = Some(built.area_data);
+            entry.state = if hidden {
+                CellRenderState::ResidentHidden
+            } else {
+                CellRenderState::Active
+            };
+        }
+    }
+}
+
+/// How a cell is spawned (`build_cell`).
+#[derive(Clone, Copy)]
+pub(crate) struct CellSite {
+    pub cell: RenderCell,
+    pub hidden: bool,
+    pub root_xform: Transform,
+    /// Under Enhanced lighting.
+    pub enhanced: bool,
+    pub bypass_pool: bool,
+    /// See `KeepBakeLitMeshes`.
+    pub keep_lit: bool,
+}
+
+/// An image that a spawned cell uses.
+pub(crate) struct TakenImage {
+    id: AssetId<Image>,
+    bytes: usize,
+    /// Its key in the texture pool, if the pool may keep it.
+    key: Option<kjk_game::vram_pool::TexturePoolKey>,
+}
+
+/// Where `build_cell` puts the entities and the assets of a cell.
+pub(crate) enum Out<'a, 'w, 's> {
+    /// Into the world, in this frame.
+    World(&'a mut Commands<'w, 's>, Stores<'a>),
+    /// On a list, for the frames that follow (`parted_spawn`).
+    Parts(&'a mut crate::parted_spawn::PartList),
+}
+
+impl Out<'_, '_, '_> {
+    /// Makes one part of the cell. Its entities and its assets come into the
+    /// world in the same frame.
+    fn part<T>(&mut self, work: impl FnOnce(&mut Commands, &mut Stores) -> T) -> T {
+        match self {
+            Out::World(commands, stores) => work(commands, stores),
+            Out::Parts(list) => list.part(work),
+        }
+    }
+}
+
+/// What `build_cell` found out about a cell, for `spawn_cells`.
+pub(crate) struct BuiltCell {
+    pub root: Entity,
+    area_data: CellAreaData,
+    light_meshes: BakedLightMeshes,
+    moving: Moving,
+    mesh_bytes: usize,
+    taken: Vec<TakenImage>,
+    total_ms: f64,
+}
+
+impl BuiltCell {
+    /// Adds how a cell was put into the world in parts to its facts.
+    pub fn note_parts(&mut self, parts: serde_json::Value) {
+        if let Some(facts) = &mut self.area_data.spawn_timing_facts {
+            facts["parted"] = parts;
+        }
+    }
+}
+
+/// Makes the images, materials, meshes and entities of the cell with the scene
+/// `loaded`. It changes nothing that belongs to the whole area, and it runs on
+/// any thread.
+pub(crate) fn build_cell(
+    loaded: &LoadedScene,
+    site: CellSite,
+    (images, pool): (
+        &mut dyn Shelf<Image>,
+        Option<&mut kjk_game::vram_pool::AssetTexturePool>,
+    ),
+    out: &mut Out,
+) -> BuiltCell {
+    let started = std::time::Instant::now();
+    let (cell, hidden) = (site.cell, site.hidden);
+    let slot = cell.slot();
+    let culling = Culling::of_scene(loaded);
+    *loaded
+        .images
+        .look
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.look.clone();
+    *loaded
+        .images
+        .area_data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.area_data.clone());
+    let t_images = std::time::Instant::now();
+    let (mut spawner, taken) = Spawner::sharing_pooled(
+        &loaded.textures,
+        loaded.area_light(),
+        images,
+        &loaded.images,
+        pool,
+        site.bypass_pool,
+    );
+    let images_ms = t_images.elapsed().as_secs_f64() * 1000.0;
+    let t_area_maps = std::time::Instant::now();
+    let mut area_map_bytes = 0usize;
+    if !loaded.name.is_empty() {
+        spawner.maps = kjk_game::material_maps::AreaMaps::of_area(
+            loaded.look.as_deref().map(|look| &look.table),
+            &loaded.models,
+            &loaded.textures,
+            |aux| {
+                let img = material_image(aux);
+                area_map_bytes =
+                    area_map_bytes.saturating_add(kjk_game::vram_pool::image_vram_bytes(&img));
+                images.add(img)
+            },
+        );
+        *loaded
+            .images
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
+    }
+    let area_maps_ms = t_area_maps.elapsed().as_secs_f64() * 1000.0;
+
+    let t_models_start = std::time::Instant::now();
+    spawner.in_scene_textures = true;
+    spawner.keep_lit = site.keep_lit;
+    spawner.default_envmap = loaded.default_envmap.as_deref();
+    spawner.prepare_enhanced(site.enhanced, images);
+    spawner.stored = &loaded.stored_lightmaps;
+    spawner.unlit_lightmaps = &loaded.unlit_lightmaps;
+    spawner.unlit_room_meshes = &loaded.unlit_room_meshes;
+    spawner.render_cell = cell;
+    spawner.dormant = hidden;
+    spawner.ray_slot = Some(slot);
+
+    // Lights stored in unshifted module-local Bevy space (`H2`) so hidden
+    // cells never go stale across `RenderOrigin` rebases; `activate_area`
+    // applies `cell_root_xform(entry.frame, entry.origin_mm, ...)` exactly once.
+    let mut lights = Vec::new();
+    let mut light_rooms = Vec::new();
+    let mut flagged = 0usize;
+    let mut surfaces = vec![Vec::new(); loaded.rooms.len()];
+    let mut dynamic_types: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, placed) in loaded.models.iter().enumerate() {
+        let frame = placement(placed);
+        let room = loaded
+            .rooms
+            .iter()
+            .position(|room| room.model == Some(index));
+        if let Some(room) = room
+            && loaded.lit
+            && (!loaded.rooms[room].floor.is_empty() || loaded.rooms[room].floor_error.is_some())
+        {
+            surfaces[room] = kjk_game::shadows::surfaces(placed, game_to_bevy(), frame);
+        }
+        let carried_body = (loaded.own_fx.iter())
+            .any(|own| own.model == index && matches!(own.plays, kjk_game::viewer::Plays::Body));
+        for light in placed.ir.lights.iter().filter(|light| {
+            if carried_body {
+                return false;
+            }
+            let node = placed.ir.nodes[light.node].name.to_ascii_lowercase();
+            !(loaded.own_fx.iter())
+                .any(|own| own.model == index && own.fx.animates_light(&node, light))
+        }) {
+            let local = to_mat4(&placed.ir.nodes[light.node].world).transform_point3(Vec3::ZERO);
+            let position = game_to_bevy() * frame.transform_point3(local);
+            let key = format!(
+                "type {}{}",
+                light.dynamic_type,
+                if light.ambient_only {
+                    " ambient-only"
+                } else {
+                    ""
                 }
-                let node = placed.ir.nodes[light.node].name.to_ascii_lowercase();
-                !(loaded.own_fx.iter())
-                    .any(|own| own.model == index && own.fx.animates_light(&node, light))
-            }) {
-                let local =
-                    to_mat4(&placed.ir.nodes[light.node].world).transform_point3(Vec3::ZERO);
-                let position = game_to_bevy() * frame.transform_point3(local);
-                let key = format!(
-                    "type {}{}",
-                    light.dynamic_type,
-                    if light.ambient_only {
-                        " ambient-only"
-                    } else {
-                        ""
-                    }
-                );
-                *dynamic_types.entry(key).or_insert(0) += 1;
-                let gpu = GpuLight {
-                    position_radius: position.extend(light.radius),
-                    color_multiplier: Vec3::from_array(light.color).extend(light.multiplier),
-                    kind: UVec4::new(u32::from(light.ambient_only), light.dynamic_type, 0, 0),
-                    ..Default::default()
-                };
-                flagged += usize::from(light.shadow && !light.ambient_only);
-                lights.push(gpu);
-                light_rooms.push(room);
-            }
-        }
-        if let Some(sun) = &loaded.sun {
+            );
+            *dynamic_types.entry(key).or_insert(0) += 1;
             let gpu = GpuLight {
-                position_radius: (game_to_bevy() * Vec3::from_array(sun.at)).extend(sun.radius),
-                color_multiplier: Vec3::from_array(sun.colour).extend(sun.multiplier),
-                kind: UVec4::new(0, 2, 0, 0),
+                position_radius: position.extend(light.radius),
+                color_multiplier: Vec3::from_array(light.color).extend(light.multiplier),
+                kind: UVec4::new(u32::from(light.ambient_only), light.dynamic_type, 0, 0),
                 ..Default::default()
             };
-            match (lights.iter()).position(|light: &GpuLight| {
-                light.position_radius.w >= kjk_game::shadows::SUN_RADIUS && light.kind.x == 0
+            flagged += usize::from(light.shadow && !light.ambient_only);
+            lights.push(gpu);
+            light_rooms.push(room);
+        }
+    }
+    if let Some(sun) = &loaded.sun {
+        let gpu = GpuLight {
+            position_radius: (game_to_bevy() * Vec3::from_array(sun.at)).extend(sun.radius),
+            color_multiplier: Vec3::from_array(sun.colour).extend(sun.multiplier),
+            kind: UVec4::new(0, 2, 0, 0),
+            ..Default::default()
+        };
+        match (lights.iter()).position(|light: &GpuLight| {
+            light.position_radius.w >= kjk_game::shadows::SUN_RADIUS && light.kind.x == 0
+        }) {
+            Some(at) => lights[at] = gpu,
+            None => {
+                lights.push(gpu);
+                light_rooms.push(None);
+            }
+        }
+    }
+    if loaded.lit
+        && let Ok(path) = std::env::var("KJK_FOUND_LIGHTS")
+    {
+        match std::fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<Vec<serde_json::Value>>(&text).map_err(|e| e.to_string())
             }) {
-                Some(at) => lights[at] = gpu,
-                None => {
-                    lights.push(gpu);
+            Ok(found) => {
+                let three = |value: &serde_json::Value| -> Option<Vec3> {
+                    let v = value.as_array()?;
+                    Some(Vec3::new(
+                        v.first()?.as_f64()? as f32,
+                        v.get(1)?.as_f64()? as f32,
+                        v.get(2)?.as_f64()? as f32,
+                    ))
+                };
+                for light in &found {
+                    let (Some(at), Some(colour), Some(radius)) = (
+                        three(&light["at"]),
+                        three(&light["colour"]),
+                        light["radius"].as_f64(),
+                    ) else {
+                        continue;
+                    };
+                    let rooms = light["rooms"].as_bool().unwrap_or(false);
+                    let way = three(&light["way"])
+                        .map(|way| (game_to_bevy() * way).normalize_or_zero())
+                        .unwrap_or(Vec3::ZERO);
+                    let half = light["half"].as_f64().unwrap_or(0.0) as f32;
+                    let aim = three(&light["aim"])
+                        .map(|aim| (game_to_bevy() * aim).normalize_or_zero())
+                        .unwrap_or(Vec3::ZERO);
+                    let cone = light["cone"].as_f64().unwrap_or(0.0) as f32;
+                    lights.push(GpuLight {
+                        position_radius: (game_to_bevy() * at).extend(radius as f32),
+                        color_multiplier: colour.extend(1.0),
+                        kind: UVec4::new(
+                            0,
+                            if rooms {
+                                kjk_game::lights::LIGHT_DYNAMIC_ALL
+                            } else {
+                                2
+                            },
+                            if rooms {
+                                kjk_game::lights::LIGHT_COMBAT
+                            } else {
+                                0
+                            },
+                            0,
+                        ),
+                        way: way.extend(half),
+                        aim: aim.extend(cone),
+                        ..Default::default()
+                    });
                     light_rooms.push(None);
                 }
+                info!("KJK_FOUND_LIGHTS: {} lights from {path}", lights.len());
             }
+            Err(error) => warn!("KJK_FOUND_LIGHTS: {path}: {error}"),
         }
-        if loaded.lit
-            && let Ok(path) = std::env::var("KJK_FOUND_LIGHTS")
-        {
-            match std::fs::read_to_string(&path)
-                .map_err(|error| error.to_string())
-                .and_then(|text| {
-                    serde_json::from_str::<Vec<serde_json::Value>>(&text).map_err(|e| e.to_string())
-                }) {
-                Ok(found) => {
-                    let three = |value: &serde_json::Value| -> Option<Vec3> {
-                        let v = value.as_array()?;
-                        Some(Vec3::new(
-                            v.first()?.as_f64()? as f32,
-                            v.get(1)?.as_f64()? as f32,
-                            v.get(2)?.as_f64()? as f32,
-                        ))
-                    };
-                    for light in &found {
-                        let (Some(at), Some(colour), Some(radius)) = (
-                            three(&light["at"]),
-                            three(&light["colour"]),
-                            light["radius"].as_f64(),
-                        ) else {
-                            continue;
-                        };
-                        let rooms = light["rooms"].as_bool().unwrap_or(false);
-                        let way = three(&light["way"])
-                            .map(|way| (game_to_bevy() * way).normalize_or_zero())
-                            .unwrap_or(Vec3::ZERO);
-                        let half = light["half"].as_f64().unwrap_or(0.0) as f32;
-                        let aim = three(&light["aim"])
-                            .map(|aim| (game_to_bevy() * aim).normalize_or_zero())
-                            .unwrap_or(Vec3::ZERO);
-                        let cone = light["cone"].as_f64().unwrap_or(0.0) as f32;
-                        lights.push(GpuLight {
-                            position_radius: (game_to_bevy() * at).extend(radius as f32),
-                            color_multiplier: colour.extend(1.0),
-                            kind: UVec4::new(
-                                0,
-                                if rooms {
-                                    kjk_game::lights::LIGHT_DYNAMIC_ALL
-                                } else {
-                                    2
-                                },
-                                if rooms {
-                                    kjk_game::lights::LIGHT_COMBAT
-                                } else {
-                                    0
-                                },
-                                0,
-                            ),
-                            way: way.extend(half),
-                            aim: aim.extend(cone),
-                            ..Default::default()
-                        });
-                        light_rooms.push(None);
-                    }
-                    info!("KJK_FOUND_LIGHTS: {} lights from {path}", lights.len());
-                }
-                Err(error) => warn!("KJK_FOUND_LIGHTS: {path}: {error}"),
-            }
-        }
+    }
 
-        let root_vis = if hidden {
-            Visibility::Hidden
-        } else {
-            Visibility::default()
-        };
-        let root = commands
-            .spawn((
-                cell_root_xf.to_transform(),
-                root_vis,
-                SceneEntity,
-                CellSceneRoot(cell),
-                CellMember(cell),
-            ))
-            .id();
+    let root_vis = if hidden {
+        Visibility::Hidden
+    } else {
+        Visibility::default()
+    };
+    let root = out.part(|commands, _| {
+        let mut root = commands.spawn((
+            site.root_xform,
+            root_vis,
+            SceneEntity,
+            CellSceneRoot(cell),
+            CellMember(cell),
+        ));
         if hidden {
-            commands.entity(root).insert(DormantCell);
+            root.insert(DormantCell);
         }
+        root.id()
+    });
 
-        let mut node_entities: Vec<Vec<Entity>> = Vec::with_capacity(loaded.models.len());
-        let mut model_roots: Vec<Entity> = Vec::with_capacity(loaded.models.len());
-        let doors: BTreeSet<usize> = loaded.doors.iter().map(|door| door.model).collect();
-        let placeables: BTreeSet<usize> = (loaded.instance_models.values())
-            .copied()
-            .filter(|model| !doors.contains(model))
-            .collect();
-        let referenced_models: BTreeSet<usize> = loaded
-            .own_fx
+    let mut node_entities: Vec<Vec<Entity>> = Vec::with_capacity(loaded.models.len());
+    let mut model_roots: Vec<Entity> = Vec::with_capacity(loaded.models.len());
+    let doors: BTreeSet<usize> = loaded.doors.iter().map(|door| door.model).collect();
+    let placeables: BTreeSet<usize> = (loaded.instance_models.values())
+        .copied()
+        .filter(|model| !doors.contains(model))
+        .collect();
+    let referenced_models: BTreeSet<usize> = loaded
+        .own_fx
+        .iter()
+        .map(|fx| fx.model)
+        .chain(loaded.models.iter().filter_map(|p| p.hook.map(|(m, _)| m)))
+        .collect();
+    spawner.stunt_nodes = (loaded.cutscene_models.values())
+        .flat_map(|model| model.animations.iter())
+        .flat_map(clip_node_names)
+        .collect();
+    let mut boxes = kjk_game::shadows::BoxTally::default();
+    for (index, placed) in loaded.models.iter().enumerate() {
+        let room = loaded
+            .rooms
             .iter()
-            .map(|fx| fx.model)
-            .chain(loaded.models.iter().filter_map(|p| p.hook.map(|(m, _)| m)))
-            .collect();
-        spawner.stunt_nodes = (loaded.cutscene_models.values())
-            .flat_map(|model| model.animations.iter())
-            .flat_map(clip_node_names)
-            .collect();
-        let mut boxes = kjk_game::shadows::BoxTally::default();
-        for (index, placed) in loaded.models.iter().enumerate() {
-            let room = loaded
-                .rooms
-                .iter()
-                .position(|room| room.model == Some(index));
-            let is_room = !loaded.lit || room.is_some();
-            spawner.room = room;
-            spawner.walled = room.is_some_and(|room| {
-                !loaded.rooms[room].floor.is_empty() || loaded.rooms[room].floor_error.is_some()
-            });
-            spawner.solid = false;
-            spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
-            spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
-            spawner.room_referenced = referenced_models.contains(&index);
-            spawner.vertex_light = loaded.probes.placeables.get(&index).cloned();
-            spawner.light_model = index;
+            .position(|room| room.model == Some(index));
+        let is_room = !loaded.lit || room.is_some();
+        spawner.room = room;
+        spawner.walled = room.is_some_and(|room| {
+            !loaded.rooms[room].floor.is_empty() || loaded.rooms[room].floor_error.is_some()
+        });
+        spawner.solid = false;
+        spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
+        spawner.merge_prop = !is_room
+            && placeables.contains(&index)
+            && !doors.contains(&index)
+            && !loaded.stunt_placeables.contains(&index);
+        spawner.room_referenced = referenced_models.contains(&index);
+        spawner.vertex_light = loaded.probes.placeables.get(&index).cloned();
+        spawner.light_model = index;
+        let (model_root, nodes) = out.part(|commands, stores| {
             let (model_root, nodes) = spawner.placed(
-                &mut commands,
-                &mut stores,
+                commands,
+                stores,
                 (placed, index, is_room),
                 (root, &node_entities, 0),
             );
+            let mut model = commands.entity(model_root);
             if spawner.solid
                 && placeables.contains(&index)
                 && let Some((shadow, boxed)) = boxes.tiled(&local_triangles(&placed.ir))
             {
-                commands.entity(model_root).insert(shadow);
+                model.insert(shadow);
                 if !boxed {
-                    commands
-                        .entity(model_root)
-                        .insert(kjk_game::shadows::TileOnly);
+                    model.insert(kjk_game::shadows::TileOnly);
                 }
             }
             if doors.contains(&index) {
-                commands.entity(model_root).insert((
+                model.insert((
                     crate::ray_structures::DoorModel,
                     crate::ray_structures::RaySlot(slot),
                 ));
             } else if spawner.solid && placeables.contains(&index) {
-                commands
-                    .entity(model_root)
-                    .insert(crate::ray_structures::RaySlot(slot));
+                model.insert(crate::ray_structures::RaySlot(slot));
             }
             if let Some(room) = room {
-                commands.entity(model_root).insert(RoomOf(room));
+                model.insert(RoomOf(room));
             }
-            model_roots.push(model_root);
-            node_entities.push(nodes);
-        }
-        spawner.room = None;
-        spawner.walled = false;
-        spawner.merge_prop = false;
-        spawner.room_referenced = false;
-        spawner.vertex_light = None;
-        spawner.keep_part = false;
-        spawner.lit_part = None;
+            (model_root, nodes)
+        });
+        model_roots.push(model_root);
+        node_entities.push(nodes);
+    }
+    spawner.room = None;
+    spawner.walled = false;
+    spawner.merge_prop = false;
+    spawner.room_referenced = false;
+    spawner.vertex_light = None;
+    spawner.keep_part = false;
+    spawner.lit_part = None;
 
+    out.part(|commands, stores| {
         for (index, spec) in loaded.blades.iter().enumerate() {
             if let Some(&hilt) = model_roots.get(spec.model) {
-                spawner.blade(&mut commands, &mut stores, (index, spec), hilt);
+                spawner.blade(commands, stores, (index, spec), hilt);
             }
         }
         for shown in &loaded.shown {
@@ -3783,239 +4048,213 @@ pub(crate) fn spawn_cells(
                 }
             }
         }
+    });
 
-        let tally = &spawner.tally;
-        let refused: Vec<String> = loaded
-            .models
-            .iter()
-            .flat_map(|placed| {
-                placed
-                    .ir
-                    .refusals
-                    .iter()
-                    .map(move |(node, why)| format!("{}/{node}: {why:?}", placed.ir.name))
-            })
-            .collect();
-        let untextured: Vec<String> = loaded
-            .models
-            .iter()
-            .flat_map(|placed| {
-                placed
-                    .ir
-                    .meshes
-                    .iter()
-                    .filter(|mesh| mesh.texture.is_none())
-                    .map(move |mesh| {
-                        let node = &placed.ir.nodes[mesh.node].name;
-                        format!("{}/{node} (lightmap {:?})", placed.ir.name, mesh.lightmap)
-                    })
-            })
-            .collect();
-        let floor_mismatches: Vec<String> = loaded
-            .rooms
-            .iter()
-            .enumerate()
-            .filter_map(|(index, room)| {
-                let [a, b, c] = room.floor.first()?;
-                let (x, y) = ((a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0);
-                let found = room_at(&loaded.rooms, x, y);
-                (found != Some(index)).then(|| {
-                    let found = found.map(|found| loaded.rooms[found].name.as_str());
-                    format!("{} -> {found:?}", room.name)
-                })
-            })
-            .collect();
-        let seen_only: Vec<&str> = loaded
-            .rooms
-            .iter()
-            .filter(|room| room.floor.is_empty() && room.floor_error.is_none())
-            .map(|room| room.name.as_str())
-            .collect();
-        let unread_floors: Vec<&str> = loaded
-            .rooms
-            .iter()
-            .filter_map(|room| room.floor_error.as_deref())
-            .collect();
-        let scene_facts = serde_json::json!({
-            "name": loaded.name,
-            "models": loaded.models.len(),
-            "instances": loaded.instances,
-            "creatures": loaded.creatures,
-            "creature_refusals": loaded.creature_refusals,
-            "meshes": tally.drawn,
-            "lightmapped": tally.lightmapped,
-            "surfaces": tally.surfaces,
-            "hidden_no_texture_loaded": tally.hidden,
-            "skinned_meshes": tally.skinned_meshes,
-            "dangly_meshes": tally.dangly,
-            "vertex_lit_meshes": tally.vertex_lit,
-            "see_through_split": { "meshes": tally.split[0], "pieces": tally.split[1] },
-            "batching": {
-                "room_parts_merged": tally.room_parts_merged,
-                "room_merged_draws": tally.room_merged_draws,
-                "prop_parts_merged": tally.prop_parts_merged,
-                "prop_merged_draws": tally.prop_merged_draws,
-                "mesh_cache_hits": tally.mesh_cache_hits,
-                "room_nodes_pruned": tally.room_nodes_pruned,
-            },
-            "animated": tally.animated,
-            "missing_clips": loaded.missing_clips,
-            "creature_notes": loaded.creature_notes,
-            "weapons": loaded.weapons,
-            "skin_vertices_weight_below_half": tally.unweighted_skins,
-            "lights": lights.len(),
-            "shadow_boxes": boxes.facts(),
-            "shadow_flagged": flagged,
-            "light_types": dynamic_types,
-            "ambient": loaded.ambient,
-            "envmaps": tally.envmaps,
-            "additive_without_hint": tally.additive_without_hint,
-            "odd_blending": loaded
-                .textures
+    let tally = &spawner.tally;
+    let refused: Vec<String> = loaded
+        .models
+        .iter()
+        .flat_map(|placed| {
+            placed
+                .ir
+                .refusals
                 .iter()
-                .filter_map(|(name, texture)| {
-                    texture.facts.odd_blending.as_ref().map(|value| format!("{name}: {value}"))
-                })
-                .collect::<Vec<_>>(),
-            "materials": spawner.materials_made(),
-            "refused": refused,
-            "untextured": untextured,
-            "entry": loaded.entry,
-            "floor_mismatches": floor_mismatches,
-            "seen_only_rooms": seen_only,
-            "unread_floors": unread_floors,
-            "fog": loaded.fog.map(|fog| serde_json::json!({
-                "color": fog.color, "near": fog.near, "far": fog.far,
-            })),
-            "vis": loaded.rooms.iter().map(|room| (room.name.as_str(), &room.visible)).collect::<BTreeMap<_, _>>(),
-            "textures": loaded.textures.len(),
-            "missing_textures": loaded.missing,
-            "missing_texture_stand_ins": loaded
-                .missing
+                .map(move |(node, why)| format!("{}/{node}: {why:?}", placed.ir.name))
+        })
+        .collect();
+    let untextured: Vec<String> = loaded
+        .models
+        .iter()
+        .flat_map(|placed| {
+            placed
+                .ir
+                .meshes
                 .iter()
-                .map(|name| (name.as_str(), kjk_game::viewer::stand_in(loaded, name)))
-                .collect::<BTreeMap<_, _>>(),
-            "missing_models": loaded.missing_models,
-        });
-        let tally_drawn = tally.drawn;
-        let uv_scrolling_count = spawner.scrolling.len();
-        let flipbooks_count = spawner.flipbooks.len();
-        let cutout_mips_facts = serde_json::json!({
-            "textures": spawner.cutouts.used.len(),
-            "bytes": spawner.cutouts.bytes,
-        });
-
-        let tex_map: BTreeMap<String, Handle<Image>> = spawner
+                .filter(|mesh| mesh.texture.is_none())
+                .map(move |mesh| {
+                    let node = &placed.ir.nodes[mesh.node].name;
+                    format!("{}/{node} (lightmap {:?})", placed.ir.name, mesh.lightmap)
+                })
+        })
+        .collect();
+    let floor_mismatches: Vec<String> = loaded
+        .rooms
+        .iter()
+        .enumerate()
+        .filter_map(|(index, room)| {
+            let [a, b, c] = room.floor.first()?;
+            let (x, y) = ((a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0);
+            let found = room_at(&loaded.rooms, x, y);
+            (found != Some(index)).then(|| {
+                let found = found.map(|found| loaded.rooms[found].name.as_str());
+                format!("{} -> {found:?}", room.name)
+            })
+        })
+        .collect();
+    let seen_only: Vec<&str> = loaded
+        .rooms
+        .iter()
+        .filter(|room| room.floor.is_empty() && room.floor_error.is_none())
+        .map(|room| room.name.as_str())
+        .collect();
+    let unread_floors: Vec<&str> = loaded
+        .rooms
+        .iter()
+        .filter_map(|room| room.floor_error.as_deref())
+        .collect();
+    let scene_facts = serde_json::json!({
+        "name": loaded.name,
+        "models": loaded.models.len(),
+        "instances": loaded.instances,
+        "creatures": loaded.creatures,
+        "creature_refusals": loaded.creature_refusals,
+        "meshes": tally.drawn,
+        "lightmapped": tally.lightmapped,
+        "surfaces": tally.surfaces,
+        "hidden_no_texture_loaded": tally.hidden,
+        "skinned_meshes": tally.skinned_meshes,
+        "dangly_meshes": tally.dangly,
+        "vertex_lit_meshes": tally.vertex_lit,
+        "see_through_split": { "meshes": tally.split[0], "pieces": tally.split[1] },
+        "batching": {
+            "room_parts_merged": tally.room_parts_merged,
+            "room_merged_draws": tally.room_merged_draws,
+            "prop_parts_merged": tally.prop_parts_merged,
+            "prop_merged_draws": tally.prop_merged_draws,
+            "mesh_cache_hits": tally.mesh_cache_hits,
+            "room_nodes_pruned": tally.room_nodes_pruned,
+        },
+        "animated": tally.animated,
+        "missing_clips": loaded.missing_clips,
+        "creature_notes": loaded.creature_notes,
+        "weapons": loaded.weapons,
+        "skin_vertices_weight_below_half": tally.unweighted_skins,
+        "lights": lights.len(),
+        "shadow_boxes": boxes.facts(),
+        "shadow_flagged": flagged,
+        "light_types": dynamic_types,
+        "ambient": loaded.ambient,
+        "envmaps": tally.envmaps,
+        "additive_without_hint": tally.additive_without_hint,
+        "odd_blending": loaded
             .textures
             .iter()
-            .map(|(&name, handle)| (name.to_owned(), handle.clone()))
-            .collect();
-        scene_textures.0.insert(cell, tex_map.clone());
-        // The bake swap (`bake_swap`) works on the shown cell's meshes.
-        if !hidden {
-            *light_meshes = std::mem::take(&mut spawner.light_meshes);
-        }
+            .filter_map(|(name, texture)| {
+                texture.facts.odd_blending.as_ref().map(|value| format!("{name}: {value}"))
+            })
+            .collect::<Vec<_>>(),
+        "materials": spawner.materials_made(),
+        "refused": refused,
+        "untextured": untextured,
+        "entry": loaded.entry,
+        "floor_mismatches": floor_mismatches,
+        "seen_only_rooms": seen_only,
+        "unread_floors": unread_floors,
+        "fog": loaded.fog.map(|fog| serde_json::json!({
+            "color": fog.color, "near": fog.near, "far": fog.far,
+        })),
+        "vis": loaded.rooms.iter().map(|room| (room.name.as_str(), &room.visible)).collect::<BTreeMap<_, _>>(),
+        "textures": loaded.textures.len(),
+        "missing_textures": loaded.missing,
+        "missing_texture_stand_ins": loaded
+            .missing
+            .iter()
+            .map(|name| (name.as_str(), kjk_game::viewer::stand_in(loaded, name)))
+            .collect::<BTreeMap<_, _>>(),
+        "missing_models": loaded.missing_models,
+    });
+    let tally_drawn = tally.drawn;
+    let uv_scrolling_count = spawner.scrolling.len();
+    let flipbooks_count = spawner.flipbooks.len();
+    let cutout_mips_facts = serde_json::json!({
+        "textures": spawner.cutouts.used.len(),
+        "bytes": spawner.cutouts.bytes,
+    });
 
-        if let Some(animated) = animated.as_deref_mut() {
-            animated.adopt_for_cell(cell, &mut spawner);
-        } else {
-            let mut next_animated = AnimatedMaterials::default();
-            next_animated.adopt_for_cell(cell, &mut spawner);
-            commands.insert_resource(next_animated);
-        }
+    let tex_map: BTreeMap<String, Handle<Image>> = spawner
+        .textures
+        .iter()
+        .map(|(&name, handle)| (name.to_owned(), handle.clone()))
+        .collect();
 
-        if let Some(ledger) = streaming.ledger.as_deref_mut()
-            && spawner.mesh_bytes_added > 0
-        {
-            ledger.add_slot_mesh_bytes_advisory(slot, spawner.mesh_bytes_added);
-        }
+    let models_ms = t_models_start.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let spawn_timing_facts = serde_json::json!({
+        "images_ms": images_ms,
+        "area_maps_ms": area_maps_ms,
+        "models_ms": models_ms,
+        "total_ms": total_ms,
+        "upload_fallback_count": kjk_game::scene::upload_fallback_count(),
+    });
 
-        let models_ms = t_models_start.elapsed().as_secs_f64() * 1000.0;
-        let total_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let spawn_timing_facts = serde_json::json!({
-            "images_ms": images_ms,
-            "area_maps_ms": area_maps_ms,
-            "models_ms": models_ms,
-            "total_ms": total_ms,
-            "upload_fallback_count": kjk_game::scene::upload_fallback_count(),
-        });
+    let mut fog_color = loaded.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    if let Some(colour) =
+        kjk_game::look_file::Look::area(loaded.look.as_deref()).and_then(|look| look.fog_color)
+    {
+        fog_color = colour;
+    }
+    let view_far = loaded
+        .look
+        .as_deref()
+        .and_then(|look| look.view_far)
+        .unwrap_or(PerspectiveProjection::default().far);
+    let warmup_module =
+        (!loaded.name.is_empty()).then(|| kjk_game::pipelines::module_of(&loaded.name));
 
-        let mut fog_color = loaded.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
-        if let Some(colour) =
-            kjk_game::look_file::Look::area(loaded.look.as_deref()).and_then(|look| look.fog_color)
-        {
-            fog_color = colour;
-        }
-        let view_far = loaded
-            .look
-            .as_deref()
-            .and_then(|look| look.view_far)
-            .unwrap_or(PerspectiveProjection::default().far);
-        let warmup_module =
-            (!loaded.name.is_empty()).then(|| kjk_game::pipelines::module_of(&loaded.name));
+    let area_data = CellAreaData {
+        culling,
+        lights,
+        light_rooms,
+        room_surfaces: surfaces.into(),
+        static_handles: Vec::new(),
+        textures: tex_map,
+        area_maps_bytes: area_map_bytes,
+        blades_count: loaded.blades.len(),
+        warmup_module,
+        fog_color,
+        view_far,
+        grass_spawned_enhanced: None,
+        scene_fx_spawned: false,
+        scene_facts: Some(scene_facts),
+        spawn_timing_facts: Some(spawn_timing_facts),
+        uv_scrolling_count,
+        flipbooks_count,
+        cutout_mips_facts: Some(cutout_mips_facts),
+    };
 
-        let area_data = CellAreaData {
-            culling,
-            lights,
-            light_rooms,
-            room_surfaces: surfaces,
-            static_handles: new_static_entries,
-            textures: tex_map,
-            area_maps_bytes: area_map_bytes,
-            blades_count: loaded.blades.len(),
-            warmup_module,
-            fog_color,
-            view_far,
-            grass_spawned_enhanced: None,
-            scene_fx_spawned: false,
-            scene_facts: Some(scene_facts),
-            spawn_timing_facts: Some(spawn_timing_facts),
-            uv_scrolling_count,
-            flipbooks_count,
-            cutout_mips_facts: Some(cutout_mips_facts),
-        };
-
-        if !hidden {
-            kjk_game::launch_times::record("scene spawn (images, meshes, materials)", total_ms);
-            kjk_game::launch_times::mark("scene spawned");
-        }
-        info!(
-            "scene {} (cell {:?}, hidden={hidden}): {} models, {tally_drawn} meshes, {} textures ({} as DXT blocks), {} missing, {} refused",
+    info!(
+        "scene {} (cell {:?}, hidden={hidden}): {} models, {tally_drawn} meshes, {} textures ({} as DXT blocks), {} missing, {} refused",
+        loaded.name,
+        cell,
+        loaded.models.len(),
+        loaded.textures.len(),
+        loaded
+            .textures
+            .values()
+            .filter(|texture| !matches!(texture.encoding, Encoding::Rgba8 | Encoding::Rgba16Float))
+            .count(),
+        loaded.missing.len(),
+        refused.len()
+    );
+    for why in &loaded.creature_refusals {
+        warn!("scene {}: creature not drawn, refused: {why}", loaded.name);
+    }
+    if !loaded.missing_models.is_empty() {
+        warn!(
+            "scene {}: models not in the install: {}",
             loaded.name,
-            cell,
-            loaded.models.len(),
-            loaded.textures.len(),
-            loaded
-                .textures
-                .values()
-                .filter(|texture| !matches!(
-                    texture.encoding,
-                    Encoding::Rgba8 | Encoding::Rgba16Float
-                ))
-                .count(),
-            loaded.missing.len(),
-            refused.len()
+            loaded.missing_models.join(", ")
         );
-        for why in &loaded.creature_refusals {
-            warn!("scene {}: creature not drawn, refused: {why}", loaded.name);
-        }
-        if !loaded.missing_models.is_empty() {
-            warn!(
-                "scene {}: models not in the install: {}",
-                loaded.name,
-                loaded.missing_models.join(", ")
-            );
-        }
+    }
 
-        if let Some(entry) = scenes.entry_mut(cell) {
-            entry.root = Some(root);
-            entry.area_data = Some(area_data);
-            entry.state = if hidden {
-                CellRenderState::ResidentHidden
-            } else {
-                CellRenderState::Active
-            };
-        }
+    BuiltCell {
+        root,
+        area_data,
+        light_meshes: std::mem::take(&mut spawner.light_meshes),
+        moving: spawner.take_moving(),
+        mesh_bytes: spawner.mesh_bytes_added,
+        taken,
+        total_ms,
     }
 }
 
@@ -4032,7 +4271,7 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
         .init_resource::<kjk_game::scene::DeferredPrimaryRev>()
         .init_resource::<kjk_game::scene::RenderOrigin>()
         .init_resource::<ActiveWaterSdfParams>()
-        .init_resource::<ActiveFittedGrid>()
+        .init_resource::<BakedLightMeshes>()
         .add_message::<CellAdded>()
         .add_message::<CellRemoved>()
         .add_message::<PrimaryCellChanged>()
@@ -4040,6 +4279,7 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
             Update,
             (
                 apply_render_origin_rebase,
+                mark_hidden,
                 (spawn_cells, activate_area).chain().in_set(SceneSpawn),
                 crate::cell_streamer::tick_cell_teardown_queue,
             )
@@ -4051,12 +4291,6 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
 /// can adjust `bounds.xy` and `info.x` in place without re-rasterizing the SDF.
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct ActiveWaterSdfParams(pub kjk_game::water_sdf::WaterSdfParams);
-
-/// Active shifted fitted-lights GPU grid buffer (`M7`) so `apply_render_origin_rebase`
-/// shifts `frame.xy` and light positions directly on the CPU without precision-losing
-/// `position + world_origin` math inside shaders.
-#[derive(Resource, Default, Clone)]
-pub(crate) struct ActiveFittedGrid(pub Vec<u8>);
 
 /// Bundled resources updated atomically by [`apply_render_origin_rebase`].
 #[derive(bevy::ecs::system::SystemParam)]
@@ -4070,7 +4304,6 @@ pub(crate) struct RebaseResources<'w> {
     scene_lights: Option<ResMut<'w, SceneLights>>,
     area_lights: Option<ResMut<'w, kjk_game::lights::AreaLights>>,
     fitted_vol: Option<ResMut<'w, crate::volumetrics::FittedVolumeLights>>,
-    fitted_grid: Option<ResMut<'w, ActiveFittedGrid>>,
     fog_grid_area: Option<ResMut<'w, crate::fog_grid::FogGridArea>>,
     water_sdf: Option<ResMut<'w, ActiveWaterSdfParams>>,
     rain_params: Option<ResMut<'w, crate::rain::MapParams>>,
@@ -4083,7 +4316,10 @@ pub(crate) struct RebaseResources<'w> {
 /// buffers, and world-space shader parameter uniforms (`B6`, `B7`, `H2`, `H3`, `M3`, `M7`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn apply_render_origin_rebase(
-    origin: Option<Res<RenderOrigin>>,
+    (origin, frames): (
+        Option<Res<RenderOrigin>>,
+        Option<Res<kjk_game::scene::ActiveFrameResolver>>,
+    ),
     scenes: Option<Res<ActiveScenes>>,
     mut cell_roots: Query<(&CellSceneRoot, &mut Transform), Without<FlyCamera>>,
     mut cameras: Query<&mut Transform, With<FlyCamera>>,
@@ -4116,11 +4352,12 @@ pub(crate) fn apply_render_origin_rebase(
     let wrapped_phase = origin.wrapped_phase_bevy();
 
     // 1. Recompute every mounted cell root rigid transform via `cell_root_xform` (`Seam 1`).
+    let default_frames = kjk_game::scene::ActiveFrameResolver::default();
+    let frames_ref = frames.as_deref().unwrap_or(&default_frames);
     if let Some(scenes) = scenes.as_deref() {
         for (cell_root, mut transform) in &mut cell_roots {
             if let Some(entry) = scenes.entry(cell_root.0)
-                && let Some(xf) =
-                    cell_root_xform(entry.frame, entry.origin_mm, &origin, &FlatFrames)
+                && let Some(xf) = cell_root_xform(entry.frame, entry.origin_mm, &origin, frames_ref)
             {
                 *transform = xf.to_transform();
             }
@@ -4182,13 +4419,8 @@ pub(crate) fn apply_render_origin_rebase(
                 light.position_radius.z -= shift_bevy.z;
             }
         }
-        if let Some(grid) = res.fitted_grid.as_deref_mut()
-            && !grid.0.is_empty()
-        {
-            crate::fitted_lights::shift_grid_bytes(&mut grid.0, -shift_bevy);
-            if let Some(buffers) = buffers.as_deref_mut() {
-                crate::fitted_lights::fill_grid(buffers, grid.0.clone());
-            }
+        if let Some(buffers) = buffers.as_deref_mut() {
+            crate::fitted_lights::shift_grid(buffers, -shift_bevy);
         }
         if let Some(fog_area) = res.fog_grid_area.as_deref_mut() {
             for spot in &mut fog_area.cone_spots {
@@ -4268,8 +4500,8 @@ pub(crate) struct ActivateAreaState<'w, 's> {
     culling: Option<ResMut<'w, Culling>>,
     queries: Option<ResMut<'w, kjk_game::room_queries::RoomQueries>>,
     origin: Option<Res<'w, RenderOrigin>>,
+    frames: Option<Res<'w, kjk_game::scene::ActiveFrameResolver>>,
     water_sdf: Option<ResMut<'w, ActiveWaterSdfParams>>,
-    fitted_grid: Option<ResMut<'w, ActiveFittedGrid>>,
     area_lights: Option<ResMut<'w, kjk_game::lights::AreaLights>>,
     primary_slot: Option<ResMut<'w, kjk_game::vram_pool::PrimaryStreamSlot>>,
     primary_ray_slot: Option<ResMut<'w, crate::ray_structures::PrimaryRaySlot>>,
@@ -4289,7 +4521,24 @@ pub(crate) struct ActivateAreaState<'w, 's> {
         kjk_game::lifecycle_view::SceneCamera,
     >,
     facts: Option<ResMut<'w, DumpFacts>>,
+    /// The blades are no children of their cell's root.
+    blades: Query<'w, 's, (Entity, &'static CellMember), With<Blade>>,
+    lives: Option<ResMut<'w, LiveBlades>>,
+    /// How many live blades each scene that the player left has.
+    left_lives: Local<'s, Left<usize>>,
+    for_now: Query<'w, 's, Entity, With<ForNow>>,
+    parents: Query<'w, 's, &'static ChildOf>,
 }
+
+/// An entity of a cell, for `activate_area`: whether it sleeps, whether it is a
+/// model, and whether it is a room that rays can meet.
+type MemberRow = (
+    Entity,
+    &'static CellMember,
+    Has<DormantCell>,
+    Has<SceneModel>,
+    Has<crate::ray_structures::RayRoom>,
+);
 
 /// Phase 2 of multi-cell mounting (`B4`): runs ONLY when `ActiveScenes` marks
 /// a primary cell change (`replace_primary`, `promote_primary`, or
@@ -4310,7 +4559,7 @@ pub(crate) fn activate_area(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut cameras: Query<&mut Projection, kjk_game::lifecycle_view::SceneCamera>,
     cell_roots: Query<(Entity, &CellSceneRoot)>,
-    cell_members: Query<(Entity, &CellMember)>,
+    cell_members: Query<MemberRow>,
     mut state: ActivateAreaState,
 ) {
     if scenes.has_pending_messages() {
@@ -4324,6 +4573,29 @@ pub(crate) fn activate_area(
         return;
     }
     let primary_cell = scenes.primary_cell();
+    // The scene that was left is hidden at once, also while the one that comes
+    // in has no entities yet. The models that views showed in it for a moment go
+    // (`left_scenes`).
+    let mut hidden_roots = BTreeSet::new();
+    for (root, _) in (cell_roots.iter()).filter(|(_, root)| scenes.is_hidden(root.0)) {
+        hidden_roots.insert(root);
+        commands
+            .entity(root)
+            .try_remove::<SceneRoot>()
+            .try_insert((Visibility::Hidden, DormantCell));
+    }
+    for (blade, _) in (state.blades.iter()).filter(|(_, member)| scenes.is_hidden(member.0)) {
+        commands
+            .entity(blade)
+            .try_insert((Visibility::Hidden, DormantCell));
+    }
+    // Some of them are on a hook of a body, and not right under the root.
+    for model in &state.for_now {
+        let mut above = state.parents.iter_ancestors(model);
+        if above.any(|parent| hidden_roots.contains(&parent)) {
+            commands.entity(model).try_despawn();
+        }
+    }
     // Wait until the primary cell has been spawned by `spawn_cells` (`M2`):
     // do NOT bump `PrimarySceneRev` until activation actually runs.
     if let Some(p) = primary_cell
@@ -4338,30 +4610,26 @@ pub(crate) fn activate_area(
         primary_rev.0 = rev_now;
     }
 
-    // Update `SceneRoot`, `DormantCell`, and root `Visibility` across all mounted cells.
-    for (root_entity, cell_root) in &cell_roots {
-        if Some(cell_root.0) == primary_cell {
-            commands
-                .entity(root_entity)
-                .try_insert((SceneRoot, Visibility::Inherited))
-                .try_remove::<DormantCell>();
-        } else if scenes
-            .entry(cell_root.0)
-            .is_some_and(|e| e.state == CellRenderState::ResidentHidden)
-        {
-            commands
-                .entity(root_entity)
-                .try_remove::<SceneRoot>()
-                .try_insert((Visibility::Hidden, DormantCell));
-        }
+    // The scene that comes in is shown.
+    for (root, _) in (cell_roots.iter()).filter(|(_, root)| Some(root.0) == primary_cell) {
+        commands
+            .entity(root)
+            .try_insert((SceneRoot, Visibility::Inherited))
+            .try_remove::<DormantCell>();
     }
-    for (entity, member) in &cell_members {
-        if Some(member.0) == primary_cell {
+    for (blade, _) in (state.blades.iter()).filter(|(_, member)| Some(member.0) == primary_cell) {
+        commands.entity(blade).try_insert(Visibility::Inherited);
+    }
+    // Views find the models by their index in the scene, so those of the scene
+    // that was left must not be found any more. Its rooms must not cast a shadow
+    // with ray tracing, for which it does not matter that the root is hidden.
+    // `mark_hidden` marks the rest.
+    let is_traced = state.ray_queries.as_deref().is_some_and(|q| q.traced);
+    for (entity, member, is_dormant, is_model, is_ray_room) in &cell_members {
+        let is_found = is_model || (is_traced && is_ray_room);
+        if is_dormant && Some(member.0) == primary_cell {
             commands.entity(entity).try_remove::<DormantCell>();
-        } else if scenes
-            .entry(member.0)
-            .is_some_and(|e| e.state == CellRenderState::ResidentHidden)
-        {
+        } else if is_found && !is_dormant && scenes.is_hidden(member.0) {
             commands.entity(entity).try_insert(DormantCell);
         }
     }
@@ -4398,6 +4666,7 @@ pub(crate) fn activate_area(
         ledger.touch_slot(slot, true);
     }
 
+    let mut made_lights: Option<Arc<crate::fitted_lights::Prebuilt>> = None;
     if let Some(area) = &entry.area_data {
         let origin_bevy = state
             .origin
@@ -4407,7 +4676,9 @@ pub(crate) fn activate_area(
         // `H2`, `Seam 1`), applied ONCE to every module-space area resource.
         let default_origin = RenderOrigin::default();
         let origin_ref = state.origin.as_deref().unwrap_or(&default_origin);
-        let root_xf = cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames)
+        let default_frames = kjk_game::scene::ActiveFrameResolver::default();
+        let frames_ref = state.frames.as_deref().unwrap_or(&default_frames);
+        let root_xf = cell_root_xform(entry.frame, entry.origin_mm, origin_ref, frames_ref)
             .unwrap_or(CellRootXform::IDENTITY);
         debug_assert_eq!(
             root_xf.frame_rotation,
@@ -4503,53 +4774,43 @@ pub(crate) fn activate_area(
             for _ in materials.iter_mut() {}
         }
         if kjk_game::light_mode::wanted_in_rt_mode(loaded.lighting_mode, loaded.baked) {
-            let mut prebuilt = if std::env::var_os("KJK_FITTED_DUMP").is_none()
-                && loaded.lit
-                && let Some(prebuilt) = loaded
-                    .builds
-                    .get::<crate::fitted_lights::Prebuilt>()
-                    .cloned()
-            {
-                prebuilt
-            } else {
-                let fitted = if loaded.lit {
-                    crate::fitted_lights::lights(loaded)
-                } else {
-                    Vec::new()
-                };
-                info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
-                crate::fitted_lights::prebuild_from_lights(loaded, &area.culling.fight, &fitted)
-            };
-            if cell_offset_bevy != Vec3::ZERO {
-                for light in &mut prebuilt.placed {
-                    light.position_radius.x += cell_offset_bevy.x;
-                    light.position_radius.y += cell_offset_bevy.y;
-                    light.position_radius.z += cell_offset_bevy.z;
-                }
-                crate::fitted_lights::shift_grid_bytes(&mut prebuilt.grid, cell_offset_bevy);
+            let prebuilt = (loaded.builds.shared::<crate::fitted_lights::Prebuilt>())
+                .filter(|_| loaded.lit && std::env::var_os("KJK_FITTED_DUMP").is_none())
+                .unwrap_or_else(|| {
+                    let fitted = if loaded.lit {
+                        crate::fitted_lights::lights(loaded)
+                    } else {
+                        Vec::new()
+                    };
+                    info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
+                    let made = Arc::new(crate::fitted_lights::prebuild_from_lights(
+                        loaded,
+                        &area.culling.fight,
+                        &fitted,
+                    ));
+                    made_lights = Some(Arc::clone(&made));
+                    made
+                });
+            let mut placed = prebuilt.placed.clone();
+            for light in &mut placed {
+                light.position_radius += cell_offset_bevy.extend(0.0);
             }
-            if let Some(active_grid) = state.fitted_grid.as_deref_mut() {
-                active_grid.0 = prebuilt.grid.clone();
-            }
-            crate::fitted_lights::fill_grid(&mut buffers, prebuilt.grid);
+            crate::fitted_lights::fill_grid(&mut buffers, prebuilt.grid.clone(), cell_offset_bevy);
             kjk_game::light_mode::note_grid(true);
-            commands.insert_resource(crate::volumetrics::FittedVolumeLights(prebuilt.placed));
+            commands.insert_resource(crate::volumetrics::FittedVolumeLights(placed));
         } else {
-            if let Some(active_grid) = state.fitted_grid.as_deref_mut() {
-                active_grid.0.clear();
-            }
             commands.insert_resource(crate::volumetrics::FittedVolumeLights::default());
-            if kjk_game::light_mode::note_grid(false)
-                && let Some(mut buffer) = buffers.get_mut(&crate::fitted_lights::GRID)
-            {
-                let _ = kjk_game::shader_data::replace_bytes(
-                    &mut buffer,
-                    crate::fitted_lights::no_grid(),
-                );
+            if kjk_game::light_mode::note_grid(false) {
+                crate::fitted_lights::clear_grid(&mut buffers);
             }
         }
 
-        commands.insert_resource(LiveBlades(vec![LiveBlade::default(); area.blades_count]));
+        // Every blade is out until a view lights it. A scene that the player
+        // comes back to also has the blades that the views added to it.
+        let mut blades = (state.lives.as_ref()).map_or(0, |lives| lives.0.len());
+        state.left_lives.follow(&mut blades, Some(&*scenes), true);
+        let lives = LiveBlades(vec![LiveBlade::default(); blades.max(area.blades_count)]);
+        commands.insert_resource(lives);
         let mut shifted_lights = area.lights.clone();
         if cell_offset_bevy != Vec3::ZERO {
             for light in &mut shifted_lights {
@@ -4607,7 +4868,42 @@ pub(crate) fn activate_area(
             }
         }
     }
+    // The lights are found from the pixels of the lightmaps, and those are gone
+    // when the player comes back to the scene (`forget_scene_textures`).
+    if let Some(made) = made_lights
+        && let Some(loaded) = (scenes.entry_mut(primary_cell)).and_then(|entry| entry.scene_mut())
+    {
+        loaded.builds.insert(made);
+    }
     scenes.mark_activated();
+}
+
+/// The most members of hidden cells that [`mark_hidden`] marks in one frame.
+const MARKS: usize = 256;
+
+/// Marks the members that [`activate_area`] did not mark in the cells that the
+/// player left, some in each frame. The frame that shows another cell is
+/// shorter then. The root of a hidden cell is hidden already, so nothing of it
+/// is drawn meanwhile.
+pub(crate) fn mark_hidden(
+    mut commands: Commands,
+    scenes: Res<ActiveScenes>,
+    awake: Query<(Entity, &CellMember), Without<DormantCell>>,
+    mut marked: Local<Option<u64>>,
+) {
+    let rev = Some(scenes.primary_rev());
+    if *marked == rev || scenes.needs_activate() {
+        return;
+    }
+    let mut rest = (awake.iter())
+        .filter(|(_, member)| scenes.is_hidden(member.0))
+        .peekable();
+    if rest.peek().is_none() {
+        *marked = rev;
+    }
+    for (entity, _) in rest.take(MARKS) {
+        commands.entity(entity).try_insert(DormantCell);
+    }
 }
 
 /// Makes every camera that draws into a resized image take the image's new
@@ -5007,25 +5303,34 @@ fn sync_lighting_mode_materials(
     let Some(lighting) = lighting else { return };
     let enhanced = lighting.enhanced();
     let traced = queries.as_deref().is_some_and(|q| q.traced);
-    let baked = scenes
-        .as_deref()
-        .and_then(ActiveScenes::primary)
-        .is_some_and(|s| s.baked);
+    let baked =
+        kjk_game::light_mode::baked_or_expected(scenes.as_deref().and_then(ActiveScenes::primary));
     let active_visual = kjk_game::visual_settings::active(visual.as_deref());
     let rt_direct =
         kjk_game::rolloff::rt_direct_active_for(*lighting, baked, traced, active_visual.rt_direct);
     let fitted = kjk_game::light_mode::in_shaders();
     let shadow_debug = kjk_game::shadows::shadow_debug_active();
-    let compute_shadows = cameras.iter().any(|(hdr, msaa)| {
+    let compute_shadows_for = |hdr: bool, msaa_off: bool| {
         kjk_game::render_options::compute_shadow_rays_active_for(
             traced,
             enhanced,
             fitted,
             shadow_debug,
             hdr,
-            *msaa == Msaa::Off,
+            msaa_off,
         )
-    });
+    };
+    // Between a pre-warm and its scene no camera draws, and the pre-warm's
+    // shaders stay the ones the scene needs, unless the player has changed
+    // the settings since.
+    let compute_shadows = if cameras.is_empty() {
+        kjk_game::render_options::compute_shadow_rays_in_shaders()
+            && compute_shadows_for(true, true)
+    } else {
+        cameras
+            .iter()
+            .any(|(hdr, msaa)| compute_shadows_for(hdr, *msaa == Msaa::Off))
+    };
     let prev = *last_state;
     if prev == Some((enhanced, traced, rt_direct, compute_shadows)) {
         return;
@@ -5050,14 +5355,12 @@ fn sync_lighting_mode_materials(
             if let Some((ref name, ref fallback)) = entry.rescaled_diffuse {
                 let stock = cell_scene
                     .and_then(|s| s.textures.get(name))
-                    .filter(|t| {
-                        !t.mips.is_empty() || !t.faces.is_empty() || !t.frame_mips.is_empty()
-                    })
+                    .filter(|t| t.has_pixels())
                     .or(fallback.as_deref());
                 if let Some(stock) = stock {
                     let (handles, _) =
-                        reserve_variant(shared, (name, stock), u8::from(enhanced), &mut images);
-                    fill_variant(stock, enhanced, &handles, &mut images);
+                        reserve_variant(shared, (name, stock), u8::from(enhanced), &mut *images);
+                    fill_variant(stock, enhanced, &handles, &mut *images);
                     let (handle, fb) = handles;
                     if enhanced {
                         entry.enhanced.base = Some(handle);
@@ -5396,12 +5699,7 @@ pub(crate) fn shipped_odyssey_material(
     // Shipped blade materials never bind an envmap, so a blade texture's
     // alpha is always coverage rather than an envmap mask (`OpaqueEnvMasked`).
     blade_facts.envmap = None;
-    if blade_facts.blending == asset_odyssey::texture::Blending::Default
-        && blade_facts
-            .odd_blending
-            .as_deref()
-            .is_some_and(|v| v.eq_ignore_ascii_case("additive"))
-    {
+    if blade_facts.adds_light() {
         blade_facts.blending = asset_odyssey::texture::Blending::Additive;
     }
     let raw_surface = kjk_game::surface::surface(
@@ -5422,6 +5720,27 @@ pub(crate) fn shipped_odyssey_material(
         .culled(!blade_facts.decal)
         .glowing(shipped_glow(surface, has_alpha))
         .unlit_unshadowed()
+}
+
+/// The material of one of a blade's own planes (`BladeSpec::planes`), which
+/// the games draw from both sides. One that `covers` what is behind it is
+/// blended by its alpha and drawn over the blade's other planes, which lie in
+/// the same place. A cut-out one (`blending punchthrough`) is too, because
+/// the solid surfaces are drawn before the ones that add light, and the
+/// blade's halo would then brighten its dark core.
+fn blade_plane_material(
+    image: Option<Handle<Image>>,
+    part: &asset_odyssey::model::MeshIr,
+    (facts, covers): (&asset_odyssey::texture::TextureFacts, bool),
+    area: &kjk_game::lights::AreaLight,
+) -> OdysseyMaterial {
+    let mut facts = facts.clone();
+    if covers {
+        facts.blending = asset_odyssey::texture::Blending::Default;
+    }
+    shipped_odyssey_material(image, part, &facts, area)
+        .culled(false)
+        .over(covers)
 }
 
 /// How many times as bright one mesh of a blade a mod ships is drawn under
@@ -5530,7 +5849,7 @@ fn flicker(seconds: f32, salt: u32) -> f32 {
 /// exactly one scene camera.
 #[allow(clippy::too_many_arguments)]
 fn draw_blades(
-    (time, held): (Res<Time>, Res<AnimationTime>),
+    (time, held, render_origin): (Res<Time>, Res<AnimationTime>, Option<Res<RenderOrigin>>),
     mut blades: Query<&mut Blade, Without<DormantCell>>,
     lives: Res<LiveBlades>,
     mut drawn: ResMut<DrawnBlades>,
@@ -5755,7 +6074,8 @@ fn draw_blades(
         if blade.live.is_some()
             && let Some(slot) = drawn.0.get_mut(blade.spec)
         {
-            *slot = Some([to_game * origin, to_game * start]);
+            // In the level, wherever the render origin is now.
+            *slot = Some([origin, start].map(|at| to_game_world(at, render_origin.as_deref())));
         }
         // A blade its mod ships: its own meshes, stretched to the length.
         if !blade.shipped.is_empty() {
@@ -6095,6 +6415,10 @@ pub fn visual_probes() -> sim::probe::Checks {
             shipped_blade_unlit_unshadowed_probe(),
         ),
         (
+            "a drawn blade's place in the level does not move with the render origin",
+            drawn_blade_origin_probe(),
+        ),
+        (
             "empty creature weapon model falls back to variation 001",
             creature_weapon_fallback_probe(),
         ),
@@ -6361,6 +6685,148 @@ fn shipped_blade_unlit_unshadowed_probe() -> Result<String, String> {
             blended.is_unlit_unshadowed()
         ),
     )
+}
+
+/// One lit blade drawn with the render origin at the level's and with it moved
+/// off, as in a world of several levels: `DrawnBlades` has it at its place in
+/// the level both times.
+#[cfg(feature = "probes")]
+fn drawn_blade_origin_probe() -> Result<String, String> {
+    use bevy::ecs::system::{RunSystemOnce, SystemState};
+
+    let hilt_at = Vec3::new(40.0, -12.0, 1.0);
+    let drawn = |origin_mm: [i64; 3]| -> Result<[Vec3; 2], String> {
+        let origin = RenderOrigin {
+            origin_mm,
+            ..default()
+        };
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<AnimationTime>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<ShaderBuffer>>();
+        world.init_resource::<Assets<OdysseyMaterial>>();
+        world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+        world.init_resource::<BladeLights>();
+        world.init_resource::<DumpFacts>();
+        world.init_resource::<DrawnBlades>();
+        world.insert_resource(origin);
+        world.insert_resource(LiveBlades(vec![LiveBlade {
+            lit: true,
+            trail_ms: 0.0,
+        }]));
+        world.spawn((GlobalTransform::IDENTITY, FlyCamera::default()));
+        let at = kjk_game::scene::to_bevy_world(hilt_at, Some(&origin));
+        let hilt = world.spawn(GlobalTransform::from_translation(at)).id();
+        let mut state: SystemState<crate::quad_list::SprayStores> = SystemState::new(&mut world);
+        let mut quads = {
+            let mut stores = (state.get_mut(&mut world)).map_err(|error| format!("{error:?}"))?;
+            [(); 3].map(|()| {
+                let area = kjk_game::lights::AreaLight::ambient([0.2; 3]);
+                let facts = TextureFacts::default();
+                let look = shipped_odyssey_material(None, &probe_blade_core(), &facts, &area);
+                let (meshes, buffers, materials) = stores.assets();
+                Some(QuadList::new(look, false, (meshes, buffers, materials)))
+            })
+        };
+        let mut quads = || {
+            quads
+                .iter_mut()
+                .find_map(Option::take)
+                .expect("three are made")
+        };
+        world.spawn(Blade {
+            spec: 0,
+            live: Some(Live::default()),
+            trail_only: false,
+            hilt,
+            origin: Vec3::ZERO,
+            dir: Vec3::Y,
+            length: 40.0,
+            radius: 3.0,
+            glow: quads(),
+            core: quads(),
+            extend: Vec::new(),
+            period: 0.0,
+            trail: Vec::new(),
+            trail_quads: quads(),
+            trail_core: None,
+            trail_color: [1.0; 3],
+            shown: Vec::new(),
+            glow_empty: true,
+            trail_empty: true,
+            glow_entities: Vec::new(),
+            trail_entities: Vec::new(),
+            shipped: Vec::new(),
+            reach: 0.0,
+            capsule: Vec::new(),
+        });
+        (world.run_system_once(draw_blades)).map_err(|error| format!("{error:?}"))?;
+        let drawn = world.resource::<DrawnBlades>().0.first().copied();
+        drawn.flatten().ok_or("no blade was drawn".to_string())
+    };
+    let (here, moved) = (drawn([0; 3])?, drawn([144_000, -72_000, 24_000])?);
+    let off = |ends: [Vec3; 2]| ends[0].distance(hilt_at);
+    sim::probe::check(
+        off(here) < 1e-3 && off(moved) < 1e-3 && here[1].distance(moved[1]) < 1e-3,
+        format!(
+            "the hilt is off by {} m, and by {} m",
+            off(here),
+            off(moved)
+        ),
+    )
+}
+
+/// The planes of a mod's blade with a black core (`blade_plane_material`).
+/// The halo adds light. The core is blended over it, whether its TXI says
+/// `blending punchthrough`, `decal 1` or nothing. Both are drawn from both
+/// sides, unlit, and no brighter than their textures.
+#[cfg(feature = "probes")]
+pub fn blade_plane_probes() -> sim::probe::Checks {
+    use asset_odyssey::texture::Blending;
+    let part = probe_blade_core();
+    let area = kjk_game::lights::AreaLight::ambient([0.2; 3]);
+    let halo = (Blending::Additive, true);
+    let cores = [
+        (Blending::PunchThrough, false),
+        (Blending::Default, true),
+        (Blending::Default, false),
+    ];
+    let mut wrong = Vec::new();
+    let mut bias = |(blending, decal), covers| {
+        let facts = TextureFacts {
+            blending,
+            decal,
+            alpha: true,
+            ..Default::default()
+        };
+        let made = blade_plane_material(None, &part, (&facts, covers), &area);
+        let surface = if covers {
+            Surface::Blend
+        } else {
+            Surface::Additive
+        };
+        if made.surface != surface
+            || made.culled
+            || made.params.glow.x != 1.0
+            || !made.is_unlit_unshadowed()
+        {
+            wrong.push(format!(
+                "{blending:?}, decal {decal}: {:?}, culled {}, glow {}",
+                made.surface, made.culled, made.params.glow.x
+            ));
+        }
+        Material::depth_bias(&made)
+    };
+    let halo = bias(halo, false);
+    let over = cores.map(|core| bias(core, true));
+    vec![(
+        "a dark core is drawn over its halo",
+        sim::probe::check(
+            wrong.is_empty() && over.iter().all(|&core| core > halo),
+            format!("wrong {wrong:?}, the halo sorts at {halo}, the cores at {over:?}"),
+        ),
+    )]
 }
 
 #[cfg(feature = "probes")]
@@ -7859,6 +8325,9 @@ pub fn verify_pruning_invariants() -> Result<String, String> {
     {
         return Err("stripped texture upload fallback produced invalid mip count".into());
     }
+    // This fallback was wanted. The probes after this one refuse to start with
+    // any counted.
+    kjk_game::scene::reset_upload_fallback_count();
 
     let mut studio_scene = LoadedScene::default();
     studio_scene
@@ -7891,4 +8360,242 @@ pub fn verify_pruning_invariants() -> Result<String, String> {
         return Err("KeepSceneTexturePixels failed to preserve Studio pixels".into());
     }
     Ok("rooms pruned, grass/lightmaps/own_fx emitters retained, 1x1 fallback valid, Studio opt-out preserved".into())
+}
+
+/// End-to-end Bevy verification that a standalone view (`gui_scene`-style
+/// `view_shared` with `RenderCell::NONE`) spawning a model from a scene whose
+/// CPU pixels were stripped by `forget_scene_textures` reuses live GPU images
+/// with `upload_fallback_count == 0`, preserves cubemap envmap & tangent normal
+/// classification, and tags no `CellMember`.
+#[cfg(feature = "probes")]
+pub fn verify_post_strip_sharing_invariants() -> Result<String, String> {
+    use asset_odyssey::model::{MeshIr, ModelIr, NodeIr};
+    use asset_odyssey::texture::TextureFacts;
+    use bevy::ecs::system::SystemState;
+
+    fn solid_tex(side: u32, px: [u8; 4]) -> TextureIr {
+        let mut data = Vec::with_capacity((side * side * 4) as usize);
+        for _ in 0..(side * side) {
+            data.extend_from_slice(&px);
+        }
+        TextureIr {
+            width: side,
+            height: side,
+            encoding: Encoding::Rgba8,
+            mips: vec![data],
+            cube: false,
+            frames: 1,
+            facts: TextureFacts::default(),
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+        }
+    }
+
+    let mut diffuse = solid_tex(4, [210, 180, 140, 255]);
+    diffuse.facts.envmap = Some("cm_hero".into());
+    diffuse.facts.bumpmap = Some("hero_n".into());
+    let mut bump = solid_tex(4, [128, 128, 255, 255]);
+    bump.cache_tangent_normal();
+    let face = vec![vec![190u8; 4 * 4 * 4]];
+    let env_cube = TextureIr {
+        width: 4,
+        height: 4,
+        encoding: Encoding::Rgba8,
+        mips: face.clone(),
+        cube: true,
+        frames: 1,
+        facts: TextureFacts::default(),
+        faces: vec![face; 6],
+        frame_mips: Vec::new(),
+    };
+
+    let model_ir = ModelIr {
+        id: 0,
+        name: "hero".into(),
+        supermodel: None,
+        affected_by_fog: true,
+        animation_scale: 1.0,
+        nodes: vec![NodeIr {
+            name: "root".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: asset_odyssey::model::IDENTITY,
+            animated: false,
+        }],
+        meshes: vec![MeshIr {
+            node: 0,
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            uv2: Vec::new(),
+            indices: vec![0, 1, 2],
+            texture: Some("hero_d".into()),
+            lightmap: None,
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            self_illum: [0.0; 3],
+            alpha: 1.0,
+            transparency_hint: 0,
+            skinned: false,
+            uv_scroll: None,
+            skin: None,
+            dangly: None,
+            shadow: true,
+            referenced: false,
+        }],
+        folded: Vec::new(),
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: Vec::new(),
+        refusals: Vec::new(),
+    };
+    let placed = Placed::at(model_ir, [0.0; 3]);
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<ShaderBuffer>>();
+    world.init_resource::<kjk_game::dangly::SwaySlots>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<crate::saber_capsule::Looks>();
+
+    let mut scene_textures = BTreeMap::new();
+    scene_textures.insert("hero_d".into(), diffuse);
+    scene_textures.insert("hero_n".into(), bump);
+    scene_textures.insert("cm_hero".into(), env_cube);
+    let scene_shared = SharedImages::default();
+    let world_parent = world.spawn_empty().id();
+    let ui_parent = world.spawn_empty().id();
+    let cell = RenderCell(kjk_game::vram_pool::StreamSlot(1));
+
+    let mut state: SystemState<(Commands, ModelAssets)> = SystemState::new(&mut world);
+    kjk_game::scene::reset_upload_fallback_count();
+    {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        let mut spawner = Spawner::sharing(
+            &scene_textures,
+            AreaLight::ambient([0.5; 3]),
+            images,
+            &scene_shared,
+        );
+        spawner.render_cell = cell;
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&placed, 0, true),
+            (world_parent, Transform::IDENTITY),
+        );
+    }
+    state.apply(&mut world);
+
+    // Strip every texture in `scene_textures` as `forget_scene_textures` does.
+    for tex in scene_textures.values_mut() {
+        kjk_game::viewer::strip_texture_pixels(tex);
+    }
+
+    // Spawn a standalone GUI-style copy using snapshotted live handles + stripped metadata.
+    let wanted: BTreeSet<String> = ["hero_d", "hero_n", "cm_hero"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let known = scene_shared.snapshot_ids(&wanted);
+    let view_shared = SharedImages::default();
+    {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        for ((name, variant, frame), id) in known {
+            if images.contains(id) {
+                view_shared.seed_handle(&name, variant, frame, id);
+            }
+        }
+        let mut spawner = Spawner::sharing(
+            &scene_textures,
+            AreaLight::ambient([1.0; 3]),
+            images,
+            &view_shared,
+        );
+        // Standalone GUI view: `RenderCell::NONE`.
+        spawner.render_cell = RenderCell::NONE;
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&placed, usize::MAX, false),
+            (ui_parent, Transform::IDENTITY),
+        );
+    }
+    state.apply(&mut world);
+
+    if kjk_game::scene::upload_fallback_count() != 0 {
+        return Err(format!(
+            "post-strip standalone spawn hit {} black fallback uploads",
+            kjk_game::scene::upload_fallback_count()
+        ));
+    }
+
+    let mut q = world.query::<(
+        Entity,
+        &MeshMaterial3d<OdysseyMaterial>,
+        Option<&CellMember>,
+    )>();
+    let spawned: Vec<(Entity, AssetId<OdysseyMaterial>, bool)> = q
+        .iter(&world)
+        .map(|(entity, mat, member)| (entity, mat.0.id(), member.is_some()))
+        .collect();
+    let mut world_mat = None;
+    let mut ui_mat = None;
+    let mut ui_has_cell_member = false;
+    let materials = world.resource::<Assets<OdysseyMaterial>>();
+    let root_of = |mut e: Entity| {
+        while let Some(parent) = world.get::<ChildOf>(e) {
+            e = parent.parent();
+        }
+        e
+    };
+    for (entity, mat_id, has_member) in spawned {
+        let root = root_of(entity);
+        let Some(m) = materials.get(mat_id) else {
+            continue;
+        };
+        if root == world_parent {
+            world_mat = Some(m.clone());
+        } else if root == ui_parent {
+            ui_mat = Some(m.clone());
+            if has_member {
+                ui_has_cell_member = true;
+            }
+        }
+    }
+    let world_mat = world_mat.ok_or("world material missing")?;
+    let ui_mat = ui_mat.ok_or("standalone UI material missing")?;
+    if ui_has_cell_member {
+        return Err("standalone GUI mesh was tagged with CellMember".into());
+    }
+    if ui_mat.base != world_mat.base {
+        return Err("standalone UI material did not reuse world base Handle<Image>".into());
+    }
+    if ui_mat.envmap != world_mat.envmap
+        || ui_mat.envmap.is_none()
+        || ui_mat.sphere_envmap.is_some()
+    {
+        return Err("post-strip cubemap envmap was lost or misclassified as sphere envmap".into());
+    }
+    if ui_mat.bump_normal != world_mat.bump_normal || ui_mat.bump_normal.is_none() {
+        return Err("post-strip bump/normal map handle was not reused".into());
+    }
+    if (ui_mat.params.flags & material::HAS_NORMAL_MAP) == 0
+        || (world_mat.params.flags & material::HAS_NORMAL_MAP) == 0
+    {
+        return Err(
+            "post-strip tangent normal map flag was not preserved on OdysseyMaterial".into(),
+        );
+    }
+    Ok("standalone post-strip spawn reused base/cubemap/normal GPU handles with 0 fallbacks and no CellMember".into())
 }

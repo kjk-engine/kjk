@@ -13,6 +13,10 @@ image.workspace = true
 movie.workspace = true
 serde_json.workspace = true
 
+[features]
+# The script parser's checks (`kjk sim probes --only "script rolls"`).
+probes = []
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 

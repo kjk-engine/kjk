@@ -139,7 +139,7 @@ impl Capture {
                 upgrades: if open(&["upgrade", "upgrade_select"]) {
                     view.upgrades.clone()
                 } else {
-                    Vec::new()
+                    Default::default()
                 },
                 workbench: open(&["upgrade", "upgrade_select", "workbench", "chemical"])
                     .then(|| view.workbench.clone())
@@ -200,7 +200,7 @@ pub(super) fn capture_file(folder: &std::path::Path, name: &str) -> std::path::P
 }
 
 /// The folder `ui capture` writes into: `folder` when one is given, else
-/// the captures' folder of the checkout this was built from. A build
+/// the captures' folder of the checkout (`root`). A build
 /// away from its checkout has no such folder, so it must be given one.
 pub fn capture_folder(folder: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
     if let Some(folder) = folder {

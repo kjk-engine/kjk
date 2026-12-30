@@ -321,6 +321,11 @@ const SOFT_PARTICLES_BIT: u32 = 64u;
 const RT_DIRECT_BIT: u32 = 128u;
 const RT_GI_BIT: u32 = 256u;
 const RT_REFLECTIONS_BIT: u32 = 512u;
+// The light of a room's lamps on a character (`character_lamp_limit`), as
+// linear light: up to the first number it is kept whole, and it never passes
+// the second. A texture shows its own colour at 1.
+const CHAR_LAMPS_FULL: f32 = 1.0;
+const CHAR_LAMPS_MOST: f32 = 1.5;
 const DDGI_NEAR_DIM_X: u32 = 16u;
 const DDGI_NEAR_DIM_Y: u32 = 8u;
 const DDGI_NEAR_DIM_Z: u32 = 16u;
@@ -372,7 +377,7 @@ const BAKED_GAIN_PROBES: f32 = 2.0;
 const HIGHLIGHT_POWER: f32 = 60.0;
 const HIGHLIGHT_GAIN: f32 = 6.0;
 // A fight's light lighting a point less than this is not traced for
-// shadows there, nor added. It would not show.
+// shadows there. It is still added.
 const FAINT: f32 = 0.002;
 // One area lamp lights a model with at most twice its colour. A room's
 // mesh keeps its lamps uncapped. `light_probes::LAMP_MOST` must match.

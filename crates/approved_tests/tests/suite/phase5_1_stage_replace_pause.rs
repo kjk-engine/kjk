@@ -400,7 +400,7 @@ fn sim_manifest_parses_and_conflicts_are_refused() {
 #[test]
 fn switching_a_sim_mode_mid_combat_keeps_the_fight_state() {
     approved_tests::init_stage_plugins();
-    let (level, start) = sim::timing::crowd(6, true, 0);
+    let (level, start) = sim_probes::timing::crowd(6, true, 0);
     let mut plain = SimWorld::from_snapshot(&start, level.clone()).expect("unmodded world");
     let mut modded = SimWorld::from_snapshot(&start, level).expect("modded world");
     modded.set_hooks(Hooks {
@@ -491,7 +491,7 @@ fn paused_zero_dt_steps_change_orders_without_moving_time() {
     approved_tests::init_stage_plugins();
     // The party's orders run only in a level with scripts, as the games'
     // levels have.
-    let (level, _) = sim::timing::crowd(5, false, 0);
+    let (level, _) = sim_probes::timing::crowd(5, false, 0);
     let level = level.with_scripts(Library::new(
         Catalog::default(),
         BTreeMap::new(),
@@ -605,7 +605,7 @@ fn paused_zero_dt_steps_change_orders_without_moving_time() {
 #[test]
 fn pre_resolved_blows_reach_the_damage_pipeline() {
     approved_tests::init_stage_plugins();
-    let (level, start) = sim::timing::crowd(5, true, 0);
+    let (level, start) = sim_probes::timing::crowd(5, true, 0);
     let mut world = SimWorld::from_snapshot(&start, level).expect("the crowd's world");
     let calls = Arc::new(Mutex::new(0u32));
     let seen = Arc::clone(&calls);
@@ -990,7 +990,7 @@ void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
         state.actions.remove(&foe_id.0);
         let mut pending = Pending::new("k_def_combend01", ObjectId(foe_id.0));
         pending.ai = true;
-        state.pending.push(pending);
+        state.pending.push_back(pending);
         world.set_script_state(state);
         *tick += 1;
         step_at(world, *tick, &TickInput::default());

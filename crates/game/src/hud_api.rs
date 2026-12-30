@@ -120,6 +120,9 @@ pub fn set_crash_rtwp(text: Option<String>) {
     crate::crash::note(|c| c.rtwp = text);
 }
 
+pub use crate::active_scenes::{
+    ActiveFrameResolver, CellRootXform, RenderOrigin, to_bevy_world, to_game_world,
+};
 pub use crate::cast::{Cast, body_sheet};
 pub use crate::combat_modes::{
     ActiveCombatModes, ActiveModeCapabilities, ClassicTarget, CombatModeIds, ModeGeneration,

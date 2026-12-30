@@ -142,19 +142,32 @@ pub fn split_sections_for_parts(
     sections: &[ComponentSection],
     entity_ids: &[SimId],
 ) -> (Arc<[u8]>, Vec<Arc<[u8]>>) {
+    split_sections_for_parts_with_digests(sections, None, entity_ids)
+}
+
+/// Same as [`split_sections_for_parts`], reusing cached 8-byte section digests
+/// when `cached_digests` is provided (`Seam 7+`) so unchanged tables avoid
+/// re-encoding and re-BLAKE3-hashing on every `Snapshot::split()`.
+pub fn split_sections_for_parts_with_digests(
+    sections: &[ComponentSection],
+    cached_digests: Option<&[[u8; 8]]>,
+    entity_ids: &[SimId],
+) -> (Arc<[u8]>, Vec<Arc<[u8]>>) {
     if sections.is_empty() {
         return (
             empty_sections_bytes(),
             vec![empty_entity_mods(); entity_ids.len()],
         );
     }
+    let use_cached = cached_digests.filter(|d| d.len() == sections.len());
     let headers: Vec<PartsSectionHeader> = sections
         .iter()
-        .map(|s| PartsSectionHeader {
+        .enumerate()
+        .map(|(idx, s)| PartsSectionHeader {
             mod_id: s.mod_id.clone(),
             component_id: s.component_id.clone(),
             size: s.size,
-            digest: section_digest(s.size, &s.rows),
+            digest: use_cached.map_or_else(|| section_digest(s.size, &s.rows), |d| d[idx]),
         })
         .collect();
     let headers_blob = encode_parts_headers(&headers);

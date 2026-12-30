@@ -790,6 +790,12 @@ pub struct Explosion {
     at: [u32; 3],
 }
 
+impl sim_core::Rebase for Explosion {
+    fn rebase(&mut self, way: sim_core::RigidXform) {
+        self.at = way.apply_metres(self.at()).map(f32::to_bits);
+    }
+}
+
 impl Explosion {
     pub fn new(mine: u32, row: u8, at: [f32; 3]) -> Explosion {
         Explosion {

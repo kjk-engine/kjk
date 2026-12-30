@@ -393,6 +393,52 @@ fn is_rock_or_structure_tex(name: Option<&str>) -> bool {
         || l.contains("temple")
 }
 
+/// The part of the line from `a` to `b` inside the box from `low` to `high`.
+/// `None` when no part of it is, or when an end is not a number.
+fn clip_to_box((low, high): (Vec3, Vec3), a: Vec3, b: Vec3) -> Option<(Vec3, Vec3)> {
+    let along = b - a;
+    if !a.is_finite() || !along.is_finite() {
+        return None;
+    }
+    let (mut from, mut to) = (0.0f32, 1.0f32);
+    for axis in 0..3 {
+        if along[axis] == 0.0 {
+            if a[axis] < low[axis] || a[axis] > high[axis] {
+                return None;
+            }
+            continue;
+        }
+        let ends = [low[axis], high[axis]].map(|side| (side - a[axis]) / along[axis]);
+        from = from.max(ends[0].min(ends[1]));
+        to = to.min(ends[0].max(ends[1]));
+    }
+    (from <= to).then(|| (a + along * from, a + along * to))
+}
+
+/// Marks each cell of `mask` that the line from `a` to `b` crosses inside the
+/// box from `low` to `high`. The mask's `SDF_N` by `SDF_N` cells cover the
+/// box from above. Returns how many places on the line it looked at.
+///
+/// The steps are half a cell long, so a line takes at most twice `SDF_N` of
+/// them. A step in metres would need tens of thousands for one edge of the
+/// 8 km swoop track over Manaan's sea, whose cells are 80 times as long as
+/// they are wide (#1384).
+fn mark_edge(mask: &mut [bool], (low, high): (Vec3, Vec3), a: Vec3, b: Vec3) -> usize {
+    let Some((a, b)) = clip_to_box((low, high), a, b) else {
+        return 0;
+    };
+    let cells = |at: Vec3| (at - low) / (high - low) * SDF_N as f32;
+    let (a, b) = (cells(a), cells(b));
+    let longest = (b.x - a.x).abs().max((b.z - a.z).abs());
+    let steps = (longest * 2.0).ceil().max(1.0) as usize;
+    for step in 0..=steps {
+        let at = a.lerp(b, step as f32 / steps as f32);
+        let [x, z] = [at.x, at.z].map(|cell| (cell.max(0.0) as usize).min(SDF_N - 1));
+        mask[z * SDF_N + x] = true;
+    }
+    steps + 1
+}
+
 /// Automatically rasterizes an area's non-water coastlines, boulders, cliffs,
 /// crashed ship hulls, and seawalls into a smoothed `256×256` world-space
 /// signed-distance field (`WATER_SDF`) + `WaterSdfParams`.
@@ -595,18 +641,13 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
     let span_z = (max_z - min_z).max(32.0);
     let cell_x = span_x / (SDF_N as f32);
     let cell_z = span_z / (SDF_N as f32);
-    let edge_step = (0.45 * cell_x.min(cell_z)).max(0.15);
 
     let mut beach_mask = vec![false; SDF_N * SDF_N];
     let mut cliff_mask = vec![false; SDF_N * SDF_N];
 
-    let mark_point = |mask: &mut [bool], px: f32, pz: f32| {
-        let gx = ((px - min_x) / cell_x).floor() as isize;
-        let gz = ((pz - min_z) / cell_z).floor() as isize;
-        if gx >= 0 && gx < SDF_N as isize && gz >= 0 && gz < SDF_N as isize {
-            mask[(gz as usize) * SDF_N + (gx as usize)] = true;
-        }
-    };
+    // The box of the grid, over the heights at which a wall meets the water.
+    let low = Vec3::new(min_x, water_y - 0.35, min_z);
+    let high = Vec3::new(min_x + span_x, water_y + 3.5, min_z + span_z);
 
     for t in &tris {
         let t_min_x = t.v0.x.min(t.v1.x).min(t.v2.x);
@@ -649,15 +690,7 @@ pub fn build_area_water_sdf(scene: &LoadedScene) -> (Image, WaterSdfParams) {
         // Rasterize steep wall/hull triangle edges directly so vertical faces are never missed.
         if !t.is_beach_candidate && t.ny < 0.72 {
             for (ea, eb) in [(t.v0, t.v1), (t.v1, t.v2), (t.v2, t.v0)] {
-                let len = (eb - ea).length();
-                let steps = (len / edge_step).ceil().max(1.0) as usize;
-                for s in 0..=steps {
-                    let f = s as f32 / (steps as f32);
-                    let p = ea.lerp(eb, f);
-                    if p.y >= water_y - 0.35 && p.y <= water_y + 3.5 {
-                        mark_point(&mut cliff_mask, p.x, p.z);
-                    }
-                }
+                mark_edge(&mut cliff_mask, (low, high), ea, eb);
             }
         }
     }
@@ -809,6 +842,32 @@ pub fn probes() -> sim::probe::Checks {
         sim::probe::check(ok, format!("d0={d0}, dx={dx}, ddiag={ddiag}"))
     };
 
+    // A track 8 km long and 100 m wide, whose walls run its whole length.
+    let long_edge_check = || -> Result<String, String> {
+        let bounds = (Vec3::new(0.0, -0.35, 0.0), Vec3::new(100.0, 3.5, 8000.0));
+        let marked = |a: Vec3, b: Vec3| {
+            let mut mask = vec![false; SDF_N * SDF_N];
+            let looked = mark_edge(&mut mask, bounds, a, b);
+            (looked, mask.iter().filter(|&&cell| cell).count())
+        };
+        let wall = marked(Vec3::new(50.0, 1.0, -9000.0), Vec3::new(50.0, 1.0, 17000.0));
+        let post = marked(Vec3::new(50.0, -20.0, 400.0), Vec3::new(50.0, 20.0, 400.0));
+        let above = marked(Vec3::new(50.0, 9.0, 0.0), Vec3::new(50.0, 9.0, 8000.0));
+        let broken = [f32::NAN, f32::INFINITY].map(|x| marked(Vec3::ZERO, Vec3::splat(x)));
+        let ok = wall.1 == SDF_N
+            && wall.0 <= 2 * SDF_N + 2
+            && post.1 == 1
+            && above == (0, 0)
+            && broken == [(0, 0); 2];
+        sim::probe::check(
+            ok,
+            format!(
+                "places looked at and cells marked: wall {wall:?}, post {post:?}, \
+                 above the water {above:?}, broken {broken:?}"
+            ),
+        )
+    };
+
     vec![
         (
             "water cellular foam image builds clean tileable mips",
@@ -817,6 +876,10 @@ pub fn probes() -> sim::probe::Checks {
         (
             "water euclidean distance transform matches exact metric",
             edt_check(),
+        ),
+        (
+            "water shore marks a long wall in few steps",
+            long_edge_check(),
         ),
     ]
 }

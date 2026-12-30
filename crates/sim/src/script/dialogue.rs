@@ -30,7 +30,7 @@ use crate::wire::{DecodeError, Reader, Writer};
 mod told;
 pub use told::*;
 mod answers;
-pub(crate) mod fixes;
+pub mod fixes;
 mod interrupts;
 mod lines;
 mod pass;
@@ -208,6 +208,9 @@ pub struct Conversation {
     /// It holds every seat (R1): the game started it, or the host accepted a
     /// request.
     pub party: bool,
+    /// It began in a cell that never stops (`TimeRule::Shared`), such as open
+    /// space. It then stops nobody but the bodies that stand in it.
+    pub runs_on: bool,
     /// A story step happened in it, or it is a cutscene (R6): no Leave.
     pub locked: bool,
     /// The body asking the host in (R5), `INVALID` for none.
@@ -348,13 +351,15 @@ pub(super) fn bark(
 
 /// Whether one of `conversations` holds the world (S1): one holds every
 /// seat (`party`), or each of the seats' bodies (`seat_bodies`, at least
-/// one) stands in one.
+/// one) stands in one. One in a cell that never stops (`runs_on`) does not
+/// count.
 fn holds_world(conversations: &[Conversation], seat_bodies: &[ObjectId]) -> bool {
-    conversations.iter().any(|c| c.party)
+    let stopping = conversations.iter().filter(|c| !c.runs_on);
+    stopping.clone().any(|c| c.party)
         || !seat_bodies.is_empty()
             && seat_bodies
                 .iter()
-                .all(|body| conversations.iter().any(|c| c.holds(*body)))
+                .all(|body| stopping.clone().any(|c| c.holds(*body)))
 }
 
 /// How long the line `node` lasts (ms): with a `Delay`, that delay; with
@@ -467,7 +472,7 @@ fn read_chars(library: &super::Library, node: &Node) -> u64 {
 /// Whether a node says nothing: no text (`Node::is_silent`), or only
 /// developer notes (`tlk::unbraced`), as TSL's lone replies of `101awake`
 /// and `003disci` (`{camera 33}`) are. Such a reply is taken, not offered.
-pub(super) fn says_nothing(library: &super::Library, node: &Node) -> bool {
+pub fn says_nothing(library: &super::Library, node: &Node) -> bool {
     node.is_silent() || said_text(library, node).is_empty()
 }
 
@@ -496,36 +501,160 @@ pub struct Talk {
     pub hide_replies: bool,
     /// The player of the conversation whose script runs now
     /// (`GetPCSpeaker`; not saved: within a step).
-    pub(super) running: Option<ObjectId>,
+    pub running: Option<ObjectId>,
     /// The conversation whose script runs now (not saved: within a step).
-    pub(super) current: Option<u32>,
+    pub current: Option<u32>,
     /// The body using the conversation whose script runs now: its
     /// listener, the one standing in it (not saved: within a step). A
     /// guest's companion that uses a terminal is its user, while the
     /// scripts' PC is the host's character (`View::pc_for`).
-    pub(super) user: Option<ObjectId>,
+    pub user: Option<ObjectId>,
     /// The asker of the conversation whose end script runs now (not saved:
     /// within a step).
-    pub(super) ending: Option<ObjectId>,
+    pub ending: Option<ObjectId>,
     /// The entry a reply queued behind `ActionPauseConversation`: opened
     /// once the conversation is no longer on hold (`pass::advance`).
-    pub(super) pending_entry: BTreeMap<u32, u32>,
+    pub pending_entry: BTreeMap<u32, u32>,
     /// Conversations that tried to run a missing action script
     /// (`Step::call_action`), with its resref: on normal end, an unlocked
     /// covering fade left up is lifted.
-    pub(super) missed_script: BTreeMap<u32, String>,
+    pub missed_script: BTreeMap<u32, String>,
     /// Bodies standing in a conversation or playing a match that took
     /// damage this step (`world::scripts`, R7), and those whose seat let
     /// them go, and why (`world::drivers`, R12): the step's pazaak pass
     /// pauses or ends their matches, then its dialogue pass interrupts their
     /// conversations (not saved: within a step).
-    pub(crate) hurt: Vec<ObjectId>,
-    pub(crate) released: Vec<(ObjectId, Release)>,
+    pub hurt: Vec<ObjectId>,
+    pub released: Vec<(ObjectId, Release)>,
     /// The non-silent reply last chosen via `Step::pick`, mirrored into
     /// `Told::picked` for live dialog logging. The script state's bytes do
     /// not carry it. The snapshot does, and `SimWorld::set_script_state`
     /// takes it from there.
     pub picked: Option<PickedReply>,
+}
+
+/// Universe-global campaign fields of [`Talk`] (`PR 4.0a`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TalkCampaign {
+    pub tokens: BTreeMap<i32, String>,
+    pub next: u32,
+    pub heard: BTreeMap<u32, u8>,
+    pub quiet: BTreeSet<u8>,
+    pub screens: BTreeSet<u8>,
+    pub hide_replies: bool,
+}
+
+/// Per-cell fields of [`Talk`] (`PR 4.0a`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TalkCell {
+    pub conversations: Vec<Conversation>,
+    pub asked: Vec<Start>,
+    pub barks: Vec<Bark>,
+    pub(super) running: Option<ObjectId>,
+    pub(super) current: Option<u32>,
+    pub(super) user: Option<ObjectId>,
+    pub(super) ending: Option<ObjectId>,
+    pub(super) pending_entry: BTreeMap<u32, u32>,
+    pub(super) missed_script: BTreeMap<u32, String>,
+    pub(crate) hurt: Vec<ObjectId>,
+    pub(crate) released: Vec<(ObjectId, Release)>,
+    pub picked: Option<PickedReply>,
+}
+
+impl Talk {
+    /// Exhaustively splits [`Talk`] into its campaign-global and per-cell halves.
+    pub fn split_campaign_cell(self) -> (TalkCampaign, TalkCell) {
+        let Talk {
+            conversations,
+            asked,
+            barks,
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        } = self;
+        (
+            TalkCampaign {
+                tokens,
+                next,
+                heard,
+                quiet,
+                screens,
+                hide_replies,
+            },
+            TalkCell {
+                conversations,
+                asked,
+                barks,
+                running,
+                current,
+                user,
+                ending,
+                pending_entry,
+                missed_script,
+                hurt,
+                released,
+                picked,
+            },
+        )
+    }
+
+    /// Rejoins [`TalkCampaign`] and [`TalkCell`] losslessly into [`Talk`].
+    pub fn join_campaign_cell(campaign: TalkCampaign, cell: TalkCell) -> Self {
+        let TalkCampaign {
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+        } = campaign;
+        let TalkCell {
+            conversations,
+            asked,
+            barks,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        } = cell;
+        Self {
+            conversations,
+            asked,
+            barks,
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        }
+    }
 }
 
 /// Why a seat let go of the body it drove (`world::drivers`), for the
@@ -649,6 +778,7 @@ impl Default for Conversation {
             listener: ObjectId::INVALID,
             joined: Vec::new(),
             party: false,
+            runs_on: false,
             locked: false,
             asking: ObjectId::INVALID,
             waits_for: ObjectId::INVALID,
@@ -1370,6 +1500,18 @@ pub fn participant<T>(
     }
 }
 
+/// The cutscene clip that `line` plays on the stunt of the participant
+/// `tag`: the line's own `AnimList` entry for it, else the camera's clip.
+/// `None` when the line names neither, so the participant stands in the
+/// level as in any other conversation.
+pub fn stunt_clip(line: &Node, tag: &str) -> Option<String> {
+    let own = line.anims.iter().find_map(|(who, animation)| {
+        let clip = fmt_odyssey::dlg::cut_clip(*animation)?;
+        fmt_odyssey::dlg::same_participant(who, tag).then_some(clip.0)
+    });
+    own.or_else(|| crate::script::camera_clip_name(line.camera_animation))
+}
+
 impl View<'_> {
     /// The DLG a script names (any case), else the one `id` speaks.
     fn dialog_or_own(&self, named: &str, id: ObjectId) -> Option<String> {
@@ -1707,6 +1849,19 @@ impl Step<'_> {
         // (whose own fades then win).
         if let Some(fade) = self.out.fade(self.view).filter(|fade| fade.conversation) {
             self.out.fade = Some(fade.lifted(now));
+        }
+        // Reset non-lying dialog animations and transient combat locks for
+        // participating actors when a dialogue finishes so skipped movies or
+        // cutscenes cannot leave attacks locked.
+        for who in [owner, pc] {
+            if who != ObjectId::INVALID {
+                self.out
+                    .changes
+                    .push(crate::script::Change::ResetDialogPose {
+                        who,
+                        keep_posture: true,
+                    });
+            }
         }
         let library = self.library;
         let Some(dlg) = library.dialogue(dialog) else {

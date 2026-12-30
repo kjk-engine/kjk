@@ -43,6 +43,25 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
   `cargo kjk-probes` aliases in `.cargo/config.toml`) turns on
   `game/probes`, the layers' probes, and the remaining checking verbs
   (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
+- `crates/headless_verbs` (package and library `headless_verbs`): the parts
+  of the command line that need neither the game nor Bevy's renderer, such
+  as `kjk check` and `kjk formats`. `crates/kjk` runs them, so each command
+  keeps its name. `cargo check -p headless_verbs` checks an edit here
+  without compiling the game. The crate must never depend on `game`,
+  `game_render` or `bevy`. A verb moves here when nothing that it uses
+  needs the game.
+- `crates/outln` (package and library `outln`): the macro `outln!`, which
+  prints a line and exits quietly when the reader of the output is gone.
+  It has no dependencies.
+- `crates/sim_probes` (package and library `sim_probes`): the probes of
+  `sim`. Only `kjk`, `game_action_hud` and the approved tests use it, and
+  only with their `probes` feature. An edit of a probe therefore compiles
+  `sim_probes`, `game_action_hud` and `kjk`, and not `sim`, `game` and the
+  crates between them. For the same reason, `game` and the crates below it
+  must not depend on `sim_probes`. When a check of the game needs a scene
+  that a probe of `sim` stages, it takes the scene as an argument
+  (`kjk_game::shot_fx::probes`). What the probes of several crates share is in
+  `sim::probe` and `sim::trace`.
 - `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
   Studio, built on `game` and `game_render`.
 - `crates/launcher` (package `launcher`, the program `kjk`) and
@@ -113,12 +132,16 @@ so a new file that was never added does not. A change anywhere else, such
 as in another program, the tests or the docs, neither reruns the script nor
 marks the program `-dirty`.
 
-Once per clone, install the pre-commit hook:
+Once per clone, install the git hooks:
 
 ```bash
 cargo xtask hooks            # git config core.hooksPath .githooks
-cargo xtask publish-check    # what the hook runs
+cargo xtask publish-check    # what the pre-commit hook runs
+cargo fmt --all -- --check   # what the pre-push hook runs
 ```
+
+The setting is a relative path, so every worktree uses the hooks of its own
+branch.
 
 The `Makefile` wraps the same commands (`make run`, `make publish-check`,
 `make hooks`, and `make duo` for `cargo xtask duo`, `NET.md`) for machines
@@ -198,13 +221,31 @@ at `8d512500a` after moving the commit stamp into `launcher` and splitting
 rig` build the game with the same features, so the tests reuse the game
 that `cargo kjk-probes` built. For that, the game's `probes` feature also
 turns on the probes of the layers that only the approved tests run
-(`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
+(`audio`, `bink` through `movie`, `loose`, `mod_manager` and `vfs`), and
+`combat_builtin/probes` turns on `combat_rtwp/mock-host`. When you add a
+library to `approved_tests`, turn on only the features that the test needs.
+One feature that `cargo kjk-probes` does not have makes the tests compile a
+second game. `xtask` writes the
 Windows icon file itself, so the tests' build does not turn on the `image`
-crate's `ico` and `bmp` formats. The plain `cargo test --release -p
+crate's `ico` and `bmp` formats. `embed-resource`, which builds that icon into
+`kjk.exe`, is a dependency on Windows only. It turns on features of `memchr` and
+`toml_datetime` that the tests build without, so on Windows the tests still
+compile the game a second time. The plain `cargo test --release -p
 approved_tests` does not build the game at all.
 
-A new worktree's `target/` starts as a copy of the shared build seed,
-before its first `cargo` command. The build seed is one build folder made
+There are two ways to make the first build in a new worktree fast. Use one
+of them and not both, because the cache cannot use crates that were compiled
+against the seed's copies of the dependencies.
+
+- **A compiler cache.** With `kache` as cargo's `rustc-wrapper`, the first
+  build in a new worktree took 20 and 43 seconds on an M-series MacBook with
+  other builds running (2026-12-22). The cache also stores our own crates and
+  the crates that `cargo clippy` checked. The next section names the one rule
+  that our crates must follow for this.
+- **The build seed**, on a machine without a compiler cache.
+
+With the seed, a new worktree's `target/` starts as a copy of the shared build
+seed, before its first `cargo` command. The build seed is one build folder made
 from `origin/main`, kept in `~/Library/Caches/kjk-seed/target`. On macOS
 the copy is a clone (APFS copy-on-write). It takes about a second and no
 disk. Cargo then rebuilds our crates alone (80 s), never Bevy and the
@@ -230,6 +271,29 @@ in, so a clone never reuses it, and it is most of a build folder's size.
 Worktrees keep their own `target/`: one shared by all (`CARGO_TARGET_DIR`)
 makes parallel builds wait on its lock and rebuilds our crates at every
 switch of branch.
+
+### Compiled crates that worktrees use together
+
+A compiler cache such as `kache` or `sccache` can take a crate that one
+worktree compiled and use it in another worktree. This works only when the
+crate does not read the path of its checkout while it compiles. When it
+does, the crate and every crate that depends on it are compiled again in
+each worktree.
+
+So a library crate must not use `env!("CARGO_MANIFEST_DIR")` anywhere:
+
+- To find a file of the checkout while the program runs, use
+  `ui::catalogue::root()`.
+- To build a file's text into the program, write its path from the source
+  file that names it, `include_str!("grass.wgsl")`. The compiler tells the
+  cache every variable that the crate reads, so
+  `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))` also ties the
+  crate to its checkout, even though only the text is built in.
+- A build script that writes Rust source writes the text of a data file
+  into it, and not the file's path.
+
+Programs, build scripts and tests may build in the path, because no other
+crate depends on them.
 
 ### A build for look work
 

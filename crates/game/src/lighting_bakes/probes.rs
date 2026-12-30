@@ -164,6 +164,7 @@ fn every_file_the_game_reads_is_shipped() -> Result<String, String> {
         "fill.txt",
         "floor.txt",
         "unlit.txt",
+        crate::unlit_lightmap::MANIFEST_FILE,
         bake_fingerprint::FILE,
         crate::light_probes::HYBRID_BIN_FILE,
         crate::light_probes::HYBRID_FILE,

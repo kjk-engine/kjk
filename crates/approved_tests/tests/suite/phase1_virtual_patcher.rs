@@ -1007,8 +1007,11 @@ fn store_cache_manifest_collision_extra_files_and_invalidation() {
             path: None,
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile, None, &install_dir, None).expect("stage mount");
     let index = DirIndex::build(&install_dir).expect("index");
@@ -1382,6 +1385,30 @@ fn negative_and_utf8_safety_regressions() {
     let err = run_mod(&world, &bad_tlk_mod, None).expect_err("missing TLK must fail cleanly");
     assert!(matches!(err, PatchError::MissingModFile(_)), "got {err:?}");
 
+    // 6. An include file in [CompileList] is skipped, as nwnnsscomp and
+    // HoloPatcher skip it. Spice of Life lists its include file this way.
+    let include_mod = root.join("compile_include");
+    write_fixture_files(
+        &include_mod,
+        &[
+            (
+                "tslpatchdata/changes.ini",
+                b"[CompileList]\nReplace0=inc_spice.nss\nReplace1=use_spice.nss\n",
+            ),
+            (
+                "tslpatchdata/inc_spice.nss",
+                b"int SpiceDose() { return 3; }\n",
+            ),
+            (
+                "tslpatchdata/use_spice.nss",
+                b"#include \"inc_spice\"\nvoid main() { int dose = SpiceDose(); }\n",
+            ),
+        ],
+    );
+    let out = run_mod(&world, &include_mod, None).expect("an include file must not fail the mod");
+    assert!(out.files.contains_key("override/use_spice.ncs"));
+    assert!(!out.files.contains_key("override/inc_spice.ncs"));
+
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1475,5 +1502,466 @@ Value=
     assert_eq!(items[0].fields.len(), 1);
     assert_eq!(items[0].fields[0].label, b"VO_ResRef");
     assert_eq!(items[0].fields[0].value, GffValue::ResRef(Vec::new()));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ssf_list_accepts_all_tslpatcher_slot_keys_including_death() {
+    approved_tests::init_stage_plugins();
+    let root = make_temp_root("ssf_all_slots");
+    let install_dir = root.join("install");
+    let base_tlk = Tlk {
+        language: 0,
+        entries: vec![make_tlk_entry("base")],
+        lent: BTreeMap::new(),
+    };
+    write_fixture_files(
+        &install_dir,
+        &[
+            ("chitin.key", &empty_chitin_key()),
+            ("dialog.tlk", &base_tlk.write().expect("write base tlk")),
+        ],
+    );
+    let index = DirIndex::build(&install_dir).expect("index");
+    let resolver = Resolver::base(Game::Kotor1, &index, TextureQuality::High).expect("resolver");
+    let world = BaseWorld {
+        index: &index,
+        resolver: &resolver,
+        mount: None,
+    };
+
+    let mod_dir = root.join("mod");
+    let append_tlk = Tlk {
+        language: 0,
+        entries: vec![
+            TlkEntry {
+                flags: 2,
+                sound: "n_trando_bat1".into(),
+                volume_variance: 0,
+                pitch_variance: 0,
+                text: Vec::new(),
+                sound_length: 0,
+            },
+            TlkEntry {
+                flags: 2,
+                sound: "n_trando_dead".into(),
+                volume_variance: 0,
+                pitch_variance: 0,
+                text: Vec::new(),
+                sound_length: 0,
+            },
+        ],
+        lent: BTreeMap::new(),
+    };
+    let seed_ssf = Ssf {
+        offset: 12,
+        strrefs: vec![u32::MAX; 28],
+    };
+    let ini = br#"[Settings]
+FileExists=1
+LookupGameNumber=1
+
+[TLKList]
+StrRef0=0
+StrRef1=1
+
+[SSFList]
+Replace0=n_trandoshan.ssf
+
+[n_trandoshan.ssf]
+Battlecry 1=StrRef0
+Battlecry 2=102
+Battlecry 3=103
+Battlecry 4=104
+Battlecry 5=105
+Battlecry 6=106
+Selected 1=107
+Selected 2=108
+Selected 3=109
+Attack 1=110
+Attack 2=111
+Attack 3=112
+Pain 1=113
+Pain 2=114
+Low health=115
+Death=StrRef1
+Critical hit=117
+Target immune=118
+Place mine=119
+Disarm mine=120
+Stealth on=121
+Search=122
+Pick lock start=123
+Pick lock fail=124
+Pick lock done=125
+Leave party=126
+Rejoin party=127
+Poisoned=128
+"#;
+    write_fixture_files(
+        &mod_dir,
+        &[
+            ("tslpatchdata/changes.ini", ini),
+            (
+                "tslpatchdata/append.tlk",
+                &append_tlk.write().expect("write append tlk"),
+            ),
+            ("tslpatchdata/n_trandoshan.ssf", &seed_ssf.write()),
+        ],
+    );
+
+    let out = run_mod(&world, &mod_dir, None).expect("all 28 TSLPatcher SSF keys succeed");
+    let patched = Ssf::parse(
+        out.files
+            .get("override/n_trandoshan.ssf")
+            .expect("patched ssf present"),
+    )
+    .expect("patched ssf parses");
+    assert_eq!(patched.strrefs.len(), 28);
+    assert_eq!(patched.strrefs[0], 1); // Battlecry 1 = StrRef0
+    assert_eq!(patched.strrefs[15], 2); // Death = StrRef1
+    for slot in 1..28 {
+        if slot == 15 {
+            continue;
+        }
+        assert_eq!(patched.strrefs[slot], 101 + slot as u32, "slot {slot}");
+    }
+
+    // Unknown SSF slot names still fail with InvalidDirectiveValue.
+    let bad_dir = root.join("mod_bad");
+    let bad_ini = br#"[Settings]
+FileExists=1
+LookupGameNumber=1
+
+[SSFList]
+File0=bad.ssf
+
+[bad.ssf]
+Not a slot=1
+"#;
+    write_fixture_files(&bad_dir, &[("tslpatchdata/changes.ini", bad_ini)]);
+    let err = run_mod(&world, &bad_dir, None).expect_err("unknown SSF slot rejected");
+    assert!(
+        matches!(
+            err,
+            PatchError::InvalidDirectiveValue { ref key, .. } if key == "Not a slot"
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gff_nested_lists_list_index_and_unprefixed_directives() {
+    approved_tests::init_stage_plugins();
+    let root = make_temp_root("gff_nested_unprefixed");
+    let install_dir = root.join("install");
+    let mod_dir = root.join("mod");
+    let store_dir = root.join("store");
+
+    let base_gff = Gff {
+        file_type: *b"DLG ",
+        root: GffStruct {
+            id: u32::MAX,
+            fields: vec![GffField {
+                label: b"Tag".to_vec(),
+                value: GffValue::String(b"base".to_vec()),
+            }],
+        },
+    };
+    let base_2da = make_two_da(&["label", "val"], &[("0", &["ZERO", "0"])]);
+    let base_ssf = Ssf {
+        offset: 12,
+        strrefs: vec![u32::MAX; 28],
+    };
+    write_fixture_files(
+        &install_dir,
+        &[
+            ("chitin.key", &empty_chitin_key()),
+            ("override/target.dlg", &base_gff.write()),
+            ("override/test.2da", &base_2da.write()),
+            ("override/test.ssf", &base_ssf.write()),
+            ("override/hack.bin", &[0u8; 8]),
+            ("override/nwscript.nss", b""),
+        ],
+    );
+
+    let ini = br#"[Settings]
+FileExists=1
+
+[InstallList]
+DefaultDestination=Override\
+install_folder0=Override\
+
+[install_folder0]
+File0=plain.txt
+Replace0=rep.txt
+
+[plain.txt]
+Destination=Override\
+Filename=renamed_plain.txt
+ReplaceFile=1
+
+[2DAList]
+DefaultDestination=Override\
+Table0=test.2da
+
+[test.2da]
+Destination=Override\
+ReplaceFile=0
+AddRow0=row_add
+
+[row_add]
+ExclusiveColumn=label
+label=ONE
+val=1
+
+[GFFList]
+DefaultDestination=Override\
+File0=target.dlg
+
+[target.dlg]
+Destination=Override\
+ReplaceFile=0
+AddField0=outer_list
+AddField1=second_outer_slash
+AddField2=second_outer_paren
+AddField3=neg_type_struct
+
+[outer_list]
+FieldType=List
+Label=OuterList
+AddField0=outer_item_0
+AddField1=outer_item_1
+
+[outer_item_0]
+FieldType=Struct
+TypeId=ListIndex
+2DAMEMORY0=ListIndex
+AddField0=mid_list
+
+[outer_item_1]
+FieldType=Struct
+TypeId=ListIndex
+2DAMEMORY1=ListIndex
+AddField0=item_1_label
+
+[item_1_label]
+FieldType=CExoString
+Label=Name
+Value=second
+
+[mid_list]
+FieldType=List
+Label=MidList
+AddField0=mid_item
+
+[mid_item]
+FieldType=Struct
+TypeId=ListIndex
+AddField0=leaf_list
+
+[leaf_list]
+FieldType=List
+Label=LeafList
+AddField0=leaf_item
+
+[leaf_item]
+FieldType=Struct
+TypeId=ListIndex
+AddField0=leaf_val
+
+[leaf_val]
+FieldType=INT
+Label=DeepValue
+Value=42
+
+[second_outer_slash]
+Path=OuterList\2DAMEMORY0
+FieldType=CExoString
+Label=ByPathSlash
+Value=slash_ok
+
+[second_outer_paren]
+Path=OuterList(2DAMEMORY1)
+FieldType=CExoString
+Label=ByPathParen
+Value=paren_ok
+
+[neg_type_struct]
+FieldType=Struct
+Label=NegStruct
+TypeId=-1
+
+[CompileList]
+DefaultDestination=Override\
+File0=hello.nss
+
+[hello.nss]
+SourceFile=hello.nss
+SaveName=hello_out.ncs
+ReplaceFile=1
+
+[HACKList]
+DefaultDestination=Override\
+File0=hack.bin
+
+[hack.bin]
+Destination=Override\
+ReplaceFile=0
+0x00=0x01020304
+
+[SSFList]
+DefaultDestination=Override\
+File0=test.ssf
+
+[test.ssf]
+Destination=Override\
+ReplaceFile=0
+Battlecry 1=77
+"#;
+    write_fixture_files(
+        &mod_dir,
+        &[
+            ("tslpatchdata/changes.ini", ini),
+            ("tslpatchdata/plain.txt", b"PLAIN"),
+            ("tslpatchdata/rep.txt", b"REPLACED"),
+            ("tslpatchdata/hello.nss", b"void main() {}"),
+        ],
+    );
+
+    let index = DirIndex::build(&install_dir).expect("index");
+    let resolver = Resolver::base(Game::Kotor1, &index, TextureQuality::High).expect("resolver");
+    let world = BaseWorld {
+        index: &index,
+        resolver: &resolver,
+        mount: None,
+    };
+
+    let out = run_mod(&world, &mod_dir, None).expect("nested GFF lists and unprefixed keys pass");
+    assert_eq!(
+        out.files
+            .get("override/renamed_plain.txt")
+            .map(Vec::as_slice),
+        Some(b"PLAIN".as_slice())
+    );
+    assert_eq!(
+        out.files.get("override/rep.txt").map(Vec::as_slice),
+        Some(b"REPLACED".as_slice())
+    );
+    assert!(out.files.contains_key("override/hello_out.ncs"));
+    assert_eq!(
+        &out.files.get("override/hack.bin").expect("hack.bin")[0..4],
+        &0x0102_0304u32.to_be_bytes()
+    );
+    let patched_ssf =
+        Ssf::parse(out.files.get("override/test.ssf").expect("patched ssf")).expect("parse ssf");
+    assert_eq!(patched_ssf.strrefs[0], 77);
+
+    let patched_gff =
+        Gff::parse(out.files.get("override/target.dlg").expect("patched dlg")).expect("parse dlg");
+    let outer = match &patched_gff
+        .root
+        .fields
+        .iter()
+        .find(|f| f.label == b"OuterList")
+        .expect("OuterList present")
+        .value
+    {
+        GffValue::List(items) => items,
+        other => panic!("expected OuterList to be List, got {other:?}"),
+    };
+    assert_eq!(outer.len(), 2);
+    assert_eq!(outer[0].id, 0);
+    assert_eq!(outer[1].id, 1);
+    let slash = outer[0]
+        .fields
+        .iter()
+        .find(|f| f.label == b"ByPathSlash")
+        .expect("2DAMEMORY backslash path edited outer[0]");
+    assert_eq!(slash.value, GffValue::String(b"slash_ok".to_vec()));
+    let paren = outer[1]
+        .fields
+        .iter()
+        .find(|f| f.label == b"ByPathParen")
+        .expect("2DAMEMORY paren path edited outer[1]");
+    assert_eq!(paren.value, GffValue::String(b"paren_ok".to_vec()));
+    let mid = match &outer[0]
+        .fields
+        .iter()
+        .find(|f| f.label == b"MidList")
+        .expect("MidList present")
+        .value
+    {
+        GffValue::List(items) => items,
+        other => panic!("expected MidList to be List, got {other:?}"),
+    };
+    assert_eq!(mid.len(), 1);
+    assert_eq!(mid[0].id, 0);
+    let leaf = match &mid[0]
+        .fields
+        .iter()
+        .find(|f| f.label == b"LeafList")
+        .expect("LeafList present")
+        .value
+    {
+        GffValue::List(items) => items,
+        other => panic!("expected LeafList to be List, got {other:?}"),
+    };
+    assert_eq!(leaf.len(), 1);
+    assert_eq!(leaf[0].id, 0);
+    let deep = leaf[0]
+        .fields
+        .iter()
+        .find(|f| f.label == b"DeepValue")
+        .expect("DeepValue present");
+    assert_eq!(deep.value, GffValue::Int(42));
+    let neg = match &patched_gff
+        .root
+        .fields
+        .iter()
+        .find(|f| f.label == b"NegStruct")
+        .expect("NegStruct present")
+        .value
+    {
+        GffValue::Struct(st) => st,
+        other => panic!("expected NegStruct to be Struct, got {other:?}"),
+    };
+    assert_eq!(neg.id, u32::MAX);
+
+    // TypeId=ListIndex outside a list must fail.
+    let bad_dir = root.join("bad_listindex");
+    write_fixture_files(
+        &bad_dir,
+        &[(
+            "tslpatchdata/changes.ini",
+            b"[Settings]\nFileExists=1\n[GFFList]\nFile0=target.dlg\n\
+              [target.dlg]\nAddField0=bad_struct\n\
+              [bad_struct]\nFieldType=Struct\nLabel=Bad\nTypeId=ListIndex\n",
+        )],
+    );
+    let err = run_mod(&world, &bad_dir, None).expect_err("ListIndex outside list must fail");
+    assert!(
+        matches!(err, PatchError::InvalidGffField { .. }),
+        "got {err:?}"
+    );
+
+    // Stale `kjk-vpatch-meta-v3` entry must be rebuilt on `materialize_cached`.
+    let store = Store::at(&store_dir);
+    let steps = [ModStep {
+        mod_root: &mod_dir,
+        selector: None,
+    }];
+    let first = materialize_cached(&store, &world, &steps).expect("cold patch");
+    assert!(!first.cache_hit);
+    let meta_path = first.dir.parent().expect("entry dir").join("meta.json");
+    let meta_text = fs::read_to_string(&meta_path).expect("read meta.json");
+    let stale_meta = meta_text.replace("kjk-vpatch-meta-v4", "kjk-vpatch-meta-v3");
+    assert_ne!(stale_meta, meta_text);
+    fs::write(&meta_path, stale_meta).expect("write stale meta.json");
+    let rebuilt = materialize_cached(&store, &world, &steps).expect("rebuild stale meta");
+    assert!(!rebuilt.cache_hit);
+
     let _ = fs::remove_dir_all(&root);
 }

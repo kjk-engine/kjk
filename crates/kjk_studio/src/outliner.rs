@@ -346,14 +346,7 @@ pub(crate) fn outliner(
                     for row in &flat[row_range] {
                         match row {
                             OutlinerRow::Section { id, label, open } => {
-                                let glyph = if *open { "▾" } else { "▸" };
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        egui::RichText::new(format!("{glyph} {label}")).strong(),
-                                    )
-                                    .clicked()
-                                {
+                                if crate::theme::fold(ui, *open, label).clicked() {
                                     toggled = Some((id.clone(), *open));
                                 }
                             }

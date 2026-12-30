@@ -41,11 +41,11 @@ fn main() {
     }
     files.sort();
     let mut out = String::from("pub(crate) const FILES: &[(&str, &str, &str)] = &[\n");
+    // The files' texts and not their paths, so that every worktree writes the
+    // same source and can use the same compiled crate (docs/BUILD.md).
     for (game, module, path) in &files {
-        out.push_str(&format!(
-            "    ({game:?}, {module:?}, include_str!({:?})),\n",
-            path.display().to_string()
-        ));
+        let text = std::fs::read_to_string(path).expect("a clip file is readable text");
+        out.push_str(&format!("    ({game:?}, {module:?}, {text:?}),\n"));
     }
     out.push_str("];\n");
     let target = Path::new(&std::env::var("OUT_DIR").expect("cargo sets it")).join("overrides.rs");

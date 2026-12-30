@@ -469,8 +469,11 @@ pub fn profile_with_synced_archives(
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             }],
             rules_override: None,
+            foundation: Default::default(),
+            manager: Default::default(),
         },
     };
     for path in synced_archives {
@@ -500,6 +503,7 @@ pub fn profile_with_synced_archives(
             path: Some(Path::to_path_buf(path)),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         });
     }
     profile

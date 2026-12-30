@@ -122,7 +122,7 @@ security=2`) and its header's, started as soon as the route before it has
 saved its checkpoint, the branches beside the main way.
 
 ```bash
-kjk chain k1                           # the whole tree: the merge gate
+kjk chain k1                           # the whole tree, only when the owner asks
 kjk chain k1 manaan                    # Manaan and all after it
 kjk chain k1 manaan --alone            # Manaan alone, from its kept checkpoint
 kjk chain k1 --quick                   # every route alone at once: a signal in minutes
@@ -134,15 +134,17 @@ blocked goals, the reruns and the rebuilds that cost hours. So:
 
 - **While working on something, replay the route it touches** from its
   checkpoint (`kjk chain k1 ROUTE --alone`), not the chain.
-- **Before a merge, the chain** from the first route the change can
-  reach (`kjk chain k1 ROUTE`), or all of it, to both endings, after
-  a change to what every route meets: the sim (minds, combat, movement,
-  scripts' routines), the harness (`playthrough.rs`), saves, the plan.
-  An unchanged sim hash is no proof: its run has no fights' minds in it
-  (PR 92's "eyes, not chests" kept the hash and moved the sewers' fight).
-  `--quick` is no gate: each route starts from the checkpoint kept from
-  the last run that met the route before it, which may be an older
-  build's.
+- **Run the chain only when the owner asks for it.** A merge or a release
+  is not a reason to start one. If a change can reach what every route
+  meets, say in the report that it may need the chain, and from which
+  route. That is a change to the sim (minds, combat, movement, scripts'
+  routines), the harness (`playthrough.rs`), saves or the plan. Say so
+  also when the sim hash is unchanged. The hash's run has no fights'
+  minds in it (PR 92's "eyes, not chests" kept the hash and moved the
+  sewers' fight).
+- `--quick` proves less than the chain. Each route starts from the
+  checkpoint kept from the last run that met the route before it, which
+  may be an older build's.
 
 ### How a chain run works
 
@@ -205,10 +207,15 @@ area plays, its story's earlier state is missing.
 
 ### Running the chain (rules for agents)
 
+- **Start a chain only when the owner asks for one.** The rule is in
+  `AGENTS.md`, "Chains". It covers the chain from one route onwards,
+  `--quick` and `--coop` too. The rest of this list is for a chain that
+  the owner has asked for.
 - **Never rerun a blocked route or chain on an unchanged build.** It
   blocks the same way, byte for byte. Fix the rule, rebuild, then replay
-  that route from its checkpoint (`kjk chain k1 ROUTE --alone`); once it
-  meets, the chain from it (`kjk chain k1 ROUTE`).
+  that route from its checkpoint (`kjk chain k1 ROUTE --alone`). Once it
+  meets, report it, and ask the owner before the chain goes on from it
+  (`kjk chain k1 ROUTE`).
 - **Run long chains in the background** and wait for the completion
   notice: no `sleep`/poll loops, and no foreground command with a timeout
   over 10 minutes (the Bash tool's cap kills it, whatever is asked).
@@ -334,6 +341,10 @@ from a rule that held for one timing and not the next:
 | Dxun's camp, `module 501ond` (2026-11-22, on main after the merges of 21 November) | four Sith assassins of the camp's scene fought Mandalorians at the north end of the camp, 60 m from where the route's `fight 80` began. Each keeps 1 vitality until the Exile comes within reach (`k_sithcs_ud`), so the Mandalorians never kill them. The fight chased the nearer assassins of the lower camp 35 m south first. From there the four stood 93 m off, outside the 80 m measured from the player, and they kept no one of the party in combat. The fight ended without them, and the camp's script (`k_403_hb`), which waits for the last assassin to fall, never sent the party to Iziz | a `fight` takes a foe within its radius of the player or of where the player stood when the fight began, so a chase that leads the player away drops no foe the goal began with (`fight_foes`, `fight_from`); probe `fight_takes_a_foe_near_where_it_began` (`harness chase`) |
 | Taris's Lower City, `use SithPatrol031` (2026-11-19, after enemies came to choose their own items) | the fight with three Vulkars outside the Hidden Bek base ended with the player beside the rubble pile at the street's north wall. From there the route west turned at two corners over the pile's footprint, in the floor between the pile and the wall. The mesh has floor there, and the pile's own faces do not cover it. The player ran into the pile, backed off and ran into it again for 90 s | a route that turns where a placeable leaves a standing body no room (`Level::in_placeable`: over its footprint, or inside it) is planned again without the faces round that corner, up to `walking.searches.placeable_tries` times (`walk::route_round`); the probe `route_turns_clear_of_placeable` |
 | The Star Forge's deck 1, `exit sta45a_west_45b` on the dark side's way (2026-11-19, after enemies came to choose their own powers) | three Dark Jedi fight three Jedi there, and the conversation `k_sta_jedidark` waits for the first Jedi to die once its script lets that Jedi die. The six fighters' scripts set them to `NPC_AISTYLE_MELEE_ATTACK`, and their combat script attacks the nearest enemy each round. A Dark Jedi chose Force Choke, the choke moved its Jedi, and its script then attacked a nearer Jedi who could not die yet. Nobody attacked the first Jedi and the conversation waited for good | a creature its scripts set to attack with its weapon only chooses no power, item or grenade of its own (`world::minds::think`), as its own combat script gives it none; the probe case `weapon_only_dark_jedi_casts_nothing` |
+| Korriban's Valley of the Dark Lords, `exit kor36_kor38b` (2026-12-24, from the Classic combat chains of 23 December) | a tuk'ata with 32 vitality at the mouth of the Shyrack cave attacked as the player came out of the cave. The Classic mode moved the player into the cave's trigger during the fight. The way out is refused in combat, and it opened in the step in which the tuk'ata fell, so the party was back in the cave. The `exit` blocked, and so did 48 goals after it | when a fight during an `exit` ends on another way out, the player goes back in by the nearest way and tries the goal once more. The run prints `strayed` and its facts name the goal. A second time blocks the goal, and so does a wrong way out without a fight; probe `way_back_leads_to_the_module_left` (`harness walls`) |
+| Telos's old military base, `gone Salvage` (2026-12-24, from the same chains) | Salvage walks to a point within 2 m of the player every 6 s, and he leaves only when he enters `tr_czerka_escape` himself. The goal before had walked the player to that trigger. A Classic fight then led the player 20 m away, and the player stayed there with Salvage beside them | after a fight during a `gone`, the player walks back to where they stood when the goal began |
+| Dantooine's Enclave sublevel, `to tr_gere_talk` (2026-12-24, from the Classic combat chain of 24 December) | the player left the dead salvager by the ramp between the dung heaps and met Bao-Dur on it. The player slid round him onto the raised edge of a heap, from which no way leads anywhere. The step down off a raised floor took the floor nearest the goal, which was a pocket that the heaps shut in on every side. The player stood there until the goal was given up, and 21 goals after it blocked | the step down takes floor from which a way leads to the goal, when there is some within reach (`walk::down_to_leading`, `walk::leading_to`); probe `steps_down_where_a_way_leads_on` (`sim probes`, step down) |
+| Vogga's dance on Nar Shaddaa, `talk` after `to REAttack` (2026-12-24, from the same chain) | aboard the Ebon Hawk the player turned to the next slaver in the fight, and the way to him crossed the ramp's trigger (`tr_leave_ehawk`). Its script takes the party out of the ship, in a fight too. The `talk` with the captain then blocked, and so did 16 goals after it | the route fights the slavers in the corridor first (`fight 40`), as `nar_shaddaa_exchange` has done since the same thing happened there. In real-time combat that fight itself crosses the trigger, so the route goes back aboard when it finds the player outside, and finishes the fight. With both steps the route meets every goal in both combat modes |
 
 So:
 
@@ -378,7 +389,7 @@ So:
   `fight_through_a_hold` has `attack_keeps_an_unseen_target`; `harness
   walls` has `walk_goes_round_a_trigger_that_turned_it_back`), so it
   holds without the hours of the chain.
-- **Green to both endings before a merge**, with the chain's own flags
+- **The chain is green when it reaches both endings**, with its own flags
   (`data/routes/k1/chain.flags`, not `--bare`), and every route met, not
   "met but the branch skipped".
 

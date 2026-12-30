@@ -14,7 +14,7 @@
 //! required checks.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 const BREAKING: &str = "bumps/BREAKING.md";
@@ -24,14 +24,6 @@ const FIXTURES: &str = "crates/approved_tests/saves";
 const FIXTURE_FORMATS: [&str; 3] = ["save", "snapshot", "pack"];
 /// The width the versions' histories are wrapped to, `/// ` included.
 const WIDTH: usize = 80;
-
-/// Repository root directory (`crates/bumps/` lives two levels below it).
-pub fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-}
 
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let message_file = match args {

@@ -112,13 +112,15 @@ impl Timing {
 /// stream's rate, channels and buffer, the sample type, and both described
 /// for the log. `follows` says whether the system moves the stream to a new
 /// default device by itself, as Windows and macOS do for a stream on the
-/// default device. A stream on a named device stays there.
+/// default device. A stream on a named device stays there. `headphones` says
+/// whether the device says that it is worn on the ears.
 pub(crate) struct Opening {
     pub device: Option<cpal::Device>,
     pub config: StreamConfig,
     pub format: SampleFormat,
     pub described: String,
     pub follows: bool,
+    pub headphones: bool,
 }
 
 /// Why a stream did not open, and whether another program (or the mix
@@ -299,6 +301,8 @@ pub(crate) struct Shared {
     described: Mutex<String>,
     /// How many times `described` changed.
     changes: AtomicU64,
+    /// Whether that device is worn on the ears (`Opening::headphones`).
+    headphones: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -312,6 +316,10 @@ impl Shared {
 
     pub(crate) fn changes(&self) -> u64 {
         self.changes.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn headphones(&self) -> bool {
+        self.headphones.load(Ordering::SeqCst)
     }
 
     fn announce(&self, text: String) {
@@ -347,6 +355,7 @@ impl DeviceStream {
         let shared = Arc::new(Shared {
             described: Mutex::new("no sound device opened yet".into()),
             changes: AtomicU64::new(0),
+            headphones: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let (to, reports) = mpsc::sync_channel(REPORTS);
@@ -649,6 +658,7 @@ impl Supervisor {
         }
         playing.on = self.host.default_device();
         playing.described = best.described.clone();
+        (self.shared.headphones).store(best.headphones, Ordering::SeqCst);
         self.shared.announce(format!(
             "{} (the stream played on through: {})",
             best.described, change.after
@@ -700,6 +710,7 @@ impl Supervisor {
                 };
                 let refused = match self.host.open(&opening, lease, reports) {
                     Ok(stream) => {
+                        (self.shared.headphones).store(opening.headphones, Ordering::SeqCst);
                         let now = Instant::now();
                         let playing = Playing {
                             stream,

@@ -1,0 +1,37 @@
+# The conversation. EntryList has what the merchant says, and ReplyList has
+# what the player can say. Both are counted from 0. RepliesList names the
+# replies that the player can choose after a line, and EntriesList names the
+# line that follows a reply. A reply without EntriesList ends the conversation.
+[[records]]
+record = "{{GAME}}:override/dlg/{{BASE}}"
+
+[records.fields]
+DelayEntry = 0
+DelayReply = 0
+NumWords = 0
+EndConverAbort = ""
+EndConversation = ""
+Skippable = 1
+
+StartingList = { add = [
+    { __struct_id = 0, Index = 0, Active = "" },
+] }
+
+EntryList = { add = [
+    # 0, the first line
+    { __struct_id = 0, Speaker = "", Listener = "", Text = { text = "I have a few things that a traveler needs. Do you want to see them?" }, RepliesList = [
+        { __struct_id = 0, Index = 0, Active = "", IsChild = 0 },
+        { __struct_id = 1, Index = 1, Active = "", IsChild = 0 },
+    ] },
+    # 1, after reply 0. The script opens the shop when the conversation is over.
+    { __struct_id = 1, Speaker = "", Listener = "", Text = { text = "Take your time." }, Script = "{{BASE}}_shop" },
+] }
+
+ReplyList = { add = [
+    # 0
+    { __struct_id = 0, Listener = "", Text = { text = "Show me what you sell." }, EntriesList = [
+        { __struct_id = 0, Index = 1, Active = "", IsChild = 0 },
+    ] },
+    # 1
+    { __struct_id = 1, Listener = "", Text = { text = "Not now." } },
+] }

@@ -281,16 +281,17 @@ impl Seen {
 }
 
 /// The status summary across a co-op party's fall and the host's Load in
-/// place (`sim::coop_talk::fall_and_reload`). The host's character takes a
+/// place. `snapshots` are the four of `sim_probes::coop_talk::
+/// fall_and_reload`, which the game must not depend on. The host's character takes a
 /// story reply that moves its alignment to the dark side, the party falls,
 /// and the host loads its save in place. The reloaded world's ticks go on,
 /// but its clock goes back to the save's. The same reply taken again must
 /// tell "Dark Side Points Gained" again (`kjk sim probes --only "status
 /// summary after a load"`).
 #[cfg(feature = "probes")]
-pub fn reload_probes() -> sim::probe::Checks {
+pub fn reload_probes(snapshots: Result<[sim::Snapshot; 4], String>) -> sim::probe::Checks {
     use sim::probe::check;
-    let gathered = sim::coop_talk::fall_and_reload().map(|snapshots| {
+    let gathered = snapshots.map(|snapshots| {
         let mut seen = Seen::default();
         snapshots.map(|snapshot| {
             seen.look(&snapshot);

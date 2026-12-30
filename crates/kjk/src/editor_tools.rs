@@ -142,6 +142,10 @@ pub(crate) struct DetailBakeArgs {
     /// out)
     #[arg(long)]
     pub(crate) most: Option<f32>,
+    /// The most a room's lamps are scaled by in the light that characters,
+    /// doors and placeables take (the room's own scale when left out)
+    #[arg(long)]
+    pub(crate) models_most: Option<f32>,
     /// With --sun, the meshes that send the sun's and the sky's light
     /// down into their room, by their node's name, with spaces between
     #[arg(long)]
@@ -290,6 +294,7 @@ pub(crate) fn detail_bake(
         stored_backdrop,
         least,
         most,
+        models_most,
         skylights,
         placeables,
         placeable_light,
@@ -409,6 +414,7 @@ pub(crate) fn detail_bake(
         stored_backdrop,
         least,
         most,
+        models_most,
         skylights: (skylights.iter())
             .flat_map(|names| names.split_whitespace())
             .map(str::to_string)

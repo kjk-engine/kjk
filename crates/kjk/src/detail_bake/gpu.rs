@@ -202,6 +202,11 @@ pub(crate) struct GpuOptions {
     /// room far above today. The Ebon Hawk's hold came out at 70 against
     /// today's 19 so.
     pub most: Option<f32>,
+    /// The most a room's lamps are scaled by in the light the probes of `b`
+    /// store, which characters, doors and placeables take, where it is not
+    /// the room's own. On the Leviathan's bridge the walls need a low most.
+    /// With it, the bridge's people came out nearly black.
+    pub models_most: Option<f32>,
     /// A room's level is its level where the game lights it today: each
     /// texel counts by its stored level, in the room's target and in what
     /// the lamps are scaled to. A bake that reaches a room's plain mean is
@@ -1348,7 +1353,11 @@ fn make_scene(
     let probe_at: Vec<Vec3> = places[probe_first..].iter().map(|place| place.at).collect();
     // Each place's lightmap, for its room's scale and how far it is under a
     // roof: six to a probe, then one to a vertex.
-    let map_of_room = |room: &str| maps.iter().position(|map| room_name(map).eq_ignore_ascii_case(room));
+    let map_of_room = |room: &str| {
+        maps.iter()
+            .position(|map| !map.has_no_stored() && room_name(map).eq_ignore_ascii_case(room))
+            .or_else(|| maps.iter().position(|map| room_name(map).eq_ignore_ascii_case(room)))
+    };
     let floor_map = |at: Vec3| {
         level
             .first_hit(at, -Vec3::Z, 3.0)
@@ -2664,9 +2673,10 @@ pub(super) fn bake_lights(
     let (base, lit_weights) = (&stored_light.0, &stored_light.1);
     let added: Vec<Vec3> = (0..count).map(|i| direct_light[i] + bounce_a[i]).collect();
     let shown_live: Vec<Vec3> = super::parallel(count, |i| stored_level(base[i] + unshadowed[i]));
-    // A prop's texels take their room's level and do not count toward it.
+    // A prop's or synthesized unlit room map's texels take their room's level
+    // and do not count toward it.
     let counted: Vec<usize> = (0..count)
-        .filter(|&i| points[i].inside && counts[i] && maps[points[i].map].prop.is_none())
+        .filter(|&i| points[i].inside && counts[i] && !maps[points[i].map].has_no_stored())
         .collect();
     let mean = |values: &dyn Fn(usize) -> Vec3| {
         counted.iter().map(|&i| luma(values(i))).sum::<f32>() / counted.len().max(1) as f32
@@ -2739,7 +2749,7 @@ pub(super) fn bake_lights(
             // `tools/light-kinds/rebake.sh`.
             let first_counted: Vec<usize> = match &first_run_counts {
                 Some(first) => (0..count)
-                    .filter(|&i| points[i].inside && first[i] && maps[points[i].map].prop.is_none())
+                    .filter(|&i| points[i].inside && first[i] && !maps[points[i].map].has_no_stored())
                     .collect(),
                 None => counted.clone(),
             };
@@ -2795,15 +2805,21 @@ pub(super) fn bake_lights(
                 .and_then(|room| stated.get(&room).copied())
                 .unwrap_or_else(|| without_stored(texels) * factor)
         };
-        let rooms = room_levels(
-            maps,
-            points,
-            (&counted, lit_weights),
-            (&sun_light, &lamps_alone),
-            &b_target,
-            Some((options.least.unwrap_or(B_LEAST), b_most)),
-            &stored_level,
-        );
+        let levels_to = |most: f32| {
+            room_levels(
+                maps,
+                points,
+                (&counted, lit_weights),
+                (&sun_light, &lamps_alone),
+                &b_target,
+                Some((options.least.unwrap_or(B_LEAST), most)),
+                &stored_level,
+            )
+        };
+        let rooms = levels_to(b_most);
+        // What the probes' lamps are scaled by, where the options give it a
+        // most of its own (`GpuOptions::models_most`).
+        let models = options.models_most.map(levels_to);
         lap("levels: set b's room scales".into(), &mut times);
         // Only rooms explicitly asking for `--fill-stored` take a stored-light fill;
         // otherwise linear 3-bounce GI and `--ambient-floor` preserve natural contrast.
@@ -2895,8 +2911,17 @@ pub(super) fn bake_lights(
         // more of its stored light, until it shows the room's share or the
         // most fill. The share is at most 1, so that no lightmap is lifted
         // past the stored light of the game's own.
-        let mut fill_of_map: Vec<f32> =
-            even.iter().map(|even| even.map_or(0.0, |(fill, _)| fill)).collect();
+        let mut fill_of_map: Vec<f32> = maps
+            .iter()
+            .zip(&even)
+            .map(|(map, even)| {
+                if map.unlit_room.is_some() {
+                    0.0
+                } else {
+                    even.map_or(0.0, |(fill, _)| fill)
+                }
+            })
+            .collect();
         if options.fill_stored && !options.no_even {
             for room in &rooms.rooms {
                 if !pattern_mean.contains_key(&room.name) {
@@ -2965,10 +2990,10 @@ pub(super) fn bake_lights(
             .collect();
         let mut fills: std::collections::BTreeMap<String, f32> = Default::default();
         for (map, name) in maps.iter().map(|map| &map.name).enumerate() {
-            // A prop's lightmap gets no stored light when the game loads
-            // it: the game's files hold no lightmap of its name. It has no
-            // line in `fill.txt`.
-            if maps[map].prop.is_some() {
+            // A prop's or synthesized unlit room lightmap gets no stored light
+            // when the game loads it, because the game's files hold no stored
+            // lightmap of its name. It has no line in `fill.txt`.
+            if maps[map].has_no_stored() {
                 continue;
             }
             if even[map].is_none() && fill_of_map[map] <= 0.0 {
@@ -3008,6 +3033,16 @@ pub(super) fn bake_lights(
         let fill_maps: Vec<Option<usize>> = (0..probe_range.1)
             .map(|j| nearest[j].map(|i| points[i].map).or(probe_maps[j]))
             .collect();
+        // What the lamps are scaled by at a place: the room's scale. The
+        // probes, which come before the vertices, have one of their own
+        // where the options give it.
+        let place_scale = |j: usize| {
+            let Some(map) = probe_maps[j] else { return 1.0 };
+            match &models {
+                Some(models) if j < 6 * probes.len() => models.scale[map],
+                _ => even[map].map_or(rooms.scale[map], |(_, scale)| scale),
+            }
+        };
         // Each probe's light as its room shows it: the sun and the sky, the
         // lamps at the room's scale, and the room's even light. The linear
         // light before the curve is kept for the live sun
@@ -3015,7 +3050,7 @@ pub(super) fn bake_lights(
         let probe_linear: Vec<Vec3> = (0..probe_range.1)
             .map(|j| {
                 let fill = fill_maps[j].map_or(0.0, |map| fill_of_map[map]);
-                let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
+                let scale = place_scale(j);
                 (probe_sky[j] + probe_lamps[j] * scale + probe_pattern[j] * fill).max(floor_lin)
             })
             .collect();
@@ -3112,7 +3147,7 @@ pub(super) fn bake_lights(
             .map(|j| {
                 let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
                 if in_files && probe_stored[j].is_some() {
-                    let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
+                    let scale = place_scale(j);
                     (probe_sky[j] + probe_lamps[j] * scale).max(floor_lin)
                 } else {
                     probe_linear[j]
@@ -3124,7 +3159,7 @@ pub(super) fn bake_lights(
             .map(|j| {
                 let in_files = fill_maps[j].is_some_and(|map| fills.contains_key(&maps[map].name));
                 let fill = fill_maps[j].map_or(0.0, |map| fill_of_map[map]);
-                let scale = probe_maps[j].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale));
+                let scale = place_scale(j);
                 let indirect_sky = (probe_sky[j] - probe_sun[j] - probe_sun2[j]).max(Vec3::ZERO);
                 let base_lin = indirect_sky + probe_bounce_lamps[j] * scale;
                 if in_files && probe_stored[j].is_some() {
@@ -3134,9 +3169,7 @@ pub(super) fn bake_lights(
                 }
             })
             .collect();
-        let probe_scales: Vec<f32> = (0..probes.len())
-            .map(|k| probe_maps[6 * k].map_or(1.0, |map| even[map].map_or(rooms.scale[map], |(_, scale)| scale)))
-            .collect();
+        let probe_scales: Vec<f32> = (0..probes.len()).map(|k| place_scale(6 * k)).collect();
         (
             rooms,
             shown,
@@ -3210,6 +3243,20 @@ pub(super) fn bake_lights(
         );
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
     }
+    // Synthesized unlit room lightmaps, listed in `unlit_maps.txt` so the
+    // runtime verifies each room's digest before applying its layout.
+    for set in if options.b_only { &["b"][..] } else { &["a", "b"][..] } {
+        let path = folder.join(set).join(asset_odyssey::unlit_lightmap::MANIFEST_FILE);
+        let entries: Vec<asset_odyssey::unlit_lightmap::ManifestEntry> = (maps.iter())
+            .filter_map(|map| map.unlit_room.as_ref().map(|unlit| unlit.entry.clone()))
+            .collect();
+        if entries.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let text = asset_odyssey::unlit_lightmap::write_manifest(&entries);
+        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
     // A set baked earlier into the same folder may hold a `fill.txt` or a
     // `floor.txt` that this bake does not ask for.
     for name in [
@@ -3236,15 +3283,18 @@ pub(super) fn bake_lights(
         let path = folder.join("b").join("fill.txt");
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    // The floor (`GpuOptions::floor`): one share for every lightmap of set
-    // `b`, which the game holds each texel to.
-    if let Some(floor) = options.floor {
+    // The floor (`GpuOptions::floor`): one share for every stored-backed
+    // lightmap of set `b`, which the game holds each texel to. Synthesized
+    // unlit room maps and mod prop maps have no vanilla stored lightmap, so
+    // they are left out of `floor.txt`.
+    if let Some(floor) = options.floor
+        && maps.iter().any(|map| !map.has_no_stored())
+    {
         let mut text = String::from(
-            "# The least share of its stored linear light each texel of a lightmap shows when the game loads it:
-             # the lightmap's name and the share.
-",
+            "# The least share of its stored linear light each texel of a lightmap shows when the game loads it:\n\
+             # the lightmap's name and the share.\n",
         );
-        for map in maps.iter() {
+        for map in maps.iter().filter(|map| !map.has_no_stored()) {
             let _ = writeln!(text, "{} {floor:.3}", map.name);
         }
         let path = folder.join("b").join("floor.txt");

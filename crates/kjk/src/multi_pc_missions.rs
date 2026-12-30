@@ -500,7 +500,7 @@ impl<'a> Host<'a> {
             string: Vec::new(),
         }));
         let mut state = self.world.script_state().clone();
-        state.pending.push(pending);
+        state.pending.push_back(pending);
         self.world.set_script_state(state);
         self.step(&idle)
     }
@@ -721,7 +721,7 @@ fn hostile(host: &mut Host, tag: &str) -> Result<(), String> {
     let mut state = host.world.script_state().clone();
     state
         .pending
-        .push(sim::script::Pending::new(&change, sim::script::MODULE));
+        .push_back(sim::script::Pending::new(&change, sim::script::MODULE));
     host.world.set_script_state(state);
     host.step(&idle)
 }
@@ -811,7 +811,7 @@ fn empowered(host: &mut Host) -> Result<(), String> {
     let mut state = host.world.script_state().clone();
     state
         .pending
-        .push(sim::script::Pending::new(&raise, sim::script::MODULE));
+        .push_back(sim::script::Pending::new(&raise, sim::script::MODULE));
     host.world.set_script_state(state);
     host.step(&idle)?;
     let mut input = TickInput::default();
@@ -918,7 +918,7 @@ fn storm(host: &mut Host, target: SimId) -> Result<bool, String> {
     let mut state = host.world.script_state().clone();
     state
         .pending
-        .push(sim::script::Pending::new(&grant, sim::script::MODULE));
+        .push_back(sim::script::Pending::new(&grant, sim::script::MODULE));
     host.world.set_script_state(state);
     host.step(&idle)?;
     let learned = guests(&host.snap).iter().all(|body| {

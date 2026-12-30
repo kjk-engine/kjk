@@ -267,6 +267,29 @@ pub(super) fn hurt(
                         };
                     if took {
                         fighter.force.hold = *hold;
+                        let state_id = match hold {
+                            Hold::Stun => effects::state::STUNNED,
+                            Hold::Paralyze => effects::state::PARALYZED,
+                            Hold::Fear => effects::state::FRIGHTENED,
+                            Hold::Sleep => effects::state::SLEEP,
+                            Hold::DroidStun => effects::state::DROID_STUN,
+                            Hold::Whirlwind => effects::state::WHIRLWIND,
+                            Hold::Choke => effects::state::CHOKE,
+                            Hold::Ears => effects::state::PARALYZED,
+                        };
+                        let lasting = effects::Lasting {
+                            modifies: effects::Modifies::Hold,
+                            amount: 0,
+                            of: state_id,
+                            until: fighter.force.stunned_until,
+                            spell: applied.spell,
+                            by: by.0,
+                            id: applied.id,
+                            at: now,
+                            third: 0,
+                            subtype: applied.effect.subtype(),
+                        };
+                        effects::add_with_rules(fighter, lasting, now, rulebook);
                     } else if kind != HoldKind::Story
                         && *hold != Hold::Ears
                         && fighter.alive()
@@ -387,6 +410,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third: 0,
+                            subtype: applied.effect.subtype(),
                         };
                         effects::add_with_rules(fighter, lasting, now, rulebook);
                     }
@@ -410,6 +434,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third,
+                            subtype: applied.effect.subtype(),
                         };
                         effects::add_with_rules(&mut actors[at].5.0, lasting, now, rulebook);
                     }
@@ -441,6 +466,7 @@ pub(super) fn hurt(
                                 id: applied.id,
                                 at: now,
                                 third: 0,
+                                subtype: applied.effect.subtype(),
                             };
                             effects::add_with_rules(fighter, lasting, now, rulebook);
                         }
@@ -471,6 +497,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third: 0,
+                            subtype: applied.effect.subtype(),
                         };
                         Some(effects::add_with_rules(
                             &mut actors[at].5.0,
@@ -550,6 +577,29 @@ pub(super) fn hurt(
                         .map(|metres| scale(metres, 1.0 / collision::UNIT))
                         .or_else(|| find(&actors, by).map(|them| actors[them].4.0.origin));
                     if let (Some(at), Some(centre)) = (at, centre) {
+                        // Under Classic movement the push slides its target
+                        // back along the floor, as the original games do. It
+                        // does not move a turret. A place that a script names
+                        // is on the floor, so the push starts at a body that
+                        // stands there.
+                        if sim_modes.ground_nav() {
+                            let centre = from.map_or(centre, crate::script::standing);
+                            let lent = super::lent(&scripts.state.party);
+                            let (id, avatar, object, _, player, fighting) = &mut actors[at];
+                            let seated = super::keyed_by(avatar.map(|a| a.0), id.0, lent).is_some();
+                            let pushed_ms = until.map_or(0, |until| until.saturating_sub(now));
+                            if !super::immobile(*object) {
+                                slide::start(
+                                    &mut player.0,
+                                    &mut fighting.0,
+                                    centre,
+                                    (now, pushed_ms),
+                                    seated,
+                                    rulebook,
+                                );
+                            }
+                            continue;
+                        }
                         let (.., player, fighting) = &mut actors[at];
                         if fighting.0.alive() {
                             fighting.0.blasted_ms = now;
@@ -600,6 +650,19 @@ pub(super) fn hurt(
                             let held = until.map_or(0, |until| until.saturating_sub(now));
                             let ms = held.saturating_add(rulebook.force_effects.knockdown.extra_ms);
                             fighter.knock_down(now, ms);
+                            let lasting = effects::Lasting {
+                                modifies: effects::Modifies::Knockdown,
+                                amount: 0,
+                                of: 0,
+                                until: now.saturating_add(ms),
+                                spell: applied.spell,
+                                by: by.0,
+                                id: applied.id,
+                                at: now,
+                                third: 0,
+                                subtype: applied.effect.subtype(),
+                            };
+                            effects::add_with_rules(fighter, lasting, now, rulebook);
                         }
                     }
                 }
@@ -1007,11 +1070,7 @@ pub(super) fn hurt(
         // a turret) is pushed by no blow: KOTOR moves it not at all.
         // Nor is one in a grab: a grapple finisher holds both where it put
         // them (`world::grapples`).
-        let immobile = actors[at]
-            .2
-            .and_then(|object| object.facts.as_ref()?.body)
-            .is_some_and(|body| body.immobile())
-            || actors[at].5.0.grapple.is_some();
+        let immobile = super::immobile(actors[at].2) || actors[at].5.0.grapple.is_some();
         // An attacker is unseen when it is invisible (`Modifies::Invisibility`)
         // and its target does not see invisible creatures. The target loses
         // its Dexterity bonus to Defense against every hit from an unseen
@@ -1607,7 +1666,9 @@ pub(super) fn hurt(
             scene_held.scene(&talking.0, hit.target) || scene_held.scene(&talking.0, hit.attacker);
         let staged = death::in_place(&hit.source, scene, fighting.0.saber.floored());
         let in_place = resolved.died && !was_down && staged;
-        if let Some((push, timer)) = resolved.push.filter(|_| !staged && !immobile) {
+        // A hit does not turn aside a body that a script's push slides back.
+        let sliding = slide::sliding(ps);
+        if let Some((push, timer)) = resolved.push.filter(|_| !staged && !immobile && !sliding) {
             ps.velocity = math::add(ps.velocity, push);
             if ps.hold_ms == 0 {
                 ps.hold_ms = timer;
@@ -1973,7 +2034,7 @@ pub(super) fn break_fragile(fighter: &mut Fighter, now: u64) -> bool {
 /// weapon whose enhancement is below its power. A limit is drained by the
 /// whole blow first, whatever its power: one the blow spends ends the
 /// effect, and takes off only what was left of it.
-pub(super) fn reduced(
+pub fn reduced(
     fighter: &mut Fighter,
     damage: i32,
     (row, enhancement): (Option<u8>, u8),
@@ -2008,11 +2069,7 @@ pub(super) fn reduced(
 /// points and its bonus (`rules::force_effects::damage_shield`), of its
 /// damage type's row (the highest flag set; none past the rows).
 #[cfg(feature = "probes")]
-pub(super) fn shield_blow(
-    shield: &effects::Lasting,
-    hit: Hit,
-    rng: &mut crate::rng::SimRng,
-) -> Hit {
+pub fn shield_blow(shield: &effects::Lasting, hit: Hit, rng: &mut crate::rng::SimRng) -> Hit {
     shield_blow_with_rules(shield, hit, rng, &rules::DEFAULTS)
 }
 

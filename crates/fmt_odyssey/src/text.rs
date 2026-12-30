@@ -9,7 +9,8 @@
 //! with one character for each byte (`code_page` and `code_page_bytes`). The
 //! bytes then reach the fonts unchanged in any language. Only text a person
 //! reads outside the game (a transcript, a log) or types in (a name) needs to
-//! know which letters the bytes stand for (`CodePage`).
+//! know which letters the bytes stand for (`CodePage`). Text from a mod's files
+//! becomes bytes with `written_bytes`.
 
 use crate::tlk::Tlk;
 
@@ -24,6 +25,22 @@ pub fn code_page_bytes(text: &str) -> Vec<u8> {
     text.chars()
         .map(|character| u8::try_from(u32::from(character)).unwrap_or(b'?'))
         .collect()
+}
+
+/// Text that a person wrote in a file, as the game's bytes. A dash, a curly
+/// quote and an ellipsis have the same byte in both code pages. Any other
+/// letter gets its byte in the code page that has it. The bytes are therefore
+/// the same in every language of the game, and two players with different
+/// languages have the same records. A `String` made by `code_page` keeps its
+/// bytes. A letter that neither code page has becomes `?`.
+pub fn written_bytes(text: &str) -> Vec<u8> {
+    let byte = |letter: char| {
+        (CodePage::Western.byte(letter))
+            .or_else(|| CodePage::Cyrillic.byte(letter))
+            .or_else(|| u8::try_from(u32::from(letter)).ok())
+            .unwrap_or(b'?')
+    };
+    text.chars().map(byte).collect()
 }
 
 /// The code page a release writes its text in.

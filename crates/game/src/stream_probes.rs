@@ -1274,14 +1274,30 @@ pub fn probes() -> Checks {
             )
             .map_err(|e| format!("{label}/{module} rec warm: {e}"))?;
             let warm_disallowed = rec.disallowed_reads();
+            let warm_disallowed_baked = rec.disallowed_baked_reads();
             let warm_voices = rec.voice_reads().len();
 
-            // Real imported-store path check (`Medium #8`): run against the
-            // installer's real `AreaCache` (with bakes/import when present) and
-            // assert 0 disallowed reads + 0 voice reads whenever `gathered_stored`.
-            // Its plan must also match the cold plan (the digest check below).
+            // Real imported-store path check (`Medium #8` + `M4-16`): run against
+            // the installer's real `AreaCache` (with bakes/import when present).
+            // The first pass may populate a cold `area-v7` collision entry (allowing
+            // additive TXI/TPC inspection); the second warm pass must make 0 art
+            // reads AND 0 MDL/MDX reads.
             rec.clear();
-            let rec_live = session::plan_with_additions(
+            let rec_live_cold = session::plan_with_additions(
+                &rec,
+                &req,
+                Arc::clone(&anims),
+                inst.overrides(true),
+                Some(inst.area_cache()),
+                additions.as_ref(),
+                &|_| {},
+            )
+            .map_err(|e| format!("{label}/{module} rec live cold: {e}"))?;
+            let live_cold_disallowed = rec.disallowed_cold_collision_reads();
+            let live_voices = rec.voice_reads().len();
+
+            rec.clear();
+            let rec_live_warm = session::plan_with_additions(
                 &rec,
                 &req,
                 anims,
@@ -1290,17 +1306,18 @@ pub fn probes() -> Checks {
                 additions.as_ref(),
                 &|_| {},
             )
-            .map_err(|e| format!("{label}/{module} rec live: {e}"))?;
-            let live_disallowed = rec.disallowed_reads();
-            let live_voices = rec.voice_reads().len();
+            .map_err(|e| format!("{label}/{module} rec live warm: {e}"))?;
+            let live_disallowed = rec.disallowed_baked_reads();
 
             if !cold_disallowed.is_empty()
                 || !cold_load_screen_probes.is_empty()
                 || !warm_disallowed.is_empty()
+                || !warm_disallowed_baked.is_empty()
+                || !live_cold_disallowed.is_empty()
                 || !live_disallowed.is_empty()
             {
                 return Err(format!(
-                    "{label}/{module} disallowed reads: cold={cold_disallowed:?}, load_tpc={cold_load_screen_probes:?}, warm={warm_disallowed:?}, live={live_disallowed:?}"
+                    "{label}/{module} disallowed reads: cold={cold_disallowed:?}, load_tpc={cold_load_screen_probes:?}, warm={warm_disallowed:?}, warm_baked={warm_disallowed_baked:?}, live_cold={live_cold_disallowed:?}, live_warm_baked={live_disallowed:?}"
                 ));
             }
             let has_imported_voices = inst
@@ -1315,13 +1332,14 @@ pub fn probes() -> Checks {
             }
             if raw_cold.level.digest() != rec_cold.level.digest()
                 || rec_cold.level.digest() != rec_warm.level.digest()
-                || rec_cold.level.digest() != rec_live.level.digest()
+                || rec_cold.level.digest() != rec_live_cold.level.digest()
+                || rec_cold.level.digest() != rec_live_warm.level.digest()
             {
                 return Err(format!("{label}/{module} Plan digest mismatch"));
             }
             let total_reads: usize = cold_census.values().sum();
             Ok(format!(
-                "{label}/{module}(reads={total_reads}, cold_additive_txi={cold_txi_reads}, warm_art=0, live_art=0, voices={cold_voices}/{warm_voices}/live={live_voices}, imported_voices={has_imported_voices}, parity=ok)"
+                "{label}/{module}(reads={total_reads}, cold_additive_txi={cold_txi_reads}, warm_art=0, warm_mdl_mdx=0, live_art=0, voices={cold_voices}/{warm_voices}/live={live_voices}, imported_voices={has_imported_voices}, parity=ok)"
             ))
         };
 

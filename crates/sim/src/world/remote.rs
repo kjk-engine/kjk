@@ -14,11 +14,11 @@ use crate::snapshot::SimId;
 
 /// The droids flying, by seat.
 #[derive(Resource, Default)]
-pub(crate) struct Remotes(pub Vec<Remote>);
+pub struct Remotes(pub Vec<Remote>);
 
 /// The places this step's released bodies stood, by seat (`drivers::assign`
 /// fills it): a droid launches from where its seat's body was.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Launched(pub Vec<(Seat, [f32; 3])>);
 
 /// Gives each held guest seat that spoke and drives no body a droid while
@@ -150,7 +150,7 @@ fn led(world: &mut World) -> Option<(SimId, [f32; 3], f32)> {
 /// The leader among `bodies` (id, movement, avatar's seat): seat 0's acting
 /// body, the companion leading when one does (`lent`); its id, where it is
 /// (m) and which way it looks (degrees).
-pub(super) fn lead<'a>(
+pub fn lead<'a>(
     lent: Option<SimId>,
     mut bodies: impl Iterator<Item = (SimId, &'a MotionState, Option<Seat>)>,
 ) -> Option<(SimId, [f32; 3], f32)> {
@@ -186,10 +186,6 @@ fn lifted_with_rules(at: [f32; 3], book: &rules::RuleBook) -> [f32; 3] {
     [at[0], at[1], at[2] + book.remote.launch.lift_m]
 }
 
-pub(crate) mod flight;
-pub(crate) mod gate;
-pub(crate) mod kit;
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;
+pub mod flight;
+pub mod gate;
+pub mod kit;

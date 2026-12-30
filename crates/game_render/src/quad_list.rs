@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 
 use crate::material::OdysseyMaterial;
+use kjk_game::asset_shelf::Shelf;
 use kjk_game::lights::PARTICLE_BYTES;
 
 const FIRST_QUADS: usize = 16;
@@ -35,8 +36,15 @@ impl Quads {
 }
 
 impl QuadList {
-    pub fn new(mut material: OdysseyMaterial, coloured: bool, assets: SprayAssets) -> QuadList {
-        let (meshes, buffers, materials) = assets;
+    pub fn new(
+        mut material: OdysseyMaterial,
+        coloured: bool,
+        (meshes, buffers, materials): (
+            &mut dyn Shelf<Mesh>,
+            &mut dyn Shelf<ShaderBuffer>,
+            &mut dyn Shelf<OdysseyMaterial>,
+        ),
+    ) -> QuadList {
         let quads = FIRST_QUADS;
         let list = buffers.add(kjk_game::model_fx::particle_list(vec![
             0;

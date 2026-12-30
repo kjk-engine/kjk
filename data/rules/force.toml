@@ -511,6 +511,64 @@ source = "ours"
 see = "sim::world::powers::Cast::whirlwind"
 applies = ["spell:FORCE_POWER_FORCE_WHIRLWIND"]
 
+[push.classic]
+title = "Force Push in Classic Combat"
+summary = """
+In Classic combat, a pushed character slides
+{force.push.classic.distance_m:bare} meters along the ground, straight away
+from the one who pushed it, at {force.push.classic.speed_mps:bare} meters per
+second. The character then needs {force.push.classic.rise_ms:s} to get up,
+and cannot act until it stands. A wall, a closed door, an object or another
+character in the way stops the slide. A character that would slide over an
+open edge of the floor, such as a cliff, falls down where it stands.
+"""
+detail = """
+Force Push, Force Whirlwind, Force Wave and thermal detonators push their
+targets this way. The game's own script for each of them decides who is
+pushed. In KOTOR, a target that makes its Reflex save against Force Push or
+Force Wave is still pushed. In KOTOR 2, such a target is not pushed. Force
+Whirlwind pushes the enemies near its target, and an enemy that makes its
+Reflex save is not pushed in either game. A target that resists the Force is
+never pushed. A turret is never pushed or knocked down. The scripts of the
+Force powers also leave out very large creatures. A target that is already
+knocked down slides as well. A target that
+stands exactly where the push starts slides along the area's X axis.
+"""
+applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE", "kind:grenade"]
+
+[push.classic.distance_m]
+name = "Classic Push Distance"
+value = 5.0
+unit = "m"
+range = [0.0, 30.0]
+summary = "In Classic combat, a pushed character slides {force.push.classic.distance_m:bare} meters."
+detail = "The distance is measured in a straight line away from the one who pushed. When one of the two characters stands higher than the other, that line slopes, and the slide along the ground is shorter. At a slope of 30 degrees it is 87% of the distance."
+source = "K1's and TSL's executables (the apply routine of `EffectForcePushed`)"
+see = "sim::world::slide::start"
+applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]
+
+[push.classic.speed_mps]
+name = "Classic Push Speed"
+value = 25.0
+unit = "m/s"
+range = [1.0, 100.0]
+summary = "In Classic combat, a pushed character slides at {force.push.classic.speed_mps:bare} meters per second."
+source = "K1's and TSL's executables (the pushed creature's walk)"
+see = "sim::world::slide::start"
+applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]
+
+[push.classic.rise_ms]
+name = "Classic Push Recovery"
+type = "u64"
+value = 2550
+unit = "ms"
+range = [0, 10_000]
+summary = "In Classic combat, a pushed character needs {force.push.classic.rise_ms:s} to get up after the push ends."
+detail = "The script of the power says how long the push itself lasts. It is 0.1 seconds for Force Push, and 0.2 seconds for Force Whirlwind and Force Wave."
+source = "K1's and TSL's executables (the remove routine of `EffectForcePushed`)"
+see = "sim::world::slide::start"
+applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]
+
 [lightning]
 title = "Shock, Force Lightning and Force Storm"
 summary = """

@@ -106,22 +106,19 @@ fn open_virtual(var: &str, game: Game) -> Option<Result<Modded, String>> {
                 kind: LayerKind::Install,
                 path: None,
                 namespace: None,
-                enabled: true,
-            },
+                enabled: true, hidden_files: Vec::new(), },
             ProfileLayer {
                 name: "override".into(),
                 kind: LayerKind::Override,
                 path: None,
                 namespace: None,
-                enabled: true,
-            },
+                enabled: true, hidden_files: Vec::new(), },
             ProfileLayer {
                 name: "workshop".into(),
                 kind: LayerKind::Workshop,
                 path: None,
                 namespace: None,
-                enabled: true,
-            },
+                enabled: true, hidden_files: Vec::new(), },
         ];
         for (idx, (path, namespace)) in entries.into_iter().enumerate() {
             layers.push(ProfileLayer {
@@ -129,16 +126,14 @@ fn open_virtual(var: &str, game: Game) -> Option<Result<Modded, String>> {
                 kind: LayerKind::TslPatch,
                 path: Some(path),
                 namespace,
-                enabled: true,
-            });
+                enabled: true, hidden_files: Vec::new(), });
         }
         let profile = Profile {
             schema_version: Profile::SCHEMA_VERSION,
             name: format!("virtual-probe-{}", game.key()),
             game,
             layers,
-            rules_override: None,
-        };
+            rules_override: None, foundation: Default::default(), manager: Default::default(), };
         let loaded = Arc::new(LoadedProfile::from_profile(profile, None)?);
         let install = kjk_game::installs::open_with_profile(&discovery, game, &loaded, None)?;
         let resolver = install.base()?.clone();

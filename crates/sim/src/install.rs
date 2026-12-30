@@ -54,6 +54,7 @@ use crate::snapshot::{
 };
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 use crate::world::{Digests, Level, SimWorld, in_doorway};
+use sim_core::OutOfLimits;
 
 /// Why an install (or a restore) did not happen. Nothing changed.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,11 +66,15 @@ pub enum InstallError {
     WrongLevel { snapshot: String, level: String },
     /// A snapshot's object the level's module does not have.
     UnknownObject { id: SimId },
+    /// Those who came from another cell are not the ones of the snapshot.
+    OtherVisitors,
     /// The module was left in a state taken with other data than the
     /// level's (another install, another build).
     StashChanged { module: String },
     /// A seat past the last a world holds (`MAX_SEATS`).
     Seat(Seat),
+    /// A number is outside of its limits, such as that of the active cells.
+    Limit(OutOfLimits),
     /// A recording was made with stance sets that the level does not have
     /// exactly (`Recording::check_stances`). `missing` holds the names of the
     /// recording's sets that the level lacks. It is empty when the level only
@@ -100,6 +105,9 @@ impl fmt::Display for InstallError {
             InstallError::UnknownObject { id } => {
                 write!(f, "entity {} is no object of the level's module", id.0)
             }
+            InstallError::OtherVisitors => {
+                f.write_str("the visitors of the cell do not fit the snapshot's objects")
+            }
             InstallError::StashChanged { module } => {
                 write!(f, "{module} was left with other module data than this")
             }
@@ -109,6 +117,7 @@ impl fmt::Display for InstallError {
                 seat.0,
                 crate::world::MAX_SEATS - 1
             ),
+            InstallError::Limit(broken) => broken.fmt(f),
             InstallError::StanceSets { missing } if missing.is_empty() => f.write_str(
                 "this recording needs other Movie Duels stance sets than this machine has",
             ),
@@ -125,6 +134,12 @@ impl fmt::Display for InstallError {
 }
 
 impl std::error::Error for InstallError {}
+
+impl From<OutOfLimits> for InstallError {
+    fn from(broken: OutOfLimits) -> Self {
+        Self::Limit(broken)
+    }
+}
 
 /// A module stamped with other data than this build reads it with (its
 /// `Place::digest`): a save's own, or one it left behind, taken on with
@@ -427,6 +442,22 @@ fn companions(before: &Snapshot, old: Option<&Level>) -> Vec<(EntityState, Strin
         .collect()
 }
 
+/// The party members (`party`: each with its box origin, units) whose boxes
+/// a companion put at `origin` stands inside, as its `Jam::passing` names
+/// them. An arrival with no room round it (the narrow way into Taris's
+/// sewers) puts companions on the player's own place. They walk through
+/// each other until they have parted, else each holds the other where it is.
+fn inside_of(origin: [f32; 3], party: &[(SimId, [f32; 3])]) -> [u32; 2] {
+    let mut inside = party
+        .iter()
+        .filter(|(_, other)| {
+            (0..2).all(|axis| (origin[axis] - other[axis]).abs() < 2.0 * motion::HALF_WIDTH)
+                && (origin[2] - other[2]).abs() < motion::STAND_HEIGHT - motion::SOLE_Z
+        })
+        .map(|(id, _)| id.0 | crate::world::BODY);
+    std::array::from_fn(|_| inside.next().unwrap_or(0))
+}
+
 /// A party member carried into a module: the downed arrive standing at 1
 /// HP (I30 P11; an arrival is out of combat), clear of every timed effect.
 /// One a script hid in the module left is drawn in the new one, because
@@ -457,7 +488,7 @@ fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
 /// `lent` is the companion leading the party, if one does
 /// (`crate::world::lent`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn assemble(
+pub fn assemble(
     before: &Snapshot,
     level: &Level,
     arrival: Option<&str>,
@@ -477,7 +508,7 @@ pub(crate) fn assemble(
     let module = level.module().cloned().ok_or(InstallError::NoModule)?;
     let mut place = level.place().ok_or(InstallError::NoModule)?;
     let mut stash = before.stash.to_vec();
-    let mut next_id = before.next_id;
+    let mut ids = before.ids;
     let mut next_cell = before.next_cell;
     let mut active_all = Vec::new();
     let mut game_all = Vec::new();
@@ -617,7 +648,7 @@ pub(crate) fn assemble(
                 spawned: &mut stashed.spawned,
                 roster: &mut stashed.roster,
                 awaited: &mut stashed.awaited,
-                next_id: &mut next_id,
+                ids: &mut ids,
                 snap: Restamp::of(&stashed.place, &place).is_some(),
             };
             reconcile(held, level, &party)
@@ -639,7 +670,7 @@ pub(crate) fn assemble(
         }
         None => {
             let numbers: Vec<u32> = instances.placements().map(|(index, _)| index).collect();
-            anew(level, &instances, &numbers, &mut next_id, &[])
+            anew(level, &instances, &numbers, &mut ids, &[])
         }
     };
     stash.sort_by(|a, b| a.place.module.cmp(&b.place.module));
@@ -779,6 +810,11 @@ pub(crate) fn assemble(
             alive.then_some((player.origin, crate::world::strikes::humanoid_space(own)))
         }))
         .collect();
+    let mut party_at: Vec<(SimId, [f32; 3])> = avatars
+        .iter()
+        .map(|avatar| avatar.id)
+        .zip(origins.iter().copied())
+        .collect();
     for (companion, template) in &companions {
         let made = crate::snapshot::Spawned {
             kind: ObjectKind::Creature,
@@ -810,6 +846,8 @@ pub(crate) fn assemble(
             });
         stood.push((origin, space));
         let mut player = MotionState::standing(origin, spot.yaw);
+        player.jam.passing = inside_of(origin, &party_at);
+        party_at.push((companion.id, origin));
         // One a guest drives, or the one leading the party, turns from its
         // seat's commands, as a player. Its view is set from the commands it
         // had, so the seat's next commands keep it facing the arrival's way.
@@ -1078,10 +1116,11 @@ pub(crate) fn assemble(
         // As the scripts' party table has it, once the world stands.
         solo: before.solo,
         spawned: instances.made_shared().clone(),
+        visitors: Arc::default(),
         roster,
         shared: before.shared,
         authority: before.authority,
-        next_id,
+        ids,
         next_cell,
         // A switchable `[sim]` mode, its counter, and any pending switch stay
         // across area installation so a switch requested during an area change
@@ -1089,8 +1128,8 @@ pub(crate) fn assemble(
         active_sim_modes: before.active_sim_modes.clone(),
         mode_epoch: before.mode_epoch,
         pending_mode_switch: before.pending_mode_switch,
-        mod_components: active_all,
-        authority_components: active_auth,
+        mod_components: sim_world::SharedSections::from_vec(active_all),
+        authority_components: sim_world::SharedSections::from_vec(active_auth),
         mod_kv: before.mod_kv.clone(),
         authority_kv: before.authority_kv.clone(),
         deferred_mod_events: before.deferred_mod_events.clone(),
@@ -1219,14 +1258,15 @@ fn onto_walkmesh(level: &Level, spot: Spot) -> Spot {
 }
 
 /// Placements `numbers` of `instances` as a module's first install makes
-/// them, as entities from `next_id` on: each where the module puts it
+/// them, as entities numbered by `ids`: each where the module puts it
 /// (`placed`), the creatures settled one after another (`settle`) with the
-/// doors as they and `others` leave them.
+/// doors as they and `others` leave them. When no number is left, the rest of
+/// the placements are not made.
 pub(crate) fn anew(
     level: &Level,
     instances: &Instances,
     numbers: &[u32],
-    next_id: &mut u32,
+    ids: &mut sim_world::NextId,
     others: &[EntityState],
 ) -> Vec<EntityState> {
     let entities: Vec<EntityState> = numbers
@@ -1236,9 +1276,7 @@ pub(crate) fn anew(
             if level.skips_creatures() && object.kind == ObjectKind::Creature {
                 return None;
             }
-            let id = SimId(*next_id);
-            *next_id += 1;
-            Some(placed(id, index, object))
+            Some(placed(ids.take()?, index, object))
         })
         .collect();
     settled(level, instances, entities, others)
@@ -1304,7 +1342,7 @@ pub(crate) fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState 
 /// How far down from a spot the floor is looked for (units), and how far
 /// apart the players stand.
 const FLOOR_BELOW: f32 = 64.0;
-pub(crate) const APART: f32 = 36.0;
+pub const APART: f32 = 36.0;
 /// Rings of candidate spots around the arrival: this many, this far apart
 /// (metres).
 pub(crate) const RINGS: usize = 8;
@@ -1417,7 +1455,7 @@ fn at_spot(spot: &Spot, count: usize) -> Vec<[f32; 3]> {
 /// its rings' reach (metres), whether a ring's place needs a straight
 /// walk on the walkmesh back to the mark, and what must fit there.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Reach {
+pub struct Reach {
     metres: f32,
     walks_back: bool,
     fit: Fit,
@@ -1437,7 +1475,7 @@ enum Fit {
 
 /// A script's jump, a GIT creature's or a script-made one's place, with
 /// the walk back.
-pub(crate) const JUMP: Reach = Reach {
+pub const JUMP: Reach = Reach {
     metres: rules::scripts::jumps::SEARCH_M,
     walks_back: true,
     fit: Fit::Column,
@@ -1453,7 +1491,7 @@ pub(crate) const ARENA: Reach = Reach {
 /// (the elevator into Gadon's room in Taris's hidden Bek base) put a
 /// companion's box half inside the shut door, and the push out of it sent
 /// the companion back into the elevator.
-pub(crate) const PARTY: Reach = Reach {
+pub const PARTY: Reach = Reach {
     metres: rules::scripts::jumps::PARTY_M,
     walks_back: false,
     fit: Fit::WholeBodyOverSteps,
@@ -1624,7 +1662,7 @@ pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
 /// step over the floor, so the drawn ground's bumps do not keep a body from
 /// the open ground it stands on. When no place is
 /// free, there is no jump, and the jumper stays where it is.
-pub(crate) fn jump_place(
+pub fn jump_place(
     level: &Level,
     world: &dyn CollisionWorld,
     to: [f32; 3],
@@ -1870,7 +1908,9 @@ const MAGIC: &[u8; 4] = b"KJKA";
 /// (`Digests::scripts`). 6: per-section component digests (`component_digests`).
 /// 6: Phase 2B: mod component section digests in install announcements for
 /// desync attribution.
-const VERSION: u32 = 6 + crate::pending::INSTALL;
+/// 7: install announcements carry split animation digests and host voice
+/// lengths (`Announcement::anim_parts`, `Announcement::voice_durations`).
+const VERSION: u32 = 7 + crate::pending::INSTALL;
 /// The install version that added `component_digests` (`5 + 1`; verify against
 /// `VERSION` if another install bump merges before this branch).
 const COMPONENT_DIGESTS_SINCE: u32 = 6;
@@ -2087,7 +2127,7 @@ impl fmt::Display for Mismatch {
 /// `Mismatch::Voices` and `Mismatch::Text` identify voice length and
 /// `dialog.tlk` differences.
 #[cfg(feature = "probes")]
-pub(crate) fn same_scripts(
+pub fn same_scripts(
     module: &str,
     host: Option<LibraryDigests>,
     here: Option<LibraryDigests>,

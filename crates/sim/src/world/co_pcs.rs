@@ -54,7 +54,7 @@ use crate::snapshot::{PcDoing, PcEntry, PlayerId, SeatPlayer, SimId, player_name
 /// The roster of the guests' characters, and who sits in which seat
 /// (`Snapshot::multi_pc`, `pc_roster`, `seat_players`).
 #[derive(Resource, Default)]
-pub(crate) struct PcRoster {
+pub struct PcRoster {
     /// Whether the session is a multi-PC one (`Snapshot::multi_pc`).
     pub on: bool,
     pub entries: Vec<PcEntry>,
@@ -590,12 +590,7 @@ pub(super) fn spawn(
         &level,
         super::stances::SEAT,
     );
-    let id = {
-        let mut next = world.resource_mut::<super::NextId>();
-        let id = SimId(next.0);
-        next.0 += 1;
-        id
-    };
+    let id = (world.resource_mut::<super::NextId>().take()).ok_or(PcRefusal::NoSlot)?;
     let pending_tier = {
         let mut scripts = world.resource_mut::<super::scripts::Scripts>();
         let state = &mut scripts.state;

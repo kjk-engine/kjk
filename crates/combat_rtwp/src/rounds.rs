@@ -183,7 +183,7 @@ fn step(
     // given yet is left to the game's own walk.
     if st.front().is_some_and(|slot| slot.kind == kind::MOVE) {
         let slot = st.pop().unwrap_or(Slot::default());
-        if slot.target == NO_ID || slot.point_dm != [0; 3] {
+        if slot.has_point() {
             let run = slot.flags & slot_flags::WALK == 0;
             cmd::walk_to(host, id, slot.point_m(), slot.range_m(), run);
             st.start_nav();

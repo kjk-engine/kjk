@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::Install;
+use crate::profile::Profile;
+use crate::{Install, WorkshopItem};
 
 /// Every file under a root, keyed by its lowercased `/`-separated relative
 /// path. Linux and macOS installs mix `Override/` and `override/`; lookups
@@ -80,8 +82,27 @@ impl DirIndex {
     /// (`Install::workshop_items`), in their load order; Jedi Academy's
     /// mod folder when one is named and found (`Install::ja_mod_folder`).
     pub fn of_install(install: &Install) -> io::Result<DirIndex> {
+        DirIndex::with_items(install, install.workshop_items().items)
+    }
+
+    /// Like [`DirIndex::of_install`], with only the files of the player that
+    /// `profile` loads. Without the profile's Override layer, no file of the
+    /// `override/` folder is in the index. Only the Workshop items that the
+    /// profile has on are in it, in the profile's order
+    /// ([`Install::workshop_items_for`]).
+    pub fn of_install_for(install: &Install, profile: &Profile) -> io::Result<DirIndex> {
+        let mut index = DirIndex::with_items(install, install.workshop_items_for(profile).items)?;
+        if !profile.uses_override() {
+            let kept = |key: &str| !key.starts_with("override/");
+            index.files.retain(|key, _| kept(key));
+            index.collisions.retain(|collision| kept(&collision.key));
+        }
+        Ok(index)
+    }
+
+    fn with_items(install: &Install, items: Vec<WorkshopItem>) -> io::Result<DirIndex> {
         let mut index = DirIndex::build(&install.data_root)?;
-        for item in install.workshop_items().items {
+        for item in items {
             let files = DirIndex::build(&item.folder)?;
             index.workshop.push(WorkshopFolder { id: item.id, files });
         }
@@ -149,6 +170,35 @@ impl DirIndex {
             workshop: Vec::new(),
             ja_mod: self.ja_mod.clone(),
         }
+    }
+
+    /// This index without the files in `hidden`, which are relative paths
+    /// in any case and with either kind of slash. A profile layer's
+    /// `hidden_files` list names the files that staging leaves out.
+    pub fn without_files<'a>(mut self, hidden: impl IntoIterator<Item = &'a str>) -> DirIndex {
+        for relative in hidden {
+            self.files.remove(&normalize(relative));
+        }
+        self
+    }
+
+    /// This index with `files` too, each a relative path and the real file
+    /// that has its bytes. A file the index already has at a path is kept.
+    pub fn with_files<'a>(
+        mut self,
+        files: impl IntoIterator<Item = (&'a str, &'a Path)>,
+    ) -> io::Result<DirIndex> {
+        for (relative, path) in files {
+            if let Entry::Vacant(free) = self.files.entry(normalize(relative)) {
+                let meta = std::fs::metadata(path)?;
+                free.insert(IndexedFile {
+                    path: path.to_path_buf(),
+                    size: meta.len(),
+                    modified: modified_nanos(&meta),
+                });
+            }
+        }
+        Ok(self)
     }
 
     /// The Workshop items, lowest first: of two holding a file, the last

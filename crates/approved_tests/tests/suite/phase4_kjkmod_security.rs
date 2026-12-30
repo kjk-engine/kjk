@@ -359,8 +359,11 @@ fn direct_vfs_mount_zero_disk_writes_and_store_gc_keeps_synced_mods() {
             path: Some(archive_path.clone()),
             namespace: None,
             enabled: true,
+            hidden_files: Vec::new(),
         }],
         rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
     };
     let mount = ProfileMount::stage(profile.clone(), Some(&dir), &install_dir, None)
         .expect("stage KjkMod profile");

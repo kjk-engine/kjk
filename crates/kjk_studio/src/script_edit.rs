@@ -4,9 +4,11 @@
 //! (`kjk try-script`, which runs one in the module installed headless and
 //! prints its trace) on a thread of its own.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
+
+use studio_core::{Project, mod_files};
 
 /// A script's text as the editor holds it, and as it was last read from or
 /// written to the project's folder.
@@ -63,16 +65,11 @@ pub fn name_problem(name: &str) -> Option<String> {
     None
 }
 
-/// The names of the scripts in the project's folder: each `NAME.nss` and
-/// each `NAME.ncs`, lowercase.
-pub fn project_scripts(folder: &Path) -> std::collections::BTreeSet<String> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Default::default();
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
+/// The names of the scripts of `project`: each `NAME.nss` and each `NAME.ncs`
+/// in its `override/`, lowercase.
+pub fn project_scripts(project: &Project) -> std::collections::BTreeSet<String> {
+    (mod_files::list(&project.folder, &project.override_dir()).into_iter())
+        .filter_map(|path| {
             let extension = path.extension()?.to_str()?.to_ascii_lowercase();
             (extension == "nss" || extension == "ncs")
                 .then(|| Some(path.file_stem()?.to_str()?.to_ascii_lowercase()))?
@@ -80,26 +77,12 @@ pub fn project_scripts(folder: &Path) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Writes `draft` to `NAME.nss` in `folder`, beside then over the old
-/// file. The games' code page has a byte for each character. A character
-/// it does not have (a curly quote, a letter of another alphabet) is
-/// written as `?`. The file's path, and how many characters were written
-/// so.
-///
-/// The draft's text becomes the text as written, with each `?` in it. It
-/// kept the characters the file does not hold and counted as saved, so
-/// the viewer showed a text the file did not have until the script was
-/// opened again.
-pub fn write(folder: &Path, name: &str, draft: &mut Draft) -> Result<(PathBuf, usize), String> {
-    if let Some(problem) = studio_core::checks::script_problem(name) {
-        return Err(problem);
-    }
-    let path = folder.join(format!("{name}.nss"));
-    let fresh = path.with_extension("nss.new");
+/// The bytes of a script file with `text`, and how many characters are
+/// written as `?`. The games' code page has a byte for each character, but
+/// not for a curly quote or a letter of another alphabet.
+pub fn bytes_of(text: &str) -> (Vec<u8>, usize) {
     let mut replaced = 0;
-    let bytes: Vec<u8> = draft
-        .text
-        .chars()
+    let bytes = (text.chars())
         .map(|c| {
             u8::try_from(u32::from(c)).unwrap_or_else(|_| {
                 replaced += 1;
@@ -107,14 +90,12 @@ pub fn write(folder: &Path, name: &str, draft: &mut Draft) -> Result<(PathBuf, u
             })
         })
         .collect();
-    std::fs::write(&fresh, &bytes)
-        .and_then(|()| std::fs::rename(&fresh, &path))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    if replaced > 0 {
-        draft.text = bytes.into_iter().map(char::from).collect();
-    }
-    draft.saved = draft.text.clone();
-    Ok((path, replaced))
+    (bytes, replaced)
+}
+
+/// The text of a script file with `bytes`.
+pub fn text_of(bytes: Vec<u8>) -> String {
+    bytes.into_iter().map(char::from).collect()
 }
 
 /// What a try asks for, gathered before its thread starts.

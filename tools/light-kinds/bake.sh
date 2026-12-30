@@ -14,10 +14,11 @@
 # the file, so an approved file can be made darker and stay as it was. The result is bake/<label>
 # in the area's folder, and levels-<label>.txt there holds the levels used.
 # A module with a sun in data/lights/bake.toml is baked with it.
-# Its `even`, `fill`, `every_room`, `backdrop`, `least`, `most`, `floor`,
-# `open_sky`, `sky_rooms`, `sky_horizon`, `sky_mist`, `sky_least`,
-# `sky_least_walls`, `sky_least_undirected`, `sky_mist_gain`, `sky_bounces`,
-# `sky_bounce_gain` and `fields` there become detail-bake's flags.
+# Its `even`, `fill`, `every_room`, `backdrop`, `least`, `most`,
+# `models_most`, `floor`, `open_sky`, `sky_rooms`, `sky_horizon`,
+# `sky_mist`, `sky_least`, `sky_least_walls`, `sky_least_undirected`,
+# `sky_mist_gain`, `sky_bounces`, `sky_bounce_gain` and `fields` there become
+# detail-bake's flags.
 # Every run keeps the bounces' light fields on the graphics card
 # (--gpu-fields), as kjk Studio does. An entry with `fields = "cpu"` smooths
 # them on the main processor instead, in Studio and here.
@@ -28,9 +29,12 @@
 # as the shipped bakes are made. canon/canon.sh bakes every module of a game
 # for the lighting download, with the same flags but --gpu-fields. It reads
 # the settings with its own reader (canon/settings.py).
-[ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,30p' "$0"; exit 2; }
+[ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,31p' "$0"; exit 2; }
 module=$1 game=$2 label=${3:-$(date +%m%d-%H%M)} folder=${4:-bake-$1}
-. "$(dirname "$0")/bake-env.sh" "$folder"
+# Some shells, such as Debian's sh, do not pass a sourced file its arguments,
+# so the folder is this script's own first argument here.
+set -- "$folder"
+. "$(dirname "$0")/bake-env.sh"
 # kjk reads the module's bake settings as kjk Studio reads them, and prints
 # one setting a line: its name, a tab and its value. A flag of detail-bake
 # is one line for each of its arguments.

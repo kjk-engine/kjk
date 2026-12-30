@@ -187,6 +187,7 @@ fn profile_toml_tsl_patch_round_trip() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "pack-a".into(),
@@ -194,6 +195,7 @@ fn profile_toml_tsl_patch_round_trip() {
                 path: Some(PathBuf::from("mods/power_pack_a")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "pack-b".into(),
@@ -201,6 +203,7 @@ fn profile_toml_tsl_patch_round_trip() {
                 path: Some(PathBuf::from("mods/power_pack_b")),
                 namespace: Some("Option B".into()),
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "disabled-pack".into(),
@@ -208,8 +211,11 @@ fn profile_toml_tsl_patch_round_trip() {
                 path: Some(PathBuf::from("mods/nonexistent")),
                 namespace: None,
                 enabled: false,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let toml_text = profile.to_toml();
@@ -324,6 +330,7 @@ File0=m01aa.mod
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "virt-mod".into(),
@@ -331,8 +338,11 @@ File0=m01aa.mod
                 path: Some(PathBuf::from("mods/virtual_power")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let mut mount =
@@ -412,6 +422,11 @@ File0=m01aa.mod
         .expect("read virtual utc");
     let utc = Gff::parse(&utc_bytes).expect("parse utc");
     assert_eq!(utc.root.bytes("Tag"), Some(b"PATCHED_AREA_NPC".as_slice()));
+    // Scripts may create what the module of a mod has, as with a file in the
+    // game's own folder. The list of a game's scripts has those of the mod too.
+    let listed = |names: Vec<String>, name: &str| names.iter().any(|own| own == name);
+    assert!(listed(mod_res.module_names(ResType::UTC), "base_area"));
+    assert!(listed(mod_res.override_names(ResType::NCS), "mod_wave"));
 
     // 4. Materialized overlay changes co-op content_digest and leaves base install untouched.
     let digest = mount
@@ -580,6 +595,7 @@ File0=m01aa.mod
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "mod-a".into(),
@@ -587,6 +603,7 @@ File0=m01aa.mod
                 path: Some(PathBuf::from("mods/mod_a")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "mod-b".into(),
@@ -594,8 +611,11 @@ File0=m01aa.mod
                 path: Some(PathBuf::from("mods/mod_b")),
                 namespace: Some("Alt".into()),
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let loaded =
@@ -781,6 +801,7 @@ FirstName(strref)=StrRef0
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "rim-patch".into(),
@@ -788,8 +809,11 @@ FirstName(strref)=StrRef0
                 path: Some(PathBuf::from("mods/rim_patch")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let mut mount =
@@ -884,6 +908,7 @@ fn overlay_dirs_respects_profile_order_between_tsl_patch_and_mod_folder() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "pre".into(),
@@ -891,6 +916,7 @@ fn overlay_dirs_respects_profile_order_between_tsl_patch_and_mod_folder() {
                 path: Some(PathBuf::from("mods/pre_folder")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "patch-a".into(),
@@ -898,6 +924,7 @@ fn overlay_dirs_respects_profile_order_between_tsl_patch_and_mod_folder() {
                 path: Some(PathBuf::from("mods/patch_a")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "post".into(),
@@ -905,8 +932,11 @@ fn overlay_dirs_respects_profile_order_between_tsl_patch_and_mod_folder() {
                 path: Some(PathBuf::from("mods/post_folder")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let mut mount =
@@ -1010,6 +1040,7 @@ fn broken_tsl_patch_layer_is_isolated_and_reported() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "good-before".into(),
@@ -1017,6 +1048,7 @@ fn broken_tsl_patch_layer_is_isolated_and_reported() {
                 path: Some(PathBuf::from("mods/good_before")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "bad-ns".into(),
@@ -1024,6 +1056,7 @@ fn broken_tsl_patch_layer_is_isolated_and_reported() {
                 path: Some(PathBuf::from("mods/bad_ns")),
                 namespace: Some("DoesNotExist".into()),
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "good-after".into(),
@@ -1031,8 +1064,11 @@ fn broken_tsl_patch_layer_is_isolated_and_reported() {
                 path: Some(PathBuf::from("mods/good_after")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let loaded =
@@ -1125,6 +1161,7 @@ fn profile_layer_order_mod_folder_after_tsl_patch_wins_override_collisions() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "override".into(),
@@ -1132,6 +1169,7 @@ fn profile_layer_order_mod_folder_after_tsl_patch_wins_override_collisions() {
                 path: None,
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "pre-mod".into(),
@@ -1139,6 +1177,7 @@ fn profile_layer_order_mod_folder_after_tsl_patch_wins_override_collisions() {
                 path: Some(PathBuf::from("mods/pre_mod")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "patch-a".into(),
@@ -1146,6 +1185,7 @@ fn profile_layer_order_mod_folder_after_tsl_patch_wins_override_collisions() {
                 path: Some(PathBuf::from("mods/patch_a")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
             ProfileLayer {
                 name: "post-mod-b".into(),
@@ -1153,8 +1193,11 @@ fn profile_layer_order_mod_folder_after_tsl_patch_wins_override_collisions() {
                 path: Some(PathBuf::from("mods/post_mod")),
                 namespace: None,
                 enabled: true,
+                hidden_files: Vec::new(),
             },
         ],
+        foundation: Default::default(),
+        manager: Default::default(),
     };
 
     let loaded =

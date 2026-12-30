@@ -504,26 +504,30 @@ const BOSS_TAGS: &str = include_str!("../../../../data/duel_bosses.txt");
 /// (`data/duel_skilled.txt`).
 const SKILLED_TAGS: &str = include_str!("../../../../data/duel_skilled.txt");
 
-/// Whether `tag` is a line of `list`, in any case. Empty lines and lines
-/// that start with `#` are not tags.
-#[inline]
-fn listed(list: &str, tag: &str) -> bool {
+/// Parses a tag list once: empty lines and lines that start with `#` are skipped.
+fn parse_tags(list: &'static str) -> Box<[&'static str]> {
     list.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .any(|line| line.eq_ignore_ascii_case(tag))
+        .collect()
 }
 
 /// Whether `tag` is one of the Boss tags, in any case.
 #[inline]
 pub fn is_boss_tag(tag: &str) -> bool {
-    listed(BOSS_TAGS, tag)
+    static TAGS: std::sync::OnceLock<Box<[&'static str]>> = std::sync::OnceLock::new();
+    TAGS.get_or_init(|| parse_tags(BOSS_TAGS))
+        .iter()
+        .any(|line| line.eq_ignore_ascii_case(tag))
 }
 
 /// Whether `tag` is one of the tags of elite blade fighters, in any case.
 #[inline]
 pub fn is_skilled_tag(tag: &str) -> bool {
-    listed(SKILLED_TAGS, tag)
+    static TAGS: std::sync::OnceLock<Box<[&'static str]>> = std::sync::OnceLock::new();
+    TAGS.get_or_init(|| parse_tags(SKILLED_TAGS))
+        .iter()
+        .any(|line| line.eq_ignore_ascii_case(tag))
 }
 
 /// Whether a fighter is an elite (`ai.choices.specials`): it holds a melee

@@ -1,0 +1,240 @@
+//! A cell of a universe goes back to how it was before a tick.
+//!
+//! When two cells take the same thing in one tick, the second does the tick
+//! again with the campaign that the first one left (`Universe`). It has to be
+//! exactly the cell that it was. Its [`Snapshot`] has the characters, the
+//! objects and most of the rest. A [`RewindPoint`] keeps what no snapshot has.
+//!
+//! The two together are everything that a cell has. When the origin of a cell
+//! moves, every place in them moves, and the cell goes back to the result
+//! ([`SimWorld::rebase`]).
+
+use std::sync::Arc;
+
+use bevy_ecs::prelude::*;
+use sim_core::{Rebase, RigidXform};
+use sim_world::{Clock, NextId, Undo};
+
+use super::history::History;
+use super::modes::ActiveSimModes;
+use super::scripts::Scripts;
+use super::{Module, SimWorld, party};
+use crate::campaign::CampaignState;
+use crate::campaign_merge;
+use crate::hooks::Hooks;
+use crate::instance::Instances;
+use crate::notice::Notices;
+use crate::script::{CampaignScriptState, State};
+use crate::snapshot::Snapshot;
+
+/// Defines a struct with one field for each of some resources of a world.
+macro_rules! resources {
+    ($(#[$meta:meta])* $name:ident { $($field:ident: $resource:ty,)+ }) => {
+        $(#[$meta])*
+        pub(super) struct $name {
+            $($field: $resource,)+
+        }
+
+        impl $name {
+            fn of(world: &World) -> Self {
+                Self { $($field: world.resource::<$resource>().clone(),)+ }
+            }
+
+            pub(super) fn put_into(self, world: &mut World) {
+                $(world.insert_resource(self.$field);)+
+            }
+        }
+    };
+}
+
+resources! {
+    /// What a snapshot does not have: the lists that one system leaves for
+    /// another, and what the mods have yet to tell the host. A world made from
+    /// a snapshot starts with the defaults. The views that a universe puts into
+    /// a cell before each run of a tick are not among them.
+    #[derive(Default)]
+    Beside {
+        weapon_sets: super::sim_v7::ModWeaponSets,
+        combat_log: super::sim_v7::ModCombatLogBuffer,
+        feedback: super::sim_v7::ModFloatingFeedbackBuffer,
+        exchanges: super::sim_v7::ModCombatExchangeBuffer,
+        classic: sim_world::ClassicStepView,
+        overlay: sim_world::CampaignOverlay,
+        inputs: super::Inputs,
+        seat_inputs: sim_world::SeatInputs,
+        seat_actions: sim_world::SeatActions,
+        bumped: super::Bumped,
+        holster_keys: super::GrenadeHolsterKeys,
+        driven: super::Driven,
+        torsos: sim_world::TorsoSent,
+        hits: super::Hits,
+        heals: sim_world::Heals,
+        blades: sim_world::Blades,
+        casts: sim_world::Casts,
+        opened: super::scripts::Opened,
+        blocked: super::scripts::Blocked,
+        closed: super::scripts::Closed,
+        clicked: super::scripts::Clicked,
+        used: super::scripts::Used,
+        spells_at: super::scripts::SpellsAt,
+        script_casts: super::scripts::Casts,
+        shaped_casts: super::scripts::ShapedCasts,
+        stand_ins: super::scripts::StandIns,
+        let_go: super::scripts::LetGo,
+        ordered: super::scripts::Ordered,
+        spent: super::scripts::Spent,
+        item_talents: super::scripts::ItemTalents,
+        feat_talents: super::scripts::FeatTalents,
+        weapon_swaps: super::scripts::WeaponSwaps,
+        rounds: super::scripts::Rounds,
+        states_ended: super::scripts::StatesEnded,
+        move_meter: super::scripts::MoveMeter,
+        containers: super::containers::Containers,
+        locks: super::locks::Locks,
+        battering: super::objects::Battering,
+        battered: super::objects::Battered,
+        shot_traps: super::traps::Shot,
+        struck: super::minigame::Struck,
+        presses: super::covert::Presses,
+        launched: super::remote::Launched,
+        reviving: super::falls::Reviving,
+        embattled: party::Embattled,
+        asked: party::Asked,
+        refused: party::Refused,
+        leaving: party::Leaving,
+        phantoms: super::drivers::Phantoms,
+        door_shut: super::shut_in::DoorShut,
+    }
+}
+
+impl Rebase for Beside {
+    fn rebase(&mut self, way: RigidXform) {
+        self.overlay.rebase(way);
+        self.hits.rebase(way);
+        self.blades.rebase(way);
+        self.casts.rebase(way);
+        self.script_casts.0.rebase(way);
+        self.shaped_casts.0.rebase(way);
+        self.stand_ins.0.rebase(way);
+        for (_, at) in &mut self.launched.0 {
+            way.move_metres(at);
+        }
+    }
+}
+
+resources! {
+    /// What a world made from a snapshot works out again, or has only in part.
+    Exact {
+        clock: Clock,
+        ids: NextId,
+        modes: ActiveSimModes,
+        party: party::PartyState,
+        held: super::scene::Held,
+        hold: sim_world::ConversationHold,
+        leader: sim_world::PartyLeader,
+        reputation: sim_world::FactionReputation,
+        regard: sim_world::BashableRegard,
+        mines: sim_world::ShootableMines,
+        strikes: sim_world::SceneStrikes,
+    }
+}
+
+/// A cell as it was before a tick ([`crate::CellWorld::rewind_point`]).
+pub struct RewindPoint {
+    snapshot: Arc<Snapshot>,
+    /// The area's objects. The snapshot only has the names of their templates,
+    /// and the cell's level lacks those of a character from another module.
+    instances: Instances,
+    /// Without the campaign's half of the state.
+    scripts: Scripts,
+    exact: Exact,
+    beside: Beside,
+    /// How many notices waited for the host.
+    notices: usize,
+    /// The poses that the tick writes over.
+    poses: Undo,
+}
+
+impl SimWorld {
+    /// This world as it is before `tick`, its next one. `snapshot` was taken of
+    /// it as it is now.
+    pub(crate) fn rewind_point(&mut self, tick: u64, snapshot: Arc<Snapshot>) -> RewindPoint {
+        let world = &mut self.world;
+        let scripts = world.resource_mut::<Scripts>().without_campaign();
+        RewindPoint {
+            snapshot,
+            instances: world.resource::<Module>().instances.clone(),
+            scripts,
+            exact: Exact::of(world),
+            beside: Beside::of(world),
+            notices: world.resource::<Notices>().0.len(),
+            poses: world.resource::<History>().before(tick),
+        }
+    }
+
+    /// Takes the last tick back. The campaign was `had` before that tick, and
+    /// this world needs the one it goes on with next ([`Self::go_on_with`]). The
+    /// scripts' report still tells of the tick, because it is no state. What
+    /// happened as the world loaded stays as well.
+    pub(crate) fn put_back(&mut self, point: RewindPoint, had: &CampaignScriptState) {
+        let mut history = (self.world.remove_resource::<History>()).expect("a world has a history");
+        let mut notices = std::mem::take(&mut self.world.resource_mut::<Notices>().0);
+        let report = std::mem::take(&mut self.world.resource_mut::<Scripts>().report);
+        let arrival = std::mem::take(&mut self.world.resource_mut::<Module>().arrival);
+        let level = self.level().clone();
+        self.restore_with(&point.snapshot, &level, &point.instances);
+        self.world.resource_mut::<Module>().arrival = arrival;
+
+        history.undo(point.poses);
+        // A tick only adds notices.
+        notices.truncate(point.notices);
+        let mut scripts = point.scripts;
+        let (_, cell) = std::mem::take(&mut scripts.state).split_campaign_cell();
+        scripts.state = State::join_campaign_cell(had.clone(), cell);
+        scripts.report = report;
+        point.exact.put_into(&mut self.world);
+        point.beside.put_into(&mut self.world);
+        self.world.insert_resource(history);
+        self.world.insert_resource(Notices(notices));
+        self.world.insert_resource(scripts);
+    }
+
+    /// Puts the campaign into this world, which has done a tick less than the
+    /// campaign has.
+    pub(crate) fn go_on_with(&mut self, campaign: &CampaignState) {
+        let clock = *self.world.resource::<Clock>();
+        campaign_merge::publish(campaign, &mut self.world);
+        self.world.insert_resource(clock);
+    }
+
+    /// Moves every place of this world along `way`, because the origin of its
+    /// cell moved. Those of the `campaign` have moved already. An error says
+    /// which row of a mod component cannot move, and then nothing has changed.
+    pub(crate) fn rebase(
+        &mut self,
+        way: RigidXform,
+        campaign: &CampaignState,
+    ) -> Result<(), String> {
+        let mut snapshot = self.snapshot();
+        let hooks = self.world.resource::<Hooks>();
+        let sections = [
+            &mut snapshot.mod_components,
+            &mut snapshot.authority_components,
+        ];
+        for sections in sections.into_iter().filter(|rows| !rows.is_empty()) {
+            hooks.rebase_rows(sections, way)?;
+        }
+        snapshot.rebase(way);
+        self.world.resource_mut::<History>().rebase(way);
+        let next = self.world.resource::<Clock>().tick + 1;
+        let mut point = self.rewind_point(next, Arc::new(snapshot));
+        point.scripts.state.rebase(way);
+        point.beside.rebase(way);
+        self.put_back(point, &campaign.scripts);
+        self.go_on_with(campaign);
+        for (_, notice) in &mut self.world.resource_mut::<Notices>().0 {
+            notice.rebase(way);
+        }
+        Ok(())
+    }
+}

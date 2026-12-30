@@ -53,7 +53,7 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_spawn::{Batch, SpawnModels};
-use crate::scene::{PrimaryScene, SceneRoot, game_to_bevy};
+use crate::scene::{PrimaryScene, RenderOrigin, SceneRoot, game_to_bevy, to_bevy_world};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
 use crate::viewer;
@@ -720,11 +720,8 @@ fn draw(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
-    (mut facts, dump_due, own): (
-        ResMut<console::DumpFacts>,
-        Res<console::DumpDue>,
-        Option<Res<OwnSeat>>,
-    ),
+    (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
+    (own, origin): (Option<Res<OwnSeat>>, Option<Res<RenderOrigin>>),
 ) {
     let view = &mut *view;
     let State::Drawn(drawn) = &mut view.state else {
@@ -974,7 +971,10 @@ fn draw(
             continue;
         };
         if let Ok(mut transform) = transforms.get_mut(entity) {
-            *transform = Transform::from_matrix(Mat4::from_quat(game_to_bevy()) * hook);
+            *transform = Transform {
+                translation: to_bevy_world(hook.w_axis.truncate(), origin.as_deref()),
+                ..Transform::from_matrix(Mat4::from_quat(game_to_bevy()) * hook)
+            };
         }
         if rules.view_angle > 0.0 {
             perspective.fov = rules.view_angle.to_radians();
@@ -1334,6 +1334,7 @@ fn sounds(
             continue;
         }
         loops.0.push(Hold {
+            who: Some(n as u64),
             falloff: falloff(n),
             ..Hold::at(
                 sound_name(&follower.engine_sound),

@@ -7,6 +7,9 @@
 //! draw of the view model at one moment of a real run, which the console's
 //! `ui capture NAME [FOLDER]` writes.
 
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
 mod capture;
 mod check;
 mod stage;
@@ -34,25 +37,43 @@ pub const CAPTURES: &str = "data/ui/captures";
 /// (`crate::hud_layer`). They are drawn outside the screen stack.
 pub const PLAY: &str = "play";
 
-/// The story files' folder in the checkout this was built from: the
-/// catalogue is a tool of the repository, not of a player's build.
-pub fn folder() -> std::path::PathBuf {
+/// The story files' folder in the checkout (`root`): the catalogue is a
+/// tool of the repository, not of a player's build.
+pub fn folder() -> PathBuf {
     root().join(STORIES)
 }
 
-/// The captures' folder in the checkout this was built from.
-pub fn captures() -> std::path::PathBuf {
+/// The captures' folder in the checkout (`root`).
+pub fn captures() -> PathBuf {
     root().join(CAPTURES)
 }
 
-/// The root of the checkout this was built from.
-pub fn root() -> std::path::PathBuf {
-    let crate_folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    crate_folder
-        .parent()
-        .and_then(std::path::Path::parent)
-        .unwrap_or(crate_folder)
-        .to_path_buf()
+/// The root of the checkout: the first folder with this crate in it above
+/// the program itself, above the package that `cargo run` or `cargo test`
+/// runs, or above the working folder. Without one, as in a player's build,
+/// it is a folder that does not exist.
+///
+/// It is looked up while the program runs. If this crate were built with
+/// the checkout's path in it, two worktrees could not use one compiled copy
+/// of it, or of any crate that depends on it (docs/BUILD.md).
+pub fn root() -> PathBuf {
+    static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
+        [
+            std::env::current_exe().ok(),
+            std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from),
+            std::env::current_dir().ok(),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|start| {
+            start
+                .ancestors()
+                .find(|folder| folder.join("crates/ui/Cargo.toml").is_file())
+                .map(Path::to_path_buf)
+        })
+        .unwrap_or_else(|| PathBuf::from("no-kjk-checkout-found"))
+    });
+    ROOT.clone()
 }
 
 /// A screen size the catalogue draws: its picture's size in the display's

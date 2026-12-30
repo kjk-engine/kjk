@@ -28,6 +28,7 @@ use ui::intent::{GameAction, Intent};
 use ui::skin::Source;
 use ui::vm::{LootRow, LootView};
 
+use crate::net_join::Joined;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::{Ui, UiIntents};
 
@@ -108,7 +109,10 @@ impl Plugin for LootPlugin {
             .add_systems(
                 Update,
                 (
-                    show.before(crate::ui_view::Stepped),
+                    // Before the pages list the items, which a module entered
+                    // may have templates of its own for.
+                    show.before(crate::character::Viewed)
+                        .before(crate::ui_view::Stepped),
                     send.after(crate::ui_view::HudEventsDispatched),
                     park_pointer.after(crate::ui_view::Stepped),
                 ),
@@ -376,7 +380,7 @@ fn send(
 fn show(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
-    swap: Option<Res<SceneSwap>>,
+    (swap, joined): (Option<Res<SceneSwap>>, Option<Res<Joined>>),
     mut ui: ResMut<Ui>,
     (mut pending, mut closing, mut given): (ResMut<Pending>, ResMut<Closing>, ResMut<Given>),
     (mut told, console_log): (
@@ -404,6 +408,9 @@ fn show(
     };
     if let Some(assets) = ui.assets.as_mut() {
         assets.enter_module(&module.name);
+        if let Some(joined) = joined {
+            assets.expect_modules(&joined.cells.next_modules());
+        }
     }
     let bit = sim::party::bit(own.0);
     let snapshot = presented.0.current();

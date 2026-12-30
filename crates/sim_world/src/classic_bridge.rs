@@ -246,8 +246,9 @@ pub struct ClassicSimOps {
     pub find_consumable: FindConsumableFn,
     /// Executes one script-coupled command immediately against `&mut World`.
     pub exec_script_cmd: ExecScriptCmdFn,
-    /// Reads and advances `scripts.state.next_effect` by `count`, returning the first ID.
-    pub alloc_effect_ids: fn(&mut World, u32) -> u32,
+    /// Takes `count` effect ids in a row from `scripts.state.next_effect` and
+    /// returns the first, or `None` when the cell has too few left.
+    pub alloc_effect_ids: fn(&mut World, u32) -> Option<u32>,
     /// Appends floating strref feedback entries into `Progressed::feedback`.
     pub push_feedback: fn(&mut World, Vec<Feedback>),
 }

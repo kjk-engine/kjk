@@ -8,11 +8,11 @@
 //! does at a glance; the listing tells it all.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use bevy_egui::egui;
 use fmt_odyssey::ResType;
 use script_ncs::Catalog;
+use studio_core::Project;
 use vfs::resolver::Resolver;
 
 /// One script, read for the viewer.
@@ -65,25 +65,22 @@ pub fn decompiled(
     ))
 }
 
-/// Reads `name`, the project's folder `project` first (read now, so a
-/// script written or compiled since the editor opened shows), then
-/// through `resolver`, its routines named from `catalog`.
+/// Reads `name`, from `project` first (read now, so a script written or
+/// compiled since the editor opened shows), then through `resolver`, its
+/// routines named from `catalog`.
 pub fn read(
     resolver: &Resolver,
     catalog: Option<&Catalog>,
-    project: &Path,
+    project: &Project,
     name: &str,
 ) -> ScriptView {
-    // A name that is no script's names no file of the folder
-    // (`studio_core::scripts::file`).
-    let own =
-        |extension: &str| std::fs::read(studio_core::scripts::file(project, name, extension)?).ok();
+    let written = project.source_now(name);
     let layer_of = |restype| {
         resolver
             .find(name, restype)
             .map(|found| found.layer.name.clone())
     };
-    let source = match own("nss") {
+    let source = match written {
         Some(bytes) => Some((text(&bytes), PROJECT.to_string())),
         None => resolver.read(name, ResType::NSS).map(|bytes| {
             (
@@ -92,7 +89,7 @@ pub fn read(
             )
         }),
     };
-    let compiled = own("ncs");
+    let compiled = project.compiled_script(name);
     let compiled_from = match compiled {
         Some(_) => Some(PROJECT.to_string()),
         None => layer_of(ResType::NCS),

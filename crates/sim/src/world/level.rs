@@ -15,7 +15,7 @@ use super::*;
 #[derive(Clone)]
 pub struct Level {
     pub(super) collision: Arc<dyn CollisionWorld + Send + Sync>,
-    pub(super) anims: Arc<AnimTable>,
+    pub anims: Arc<AnimTable>,
     /// The module this level is the entry area of.
     pub(super) module: Option<Arc<ModuleData>>,
     /// Its placements' facts, by number: the first instances of its area
@@ -583,6 +583,16 @@ impl Level {
     /// The module this level is the entry area of, if it is one.
     pub fn module(&self) -> Option<&Arc<ModuleData>> {
         self.module.as_ref()
+    }
+
+    /// Whether nothing in this level has a place of its own, as in open space.
+    /// Only then can the origin of its cell move (`Universe::rebase_frame`).
+    pub fn is_open_space(&self) -> bool {
+        self.collision.is_empty()
+            && self.module.is_none()
+            && self.nav.is_none()
+            && self.minigame.is_none()
+            && self.arena.is_none()
     }
 
     /// The level's name and digest.

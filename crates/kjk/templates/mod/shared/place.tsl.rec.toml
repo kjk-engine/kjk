@@ -1,0 +1,37 @@
+# Where a player finds the item. The first record puts one into a container on
+# Peragus, on the level where KOTOR II starts after its prologue.
+# The other records put one into the shops of merchants. Delete the records that
+# you do not want, but leave at least one, so that a player can find the item.
+#
+# An area that a saved game has already visited does not change. Visit a new
+# area or start a new game to find the item.
+
+# Peragus, Administration Level: a container.
+[[records]]
+record = "tsl:mod/101per/utp/g_tresmillow006"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Citadel Station, Entertainment: a shop.
+[[records]]
+record = "tsl:mod/202tel/utm/m_202_001"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Nar Shaddaa, Refugee Landing Pad: a shop.
+[[records]]
+record = "tsl:mod/301nar/utm/kodinstore"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Onderon, Merchant Quarter: a shop.
+[[records]]
+record = "tsl:mod/502ond/utm/store_geg"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }
+
+# Dantooine, Khoonda: a shop.
+[[records]]
+record = "tsl:mod/602dan/utm/store_adum"
+[records.fields]
+ItemList = { add = [{ InventoryRes = "{{BASE}}" }] }

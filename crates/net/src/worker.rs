@@ -2,6 +2,7 @@
 //! first job and then waits for the next one, so a host that checks every
 //! tick does not start a new thread for each.
 
+use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -82,6 +83,9 @@ pub(crate) struct Queued<T> {
     result: Mutex<Receiver<T>>,
     landed: Option<Option<T>>,
     signal: PendingSignal,
+    /// The work, until the worker takes it. A job whose result nobody waits
+    /// for any more is freed here at once, and the worker passes over it.
+    _work: Arc<dyn Any + Send + Sync>,
 }
 
 impl Worker {
@@ -107,16 +111,24 @@ impl Worker {
         let target = state.1;
         let signal = state.2.get_or_insert_with(WaitSignal::new).clone();
         let pending = signal.pending(target);
+        let work = Arc::new(Mutex::new(Some(work)));
+        let wanted = Arc::downgrade(&work);
         let job: Job = Box::new(move || {
             let _notify = NotifyOnDrop { signal, target };
-            let value = work();
-            let _ = done.send(value);
+            let work = wanted.upgrade().and_then(|work| {
+                let mut work = work.lock().unwrap_or_else(PoisonError::into_inner);
+                work.take()
+            });
+            if let Some(work) = work {
+                let _ = done.send(work());
+            }
         });
         state.0.as_ref()?.send(job).ok()?;
         Some(Queued {
             result: Mutex::new(result),
             landed: None,
             signal: pending,
+            _work: work,
         })
     }
 }

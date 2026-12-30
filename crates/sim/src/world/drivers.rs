@@ -72,7 +72,7 @@ pub const KEEP_MS: u64 = rules::party::seats::KEEP_MS;
 /// The seats that never drive a companion, by bit (`SimWorld::set_phantoms`):
 /// a test's guests that only fly droids (`kjk chain --droids chaos`). Not
 /// state: whoever steps the world sets it.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Phantoms(pub u64);
 
 impl super::SimWorld {
@@ -519,12 +519,3 @@ pub(super) fn assign(world: &mut World) {
         "the combat crates' copy of the seat bindings drifted from the roster",
     );
 }
-
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub(in crate::world) mod probes;
-#[cfg(feature = "probes")]
-pub use probes::{droid_take, led_party, probes};

@@ -15,15 +15,9 @@
 //! [`Move`].
 
 use crate::math::DetFloat as _;
-pub(crate) mod anim;
-#[cfg(feature = "probes")]
-pub mod body_probes;
+pub mod anim;
 mod force_jump;
-#[cfg(feature = "probes")]
-pub mod prop_step_probes;
 mod slide;
-#[cfg(feature = "probes")]
-pub mod unbury_probes;
 
 use collision::{CollisionWorld, Contents, Extents, Shape};
 
@@ -37,8 +31,6 @@ pub use anim::{
 };
 use anim::{Animator, Parts, play_flags};
 pub(crate) use anim::{is_knockdown, roll_playing};
-#[cfg(feature = "probes")]
-pub(crate) use sim_world::motion::move_speed;
 pub use sim_world::motion::{Arms, Other, gun_ready, gun_shot, shrugs_off_pain, tumbles};
 
 pub use collision::UNIT;
@@ -259,6 +251,21 @@ pub fn move_body_with_rules(
     step.touches
 }
 
+/// Whether a body is stuck where it stands: its box is all in `collision`'s
+/// solid, and [`move_body`]'s searches find no free spot for it
+/// (`room_nearby`, `free_spot`).
+pub(crate) fn stuck(
+    ps: &MotionState,
+    collision: &dyn CollisionWorld,
+    anims: &AnimTable,
+    rules: &rules::RuleBook,
+) -> bool {
+    let mut ps = *ps;
+    let command = Command::default();
+    let step = Move::new(&mut ps, &command, 1, 0, (collision, anims), None, rules);
+    step.probe_below().all_solid && step.room_nearby().is_none() && step.free_spot().is_none()
+}
+
 /// A step of a body KOTOR's walker moves (`walk::kotor_step`'s `stepped`):
 /// it stands where the walker put it, on the floor, facing the step's way,
 /// with the step's velocity and legs, the rest of `move_body`'s step run as
@@ -313,7 +320,7 @@ pub fn carry_with_rules(
 /// shapes, so it walks out on the floor rather than being lifted onto the
 /// top. Any other body meets the shapes.
 #[cfg(feature = "probes")]
-pub(crate) fn walker_world<'a>(
+pub fn walker_world<'a>(
     world: &'a dyn CollisionWorld,
     routed: bool,
     at: Vec3,
@@ -1187,34 +1194,56 @@ impl Move<'_, '_> {
     /// first, so a body wedged into a ceiling is freed under it. A body
     /// whose middle is shut in, such as inside a ramp's drawn shell, reaches
     /// no spot. It is put at the nearest spot level with it or up to a step
-    /// higher where its box fits, as before reaching counted.
+    /// higher where its box fits, on its own side of the walkmesh's edge
+    /// (`crosses_edge`).
     fn free_spot(&self) -> Option<Vec3> {
         let step_height = self.rules.movement.body.step_height;
         let level_or_up = [0.0, step_height / 2.0, step_height];
-        self.free_spot_by(1, &level_or_up, true)
-            .or_else(|| self.free_spot_by(0, &[-step_height / 2.0, -step_height], true))
-            .or_else(|| self.free_spot_by(1, &level_or_up, false))
+        let dirs: [(f32, f32); 16] = std::array::from_fn(|k| math::sin_cos_deg(k as f32 * 22.5));
+        let mut first_fit = None;
+        if let Some(spot) = self.free_spot_by(1, &level_or_up, &dirs, Some(&mut first_fit)) {
+            return Some(spot);
+        }
+        self.free_spot_by(0, &[-step_height / 2.0, -step_height], &dirs, None)
+            .or(first_fit)
     }
 
     /// `free_spot`'s search from ring `first` out, trying the heights
     /// `rises` over the origin at each spot round a ring. Ring 0 is the
-    /// origin itself, one spot. With `reach`, the body's middle must reach
-    /// the spot (`reaches`).
-    fn free_spot_by(&self, first: usize, rises: &[f32], reach: bool) -> Option<Vec3> {
+    /// origin itself, one spot. Returns the first spot where the box fits and
+    /// the body's middle reaches (`reaches`); when `first_fit` is given, also
+    /// records the earliest fitting spot for the unreachable fallback.
+    fn free_spot_by(
+        &self,
+        first: usize,
+        rises: &[f32],
+        dirs: &[(f32, f32); 16],
+        mut first_fit: Option<&mut Option<Vec3>>,
+    ) -> Option<Vec3> {
         let fine = &self.rules.movement.fine;
         let o = self.ps.origin;
         let rings = (fine.unbury_reach / fine.unbury_step) as usize;
-        (first..=rings).find_map(|ring| {
+        for ring in first..=rings {
             let r = ring as f32 * fine.unbury_step;
             let ways = if ring == 0 { 1 } else { 16 };
-            (0..ways).find_map(|k| {
-                let (sin, cos) = math::sin_cos_deg(k as f32 * 22.5);
-                rises.iter().find_map(|&dz| {
+            for &(sin, cos) in &dirs[..ways] {
+                for &dz in rises {
                     let spot = [o[0] + r * cos, o[1] + r * sin, o[2] + dz];
-                    (self.fits(spot) && (!reach || self.reaches(spot))).then_some(spot)
-                })
-            })
-        })
+                    if self.fits(spot) {
+                        if let Some(slot) = first_fit.as_deref_mut()
+                            && slot.is_none()
+                            && !self.crosses_edge(spot)
+                        {
+                            *slot = Some(spot);
+                        }
+                        if self.reaches(spot) {
+                            return Some(spot);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Whether the body's middle gets from the origin to `spot` in a
@@ -1226,6 +1255,16 @@ impl Move<'_, '_> {
         let solid = Contents(Contents::PLAYER_SOLID.0 & !Contents::BODY.0);
         let hit = self.trace_masked(self.ps.origin, spot, [0.0; 3], [0.0; 3], solid);
         !hit.all_solid && hit.fraction >= 1.0
+    }
+
+    /// Whether a wall of the walkmesh's edge stands between the origin and
+    /// `spot`. That wall is thinner than the search's reach, and beyond it
+    /// is no floor: a body freed past a window of TSL's Citadel Station
+    /// stood outside the station and could not come back in.
+    fn crosses_edge(&self, spot: Vec3) -> bool {
+        let edge = Contents(Contents::WALK_CLIP.0);
+        let hit = self.trace_masked(self.ps.origin, spot, [0.0; 3], [0.0; 3], edge);
+        hit.all_solid || hit.fraction < 1.0
     }
 
     // --- Moving -----------------------------------------------------------
@@ -1437,10 +1476,7 @@ impl Move<'_, '_> {
     /// Notes the height a jump leaves from (never exactly 0.0, which reads
     /// as no jump).
     pub(super) fn set_jump_start(&mut self, z: f32) {
-        self.ps.takeoff_z = z;
-        if self.ps.takeoff_z == 0.0 {
-            self.ps.takeoff_z = z - 0.1;
-        }
+        self.ps.take_off_at(z);
     }
 
     fn jump_legs(&mut self) {

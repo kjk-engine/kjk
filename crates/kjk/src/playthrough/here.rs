@@ -111,6 +111,16 @@ impl<'a> Here<'a> {
             .get_or_init(|| sim::Instances::in_snapshot(self.level, self.snapshot))
     }
 
+    /// The tag of the way out to `module` nearest `at` (metres).
+    pub(super) fn way_to(&self, module: &str, at: [f32; 3]) -> Option<String> {
+        self.objects()
+            .iter()
+            .map(|(_, data)| data)
+            .filter(|data| data.exit().is_some_and(|link| link.module.eq_ignore_ascii_case(module)))
+            .min_by(|a, b| flat(a.position, at).total_cmp(&flat(b.position, at)))
+            .map(|data| data.tag.clone())
+    }
+
     pub(super) fn facts(&self, index: u32) -> Option<Arc<ObjectData>> {
         self.objects().facts(index).cloned()
     }

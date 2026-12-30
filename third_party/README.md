@@ -144,6 +144,11 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      commands, before and after it presents the primary window, and before
      and after it configures the primary window's surface. kjk uses these
      calls to time each frame and to send NVIDIA's latency markers.
+     `prepare_windows` also calls the last two when it configures an outdated
+     surface again. Without them the latency code kept the destroyed
+     swapchain and passed it to the driver, which crashed the game
+     (issue 1373). If the surface is still outdated after that, the next
+     frame asks the surface again what it can do.
 4. `bevy_render/src/renderer/mod.rs`: the raw Vulkan instance is made only
    when the allowed backends include Vulkan, so `WGPU_BACKEND=dx12` still
    picks DX12. When a Vulkan driver loads but offers no usable adapter, the
@@ -294,18 +299,26 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     so a queued pipeline cannot start while the cache waits for another.
     It logs a warning when it stops waiting at the 5 s limit. On macOS a
     new pipeline is created on the render thread. The cache waits there
-    only for pipelines that a shader reload is creating again on a worker
-    thread.
+    only for pipelines of the background lane (12), and for pipelines that a
+    shader reload is creating again on a worker thread.
 
 12. `bevy_render/src/render_resource/pipeline_cache.rs`
     (`PipelineCache::set_background`, `is_background` and `process_queue`):
     two lanes for creating pipelines. A program names the render pipelines
     of the background lane with `set_background`, and every other pipeline
     is urgent. `process_queue` starts every queued urgent pipeline first. A
-    queued background pipeline starts only while fewer than 1 or 2
+    queued background pipeline starts only once no urgent pipeline is
+    queued, being created or waiting for its shader to load, so it takes no
+    processor time from one that a loading screen waits for. An urgent
+    pipeline that the program names with `set_stuck` does not hold back the
+    background ones, because nothing waits for it any more. A background
+    pipeline also starts only while fewer than 1 or 2
     background pipelines are being created: half of the async compute
-    threads, at least 1 and at most 2. On the render thread (macOS, or
-    synchronous creation) 1 background pipeline starts in each frame.
+    threads, at least 1 and at most 2. Background pipelines are created on
+    those threads on macOS too, where upstream creates every pipeline on the
+    render thread. The render thread would otherwise stop for a pipeline that
+    nothing on screen draws with yet. With synchronous creation, 1 background
+    pipeline starts in each frame, on the render thread.
     Upstream hands every queued pipeline to the async compute threads in
     the order of a hash set. kjk warms the pairs a module's creatures may
     need later in the background lane (`crates/game_render/src/lanes.rs`).
@@ -318,7 +331,10 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     is not being created any more. A shader reload (`set_shader`,
     `remove_shader`) queues a pipeline that is being created again.
     Without this, that pipeline kept its place in the set for good, and no
-    background pipeline started again.
+    background pipeline started again. `block_on_render_pipeline` makes a
+    pipeline that is still queued urgent and starts it before it waits.
+    Upstream waits only for a pipeline that is being created, so it would
+    return without one that is waiting for its turn in the background lane.
 
 13. Buffers and textures that the graphics card has no memory for no longer
     end the program (issue 1310). Upstream sent such a refusal to the
@@ -373,6 +389,31 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
       replaces an out-of-memory error of the same frame, so that kjk never
       forgives a program error that came after an out-of-memory error.
 
+14. `bevy_render/src/renderer/render_context.rs` and
+    `bevy_render/src/render_phase/draw_state.rs`: a command encoder with 32
+    draw calls or more (`FINISH_EARLY_DRAWS`) is finished as soon as its
+    system ends. Finishing an encoder is where wgpu checks and translates its
+    commands, and it takes longer than recording them. Upstream finishes
+    every encoder of a frame together, just before the frame is submitted,
+    and the render thread waits for the longest one. A camera's schedule
+    applies its systems' deferred state only at its end, so
+    `RenderContext` hands a large encoder to one of two threads of its own
+    (`finishers`) when it is dropped. The compute task pool would do this
+    too, but the main thread's systems wait for that pool. `TrackedRenderPass`
+    counts the draw calls. The command buffer keeps its place in the order,
+    and smaller encoders are finished as before. A pending buffer that is
+    dropped, as after a panic, waits for its thread first. A panic while
+    finishing is raised again on the render thread.
+    `KJK_FINISH_EARLY=0` turns this off, to test whether these threads cause a
+    lost device.
+
+15. `bevy_render/src/render_resource/pipeline_cache.rs`:
+    `PipelineCache::read_render_pipeline_descriptor` reads the descriptor of
+    a render pipeline, also of one that was queued in the same frame. Upstream's
+    `get_render_pipeline_descriptor` panics for such a pipeline.
+    `game_render`'s `prepass_material` uses it to see whether a prepass
+    pipeline reads the material.
+
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
 persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
@@ -395,6 +436,10 @@ declaration-level invalidation and the source hook have no upstream
 counterpart and are carried as they are. The wait at the cache's drop can
 be removed once upstream Bevy waits for its pipeline tasks at exit. The two
 lanes have no upstream counterpart and are carried as they are.
+Item 14 can be removed once upstream Bevy finishes an encoder when its
+system ends.
+Item 15 can be removed once upstream Bevy reads the descriptor of a queued
+pipeline without a panic.
 
 ## wgpu-core 30.0.1
 
@@ -500,6 +545,11 @@ sections are removed from `Cargo.toml`, because the examples are not copied.
      `Surface::unconfigure_native(&Device)` tears down wgpu's native swapchain
      when kjk's dedicated present queue takes direct ownership of the surface's
      swapchain for Frame Generation.
+2. `src/vulkan/mod.rs`: `get_unexpected_err` logs the name of the Vulkan error,
+   and for the first error the calls that led to it. Upstream drops both and
+   returns `DeviceError::Unexpected`. A lost device becomes
+   `DeviceError::Lost` from every call. Upstream does this only for the calls
+   whose documentation lists the error.
 
 The changes can be removed once upstream `wgpu-hal` lets an application extend
 swapchain creation, queue submits, and presents, or exposes dedicated present

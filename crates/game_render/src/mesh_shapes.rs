@@ -432,6 +432,10 @@ pub fn probes() -> sim::probe::Checks {
             crate::warmup::settle_probe(),
         ),
         (
+            "a pair the loading screen waits for keeps the stand-in the background lane drew it with",
+            crate::warmup::take_probe(),
+        ),
+        (
             "a stand-in waits for its prepass pipeline too, fails with a refused one, and is stuck only after 30 seconds",
             crate::substitute::watch_probe(),
         ),
