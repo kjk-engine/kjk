@@ -166,6 +166,9 @@ impl Ports {
         let mut patches = mods.records;
         patches.push((OWNER.to_string(), own));
         let records = records.with(&patches)?;
+        // What reads an area of KOTOR makes its level with the parts of the program. They are
+        // not known otherwise, and the area then does not load.
+        sim::set_default_stage_plugins(engine.stages());
         let vehicles = (mods.vehicles)
             .or_else(|| engine.registry::<VehicleModels>().cloned())
             .unwrap_or_else(VehicleModels::default);
