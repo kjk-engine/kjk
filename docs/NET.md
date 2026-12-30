@@ -887,6 +887,9 @@ the new one.
   the place of which.
 - The camera can still be in the cell that the character has left. The doorway is then seen
   from its other side.
+- A dump has the fact `doorways`. It lists the doorways of the shown cell with their places, and
+  it says whether the scene behind each of them is there and who is drawn behind which doorway.
+  The log says when a step through a doorway let the views go on.
 - Without a doorway, `bring` changes no snapshot and copies none. The probe group `doorways`
   measures its time.
 

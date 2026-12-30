@@ -50,6 +50,13 @@ const BEFORE: usize = 12;
 /// in seconds.
 const EXPECTED_S: f32 = 0.2;
 
+/// So far behind an opening everything in front of it belongs to the other cell, in metres. The
+/// airlock of a small ship reaches 1.3 m behind the opening.
+const PASSAGE_M: f32 = 2.0;
+
+/// So far beside the opening the passage behind it goes on, in metres.
+const PASSAGE_ASIDE_M: f32 = 0.2;
+
 /// Who is drawn in the shown cell but is in another one, with the doorway behind which each of
 /// them is.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
@@ -415,9 +422,45 @@ pub(crate) fn bring(
     if is_new {
         expected.set_changed();
     }
-    if step.is_some() {
-        swap.step = step;
+    if let Some(step) = step {
+        info!(target: "net", portal = step.portal, "a step through a doorway, the views go on");
+        swap.step = Some(step);
     }
+}
+
+/// The fact `doorways` of a dump: each doorway of the shown cell with its cell, its place and its
+/// size in metres, whether it is open, and whether the scene behind it is there. `people` has the
+/// numbers of those who are drawn behind a doorway, each with the number of the portal.
+fn tell(
+    (due, mut facts): (Res<console::DumpDue>, ResMut<console::DumpFacts>),
+    (seen, shut, people): (Res<SeenDoorways>, Res<ShutDoorways>, Res<People>),
+    scenes: Option<Res<ActiveScenes>>,
+) {
+    if !due.0 {
+        return;
+    }
+    let has_scene = |cell: CellId| {
+        let scenes = scenes.as_deref().into_iter().flat_map(ActiveScenes::iter);
+        { scenes }.any(|(_, entry)| entry.sim_cell == Some(cell) && entry.root.is_some())
+    };
+    let door = |door: &SeenDoorway, is_open: bool| {
+        serde_json::json!({
+            "portal": door.portal,
+            "cell": door.cell.0,
+            "at": door.at.translation.to_array(),
+            "half": door.half.to_array(),
+            "open": is_open,
+            "scene": has_scene(door.cell),
+        })
+    };
+    let open = seen.0.iter().map(|seen| door(seen, true));
+    let shut = shut.0.iter().map(|shut| door(shut, false));
+    let people: Vec<[u32; 2]> = (people.0.iter())
+        .map(|(who, portal)| [who.0, *portal])
+        .collect();
+    let doorways: Vec<_> = open.chain(shut).collect();
+    let fact = serde_json::json!({ "doorways": doorways, "people": people });
+    facts.0.insert("doorways".into(), fact);
 }
 
 /// The models that are right under the scene's root and can be on either side of a doorway.
@@ -439,9 +482,18 @@ fn is_in_cell(level: &Level, scene: Option<(&LoadedScene, &Culling)>, at: Vec3) 
         .unwrap_or(false)
 }
 
-/// The doorway behind which something at `at` (metres) is. It has to be in a room of the cell
-/// behind the doorway. What flies in front of a window is not, and it stays seen through the
-/// window. `is_here` says whether the place is in a room of the shown cell.
+/// Whether `at` (metres) is in the passage right behind `doorway`. A ship's own airlock is there
+/// too, but whoever looks through the opening sees the other cell in its place.
+fn is_in_passage(doorway: &SeenDoorway, at: Vec3) -> bool {
+    let at = doorway.at.inverse().transform_point3(at);
+    let half = doorway.half + PASSAGE_ASIDE_M;
+    (0.0..PASSAGE_M).contains(&at.x) && at.yz().abs().cmple(half).all()
+}
+
+/// The doorway behind which something at `at` (metres) is. It has to be in the passage right behind
+/// the opening or in a room of the cell behind the doorway. What flies in front of a window is not,
+/// and it stays seen through the window. `is_here` says whether the place is in a room of the shown
+/// cell.
 fn portal_at(
     at: Vec3,
     (walls, scenes): (&WallsBehind, Option<&ActiveScenes>),
@@ -461,6 +513,10 @@ fn portal_at(
         .filter(|behind| behind.doorway().is_beyond(at))
         .peekable();
     beyond.peek()?;
+    let mut doorways = walls.iter().map(BehindDoorway::doorway);
+    if let Some(doorway) = doorways.find(|doorway| is_in_passage(doorway, at)) {
+        return Some(doorway.portal);
+    }
     if is_here(at) {
         return None;
     }
@@ -532,9 +588,12 @@ impl Plugin for BehindPlugin {
             .init_resource::<Twins>()
             .add_systems(
                 PostUpdate,
-                mark.after(crate::play_view::Drawn)
-                    .before(bevy::transform::TransformSystems::Propagate)
-                    .run_if(resource_exists::<BodyRoots>),
+                (
+                    mark.after(crate::play_view::Drawn)
+                        .before(bevy::transform::TransformSystems::Propagate)
+                        .run_if(resource_exists::<BodyRoots>),
+                    tell.run_if(resource_exists::<console::DumpFacts>),
+                ),
             );
     }
 }
