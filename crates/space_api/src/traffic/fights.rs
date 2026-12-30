@@ -585,7 +585,11 @@ impl Traffic {
         let mut loot = Vec::new();
         for (id, side, ships) in groups {
             let id = *id;
-            let ends = &ends[*side][ships.clone()];
+            // A saved fight can go on with other records. The group that came to help then has no
+            // ships in it when its record is gone, or when the fight is over before it comes.
+            let Some(ends) = ends[*side].get(ships.clone()) else {
+                continue;
+            };
             self.change(id, |fleet| {
                 for (ship, end) in fleet.ships.iter_mut().zip(ends) {
                     ship.hull = thousandths(end.hull);
