@@ -617,11 +617,7 @@ fn sides_of<'a>(
         ),
     >,
 ) -> Sides {
-    Sides::of_actors(
-        level.module.as_deref().map(|module| &module.repute),
-        &scripts.state.reputation,
-        actors,
-    )
+    Sides::of_actors(level.repute(), &scripts.state.reputation, actors)
 }
 
 #[cfg(feature = "probes")]
@@ -1459,9 +1455,7 @@ impl SimWorld {
         let (a, b) = (side(a)?, side(b)?);
         let level = &world.resource::<Static>().0;
         let scripts = world.resource::<scripts::Scripts>();
-        let standing = level
-            .module()
-            .map(|module| module.repute.with(&scripts.state.reputation));
+        let standing = level.standing(&scripts.state.reputation);
         Some(crate::module::relation(standing, a, b))
     }
 

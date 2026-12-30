@@ -165,8 +165,7 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
         return false;
     };
     let level = &world.resource::<Static>().0;
-    let standing = (level.module())
-        .map(|module| (module.repute).with(&world.resource::<Scripts>().state.reputation));
+    let standing = level.standing(&world.resource::<Scripts>().state.reputation);
     crate::module::relation(standing, creature, person.side) == Relation::Hostile
 }
 

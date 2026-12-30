@@ -151,12 +151,12 @@ pub(crate) fn with_bar_of<R>(
     let shapes = force::Shapes::of(library);
     let cost = |row| {
         level
-            .module()?
+            .script_module()?
             .power_cost(row, &sheet, true, body.position, shapes)
     };
     let barred = |row| {
         level
-            .module()
+            .script_module()
             .is_some_and(|module| module.power_barred(row, sheet.gear.force_items))
     };
     Some(Rules::with(

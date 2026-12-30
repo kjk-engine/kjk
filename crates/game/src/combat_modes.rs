@@ -1647,9 +1647,9 @@ fn cycle_classic_target(
         return;
     }
     let level = swap.as_deref().map(|s| &s.level);
-    let tsl = level.is_some_and(|lvl| lvl.module().is_some_and(|m| m.game == "tsl"));
+    let tsl = level.is_some_and(|lvl| lvl.script_module().is_some_and(|m| m.game == "tsl"));
     let instances = level.map(|lvl| sim::Instances::in_snapshot(lvl, snapshot));
-    let standing = level.and_then(|lvl| lvl.module().map(|m| snapshot.standings(m)));
+    let standing = level.and_then(|lvl| snapshot.standings_in(lvl));
     let full_ff = level.is_some_and(|lvl| lvl.friendly_fire() == sim::combat::FriendlyFire::Full);
     let own_side = sim::module::Side {
         id: me.id.0,

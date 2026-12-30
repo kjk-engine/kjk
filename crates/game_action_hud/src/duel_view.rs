@@ -450,7 +450,7 @@ fn overhead(
     };
     let me = own_me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0));
     let objects = Instances::in_snapshot(&swap.level, snapshot);
-    let standing = swap.level.module().map(|module| snapshot.standings(module));
+    let standing = snapshot.standings_in(&swap.level);
     let hostile = hostility(standing);
     let fight = Fight::of(
         snapshot,
@@ -626,7 +626,7 @@ fn warning(
         Vec::new()
     } else if let Some(swap) = swap.as_deref() {
         let objects = Instances::in_snapshot(&swap.level, snapshot);
-        let standing = swap.level.module().map(|module| snapshot.standings(module));
+        let standing = snapshot.standings_in(&swap.level);
         let hostile = hostility(standing);
         let (bodies_vec, _) = bodies_and_blows(snapshot, &objects);
         let bodies: BTreeMap<u32, Body> = bodies_vec.into_iter().map(|b| (b.id, b)).collect();
