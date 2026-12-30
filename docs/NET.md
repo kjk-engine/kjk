@@ -896,6 +896,9 @@ the new one.
   the place of which.
 - The camera can still be in the cell that the character has left. The doorway is then seen
   from its other side.
+- The scene of a ship has its own lights, with the star as it was when the scene was made. Two docked
+  ships do not look the same way. So `space_view` turns the star for the shown ship after the lights
+  of a new scene are there and before the shader gets them.
 - The client works out the own character ahead of the host (`OwnView::presented`), and the
   snapshots of the host are up to 0.4 seconds older. After a step they still have the character in the old
   cell. The camera, the cut at the opening and the choice of the ship that is not drawn need the place
