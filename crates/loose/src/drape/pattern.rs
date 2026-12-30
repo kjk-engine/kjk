@@ -17,7 +17,7 @@ use super::hinge::Hinge;
 use super::limb::smooth;
 use super::limb::{BENT, PIECES, across};
 use super::orthogonal;
-use super::press::THICKEST;
+use super::press::{HAND, SLEEVE, thickest};
 use super::skin::{Field, Loads, SkinRows, far_squared, measure, on_line};
 use super::solve::free;
 use crate::Frame;
@@ -52,7 +52,11 @@ const FAR: f32 = 0.03;
 
 /// Cloth that rests on the body may lie this deep below the parts of its surface that were
 /// raised for bent arms and legs, in metres.
-const RAISED: f32 = 0.004;
+pub(super) const RAISED: f32 = 0.004;
+
+/// Cloth that rests on the body keeps at least this distance from the rest of its surface, in
+/// metres.
+pub(super) const RESTS: f32 = 0.001;
 
 /// How far a point of a sleeve may slide up along the arm, as a share of its
 /// distance from the held edge. When both hands go up, the sleeve bares a part of
@@ -268,6 +272,8 @@ pub struct Pattern {
     pub(super) stiff: Vec<Option<f32>>,
     /// For each guide, the rules that its garment asks for.
     pub(super) rules: Vec<Rules>,
+    /// For each guide, whether it asks for `Guide::lap`.
+    pub(super) laps: Vec<bool>,
     /// The ways to the neighbours in `Cut::ring` at rest, and the normals.
     pub(super) ring: Vec<Vec3A>,
     pub(super) guide_normal: Vec<Vec3A>,
@@ -291,6 +297,8 @@ pub struct Pattern {
     /// How far the skin of each piece of an arm reaches from the line through its middle at
     /// most, in metres.
     pub(super) arm_thick: [[f32; PIECES]; 2],
+    /// The most that each arm can be thick with its sleeve, without the hand.
+    pub(super) sleeve: [f32; 2],
     /// The skin at the last piece of each arm, and the skin of each foot.
     pub(super) hands: [Vec<u16>; 2],
     pub(super) feet: [Vec<u16>; 2],
@@ -396,7 +404,15 @@ impl Pattern {
             axes: &axes,
             slot: &slot,
         };
-        let skin_up = bent.cover(&cut.skin, dress, (&mut skin, &skin_load));
+        let laps: Vec<bool> = (dress.guides.iter())
+            .map(|guide| guide.lap && guide.hangs == Hangs::Skirt)
+            .collect();
+        let skin_up = bent.cover(
+            &cut.skin,
+            dress,
+            (&mut skin, &skin_load),
+            laps.contains(&true),
+        );
         let mut out = Pattern {
             axes,
             cores: Vec::new(),
@@ -408,6 +424,7 @@ impl Pattern {
             sample_home: Vec::new(),
             skin_piece: Vec::new(),
             arm_thick: [[0.0; PIECES]; 2],
+            sleeve: [HAND; 2],
             hands: Default::default(),
             feet: Default::default(),
             foot_edges: Default::default(),
@@ -439,6 +456,7 @@ impl Pattern {
             struts: Vec::new(),
             stiff: Vec::new(),
             rules: vec![Rules::default(); cut.hangs.len()],
+            laps,
             fours: Vec::new(),
             closed: Vec::new(),
             flats: Vec::new(),
@@ -630,10 +648,15 @@ impl Pattern {
     /// The room between the triangles of the guides and the lines through the
     /// arms and the legs.
     fn cores(&mut self) {
-        /// An arm gets thicker than at rest when it bends, by this factor.
+        /// An arm gets thicker than at rest when it bends, by this factor. A wide sleeve does not
+        /// swell, so an arm gets no thicker than a hand by it.
         const SWELLS: f32 = 1.25;
         /// The thinnest arm that counts, in metres.
         const THIN: f32 = 0.03;
+        /// An arm that is thicker than this below its shoulder has a wide sleeve, in metres. The
+        /// bare arm of a woman has 64 mm, and the sleeves of the robes and armors have 71 mm and
+        /// more.
+        const WIDE: f32 = 0.068;
         let cut = self.cut.clone();
         self.cores = vec![[[0.0; PIECES]; LIMBS - 1]; cut.triangles.len()];
         self.around = vec![[0; LIMBS - 1]; cut.triangles.len()];
@@ -707,9 +730,19 @@ impl Pattern {
                 let end = |k: &usize| usize::from(self.skin_piece[*k]) == last;
                 let hand = (0..self.skin.place.len()).filter(own).filter(end);
                 self.hands[limb - 1] = hand.map(|k| k as u16).collect();
-                for (thick, list) in self.arm_thick[limb - 1].iter_mut().zip(&near) {
+                // The first piece has the shoulder too, so only the others tell whether the
+                // sleeve is wide. A bare arm that counted as thick as its shoulder would press a
+                // skirt that a dive threw onto the shoulder right through it.
+                let mut below = near.iter().take(near.len().saturating_sub(2)).skip(1);
+                if below.any(|list| list.iter().any(|far| *far > WIDE)) {
+                    self.sleeve[limb - 1] = SLEEVE;
+                }
+                let own = self.arm_thick[limb - 1].iter_mut().zip(&near);
+                for (at, (thick, list)) in own.enumerate() {
                     let most = list.iter().copied().fold(0.0, f32::max);
-                    *thick = (most * SWELLS).clamp(THIN, THICKEST);
+                    *thick = (most * SWELLS)
+                        .min(most.max(HAND))
+                        .clamp(THIN, thickest(at, near.len(), self.sleeve[limb - 1]));
                 }
             }
             let thick: Vec<f32> = (near.iter_mut())
@@ -1019,7 +1052,7 @@ impl Pattern {
                     rests |= 1 << limb;
                     // Cloth that starts inside the body comes out. But it may stay below a
                     // surface that was raised for another pose.
-                    room[limb] = full.min(far.max((0.001 - self.skin_up[k]).max(-RAISED)));
+                    room[limb] = full.min(far.max((RESTS - self.skin_up[k]).max(-RAISED)));
                 }
             }
             // An arm presses the cloth on top of this one too.

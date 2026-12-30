@@ -11,6 +11,7 @@ use wide::f32x4;
 use super::Drape;
 use super::cut::{LIMBS, NONE};
 use super::fine::{BESIDE, Placed};
+use super::gown::keeps_out;
 use super::limb::smooth;
 use super::pattern::{MIDDLE, Pattern, line, walk};
 use super::skin::{Field, Found, Patch, dot, on_line};
@@ -21,8 +22,18 @@ use crate::Frame;
 /// tangent of its angle.
 const SLOPE: [f32; 3] = [0.707, 0.707, 1.0];
 
-/// No arm is thicker than this, from its middle to its skin, in metres.
-pub(super) const THICKEST: f32 = 0.065;
+/// No arm is thicker than this with a wide sleeve, from its middle to its skin, in metres. The
+/// elbow of a robe with wide sleeves is 72 to 95 mm thick.
+pub(super) const SLEEVE: f32 = 0.095;
+
+/// No hand and no arm without a wide sleeve is thicker than this, in metres.
+pub(super) const HAND: f32 = 0.065;
+
+/// The most that a piece of an arm can be thick. `at` is its number among all `pieces`, and the
+/// last two are the hand. `sleeve` is the most for the others.
+pub(super) fn thickest(at: usize, pieces: usize, sleeve: f32) -> f32 {
+    if at + 2 < pieces { sleeve } else { HAND }
+}
 
 /// The valley ends this far beside the arm or the weapon, and it gets flatter over the last
 /// part of the way, in metres.
@@ -55,6 +66,8 @@ pub(super) struct Rod {
     limb: usize,
     /// The number of the weapon.
     prop: usize,
+    /// The most that a piece of an arm can be thick.
+    most: f32,
 }
 
 /// The plane that touches the body below a sample.
@@ -100,6 +113,7 @@ impl Rod {
             radius,
             limb,
             prop: 0,
+            most: radius,
         }
     }
 
@@ -234,10 +248,11 @@ impl Drape {
             let line = line(&pattern.axes[limb - 1], |bone, rest| {
                 bones[usize::from(bone)].transform_point3a(rest)
             });
-            let thick = pattern.arm_thick[limb - 1].iter();
-            rods.extend(
-                (line.windows(2).zip(thick)).map(|(w, r)| Rod::new([w[0], w[1]], *r, limb)),
-            );
+            let pieces = line.windows(2).zip(&pattern.arm_thick[limb - 1]);
+            rods.extend(pieces.enumerate().map(|(at, (w, thick))| Rod {
+                most: thickest(at, line.len() - 1, pattern.sleeve[limb - 1]),
+                ..Rod::new([w[0], w[1]], *thick, limb)
+            }));
             // The last piece ends at the tips of the fingers.
             let Some(hand) = rods.last_mut().filter(|_| line.len() > 1) else {
                 continue;
@@ -499,6 +514,9 @@ impl Drape {
         (rods, normals): (&[Rod], &[Vec3A]),
         prime: &mut [Placed],
     ) {
+        /// The cloth is level this far beside the middle of the weapon, in metres. Without this,
+        /// the flat triangles between the drawn points cut a little into the round weapon.
+        const LEVEL: f32 = 0.005;
         if !self.under.contains(&true) {
             return;
         }
@@ -527,7 +545,8 @@ impl Drape {
                         .map(|(&s, &w)| outer(s) * w)
                         .sum::<Vec3A>()
                         .normalize_or(outer(s as u16));
-                    let seat = rod.sees(placed.place, -up);
+                    let mut seat = rod.sees(placed.place, -up);
+                    seat.beside = (seat.beside - LEVEL).max(0.0);
                     let over = seat.over(radius) + LAYER;
                     if over > 0.0 && seat.beside < radius + WIDE {
                         let lift = over * over / (over + 0.5 * LAYER);
@@ -567,6 +586,7 @@ impl Drape {
         let fours: Vec<Rods> = rods.chunks(4).map(Rods::of).collect();
         // The points that a rod may take down, with the plane of the body below each of them.
         let mut low: Vec<(usize, Vec4, f32)> = Vec::new();
+        let laps = self.laps(pattern);
         for (s, &(start, end)) in cut.leads.iter().enumerate() {
             let guide = usize::from(cut.samples[s].guide);
             if start == end || !cut.skirt[guide] {
@@ -670,7 +690,7 @@ impl Drape {
                 // places with another one.
                 let into = |over: f32, layer: f32| over.max(0.0).powi(2) / (over.max(0.0) + layer);
                 // The body holds the cloth up.
-                let most = into(far - rest.room - below_it, FLAT);
+                let most = into(far - keeps_out(rest.room, laps[guide]) - below_it, FLAT);
                 if most <= 0.0 {
                     continue;
                 }
@@ -681,7 +701,7 @@ impl Drape {
                     let mut radius = rod.radius;
                     if rod.limb > 0 {
                         let arm = arms[rod.limb - 1].get_or_insert_with(|| {
-                            let far = size + THICKEST + WIDE;
+                            let far = size + pattern.sleeve[rod.limb - 1] + WIDE;
                             let seed = self.seeds[s][rod.limb];
                             (seed != NONE)
                                 .then(|| walk(&cut.skin.near, &skin.place, seed, middle, 12))
@@ -704,7 +724,7 @@ impl Drape {
                             }
                             far
                         });
-                        radius = (seat.far.sqrt() - far).clamp(0.01, THICKEST);
+                        radius = (seat.far.sqrt() - far).clamp(0.01, rod.most);
                     }
                     let over = seat.over(radius + clear);
                     let tent = self.lies_over(pattern, guide, at, rod);

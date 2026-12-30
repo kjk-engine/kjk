@@ -15,6 +15,7 @@ use glam::{Vec3, Vec3A};
 use super::Drape;
 use super::cut::{Cut, Hangs, LIMBS};
 use super::limb::smooth;
+use super::pattern::{Pattern, RESTS};
 
 /// The hem of a long skirt lies lower than this at rest, in metres above the soles.
 const LONG: f32 = 0.35;
@@ -157,4 +158,26 @@ impl Drape {
             .map(|thigh| smooth((thigh.along.dot(up) - begins) / (ends - begins)))
             .fold(0.0, f32::max)
     }
+
+    /// `lap` for each guide that asks for `Guide::lap`, and 0 for the others.
+    pub(super) fn laps(&self, pattern: &Pattern) -> Vec<f32> {
+        (pattern.laps.iter().enumerate())
+            .map(|(guide, &asks)| {
+                if asks {
+                    self.lap(&pattern.cut, guide)
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+}
+
+/// The room of a drawn point next to the body. At rest the point may lie below a part of the
+/// surface that was raised for another pose, and then `room` is less than `RESTS`. When a thigh
+/// has come up to the trunk, the body fills the raised surface, and the point has to come out of
+/// it. `lap` is how far the thigh has come up.
+#[inline]
+pub(super) fn keeps_out(room: f32, lap: f32) -> f32 {
+    room + lap * (RESTS - room).max(0.0)
 }

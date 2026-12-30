@@ -77,6 +77,8 @@ pub(crate) struct GuideHead {
     hilt: bool,
     #[serde(default)]
     spread: bool,
+    #[serde(default)]
+    lap: bool,
     meshes: Vec<FollowHead>,
 }
 
@@ -125,6 +127,9 @@ pub struct Guide {
     /// The distance between two test points of the cloth, in metres. `None` stands for the
     /// usual one.
     pub test_gap: Option<f32>,
+    /// Whether the skirt comes out of the belly and the hips in a deep bend, see
+    /// `loose::drape::Guide::lap`.
+    pub lap: bool,
     /// The rules of the solver that the garment asks for, see `loose::drape::Rules`.
     pub arm: bool,
     pub crease: bool,
@@ -268,6 +273,7 @@ impl Guide {
             thickness: head.thickness,
             fold: head.fold,
             test_gap: head.test_gap,
+            lap: head.lap,
             arm: head.arm,
             crease: head.crease,
             hilt: head.hilt,

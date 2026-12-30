@@ -57,6 +57,10 @@ pub struct Guide {
     pub thickness: f32,
     /// The distance between two samples, in metres. `None` stands for the usual one.
     pub test_gap: Option<f32>,
+    /// The drawn cloth of a skirt comes out of the belly and the hips when the thighs come up to
+    /// the chest, as in a flip. The surface of the body is raised there for it, which takes more
+    /// time for a skirt that lies close to the body.
+    pub lap: bool,
 }
 
 /// A fine mesh that follows the guides.

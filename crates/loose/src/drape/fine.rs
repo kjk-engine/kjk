@@ -12,8 +12,9 @@ use glam::{Affine3A, Mat3A, Quat, Vec3, Vec3A, Vec4};
 use wide::f32x4;
 
 use super::cut::{Hangs, LIMBS, NONE};
+use super::gown::keeps_out;
 use super::limb::smooth;
-use super::pattern::{Carried, Pattern, Rest, SOFT, walk};
+use super::pattern::{Carried, Pattern, RAISED, RESTS, Rest, SOFT, walk};
 use super::relax::{LAST, LONGEST, UNDER, strain};
 use super::skin::{
     Field, Found, Patch, Seen, Wide, at_least, bend, dot, measure, out, spread, unit, widen,
@@ -936,6 +937,7 @@ impl Drape {
         shown.open.clear();
         shown.tight.clear();
         shown.lift.fill(Vec3A::ZERO);
+        let laps = self.laps(pattern);
         for (s, &(start, end)) in cut.leads.iter().enumerate() {
             let middle = shown.prime[cut.samples[s].prime as usize].place;
             let flock = &shown.prime[start as usize..end as usize];
@@ -1033,7 +1035,7 @@ impl Drape {
                             side.patch.measure(placed.place)
                         };
                         let belt = pattern.belt(skin, guide, side.point, placed.place);
-                        let deep = rest.room + SOFT - far - belt;
+                        let deep = keeps_out(rest.room, laps[guide]) + SOFT - far - belt;
                         if aside > BESIDE * side.reach || deep > side.depths[1] {
                             continue;
                         }
@@ -1083,7 +1085,7 @@ impl Drape {
                 let plane = Plane::of(
                     middle,
                     normal,
-                    height - pattern.belt(skin, guide, k, middle),
+                    height - pattern.belt(skin, guide, k, middle) - (RESTS + RAISED) * laps[guide],
                 );
                 let low = (flock.chunks(4).zip(rests.chunks(4)).enumerate()).flat_map(
                     |(row, (flock, rests))| plane.low(flock, rests).map(move |k| 4 * row + k),
@@ -1106,7 +1108,7 @@ impl Drape {
                     };
                     let belt = pattern.belt(skin, guide, k, placed.place);
                     let sag = if limb > 0 { rest.sag } else { 0.0 };
-                    let deep = rest.room + sag + SOFT - far - belt - gives;
+                    let deep = keeps_out(rest.room, laps[guide]) + sag + SOFT - far - belt - gives;
                     if deep <= 0.0 || deep > depths[1] {
                         continue;
                     }
