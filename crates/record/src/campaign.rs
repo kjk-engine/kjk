@@ -108,9 +108,8 @@ impl Eq for EncounterSection {}
 /// What a project decides about its sessions (`[session]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct SessionSection {
-    /// `[session.belongs_to].credits = "character"`. The character of each player has credits
-    /// of its own. Otherwise all players share the credits of the party.
-    pub own_credits: bool,
+    /// Whose credits a character of the players spends (`[session.belongs_to].credits`).
+    pub credits: ReputationOwner,
     /// How many seconds a trade of a mod waits for the project's own approver
     /// (`trade_approval_s`). Without it the simulation decides at once.
     pub trade_approval_s: Option<u32>,
@@ -146,7 +145,7 @@ pub struct SessionSection {
 impl Default for SessionSection {
     fn default() -> Self {
         Self {
-            own_credits: false,
+            credits: ReputationOwner::Group,
             trade_approval_s: None,
             clock: ClockRule::Free,
             reputation: ReputationOwner::Group,
@@ -759,18 +758,18 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
     };
     const OWNERS: &str = "session.belongs_to";
     let owners = table(owners, OWNERS)?;
-    // What the engine can give only to one kind of owner has only that word.
+    // Quests can belong only to one kind of owner, so they have only that word.
+    const ANYBODY: &[&str] = &["group", "character", "world"];
     let kinds: [(&str, &[&str]); 5] = [
-        ("credits", &["group", "character"]),
-        ("items", &["group", "character"]),
-        ("experience", &["group", "character"]),
-        ("reputation", &["group", "character", "world"]),
+        ("credits", ANYBODY),
+        ("items", ANYBODY),
+        ("experience", ANYBODY),
+        ("reputation", ANYBODY),
         ("quests", &["world"]),
     ];
     known(owners, OWNERS, &kinds.map(|(key, _)| key))?;
     for (key, words) in kinds {
         let owner = word(owners, OWNERS, key, words)?;
-        section.own_credits |= key == "credits" && owner == Some("character");
         let owner = match owner {
             Some("character") => ReputationOwner::Character,
             Some("world") => ReputationOwner::World,
@@ -778,6 +777,7 @@ fn session_section(item: &Item) -> Result<SessionSection, String> {
         };
         match key {
             "reputation" => section.reputation = owner,
+            "credits" => section.credits = owner,
             "items" => section.items = owner,
             "experience" => section.experience = owner,
             _ => {}

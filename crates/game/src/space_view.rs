@@ -40,6 +40,7 @@ use crate::ship_inside;
 use crate::sim_host::{OwnView, SceneSwap};
 use crate::space_bodies::{self, Bodies, FarCrafts, SkyBehind, SkyBodies, SpaceSky};
 use crate::space_sky::{self, Sky};
+use crate::teardown::SessionResources;
 use crate::viewer::LoadedScene;
 
 /// Half the size of the sky's box, in metres. Everything in a cell is nearer.
@@ -279,34 +280,21 @@ pub struct SpaceViewPlugin;
 
 impl Plugin for SpaceViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Skies>()
-            .init_resource::<SkyBodies>()
-            .init_resource::<SpaceSky>()
-            .init_resource::<FarCrafts>()
+        app.init_session_resource::<Skies>()
+            .init_session_resource::<SkyBodies>()
+            .init_session_resource::<SpaceSky>()
+            .init_session_resource::<FarCrafts>()
             .add_systems(
                 Update,
-                (
-                    // A scene that is shown from this frame on brings its own lights. They have
-                    // the star as it was when the scene was made.
-                    renew
-                        .after(crate::charts::follow)
-                        .after(crate::scene::SceneSpawn)
-                        .before(crate::scene::LightsPicked)
-                        .run_if(resource_exists::<SceneSwap>)
-                        .run_if(resource_exists::<ActiveScenes>),
-                    clear.run_if(not(resource_exists::<SceneSwap>)),
-                ),
+                // A scene that is shown from this frame on brings its own lights. They have the
+                // star as it was when the scene was made.
+                renew
+                    .after(crate::charts::follow)
+                    .after(crate::scene::SceneSpawn)
+                    .before(crate::scene::LightsPicked)
+                    .run_if(resource_exists::<SceneSwap>)
+                    .run_if(resource_exists::<ActiveScenes>),
             );
-    }
-}
-
-/// Nothing is in the sky after the player left the game.
-fn clear(mut sky: ResMut<SpaceSky>, mut far: ResMut<FarCrafts>) {
-    if sky.is_space || !sky.behind.is_empty() {
-        *sky = SpaceSky::default();
-    }
-    if !far.0.is_empty() {
-        far.0.clear();
     }
 }
 

@@ -2081,10 +2081,13 @@ fn target(
     } else {
         turned
     };
+    // With KOTOR's controls the use key gets the character into the vehicle that the screen offers,
+    // and leaves the target alone.
+    let boards = kotor_controls && vehicle.as_deref().is_some_and(|vehicle| vehicle.offers);
     let pressed = std::mem::take(&mut acted.0)
         || actions
             .as_ref()
-            .is_some_and(|actions| actions.pressed(crate::settings::Action::Use));
+            .is_some_and(|actions| !boards && actions.pressed(crate::settings::Action::Use));
     if std::mem::take(&mut autopilot.cancelled) {
         targeted.stop();
     }

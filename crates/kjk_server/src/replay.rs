@@ -23,7 +23,7 @@ fn read(file: &Path) -> Result<UniverseRecording, String> {
 /// error when the universe is not the same after each of them.
 pub fn whole(world: &dyn World, nth: u16, file: &Path) -> Result<usize, String> {
     let recording = read(file)?;
-    let levels = SavedLevels::new(world, nth);
+    let levels = SavedLevels::of_recording(world, nth, &recording);
     levels.end(recording.replay(|cell| levels.of(cell, "")))?;
     Ok(recording.ticks.len())
 }
@@ -38,7 +38,7 @@ pub fn audit(
     each: &mut dyn FnMut(LogEntry),
 ) -> Result<usize, String> {
     let recording = read(file)?;
-    let levels = SavedLevels::new(world, nth);
+    let levels = SavedLevels::of_recording(world, nth, &recording);
     levels.end(recording.log_events(|cell| levels.of(cell, ""), filter, each))?;
     Ok(recording.ticks.len())
 }
@@ -75,8 +75,9 @@ pub fn cell(
     cell: CellId,
     into: &Path,
 ) -> Result<Cut, String> {
-    let levels = SavedLevels::new(world, nth);
-    let alone = levels.end(read(file)?.alone(cell, |cell| levels.of(cell, "")))?;
+    let recording = read(file)?;
+    let levels = SavedLevels::of_recording(world, nth, &recording);
+    let alone = levels.end(recording.alone(cell, |cell| levels.of(cell, "")))?;
     let failed = |why: std::io::Error| format!("{}: {why}", into.display());
     std::fs::create_dir_all(into).map_err(failed)?;
     let mut files = Vec::new();

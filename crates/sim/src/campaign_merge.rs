@@ -62,6 +62,9 @@ use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
 use crate::world::{CheatState, Level, Module, NextCell, Personas, Progressed};
 
+/// The components and the chemicals of each holder that is not the party.
+type Hoards = BTreeMap<u32, (i32, i32)>;
+
 /// An amount that never goes below nothing.
 const AMOUNT: RangeInclusive<i64> = 0..=i32::MAX as i64;
 const INFLUENCE: RangeInclusive<i64> = 0..=MAX_INFLUENCE as i64;
@@ -584,7 +587,7 @@ impl Fold {
 
     fn mods(&mut self, base: &ModCampaign, cell: &ModCampaign, out: &mut ModCampaign) {
         fold_fields! { self, ModCampaign, base, cell, out;
-            value: own;
+            value: own, apart;
             map: players, trades, made, waits, screens;
             money: money;
             // Two cells that skip time in the same tick skip it together. The
@@ -622,6 +625,30 @@ impl Fold {
         self.sums(base, cell, out, &(0..=MOST_MONEY));
     }
 
+    /// The components and the chemicals of the creatures and of the groups of players.
+    fn hoards(&mut self, base: &Hoards, cell: &Hoards, out: &mut Hoards) {
+        let both = |was: &(i32, i32), now: &(i32, i32), out: &(i32, i32)| {
+            (
+                moved(was.0, now.0, out.0, &AMOUNT),
+                moved(was.1, now.1, out.1, &AMOUNT),
+            )
+        };
+        if !self.differs(base, cell) {
+            return;
+        }
+        for holder in base.keys().filter(|holder| !cell.contains_key(holder)) {
+            out.remove(holder);
+        }
+        for (holder, now) in cell.iter().filter(|(who, now)| base.get(who) != Some(now)) {
+            // Two cells can begin the stock of the same group.
+            let was = base.get(holder).copied().unwrap_or((0, 0));
+            let had = out.get(holder).copied();
+            if had.is_some() || !base.contains_key(holder) {
+                out.insert(*holder, both(&was, now, &had.unwrap_or((0, 0))));
+            }
+        }
+    }
+
     /// The tables of mods and what their systems are in the middle of.
     fn mod_data(&mut self, base: &ModData, cell: &ModData, out: &mut ModData) {
         if self.differs(&base.tables, &cell.tables) {
@@ -643,12 +670,13 @@ impl Fold {
         fold_fields! { self, CampaignScriptState, base, cell, out;
             value: hints, pazaak_won, keep_stealth, summary_owed, return_button, button_mash,
                 subscreen, credits_started, seed_seen_datapads, load_from_save;
-            map: left, careers, unspent, known, stealth_xp, hoards, transit, cost_multipliers;
+            map: left, careers, unspent, known, stealth_xp, transit, cost_multipliers;
             set: unescapable, spawned, seen_templates;
             list: levelling, movies;
             sum: gold, components, chemicals, movie_runs;
             highest: no_clicks_until;
             xp: xp;
+            hoards: hoards;
             journal: journal;
             items: items;
             party: party;
@@ -1014,8 +1042,19 @@ impl Taken {
             let (was, is, left) = (of(was, purse), of(is, purse), of(left, purse));
             is < was && overdrawn((left < was, left + is - was))
         };
+        // The components and the chemicals of a group of players.
+        let [was_hoards, is_hoards, left_hoards] = [&base.hoards, &cell.hoards, &now.hoards];
+        let overdrawn_hoard = |holder| {
+            let of = |hoards: &Hoards| hoards.get(holder).copied().unwrap_or((0, 0));
+            let [was, is, left] = [of(was_hoards), of(is_hoards), of(left_hoards)];
+            [(was.0, is.0, left.0), (was.1, is.1, left.1)]
+                .map(|(was, is, left)| [was, is, left].map(i64::from))
+                .into_iter()
+                .any(|[was, is, left]| is < was && overdrawn((left < was, left + is - was)))
+        };
         amounts.into_iter().any(overdrawn)
             || (was != is && was.keys().any(overdrawn_purse))
+            || (was_hoards != is_hoards && was_hoards.keys().any(overdrawn_hoard))
             || changes.rows.iter().any(|row| self.rows.contains(row))
             || changes.items.iter().any(taken_twice)
             || !changes.globals.is_disjoint(&self.globals)
@@ -1172,7 +1211,12 @@ pub(crate) fn publish(campaign: &CampaignState, world: &mut World) {
             let held = scripts.party_items();
             (&held - told, told - &held)
         });
+        let owners = |mods: &ModCampaign| (mods.own, mods.apart);
+        let same_owners = owners(&here.mods) == owners(&now.mods)
+            && here.mods.players == now.mods.players
+            && here.mods.factions.groups == now.mods.factions.groups;
         let same_goods = same_items
+            && same_owners
             && here.gold == now.gold
             && here.mods.money == now.mods.money
             && here.cost_multipliers == now.cost_multipliers;

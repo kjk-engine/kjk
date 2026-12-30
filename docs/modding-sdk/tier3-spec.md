@@ -603,7 +603,8 @@ in six of these decisions. All of these functions run only on the host, and they
 
 The section `[space]` itself has one key, and it needs no function and no interface. With
 `flight = true` ships can fly from planet to planet in a campaign with this mod
-(`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+(`docs/STAR-SYSTEMS.md`, "Flights in a campaign"). The samples `samples/mods/free-flight-k1` and
+`samples/mods/free-flight-tsl` have only this key.
 
 Several mods can want the same decision. Each section except the last one therefore has the key
 `way`, which says how the mod takes part.

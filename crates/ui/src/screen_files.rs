@@ -11,6 +11,8 @@ pub const FOLDER: &str = "ui/screens/";
 /// What stands before the name of such a screen where a screen names its layout
 /// (`Screen::layout`), such as `modscreen:my-mod:market`.
 pub const PREFIX: &str = "modscreen:";
+/// The label that shows the title of the screen.
+pub const TITLE: &str = "LBL_TITLE";
 
 /// The most bytes of the name of a screen, without its mod.
 const MOST_NAME_BYTES: usize = 48;
@@ -46,6 +48,8 @@ pub enum Pause {
 pub struct ScreenFile {
     /// The mod and the name, such as `my-mod:market`.
     pub id: String,
+    /// What the label [`TITLE`] shows. It is `None` when the file gives that label words of its
+    /// own.
     pub title: Option<String>,
     pub cursor: Cursor,
     pub pause: Pause,
@@ -118,6 +122,18 @@ fn text(table: &Table, key: &str) -> Result<Option<String>, String> {
         .transpose()
 }
 
+/// Whether the file gives the label [`TITLE`] words of its own. A label that is made from a
+/// `part` begins with the words of that part. They do not count, because the file did not choose
+/// them.
+fn has_own_title(layout: &File) -> bool {
+    let (File::Override { controls, .. } | File::Standalone { controls, .. }) = layout;
+    controls.iter().any(|spec| {
+        let own = &spec.own;
+        let is_bound = own.bind_text.is_some() || own.bind_strref.is_some();
+        spec.tag == TITLE && (spec.words.is_some() || is_bound)
+    })
+}
+
 /// Reads the screen `name` of the mod `owner` from the text of its file. `label` names the file
 /// in messages.
 pub fn parse(
@@ -166,7 +182,7 @@ pub fn parse(
     }
     let layout = layout_files::read_document(label, &document, tokens)?;
     Ok(ScreenFile {
-        title: text(&table, "title").map_err(fail)?,
+        title: (text(&table, "title").map_err(fail)?).filter(|_| !has_own_title(&layout)),
         cursor: word(&table, "cursor", &cursors).map_err(fail)?,
         pause: word(&table, "pause_policy", &pauses).map_err(fail)?,
         close_on_esc,

@@ -65,10 +65,12 @@ itself on foot, frees the mouse pointer and has a camera of its own. While the c
 sits in a vehicle, all of these belong to the vehicle, and the screen of the classic mode is
 hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
 mode picks the next target with E. When the screen offers to enter a vehicle or to repair
-one, E does that instead.
+one, E does that instead. This is also so while the mode has somebody else selected.
+
 On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
 key Z does this ("Pause" in the options), also after the game has paused by itself because an
-enemy came into sight.
+enemy came into sight. The space bar ends such a pause in a vehicle too. It does not start a
+pause there, because it is the key for a jump or for moving up.
 
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
@@ -79,9 +81,9 @@ again, how the power is shared, and which parts do not work.
 
 ### The vehicle screen
 
-The key N opens this screen in every seat of a vehicle. The screen closes when the character
-leaves the seat. In a game that one person plays alone, the world stands still while the screen is
-open. The screen has three pages.
+The key N opens this screen in every seat of a vehicle, and it closes the screen again. The screen
+also closes when the character leaves the seat. In a game that one person plays alone, the world
+stands still while the screen is open. The screen has three pages.
 The pilot's display names the key while the ship is at a dock port, and while the player leads
 a squad.
 
@@ -99,8 +101,11 @@ beside the seat. These rules apply.
 
 **Squad** lists the ships of the player's squad. The player can order one ship, or the whole squad,
 to attack, to choose its own enemies, to follow, or to stay where it is. An order for one ship
-stays until the ship or the whole squad gets another order. Only the pilot of the ship that leads
-the squad can give these orders.
+stays until the ship or the whole squad gets another order. Only a player who commands the ship
+that leads the squad can give these orders. A gunner of that ship cannot give them.
+
+A player commands a vehicle from a seat with the channel `flight` or `helm`. This is the seat of the
+pilot, and in a large ship also the seat of the captain.
 
 **Parts** lists the places for parts of the vehicle. While the vehicle is at a workshop, the player
 can buy another part for a place, or sell the part that is there. A ship is at a workshop while it is
@@ -109,7 +114,8 @@ while it stands beside one. The console command `vehicle workshop` puts a worksh
 reaches the vehicles that are up to 7 m away from its middle. The workshop takes the old part for a
 share of its price, and for less when the part is damaged. The rule `vehicles.workshop.trade_in` sets
 this share. A part that does not fit is shown with the reason. A place that must have
-a part cannot be emptied. Every player in the vehicle can change its parts. For a crafted part the page
+a part cannot be emptied. Only a player who commands the vehicle can change its parts. A passenger or
+a gunner sees the parts and cannot buy or sell one. For a crafted part the page
 says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
 page says which numbers such a part can change and how far each change can go.
 
@@ -351,6 +357,27 @@ Every vehicle needs `name` and `mass_kg`. All other fields can be missing.
 | `breaks_up_empty` | With `true` the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. The default is `false`. |
 | `spared` | With `true` AI pilots and AI gunners leave the vehicle alone. The default is `false`. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. The name of a script has 1 to 16 letters, digits and underscores, without the ending `.ncs`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
+
+### The most that a record can have
+
+A record with more than this is refused, and the message names the field. The limits keep a mod from using
+up the memory of a server. No record of kjk comes close to them.
+
+| Field | The most |
+|---|---|
+| `hull` | 256 boxes |
+| `collision` | 64 files |
+| `seats` | 64 seats, each with 32 `exits` |
+| `hardpoints` | 128 hardpoints |
+| Places on parts | 4,096 for one vehicle. Every place of every part counts for each hardpoint that takes the part. All vehicles together can have 262,144. |
+| `inside` | 2,048 boxes, 128 rooms, 512 doorways and windows together, and 8,192 shapes of the furniture. Each doorway and each window cuts the walls around it into more boxes. The insides of all ships together can have 1,048,576 boxes and shapes. |
+| `inside.area` | 64 areas |
+| `solids` and `shapes` of a piece of furniture | 256 each |
+| `points` of a path | The curve can have 65,536 places, which are about 1 m apart. The curves of all paths together can have 1,048,576. |
+| `groups` of a fight | 32 ships in one group and 512 ships in all groups |
+
+The size of a box, which is `half`, has to be more than 0 for a hull and for a hardpoint. `radius_m`,
+`length_m` and `width_m` of a shot and `row_m` of a formation cannot be less than 0.
 
 ### The outside of a ship without a model
 
@@ -852,6 +879,8 @@ place that an arm or a leg cannot reach is as far away as it goes.
   the ground. A ship can only be turned with a joystick or by an order.
 - A vehicle without a path has the camera `rail` at a fixed place behind it.
 - A mod can move the camera further (`docs/modding-sdk/tier3-spec.md`).
+- The camera of a character on foot stops in front of the hull of a ship that stands still, as it
+  does at a wall. This is so in the classic combat mode.
 
 The console command `seat` shows the cameras without a change to the record. `seat pilot` gets the
 player's character into the seat with the name `pilot`, and `seat 2` into the second one.
@@ -1929,8 +1958,8 @@ is out of action, the next ship leads.
 
 Every ship of a squad knows the enemies that the sensors of the others have found.
 
-A player who leads a squad can order all of its ships at once with keys. The vehicle screen can
-also give an order to one ship of the squad.
+A player who commands the ship that leads a squad can order all of its ships at once with keys. The
+vehicle screen can also give an order to one ship of the squad.
 
 ### Ship fights in the place of the turret fights
 
@@ -2580,7 +2609,7 @@ vehicle, because the main screen is hidden there.
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ships that are taken`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `duels between ships`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ships that are taken`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `duels between ships`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `limits of records`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on

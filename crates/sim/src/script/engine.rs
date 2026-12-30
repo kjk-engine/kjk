@@ -978,10 +978,13 @@ pub(super) fn seconds_ms(seconds: f32) -> u32 {
 }
 
 /// Who holds `item` (`GetItemPossessor`): the first PC for the party's
-/// own, none for one on the floor or unknown.
+/// own, the first player of a group for the group's, none for one on the
+/// floor or unknown.
 fn possessor(state: &State, view: &View, item: ObjectId) -> ObjectId {
     match state.items.get(&item.0) {
-        Some(held) if held.holder == inventory::PARTY => view.first_main_character(&state.party),
+        Some(held) if state.is_shared_pack(held.holder) => state
+            .user_of_pack(held.holder, |own| view.thing(ObjectId(own)).is_some())
+            .map_or_else(|| view.first_main_character(&state.party), ObjectId),
         Some(held) if held.holder == AREA.0 => ObjectId::INVALID,
         Some(held) => ObjectId(held.holder),
         None => ObjectId::INVALID,
@@ -1130,8 +1133,10 @@ impl Engine<'_> {
                     .is_some_and(|facts| facts.tag == wanted_held)
             })
             .filter_map(move |(id, item)| {
-                let at = if item.holder == crate::inventory::PARTY {
+                let at = if item.holder == crate::inventory::PARTY && !self.state.mods.apart {
                     self.position(pc)?
+                } else if self.state.is_shared_pack(item.holder) {
+                    self.position(possessor(self.state, self.view, ObjectId(*id)))?
                 } else {
                     self.position(ObjectId(item.holder))?
                 };
@@ -7045,10 +7050,10 @@ impl Engine<'_> {
     }
 
     /// Whether item `item` is a player's character's: the party's (its
-    /// shared inventory) or worn by one.
+    /// shared inventory), a group's or worn by one.
     fn pc_holds(&self, item: ObjectId) -> bool {
         self.state.items.get(&item.0).is_some_and(|held| {
-            held.holder == inventory::PARTY || self.is_pc(ObjectId(held.holder))
+            self.state.is_shared_pack(held.holder) || self.is_pc(ObjectId(held.holder))
         })
     }
 
@@ -7221,9 +7226,9 @@ impl Engine<'_> {
             .filter(|(_, held)| held.slot.is_none())
             .map(|(item, _)| item)
             .collect();
+        let pack = self.state.leaves_items_to(who.0);
         for item in carried {
-            self.state
-                .carry(self.out, ObjectId(item), crate::inventory::PARTY);
+            self.state.carry(self.out, ObjectId(item), pack);
         }
     }
 

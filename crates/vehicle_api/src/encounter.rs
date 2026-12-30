@@ -12,10 +12,14 @@ use sim_world::craft::RigidState;
 
 use crate::catalog::{VehicleCatalog, VehicleDef, turned};
 use crate::docking::DockPort;
+use crate::inside::at_most;
 use crate::records::{EncounterGroup, EncounterRecord, EncounterSide};
 
 /// The most ships that one group can have.
 const MOST_SHIPS: u8 = 32;
+
+/// The most ships that all groups of a fight can have together.
+const MOST_IN_FIGHT: usize = 512;
 
 /// How long after the beginning of a fight its last group can come, in seconds.
 const LATEST_S: f32 = 3_600.0;
@@ -115,7 +119,8 @@ pub fn check_groups(groups: &BTreeMap<String, EncounterGroup>) -> Result<(), Fie
             }
         }
     }
-    Ok(())
+    let ships: usize = groups.values().map(|group| usize::from(group.count)).sum();
+    at_most("groups", "ships", ships, MOST_IN_FIGHT)
 }
 
 impl EncounterDef {

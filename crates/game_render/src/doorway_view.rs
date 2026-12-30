@@ -77,6 +77,7 @@ use kjk_game::scene::{
 };
 use kjk_game::shadows::OWNER_TAG;
 use kjk_game::space_bodies::SkyBodies;
+use kjk_game::teardown::SessionResources;
 use kjk_game::view_material::MaterialsSwapped;
 use kjk_game::viewer::LoadedScene;
 
@@ -108,12 +109,12 @@ pub struct DoorwayViewPlugin;
 
 impl Plugin for DoorwayViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SeenDoorways>()
+        app.init_session_resource::<SeenDoorways>()
             .init_resource::<View>()
             .init_resource::<Looks>()
             .init_resource::<Cuts>()
             .init_resource::<doors::Doors>()
-            .init_resource::<DrawnOpen>()
+            .init_session_resource::<DrawnOpen>()
             .init_resource::<ready::Ready>()
             .add_systems(First, put_back)
             .add_systems(

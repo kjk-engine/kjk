@@ -937,12 +937,24 @@ fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Cont
 /// The ports of [`Install::stage_ports`] with the records of `engine` alone, for the checks.
 #[cfg(feature = "probes")]
 pub fn stage_ports_of(engine: &sim::Engine) -> Result<server_port::Ports, String> {
-    let (plugins, site) = (Plugins::of(engine), crate::space_arena::site());
+    let records = content_catalog::records_of(engine, Game::Kotor1)?;
+    stage_ports_with(engine, records)
+}
+
+/// The same with the `records` of a project.
+#[cfg(feature = "probes")]
+pub fn stage_ports_with(
+    engine: &sim::Engine,
+    records: record::ContentRecords,
+) -> Result<server_port::Ports, String> {
+    let plugins = Plugins::of(engine);
+    let home = crate::space_arena::Home::in_stars(&catalogue(&records, &plugins)?.universe);
     let content = server_port::Content {
-        records: content_catalog::records_of(engine, Game::Kotor1)?,
+        game: Game::Kotor1,
+        records,
         vehicles: &plugins.vehicles,
         space: &plugins.space,
-        area: Some(crate::space_arena::area(&site)),
+        area: Some(home.area()),
     };
     server_port::Ports::new(content, Arc::new(sim::motion::AnimTable::stand_in()))
 }
@@ -2288,8 +2300,8 @@ impl Install {
         name: &str,
         anims: Arc<sim::motion::AnimTable>,
     ) -> Result<sim::Level, String> {
-        let site = crate::space_arena::site();
-        let content = self.port_content(&site)?;
+        let home = crate::space_arena::Home::in_stars(&self.universe());
+        let content = self.port_content(&home)?;
         server_port::port_of(content, name, anims).map_err(|why| why.to_string())
     }
 
@@ -2299,16 +2311,20 @@ impl Install {
         &self,
         anims: Arc<sim::motion::AnimTable>,
     ) -> Result<server_port::Ports, String> {
-        let site = crate::space_arena::site();
-        server_port::Ports::new(self.port_content(&site)?, anims)
+        let home = crate::space_arena::Home::in_stars(&self.universe());
+        server_port::Ports::new(self.port_content(&home)?, anims)
     }
 
-    fn port_content<'a>(&'a self, site: &'a str) -> Result<server_port::Content<'a>, String> {
+    fn port_content<'a>(
+        &'a self,
+        home: &'a crate::space_arena::Home,
+    ) -> Result<server_port::Content<'a>, String> {
         Ok(server_port::Content {
+            game: self.game,
             records: self.content_records()?,
             vehicles: &self.plugins.vehicles,
             space: &self.plugins.space,
-            area: Some(crate::space_arena::area(site)),
+            area: Some(home.area()),
         })
     }
 

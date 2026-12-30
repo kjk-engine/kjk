@@ -6,7 +6,10 @@
 //! are not possible. A hook that fails has asked for nothing.
 
 use mod_abi::campaign as abi;
-pub use mod_abi::campaign::{MOST_CREATURES, MOST_LEGS};
+pub use mod_abi::campaign::{
+    MOST_CREATURES, MOST_ITEMS, MOST_LEGS, MOST_NEW_ITEMS, MOST_PURSES, MOST_QUESTS,
+    MOST_WAITING_TRADES,
+};
 
 use crate::cold_cx::KvValue;
 use crate::craft::{CraftRequest, Crafts};
@@ -400,9 +403,8 @@ pub enum HelperRule {
 /// What a project decides about its sessions (`[session]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionRules {
-    /// The character of each player has credits of its own. Otherwise all players share the
-    /// credits of the party.
-    pub own_credits: bool,
+    /// Whose credits a character of the players spends.
+    pub credits: Belonging,
     /// How long a trade of a mod waits for the answer of the project's approver. Without it the
     /// simulation carries out every trade that is possible.
     pub approval_ms: Option<u32>,
@@ -455,7 +457,7 @@ impl SessionRules {
 impl Default for SessionRules {
     fn default() -> Self {
         Self {
-            own_credits: false,
+            credits: Belonging::Group,
             approval_ms: None,
             clock: ClockRule::Free,
             reputation: Belonging::Group,

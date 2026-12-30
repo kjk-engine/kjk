@@ -53,7 +53,7 @@ use kjk_game::exterior_sun::{SunShines, SunlitRooms};
 use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;
 use kjk_game::space_bodies::{FarCrafts, ShipsPlaced, SpaceSky};
-use kjk_game::teardown;
+use kjk_game::teardown::{self, SessionResources};
 
 /// The vehicles and ships in the picture, drawn by the rendering hub `H`. It also writes the
 /// values `core.vehicle.*` for layouts and mods, also when there is no [`VehicleHudPlugin`].
@@ -69,14 +69,15 @@ impl<H: RenderHub> Plugin for VehicleDrawingPlugin<H> {
     fn build(&self, app: &mut App) {
         teardown::add(app, teardown::Step::PlayEffects, looks::uninstall);
         app.init_resource::<looks::Looks>()
-            .init_resource::<shots::Shots>()
-            .init_resource::<pieces::Pieces>()
-            .init_resource::<jumps::Streaks>()
-            .init_resource::<tows::Lines>()
-            .init_resource::<trails::Trails>()
+            .init_session_resource::<riders::SeatedBodies>()
+            .init_session_resource::<shots::Shots>()
+            .init_session_resource::<pieces::Pieces>()
+            .init_session_resource::<jumps::Streaks>()
+            .init_session_resource::<tows::Lines>()
+            .init_session_resource::<trails::Trails>()
             .init_resource::<SunlitRooms>()
-            .init_resource::<SpaceSky>()
-            .init_resource::<FarCrafts>()
+            .init_session_resource::<SpaceSky>()
+            .init_session_resource::<FarCrafts>()
             .add_systems(
                 PostUpdate,
                 (

@@ -21,8 +21,8 @@ use sim_world::craft::{
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, Fighting, Id};
 use vehicle_api::{
-    PilotDef, PilotRules, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef, apart,
-    turned,
+    PilotDef, PilotRules, PilotView, SeatDef, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef,
+    apart, turned,
 };
 
 use super::craft_detail::{LastPressed, Onlookers, SimpleCrafts};
@@ -217,7 +217,13 @@ pub(super) fn vehicle_pilots(
         _ => None,
     };
     for (seat, order) in inputs.0.actions().iter().filter_map(is_order) {
-        let ship = sky.ship_of(seat, &crafts.p0()).map(|(ship, _)| ship);
+        // A gunner or a passenger does not order the ships of somebody else.
+        let ship = sky.ship_of(seat, &crafts.p0()).filter(|(ship, nth)| {
+            let seats = flight.find(*ship).map(|own| &own.seen.vehicle.seats);
+            let own = seats.and_then(|seats| seats.get(usize::from(*nth)));
+            own.is_some_and(SeatDef::commands)
+        });
+        let ship = ship.map(|(ship, _)| ship);
         let marks = ship.map_or_else(Vec::new, |ship| {
             flight.marks(&contacts, (ship, None), fresh_ms)
         });

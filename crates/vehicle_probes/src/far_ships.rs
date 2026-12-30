@@ -19,6 +19,7 @@ use sim_core::{CellId, InternId, SimId};
 use sim_world::craft::{Course, CraftPilot, CraftState, CraftSystems, Helm, HelmSide, Tow, Wing};
 use universe_host::host::{CellChange, Cells, Used};
 use universe_host::probes::rig::{Begun, Rig};
+use universe_host::view::{Asks, Viewer};
 
 use crate::battle::line_up;
 use crate::docks::level_of;
@@ -38,7 +39,7 @@ const SECONDS: u32 = 8;
 const LOOKS: u32 = 10;
 
 /// The host's own cells. There is only open space, which the universe parts by itself.
-struct OneSystem;
+pub(crate) struct OneSystem;
 
 impl Cells for OneSystem {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
@@ -298,7 +299,7 @@ fn highest_rate() -> Result<String, String> {
     large.end(is_right, &said)
 }
 
-fn snapshots(universe: &mut Universe) -> BTreeMap<CellId, Arc<Snapshot>> {
+pub(crate) fn snapshots(universe: &mut Universe) -> BTreeMap<CellId, Arc<Snapshot>> {
     let cells = universe.active_cell_ids().into_iter();
     cells
         .filter_map(|id| Some((id, Arc::new(universe.cell_mut(id)?.snapshot()))))
@@ -344,6 +345,116 @@ fn on_a_line() -> Result<String, String> {
         exact[0], exact[1]
     );
     large.end(exact == [true, true], &said)
+}
+
+/// The ships that the player `seat` may not know of, and those whose goods the player may not know
+/// of, by rising number.
+pub(crate) fn secrets(
+    universe: &Universe,
+    now: &BTreeMap<CellId, Arc<Snapshot>>,
+    (seat, by_sensors): (Seat, bool),
+) -> [Vec<SimId>; 2] {
+    let added = AddedInterest {
+        by_sensors,
+        ..AddedInterest::default()
+    };
+    let of = Doors::of(universe).interest(seat, now, &added);
+    [of.hidden, of.sealed].map(|set| set.iter().copied().collect())
+}
+
+/// The goods of a ship stay unknown until the scan, also when a gunner aims a missile at the ship
+/// or a tow line holds it.
+fn goods_of_a_target() -> Result<String, String> {
+    let catalog = Arc::new(vehicles()?);
+    let space = level_of("void", BoxWorld::new(), &catalog);
+    let mut drive = Drive::with_seats(space, true, PLAYERS)?;
+    let own = board(&mut drive, Seat(0), 0.0)?;
+    let body = drive.universe.craft(own).and_then(|craft| craft.body);
+    let middle = body.ok_or("the ship is gone")?.body.pos.metres_f32();
+    let at = [middle[0], middle[1] + 3_000.0, middle[2]];
+    let trader = put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |craft| {
+        if let Some(stats) = &mut craft.stats {
+            stats.load.cargo_kg = 900.0;
+        }
+    })?;
+    for _ in 0..TICKS_A_SECOND {
+        drive.tick(&TickInput::default());
+    }
+    let mut change = |change: fn(&mut CraftState, SimId)| -> Result<_, String> {
+        let cell = drive.universe.cell_mut(SPACE).ok_or("no cell")?;
+        (cell.sim_mut()).change_craft(own, |craft| change(craft, trader));
+        let now = snapshots(&mut drive.universe);
+        Ok(secrets(&drive.universe, &now, (Seat(0), true)))
+    };
+    let seen = [
+        change(|_, _| {})?,
+        change(|own, trader| {
+            let seats = own.seats.iter_mut().flat_map(|seats| &mut seats.0);
+            seats.for_each(|seat| seat.lock = Some(trader));
+        })?,
+        change(|own, trader| {
+            let seats = own.seats.iter_mut().flat_map(|seats| &mut seats.0);
+            seats.for_each(|seat| seat.lock = None);
+            own.tow = Some(Tow { craft: trader });
+        })?,
+    ];
+    let is_right = seen.iter().all(|seen| *seen == [vec![], vec![trader]]);
+    check(
+        is_right,
+        format!(
+            "the hidden ships and those with unknown goods, for a ship that was found, that a gunner aims at and that is towed: {seen:?}"
+        ),
+    )
+}
+
+/// The table of the hidden ships is read again in the tick in which a new ship comes, and only
+/// when the players are sent no more than their sensors know.
+fn new_ships() -> Result<String, String> {
+    let catalog = Arc::new(vehicles()?);
+    let space = level_of("void", BoxWorld::new(), &catalog);
+    let mut drive = Drive::with_seats(space, true, PLAYERS)?;
+    let own = board(&mut drive, Seat(0), 0.0)?;
+    let body = drive.universe.craft(own).and_then(|craft| craft.body);
+    let middle = body.ok_or("the ship is gone")?.body.pos.metres_f32();
+    let mut viewers = [true, false].map(|by_sensors| {
+        let added = AddedInterest {
+            by_sensors,
+            ..AddedInterest::default()
+        };
+        let asks = Asks {
+            seats: vec![Seat(0)],
+            added: Arc::new(added),
+            ..Asks::default()
+        };
+        (Viewer::default(), asks)
+    });
+    let mut seen = Vec::new();
+    let mut new = None;
+    for nth in 0..4 {
+        if nth == 2 {
+            let at = [middle[0], middle[1] + 12_000.0, middle[2]];
+            new = Some(put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?);
+        }
+        drive.tick(&TickInput::default());
+        let now = snapshots(&mut drive.universe);
+        seen.push(viewers.each_mut().map(|(viewer, asks)| {
+            let view = viewer.look(&mut drive.universe, &now, false, asks);
+            view.interest
+                .map(|of| of[0].hidden.iter().copied().collect::<Vec<_>>())
+        }));
+    }
+    let new = new.ok_or("no ship came")?;
+    check(
+        seen == [
+            [Some(vec![]), None],
+            [None, None],
+            [Some(vec![new]), None],
+            [None, None],
+        ],
+        format!(
+            "the hidden ships that were read in four ticks, with the switch and without it, when {new:?} came in the third one: {seen:?}"
+        ),
+    )
 }
 
 /// The host sends only what the sensors know. One ship is too far away for them. Two others have
@@ -488,5 +599,7 @@ pub fn probes() -> Checks {
         ),
         ("both ends of a tow line", on_a_line()),
         ("ships and goods that the sensors do not know", by_sensors()),
+        ("goods of a ship that a gunner aims at", goods_of_a_target()),
+        ("new ships that the sensors do not know", new_ships()),
     ]
 }

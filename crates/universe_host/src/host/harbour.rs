@@ -63,6 +63,8 @@ pub enum Passage {
     Returned,
     /// It waits, because nobody knows the address of the universe `to`.
     NoAddress { to: u16 },
+    /// It could not leave for the universe `to` for too long, so its journey ends here.
+    GaveUp { to: u16 },
 }
 
 /// A ship that wants to come into the universe.
@@ -107,6 +109,13 @@ enum Knows {
     Everything(NetTime),
 }
 
+/// How long a ship has tried to leave.
+struct Tries {
+    since: NetTime,
+    /// The ship is on its way to the other universe, and can still come back.
+    left: Option<HandoffId>,
+}
+
 /// The ships that leave a universe and come to it.
 pub(super) struct Harbour {
     ferry: Ferry,
@@ -120,6 +129,7 @@ pub(super) struct Harbour {
     coming: VecDeque<Coming>,
     /// The ships that may not leave before this time.
     rests: BTreeMap<SimId, NetTime>,
+    tries: BTreeMap<SimId, Tries>,
     /// The caller needs the universe, so nothing new begins.
     is_closed: bool,
 }
@@ -181,6 +191,7 @@ impl UniverseHost {
             unsettled: None,
             coming: VecDeque::new(),
             rests: BTreeMap::new(),
+            tries: BTreeMap::new(),
             is_closed: false,
         });
     }
@@ -272,6 +283,8 @@ impl UniverseHost {
             return;
         };
         harbour.rests.retain(|_, until| *until > now);
+        let waits = |lead: &SimId| departing.iter().any(|(own, _)| own == lead);
+        (harbour.tries).retain(|lead, tries| tries.left.is_some() || waits(lead));
         if harbour.unsettled.is_some() || harbour.is_closed || self.state != State::Running {
             return;
         }
@@ -283,7 +296,16 @@ impl UniverseHost {
                 harbour.rests.insert(lead, now.plus(RESTS_US));
                 return self.note_ship(lead, Passage::NoAddress { to });
             }
-            if self.stepper.queue_sail(Sail::Leave { lead, to }) {
+            let tries = harbour.tries.entry(lead).or_insert(Tries {
+                since: now,
+                left: None,
+            });
+            let leaves = Sail::Leave {
+                lead,
+                to,
+                waited_ms: now.since(tries.since) / 1_000,
+            };
+            if self.stepper.queue_sail(leaves) {
                 harbour.unsettled = Some(Unsettled::Leaving);
             }
             return;
@@ -327,6 +349,9 @@ impl UniverseHost {
                     };
                     harbour.away.insert(*key, away);
                 }
+                if let Some(tries) = harbour.tries.get_mut(&ship) {
+                    tries.left = Some(handoff.id);
+                }
                 harbour.unsettled = Some(Unsettled::Writing);
                 harbour.ferry.send(handoff, crew, self.keeper.is_some());
                 self.note_ship(ship, Passage::Left { to, seats });
@@ -340,6 +365,11 @@ impl UniverseHost {
             // Somebody aboard talks, or the ship has come out of its jump meanwhile.
             (Sailed::Stayed { lead, .. }, _) => {
                 harbour.rests.insert(lead, now.plus(TRIES_EVERY_US));
+            }
+            (Sailed::GaveUp { lead, to }, _) => {
+                harbour.tries.remove(&lead);
+                harbour.rests.insert(lead, now.plus(TRIES_EVERY_US));
+                self.note_ship(lead, Passage::GaveUp { to });
             }
             (
                 Sailed::Came {
@@ -384,6 +414,9 @@ impl UniverseHost {
         let seats = arrival.seats.values().copied().collect();
         if coming.is_back {
             harbour.rests.insert(handoff.lead, now.plus(RESTS_US));
+            if let Some(tries) = harbour.tries.get_mut(&handoff.lead) {
+                tries.left = None;
+            }
         }
         if coming.is_stored {
             harbour.unsettled = Some(Unsettled::Writing);
@@ -476,6 +509,7 @@ impl UniverseHost {
     /// The other universe took the ship, so its players belong to the other server.
     fn send_players(&mut self, now: NetTime, server: &mut Server, id: HandoffId, crew: &Crew) {
         if let Some(harbour) = &mut self.harbour {
+            harbour.tries.retain(|_, tries| tries.left != Some(id));
             for (seat, key) in crew {
                 let away = Away {
                     seat: *seat,
@@ -534,8 +568,9 @@ impl UniverseHost {
             true => Some(BTreeMap::new()),
             false => keep_seats(now, server, &coming),
         };
+        let left = coming.seated.clone();
         let (Some(levels), Some(seats)) = (levels, seats) else {
-            let seated = coming.seated.iter().copied().collect();
+            let seated = left.into_iter().collect();
             return self.has_not_come(now, server, coming, HandoffRefused::NoRoom, seated);
         };
         let handoff = Arc::clone(&coming.handoff);
@@ -544,6 +579,7 @@ impl UniverseHost {
             false => Sail::Come {
                 handoff,
                 seats,
+                left,
                 levels,
             },
         };
@@ -554,10 +590,14 @@ impl UniverseHost {
 }
 
 /// Chooses a seat for each player of the ship, and keeps it for those with a key. They keep
-/// the numbers of their seats when they can. There is no answer when too few seats are free.
+/// the numbers of their seats when they can. When too few seats are free, they also get seats
+/// with the characters of players who are gone. A new player gets the free seat with the lowest
+/// number and the character in it, so these seats are taken from the other end. There is no
+/// answer when the players here have too many of the seats.
 fn keep_seats(now: NetTime, server: &mut Server, coming: &Coming) -> Option<BTreeMap<Seat, Seat>> {
-    let mut open: BTreeSet<Seat> = server.open_seats().into_iter().collect();
-    open.retain(|seat| !coming.seated.contains(seat));
+    let has_character = |seat: &Seat| coming.seated.contains(seat);
+    let (mut left, mut open): (BTreeSet<Seat>, BTreeSet<Seat>) =
+        server.open_seats().into_iter().partition(has_character);
     let mut seats = BTreeMap::new();
     let olds: Vec<Seat> = coming.handoff.seats().collect();
     let kept = olds.iter().filter(|old| open.contains(old));
@@ -565,7 +605,7 @@ fn keep_seats(now: NetTime, server: &mut Server, coming: &Coming) -> Option<BTre
     open.retain(|seat| !seats.contains_key(seat));
     for old in olds {
         if let Entry::Vacant(seat) = seats.entry(old) {
-            seat.insert(open.pop_first()?);
+            seat.insert(open.pop_first().or_else(|| left.pop_last())?);
         }
     }
     let until = now.plus(RECONNECT_US);

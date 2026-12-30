@@ -247,7 +247,7 @@ pub fn a_server_has_the_crate_of_a_project(
         ..Mods::default()
     };
     let world = Ports::with_mods(&settings, mods)?;
-    let level = world.level_of(0, FIRST, "")?;
+    let level = world.level_of(0, FIRST, None, "")?;
     let versions = level.combat_modes().mode_versions();
     let own = (own.0.to_string(), own.1.to_string());
     let has_system = level.universe().system(InternId::of(system)).is_some();

@@ -73,7 +73,11 @@ struct Stage {
 
 impl Stage {
     fn new() -> Result<Self, String> {
-        let level = level(&ports()?);
+        Self::among(&ports()?)
+    }
+
+    fn among(ports: &server_port::Ports) -> Result<Self, String> {
+        let level = level(ports);
         let sheet = Sheet::dev_jedi();
         let rules = Arc::new(RuleBook::defaults());
         let mut universe = begin((level, sheet), rules, 2, false)?;
@@ -204,6 +208,69 @@ fn there_and_back() -> Result<String, String> {
             "the courier stood at {parked:.2?}, came out in {home:?} at {space:?}, and stands at {at:.2?} in {back:?}, {off_m:.2} m beside its place. The pilot is back {came}, and the other player stayed {stayed}"
         ),
     )
+}
+
+/// The records of the sample project in the folder `$folder`.
+macro_rules! project {
+    ($folder:literal, $($file:literal),+) => {
+        [$(include_str!(concat!(
+            "../../../samples/projects/", $folder, "/records/", $file, ".rec.toml"
+        ))),+]
+    };
+}
+
+/// The star systems and ports of KOTOR 2 with the records `texts` of the project `project`.
+fn ports_of(project: &str, texts: &[&str]) -> Result<server_port::Ports, String> {
+    let engine = crate::engine();
+    let mut changes = Vec::new();
+    for text in texts {
+        changes.push((
+            project.to_string(),
+            record::parse_record_toml(text, project)?,
+        ));
+    }
+    let records = content_catalog::records_of(engine, vfs::Game::Kotor2)?;
+    installs::stage_ports_with(engine, records.with(&changes)?)
+}
+
+/// The galaxies of two sample projects replace the one of kjk. The stage is then beside the
+/// station where the players of the project begin. A ship takes off from it in Frontier, and it
+/// may jump to another star system of the project.
+fn in_a_project() -> Result<String, String> {
+    let frontier = project!("frontier", "stars", "ship", "trade");
+    let gate_lanes = project!("gatelanes", "sectors", "ships", "goods");
+    let gates = ports_of("gatelanes", &gate_lanes)?;
+    let stars = ports_of("frontier", &frontier)?;
+    let mut says = Vec::new();
+    for (ports, wanted) in [
+        (&gates, "gatelanes:station/ore_belt_factory"),
+        (&stars, "frontier:station/haven_dock"),
+    ] {
+        let beside = space_arena::station_in(ports.stars());
+        let of = space_arena::beside_in(ports.stars());
+        let has_sky = space_arena::in_the_sky(ports.stars()).is_some();
+        if beside != Some(wanted) || of != InternId::of(wanted) || !has_sky {
+            return Err(format!(
+                "the stage is beside {beside:?} and not beside {wanted}, sky {has_sky}"
+            ));
+        }
+        says.push(wanted);
+    }
+    let mut stage = Stage::among(&stars)?;
+    for _ in 0..125 {
+        stage.step(None);
+    }
+    let vehicle = stage.ship;
+    stage.step(Some(Action::EnterSeat { vehicle, seat: 0 }));
+    stage.goes(Goal::Launch)?;
+    let haven = InternId::of("frontier:station/haven_dock");
+    stage.until(TravelStep::Risen(haven), 40)?;
+    let forge = InternId::of("frontier:system/forge");
+    stage.goes(Goal::Jump(forge))?;
+    Ok(format!(
+        "the stage is beside {}. A ship takes off from it in Frontier and prepares for a jump to Forge",
+        says.join(" and ")
+    ))
 }
 
 /// A player gets into the courier beside the pad and leaves the seat again. The courier floats, and
@@ -734,6 +801,10 @@ pub fn probes() -> Checks {
             there_and_back(),
         ),
         ("the landing places of the space stage", places()),
+        (
+            "the space stage in a project with a galaxy of its own",
+            in_a_project(),
+        ),
         ("the player who hosts the space stage has items", outfit()),
         (
             "the items and the cheats of a player who takes off",

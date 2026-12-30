@@ -8,7 +8,9 @@ use std::sync::Arc;
 use asset_odyssey::texture::TextureIr;
 use collision::{Brush, BrushWorld};
 use level_data::area::Sun;
+use server_port::cells::Made;
 use server_port::{GROUND_M, THICK_M};
+use sim::hooks::ModHooks;
 use sim::{InternId, Level};
 
 use crate::lifecycle::Installer;
@@ -32,26 +34,31 @@ pub const LAMP: Sun = Sun {
     radius: 1.0e9,
 };
 
+/// The mods of the player's game.
+type Mods = Option<Arc<dyn ModHooks>>;
+
 /// The level of the port `name`, from the records of the player's game. The mods of the player
 /// can add vehicles or star systems that the server does not have. Then there is no level.
 pub fn level(installer: &Installer, name: &str) -> Result<Level, String> {
     let install = installer.install();
-    Ok(own(
-        installer,
-        install.port(name, Arc::clone(&installer.anims))?,
-    ))
+    let level = install.port(name, Arc::clone(&installer.anims))?;
+    Ok(own(installer, &install.mods()?, level))
 }
 
 /// The ports of the planets in the world of the space stage, each with the record of its landing
-/// places.
-pub fn of_the_stage(installer: &Installer) -> Result<Vec<(InternId, Level)>, String> {
+/// places, and those in the generated star systems.
+pub fn of_the_stage(installer: &Arc<Installer>) -> Result<(Vec<(InternId, Level)>, Made), String> {
     let install = installer.install();
     let ports = install.stage_ports(Arc::clone(&installer.anims))?;
+    let mods = install.mods()?;
     let levels = ports.planets().iter().map(|planet| {
-        let level = own(installer, ports.level(planet));
+        let level = own(installer, &mods, ports.level(planet));
         (server_port::site(planet), level)
     });
-    Ok(levels.collect())
+    let levels = levels.collect();
+    let (stars, installer) = (Arc::clone(ports.stars()), Arc::clone(installer));
+    let made = move |name: &str| Some(own(&installer, &mods, ports.made(name)?));
+    Ok((levels, Made::of(&stars, made)))
 }
 
 /// The port on `planet` in the world of the space stage. `planet` is the id of a record, or the
@@ -63,14 +70,15 @@ pub fn on(installer: &Installer, planet: &str) -> Result<Level, String> {
     let Some(id) = ports.planets().iter().find(is_meant) else {
         return Err(format!("there is no port on `{planet}`"));
     };
-    Ok(own(installer, ports.level(id)))
+    Ok(own(installer, &install.mods()?, ports.level(id)))
 }
 
-/// `level` with the fights of the player's game.
-fn own(installer: &Installer, level: Level) -> Level {
+/// `level` with the fights and the mods of the player's game.
+fn own(installer: &Installer, mods: &Mods, level: Level) -> Level {
     let level = level
         .with_combat_modes(installer.combat_modes().clone())
-        .with_odyssey_only(installer.odyssey_only());
+        .with_odyssey_only(installer.odyssey_only())
+        .with_mods(mods.clone());
     match installer.stage_plugins() {
         Some(plugins) => level.with_stage_plugins(Arc::clone(plugins)),
         None => level,

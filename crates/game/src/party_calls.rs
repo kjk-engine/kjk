@@ -149,6 +149,20 @@ fn question(snapshot: &Snapshot, seat: Seat) -> Option<&Question> {
     (asked.iter()).find(|question| question.waits_for.binary_search(&own).is_ok())
 }
 
+/// Whether the keys that accept and refuse answer something for `seat` now. That is a question, or
+/// the call of another player to a conversation.
+pub(crate) fn waits_for_answer(snapshot: &Snapshot, seat: Seat) -> bool {
+    let is_called = snapshot.request_wait().is_none()
+        && !crate::dialogue_view::asking(snapshot, seat).is_empty();
+    is_called || question(snapshot, seat).is_some()
+}
+
+/// The words of a mod for the banner. A mod can write any letter, and the banner has one character
+/// for each byte of the game.
+pub(crate) fn of_a_mod(words: &str) -> String {
+    fmt_odyssey::code_page(&fmt_odyssey::written_bytes(words))
+}
+
 /// The line of a question: what the player is asked to join, against whom, and the two keys.
 fn question_line(
     question: &Question,
@@ -187,6 +201,7 @@ fn question_line(
         }
         (None, Owner::Faction(faction)) => (swap.level.faction_records().get(faction))
             .and_then(|def| crate::vehicle_use::text_of(&def.record.name, swap.resolver.as_deref()))
+            .map(|name| of_a_mod(&name))
             .unwrap_or_else(|| "another faction".into()),
         _ => "another group of players".into(),
     };

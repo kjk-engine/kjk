@@ -73,6 +73,23 @@ For `vehicle` it is `stat`, `hull`, `part`, `switch`, `refit`, `pilot`,
 
 A project that approves trades itself can also give words of its own.
 
+### How much a campaign has room for
+
+A mod that makes more and more of something would fill the memory of the host and the save. So the
+game refuses a request with the word `full` when the campaign has as many of these already.
+
+| What | The most |
+|---|---|
+| Trades of one mod that wait for the approval of the project | 256 |
+| Purses, without those of characters that the game itself keeps | 16,384 |
+| Items that do not stack, from one part of a trade | 1,024 |
+| Items in the campaign. A stack counts as one item. | 65,536 |
+| Quests in the journal | 4,096 |
+
+An empty purse does not count when it belongs to a group, a faction, the world or a character who
+is not in the area. So a mod that no longer needs such a purse can empty it to make room. What is
+there already can still change when a limit is reached.
+
 ## Tables
 
 A mod declares each table in `mod.toml`. A table is a part of the save, and other mods cannot
@@ -283,7 +300,7 @@ quests = "world"
 | `defeat` | `"load_save"`, `"safe_place"` or `"script"` | What happens when nobody of a group of players stands any more. The players choose a save, or the characters wake up at a safe place, or a mod decides. The default is `"load_save"`. |
 | `absent` | `"stays"`, `"disappears"`, `"sleeps_aboard"` or `"companion"` | What happens to the character of a player who is away. It stands where it was, or it is gone, or it sleeps aboard its ship, or it follows its group as a companion. The default is `"stays"`. See "Players who are away". |
 | `new_module` | `"everybody"`, `"place"` or `"group"` | Whom the script function `StartNewModule` moves. The default is `"everybody"`, as in KOTOR. |
-| `save_every_min` | 1 to 1,440 | The host saves the world by itself after this many minutes of play. A player who turned the autosave off in the options turned this off too. |
+| `save_every_min` | 1 to 1,440 | The host saves the world by itself after this many minutes of play. This also works while the player's ship flies in space. During a fight, a jump or a landing the save waits until this is over. A player who turned the autosave off in the options turned this off too. |
 | `helpers` | `"free"`, `"joins"` or `"refused"` | What happens when a third character heals or helps one side of a duel or a war. Nothing happens, or the helper joins that side, or the help is refused. The default is `"free"`. `factions.md` explains it under "Helpers". |
 | `purse_rank` | 0 to 32,767 | Only a member of a faction who has this rank or a higher one can take money from the faction's purse. "Who can take money" explains it. |
 | `agreements` | `"asked"` or `"free"` | With `"asked"` the players of both sides have to accept a duel or a war before it starts. The default is `"asked"`. |

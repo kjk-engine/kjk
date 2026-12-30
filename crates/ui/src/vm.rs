@@ -1333,6 +1333,9 @@ pub struct VehicleView {
     pub credits: i32,
     /// Whether the vehicle is at a workshop, which changes its parts.
     pub workshop: bool,
+    /// Whether this player sits where one gives orders to the vehicle and so can change its
+    /// parts.
+    pub commands: bool,
     /// What the reactor cannot do with the parts that the vehicle has. It is empty when there is
     /// enough power.
     pub power: Vec<u8>,

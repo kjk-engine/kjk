@@ -1296,7 +1296,7 @@ fn quotes() -> crate::script::quotes::Quotes {
 
 /// Everything that mods can add to a campaign.
 fn mods() -> crate::script::mods::ModCampaign {
-    use sim_core::campaign::{Good, Leg, Owner, PurseId, Trade, credits};
+    use sim_core::campaign::{Belonging, Good, Leg, Owner, PurseId, Trade, credits};
     let own = Owner::Holder(crate::SimId(1));
     let guild = Owner::Faction(sim_core::InternId::of("fixture-mod:guild"));
     let money = Leg {
@@ -1336,10 +1336,11 @@ fn mods() -> crate::script::mods::ModCampaign {
         skipped_ms: 3_600_000,
         players: [(0, crate::script::mods::Purse { own: 1, acts: 2 })].into(),
         own: crate::script::mods::Shares {
-            credits: true,
-            items: true,
-            experience: false,
+            credits: Belonging::Character,
+            items: Belonging::Character,
+            experience: Belonging::Group,
         },
+        apart: false,
         money: [
             (PurseId::credits_of(own), 60),
             (PurseId::credits_of(guild), 0),

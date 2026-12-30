@@ -52,6 +52,13 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   100 ms RTT and 375 at 300; the sim rewinds at most 400, and holds blade hits
   on that seat for the defender's grace, at most 100). A missing one: the seat's last
   for 16 ticks, then its idle command (`Command::idle`, `COOP.md`).
+- A command that comes after the step of its tick began is late. The host can
+  still be stepping this tick on a thread beside the network. What the player
+  pressed in a late command is pressed in the next command of the seat, and the
+  late command is repeated until one comes in time. So a press counts once, also
+  when the key stays down over several late commands. A press does not count when
+  its command comes more than 250 ms late (`PRESS_US`). Two presses of the same
+  key in one late packet count as one.
 - Client lead: slack + loss margin; remote view D = interval + p95 jitter
   + 4 ms behind arriving snapshots. The host measures each command's slack
   when its tick is stepped (a late one's too, negative); the loss margin
@@ -312,6 +319,13 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
     hold, the threads killed mid-session, a KOTOR module) and from every
     snapshot as before. Every session checks that what a client shows of
     its own seat never goes back in time while its clocks run.
+- **A flood of datagrams**: a host reads its socket until nothing is there
+  and then plays its next tick. After `io::MAX_READS_IN_A_ROW` datagrams
+  `recv` answers once that nothing is there, also when more are waiting. So a
+  sender who never stops cannot keep the host from its tick. The datagrams
+  that are too long count too. What does not fit into the buffer of the
+  socket is lost, as on a bad line. This is the group "flood" of
+  `kjk net probes`.
 - **Through Steam** (`io::steam`, the `steam` feature, on by default):
   beside UDP, a host takes players through Steam's relayed messages
   (`ISteamNetworkingMessages`), so nobody forwards a port. The session's
@@ -671,10 +685,14 @@ needs (`Server::set_interest`).
     sends a new keyframe. A client that loads a level slowly names the newest
     snapshot that it has, and not the first one.
 - Idle cells: a cell in which nothing has changed for 64 ticks goes in one of 8
-  sends. This is counted for each cell. In the classic form it is counted for the
-  one cell that those players see, and it changes nothing for a player in the
-  cell form. When the gates of a player change, that player's next 4 sends go
-  without this wait, because the gates are in the same datagram.
+  sends. This is counted for each cell. The cell with the player's own character
+  goes at least every 8 ticks. A client makes commands only for 50 ticks past the
+  newest snapshot of that cell, or for 62 ticks when the player steers a vehicle.
+  On a slow connection there are 8 ticks between two sends. One of 8 sends would
+  be too rare then, and the client would stop making commands. In the classic form
+  it is counted for the one cell that those players see, and it changes nothing for
+  a player in the cell form. When the gates of a player change, that player's next
+  4 sends go without this wait, because the gates are in the same datagram.
 - Too large cells: a cell with more than 200 creatures that can fight is sent to
   nobody (`ServerEvent::CellRefused`). The creatures are counted once, when the cell
   begins to run.
@@ -1108,10 +1126,22 @@ not stop the game. One ship after the other leaves or comes:
    down. After that the first host sends the players to the other server. It remembers for a
    minute where they went.
 
-The other host can refuse the ship, for example when it has no free seat or does not know
-the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship
-down. The ship comes back to its players, who are still connected. After 5 seconds it can
+The other host can refuse the ship, for example when too many players are there or when it does
+not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the
+ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
+
+A seat whose player is gone still has the character of this player. The crew of a ship gets the
+seats without a character first. When these are not enough, a player of the crew gets a seat with
+such a character. `Universe::take_in` then stores this character in a cell of its own, with
+everything that it has. Nobody can play it again. A universe keeps as many of these characters as
+it has seats. When there is one more, the one that was stored first is removed for good.
+
+A ship cannot leave while somebody aboard fights, trades or talks, and it can be turned down again
+and again. The host counts from the first try. After `cells.leave_wait_ms` in
+`data/rules/space.toml` it ends the journey (`Universe::gives_up`). A ship in a jump comes out between
+the stars. A ship on its way down to an area flies up again, and one on its way up flies down again.
+The host reports this as `Passage::GaveUp`.
 
 The host changes its universe first, and the ferry writes the change afterwards. In between,
 the host does not copy the universe for the database, and no other ship leaves or comes. A

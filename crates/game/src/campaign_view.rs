@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use sim::notice::Notice;
 
 use crate::campaign_host::{self, Campaign};
+use crate::flight_autosave::{self, Flight, Seen};
 use crate::net_join::Joined;
 use crate::own_host::{Order, Word};
 use crate::save_thread::{Asker, Beside, Slot, Writing};
@@ -23,11 +24,13 @@ use crate::save_view::{Autosaved, Played, SaveOutcome, SaveRequest, Saved, party
 use crate::scene::Headless;
 use crate::settings::Settings;
 use crate::sim_host::{
-    AutosaveDue, FromSave, Frozen, MenuHush, Recorded, ReloadRequest, SaveRecord, WorldHere,
-    copy_of, menu_holds_world, task_of,
+    AutosaveDue, FromSave, Frozen, MenuHush, Recorded, ReloadRequest, SaveRecord, SceneSwap,
+    WorldHere, copy_of, menu_holds_world, task_of,
 };
 use crate::ui_view::Ui;
 
+/// The game asks so often where the ship of the player is, and tries an autosave again.
+const AGAIN: Duration = Duration::from_secs(1);
 /// The game waits at most so long until the host's thread stands still for a load.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 const NO_ANSWER: &str = "The host of the game does not answer.";
@@ -63,15 +66,77 @@ struct Kept {
 #[derive(Default)]
 struct Autosaves {
     due: AutosaveDue,
-    /// The area of the player's character, and how many there were in this session.
+    /// Whether the player has been in this session before this frame.
+    has_begun: bool,
+    /// The area of the player's character, or the last one before the character went to space, and
+    /// how many there were in this session.
     area: String,
     entered: usize,
+    flight: Flight,
+    /// The last question to the host about the ship of the player.
+    asks: Option<Asks>,
+}
+
+/// The game has asked the host where the ship of the player is.
+struct Asks {
+    since: Instant,
+    /// How many areas the player had come into then.
+    entered: usize,
+    /// There is none after the answer came.
+    answer: Option<Mutex<Receiver<Option<Seen>>>>,
+}
+
+impl Autosaves {
+    /// Asks the host again when it is time, and takes in what it said. The answer is why an
+    /// autosave is owed now because of the ship of the player.
+    fn watch(&mut self, joined: &mut Joined) -> Option<flight_autosave::Moment> {
+        let asks = self.asks.as_mut();
+        let seen = asks.and_then(|asks| {
+            let answer = asks.answer.as_ref()?;
+            let answer = answer.lock().unwrap_or_else(PoisonError::into_inner);
+            let seen = match answer.try_recv() {
+                Ok(seen) => seen,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => None,
+            };
+            drop(answer);
+            asks.answer = None;
+            Some((seen?, asks.entered))
+        });
+        if (self.asks.as_ref())
+            .is_none_or(|asks| asks.answer.is_none() && asks.since.elapsed() >= AGAIN)
+        {
+            let seat = joined.joining.seat;
+            let (tells, answer) = channel();
+            let look = move |universe: &mut sim::Universe| {
+                let _ = tells.send(flight_autosave::look(universe, seat));
+            };
+            joined.campaign()?.order(Order::Look(Box::new(look)));
+            self.asks = Some(Asks {
+                since: Instant::now(),
+                entered: self.entered,
+                answer: Some(Mutex::new(answer)),
+            });
+        }
+        let (seen, entered) = seen?;
+        let module = joined.level.module().map(|module| &module.name);
+        // The host is ahead while the player's own game loads the next cell.
+        let is_here = seen.module.as_ref() == module;
+        is_here
+            .then(|| self.flight.observe(seen.at, entered))
+            .flatten()
+    }
+
+    /// The game goes on from a save. What was known about the ship before does not count.
+    fn forget_flight(&mut self) {
+        (self.flight, self.asks) = (Flight::default(), None);
+    }
 }
 
 /// A script asked for an autosave, or a save was loaded.
 #[derive(Resource, Default)]
-struct Asked {
-    autosave: bool,
+pub(crate) struct Asked {
+    pub(crate) autosave: bool,
     is_loaded: bool,
 }
 
@@ -95,15 +160,10 @@ fn hear(
     mut joined: ResMut<Joined>,
     mut ui: Option<ResMut<Ui>>,
     volumes: Option<ResMut<crate::sound::Volumes>>,
-    asked: Option<ResMut<Asked>>,
-    mut commands: Commands,
+    mut asked: ResMut<Asked>,
 ) {
     let own = joined.joining.seat;
     let Some(host) = joined.joining.own_host.as_mut() else {
-        return;
-    };
-    let Some(mut asked) = asked else {
-        commands.init_resource::<Asked>();
         return;
     };
     let mut volumes = volumes;
@@ -133,7 +193,7 @@ fn load(
     mut joined: ResMut<Joined>,
     mut request: ResMut<ReloadRequest>,
     (settings, played): (Option<Res<Settings>>, Option<ResMut<Played>>),
-    (ui, asked, writes): (Option<ResMut<Ui>>, Option<ResMut<Asked>>, Res<Writes>),
+    (ui, mut asked, writes): (Option<ResMut<Ui>>, ResMut<Asked>, Res<Writes>),
     mut kept: Local<Kept>,
 ) {
     if joined.is_added() {
@@ -169,9 +229,7 @@ fn load(
             Ok((campaign, then)) => {
                 info!(target: "saves", id, "the campaign goes on from the save");
                 host.load(campaign);
-                if let Some(mut asked) = asked {
-                    asked.is_loaded = true;
-                }
+                asked.is_loaded = true;
                 if let Some(mut played) = played {
                     *played = Played::from(then);
                 }
@@ -218,11 +276,12 @@ fn begin(joined: &mut Joined, id: &str, settings: Option<&Settings>) -> Result<L
     Ok(loads)
 }
 
-/// Copies the campaign as it is now. Another thread writes it into `slot`.
+/// Copies the campaign as it is now. Another thread writes it into `slot`. `names` says how the
+/// save is called and which area it shows.
 fn write(
     joined: &mut Joined,
     (slot, asker): (Slot, Asker),
-    names: (String, String),
+    names: impl FnOnce(&campaign_host::Copy) -> (String, String),
     made: Recorded,
     movie: bool,
 ) -> Result<Writing, String> {
@@ -235,8 +294,19 @@ fn write(
     let seat = joined.joining.seat;
     let host = joined.campaign().ok_or(NO_ANSWER)?;
     let keys = host.keys().ok_or(NO_ANSWER)?;
-    let copy = host.look(move |universe| campaign_host::copy(universe, seat));
-    let campaign_host::Copy { save, level, rest } = copy.ok_or(NO_ANSWER)??;
+    let is_auto = matches!(asker, Asker::Game);
+    let copy = host.look(move |universe| {
+        let waits = is_auto.then(|| flight_autosave::refusal(universe, seat));
+        match waits.flatten() {
+            Some(why) => Err(why.to_string()),
+            None => campaign_host::copy(universe, seat),
+        }
+    });
+    let copy = copy.ok_or(NO_ANSWER)??;
+    let names = names(&copy);
+    let campaign_host::Copy {
+        save, level, rest, ..
+    } = copy;
     let known = host.about().ok_or(NO_ANSWER)?.known.all();
     let mut task = task_of((save, level), (None, slot), names, made)?;
     campaign_host::belongs(&mut task.meta, known.get(&rest.area()));
@@ -272,7 +342,7 @@ fn save(
     let movie = showing.is_some_and(|showing| showing.0);
     let names = (asked.name, asked.area);
     let of = (Slot::Named(asked.slot), Asker::Player { on_screen });
-    match write(&mut joined, of, names, recorded, movie) {
+    match write(&mut joined, of, |_| names, recorded, movie) {
         Ok(writing) => writes.0 = Some(writing),
         Err(why) => {
             warn!(target: "saves", "not saved: {why}");
@@ -325,15 +395,16 @@ fn tell(
     });
 }
 
-/// Makes the autosave that is owed since the player came into another area, or because a script
-/// asked for it. The rules are those of a game without flight (`AutosaveDue`).
+/// Makes the autosave that is owed since the player came into another area, because of what the
+/// ship of the player did (`flight_autosave`), or because a script or the project wants one. In an
+/// area the rules are those of a game without flight (`AutosaveDue`).
 #[allow(clippy::type_complexity)]
 fn autosave(
     mut joined: ResMut<Joined>,
     (player, settings): (Option<Res<crate::crash::PlayerRun>>, Option<Res<Settings>>),
-    (showing, asked, presented): (
+    (showing, mut asked, presented): (
         Option<Res<crate::movie_view::Showing>>,
-        Option<ResMut<Asked>>,
+        ResMut<Asked>,
         Option<Res<crate::sim_host::PresentedSnapshot>>,
     ),
     mut writes: ResMut<Writes>,
@@ -342,24 +413,23 @@ fn autosave(
         Option<Res<FromSave>>,
         Commands,
     ),
-    (ui, record): (Option<Res<Ui>>, SaveRecord),
+    (ui, record, swap): (Option<Res<Ui>>, SaveRecord, Option<Res<SceneSwap>>),
     mut own: Local<Autosaves>,
 ) {
     let is_new = joined.is_added();
     if is_new {
         *own = Autosaves::default();
     }
-    let Some(mut asked) = asked.filter(|_| joined.is_playing()) else {
+    if !joined.is_playing() {
         return;
-    };
-    let Some((name, area)) =
-        (joined.level.module()).map(|module| (module.name.clone(), module.area_title.clone()))
-    else {
-        return;
-    };
-    let is_first = own.area.is_empty();
-    if own.area != name {
-        own.area = name;
+    }
+    let own = &mut *own;
+    let is_first = !std::mem::replace(&mut own.has_begun, true);
+    // Space and most ships are no areas.
+    if let Some(module) = joined.level.module()
+        && own.area != module.name
+    {
+        own.area.clone_from(&module.name);
         own.entered += usize::from(!is_first);
     }
     let mut loaded = std::mem::take(&mut asked.is_loaded);
@@ -370,12 +440,21 @@ fn autosave(
         commands.remove_resource::<FromSave>();
         loaded = true;
     }
+    if loaded {
+        own.forget_flight();
+    }
     let eligible = player.is_some_and(|player| player.0)
         && settings
             .is_some_and(|settings| settings.value(crate::settings::AUTOSAVE) == Some("true"));
-    let own = &mut *own;
     if own.due.observe(own.entered, is_first, eligible, loaded) {
         info!(target: "saves", areas = own.entered, "autosave owed");
+    }
+    let flies = (joined.campaign()).is_some_and(|host| host.about().is_some_and(|of| of.flies));
+    if !eligible {
+        own.forget_flight();
+    } else if flies && let Some(moment) = own.watch(&mut joined) {
+        info!(target: "saves", ?moment, "autosave owed in a flight");
+        own.due.owed = true;
     }
     let time_ms = presented.map_or(0, |presented| presented.0.current().time_ms);
     let every_ms = joined.level.session_rules().save_every_ms;
@@ -387,7 +466,7 @@ fn autosave(
         own.due.owed = true;
     }
     let now = Instant::now();
-    let is_soon = |tried: Instant| now - tried < Duration::from_secs(1);
+    let is_soon = |tried: Instant| now - tried < AGAIN;
     if !own.due.owed || writes.0.is_some() || own.due.tried.is_some_and(is_soon) {
         return;
     }
@@ -400,8 +479,12 @@ fn autosave(
         layers: record.layers(),
     };
     let movie = showing.is_some_and(|showing| showing.0);
-    let planet = ui::screens::save_groups::planet_and_area(&area).0;
-    let names = (planet.to_string(), area);
+    let resolver = swap.as_ref().and_then(|swap| swap.resolver.as_deref());
+    let names = |copy: &campaign_host::Copy| {
+        let area = copy.title(resolver);
+        let planet = ui::screens::save_groups::planet_and_area(&area).0;
+        (planet.to_string(), area)
+    };
     match write(
         &mut joined,
         (Slot::Auto, Asker::Game),

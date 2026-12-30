@@ -388,8 +388,10 @@ pub enum ModCommand {
         path: PathBuf,
         #[arg(long)]
         verify_stateless: bool,
+        /// Play a short fight with the mod in two new games and compare them.
         #[arg(long)]
         verify_determinism: bool,
+        /// Go back to the middle of that fight, play the second half again and compare.
         #[arg(long)]
         verify_rollback: bool,
         #[arg(long)]

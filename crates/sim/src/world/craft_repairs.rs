@@ -33,7 +33,10 @@ use vehicle_api::{VehicleCatalog, VehicleDef};
 use super::craft_seats::{Insides, Person};
 use super::mod_campaign::{Reader, ask_for_scripts};
 use super::scripts::Scripts;
-use super::{Avatar, Fighting, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, sheet_of};
+use super::{
+    Avatar, Fighting, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, craft_travel,
+    sheet_of,
+};
 use crate::action::{Action, CraftOrder};
 use crate::combat::sheet::{Ability, Sheet, skills};
 use crate::input::{Seat, TickInput, buttons};
@@ -337,8 +340,8 @@ pub(super) fn trade(world: &mut World, people: &[Person]) {
     }
 }
 
-/// The workshop changes a part of the craft in which the player `seat` sits, and that player
-/// pays for it.
+/// The workshop changes a part of the craft that the player `seat` commands, and that player pays
+/// for it. A passenger cannot sell the parts of somebody else's ship.
 fn buy(
     world: &mut World,
     people: &[Person],
@@ -347,9 +350,10 @@ fn buy(
     changed: &mut BTreeSet<SimId>,
 ) -> Result<(), Notice> {
     let buyer = people.iter().find(|person| person.seat == Some(seat));
-    let sits = buyer.and_then(|buyer| Some((buyer.id, buyer.on?.parent)));
-    let (buyer, craft) = sits.ok_or(Notice::CannotUse)?;
-    if changed.contains(&craft) {
+    let sits = buyer.and_then(|buyer| Some((buyer.id, buyer.on?)));
+    let (buyer, on) = sits.ok_or(Notice::CannotUse)?;
+    let craft = on.parent;
+    if changed.contains(&craft) || !craft_travel::is_in_command(world, &on) {
         return Err(Notice::CannotUse);
     }
     let price = Reader::new(vec![&*world]).part_price(craft, (hardpoint, part))?;
