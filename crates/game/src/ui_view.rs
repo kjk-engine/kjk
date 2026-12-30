@@ -1856,13 +1856,11 @@ fn step(
             minigame,
             faded,
             // The HUD hides behind a docked menu, as behind any menu, until
-            // it fades in as the datapad leaves for play. It hides in the seat
-            // of a vehicle too, where nothing on it can be used. The vehicle
-            // has a display of its own.
+            // it fades in as the datapad leaves for play.
             hidden: *hud_hidden
-                || vehicle.is_some_and(|vehicle| vehicle.seated.is_some())
                 || stack.docked_width(window).is_some()
                     && stack.motion().is_none_or(|motion| motion.hud <= 0.0),
+            seated: vehicle.is_some_and(|vehicle| vehicle.seated.is_some()),
             photo: photo.as_ref(),
             corner,
             clock: stack.clock(),

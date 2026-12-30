@@ -1,17 +1,19 @@
 //! Checks of seats that take time to get into and out of.
 
+use collision::{BoxWorld, Solid};
 use record::parse_record_toml;
 use sim::Command;
 use sim::action::Action;
 use sim::buttons;
 use sim::probe::{Checks, check};
-use sim_core::InternId;
+use sim_core::universe::CellFrame;
+use sim_core::{InternId, Medium};
 use sim_world::craft::SeatState;
 use vehicle_api::VehicleCatalog;
 
 use crate::{
-    BIKE, Drive, TICK_MS, ahead, checked, goes_on_from_here, ground, length, level_on, orders,
-    soles, vehicles,
+    BIKE, CELL, COURIER, Drive, TICK_MS, ahead, checked, goes_on_from_here, ground, length,
+    level_on, orders, soles, vehicles,
 };
 
 impl Drive {
@@ -228,10 +230,39 @@ fn seat_is_new() -> Result<String, String> {
     check(seat == Some(2), format!("the player sits in seat {seat:?}"))
 }
 
+/// A courier in space floats beside a platform, and the platform is 1 m higher than the lowest
+/// part of its hull. There is nothing to stand on at the other sides.
+fn gets_out_at_a_platform() -> Result<String, String> {
+    let platform = Solid::level([-5.5, -1.1, -1.5], [15.5, 15.6, 0.0]);
+    let level = level_on(BoxWorld::new().with(platform), vehicles()?)?;
+    let mut frame = CellFrame::root(CELL);
+    frame.medium = Medium::Vacuum;
+    let mut drive = Drive::in_frame(level, frame, 1)?.parked(COURIER, [-6.5, -4.4, 1.0], true)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    let press = Command {
+        buttons: buttons::USE,
+        ..Command::default()
+    };
+    drive.step(press, None);
+    drive.finishes();
+    drive.run(Command::default(), 1.0);
+    let (seat, state) = (drive.seat()?, drive.character()?);
+    let at = soles(&state);
+    check(
+        seat.is_none() && state.ground.is_some() && at[2].abs() < 0.02 && at[1] > -1.1,
+        format!("in {seat:?}, with the soles at {at:.2?}"),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("getting onto a bike takes time", gets_on()),
         ("getting off a bike takes time", gets_off()),
+        (
+            "getting out of a ship beside a platform",
+            gets_out_at_a_platform(),
+        ),
         ("wrong records of seats", wrong_records()),
         ("a seat of a mod that is gone", seat_is_gone()),
         ("a new seat in an old saved game", seat_is_new()),
