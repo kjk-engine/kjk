@@ -922,13 +922,13 @@ fn begin_to_leave(
 }
 
 /// Where the soles of a character are that left the seat `nth` of `vehicle`
-/// (`VehicleDef::exits`). A seat without a record has those of the first seat.
+/// (`VehicleDef::ways_out`). A seat without a record has those of the first seat.
 fn exits_of(world: &World, vehicle: &Vehicle, nth: u8) -> Vec<Vec3> {
     let level = &world.resource::<Static>().0;
     let def = level.vehicles().vehicle(vehicle.craft.class);
     def.map_or_else(Vec::new, |def| {
         let nth = Some(usize::from(nth)).filter(|nth| *nth < def.seats.len());
-        def.exits(nth.unwrap_or(0))
+        def.ways_out(nth.unwrap_or(0))
     })
 }
 

@@ -542,7 +542,8 @@ as the back of the chair or the floor under a turret. The
 template `ship` of `kjk mod new` has a shuttle with a small room to start from.
 
 The room exists while a player is aboard and the ship is in open space, and it stays after
-the ship has landed. All of these rooms together can use half of the cells that a game runs
+the ship has landed. A ship that stands on the ground or beside a pad and has not flown yet has no
+room. A player who leaves the seat there gets out beside the ship. All of these rooms together can use half of the cells that a game runs
 at once. The rule `space.insides.most_share` sets this share. A room that nobody is in gives up
 its place when an area or a group of ships in space needs it, and it comes back later. A player
 whose ship has no room at the moment stays in the seat.
@@ -756,6 +757,12 @@ A character goes from the ground to the seat in `enter_ms` milliseconds, and it 
 milliseconds. The character then stands at one of the `exits`. It can enter and leave at once when
 the record has none of these fields.
 
+When none of the `exits` is free, the game tries the left side of the vehicle, the right side and
+the rear. It looks at the height of the ground there first, and then at the height of the floor
+under the seat. A ship can thus float beside a platform that is higher than the lowest part of its
+hull. The last place is the top of the vehicle. In space a character gets out only where it has
+something to stand on. When no place is free, the character stays in the seat.
+
 - A character that changes from one seat to another does not play an animation.
 - A character leaves at once when the vehicle is faster than 3 m/s. The number is
   `jump_off_m_s` in the section `vehicles.seats` of the rules.
@@ -819,11 +826,11 @@ player's character into the seat with the name `pilot`, and `seat 2` into the se
 Three numbers can follow `orbit`. With `seat camera orbit 90 10 1` the camera is 90 degrees to the
 left of the nose and 10 degrees above the vehicle, at the usual distance.
 
-This command puts a soldier into the cabin of the courier and saves a picture of the soldier from the
-seat of the pilot.
+This command flies the courier into space, puts a soldier into its cabin and saves a picture of the
+soldier from the seat of the pilot.
 
 ```
-kjk play --stage space --headless --cmds "seat pilot; wait 1s; seat leave; wait 3s; spawn g_sithtroop01; wait 1s; seat pilot; wait 2s; seat camera cockpit; wait 1s; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
+kjk play --stage space --headless --cmds "wait world; seat pilot; wait 1s; voyage launch; wait 20s; seat leave; wait 3s; spawn g_sithtroop01; wait 1s; seat pilot; wait 2s; seat camera cockpit; wait 1s; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
 ```
 
 ### Fields of a wheel
