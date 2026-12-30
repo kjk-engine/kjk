@@ -100,7 +100,9 @@ fn weights(mesh: &Mesh) -> Option<(Vec<[u16; 4]>, Vec<[f32; 4]>)> {
 
 /// Skins the vertices of `mesh` that the strands of lock `index` carry to
 /// the joint `first`, which is the lock's node, and to the joints after it,
-/// one for each strand node in `used`.
+/// one for each strand node in `used`. A vertex that two of the mesh's own
+/// joints hold keeps them, and only the two strongest strand nodes carry it,
+/// since a vertex has four joints.
 fn carry(
     mesh: &mut Mesh,
     (tresses, index, lock): (&Tresses, usize, &loose_wear::hair::Skinned),
@@ -120,6 +122,23 @@ fn carry(
         joints[v] = [first as u16, a, b, c];
         let [a, b, c] = carried.map(|(_, share)| share);
         shares[v] = [1.0 - a - b - c, a, b, c];
+        if let Some(&[one, two]) = lock.held.get(v).filter(|held| held[1].1 > 0.0) {
+            let free = a + b + c;
+            let mut nodes = [1, 2, 3].map(|k| (joints[v][k], shares[v][k]));
+            nodes.sort_unstable_by(|x, y| y.1.total_cmp(&x.1));
+            let whole = |sum: f32, of: f32| if sum > 0.0 { of / sum } else { 0.0 };
+            let (hold, pull) = (
+                whole(one.1 + two.1, 1.0 - free),
+                whole(nodes[0].1 + nodes[1].1, free),
+            );
+            joints[v] = [one.0, two.0, nodes[0].0, nodes[1].0];
+            shares[v] = [
+                one.1 * hold,
+                two.1 * hold,
+                nodes[0].1 * pull,
+                nodes[1].1 * pull,
+            ];
+        }
         places[v] = lock.rest[v];
     }
     mesh.insert_attribute(

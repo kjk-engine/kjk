@@ -13,7 +13,10 @@
 //!   carried by the upper chest. A new head has its braids and the strands
 //!   that hang free in a mesh of their own (`FREE_NODE`), and the rest of
 //!   its hair is not a lock. A vertex is as free as the share of its weight
-//!   that bones outside the head carry, and it hangs from the head.
+//!   that bones outside the head carry, and it hangs from the head. In a
+//!   new head's hair the neck bone (`FREE_BONE`) alone carries that share.
+//!   What the lower neck carries lies on the skin of the nape and bends
+//!   with it (`Skinned::held`).
 //!
 //! The strands are made on the body's skeleton, with the head model's root
 //! hung at the body's `headhook` and the head's nodes under it.
@@ -41,6 +44,8 @@ const NEW_HEAD: &str = "hd_";
 /// are separate cards, and the cards nearer to each other than `BUNDLE`
 /// (metres) move as one strand.
 const FREE_NODE: &str = "hd_tress";
+/// The bone whose share says how free a vertex of such a mesh is.
+const FREE_BONE: &str = "neck_g";
 /// The meshes of a new head's skin start with this.
 const FACE_NODE: &str = "hd_face";
 const BUNDLE: f32 = 0.008;
@@ -64,6 +69,11 @@ pub struct Skinned {
     /// Each vertex at rest in the mesh's space. Its own bones may rest
     /// elsewhere than where the mesh was bound to them.
     pub rest: Vec<[f32; 3]>,
+    /// For each vertex of a new head's hair, two of the mesh's own joints
+    /// with the shares that hold it where the strands do not carry it: the
+    /// head, and the lower neck for hair that lies on the nape. Empty for
+    /// other hair, which the head alone holds.
+    pub held: Vec<[(u16, f32); 2]>,
 }
 
 /// One lock: the node whose entity has its mesh, the node it is drawn in,
@@ -159,6 +169,11 @@ fn skinned_lock(ir: &ModelIr, mesh: &MeshIr, head: usize, first: usize) -> Optio
     {
         return None;
     }
+    let bundled = (ir.nodes[mesh.node].name.to_ascii_lowercase()).starts_with(FREE_NODE);
+    let frees = |node: usize| match bundled {
+        true => ir.nodes[node].name.eq_ignore_ascii_case(FREE_BONE),
+        false => !under(ir, node, head),
+    };
     let freedom: Vec<f32> = (skin.vertex_joints.iter().zip(&skin.vertex_weights))
         .map(|(joints, weights)| {
             (joints.iter().zip(weights))
@@ -167,7 +182,7 @@ fn skinned_lock(ir: &ModelIr, mesh: &MeshIr, head: usize, first: usize) -> Optio
                         && skin
                             .joints
                             .get(usize::from(joint))
-                            .is_some_and(|&node| !under(ir, node, head))
+                            .is_some_and(|&node| frees(node))
                 })
                 .map(|(_, &weight)| weight)
                 .sum::<f32>()
@@ -177,6 +192,25 @@ fn skinned_lock(ir: &ModelIr, mesh: &MeshIr, head: usize, first: usize) -> Optio
     if !freedom.iter().any(|&free| free > 0.0) {
         return None;
     }
+    let held = match bundled {
+        true => (skin.vertex_joints.iter().zip(&skin.vertex_weights))
+            .map(|(joints, weights)| {
+                let mut own = [(0, 0.0); 2];
+                let mut slots = own.iter_mut();
+                for (&joint, &weight) in joints.iter().zip(weights) {
+                    let node = skin.joints.get(usize::from(joint));
+                    if weight > 0.0
+                        && node.is_some_and(|&node| !frees(node))
+                        && let Some(slot) = slots.next()
+                    {
+                        *slot = (joint, weight);
+                    }
+                }
+                own
+            })
+            .collect(),
+        false => Vec::new(),
+    };
     let head_inv = crate::skin::to_mat4(&ir.nodes[head].world).inverse();
     let to_head = head_inv * crate::skin::to_mat4(&ir.nodes[mesh.node].world);
     let joint_to_head: Vec<glam::Mat4> = (skin.joints.iter().zip(&skin.inverse_binds))
@@ -226,7 +260,7 @@ fn skinned_lock(ir: &ModelIr, mesh: &MeshIr, head: usize, first: usize) -> Optio
         triangles: mesh.indices.as_chunks::<3>().0.to_vec(),
         freedom,
         solid: true,
-        bundle: match (ir.nodes[mesh.node].name.to_ascii_lowercase()).starts_with(FREE_NODE) {
+        bundle: match bundled {
             true => BUNDLE,
             false => 0.0,
         },
@@ -238,6 +272,7 @@ fn skinned_lock(ir: &ModelIr, mesh: &MeshIr, head: usize, first: usize) -> Optio
             count,
             bind: to_head,
             rest,
+            held,
         }),
     };
     Some((lock, worn))

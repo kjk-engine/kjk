@@ -94,7 +94,7 @@ def grow(hair, lines, sheet, rng, count=9000, dense=(2.5, 12.0), short=(4.0, 9.0
     inside = np.full((half, half), -99., np.float32)
     # The edge of the hair is where the hair ends. A parting is no such edge.
     ends = np.repeat([not any(l is q for q in partings) for l in lines], 2400)
-    dist, nearest = cKDTree(spots[ends]).query(pos[known], workers=4)
+    dist, _ = cKDTree(spots[ends]).query(pos[known], workers=4)
     # A place lies under the hair when the nearest place of the hair's surface is not on its edge.
     sheets = sheet if isinstance(sheet, list) else [sheet]
     under, edge = [], []
@@ -118,8 +118,13 @@ def grow(hair, lines, sheet, rng, count=9000, dense=(2.5, 12.0), short=(4.0, 9.0
     away, near = cKDTree(under).query(pos[known], workers=4)
     # The dark skin ends a few millimetres outside the hair, also where no hairline is near, such as under a hair tie.
     inside[known] = np.minimum(np.where(edge[near], -1, 1)*np.minimum(dist, 25), (6-away)*3)
-    # Skin on the far side of the hairline is bare, also where hair hangs close over it.
-    past = np.sum((pos[known]-spots[ends][nearest])*into[ends][nearest], axis=1)
+    # Skin on the far side of the hairline is bare, also where hair hangs close over it. Where the line meets a parting, the hair of its last places
+    # goes sideways and says nothing about the way up, so the places beside them decide.
+    clean = ends.copy()
+    if partings:
+        clean[ends] = cKDTree(spots[~ends]).query(spots[ends], workers=4)[0] > 9
+    _, nearest = cKDTree(spots[clean]).query(pos[known], workers=4)
+    past = np.sum((pos[known]-spots[clean][nearest])*into[clean][nearest], axis=1)
     inside[known] = np.where((past < 0) & (dist < 30), np.minimum(inside[known], past), inside[known])
     if lowest:
         inside = np.where(y < np.interp(z, *lowest), np.minimum(inside, y-np.interp(z, *lowest)), inside)

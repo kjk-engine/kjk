@@ -18,6 +18,7 @@ PARTS = ("hair", "loose", "gold")
 CONTROLS = 160
 TEMPLE = 0.18  # how much of its swing a free lock in front of the ears keeps
 NEAR, FAR = 0.002, 0.014  # metres from the skin: all of the skin's own move, and none of it
+LIES = 0.006, 0.018  # Hair closer to the skin than the first number bends with it, and hair farther away than the second one does not.
 REACH = 0.030  # Hair farther out than this moves like the hair that is this far out.
 
 
@@ -70,6 +71,7 @@ class HairFit:
         out = self.v - foot
         dist = np.linalg.norm(out, axis=1)
         self.near = 1.0 - c.smoothstep(NEAR, FAR, dist)
+        self.lies = 1.0 - c.smoothstep(*LIES, dist)
         ids = np.unique(f)
         chin = np.percentile(rest[ids][:, 1], 8)
         ids = ids[(rest[ids][:, 1] > chin - 0.02)]
@@ -103,11 +105,14 @@ class HairFit:
         return self.v + far + self.near[:, None] * (near - far)
 
 
-def bone_shares(fit: HairFit) -> np.ndarray:
-    """The shares of the lower neck, neck and head bones for each hair point.
+def bone_shares(fit: HairFit, skin_weights: np.ndarray) -> np.ndarray:
+    """The shares of the lower neck, neck and head bones for each hair point. `skin_weights` holds the shares of the head model's points, as `build_head.point_weights` gives them.
 
     A tail at the back follows the neck, so it stays on the back when the head turns. Of the locks that hang free at the temples, the neck
-    takes a small share. The game reads the share outside the head as how free a lock is (`loose_wear::hair`). Everything else follows the head.
+    takes a small share. Hair that lies on the skin follows the same bones as that skin. The nape follows the lower neck by half, so
+    without this it comes out through the hair as soon as the head bends. Everything else follows the head.
+
+    In the hair that the game moves as strands, the share of the neck bone alone says how free a point is (`loose_wear::hair`).
     """
     g = c.gnm()
     eyes = fit.rest[g.group("left_eye") | g.group("right_eye")]
@@ -119,6 +124,12 @@ def bone_shares(fit: HairFit) -> np.ndarray:
     low = c.smoothstep(0.35, 1.0, loose)
     share = np.stack([low, (1 - low) * c.smoothstep(0.0, 0.5, loose), np.zeros(len(loose))], 1)
     share[:, 2] = 1 - share.sum(1)
+    bends = fit.lies * (skin_weights[fit.tri][..., :2].sum(-1) * fit.bary).sum(1)
+    if "tress" in fit.d:
+        moved = fit.d["tress"] > 0
+        share[moved] = np.stack([np.zeros(moved.sum()), 1 - share[moved, 2], share[moved, 2]], 1)
+    share[:, 0] += share[:, 2] * bends
+    share[:, 2] *= 1 - bends
     return share
 
 

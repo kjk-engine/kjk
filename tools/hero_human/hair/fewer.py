@@ -21,6 +21,10 @@ from mesh import quads, tris, unit
 # The size of a pixel, the distance of the samples on the hair, and the number of pixels across. Millimetres.
 FINE, COARSE = (.35, .17, 1000), (.5, .25, 700)
 VIEWS = (160, 70)
+ALWAYS = 100.  # a piece with this weight stays, also where nothing shows it
+START = 12., 5.  # how many millimetres of a strip are its start, and how much it counts when they come to light. A start looks like a cut.
+HANGS = .45  # a strip with a point that swings more than this hangs free
+SPOTS = 1000.  # how much skin may come to light, as `Eyes.spots` counts it
 
 
 def looks(count, low=-50.):
@@ -90,15 +94,22 @@ class Strips:
                 self.rest.append(k)
             self.shape.append(grid[:2] if grid else (0, 0))
             self.flip.append(bool(grid and grid[2]))
-        tress = mesh['tress']
+        # Hair above a tie gives way a little, but it covers the skin like the still hair. Only what hangs free is apart.
+        tress = np.where(mesh['swing'] > HANGS, mesh['tress'], 0)
         self.tress = np.array([int(tress[a:b].max()) if b > a else 0 for a, b in zip(self.first[:-1], self.first[1:])])
         middle = np.array([self.v[a:b, 0].mean() if b > a else 0. for a, b in zip(self.first[:-1], self.first[1:])])
-        # Still hair is one group. Each ponytail and the locks of each side are groups of their own, because they move.
+        # The hair on the head is one group. Each ponytail and the locks of each side are groups of their own, because they move.
         # Metal belongs to none of them, because it always stays.
         self.group = np.where(self.part == 2, -1, np.where(self.tress == 0, 0, 2*self.tress-(middle > 0)))
         self.rows = [np.arange(a) for a, _ in self.shape]
         self.cols = [np.arange(b) for _, b in self.shape]
         self.keep = np.array([a > 0 for a, _ in self.shape])
+        # How near each point is to the start of its strip, from 1 to 0.
+        self.start = np.zeros(len(self.v))
+        for k in np.flatnonzero(self.keep):
+            q = self.grid(k, self.v)
+            far = np.linalg.norm(q-q[:, :1], axis=2).min(0)
+            self.start[self.first[k]:self.first[k+1]] = np.tile(np.clip(1.5-far/START[0], 0, 1), len(q))
 
     def faces(self, k):
         ids = self.first[k]+self.rows[k][:, None]*self.shape[k][1]+self.cols[k][None]
@@ -115,13 +126,13 @@ class Strips:
         q = what[self.first[k]:self.first[k+1]].reshape(*self.shape[k], *what.shape[1:])
         return q[self.rows[k]][:, self.cols[k]]
 
-    def straighten(self, tol, turn, metal=False):
+    def straighten(self, tol, turn, metal=False, only=True):
         """Drops the points that the curves do not need. Hair near metal has to be more exact, because it would come out through the metal."""
         tol = np.full(len(self.v), tol)
         if not metal and (self.mesh['part'] == 2).any():
             near = cKDTree(self.v[np.unique(self.mesh['f'][self.mesh['part'] == 2])]).query(self.v)[0]
             tol *= np.clip((near-3)/6, .15, 1)
-        for k in np.flatnonzero(self.keep & ((self.part == 2) == metal)):
+        for k in np.flatnonzero(self.keep & ((self.part == 2) == metal) & only):
             p, n, near = self.grid(k, self.v), self.grid(k, self.mesh['n']), self.grid(k, tol)
             self.cols[k] = self.cols[k][needed(p.transpose(1, 0, 2), n.transpose(1, 0, 2), near.T, turn)]
             if len(self.rows[k]) > 2:
@@ -137,8 +148,9 @@ class Eyes:
         self.t, self.s, self.alpha, self.skin = torch, strips, alpha, skin
         self.dev = 'cuda' if torch.cuda.is_available() else 'cpu'
         self.rng = np.random.default_rng(seed)
-        # How much of each face of the skin shows, from 0 to 1. `shown` finds it.
-        self.open = np.ones(len(skin[1]))
+        self.kept = {}
+        # For each view the pixels around which the whole hair is closed. `missed` finds them when it runs for the first time.
+        self.closed = []
 
     def samples(self, v, f, step, uv=None):
         a, b, d = v[f].transpose(1, 0, 2)
@@ -158,15 +170,23 @@ class Eyes:
     def views(self, group, count, quality):
         """Goes through the views of a group. Gives for each view the triangle in front of each pixel with its depth, a function that finds the one behind it, all points with their pixels, and how much the view counts."""
         torch, (pixel, step, size) = self.t, quality
-        ks = np.flatnonzero(self.s.keep & (self.s.group == group))
-        faces = [self.s.faces(k) for k in ks]
-        owner = np.repeat(ks, [len(f) for f in faces])
-        f = np.concatenate(faces)
-        p, i = self.samples(self.s.v, f, step, self.s.mesh['uv'])
-        if group == 0:
-            q, own = self.samples(*self.skin, step)
-            p, i = np.concatenate([p, q]), np.r_[i, len(f)+own]
-        p, i = torch.tensor(p, device=self.dev), torch.tensor(i, device=self.dev)
+        if quality is COARSE and group in self.kept:
+            f, owner, p, i = self.kept[group]
+        else:
+            ks = np.flatnonzero(self.s.keep & (self.s.group == group))
+            faces = [self.s.faces(k) for k in ks]
+            owner = np.repeat(ks, [len(f) for f in faces])
+            f = np.concatenate(faces)
+            p, i = self.samples(self.s.v, f, step, self.s.mesh['uv'])
+            if group == 0:
+                q, own = self.samples(*self.skin, step)
+                p, i = np.concatenate([p, q]), np.r_[i, len(f)+own]
+            p, i = torch.tensor(p, device=self.dev), torch.tensor(i, device=self.dev)
+            # The strips keep their form from here on, and only their number falls.
+            if quality is COARSE:
+                self.kept[group] = f, owner, p, i
+        here = torch.tensor(np.r_[self.s.keep[owner], np.ones(len(self.skin[1]), bool)], device=self.dev)[i]
+        p, i = p[here], i[here]
         who = torch.tensor(np.r_[owner, np.full(len(self.skin[1]), -1)], device=self.dev)
         middle = (p.max(0)[0]+p.min(0)[0])/2
 
@@ -179,10 +199,10 @@ class Eyes:
                 at, key = (y*size+x)[ok], (((q[:, 2]+500)*200).long()*(1 << 20)+i)[ok]
                 front = torch.full((size*size,), -1, device=self.dev, dtype=torch.int64).scatter_reduce_(0, at, key, 'amax')
 
-                def behind(bald=False):
-                    """The next strip or the skin behind the front one, or with `bald` the skin alone."""
+                def behind():
+                    """The next strip or the skin behind the front one."""
                     own = who[key & ((1 << 20)-1)]
-                    other = own < 0 if bald else own != who[front[at] & ((1 << 20)-1)]
+                    other = own != who[front[at] & ((1 << 20)-1)]
                     return torch.full_like(front, -1).scatter_reduce_(0, at[other], key[other], 'amax')
                 yield front, behind, at, key, often(d)
         return f, owner, run()
@@ -192,14 +212,9 @@ class Eyes:
         f, owner, run = self.views(group, VIEWS[0], FINE)
         size = len(f)+len(self.skin[1])
         count = lambda x: self.t.bincount(x[x >= 0] & ((1 << 20)-1), minlength=size)  # noqa: E731
-        best, total, bald = (self.t.zeros(size, device=self.dev, dtype=self.t.int64) for _ in range(3))
-        for front, behind, *_ in run:
-            now = count(front)
-            best = self.t.maximum(best, now)
-            if group == 0:
-                total, bald = total+now, bald+count(behind(bald=True))
-        if group == 0:
-            self.open = (total[len(f):]/bald[len(f):].clamp(min=1)).cpu().numpy()
+        best = self.t.zeros(size, device=self.dev, dtype=self.t.int64)
+        for front, *_ in run:
+            best = self.t.maximum(best, count(front))
         return owner, best[:len(f)].cpu().numpy()
 
     def missed(self, group):
@@ -208,18 +223,21 @@ class Eyes:
         f, owner, run = self.views(group, VIEWS[1], COARSE)
         gpu = lambda x: torch.tensor(np.concatenate([x, np.zeros((1, *x.shape[1:]))]), device=self.dev, dtype=torch.float32)  # noqa: E731
         normal, place, depth = gpu(unit(mesh['n'][f].mean(1))), gpu(mesh['strand'][f].mean(1)), gpu(mesh['depth'][f].mean(1))
+        start = gpu(START[1]*self.s.start[f].mean(1))
         along = []
-        for k in np.flatnonzero(self.s.keep & (self.s.group == group)):
+        for k in dict.fromkeys(owner.tolist()):
             q = self.s.grid(k, self.s.v)
             d = unit(np.diff(q, axis=1))
             along.append(np.repeat((d[:-1]+d[1:]).reshape(-1, 3), 2, axis=0))
         along = gpu(unit(np.concatenate(along)))
         who = torch.tensor(owner, device=self.dev)
-        # Skin that lies under the hair may not come to light. At the hairline a single hair less is no fault.
-        naked = torch.tensor(1.8+7.2*np.clip((.65-self.open)/.4, 0, 1), device=self.dev, dtype=torch.float32)
+        first, wide = group == 0 and not self.closed, COARSE[2]
         out = torch.zeros(len(self.s.keep), device=self.dev, dtype=torch.float64)
-        for front, behind, _, _, much in run:
+        for view, (front, behind, _, _, much) in enumerate(run):
             back = behind()
+            if first:
+                hairy = ((front >= 0) & ((front & ((1 << 20)-1)) < len(f))).float().reshape(1, 1, wide, wide)
+                self.closed.append(torch.nn.functional.avg_pool2d(hairy, 15, 1, 7).reshape(-1) > .93)
             full = torch.nonzero(front >= 0)[:, 0]
             a, b = front[full] & ((1 << 20)-1), back[full]
             hair = a < len(f)
@@ -230,8 +248,10 @@ class Eyes:
             skin = (under >= len(f)) & ~bare
             j = torch.where(bare | skin, torch.full_like(b, len(f)), under)
             gap = z-(b >> 20)/200.
-            change = .15+1.2*(1-(normal[a]*normal[j]).sum(1))+.8*(1-(along[a]*along[j]).sum(1).abs())+.8*(place[a]-place[j]).abs()+.8*(depth[a]-depth[j]).abs()+.5*(gap/4).clamp(0, 1)
-            change = torch.where(skin, naked[(under-len(f)).clamp(0, len(naked)-1)], torch.where(bare, torch.full_like(change, 1.2), change))
+            change = .15+1.2*(1-(normal[a]*normal[j]).sum(1))+.8*(1-(along[a]*along[j]).sum(1).abs())+.8*(place[a]-place[j]).abs()+.8*(depth[a]-depth[j]).abs()+.5*(gap/4).clamp(0, 1)+(start[j]-start[a]).clamp(min=0)
+            # Skin that lies under the hair may not come to light. At the hairline a single hair less is no fault.
+            naked = 1.8+7.2*self.closed[view][full][hair].float() if group == 0 else change
+            change = torch.where(skin, naked, torch.where(bare, torch.full_like(change, 1.2), change))
             out.index_add_(0, who[a], much*change.double())
         return out.cpu().numpy()
 
@@ -284,6 +304,8 @@ def fewer(mesh, size, origin, alpha, skin, count, *, tol=.4, turn=14., weight=No
     for g in groups:
         owner, best = eyes.shown(g)
         for k in np.unique(owner):
+            if weight[k] >= ALWAYS:
+                continue
             show = (best[owner == k] > 2).reshape(len(s.rows[k])-1, len(s.cols[k])-1, 2).any(2)
             if not show.any():
                 s.keep[k] = False
@@ -291,7 +313,10 @@ def fewer(mesh, size, origin, alpha, skin, count, *, tol=.4, turn=14., weight=No
             a, b = np.flatnonzero(show.any(1)), np.flatnonzero(show.any(0))
             s.rows[k], s.cols[k] = s.rows[k][a[0]:a[-1]+2], s.cols[k][b[0]:b[-1]+2]
     say(f'{s.count()} triangles in {s.keep.sum()} strips after the hidden parts are gone')
-    s.straighten(tol, turn)
+    always = weight >= ALWAYS
+    s.straighten(tol, turn, only=~always)
+    # Other hair hides most of these pieces, so they may be coarser.
+    s.straighten(3*tol, 2.5*turn, only=always)
     start, before = s.count(), s.keep.copy()
     full, room = room, room-int(back*count)
     say(f'{start} triangles with the points that the curves need')
@@ -303,6 +328,7 @@ def fewer(mesh, size, origin, alpha, skin, count, *, tol=.4, turn=14., weight=No
         for g in groups:
             m = s.keep & (s.group == g)
             score[m] = eyes.missed(g)[m]
+        score[always] = np.inf
         cost = np.array([s.cost(k) if s.keep[k] else 1 for k in range(len(size))])
         for k in np.argsort(score*weight/cost):
             if over <= 0 or not np.isfinite(score[k]):
@@ -312,6 +338,7 @@ def fewer(mesh, size, origin, alpha, skin, count, *, tol=.4, turn=14., weight=No
         say(f'round {r+1}: {s.count()} triangles in {s.keep.sum()} strips')
     for _ in range(16):
         cover, area = eyes.spots(before)
+        say(f'spots of skin {area:.1f}')
         cost = np.array([s.cost(k) if before[k] else 1 for k in range(len(size))])
         good, more = cover/cost, 0
         for k in np.argsort(-good):
@@ -321,9 +348,10 @@ def fewer(mesh, size, origin, alpha, skin, count, *, tol=.4, turn=14., weight=No
             if s.count()+cost[k] <= full:
                 s.keep[k] = True
                 more += cost[k]
-        say(f'spots of skin {area:.0f}, {more} triangles go back')
         if not more:
             break
+    if area > SPOTS:
+        raise ValueError(f'too much skin shows with {count} triangles')
     ks = np.flatnonzero(s.keep)
     f = np.concatenate([*(s.faces(k) for k in ks), *metals])
     part = np.concatenate([*(np.full(s.cost(k), s.part[k]) for k in ks), *(np.full(len(m), s.part[k]) for k, m in zip(s.rest, metals))]).astype(np.uint8)

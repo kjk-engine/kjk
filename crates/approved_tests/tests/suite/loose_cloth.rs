@@ -912,6 +912,75 @@ fn only_the_free_hair_of_a_new_head_is_a_strand() {
     );
 }
 
+/// Hair of a new head that lies on the nape keeps following the lower neck as
+/// the skin under it does. Only the neck bone's share lets a point swing.
+#[test]
+fn hair_on_the_nape_bends_with_the_skin() {
+    approved_tests::init_stage_plugins();
+    let (body, _) = base_humanoid();
+    let mut body = body;
+    let neck = body.node_index("neck_g").expect("the body has a neck");
+    add_node(&mut body, "headhook", Some(neck), [0.0, -0.02, 1.62]);
+    let mut head = ModelIr {
+        name: "p_test".to_string(),
+        nodes: Vec::new(),
+        ..base_humanoid().0
+    };
+    let root = add_node(&mut head, "p_test", None, [0.0, 0.0, 0.0]);
+    let low = add_node(&mut head, "necklwr_g", Some(root), [0.0, 0.0, -0.10]);
+    let neck = add_node(&mut head, "neck_g", Some(low), [0.0, 0.0, -0.05]);
+    let skull = add_node(&mut head, "head_g", Some(neck), [0.0, 0.0, 0.0]);
+    let node = add_node(&mut head, "hd_tress", Some(root), [0.0, 0.0, 0.0]);
+    // A strip from the nape down. The shares are those of the lower neck, the
+    // neck and the head.
+    let mut places = Vec::new();
+    let mut shares = Vec::new();
+    let mut triangles = Vec::new();
+    for k in 0..=10u32 {
+        let free = (k as f32 - 3.0).max(0.0) / 7.0;
+        let lies = if k < 5 { 0.4 } else { 0.0 };
+        for x in [0.0, 0.004] {
+            places.push([x, -0.06, 0.02 - 0.015 * k as f32]);
+            shares.push([lies * (1.0 - free), free, (1.0 - lies) * (1.0 - free), 0.0]);
+        }
+        if k > 0 {
+            let v = places.len() as u32;
+            triangles.extend([v - 4, v - 3, v - 2, v - 3, v - 1, v - 2]);
+        }
+    }
+    let count = places.len();
+    let mesh = skinned_mesh(
+        &head,
+        node,
+        vec![low, neck, skull],
+        places,
+        triangles,
+        vec![[0, 1, 2, 0]; count],
+        shares.clone(),
+    );
+    head.meshes.push(mesh);
+    let model = Model::new(&body, Some(&head), &[], None).expect("the strip is a strand");
+    let hair = model.hair.as_ref().expect("the strip is a strand");
+    let loose_wear::hair::Drawn::Skinned(own) = &hair.locks[0].drawn else {
+        panic!("the strip is not a skinned lock");
+    };
+    for (v, &[lies, free, head, _]) in shares.iter().enumerate() {
+        let carried = hair.tresses.carried(0, v);
+        let swings: f32 = carried.map_or(0.0, |all| all.iter().map(|&(_, share)| share).sum());
+        assert!(
+            swings <= free + 1e-4,
+            "vertex {v} swings by {swings} of {free}"
+        );
+        let held = own.held[v];
+        let of = |joint: u16| -> f32 {
+            (held.iter().filter(|&&(j, _)| j == joint))
+                .map(|&(_, share)| share)
+                .sum()
+        };
+        assert!((of(0) - lies).abs() < 1e-6 && (of(2) - head).abs() < 1e-6);
+    }
+}
+
 /// The cards of a braid move as one strand, also a card that nothing holds
 /// to the head. A second braid beside it is a strand of its own.
 #[test]

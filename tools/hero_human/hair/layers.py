@@ -12,6 +12,8 @@ from scipy.ndimage import gaussian_filter1d, map_coordinates
 import strands
 from mesh import c, project, quads, tris, unit
 
+ALWAYS = 1000.0  # how much a layer counts that `fewer` never takes out
+
 
 def ramp(a, b, x):
     return c.smoothstep(a, b, np.asarray(x, float))
@@ -124,6 +126,8 @@ def shell(hair, s: Sheet, lo: float, hi: float, card: str, *, across: int, along
     p = s.at(a, t) - n * (drop * ramp(0, sink, t))[..., None]
     u = (a - lo) / (hi - lo)
     add(hair, p, n, strands.place(card, 1 - u if flip else u, t), t, depth=0.45)
+    # `fewer` keeps this layer whole. Without it, skin shows between the locks as soon as they move.
+    hair.items[-1]["care"] = ALWAYS
 
 
 def lock(hair, s: Sheet, a: float, width: float, t0: float, t1: float, card: str, rng, *, across=2, along=12, lift=2.0, dome=1.2,

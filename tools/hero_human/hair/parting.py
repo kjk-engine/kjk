@@ -265,7 +265,7 @@ def gathered(hair, halves, top, rng):
         ear = s.p.shape[0]-1.  # the last row over the ear
         for sheet, lo, hi, card, flip in [(behind, LAST, -5, 'shell0', False), (behind, -5, -1, 'shell1', False), (behind, -1, 0, 'shell0', True),
                                           (s, 0, 5, 'shell1', False), (s, 5, ear, 'shell0', True), (nape, nape.first, 18, 'shell1', True)]:
-            layers.shell(hair, sheet, lo, hi, card, across=6, along=18, drop=1.8, sink=.10, flip=flip, start=.05 if 0 <= lo < 11 else 0)
+            layers.shell(hair, sheet, lo, hi, card, across=4, along=12, drop=1.8, sink=.10, flip=flip, start=.05 if 0 <= lo < 11 else 0)
         for a in np.arange(4.6, 10.7, 1.15):
             low = a > 7.8
             layers.lock(hair, s, min(a+rng.normal(0, .15), ear-.8), rng.uniform(18, 30), rng.uniform(0, .035), rng.uniform(.9, 1), f'root{rng.integers(5)}', rng,
