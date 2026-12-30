@@ -68,6 +68,10 @@ const TALK_ID: u32 = 5;
 /// How far somebody can move in one tick, in metres. The player runs with about 5 m/s.
 const TICK_M: f32 = 0.09;
 
+/// The sim moves a character into the other cell when it is this far behind the opening, in metres
+/// (`BOX_M` in `crates/sim/src/universe_docks.rs`).
+const CROSSED_M: f32 = 0.1;
+
 /// How large the camera is for the walls, in units, and how far behind the head it is, in metres.
 const CAMERA_UNITS: f32 = 4.0;
 const CAMERA_M: f32 = 2.5;
@@ -743,8 +747,8 @@ fn chosen(walk: &Walk) -> Result<(bool, bool), String> {
 }
 
 /// The snapshots of the host are older than the player's own steps. Right after the step through the
-/// doorway the character is still in the ship there, a few metres away from the doorway. The
-/// character then counts as being where the view draws it, and still sees the guard.
+/// doorway the character is still in the ship there. The character then counts as being where the
+/// view draws it, and still sees the guard.
 fn place_after_a_step() -> Result<String, String> {
     const LATE: usize = 50;
     let mut walk = Walk::new()?;
@@ -774,7 +778,7 @@ fn place_after_a_step() -> Result<String, String> {
     let without = place(&mut world, &[])?;
     check(
         told > 5.0 * TICK_M
-            && at.abs() < TICK_M
+            && (-CROSSED_M - TICK_M..=-CROSSED_M).contains(&at)
             && (without - told).abs() < 0.001
             && target == (true, true),
         format!(
