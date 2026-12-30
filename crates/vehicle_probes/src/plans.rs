@@ -9,7 +9,7 @@ use record::parse_record_toml;
 use sim::hooks::{Hooks, ModHooks};
 use sim::probe::{Checks, check};
 use sim::{Command, buttons};
-use sim_core::cold_cx::ColdCx;
+use sim_core::cold_cx::{ColdCx, KvSync, KvValue};
 use sim_core::craft::{
     MOST_FUEL_OF_CRAFTS, MOST_PLANS_OF_CALL, ModHook, Plan, PlanHook, PlanRow, hook_number, order,
     plan,
@@ -176,6 +176,9 @@ impl MissileGuide for Climb {
     }
 }
 
+/// The value of the mod in which a planner with [`Says::Keeps`] keeps the number of the tick.
+const TICK: &str = "tick";
+
 /// What the planner of a check answers.
 #[derive(Clone, Copy, Debug)]
 enum Says {
@@ -184,6 +187,9 @@ enum Says {
     Fails,
     /// It answers nothing, and the call costs so much fuel.
     Costs(u64),
+    /// The call keeps the number of its tick as the value [`TICK`]. Its first pilot gets the
+    /// first plan, and all others get the second one.
+    Keeps(Plan, Plan),
 }
 
 /// The calls of a planner, each with its tick and its pilots.
@@ -228,6 +234,13 @@ impl PlanHook for Planner {
             Says::Plan(plan) => plans.fill(plan),
             Says::Fails => return Err("the planner of the check fails".into()),
             Says::Costs(fuel) => cx.use_fuel(fuel),
+            Says::Keeps(first, others) => {
+                let tick = KvValue::Int(cx.moment().tick.cast_signed());
+                cx.kv_set(KvSync::AuthorityOnly, TICK, tick)
+                    .map_err(|why| why.to_string())?;
+                plans.fill(others);
+                plans[0] = first;
+            }
         }
         Ok(())
     }
@@ -516,6 +529,49 @@ fn goes_wrong() -> Result<String, String> {
         }
     }
     Ok(said.join(". "))
+}
+
+/// One wrong plan makes the whole call fail. The host undoes what the call kept, and the other
+/// pilot of the call carries out its orders as well.
+fn one_goes_wrong() -> Result<String, String> {
+    let planner = Planner::new(MOD);
+    let mut fight = space(TICK_MS, &[&planner], &Notes::default())?;
+    let led = ("probe.plans:pilot/led", true);
+    let ships = [
+        ship(&mut fight, led, [2_000.0, 0.0, 0.0], 180.0)?,
+        ship(&mut fight, led, [2_000.0, 300.0, 0.0], 180.0)?,
+    ];
+    let look = |fight: &mut Fight| -> Result<(Option<KvValue>, [bool; 2], u64), String> {
+        let planned = [
+            pilot(fight, ships[0])?.planned.is_some(),
+            pilot(fight, ships[1])?.planned.is_some(),
+        ];
+        let faults = faults(fight)?.0;
+        let cell = fight.drive.universe.cell(CELL).ok_or("no cell")?;
+        let kept = cell.sim().mod_kv().get(MOD, KvSync::AuthorityOnly, TICK);
+        Ok((kept.cloned(), planned, faults))
+    };
+    let good = Plan::attack(fight.drive.craft.0);
+    planner.say(Says::Keeps(good, good));
+    fight.wait(0.1);
+    let before = look(&mut fight)?;
+    let wrong = Plan {
+        plan: 77,
+        ..Plan::AS_TOLD
+    };
+    planner.say(Says::Keeps(wrong, good));
+    fight.wait(0.1);
+    let after = look(&mut fight)?;
+    check(
+        before.0.is_some()
+            && (before.1, before.2) == ([true; 2], 0)
+            && after.0 == before.0
+            && after.1 == [false; 2]
+            && after.2 > 0,
+        format!(
+            "The kept tick, whether the two pilots have a plan, and the failed calls are {before:?}, and {after:?} with a wrong plan for the first pilot"
+        ),
+    )
 }
 
 /// Many pilots come in several calls of a tick. When the fuel is used up, the rest keep their
@@ -839,6 +895,7 @@ pub fn probes() -> Checks {
         ("a plan after a load", goes_on()),
         ("the planners of two mods", two_mods()),
         ("a planner that goes wrong", goes_wrong()),
+        ("one wrong plan among good ones", one_goes_wrong()),
         ("more pilots than a call can have", crowd()),
         ("a mod chooses when a pilot flees", chooses_at_once()),
         ("a mod picks the targets of gunners", picks_at_once()),

@@ -216,7 +216,7 @@ kjk mod new my_ship --template ship --game k1
 kjk-studio vehicle my_ship
 ```
 
-The list on the left has the records of the mod: its vehicles, sets of parts, parts, handling, AI pilots, AI gunners, formations and ship fights. The button New makes a record in a file of its own. A new record can be a copy of any other one, also of one that comes with kjk.
+The list on the left has the records of the mod: its vehicles, sets of parts, parts, handling, creatures to ride, AI pilots, AI gunners, formations and ship fights. The button New makes a record in a file of its own. A new record can be a copy of any other one, also of one that comes with kjk. The ships and stations of a game, such as the Ebon Hawk, are there when the mod is for that game.
 
 A vehicle is shown from above, from the right and from the front. The grey lines are its model, and the brown lines are the models of its parts. They appear when the game is installed.
 

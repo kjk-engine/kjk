@@ -159,8 +159,8 @@ jobs:
               --skip session_64p_battle
           fi
 
-      # Vehicle and space simulation probes (327 checks across 54 groups;
-      # `dunes` skips cleanly when KOTOR is not installed) and the space lab's
+      # Vehicle and space simulation probes (`dunes` checks nothing here,
+      # because KOTOR is not installed) and the space lab's
       # floating-origin/orbit/travel checks. Reuses `--profile ci-test` crates
       # built by `approved tests`.
       - name: vehicle probes

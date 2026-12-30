@@ -948,7 +948,8 @@ fn paused_equip(
     let Some(library) = world.resource::<super::Static>().0.scripts().cloned() else {
         return;
     };
-    let Some(module) = world.resource::<super::Static>().0.module().cloned() else {
+    let level = &world.resource::<super::Static>().0;
+    let Some(module) = level.script_module().cloned() else {
         return;
     };
     if super::movement::screen_blacked_out(world.resource::<super::Module>(), now) {

@@ -61,6 +61,8 @@ const ON_FOOT_S: f32 = 7.0;
 const UNIVERSES: [u16; 2] = [0, 1];
 /// A player who got nothing new for so long does not play.
 const FRESH_US: u64 = 1_000_000;
+/// In a run that lasts at least so long, somebody has to come to the other universe.
+const MOVES_WITHIN: Duration = Duration::from_secs(300);
 
 /// What the check is to do.
 #[derive(Debug, Clone)]
@@ -827,7 +829,7 @@ pub fn endures(plan: &Plan, say: Say<'_>) -> Result<String, String> {
     if !errors.is_empty() {
         return Err(format!("wrong packets: {errors:?}"));
     }
-    let moves: u32 = players.all.iter().map(|one| one.moves).sum();
+    let moves = moves(&players, begun.elapsed())?;
     let on_foot: u32 = players.all.iter().map(|one| one.moves_on_foot).sum();
     Ok(format!(
         "{rounds} rounds in {} s. Players asked {} times to pay another one and moved to the other universe {moves} times, {on_foot} times of them on foot in the room of a ship. They stood up in flight {} times. {under_way} ships were on their way when everything stood still. {:?}. Processes that ended by themselves: {:?}",
@@ -837,6 +839,20 @@ pub fn endures(plan: &Plan, say: Say<'_>) -> Result<String, String> {
         fate.harm,
         fate.ended
     ))
+}
+
+/// How often the players came to the other universe. It is an error when nobody did in a run that
+/// `lasted` long enough. Without those flights the check would say nothing about ships that are
+/// lost on the way.
+fn moves(players: &Players, lasted: Duration) -> Result<u32, String> {
+    let moves = players.all.iter().map(|one| one.moves).sum();
+    match moves == 0 && lasted >= MOVES_WITHIN {
+        true => Err(format!(
+            "nobody came to the other universe in {} s",
+            lasted.as_secs()
+        )),
+        false => Ok(moves),
+    }
 }
 
 /// Everybody gets a character and credits, and the crews board their ships.

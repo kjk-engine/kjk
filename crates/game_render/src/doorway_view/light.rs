@@ -8,7 +8,9 @@
 //!
 //! The lists have the lamps near the opening, the light probes of the doors
 //! and placeables, the fitted lights, the shores of the water, and the star
-//! behind the windows of a ship. They have no shadows of people, because
+//! behind the windows of a ship. The star is that of the shown cell when both
+//! cells are at the same place in space. Otherwise `space_view` says which one
+//! it is (`SkyBehind`). The lists have no shadows of people, because
 //! those belong to whoever draws the people. No rays are traced there.
 
 use bevy::ecs::system::SystemParam;
@@ -18,9 +20,13 @@ use bevy::render::storage::ShaderBuffer;
 
 use kjk_game::exterior_sun::{ExteriorSun, RoomsOfScene, is_sun, shining_at_rest};
 use kjk_game::lights::{AreaLights, GpuLight, LightList, MAX_LIGHTS};
-use kjk_game::scene::{CellAreaData, CellSceneEntry, PrimaryScene, SceneLights};
+use kjk_game::scene::{
+    CellAreaData, CellMember, CellSceneEntry, PrimaryScene, RenderCell, SceneLights,
+};
 use kjk_game::shader_data::{buffer_of, set};
 use kjk_game::shadows::{BoxList, SUN_RADIUS, ShadowList};
+use kjk_game::ship_rooms::Shutters;
+use kjk_game::space_bodies::SpaceSky;
 use kjk_game::viewer::LoadedScene;
 use kjk_game::water_sdf::WaterSdfParams;
 
@@ -36,7 +42,7 @@ pub(super) struct Lit {
     pub light: CellLight,
     list: Box<LightList>,
     /// The way to the star that shines through its windows.
-    star: Option<Vec3>,
+    pub star: Option<Vec3>,
 }
 
 /// What decides about the light of the other cell besides its own scene.
@@ -44,8 +50,9 @@ pub(super) struct Lit {
 pub(super) struct Surroundings<'w, 's> {
     shown: PrimaryScene<'w>,
     lights: Option<Res<'w, SceneLights>>,
+    sky: Option<Res<'w, SpaceSky>>,
     area: Res<'w, AreaLights>,
-    models: Query<'w, 's, (&'static Name, &'static Visibility), Without<Camera>>,
+    shutters: Query<'w, 's, (&'static CellMember, &'static Visibility), With<Shutters>>,
 }
 
 impl Surroundings<'_, '_> {
@@ -59,18 +66,20 @@ impl Surroundings<'_, '_> {
         (buffers, images): (&mut Assets<ShaderBuffer>, &mut Assets<Image>),
     ) -> Lit {
         let scene = &*entry.scene;
-        let star = self.star(scene, &own_from_world);
+        let star = self.star(entry, &own_from_world);
         let mut all = area.lights.clone();
         if let Some(star) = &star {
             for light in all.iter_mut().filter(|light| is_far(light)) {
-                *light = *star;
+                light.position_radius = star.position_radius;
+                light.color_multiplier = star.color_multiplier;
             }
         }
         let near = own_from_world.transform_point3(at);
         let list = Box::new(self.list(area, &all, near));
         let star = star
+            .filter(is_sun)
             .map(|star| star.position_radius.truncate().normalize_or_zero())
-            .filter(|_| self.has_open_windows());
+            .filter(|_| self.has_open_windows(entry.cell));
         let Some(mut lit) = had else {
             return Lit {
                 light: lists(scene, area, &all, (&list, star), (buffers, images)),
@@ -97,25 +106,37 @@ impl Surroundings<'_, '_> {
         lit
     }
 
-    /// The star of the shown cell as the cell of `scene` has it. Both are
-    /// rooms of ships in the same place in space.
-    fn star(&self, scene: &LoadedScene, own_from_world: &Affine3A) -> Option<GpuLight> {
-        let is_in_space = scene.windowed && self.shown.get().is_some_and(|shown| shown.windowed);
-        let lights = self.lights.as_deref().filter(|_| is_in_space)?;
-        let star = lights.all.iter().find(|light| is_sun(light))?;
+    /// Whether `scene` has the sky of the shown cell around it. The rooms of
+    /// two docked ships are at the same place in space, and so are the rooms
+    /// of a ship and the space around it.
+    pub fn has_sky_of_shown(&self, scene: &LoadedScene) -> bool {
+        let is_ship = || self.shown.get().is_some_and(|shown| shown.windowed);
+        let is_space = || self.sky.as_ref().is_some_and(|sky| sky.is_space);
+        scene.windowed && (is_ship() || is_space())
+    }
+
+    /// The star around the rooms of the ship `entry`, as that cell has it. It
+    /// is a light without any strength at a place without a star.
+    fn star(&self, entry: &CellSceneEntry, own_from_world: &Affine3A) -> Option<GpuLight> {
+        let star = if self.has_sky_of_shown(&entry.scene) {
+            let mut lights = self.lights.iter().flat_map(|lights| &lights.all);
+            *lights.find(|light| is_far(light))?
+        } else {
+            let mut behind = self.sky.iter().flat_map(|sky| &sky.behind);
+            behind.find(|behind| behind.cell == entry.cell)?.light
+        };
         let way = own_from_world.transform_vector3(star.position_radius.truncate());
         Some(GpuLight {
             position_radius: way.extend(star.position_radius.w),
-            ..*star
+            ..star
         })
     }
 
-    /// Whether the shutters of the ships are open. Those of all ships are
-    /// open or closed together (`ship_inside`).
-    fn has_open_windows(&self) -> bool {
-        !self.models.iter().any(|(name, visibility)| {
-            name.as_str() == kjk_game::ship_rooms::SHUTTERS && *visibility != Visibility::Hidden
-        })
+    /// Whether the shutters of the ship with the rooms `cell` are open
+    /// (`ship_inside`).
+    fn has_open_windows(&self, cell: RenderCell) -> bool {
+        let mut own = self.shutters.iter().filter(|(member, _)| member.0 == cell);
+        own.all(|(_, visibility)| *visibility == Visibility::Hidden)
     }
 
     /// The lights of a cell that the shader has: its suns, and then those

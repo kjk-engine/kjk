@@ -168,6 +168,8 @@ mod landing_fx;
 mod landing_view;
 #[cfg(feature = "probes")]
 pub use landing_view::probes as landing_view_probes;
+#[cfg(feature = "probes")]
+pub use space_view::probes as space_view_probes;
 pub mod latency;
 pub mod launch_times;
 pub mod leader_view;

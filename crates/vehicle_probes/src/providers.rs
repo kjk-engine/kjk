@@ -466,6 +466,7 @@ impl Travels {
             galaxy_ms,
             at: id(ORRIN),
             ships_there,
+            most_ships: 300,
         };
         let mut rng = SimRng::new(1, 1);
         let goes_on = [1, 2, 3, 4].map(|nth| rules.goes_on(&Stage { jump, nth, of: 4 }, &mut rng));

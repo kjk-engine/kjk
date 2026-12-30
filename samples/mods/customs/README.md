@@ -34,8 +34,8 @@ looks for every item whose name begins with `contra_`, so another mod can add mo
 - `records/varn.rec.toml` adds the star system, the planet, the station, the checkpoint and the
   lane with the ambush. `records/patrol.rec.toml` adds the scanner, the ship of the patrol and the
   two groups of ships. `records/goods.rec.toml` adds an item. None of this needs a module.
-- The scanner is a part with a function. `[vehicle.parts.scanner]` in `mod.toml` gives each
-  scanner a turn once a second.
+- The scanner is a part with a function. The game calls the function once a second for each
+  scanner, because `[vehicle.parts.scanner]` in `mod.toml` has `every_ms = 1000`.
 - The function reads the contacts of its ship with `vehicle::contacts`, the star system with
   `space::ship` and the goods of the party with `economy::items`. It sends the ships of the patrol
   with `vehicle::send` and `vehicle::order`, and it asks for the fine with `economy::trade`.

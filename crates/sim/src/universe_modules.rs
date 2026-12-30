@@ -134,8 +134,8 @@ impl Universe {
     }
 
     /// Lets nobody go to `module`, because the host cannot load it. Those who waited for it play
-    /// on. A ship whose inside the module is has no inside then. Returns whether there was
-    /// somebody. A recording has it as `RecordedCellLifecycle::RefuseNamedModule`.
+    /// on. A ship whose inside the module is has no inside then. The crews of the ships that want to
+    /// land there are told of it. Returns whether there was somebody. A recording has it as `RecordedCellLifecycle::RefuseNamedModule`.
     pub fn refuse_module(&mut self, module: &str) -> bool {
         let is_it = |own: &str| own.eq_ignore_ascii_case(module);
         let had = self.space.areas.len();
@@ -145,7 +145,8 @@ impl Universe {
             self.space.awaited.retain(|_, own| !is_it(own));
             self.space.missing.insert(module.to_ascii_lowercase());
         }
-        self.drop_transitions(|asked| is_it(&asked.module)) || is_inside
+        let is_landing = self.refuse_site(module);
+        self.drop_transitions(|asked| is_it(&asked.module)) || is_inside || is_landing
     }
 
     /// The cell of the module that the player in `seat` waits for.
@@ -415,7 +416,11 @@ impl Universe {
             ..Arriving::default()
         };
         let mut went = Vec::new();
-        for from in self.active_cell_ids() {
+        // Those who are in `to` already come first. After the others have come, they would be
+        // found there once more.
+        let mut cells = self.active_cell_ids();
+        cells.sort_by_key(|cell| *cell != to);
+        for from in cells {
             let Some(cell) = self.cell_mut(from) else {
                 continue;
             };

@@ -726,6 +726,12 @@ impl NetCells {
         self.cells.get(&self.shown?)?.in_galaxy
     }
 
+    /// The last place in the galaxy that the host told of `cell`. It tells that only of the cell
+    /// with the character.
+    pub fn place_of(&self, cell: CellId) -> Option<InGalaxy> {
+        self.cells.get(&cell)?.in_galaxy
+    }
+
     /// The crafts at the ports that lead into the cell that is shown.
     pub fn ports(&self) -> Arc<[CraftAtPort]> {
         let shown = self.shown.and_then(|shown| self.cells.get(&shown));

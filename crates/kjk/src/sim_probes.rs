@@ -334,6 +334,7 @@ const GROUPS: &[Group] = &[
     ("helm", vehicle_probes::helm::probes),
     ("travel", vehicle_probes::travel::probes),
     ("landing", vehicle_probes::landing::probes),
+    ("duels between ships", vehicle_probes::duels::probes),
     ("decks", vehicle_probes::decks::probes),
     ("ramps", vehicle_probes::ramps::probes),
     ("ports into areas", vehicle_probes::ports::probes),
@@ -342,6 +343,7 @@ const GROUPS: &[Group] = &[
     ("forced docks", vehicle_probes::forced::probes),
     ("escape pods", vehicle_probes::pods::probes),
     ("a raid", vehicle_probes::raid::probes),
+    ("ships that are taken", vehicle_probes::captures::probes),
     ("six travellers", vehicle_probes::travellers::probes),
     ("two universes", vehicle_probes::handoffs::probes),
     ("money between universes", vehicle_probes::purses::probes),
@@ -362,6 +364,7 @@ const GROUPS: &[Group] = &[
     ("ports of pods", kjk_game::hatches::probes),
     ("hands and feet", kjk_game::limbs::probes::probes),
     ("vehicle systems", vehicle_systems),
+    ("walls of pods", game_vehicles::look_probes::probes),
     ("riders", game_vehicles::rider_probes::probes),
     ("keys of vehicles nearby", game_vehicles::hint_probes::probes),
     ("pieces of ships", game_vehicles::piece_probes::probes),
@@ -371,6 +374,8 @@ const GROUPS: &[Group] = &[
     ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
     ("doorways into another cell", kjk_game::doorway_cut::probes::probes),
     ("materials at a doorway", game_render::doorway_view::probes::probes),
+    ("sky behind a doorway", kjk_game::space_view_probes::probes),
+    ("shutters of ships", kjk_game::ship_inside::window_probes::probes),
     ("day and night at ports", day_and_night),
     ("ship sounds", kjk_game::ship_sounds::probes::probes),
     ("hull shake", kjk_game::hull_shake::probes::probes),
@@ -493,6 +498,8 @@ const GROUPS: &[Group] = &[
     ("sith bleed", crate::sith_bleed_probes::probes),
     ("space stage", crate::net_host_space_probes::probes),
     ("areas of a server", crate::server_areas_probes::probes),
+    ("mod check", crate::mod_check_probes::probes),
+    ("event log", ::sim_probes::event_log_probes::probes),
     ("mod events", crate::mod_event_probes::events),
     ("mod campaigns", crate::mod_event_probes::campaigns),
     ("mod factions", crate::mod_event_probes::factions),
@@ -723,7 +730,8 @@ fn speeds() -> sim::probe::Checks {
 const TOOLS: [&str; 1] = ["free landing places"];
 
 /// Runs every group, or with `only` the groups and cases it names
-/// (comma-separated); fails if any check fails.
+/// (comma-separated); fails if any check fails, or if a name is the name
+/// of no group and no case.
 pub fn probes(only: Option<&str>) -> ExitCode {
     // The game's groups, then those of the rendering systems in crates of
     // their own that the program installed (`SystemCrate::probes`).
@@ -745,6 +753,7 @@ pub fn probes(only: Option<&str>) -> ExitCode {
     });
     let mut failed = 0;
     let mut facts = Vec::new();
+    let mut ran = std::collections::BTreeSet::new();
     for (group, run) in groups {
         let whole = picked(group);
         if groups_only && !whole || wanted.is_none() && TOOLS.contains(group) {
@@ -758,7 +767,9 @@ pub fn probes(only: Option<&str>) -> ExitCode {
             continue;
         }
         outln!("{group}:");
+        ran.insert(*group);
         for (name, result) in cases {
+            ran.insert(name);
             let (mark, detail) = match &result {
                 Ok(detail) => ("ok  ", detail),
                 Err(detail) => ("FAIL", detail),
@@ -769,6 +780,10 @@ pub fn probes(only: Option<&str>) -> ExitCode {
                 "group": group, "name": name, "pass": result.is_ok(), "detail": detail,
             }));
         }
+    }
+    if let Err(why) = sim::probe::all_fit(wanted.as_deref().unwrap_or(&[]), |name| ran.contains(name)) {
+        outln!("  FAIL the names in --only: {why}");
+        failed += 1;
     }
     outln!("sim probes: {} checks, {failed} failed", facts.len());
     crate::run_files::write_facts(serde_json::json!({

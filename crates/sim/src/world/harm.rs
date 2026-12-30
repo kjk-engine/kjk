@@ -378,7 +378,7 @@ pub(super) fn hurt(
                             // had kept for its end, the actions it had cleared.
                             effects::Modifies::Faction => {
                                 let factions =
-                                    level.0.module.as_ref().map_or(0, |m| m.repute.rows.len());
+                                    level.0.repute().map_or(0, |repute| repute.rows.len());
                                 let npc =
                                     usize::try_from(*amount).is_ok_and(|f| f > 0 && f < factions);
                                 if avatar.is_some() || !npc || !fighter.alive() {
@@ -700,7 +700,7 @@ pub(super) fn hurt(
     // perceives within √10 m that is not in stealth; then what ended or
     // took hold on everyone is settled (`settle_effects`).
     let adjusted = scripts.state.reputation.clone();
-    let repute = (level.0.module.as_ref()).map(|module| module.repute.with(&adjusted));
+    let repute = level.0.standing(&adjusted);
     let side = |at: usize| {
         let (id, avatar, object, sheet, _, fighting) = &actors[at];
         side_of(id.0, *avatar, &fighting.0, &sheet_of(*sheet, *object))
@@ -1985,7 +1985,7 @@ fn hold_kind(
     if hold == Hold::Choke || until == u64::MAX {
         return None;
     }
-    let repute = (level.0.module.as_ref()).map(|module| module.repute.with(&scripts.reputation));
+    let repute = level.0.standing(&scripts.reputation);
     let side = |at: usize| {
         let (id, avatar, object, sheet, _, fighting) = &actors[at];
         side_of(id.0, *avatar, &fighting.0, &sheet_of(*sheet, *object))

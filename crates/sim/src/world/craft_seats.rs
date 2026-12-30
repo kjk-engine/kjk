@@ -11,7 +11,7 @@
 //! it before the cells step (`universe_aboard`). It uses the second half of this
 //! file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::{Entity, Resource, With, World};
@@ -19,7 +19,7 @@ use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 use script_ncs::vm::ObjectId;
 use sim_core::craft::ActionSeat;
 use sim_core::math::{Vec3, add, dot, scale, sub};
-use sim_core::{InternId, Medium, SimId};
+use sim_core::{CellId, InternId, Medium, SimId};
 use sim_world::Id;
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, CraftBody, CraftSystems, MAX_SEATS, RigidState, SeatState,
@@ -56,20 +56,19 @@ const AT_SEAT_M: f32 = 0.1;
 #[derive(Debug, Clone, Default, Resource)]
 pub(crate) struct Insides {
     crafts: Option<Arc<BTreeSet<SimId>>>,
-    /// Those with a player inside who does not sit in a seat.
-    walked: Option<Arc<BTreeSet<SimId>>>,
+    /// The cells inside of crafts that a player walks about in, each with its craft.
+    walked: Option<Arc<BTreeMap<CellId, SimId>>>,
     /// The cell itself is inside of a craft.
     is_inside: bool,
 }
 
 impl Insides {
-    /// The `crafts` with an inside, and those that a player walks about in. A list without any
-    /// craft needs no memory, because every rewind of a client makes one.
-    pub fn new(crafts: BTreeSet<SimId>, walked: BTreeSet<SimId>) -> Self {
-        let kept = |crafts: BTreeSet<SimId>| (!crafts.is_empty()).then(|| Arc::new(crafts));
+    /// The `crafts` with an inside, and the cells of those that a player walks about in. A list
+    /// without any craft needs no memory, because every rewind of a client makes one.
+    pub fn new(crafts: BTreeSet<SimId>, walked: BTreeMap<CellId, SimId>) -> Self {
         Self {
-            crafts: kept(crafts),
-            walked: kept(walked),
+            crafts: (!crafts.is_empty()).then(|| Arc::new(crafts)),
+            walked: (!walked.is_empty()).then(|| Arc::new(walked)),
             is_inside: false,
         }
     }
@@ -88,7 +87,12 @@ impl Insides {
 
     /// Whether a player walks about inside of `craft`.
     pub fn is_walked(&self, craft: SimId) -> bool {
-        (self.walked.as_ref()).is_some_and(|crafts| crafts.contains(&craft))
+        (self.walked.as_ref()).is_some_and(|cells| cells.values().any(|own| *own == craft))
+    }
+
+    /// The craft that a player in the cell `cell` walks about in.
+    pub fn around(&self, cell: CellId) -> Option<SimId> {
+        self.walked.as_ref()?.get(&cell).copied()
     }
 
     pub fn crafts(&self) -> impl Iterator<Item = SimId> {
@@ -165,8 +169,7 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
         return false;
     };
     let level = &world.resource::<Static>().0;
-    let standing = (level.module())
-        .map(|module| (module.repute).with(&world.resource::<Scripts>().state.reputation));
+    let standing = level.standing(&world.resource::<Scripts>().state.reputation);
     crate::module::relation(standing, creature, person.side) == Relation::Hostile
 }
 
@@ -180,7 +183,8 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 /// - A press of the use key leaves the seat. When the seat has an animation for that, the
 ///   character is out at its end ([`gets_up`]). In the meantime the seat controls nothing, as
 ///   while somebody gets in.
-/// - A character that is dead or knocked out falls out of its seat.
+/// - A character that is dead or knocked out falls out of its seat. In open space it stays there,
+///   and nobody else gets the seat.
 /// - A creature that becomes the enemy of its rider throws the rider off.
 /// - The key for the escape pod leaves a craft in space (`craft_pods`).
 /// - `CraftOrder::Crew` sends a companion to a seat or out of one ([`send`]). When the last
@@ -1128,7 +1132,8 @@ fn leave(
         (Some(seat), &body),
         &exits,
     );
-    if place.is_none() && !falls {
+    // In space there is nothing around the craft that somebody could fall onto.
+    if place.is_none() && (!falls || world.resource::<CellPhysics>().is_open_space()) {
         return;
     }
     let vehicle = &mut vehicles[which];
@@ -1386,6 +1391,18 @@ pub(crate) fn seated(world: &mut World, craft: SimId) -> Vec<SimId> {
         .collect()
 }
 
+/// Everybody who says that they are in a seat of `craft`, by rising number. The craft does not
+/// have to agree. Those who have a seat from a distance are not in it.
+pub(crate) fn riders(world: &mut World, craft: SimId) -> Vec<(SimId, Attached)> {
+    let mut all = world.query_filtered::<(&Id, &Attached), With<Player>>();
+    let mut riders: Vec<(SimId, Attached)> = (all.iter(world))
+        .filter(|(_, on)| on.parent == craft && matches!(on.slot, AttachSlot::Seat(_)))
+        .map(|(id, on)| (id.0, *on))
+        .collect();
+    riders.sort_unstable_by_key(|(id, _)| *id);
+    riders
+}
+
 /// The seat with the channel `channel` in which the character `who` sits.
 pub(super) fn seat_with(world: &World, who: SimId, channel: &str) -> Option<ActionSeat> {
     let mut all = world.try_query::<(&Id, &CraftBody, &Seats)>()?;
@@ -1532,7 +1549,7 @@ pub(crate) fn way_inside(world: &mut World, def: &VehicleDef, one: &Rising) -> O
 /// it is. A seat from which nobody steers comes first. The answer is no when no seat is free for
 /// this character. Seats that are locked, have a check or belong to a faction that the character
 /// is not in stay free.
-pub(super) fn take_aboard(world: &mut World, who: SimId, craft: SimId) -> bool {
+pub(crate) fn take_aboard(world: &mut World, who: SimId, craft: SimId) -> bool {
     let level = world.resource::<Static>().0.clone();
     let person = people(world).into_iter().find(|person| person.id == who);
     let ship = vehicles(world).into_iter().find(|ship| ship.id == craft);

@@ -1746,6 +1746,10 @@ impl<'t> Spawner<'t> {
         if crate::sky_box::is_sky(&placed.ir.name) {
             commands.entity(model_root).insert(crate::sky_box::SkyBox);
         }
+        if placed.ir.name == kjk_game::ship_rooms::SHUTTERS {
+            let shutters = kjk_game::ship_rooms::Shutters;
+            commands.entity(model_root).insert(shutters);
+        }
         commands.entity(parent).add_child(model_root);
         let room_merge =
             is_room && self.room.is_some() && kjk_game::render_options::merge_rooms_enabled();

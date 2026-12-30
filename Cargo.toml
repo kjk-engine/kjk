@@ -21,6 +21,7 @@ odyssey_mdl = { path = "crates/odyssey_mdl" }
 fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
+audit_log = { path = "crates/audit_log" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
 sim_probes = { path = "crates/sim_probes" }

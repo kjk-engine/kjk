@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -591,6 +592,145 @@ fn long_gap() -> Result<String, String> {
             "30 days took {took:.2} s with {} events, and {exactly:.2} s with {} events without the long steps. {ore_after} of {ore} units of ore are there. No stock differs by more than {apart:.0} units",
             galaxy.told.len(),
             exact.told.len()
+        ),
+    )
+}
+
+/// The record of the patrols, which is the last one of [`WAR`].
+const PATROL: &str = "\n[[records]]\nrecord = \"probe.trade:traffic/patrol\"";
+
+/// A courier that is out of action after the first hit.
+const WEAK: &str = r#"
+[[records]]
+record = "kjk.vehicles:vehicle/courier"
+[records.fields]
+hull_points = 1
+"#;
+
+/// A game is saved while a patrol is on its way to a fight. It goes on with other records, in which
+/// there is no patrol or in which the fight is over before the patrol comes.
+fn changed_fight() -> Result<String, String> {
+    let text = at_war();
+    let mut galaxy = Galaxy::of(&text)?;
+    let called = |galaxy: &Galaxy| {
+        (galaxy.traffic.fights()).find_map(|(key, fight)| {
+            let helper = galaxy.traffic.fleet(fight.helper?.fleet)?;
+            (helper.of == id(WORKS[1])).then_some((key, *fight))
+        })
+    };
+    let mut at = 0;
+    let (key, fight) = loop {
+        if let Some(found) = called(&galaxy) {
+            break found;
+        }
+        if at > 12 * HOUR_MS {
+            return Err("no patrol came to help in 12 hours".into());
+        }
+        at += 1_000;
+        galaxy.to(at);
+    };
+    let bytes = galaxy.bytes();
+    let (without, _) = text.split_once(PATROL).ok_or("there is no patrol")?;
+    let mut wrong = Vec::new();
+    for (what, text) in [
+        ("the same records", text.clone()),
+        ("records without a patrol", without.to_string()),
+        ("records with a weak hull", text.clone() + WEAK),
+    ] {
+        let mut other = Galaxy::unseen(&text)?;
+        other.traffic = Traffic::decode(&mut ByteReader::new("traffic", &bytes))
+            .map_err(|error| error.to_string())?;
+        let end = fight.until_ms() + 60_000;
+        let ran = catch_unwind(AssertUnwindSafe(|| other.to(end)));
+        let mut fights = other.traffic.fights();
+        if ran.is_err() {
+            wrong.push(format!("the game stopped with {what}"));
+        } else if fights.any(|(own, now)| own == key && now.began_ms == fight.began_ms) {
+            wrong.push(format!("the fight never ended with {what}"));
+        }
+    }
+    check(
+        wrong.is_empty(),
+        match wrong.is_empty() {
+            true => format!(
+                "a patrol was called after {} s of a fight of {} s. The fight ended with the same records, without the record of the patrol and with couriers of 1 hull point",
+                (at - fight.began_ms) / 1_000,
+                fight.seconds
+            ),
+            false => wrong.join(", "),
+        },
+    )
+}
+
+/// A pilot who throws the cargo away after the first hit on the hull. A second later the pilot
+/// surrenders when the ship is too slow to flee.
+const MEEK: &str = r#"
+[[records]]
+record = "probe.trade:pilot/meek"
+[records.fields]
+model = "fighter"
+flee_hull_share = 1.0
+yield_hull_share = 1.0
+drops_cargo = "yes"
+"#;
+
+/// Two slow traders fly together. A ship that surrenders throws its own part of the cargo away,
+/// and the other ship keeps its part or throws all of it away later.
+fn keeps_other_part() -> Result<String, String> {
+    let one = "fleets = 200\nship = \"kjk.vehicles:vehicle/courier\"\n";
+    let two = "fleets = 200\ncount = 2\nship = \"kjk.vehicles:vehicle/freighter\"\n";
+    let pairs = at_war().replacen(one, two, 1);
+    let pairs = pairs.replacen("kjk.vehicles:pilot/trader", "probe.trade:pilot/meek", 1) + MEEK;
+    let mut galaxy = Galaxy::of(&pairs)?;
+    let cargo = |galaxy: &Galaxy| -> BTreeMap<UniverseId, u32> {
+        let fleets = galaxy.traffic.fleets();
+        let loads = fleets.filter_map(|(id, fleet)| Some((id, fleet.cargo?.1)));
+        loads.collect()
+    };
+    let (mut cases, mut wrong) = (0, Vec::new());
+    for second in 1..=12 * 3_600_u64 {
+        let before = cargo(&galaxy);
+        galaxy.told.clear();
+        galaxy.to(second * 1_000);
+        let mut of: BTreeMap<UniverseId, Vec<TrafficStep>> = BTreeMap::new();
+        for event in &galaxy.told {
+            of.entry(event.fleet).or_default().push(event.what);
+        }
+        for (fleet, steps) in of {
+            // One ship or both surrendered, and nothing else happened to the group in this
+            // second.
+            let thrown = match steps[..] {
+                [
+                    TrafficStep::Dropped { units, .. },
+                    TrafficStep::Surrendered,
+                    TrafficStep::Lost(1),
+                ] => units,
+                [
+                    TrafficStep::Dropped { units, .. },
+                    TrafficStep::Surrendered,
+                    TrafficStep::Lost(1),
+                    TrafficStep::Dropped { units: other, .. },
+                    TrafficStep::Surrendered,
+                    TrafficStep::Lost(0),
+                ] => units + other,
+                _ => continue,
+            };
+            let had = before.get(&fleet).copied().unwrap_or(0);
+            let has = cargo(&galaxy).get(&fleet).copied().unwrap_or(0);
+            cases += 1;
+            if has + thrown != had {
+                wrong.push(format!(
+                    "{has} of {had} units after {thrown} were thrown away"
+                ));
+            }
+        }
+    }
+    check(
+        cases > 0 && wrong.is_empty(),
+        format!(
+            "in 12 hours ships of {cases} groups of two traders surrendered. {} of these groups lost more cargo than their ships threw away: {}",
+            wrong.len(),
+            wrong.first().map_or("none", String::as_str)
         ),
     )
 }
@@ -1371,6 +1511,14 @@ pub fn probes() -> Checks {
         ("200 traders carry goods while nobody looks", trades()),
         ("the traffic is the same with any steps", any_step()),
         ("a loaded game has the same traffic", loads()),
+        (
+            "a fight goes on after a load with other records",
+            changed_fight(),
+        ),
+        (
+            "a ship that surrenders loses only its own cargo",
+            keeps_other_part(),
+        ),
         ("the ships of a trip are where they can be", flies()),
         ("a game that was away for 30 days", long_gap()),
         ("raiders and patrols fight while nobody looks", raids()),
