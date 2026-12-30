@@ -595,7 +595,7 @@ pub fn audit_with_options(
     let of = |options: &[&str]| run(nth, &recording, options);
     let before = of(&["--to-tick", &tick.to_string(), "--json"])?;
     let after = of(&["--from-tick", &(tick + 1).to_string(), "--json"])?;
-    if before + &after != list {
+    if before + after.as_str() != list {
         return Err(format!("the list is another one when it is cut at {tick}"));
     }
     let counts = of(&["--count"])?;

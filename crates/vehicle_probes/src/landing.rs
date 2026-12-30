@@ -660,7 +660,7 @@ fn repeats() -> Result<String, String> {
 /// A mod that asks once for the agreement that the check wants, in a project with these rules.
 #[derive(Clone, Default)]
 pub(crate) struct Duels {
-    wanted: Arc<Mutex<Option<Agreement>>>,
+    pub(crate) wanted: Arc<Mutex<Option<Agreement>>>,
     pub session: SessionRules,
 }
 
