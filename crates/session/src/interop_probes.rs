@@ -805,6 +805,52 @@ fn top(scratch: &Scratch) -> Result<(bool, String), String> {
     ))
 }
 
+/// `kjk mod test` plays a mod twice. A mod that remembers something outside of the game's state is
+/// not equal the second time, neither in a new world nor after the game went back.
+fn repeated(scratch: &Scratch) -> Result<(bool, String), String> {
+    use crate::mod_trials::{Compared, played_again, played_twice};
+    let honest = r#"
+fn on_event(ctx) {
+    let heard = kv_get("heard");
+    kv_set("heard", if heard == () { 1 } else { heard + 1 });
+    kv_set("random", rng_u32());
+}
+"#;
+    let forgetful = r#"
+let heard = 0;
+fn on_event(ctx) {
+    heard += 1;
+    kv_set("heard", heard);
+}
+"#;
+    let of_journal = r#"
+let heard = 0;
+fn on_event(ctx) {
+    heard += 1;
+    set_journal_stage("tale", heard);
+}
+"#;
+    let manifest = "[requires]\ninterfaces = [\"kjk.world@1\"]\n[scripts]\nentry = \"main.rhai\"\n[events.subscribe]\n\"test.*\" = {}\n";
+    let book = Arc::new(rules::RuleBook::defaults());
+    let played = |id: &str, script: &str| -> Result<[Compared; 2], String> {
+        let mods = Arc::new(opened(&[scratch.script(id, manifest, script)?])?);
+        Ok([played_twice(&mods, &book)?, played_again(&mods, &book)?])
+    };
+    let honest = played("honest", honest)?;
+    let forgetful = played("forgetful", forgetful)?;
+    // The journal is only in the state of the campaign, which no snapshot has.
+    let of_journal = played("of-journal", of_journal)?;
+    let is_called = |of: &Compared| of.calls > 10 && of.faults == 0;
+    Ok((
+        honest.iter().all(|of| of.differs_at.is_none())
+            && (forgetful.iter().chain(&of_journal)).all(|of| of.differs_at.is_some())
+            && (honest.iter().chain(&forgetful).chain(&of_journal)).all(is_called),
+        format!(
+            "A script that keeps its numbers in values: {honest:?}. One that keeps a number in a variable: {forgetful:?}. One that does the same for a quest: {of_journal:?}"
+        ),
+    ))
+}
+
 fn services(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let mut run = Run::new(&relays(scratch, &modules.relay, 5)?)?;
     let mut ask = |topic: &str, list: &str| {
@@ -1093,6 +1139,7 @@ pub fn probes(modules: &Modules) -> Checks {
     run("a native host reads every event", &native);
     run("constants of a script", &constants);
     run("limits at the top of a script", &top);
+    run("a mod that is played twice", &repeated);
     run("the functions of a module", &|scratch| {
         functions(scratch, modules)
     });

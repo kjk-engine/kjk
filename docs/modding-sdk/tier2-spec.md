@@ -99,6 +99,8 @@ A key has at most 128 bytes, and a text at most 256 bytes.
 
 A script can name constants at its top, for example `const REWARD = 500;`. All functions can use
 them. The value can be a number, a text, a list or a map. Everything else that stays between two calls has to be kept in the save.
+Do not keep it in a variable at the top of the script. The save does not have such a variable, and
+`kjk mod test` fails for a mod that changes one.
 
 A script contains any of these functions. Each one gets one argument, `ctx`, with these fields.
 
@@ -608,11 +610,23 @@ kjk mod new ./my-mod --template script --game tsl
 # Checks the manifest and the script, and names the file and the line of an error.
 kjk mod check ./my-mod
 
+# Plays a short fight with the mod twice, and compares the two games.
+kjk mod test ./my-mod --verify-determinism --verify-rollback
+
 # Plays a module without a window, with the mod on top of the clean game.
 cargo run --release -p launcher -- playthrough tsl 101per "wait 30s" --mod ./my-mod
 ```
 
-The second command needs kjk's source, because a released kjk does not have `playthrough`
+`kjk mod test` puts a player and an enemy into a small area. The mod hears each event that it
+subscribes to, without the facts of the event, and a day of the campaign passes at once.
+`--verify-determinism` plays this in two new games. `--verify-rollback` goes back to the middle of
+the game and plays the second half again. The test fails when the two states are not equal, or when
+the mod cannot be loaded. A state has the characters, the values, tables and components of the mod,
+and the money, items and quests of the campaign. The report has the number of calls of the mod's
+functions, and how many of them failed. The test plays the mod alone, so it cannot test a mod that
+needs other mods.
+
+The last command needs kjk's source, because a released kjk does not have `playthrough`
 (`docs/BUILD.md`). It writes `mod_events.txt` into the folder of the run. It lists every event of the
 run, also those that no mod listens to. `facts.json` says what the code of each mod cost and
 whether a call failed.
