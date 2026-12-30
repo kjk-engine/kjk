@@ -912,6 +912,11 @@ are close to the character.
   cell, with their clothes, their weapons, their wounds, their names, their shots and
   their sounds. Only the view has these snapshots. The snapshots of the sim, of a save and
   of the network never have them.
+- The host sends a cell in which nothing changes only a few times in a second. This is so in the
+  shown cell while the player stands still and nobody else moves there. The picture then follows
+  the ticks of the cell behind the doorway, because its snapshots are closer together. For these
+  ticks `bring` uses the last snapshot of the shown cell again. So the people behind the doorway
+  move smoothly, and the views get every new snapshot of their cell once and in order.
 - Whoever is in the snapshots of both cells for a tick is drawn once, by the shown cell.
 - The snapshots of the host can still have the own character in the cell before for up to 0.4
   seconds after a step. The own character is always drawn as somebody of the shown cell
