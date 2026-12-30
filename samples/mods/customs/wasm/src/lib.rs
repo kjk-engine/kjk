@@ -47,6 +47,10 @@ const NOTICE: u32 = 2;
 
 /// Items whose names begin like this are smuggled goods.
 const CONTRABAND: &str = "contra_";
+/// How many kinds of items the module reads with one call. Each call uses fuel for all kinds that
+/// the party has, also for those that it does not return. So two calls for many of them use much less
+/// than many calls for a few. These rows take 20 KB of the 32 KB that a module has for its variables.
+const KINDS: usize = 512;
 /// The fine for each of them, in credits.
 const FINE: u32 = 250;
 /// In these star systems nobody cares about smuggled goods.
@@ -170,14 +174,19 @@ fn master(ship: &CraftFacts) -> Option<u32> {
 
 /// The smuggled goods of the party. Gives how many kinds and how many pieces there are, and puts
 /// the first kinds into `found`.
+// The large list has to be there only once.
+#[inline(never)]
 fn contraband(master: u32, found: &mut [ItemRow]) -> Result<(usize, u32), i32> {
     let (mut kinds, mut pieces, mut skip) = (0, 0, 0);
+    let mut rows = [ItemRow::EMPTY; KINDS];
     loop {
-        let mut rows = [ItemRow::EMPTY; 32];
         let count = economy::items(Owner::Holder(master), skip, &mut rows)?;
-        for row in &rows[..count] {
+        // The items are sorted by their names.
+        let rows = &rows[..count];
+        let first = rows.partition_point(|row| row.template.as_str() < CONTRABAND);
+        for row in &rows[first..] {
             if !row.template.as_str().starts_with(CONTRABAND) {
-                continue;
+                return Ok((kinds, pieces));
             }
             if let Some(place) = found.get_mut(kinds) {
                 *place = *row;
@@ -185,7 +194,7 @@ fn contraband(master: u32, found: &mut [ItemRow]) -> Result<(usize, u32), i32> {
                 pieces += row.count;
             }
         }
-        if count < rows.len() {
+        if count < KINDS {
             return Ok((kinds, pieces));
         }
         skip += count as u32;

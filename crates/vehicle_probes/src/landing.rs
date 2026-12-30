@@ -6,11 +6,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use collision::UNIT;
-use sim::action::{Action, Goal, TravelOrder};
+use sim::action::{Action, CheatOrder, Goal, TravelOrder};
+use sim::cheats::Rule;
 use sim::hooks::{Hooks, ModHooks};
-use sim::probe::{Checks, check};
+use sim::inventory::{Catalog, ItemFacts, PARTY};
+use sim::probe::{Checks, check, library_of};
 use sim::{
-    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, SimWorld, StepReason,
+    Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, SimId, SimWorld, StepReason,
     TickInput, TravelStep, Universe, UniverseRecording, WorldConfig,
 };
 use sim_core::campaign::{Owner, Request};
@@ -24,11 +26,14 @@ use sim_world::travel::{Refusal, Travel};
 use vehicle_api::apart;
 
 use crate::docks::{ABOARD, level_of};
+use crate::guns::put_as;
 use crate::news::Heard;
 use crate::travel::{
     DANTOOINE, DANTOOINE_KM, FIELD, GUEST, PILOT, START_KM, Trip, catalogs_with, id, level_for,
 };
-use crate::{BIKE, CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, ground};
+use crate::{
+    BIKE, CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, empty_module, ground,
+};
 
 /// The field, and an area where no ship can land.
 pub(crate) const SITES: &str = r#"
@@ -275,6 +280,141 @@ fn from_the_ground() -> Result<String, String> {
         format!(
             "the ship flew {flew_m:.0} m in the area, came out {high_km:.1} km above Dantooine in the cell {home:?} and landed at {at:.1?} with {speed:.3} m/s. The same after loads: {is_same}. The player inside of it moved by at most {:.2} mm",
             trip.moved * 1_000.0
+        ),
+    )
+}
+
+/// The items and the credits that a player sees, and whether the player's computer can find out what
+/// each item is.
+fn shown(trip: &mut Trip) -> Result<(Vec<(String, u16)>, i32, bool), String> {
+    let cell = (trip.drive.universe.seat_cell(PILOT)).ok_or("the player is in no cell")?;
+    let cell = (trip.drive.universe.cell_mut(cell)).ok_or("the player's cell is gone")?;
+    let goods = cell.snapshot().goods;
+    let library = cell.sim().level().scripts().cloned();
+    let is_known = |template: &str| {
+        let library = library.as_ref();
+        library.is_some_and(|library| library.items().get(template).is_some())
+    };
+    let known = (goods.items.iter()).all(|(_, item)| is_known(&item.template));
+    let items = goods.items.iter();
+    let items = items.map(|(_, item)| (item.template.clone(), item.stack));
+    Ok((items.collect(), goods.credits(PILOT), known))
+}
+
+/// The template of the item that the player of [`traveller`] has.
+const MEDPAC: &str = "medpac";
+
+/// A player with three medpacs and 250 credits in an area, and the ship beside the player.
+fn traveller() -> Result<(Trip, SimId), String> {
+    let medpacs = || {
+        Catalog::new([ItemFacts {
+            stacking: 99,
+            ..ItemFacts::plain(MEDPAC)
+        }])
+    };
+    let area = Trip::area("field", ground())?
+        .with_module(empty_module()?)
+        .with_scripts(library_of([], medpacs()));
+    let universe = Arc::clone(area.universe());
+    let mut drive = Drive::among_cells(5, area, CellFrame::root(SPACE), 1)?;
+    let ship = put_as(
+        &mut drive,
+        COURIER,
+        // The hull ends 2 m in front of the player, who can get in from there.
+        [11.0, 0.0, 3.0],
+        (0.0, [0.0; 3]),
+        |_| {},
+    )?;
+    let give = |state: &mut sim::script::State| {
+        state.gold = 250;
+        state.make_item(&medpacs(), MEDPAC, PARTY, 3, None)
+    };
+    (drive
+        .universe
+        .with_cell_script_state_mut(SPACE, give)
+        .flatten())
+    .ok_or("the player got no medpacs")?;
+    Ok((Trip::over(drive, universe, (ship, DANTOOINE), true), ship))
+}
+
+/// The player asks for something.
+fn asks(trip: &mut Trip, action: Action) -> Result<(), String> {
+    let mut input = TickInput::default();
+    input.act(PILOT, action);
+    trip.tick(&input)?;
+    trip.fly(Command::default(), 0.5)
+}
+
+/// The player sits down at the helm of the ship.
+fn sits_down(trip: &mut Trip, vehicle: SimId) -> Result<(), String> {
+    asks(trip, Action::EnterSeat { vehicle, seat: 0 })?;
+    trip.is_steered()
+}
+
+/// A player flies from an area into space and asks for two more medpacs and 100 more credits with
+/// the console.
+fn cheats_in_space() -> Result<String, String> {
+    let (mut trip, ship) = traveller()?;
+    asks(&mut trip, Action::Cheat(CheatOrder::Policy(Rule::Host)))?;
+    sits_down(&mut trip, ship)?;
+    trip.takes_off(|_| Ok(()))?;
+    trip.fly(Command::default(), 0.5)?;
+    let has = |trip: &mut Trip| shown(trip).map(|(items, credits, _)| (items, credits));
+    let before = has(&mut trip)?;
+    asks(&mut trip, Action::Cheat(CheatOrder::Credits(100)))?;
+    let template = MEDPAC.to_string();
+    let order = CheatOrder::Item { template, count: 2 };
+    asks(&mut trip, Action::Cheat(order))?;
+    let after = has(&mut trip)?;
+    let medpacs = |count, credits| (vec![(MEDPAC.to_string(), count)], credits);
+    check(
+        before == medpacs(3, 250) && after == medpacs(5, 350),
+        format!("in space the player had {before:?}, and {after:?} after the orders"),
+    )
+}
+
+/// A player with three medpacs flies from an area into space, stands up in the ship, sits down
+/// again and lands. The player sees the medpacs everywhere, also after a save and a load.
+fn keeps_the_items() -> Result<String, String> {
+    let (mut trip, ship) = traveller()?;
+    let mut seen = Vec::new();
+    let mut look = |trip: &mut Trip, place: &str| {
+        seen.push((place.to_string(), shown(trip)?));
+        trip.reload()?;
+        trip.fly(Command::default(), 0.5)?;
+        seen.push((format!("{place} after a load"), shown(trip)?));
+        Ok::<_, String>(())
+    };
+
+    sits_down(&mut trip, ship)?;
+    look(&mut trip, "in the area")?;
+    trip.takes_off(|_| Ok(()))?;
+    look(&mut trip, "in space")?;
+    let stand_up = Command {
+        buttons: sim::buttons::USE,
+        ..Command::default()
+    };
+    trip.fly(stand_up, 0.1)?;
+    trip.fly(Command::default(), 1.0)?;
+    let universe = &trip.drive.universe;
+    let room = universe.seat_cell(PILOT).ok_or("the player is gone")?;
+    if !universe.rooms().contains_key(&room) {
+        return Err(format!("the player did not stand up, but is in {room:?}"));
+    }
+    look(&mut trip, "in the ship's room")?;
+    sits_down(&mut trip, ship)?;
+    trip.goes(Goal::Land(id(SITE)))?;
+    trip.until_told(15.0, TravelStep::Landed(id(SITE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    look(&mut trip, "after the landing")?;
+
+    let wanted = (vec![(MEDPAC.to_string(), 3)], 250, true);
+    let wrong: Vec<_> = seen.iter().filter(|(_, had)| *had != wanted).collect();
+    check(
+        wrong.is_empty() && seen.len() == 8,
+        format!(
+            "a player with 3 medpacs and 250 credits looked at them in {} places. Wrong: {wrong:?}",
+            seen.len()
         ),
     )
 }
@@ -583,6 +723,14 @@ pub fn probes() -> Checks {
         (
             "a ship takes off from the area where the game begins",
             from_the_ground(),
+        ),
+        (
+            "a player still has the items in space, in the ship and after a landing",
+            keeps_the_items(),
+        ),
+        (
+            "the console's cheats work for a player in space",
+            cheats_in_space(),
         ),
         ("ships that cannot land", refuses()),
         (

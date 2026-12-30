@@ -83,7 +83,7 @@ pub struct Level {
     pub(super) factions: Option<Arc<Repute>>,
     /// What the scripts of open space read instead of a module
     /// (`script_module`). It has the tables of the area that the ship left,
-    /// and none of its things. `None` where no script knows vehicles.
+    /// and none of its things. `None` when no game's module was there.
     pub(super) space: Option<Arc<ModuleData>>,
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
@@ -862,23 +862,22 @@ impl Level {
     }
 
     /// Open space with the vehicles, the star systems and the mods of this level. A ship
-    /// that leaves the area of this level flies there. A level of open space is its own
-    /// answer.
+    /// that leaves the area of this level flies there. It keeps the script library, because
+    /// the items, the powers, the feats and the classes of the characters aboard are in it.
+    /// A level of open space is its own answer.
     pub fn as_open_space(&self) -> Level {
         if self.is_open_space() {
             return self.clone();
         }
-        let scripts = (self.scripts.clone())
-            .filter(|scripts| scripts.knows_vehicles() || self.vehicles.has_scripts());
-        let space = (self.module.as_deref()).filter(|_| scripts.is_some());
+        let of_area = (self.module.as_deref()).map(|module| Arc::new(module.of_space()));
         Level {
-            space: space.map(|module| Arc::new(module.of_space())),
+            // A room of a ship has no module, but it already has these tables.
+            space: of_area.or_else(|| self.space.clone()),
             name: "space".to_string(),
             collision: Arc::new(collision::BoxWorld::new()),
             module: None,
             placed: Arc::new([]),
             nav: None,
-            scripts,
             minigame: None,
             arena: None,
             crafts: Arc::new([]),
