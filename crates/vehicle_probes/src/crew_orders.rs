@@ -220,6 +220,40 @@ fn one_ship_is_told() -> Result<String, String> {
     )
 }
 
+/// A gunner cannot order the squad of the ship, and the copilot can.
+fn gunners_do_not_lead() -> Result<String, String> {
+    const GUNNER: u8 = 2;
+    const COPILOT: u8 = 1;
+    let mut fight = crate::turrets::aboard(GUNNER, 0.0)?;
+    let own = fight.drive.craft;
+    let ship = member(&mut fight, [-100.0, 60.0, 0.0], 0.0, (own, 1), ally())?;
+    let mut told = Vec::new();
+    for seat in [GUNNER, COPILOT] {
+        fight.drive.enter(seat);
+        fight.drive.seated(seat)?;
+        let order = WingOrder::Hold;
+        let one = fight.drive.tells(CraftOrder::Ship { ship, order });
+        fight.wait(0.1);
+        let holds = matches!(pilot(&mut fight, ship)?.order, Order::Hold(_));
+        let order = Action::OrderWing(WingOrder::Follow);
+        fight.drive.step(Command::default(), Some(order));
+        let all = fight.drive.notices();
+        fight.wait(0.1);
+        let follows = pilot(&mut fight, ship)?.order == Order::Follow;
+        told.push(([one, all], [holds, follows]));
+    }
+    let refused = || vec![Notice::CannotUse];
+    check(
+        told == [
+            ([refused(), refused()], [false; 2]),
+            ([vec![], vec![]], [true; 2]),
+        ],
+        format!(
+            "what the gunner and then the copilot heard about two orders, and whether the ship obeyed: {told:?}"
+        ),
+    )
+}
+
 const LASER: &str = "kjk.vehicles:part/light_laser_cannon";
 const ION: &str = "kjk.vehicles:part/light_ion_cannon";
 const HEAVY: &str = "kjk.vehicles:part/heavy_laser_turret";
@@ -348,6 +382,13 @@ fn workshop_on_the_ground() -> Result<String, String> {
     let drive = &mut fight.drive;
     let heard = drive.tells(order());
     let bought = (credits(drive)?, fitted(drive, "booster")?);
+    // A passenger can neither sell nor buy.
+    drive.enter(1);
+    drive.seated(1)?;
+    let passenger = [None, Some(AFTERBURNER)].map(|own| drive.tells(part("booster", own)));
+    let kept = (credits(drive)?, fitted(drive, "booster")?) == bought;
+    drive.enter(0);
+    drive.seated(0)?;
     drive.run(crate::ahead(1.0), 1.0);
     let fast = drive.tells(part("booster", None));
     drive.run(crate::ahead(1.0), 3.0);
@@ -374,12 +415,14 @@ fn workshop_on_the_ground() -> Result<String, String> {
             && (135..=145).contains(&repaired)
             && heard.is_empty()
             && bought == (8_500, Some((InternId::of(AFTERBURNER), 1_000)))
+            && passenger == [[Notice::CannotUse], [Notice::CannotUse]]
+            && kept
             && [&fast, &far, &in_space]
                 .iter()
                 .all(|heard| **heard == nobody)
             && refused,
         format!(
-            "in 4 s the hull of the bike went from 100 to {repaired} points. An afterburner left {} of 10,000 credits, and the player heard {heard:?}. Without a workshop the player heard {without:?}, on a bike that moves {fast:?}, far away {far:?} and in space {in_space:?}. A workshop that reaches 0 m is refused: {refused}",
+            "in 4 s the hull of the bike went from 100 to {repaired} points. An afterburner left {} of 10,000 credits, and the player heard {heard:?}. A passenger heard {passenger:?}, and the part stayed: {kept}. Without a workshop the player heard {without:?}, on a bike that moves {fast:?}, far away {far:?} and in space {in_space:?}. A workshop that reaches 0 m is refused: {refused}",
             bought.0
         ),
     )
@@ -463,6 +506,7 @@ pub fn probes() -> Checks {
         ("companions change their seats", companions_change_seats()),
         ("companions move inside of a ship", companions_move_inside()),
         ("one ship of a squad gets an order", one_ship_is_told()),
+        ("a gunner does not order the squad", gunners_do_not_lead()),
         ("a workshop changes parts", workshop_changes_parts(false)),
         (
             "a workshop in open space changes parts",

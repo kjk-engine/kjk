@@ -19,7 +19,7 @@ use sim_core::events::topics;
 use sim_core::math::{scale, sub};
 use sim_core::{InternId, PartInstanceId, SimId};
 use sim_world::combat::sheet::factions;
-use sim_world::craft::{CraftPilot, CraftShot, Presence};
+use sim_world::craft::{CraftPilot, CraftShot, CraftSystems, Presence};
 use vehicle_api::{aimed, apart};
 
 use crate::docks::{ABOARD, FLOOR_M, Locks, frame_of, level_of, shuts, void_with};
@@ -710,6 +710,72 @@ fn guns_on_a_turret() -> Result<String, String> {
     )
 }
 
+/// A turret and its usual guns are together worth the price of the turret, whether they are sold
+/// as a whole or one by one. That also goes for a turret of a mod that has a lower price than its
+/// guns. Another gun on it is worth its own price.
+fn pieces_of_a_turret() -> Result<String, String> {
+    const TURRET: &str = "kjk.vehicles:part/modular_turret";
+    const LASER: &str = "kjk.vehicles:part/light_laser_cannon";
+    const ION: &str = "kjk.vehicles:part/light_ion_cannon";
+    let cheap = format!("schema = 1\nrecord = \"{TURRET}\"\n[fields]\nprice = 1000\n");
+    let cheap = record::parse_record_toml(&cheap, "cheap.rec.toml")?;
+    let cheap = vehicle_builtin::records()?.with(&[("probe.cheap".to_string(), cheap)])?;
+    let top = InternId::of("turret_top");
+    let mut seen = Vec::new();
+    for catalog in [vehicles()?, crate::checked(&cheap)?] {
+        let price = |name: &str| {
+            catalog
+                .part(InternId::of(name))
+                .map(|part| part.record.price)
+        };
+        let (Some(turret), Some(ion)) = (price(TURRET), price(ION)) else {
+            return Err("a part is gone".into());
+        };
+        let named = catalog.named(InternId::of(GUNSHIP));
+        let (vehicle, parts) = named.ok_or("no freighter with a modular turret")?;
+        let with = |left: &str| -> Result<CraftSystems, String> {
+            let mut parts = parts.clone();
+            parts.insert("turret_top".into(), TURRET.into());
+            parts.insert("turret_top/left".into(), left.into());
+            parts.insert("turret_top/right".into(), LASER.into());
+            let mut systems = CraftSystems::default();
+            let mut number = 0;
+            let numbers = || {
+                number += 1;
+                PartInstanceId(number)
+            };
+            (catalog.refit(vehicle, &mut systems, &parts, numbers))
+                .map_err(|misfits| format!("{misfits:?}"))?;
+            Ok(systems)
+        };
+        let worth =
+            |systems: &CraftSystems, at| i64::from(-catalog.price(systems, (at, None), 1.0));
+        let (mut usual, other) = (with(LASER)?, with(ION)?);
+        let whole = worth(&usual, top);
+        let mut pieces = 0;
+        for at in ["turret_top/left", "turret_top/right"] {
+            let place = vehicle.place_in(&usual, InternId::of(at));
+            let place = place.ok_or("no place for a gun")?.id;
+            pieces += worth(&usual, place);
+            usual.parts.retain(|part| part.hardpoint != place);
+        }
+        pieces += worth(&usual, top);
+        let place = vehicle.place_in(&other, InternId::of("turret_top/left"));
+        let place = place.ok_or("no place for a gun")?.id;
+        let gun = worth(&other, place);
+        seen.push((i64::from(turret), whole, pieces, gun == i64::from(ion)));
+    }
+    let is_right = |(price, whole, pieces, gun): &(i64, i64, i64, bool)| {
+        whole == price && (price - 2..=*price).contains(pieces) && *gun
+    };
+    check(
+        seen.len() == 2 && seen.iter().all(is_right),
+        format!(
+            "the price of a turret, what it is worth with its usual guns, what the pieces are worth one by one, and whether another gun is worth its price: {seen:?}"
+        ),
+    )
+}
+
 /// The directions of a turret and their steps fit together.
 fn keeps_directions() -> Result<String, String> {
     let mut worst = 0.0_f32;
@@ -735,6 +801,7 @@ pub fn probes() -> Checks {
         ("a turret follows the player's view", follows_view()),
         ("a turret stays in its arc", stays_in_arc()),
         ("a turret has places for two guns", guns_on_a_turret()),
+        ("a turret and its pieces", pieces_of_a_turret()),
         ("the crew fires the turrets", crew_defends()),
         (
             "the crew fires at the part that the pilot aims at",

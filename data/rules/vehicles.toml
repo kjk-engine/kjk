@@ -840,8 +840,11 @@ title = "Workshops"
 summary = """
 A player can change the parts of a vehicle that is docked at a station with a workshop, or that
 stands beside a workshop on the ground. There the vehicle has to be slower than
-{vehicles.workshop.stands_m_s}. The player pays the price of the new part. The workshop takes the
-old part for {vehicles.workshop.trade_in} of its price. It pays less when the part is damaged.
+{vehicles.workshop.stands_m_s}. Only a player in a seat that steers the vehicle or commands it can
+change its parts. The player pays the price of the new part. This price covers the usual parts on
+it, such as the guns of a turret. The workshop takes the old part for {vehicles.workshop.trade_in}
+of its price. It pays less when the part is damaged. A part and its usual parts are together worth
+the price of the part, also when they are sold one after the other.
 """
 
 [workshop.stands_m_s]

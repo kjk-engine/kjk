@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `594b40689c974860`.
+Edition `aa73ef4553e781ce`.
 
 ## Contents
 
@@ -14354,8 +14354,11 @@ A workshop gives the hull and each part of a vehicle 25 ‰ of their strength ba
 
 A player can change the parts of a vehicle that is docked at a station with a workshop, or that
 stands beside a workshop on the ground. There the vehicle has to be slower than
-0.5 m/s. The player pays the price of the new part. The workshop takes the
-old part for ×0.5 of its price. It pays less when the part is damaged.
+0.5 m/s. Only a player in a seat that steers the vehicle or commands it can
+change its parts. The player pays the price of the new part. This price covers the usual parts on
+it, such as the guns of a turret. The workshop takes the old part for ×0.5
+of its price. It pays less when the part is damaged. A part and its usual parts are together worth
+the price of the part, also when they are sold one after the other.
 
 <a id="vehicles-workshop-stands-m-s"></a>**Speed at a Workshop** = **0.5 m/s** · `vehicles.workshop.stands_m_s`
 

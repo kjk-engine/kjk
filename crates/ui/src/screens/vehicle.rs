@@ -241,10 +241,11 @@ impl Vehicle {
                     place: place.id,
                     part,
                 };
+                let is_open = view.workshop && view.commands;
                 match nth {
                     0 => {
                         let new = self.part(view).filter(|new| {
-                            view.workshop && new.refused.is_empty() && new.price <= view.credits
+                            is_open && new.refused.is_empty() && new.price <= view.credits
                         });
                         Some(Act {
                             words: strings::PART_FIT,
@@ -253,7 +254,7 @@ impl Vehicle {
                     }
                     1 => Some(Act {
                         words: strings::PART_REMOVE,
-                        does: place.worth.filter(|_| view.workshop).map(|_| part(None)),
+                        does: place.worth.filter(|_| is_open).map(|_| part(None)),
                     }),
                     _ => None,
                 }
@@ -326,9 +327,10 @@ impl Vehicle {
                     _ => view.power.clone(),
                 };
                 let has = own(&format!("You have {} credits.", view.credits));
-                let closed = match view.workshop {
-                    true => Vec::new(),
-                    false => own(strings::PART_NO_WORKSHOP),
+                let closed = match (view.commands, view.workshop) {
+                    (false, _) => own(strings::PART_NO_COMMAND),
+                    (true, false) => own(strings::PART_NO_WORKSHOP),
+                    (true, true) => Vec::new(),
                 };
                 sentences(&[
                     changes.unwrap_or_else(Vec::new),
@@ -571,6 +573,7 @@ pub(super) fn stand_in(
         places,
         credits: 4_000,
         workshop: true,
+        commands: true,
         power: Vec::new(),
     });
     Ok(())

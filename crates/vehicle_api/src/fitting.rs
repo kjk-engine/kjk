@@ -256,24 +256,53 @@ impl VehicleCatalog {
     }
 
     /// What a workshop asks for the change of the part in `hardpoint` to `part`, in credits. It
-    /// takes the old part for `trade_in` of its price, and for less when the part is damaged. The
-    /// parts on the old part go with it. The price of a new part covers the usual parts on it. A
-    /// number below zero is what the workshop pays.
+    /// takes the old part for `trade_in` of what it is worth, and for less when the part is
+    /// damaged. The parts on the old part go with it. The price of a new part covers the usual
+    /// parts on it. A number below zero is what the workshop pays.
     pub fn price(
         &self,
         systems: &CraftSystems,
         (hardpoint, part): (InternId, Option<InternId>),
         trade_in: f32,
     ) -> i32 {
-        let of = |id: InternId| self.part(id).map_or(0, |part| part.record.price);
         let below = |id: InternId| self.on_parts.get(&id) == Some(&hardpoint);
         let old = (systems.parts.iter())
             .filter(|fitted| fitted.hardpoint == hardpoint || below(fitted.hardpoint));
         let worth = old.fold(0.0, |worth, old| {
-            worth + of(old.part) as f32 * trade_in * f32::from(old.integrity) / 1_000.0
+            worth + self.worth(systems, old) * trade_in * f32::from(old.integrity) / 1_000.0
         });
-        let asked = i32::try_from(part.map_or(0, of)).unwrap_or(i32::MAX);
+        let asked = (part.and_then(|part| self.part(part))).map_or(0, |part| part.record.price);
+        let asked = i32::try_from(asked).unwrap_or(i32::MAX);
         asked.saturating_sub(worth as i32)
+    }
+
+    /// What the part `old` of a craft is worth in one piece, in credits. A part and its usual
+    /// parts are together worth the price of the part, because that price covers them. So nobody
+    /// gets more for the pieces than for the whole.
+    fn worth(&self, systems: &CraftSystems, old: &FittedPart) -> f32 {
+        let Some(part) = self.part(old.part) else {
+            return 0.0;
+        };
+        let own = part.record.price.saturating_sub(self.covered(part)) as f32;
+        let mut parts = systems.parts.iter();
+        let below = (self.on_parts.get(&old.hardpoint))
+            .and_then(|at| parts.find(|below| below.hardpoint == *at))
+            .and_then(|below| self.part(below.part))
+            .filter(|below| below.record.loadout.values().any(|own| *own == part.name));
+        let Some(below) = below else {
+            return own;
+        };
+        match (below.record.price, self.covered(below)) {
+            (price, covered) if covered > price => own * price as f32 / covered as f32,
+            _ => own,
+        }
+    }
+
+    /// The prices of the usual parts on `part` together, in credits.
+    fn covered(&self, part: &PartDef) -> u32 {
+        let usual = part.record.loadout.values();
+        let price = |name: &String| self.part(InternId::of(name)).map(|part| part.record.price);
+        usual.filter_map(price).fold(0, u32::saturating_add)
     }
 
     /// The parts that fit into `hardpoint` by their kind and size, by their names.
