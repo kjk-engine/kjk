@@ -17,10 +17,11 @@ beside the pad, and a waystation is about 600 m away. Press the use key near the
 ship to sit down in the pilot's seat. The view then turns to where the ship points.
 In any other area the console command `vehicle speeder_bike` puts a speeder bike in
 front of the character. The display for a character on foot, with the action bar and
-the portraits, is hidden while the character sits in a vehicle. The console refuses a
-vehicle that cannot move in the area. A character can get into a vehicle from any side
-of its hull. Ground vehicles need ground. A ship flies in space, and also in air when it has a
-handling record for air, as the courier does.
+the portraits, is hidden while the character sits in a vehicle. When the character sits in
+a ship, a small vehicle or object from the console appears outside of the hull of this
+ship. The console refuses a vehicle that cannot move in the area. A character can get into
+a vehicle from any side of its hull. Ground vehicles need ground. A ship flies in space,
+and also in air when it has a handling record for air, as the courier does.
 
 The first column has the names of the keys in the options of the game.
 
@@ -65,6 +66,9 @@ sits in a vehicle, all of these belong to the vehicle, and the screen of the cla
 hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
 mode picks the next target with E. When the screen offers to enter a vehicle or to repair
 one, E does that instead.
+On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
+key Z does this ("Pause" in the options), also after the game has paused by itself because an
+enemy came into sight.
 
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
@@ -546,19 +550,23 @@ on the walls and the furniture, and they throw shadows.
 
 Whoever walks about in the room sees the people who sit in the seats of the ship, with the
 animations of their seats. These people can only be looked at. They cannot be spoken to or
-attacked until they stand up. The people in the seats do not see who walks about in the room.
+attacked until they stand up. The people in the seats see who walks about in the room with the
+camera `cockpit`, but not with the other cameras.
 
 `kjk mod check` and the vehicle editor of kjk Studio warn about a place that is not in the
 rooms. They look at the exits of each seat, at the doorways of dock ports, ramps and places for
 boarders, and at the places for repairs and for getting into an escape pod. A character needs
 a floor there, 50 cm of free width and a height of 1.7 m. Walls, windows and furniture can be in
-the way. A seat needs one good exit. The
+the way. A seat needs one good exit. It does not matter what is between the seat and this exit, such
+as the back of the chair or the floor under a turret. The
 template `ship` of `kjk mod new` has a shuttle with a small room to start from.
 
 The room exists while a player is aboard and the ship is in open space, and it stays after
-the ship has landed. All of these rooms together can use only a share of the cells that a game runs
-at once. The rule `space.insides.most_share` sets this share. When an area or a group of ships in
-space needs a cell, the game stores a room that nobody is in. The room comes back later. A player
+the ship has landed. A ship that stands on the ground or beside a pad and has not flown yet has no
+room. A player who leaves the seat there gets out beside the ship. All of these rooms together can
+use only a share of the cells that a game runs at once. The rule `space.insides.most_share` sets this
+share. When an area or a group of ships in space needs a cell, the game stores a room that nobody is
+in. The room comes back later. A player
 whose ship has no room at the moment stays in the seat.
 
 In such a room and in open space, only a limited number of characters act in every tick of the game.
@@ -774,6 +782,12 @@ A character goes from the ground to the seat in `enter_ms` milliseconds, and it 
 milliseconds. The character then stands at one of the `exits`. It can enter and leave at once when
 the record has none of these fields.
 
+When none of the `exits` is free, the game tries the left side of the vehicle, the right side and
+the rear. It looks at the height of the ground there first, and then at the height of the floor
+under the seat. A ship can thus float beside a platform that is higher than the lowest part of its
+hull. The last place is the top of the vehicle. In space a character gets out only where it has
+something to stand on. When no place is free, the character stays in the seat.
+
 - A character that changes from one seat to another does not play an animation.
 - A character leaves a fast vehicle at once. The rule `vehicles.seats.jump_off_m_s` says from which
   speed on.
@@ -838,11 +852,13 @@ player's character into the seat with the name `pilot`, and `seat 2` into the se
 Three numbers can follow `orbit`. With `seat camera orbit 90 10 1` the camera is 90 degrees to the
 left of the nose and 10 degrees above the vehicle, at the usual distance.
 
-This command puts a soldier into the cabin of the courier and saves a picture of the soldier from the
-seat of the pilot.
+This command flies the courier into space, puts a soldier into its cabin and saves a picture of the
+soldier from the seat of the pilot. The game pauses when the soldier comes into sight. The pilot can
+only sit down after that pause, so the command ends it with the space bar. The order `helm course`
+lets the pilot look to the side while the ship keeps its course.
 
 ```
-kjk play --stage space --headless --cmds "seat pilot; wait 1s; seat leave; wait 3s; spawn g_sithtroop01; wait 1s; seat pilot; wait 2s; seat camera cockpit; wait 1s; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
+kjk play --stage space --headless --cmds "wait world; seat pilot; wait 1s; voyage launch; wait 20s; seat leave; wait 3s; god; spawn g_sithtroop01; await /rtwp/paused == true 20s; ui keys tap Space; await /rtwp/paused == false 20s; seat pilot; wait 2s; seat camera cockpit; wait 1s; helm course; wait 500ms; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
 ```
 
 ### Fields of a wheel
@@ -2508,9 +2524,16 @@ bind_text = "core.vehicle.part.#.name"
 bind_visible = "core.vehicle.part.#.works"
 ```
 
-The game draws the layout while the player sits in a vehicle and the main HUD shows. The names of
-other ships, the marks of targets, and the lines about seats and docks stay as they are. When the
-layout has a mistake, the log names it and the game shows its own lines.
+The game draws the layout while the player sits in a vehicle. The names of other ships, the marks
+of targets, and the lines about seats and docks stay as they are. When the layout has a mistake,
+the log names it and the game shows its own lines.
+
+A mod that only adds something leaves out the line `replaces`. The game then draws its own lines
+and the layout `ui/vehicle_hud.toml` of the mod. The sample mod `samples/mods/customs` adds a list
+of the ships around in this way. When more than one mod has this file, the game draws only the
+one of the last mod. A layout for KOTOR's main screen (`ui/mipc28x6.toml`) does not show in a
+vehicle, because the main screen is hidden there.
+
 [`UI-LAYOUTS.md`](UI-LAYOUTS.md) describes the format of layouts. The approved test
 `vehicle_hud_layout` checks this.
 

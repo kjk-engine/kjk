@@ -1381,6 +1381,7 @@ fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// Where the camera's 4-unit box from `from` to `to` (units) stops in the
 /// level with its doors, if short.
+#[cfg(feature = "probes")]
 fn stop_short(walls: (&sim::Level, Option<&[u8]>), from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
     stop_short_by(walls, CAMERA_BOX, from, to)
 }

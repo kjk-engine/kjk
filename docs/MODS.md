@@ -698,6 +698,8 @@ audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
   refuses any guest that has active client-only mods (`Refusal::ClientMods`),
   the refused guest lists its own client-only mods in the error message, and
   the host does not mount its own `[view_wasm]` mods.
+  A player who is alone in the game always has `allow_client_mods = true`, also
+  on the space stage.
 - `kjk mod check` prints whether each mod is `sim-affecting` or `client-only`
   and validates `[view_wasm]` modules (including `[view_wasm].notices`
   subscriptions), `ui/tokens.json`, and `ui/*.toml`. For TSLPatcher mods that
