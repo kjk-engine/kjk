@@ -4371,13 +4371,14 @@ impl Cast {
         transforms: &mut Query<&mut Transform>,
         globals: &Query<&GlobalTransform>,
         scene_root: Option<Entity>,
+        commands: &mut Commands,
     ) {
         let sways = crate::hilt_stow::sways();
         // The scene's own down is its -Z, turned into Bevy's space.
         let world_down = (scene_root.and_then(|root| globals.get(root).ok()))
             .map_or(Vec3::NEG_Z, |root| root.rotation() * Vec3::NEG_Z);
         for wielded in self.holdings.all_wielded_mut() {
-            wielded.hang_hilts((ms, sways), transforms, globals, world_down);
+            wielded.hang_hilts((ms, sways), transforms, globals, world_down, commands);
         }
     }
 
@@ -4884,7 +4885,7 @@ impl Cast {
                         self.carried_before.remove(&entity.id),
                         self.holdings.wielded_mut(entity.id),
                     ) {
-                        wielded.go_on(&before, &mut self.twins);
+                        wielded.go_on(&before, &mut self.twins, commands);
                     }
                     member
                 }
