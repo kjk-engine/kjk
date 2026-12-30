@@ -327,6 +327,7 @@ fn hulls_are_left_out() -> Result<String, String> {
         (ahead, Vec3::new(0.0, 0.2, 0.0), false),
         (ahead, Vec3::new(-stands_out, 0.2, 0.0), false),
         (ahead, Vec3::new(2.0, 0.1, 0.0), false),
+        (ahead, Vec3::new(0.0, 0.8 + HULL_GAP_M / 2.0, 0.0), false),
         (ahead, Vec3::new(0.0, 1.6, 0.0), true),
         (ahead, Vec3::new(-stands_out, 1.6, 0.0), true),
         // From the other cell, while the character is still in the shown one.

@@ -48,6 +48,10 @@ const PERSON_M: f32 = 0.4;
 /// is then in the doorway of the other one.
 const HULL_M: f32 = 0.3;
 
+/// The passage behind an opening can be a little wider than the opening, in metres. The hull is left
+/// out in the gap as well.
+const HULL_GAP_M: f32 = 0.05;
+
 /// An opening counts as being in the picture up to this many times the width and the height of the
 /// picture. A change of the field of view can come one frame later than the picture.
 const AROUND_PICTURE: f32 = 1.15;
@@ -134,7 +138,11 @@ impl Opening {
     /// The same for a box around a part of a ship's hull. A part that stands out of the opening
     /// towards the camera counts as well, because it is left out with the rest (`Cut::for_hulls`).
     pub fn shows_hull(&self, eye: Vec3, middle: Vec3, half_axes: [Vec3; 3]) -> bool {
-        self.shows_from(HULL_M, eye, middle, half_axes)
+        let wider = Self {
+            half: self.half + HULL_GAP_M,
+            ..*self
+        };
+        wider.shows_from(HULL_M, eye, middle, half_axes)
     }
 
     /// Whether a part of the box is seen through the opening and is at most `before` metres before
@@ -292,7 +300,8 @@ pub struct CutOpening {
     to_z: Vec4,
     /// Half of its width and half of its height. Then how far before and behind the opening a point
     /// is always drawn, and how much wider than the opening that is. When the third number is less
-    /// than 0, a point so far before the opening counts as behind it (`Cut::for_hulls`).
+    /// than 0, a point so far before the opening counts as behind it, and nothing is drawn where the
+    /// opening is so much wider (`Cut::for_hulls`).
     half: Vec4,
 }
 
@@ -372,6 +381,7 @@ impl Cut {
     pub fn for_hulls(mut self) -> Self {
         for opening in &mut self.openings {
             opening.half.z = -HULL_M;
+            opening.half.w = HULL_GAP_M;
         }
         self
     }
@@ -402,16 +412,15 @@ impl Cut {
             if at.x.abs() < opening.half.z && at.yz().abs().cmple(half + wider).all() {
                 return true;
             }
-            let is_in_opening = (eye.yz().lerp(at.yz(), eye.x / (eye.x - at.x)).abs())
-                .cmple(half)
-                .all();
+            let through_at = eye.yz().lerp(at.yz(), eye.x / (eye.x - at.x)).abs();
             // How far the point is behind the opening, as the camera sees it.
             let behind = if eye.x < 0.0 { at.x } else { -at.x };
             let stands_out = (-opening.half.z).max(0.0);
             if nth < through {
-                is_drawn |= behind > stands_out && is_in_opening;
+                is_drawn |= behind > stands_out && through_at.cmple(half).all();
             } else {
-                is_drawn &= !(behind > -stands_out && is_in_opening);
+                let gap = if stands_out > 0.0 { wider } else { 0.0 };
+                is_drawn &= !(behind > -stands_out && through_at.cmple(half + gap).all());
             }
         }
         is_drawn
