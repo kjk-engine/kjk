@@ -4,6 +4,7 @@
 //! brush clip every world shares (`brush::clip`, `docs/TRACE-SPEC.md`).
 
 use crate::brush::{self, InOrder, Swept};
+use crate::vector::fmax;
 use crate::{CollisionWorld, Contents, Extents, Plane, Surface, Trace};
 
 /// One solid box.
@@ -148,7 +149,7 @@ impl BoxWorld {
 /// `free` in pieces of the same size, none of them longer than `PIECE_M`. A way through long and
 /// thin triangles would make detours, because it is measured between their middles.
 fn pieces([left, near, right, far]: [f32; 4]) -> impl Iterator<Item = [f32; 4]> {
-    let count = |length: f32| (length / PIECE_M).ceil().max(1.0) as u16;
+    let count = |length: f32| fmax((length / PIECE_M).ceil(), 1.0) as u16;
     let (columns, rows) = (count(right - left), count(far - near));
     // The outer edges keep their exact numbers, so that they meet those of the next box.
     let cut = |from: f32, to: f32, nth: u16, of: u16| match nth == of {
