@@ -21,8 +21,18 @@ use crate::Frame;
 /// tangent of its angle.
 const SLOPE: [f32; 3] = [0.707, 0.707, 1.0];
 
-/// No arm is thicker than this, from its middle to its skin, in metres.
-pub(super) const THICKEST: f32 = 0.065;
+/// No arm is thicker than this with its sleeve, from its middle to its skin, in metres. The
+/// elbow of a robe with wide sleeves is 72 to 95 mm thick.
+const THICKEST: f32 = 0.095;
+
+/// No hand is thicker than this, in metres.
+pub(super) const HAND: f32 = 0.065;
+
+/// The most that a piece of an arm can be thick. `at` is its number among all `pieces`, and the
+/// last two are the hand.
+pub(super) fn thickest(at: usize, pieces: usize) -> f32 {
+    if at + 2 < pieces { THICKEST } else { HAND }
+}
 
 /// The valley ends this far beside the arm or the weapon, and it gets flatter over the last
 /// part of the way, in metres.
@@ -55,6 +65,8 @@ pub(super) struct Rod {
     limb: usize,
     /// The number of the weapon.
     prop: usize,
+    /// The most that a piece of an arm can be thick.
+    most: f32,
 }
 
 /// The plane that touches the body below a sample.
@@ -100,6 +112,7 @@ impl Rod {
             radius,
             limb,
             prop: 0,
+            most: radius,
         }
     }
 
@@ -234,10 +247,11 @@ impl Drape {
             let line = line(&pattern.axes[limb - 1], |bone, rest| {
                 bones[usize::from(bone)].transform_point3a(rest)
             });
-            let thick = pattern.arm_thick[limb - 1].iter();
-            rods.extend(
-                (line.windows(2).zip(thick)).map(|(w, r)| Rod::new([w[0], w[1]], *r, limb)),
-            );
+            let pieces = line.windows(2).zip(&pattern.arm_thick[limb - 1]);
+            rods.extend(pieces.enumerate().map(|(at, (w, thick))| Rod {
+                most: thickest(at, line.len() - 1),
+                ..Rod::new([w[0], w[1]], *thick, limb)
+            }));
             // The last piece ends at the tips of the fingers.
             let Some(hand) = rods.last_mut().filter(|_| line.len() > 1) else {
                 continue;
@@ -704,7 +718,7 @@ impl Drape {
                             }
                             far
                         });
-                        radius = (seat.far.sqrt() - far).clamp(0.01, THICKEST);
+                        radius = (seat.far.sqrt() - far).clamp(0.01, rod.most);
                     }
                     let over = seat.over(radius + clear);
                     let tent = self.lies_over(pattern, guide, at, rod);

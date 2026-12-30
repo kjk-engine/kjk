@@ -17,7 +17,7 @@ use super::hinge::Hinge;
 use super::limb::smooth;
 use super::limb::{BENT, PIECES, across};
 use super::orthogonal;
-use super::press::THICKEST;
+use super::press::{HAND, thickest};
 use super::skin::{Field, Loads, SkinRows, far_squared, measure, on_line};
 use super::solve::free;
 use crate::Frame;
@@ -630,7 +630,8 @@ impl Pattern {
     /// The room between the triangles of the guides and the lines through the
     /// arms and the legs.
     fn cores(&mut self) {
-        /// An arm gets thicker than at rest when it bends, by this factor.
+        /// An arm gets thicker than at rest when it bends, by this factor. A wide sleeve does not
+        /// swell, so an arm gets no thicker than a hand by it.
         const SWELLS: f32 = 1.25;
         /// The thinnest arm that counts, in metres.
         const THIN: f32 = 0.03;
@@ -707,9 +708,12 @@ impl Pattern {
                 let end = |k: &usize| usize::from(self.skin_piece[*k]) == last;
                 let hand = (0..self.skin.place.len()).filter(own).filter(end);
                 self.hands[limb - 1] = hand.map(|k| k as u16).collect();
-                for (thick, list) in self.arm_thick[limb - 1].iter_mut().zip(&near) {
+                let own = self.arm_thick[limb - 1].iter_mut().zip(&near);
+                for (at, (thick, list)) in own.enumerate() {
                     let most = list.iter().copied().fold(0.0, f32::max);
-                    *thick = (most * SWELLS).clamp(THIN, THICKEST);
+                    *thick = (most * SWELLS)
+                        .min(most.max(HAND))
+                        .clamp(THIN, thickest(at, near.len()));
                 }
             }
             let thick: Vec<f32> = (near.iter_mut())
