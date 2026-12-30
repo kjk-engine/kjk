@@ -54,6 +54,7 @@ import sys
 import threading
 import time
 import traceback
+import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -78,7 +79,7 @@ TABLE = "mpfb_gear/equipment.json"          # Every garment writes its rows into
 WEAPONS = EQ / "weapons"
 MASKS = EQ / "masks"
 LEVELS = 0, 1, 2
-ORDER = "build", "bind", "light", "folds", "guides", "check", "looks", "paint", "maps", "game", "cloth"          # the steps of a garment
+ORDER = "build", "bind", "light", "folds", "guides", "check", "looks", "paint", "redraw", "maps", "game", "cloth"          # the steps of a garment
 UNTIL = ORDER[-1]          # the last step that runs, from `--until`
 # What belongs to a body in the work folder of the body tools. `--body` copies these files, and the body is a new one when one of them changes.
 MADE, PARTS = "h4_body/mod2", "h4_body/mod2_tmp"          # the exported body, and the parts that it was packed from
@@ -159,6 +160,8 @@ def steps(name: str) -> list[tuple[str, list, int]]:
         out.append(("looks", ["looks.py", name], 3))
     if paintings(name):
         out.append(("paint", ["overpaint.py", "back", name], 3))
+        if redrawn(name):
+            out.append(("redraw", ["redraw.py", name], 0))          # takes painted seams away that some looks do not have
     out += [("maps", ["maps.py", name], 3), ("game", [*(["scales.py", "game"] if skirt else ["gown.py", "game"] if gown else ["coat.py", "game"] if coat else ["costume.py", "game"] if costume else ["to_game.py"]), str(MOD), name], 0)]
     out += [("cloth", ["cloth_check.py", name, "--mod", str(MOD)], 0)] if moving else []
     return [x for x in out if ORDER.index(x[0]) <= ORDER.index(UNTIL)]
@@ -188,6 +191,13 @@ def wanted(name: str) -> list[Path]:
     except SystemExit:            # the looks have to be found again first
         return paintings(name)
     return [p for p in paintings(name) if p.parent.name == "paint" or p.parent.name in looks]
+
+
+def redrawn(name: str) -> list[Path]:
+    """The files of `overpaint.py` that the step `redraw` works on."""
+    path = HERE / "redrawn" / f"{name}.json"
+    looks = {l for x in json.loads(path.read_text(encoding="utf-8")) for l in x["looks"]} if path.is_file() else ()
+    return [p for l in sorted(looks) if any((BUILD / name / "paint" / l).glob("*_painted.png")) for p in [BUILD / name / f"detail_{l}.npz"]]
 
 
 def garments() -> list[str]:
@@ -664,6 +674,13 @@ def due(name: str, step: str) -> str:
         return "the turn of the arms is new"
     if step in SEWN and stamp.is_file() and name in garments() and outfit_file.load(name).get(CUT) and f"cut:{name}" not in json.loads(stamp.read_text(encoding="utf-8"))["files"]:
         return "the cut of the panels is new"
+    if step == "redraw":          # It writes into the files of the step `paint`, so its stamp cannot tell when these are new.
+        for p in redrawn(name):
+            if not p.is_file():
+                return f"{p.name} is missing"
+            with zipfile.ZipFile(p) as z:
+                if "redrawn.npy" not in z.namelist():
+                    return f"{p.name} is new"
     return changed(stamp, new() if new else [], script, design_file(name) if name in weapons() else None)
 
 
