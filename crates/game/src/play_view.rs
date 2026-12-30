@@ -3978,12 +3978,19 @@ pub(crate) fn draw(
     if let Some(rig) = host_rig.as_deref_mut() {
         rig.sync_first_person(first.is_some(), first_view[1]);
     }
+    let hull_trace = |from: [f32; 3], to: [f32; 3]| {
+        let to = wall_trace(from, to);
+        drawn_crafts.as_deref().map_or(to, |crafts| {
+            let catalog = view.level.vehicles();
+            crate::vehicle_use::stopped_by_hulls(catalog, &crafts.0, from, to)
+        })
+    };
     let host_shot = if first.is_some() {
         None
     } else {
         host_rig
             .as_deref_mut()
-            .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace))
+            .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, hull_trace))
     };
     let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
     let (shot, aimed, mod_active) = place_camera(
