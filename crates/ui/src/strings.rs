@@ -890,7 +890,7 @@ pub const SQUAD_ORDERS: [&str; 4] = [
 ];
 pub const SQUAD_HELP: &str = "Choose one ship or the whole squad, then give the order.";
 pub const SQUAD_NONE: &str = "No other ship flies in your squad.";
-pub const SQUAD_NOT_PILOT: &str = "Only the pilot gives orders to the squad.";
+pub const SQUAD_NOT_PILOT: &str = "Only the pilot and others who can fly the vehicle or give it orders can give orders to the squad.";
 pub const PART_NONE: &str = "Empty";
 pub const PART_FIT: &str = "Fit this part";
 pub const PART_REMOVE: &str = "Take the part out";
