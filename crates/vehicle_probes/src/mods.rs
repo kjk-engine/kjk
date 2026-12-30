@@ -1603,6 +1603,11 @@ pub fn probes(modules: &Modules, only: &[String]) -> Checks {
         ("fifty mods in a battle", crowd::limits),
         ("fifty systems in a battle", crowd::systems),
     ];
+    // The word `costs` measures times, and no check has it in its name.
+    let is_known = |word: &str| word == "costs" || all.iter().any(|(name, _)| name.contains(word));
+    if let Err(why) = sim::probe::all_fit(only, is_known) {
+        return vec![("the words that choose checks", Err(why))];
+    }
     let is_wanted =
         |name: &str| only.is_empty() || only.iter().any(|word| name.contains(word.as_str()));
     let wanted = all.into_iter().filter(|(name, _)| is_wanted(name));

@@ -2,7 +2,8 @@
 //! that it passes or fails.
 //!
 //! `cargo run --release -p space_lab` runs all of them and prints what they
-//! measured. The digest at the end is the same on every platform.
+//! measured. The digest at the end is the same on every platform. The name of an experiment
+//! behind `--` runs only that one, and a name that no experiment has is an error.
 
 mod airlock;
 mod positions;
@@ -23,6 +24,12 @@ const EXPERIMENTS: [(&str, Experiment); 2] =
 
 fn main() -> ExitCode {
     let only = std::env::args().nth(1);
+    if let Some(only) = &only
+        && !EXPERIMENTS.iter().any(|(name, _)| name == only)
+    {
+        eprintln!("no experiment has the name {only:?}");
+        return ExitCode::FAILURE;
+    }
     let mut failed = 0;
     let mut digest = blake3::Hasher::new();
     for (name, run) in EXPERIMENTS {
