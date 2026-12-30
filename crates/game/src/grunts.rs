@@ -247,7 +247,11 @@ pub fn grunts(
     mut heard: ResMut<Heard>,
     mut seen: Local<Seen>,
 ) {
+    let step = (swap.as_ref()).and_then(|swap| swap.step_since(seen.generation?));
     let generation = swap.map(|swap| swap.generation);
+    if step.is_some() {
+        seen.generation = generation;
+    }
     if seen.generation != generation {
         *seen = Seen {
             generation,

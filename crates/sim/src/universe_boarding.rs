@@ -7,18 +7,20 @@
 //! keeps it. Somebody who comes aboard later stands as the factions do.
 //!
 //! A small craft such as a boarding pod has no inside of its own. Who stands up in it comes
-//! out behind the port of the other craft, and gets back into it from there.
+//! out behind the port of the other craft, and gets back into it from there. Before that the
+//! player looks through the port ([`Universe::hatches`]).
 
 use sim_core::math::Vec3;
 use sim_core::universe::CrossingEntry;
 use sim_core::{CellId, SimId};
 use sim_world::object::Boarding;
+use vehicle_api::DockPort;
 
 use crate::input::Seat;
 use crate::notice::Notice;
 use crate::universe::Universe;
 use crate::universe_aboard::WayToSeat;
-use crate::universe_ports::End;
+use crate::universe_ports::{CraftAtPort, End, hatch};
 use crate::world::craft_docks::Joined;
 use crate::world::craft_seats;
 
@@ -41,8 +43,12 @@ struct Beside {
     /// The cell that both crafts are in.
     home: CellId,
     craft: SimId,
+    /// The port of the craft itself.
+    port: DockPort,
     /// The way through the port into the inside of the other craft or into the area.
     end: End,
+    /// Whether a mod has shut one of the two ports.
+    is_shut: bool,
 }
 
 impl Universe {
@@ -101,10 +107,10 @@ impl Universe {
         let mut all = Vec::new();
         for (home, pair) in &joined {
             let ends = [
-                (pair.craft, pair.parent, &pair.parent_port),
-                (pair.parent, pair.craft, &pair.port),
+                (pair.craft, &pair.port, pair.parent, &pair.parent_port),
+                (pair.parent, &pair.parent_port, pair.craft, &pair.port),
             ];
-            for (craft, other, port) in ends {
+            for (craft, own, other, port) in ends {
                 if insides.contains_key(&craft) || has_gate(&craft) {
                     continue;
                 }
@@ -113,7 +119,9 @@ impl Universe {
                 all.extend(end.map(|end| Beside {
                     home: *home,
                     craft,
+                    port: *own,
                     end,
+                    is_shut: pair.is_shut,
                 }));
             }
         }
@@ -121,10 +129,39 @@ impl Universe {
             .iter()
             .filter(|gate| !insides.contains_key(&gate.ship))
         {
+            let mut pairs = joined.iter();
+            let is_shut = pairs.any(|(_, pair)| pair.craft == gate.held && pair.is_shut);
             all.extend(self.behind_gate(gate).map(|end| Beside {
                 home: gate.home,
                 craft: gate.ship,
+                port: gate.port,
                 end,
+                is_shut,
+            }));
+        }
+        all
+    }
+
+    /// The crafts without an inside in which a player looks through an open port, each with the
+    /// cell that it is in.
+    pub(crate) fn hatches(&mut self) -> Vec<(CellId, CraftAtPort)> {
+        let mut all = Vec::new();
+        for beside in self.beside_ports() {
+            let (home, craft) = (beside.home, beside.craft);
+            if beside.is_shut || self.crew_of(home, craft).is_empty() {
+                continue;
+            }
+            let hatch = hatch(craft, (home, &beside.port), beside.end);
+            all.extend(hatch.map(|hatch| {
+                let (entry, hatch) = (None, Some(hatch));
+                (
+                    home,
+                    CraftAtPort {
+                        craft,
+                        entry,
+                        hatch,
+                    },
+                )
             }));
         }
         all
@@ -160,7 +197,7 @@ impl Universe {
                     continue;
                 };
                 if let Some(cell) = self.cell_mut(home) {
-                    craft_seats::let_out(&mut cell.sim_mut().world, one.id);
+                    craft_seats::rise(&mut cell.sim_mut().world, one.id);
                 }
                 went.extend(self.carry_over(one.id, (home, inside), place));
             }

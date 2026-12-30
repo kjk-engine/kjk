@@ -314,6 +314,7 @@ type Lists<'w> = (
 );
 
 /// Draws what is in the sky now.
+#[allow(clippy::type_complexity)]
 fn draw(
     mut sky: ResMut<Sky>,
     (space, far, crafts): (Res<SpaceSky>, Res<FarCrafts>, Res<DrawnCrafts>),

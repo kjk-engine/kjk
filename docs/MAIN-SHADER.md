@@ -12,6 +12,7 @@ The main surface shader draws every Odyssey mesh: rooms, characters, placeables,
 | `odyssey_shadows.wesl` | the shadows of capsules, boxes and tiles, and a light's visibility |
 | `odyssey_room_shadow.wesl` | a room's baked light, kept off by characters and placeables |
 | `odyssey_exterior_sun.wesl` | the light of a star that comes through the windows of a ship into its rooms |
+| `odyssey_doorway.wesl` | which points the camera sees through a doorway into another cell |
 | `odyssey_ray_shadows.wesl`, `odyssey_ray_gi.wesl` | shadows traced with ray queries, and the DDGI probe grid with the ray-traced direct light |
 | `odyssey_light_list.wesl`, `odyssey_fight_lights.wesl`, `odyssey_fitted_lights.wesl`, `odyssey_probes.wesl` | the light list and mesh tags, the fight's lights, the fitted lights, and the light probes |
 | `odyssey_ambient.wesl`, `odyssey_lightmap.wesl`, `odyssey_contact_shadow.wesl`, `odyssey_brdf.wesl` | ambient occlusion, the lightmap's bicubic sampling, the screen-space contact shadow, and the specular light |
@@ -47,6 +48,51 @@ boxes that its beam of light meets. The function `sun_through_windows` follows t
 the star. The point is lit when the ray goes through the glass of a window and meets no box in the list
 of this window. Then the shader multiplies the light of the scene's sun by the result.
 `crates/game/src/exterior_sun.rs` fills the buffer again when the ship has turned.
+
+## Two cells in one picture
+
+A player can look through a doorway into another cell, such as the rooms of a docked ship
+(`docs/NET.md`, "What is drawn"). Both cells are then drawn in one picture. Each point of the other
+cell is drawn only when the line from the camera to it goes through the opening. A point of the shown
+cell is drawn only when that line does not go through the opening. The test is a `discard` in the main
+pass and in the prepass, so the depth, the normals and the motion vectors have the same holes.
+
+Only a mesh that can be on both sides of an edge of the opening needs the test. It is drawn with a copy
+of its material (`game_render::doorway_view`). The test makes a surface slower to draw, because the
+prepass then needs a fragment stage. So no mesh of the shown cell has a copy while the opening is not in
+the picture, and the other cell is not visible then. A wall of the shown cell has one only while a part
+of it is seen through the opening (`doorway_cut::Walls`). The parts of a ship behind its ports are a
+model of their own for that (`ship_rooms::split_at_ports`). The other surfaces of the shown cell are
+drawn before the copies, so that the walls around the opening hide most of the other cell.
+
+A mesh has its copy only from the end of `PostUpdate` until the next frame begins. `doorway_view::put_back`
+then gives it its own material again. A system that puts another material on a mesh, such as the fade of
+the player's body, never sees a copy. In `PostUpdate` such a system has to be in the set
+`view_material::MaterialsSwapped`, so that it runs before the copies are put on.
+
+A person whose copy needs a pipeline that is not compiled yet is drawn without the cut until it is
+compiled (`warmup::DoorwayPipelines`). A substitute (`substitute.rs`) changes only the material of the
+person itself, and the copy always has the person's own look.
+
+A copy has these switches in its key.
+
+| Switch | Which copies have it | What it does |
+|---|---|---|
+| `DOORWAY` | All copies | Binds the openings (`doorway`, binding 45) and leaves out the points that are not seen. |
+| `DOORWAY_OWN` | Copies for the other cell | Works out the light in the places of the other cell. No rays are traced. |
+
+A copy for the other cell binds that cell's own lists at the usual bindings. These are the lights, the
+probes, the fitted lights, the windows with the star, and the shores of the water. All places in the
+lists count from the middle of that cell and along its axes. The shader turns the point, the normal and
+the way to the camera into them once, with the three rows at the end of the buffer `doorway`.
+
+No other material has the two switches, so a scene without a doorway has the same pipelines, the same
+bindings and the same picture as before. The two switches are not soft switches. `DOORWAY` guards a
+`discard` and a binding, and `DOORWAY_OWN` changes which lists are bound.
+
+The probe group `doorways into another cell` compares the test in Rust with the cases that matter.
+`kjk doorway-pictures` takes pictures with and without a doorway and checks that nothing changes
+beside the opening.
 
 ## In a look-dev build
 

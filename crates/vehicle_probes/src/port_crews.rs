@@ -3,7 +3,8 @@
 //! Two players fly a boarding pod each and dock at the two ports of a station. Both ports lead into
 //! the same hall. The first player plays on the computer of the host, and the second one joined
 //! over a bad connection. They get out, and the host tells their computers which pods are at the
-//! ports. Each of them takes the seat that the key offers and flies away.
+//! ports. Each of them takes the seat that the key offers and flies away. Before they get out, they
+//! look through the ports of their pods.
 //!
 //! [`Rig`] compares every snapshot that the two computers rebuild with the host's own world, and it
 //! repeats the whole recording.
@@ -457,6 +458,43 @@ impl Party {
     }
 }
 
+/// Before anybody gets out of a pod, the computer of each player has the hall and knows where the
+/// port of the own pod leads.
+fn look_out() -> Result<String, String> {
+    let mut party = gather()?;
+    let pods = party.pods;
+    let sees = |rig: &Rig, nth: usize| {
+        let mut told = rig.guests[nth].client.ports().iter();
+        let own = told.find(|told| told.craft == pods[nth])?.looks_out()?;
+        rig.is_live(nth as u8, own.cell).then_some(own)
+    };
+    let took = party.rig().until(PATIENCE_S, |rig| {
+        (0..PLAYERS).all(|nth| sees(rig, nth).is_some())
+    });
+    let took = took.ok_or("the players see nothing through the ports of their pods")?;
+    let pod = party.space.vehicles().vehicle(id(BOARDING_POD));
+    let collar = pod.and_then(|pod| pod.dock(COLLAR)).ok_or("no port")?;
+    let mut most = 0.0_f32;
+    for (nth, (_, [x, y], _)) in AIRLOCKS.iter().enumerate() {
+        let opening = sees(&party.crew.rig, nth).ok_or("the way is gone again")?;
+        // A place on the floor of the hall, 2 m in front of the airlock.
+        let seen = opening.way.apply_metres([*x, y + 2.0, 0.0]);
+        let [ahead, side, up] = collar.at.pos.metres_f32();
+        let wanted = [ahead + 2.0, side, up - collar.half[2]];
+        most = most.max(length(std::array::from_fn(|axis| {
+            seen[axis] - wanted[axis]
+        })));
+    }
+    let judged = party.crew.rig.judge();
+    check(
+        most < 0.01 && judged.is_right(),
+        format!(
+            "both players look into the hall {took:.1} s after the pods have docked. Each sees the place in front of the own airlock at most {most:.4} m from where it has to be. Wrong: {:?} {:?}",
+            judged.faults, judged.differ
+        ),
+    )
+}
+
 /// How many messages a player got about crafts at ports, and how many bytes they were in all.
 fn told_of(news: &[PortNews]) -> (usize, usize) {
     (news.len(), news.iter().map(|news| news.bytes).sum())
@@ -472,16 +510,6 @@ fn way_back(stay: Stay) -> Result<String, String> {
             wrong.push(what.to_string());
         }
     };
-    let begun = party
-        .crew
-        .rig
-        .guests
-        .iter()
-        .map(|guest| guest.client.port_news.len());
-    expect(
-        "nobody was told of a port in a pod",
-        begun.sum::<usize>() == 0,
-    );
     let out_s = party.get_out()?;
     let offers_s = party.wait_for_offers()?;
     let is_stored = match stay {
@@ -545,7 +573,7 @@ fn way_back(stay: Stay) -> Result<String, String> {
     // Each time that a player comes into the hall and each time that a list changes.
     let is_little = told
         .iter()
-        .all(|(messages, bytes)| *messages <= 8 && *bytes <= 8 * 60);
+        .all(|(messages, bytes)| *messages <= 12 && *bytes <= 2_500);
     check(
         wrong.is_empty() && is_little,
         format!(
@@ -699,6 +727,7 @@ fn from_the_rooms() -> Result<String, String> {
         == [CraftAtPort {
             craft: pod,
             entry: None,
+            hatch: None,
         }];
     let entry = from_hall.first().and_then(|told| told.entry);
     check(
@@ -728,6 +757,7 @@ fn bytes() -> Result<String, String> {
             port: InternId::of("probe.trade:port/front"),
             seat: 0,
         }),
+        hatch: None,
     };
     let list = |count: u32, has_entry: bool| -> Vec<CraftAtPort> {
         (0..count).map(|nth| craft(nth, has_entry)).collect()
@@ -738,12 +768,23 @@ fn bytes() -> Result<String, String> {
     let rooms: Vec<usize> = [0, 1, 2, 8]
         .map(|count| length_of(&list(count, false)))
         .into();
-    let each = [area[2] - area[1], rooms[2] - rooms[1]];
+    // The way through the port of a craft in which a player sits.
+    let told = crate::hatches::at_the_port()?.told;
+    let own = told.first().ok_or("the host tells of no pod")?;
+    let looks_out = |count: u32| -> usize {
+        let one = |nth| CraftAtPort {
+            hatch: own.hatch.clone(),
+            ..craft(nth, false)
+        };
+        length_of(&(0..count).map(one).collect::<Vec<_>>())
+    };
+    let ways: Vec<usize> = [0, 1, 2, 8].map(looks_out).into();
+    let each = [&area, &rooms, &ways].map(|lengths| lengths[2] - lengths[1]);
     check(
-        each == [19, 3] && area[0] == rooms[0] && area[0] <= 8,
+        each[..2] == [19, 3] && each[2] <= 200 && area[0] == rooms[0] && area[0] <= 8,
         format!(
-            "a message about 0, 1, 2 and 8 crafts has {area:?} bytes for a player in the area and {rooms:?} bytes for one in the rooms of the station. Each craft is {} and {} bytes of it",
-            each[0], each[1]
+            "a message about 0, 1, 2 and 8 crafts has {area:?} bytes for a player in the area, {rooms:?} bytes for one in the rooms of the station and {ways:?} bytes for one in the cell with the crafts. Each craft is {}, {} and {} bytes of it",
+            each[0], each[1], each[2]
         ),
     )
 }
@@ -821,8 +862,9 @@ pub(crate) fn tells_every_port(
         let wanted = CraftAtPort {
             craft: pod,
             entry: Some(entry),
+            hatch: None,
         };
-        if all.get(&HALL).map(Vec::as_slice) != Some(&[wanted]) {
+        if all.get(&HALL).map(Vec::as_slice) != Some(std::slice::from_ref(&wanted)) {
             return Err(format!("{name}: the host tells {all:?} and not {wanted:?}"));
         }
         if port_in_area(&level, port.id).is_none() {
@@ -895,6 +937,10 @@ pub fn probes() -> Checks {
             from_the_rooms(),
         ),
         ("the host tells of every port", nothing_is_left_out()),
+        (
+            "two players look out of their pods at the two ports of an area",
+            look_out(),
+        ),
         ("the bytes about crafts at ports", bytes()),
     ]
 }

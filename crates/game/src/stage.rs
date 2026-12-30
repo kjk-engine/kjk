@@ -64,7 +64,7 @@ struct View<'a> {
 impl<'a> View<'a> {
     fn parse(text: &'a str) -> Result<Self, String> {
         let mut words = text.split('@');
-        let body = words.next().unwrap_or_default();
+        let body = words.next().unwrap_or("");
         let mut number = |usual: f64| match words.next() {
             Some(word) => (word.parse::<f64>()).map_err(|_| format!("`{word}` is no number")),
             None => Ok(usual),
@@ -81,6 +81,10 @@ impl<'a> View<'a> {
         })
     }
 }
+
+/// An area of a game in a world with flights, such as `in-space:liv_m99aa`. A player who joins a
+/// server and is in such an area loads it by this name.
+pub const IN_SPACE: &str = "in-space:";
 
 /// A small module of KOTOR 2, for a stage with the ships of that game.
 const TSL_MODULE: &str = "001ebo";
@@ -313,9 +317,15 @@ impl Stage {
         bake: Option<&std::path::Path>,
         combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
+        let in_space = module.strip_prefix(IN_SPACE);
+        let module = in_space.unwrap_or(module);
         let installer = crate::launch_times::timed("kotor stage/installer", || {
             let game = crate::installs::game_of_module_for(discovery, module, profile);
             Installer::open_with_profile(discovery, game, anims, true, profile).map(|installer| {
+                let installer = match in_space {
+                    Some(_) => installer.in_space(),
+                    None => installer,
+                };
                 installer
                     .with_bake_folder(bake.map(std::path::Path::to_path_buf))
                     .with_combat_modes(combat_modes.clone())
@@ -747,7 +757,8 @@ impl Stage {
         use crate::server_ports;
         let installer = Arc::new(
             Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
-                .with_combat_modes(combat_modes.clone()),
+                .with_combat_modes(combat_modes.clone())
+                .in_space(),
         );
         let level = server_ports::level(&installer, name)?;
         Ok(Self::in_port(level, 0, installer, seats))

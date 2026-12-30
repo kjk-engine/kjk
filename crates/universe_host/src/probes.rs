@@ -45,11 +45,17 @@ pub type Session = (&'static str, fn(&mut Probes));
 pub fn groups() -> Vec<Group> {
     vec![
         ("a crowd with cells", || play(&[limits::CROWD])),
+        ("a crowd in front of an area", || play(&[limits::FULL_AREA])),
         ("sessions with cells", || play(&sessions())),
     ]
 }
 
-/// Every session but the one with a crowd.
+/// The sessions with 64 players. Each of them needs 3 GB.
+pub fn crowds() -> Vec<Session> {
+    vec![limits::CROWD, limits::FULL_AREA]
+}
+
+/// Every session but those with a crowd.
 pub fn sessions() -> Vec<Session> {
     [
         sessions::SESSIONS,

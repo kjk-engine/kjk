@@ -291,25 +291,49 @@ impl Voyage {
         Ok((cell, state.ok_or("the player has no body")?))
     }
 
+    /// The universe with the ship, the station and the player's character.
+    pub fn universe(&mut self) -> &mut Universe {
+        &mut self.drive.universe
+    }
+
+    /// The pilot gets up and stands in the ship.
+    pub fn stands_up(&mut self) -> Result<(), String> {
+        let press = Command {
+            buttons: buttons::USE,
+            ..Command::default()
+        };
+        self.drive.step(press, None);
+        self.stands_in(ABOARD)
+    }
+
+    /// The character walks to `goal` in its cell for one tick, in metres. The answer is whether it
+    /// was there already.
+    pub fn walk_a_tick(&mut self, goal: [f32; 2]) -> Result<bool, String> {
+        let (_, state) = self.character()?;
+        let at = soles(&state);
+        let way = [goal[0] - at[0], goal[1] - at[1]];
+        if way[0].hypot(way[1]) < 0.2 {
+            return Ok(true);
+        }
+        let mut angles = view_angles(0.0, atan2_deg(way[1], way[0]));
+        angles[1] = angles[1].wrapping_sub(state.view_offset[1]);
+        let command = Command {
+            angles,
+            forward: 127,
+            ..Command::default()
+        };
+        self.drive.step(command, None);
+        Ok(false)
+    }
+
     /// Walks to `goal` in the cell that the character is in, in metres, until it
     /// is there or in another cell.
     pub fn walk(&mut self, goal: [f32; 2]) -> Result<(), String> {
         let (start, _) = self.character()?;
         for _ in 0..15 * TICKS_A_SECOND {
-            let (cell, state) = self.character()?;
-            let at = soles(&state);
-            let way = [goal[0] - at[0], goal[1] - at[1]];
-            if cell != start || way[0].hypot(way[1]) < 0.2 {
+            if self.character()?.0 != start || self.walk_a_tick(goal)? {
                 return Ok(());
             }
-            let mut angles = view_angles(0.0, atan2_deg(way[1], way[0]));
-            angles[1] = angles[1].wrapping_sub(state.view_offset[1]);
-            let command = Command {
-                angles,
-                forward: 127,
-                ..Command::default()
-            };
-            self.drive.step(command, None);
         }
         let (cell, state) = self.character()?;
         let at = soles(&state);

@@ -20,8 +20,8 @@ use sim::contacts::ContactLevel;
 use sim::determinism as pinned;
 use sim::module::ObjectKind;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, DetQuat, FrameMotion, Level, MAX_ORIGIN_MM,
-    Portal, PortalSpec, RigidXform, SimId, SimRng, SimWorld,
+    Announcement, CellFrame, CellId, CellKind, Command, DetQuat, FrameMotion, Joint, Level,
+    MAX_ORIGIN_MM, Portal, PortalSpec, RigidXform, SimId, SimRng, SimWorld,
 };
 
 use super::cells_msg::{
@@ -197,6 +197,9 @@ fn portal(rng: &mut SimRng) -> Portal {
             to: rotation(rng),
         };
     }
+    if portal.spec.id.is_multiple_of(2) {
+        portal.joint = Joint::Opening;
+    }
     portal
 }
 
@@ -269,13 +272,22 @@ fn spot(rng: &mut SimRng) -> sim::InGalaxy {
 /// The crafts at the ports of a cell.
 fn ports(rng: &mut SimRng) -> Vec<sim::CraftAtPort> {
     let mut crafts: Vec<sim::CraftAtPort> = (0..rng.below(5))
-        .map(|_| sim::CraftAtPort {
-            craft: SimId(number32(rng)),
-            entry: yes(rng).then(|| sim::PortEntry {
+        .map(|_| {
+            let entry = yes(rng).then(|| sim::PortEntry {
                 class: sim::InternId(number(rng)),
                 port: sim::InternId(number(rng)),
-                seat: rng.below(255) as u8,
-            }),
+                seat: rng.below(254) as u8,
+            });
+            // Whoever is told how to get in does not sit in the craft.
+            let mut hatch = (entry.is_none() && yes(rng)).then(|| portal(rng));
+            if let Some(hatch) = &mut hatch {
+                hatch.joint = Joint::Opening;
+            }
+            sim::CraftAtPort {
+                craft: SimId(number32(rng)),
+                entry,
+                hatch,
+            }
         })
         .collect();
     crafts.sort_unstable_by_key(|at| at.craft);

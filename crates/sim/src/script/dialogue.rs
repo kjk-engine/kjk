@@ -1157,6 +1157,7 @@ impl Talk {
             tokens: self.tokens.clone(),
             picked: self.picked.clone(),
             stops_place: self.stops_place(),
+            elsewhere: Elsewhere::default(),
         }
     }
 

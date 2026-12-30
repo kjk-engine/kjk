@@ -10,6 +10,7 @@ import kjk::odyssey_bindings::{
 import kjk::odyssey_shadows::{SUN_RADIUS};
 import kjk::odyssey_fitted_lights::{FITTED_CELLS};
 @if(FITTED_LIGHTS) import kjk::odyssey_fitted_lights::{fitted_word};
+@if(HAS_HEIGHT_MAP) import kjk::odyssey_doorway::{eye_in_cell};
 
 @if(HAS_HEIGHT_MAP) {
 // A deep map crossed over many texels takes up to PARALLAX_DEEP_STEPS, so
@@ -88,7 +89,7 @@ fn parallax_uv(
     if (lights.enhanced & ENHANCED_BIT) == 0u || (params.flags & ON_TOP) != 0u {
         return uv;
     }
-    let to_eye = view.world_position - world;
+    let to_eye = eye_in_cell() - world;
     let dist = length(to_eye);
     let face = cross(dp1, dp2);
     let face_len2 = dot(face, face);

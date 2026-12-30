@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use sim::probe::check;
 
-use super::Fading;
+use super::Gone;
 
 /// The module's placeables in these checks: numbers 0, 1 and 2.
 const MODULE: [u32; 3] = [0, 1, 2];
@@ -16,16 +16,16 @@ const MODULE: [u32; 3] = [0, 1, 2];
 /// placeable counts as hidden once `placed_gone` names it, as the view
 /// hides it then.
 fn hidden_after(frames: &[(&[u32], bool)]) -> Vec<Vec<u32>> {
-    let mut fading = Fading::default();
+    let mut shown = Gone::default();
     frames
         .iter()
         .map(|&(present, same_module)| {
             if same_module {
                 let present: BTreeSet<u32> = present.iter().copied().collect();
-                let gone = fading.placed_gone(present, || MODULE.to_vec());
-                fading.placed_hidden.extend(gone);
+                let gone = shown.placed_gone(present, || MODULE.to_vec());
+                shown.placed_hidden.extend(gone);
             }
-            fading.placed_hidden.iter().copied().collect()
+            shown.placed_hidden.iter().copied().collect()
         })
         .collect()
 }

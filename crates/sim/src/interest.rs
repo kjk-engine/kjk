@@ -24,6 +24,7 @@ use crate::universe::Universe;
 pub use crate::universe_band::goes_through;
 use crate::universe_band::{Band, Combatant, Place, leads_on};
 pub use crate::universe_near::near;
+pub use crate::universe_ports::way_with_room;
 pub use crate::universe_traveller::take_through;
 use crate::universe_waits::with_locked;
 
@@ -300,9 +301,20 @@ impl<'a> Doors<'a> {
             set.add(cell, Why::Craft, from);
             set.see_from(from);
         }
-        // Who stands up from the seat is inside at once.
-        if let Some(inside) = craft.and_then(|craft| self.way_in(craft, snapshots)) {
-            set.add(inside, Why::Craft, eye(frames, inside, None));
+        // Who stands up from the seat is inside at once. A craft without an inside has a port, and
+        // the player looks through it.
+        if let Some((craft, inside)) =
+            craft.and_then(|craft| Some((craft, self.way_in(craft, snapshots)?)))
+        {
+            let looks_in = || {
+                let port = self.universe.port_behind(craft);
+                port.or_else(|| from.seen_from(frames, inside))
+            };
+            let there = match self.insides.contains_key(&craft) {
+                true => None,
+                false => looks_in(),
+            };
+            set.add(inside, Why::Craft, eye(frames, inside, there));
         }
         for cell in self.universe.coming_cells(seat) {
             let there = from.seen_from(frames, cell);
@@ -318,7 +330,9 @@ impl<'a> Doors<'a> {
         });
         let add_near = |set: &mut Set, near: &[(&Portal, CellId)]| {
             for (portal, other) in near {
-                let there = (from.seen_from(frames, *other))
+                let through = portal.own_way(home).map(|way| way.apply_metres(from.at));
+                let there = through
+                    .or_else(|| from.seen_from(frames, *other))
                     .or_else(|| Some(portal.middle(*other)?.map(|units| units * UNIT)));
                 set.add(*other, Why::Portal, eye(frames, *other, there));
             }

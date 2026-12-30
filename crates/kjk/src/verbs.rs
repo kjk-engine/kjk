@@ -256,6 +256,15 @@ pub(crate) enum Verb {
         #[arg(long)]
         headless: bool,
     },
+    /// Takes pictures of doorways through which the player sees another
+    /// ship or an area, and checks that nothing changes beside them. The
+    /// pictures are in `kjk-artifacts/doorway-pictures`. `--size` sets
+    /// their size, which is 960x540 without it
+    DoorwayPictures {
+        /// Only this scene: `ships`, `back` or `area`
+        #[arg(long)]
+        only: Option<String>,
+    },
     /// Films three scenes in space without a window and compares the frames
     /// (the experiments E12, E13 and E14 in `docs/EXPERIMENTS.md`). The
     /// pictures that show the most are kept in
@@ -628,6 +637,12 @@ pub(crate) fn run(
             size: size.map(|(width, height)| format!("{width}x{height}")),
             headless,
         }),
+        Verb::DoorwayPictures { only } => {
+            doorway_pictures::run(&doorway_pictures::Options {
+                only,
+                size: size.unwrap_or((960, 540)),
+            })
+        }
         Verb::SpacePictures { only, look, keep } => {
             space_pictures::run(&space_pictures::Options {
                 only,

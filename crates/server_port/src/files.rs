@@ -9,7 +9,8 @@ use asset_odyssey::module::{Source, StyleRow};
 use fmt_odyssey::ResType;
 use fmt_odyssey::tlk::Tlk;
 use net::session::InstallRequest;
-use session::{AreaCache, Overrides, Request};
+use record::SpaceAreas;
+use session::{AreaAdditions, AreaCache, Overrides, Request};
 use sim::Level;
 use sim::motion::AnimTable;
 use vfs::resolver::{ModNames, Resolver, TextureQuality};
@@ -138,6 +139,8 @@ pub struct Kotor {
     modules: BTreeSet<String>,
     anims: Arc<AnimTable>,
     areas: AreaCache,
+    /// What the crates of the program put into an area, by the name of the area.
+    more: BTreeMap<String, AreaAdditions>,
 }
 
 impl Kotor {
@@ -168,7 +171,25 @@ impl Kotor {
             base,
             anims: Arc::clone(&ports.anims),
             areas: AreaCache::default(),
+            more: BTreeMap::new(),
         })
+    }
+
+    /// The same with what the crates of the program put into the areas of a world with flights. The
+    /// games of the players have it too.
+    pub fn with_areas(self, areas: Option<&SpaceAreas>) -> Self {
+        let areas = areas.into_iter().flat_map(|areas| areas.of(Game::Kotor1));
+        let more = areas.map(|area| {
+            let additions = AreaAdditions {
+                area: Some(Arc::new(area.clone())),
+                ja_prop_triangles: Vec::new(),
+            };
+            (area.module.clone(), additions)
+        });
+        Self {
+            more: more.collect(),
+            ..self
+        }
     }
 }
 
@@ -187,7 +208,7 @@ impl AreaFiles for Kotor {
             Arc::clone(&self.anims),
             Overrides::PLAY,
             Some(&self.areas),
-            None,
+            self.more.get(&request.module.to_ascii_lowercase()),
             &|_| {},
         );
         Ok(plan.map_err(|why| named(why.to_string()))?.level)

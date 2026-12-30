@@ -432,7 +432,7 @@ enum Way {
 }
 
 /// What the host told once about the crafts at the ports that lead into a cell.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PortNews {
     pub cell: CellId,
     pub crafts: Vec<CraftAtPort>,

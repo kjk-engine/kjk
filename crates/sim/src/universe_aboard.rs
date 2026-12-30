@@ -112,7 +112,7 @@ impl Universe {
                         && let Some(cell) = self.cell_mut(way.cells.1)
                     {
                         let world = &mut cell.sim_mut().world;
-                        craft_seats::sit(world, way.who, (craft, nth), false);
+                        craft_seats::sit_between_steps(world, way.who, (craft, nth), false);
                     }
                     went.extend(entry);
                 }
@@ -218,7 +218,7 @@ impl Universe {
                 continue;
             };
             if let Some(cell) = self.cell_mut(home) {
-                craft_seats::let_out(&mut cell.sim_mut().world, one.id);
+                craft_seats::rise(&mut cell.sim_mut().world, one.id);
             }
             went.extend(self.carry_over(one.id, (home, inside), place));
         }
@@ -306,7 +306,7 @@ impl Universe {
         };
         let went = self.carry_over(way.who, way.cells, way.place);
         if let Some(cell) = self.cell_mut(way.cells.1) {
-            craft_seats::sit(&mut cell.sim_mut().world, way.who, (craft, nth), false);
+            craft_seats::sit_between_steps(&mut cell.sim_mut().world, way.who, (craft, nth), false);
         }
         went.ok_or(Notice::CannotUse)
     }
@@ -375,8 +375,7 @@ impl Universe {
                 craft_seats::ask(world, SeatAsk { crosses, ..ask });
                 return Ok(None);
             }
-            craft_seats::let_out(world, who);
-            craft_seats::sit(world, who, (craft, nth), true);
+            craft_seats::sit_between_steps(world, who, (craft, nth), true);
             return Ok(None);
         }
         let cells = (inside, home);
@@ -384,7 +383,7 @@ impl Universe {
         if went.is_some()
             && let Some(cell) = self.cell_mut(home)
         {
-            craft_seats::sit(&mut cell.sim_mut().world, who, (craft, nth), false);
+            craft_seats::sit_between_steps(&mut cell.sim_mut().world, who, (craft, nth), false);
         }
         Ok(went)
     }
@@ -404,7 +403,7 @@ impl Universe {
             .and_then(|(cell, def)| craft_seats::way_inside(cell.peek(), def, &one))
             .ok_or(Notice::CannotUse)?;
         if let Some(cell) = self.cell_mut(home) {
-            craft_seats::let_out(&mut cell.sim_mut().world, who);
+            craft_seats::rise(&mut cell.sim_mut().world, who);
         }
         self.carry_over(who, (home, inside), place)
             .ok_or(Notice::CannotUse)

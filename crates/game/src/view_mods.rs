@@ -2057,7 +2057,7 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         held_hover,
         build_ext: true,
     });
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     let mut flags = 0u32;
     if current.paused_by.is_some() {
         flags |= frame_flags::PAUSED;
@@ -2567,7 +2567,7 @@ pub(crate) fn step_view_mods(
         viewport_w: last_cam.viewport_w,
         viewport_h: last_cam.viewport_h,
     };
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     let held_by_mod = sample_held_view_inputs(
         mod_keys.as_deref(),
         mod_actions.as_deref(),

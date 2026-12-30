@@ -13,10 +13,12 @@ use sim::probe::{Checks, check};
 use sim::{Command, Level, Seat, TickInput, UniverseRecording, buttons};
 use sim_core::universe::{CellFrame, FrameMotion};
 use sim_core::{CellId, CellKind, IdShare, SimId};
+use vehicle_api::records::AreaDoor;
 
 use crate::boarding::stand_at;
 use crate::docks::level_of;
 use crate::guns::put_as;
+use crate::openings;
 use crate::ports::{HALL, STATION, area};
 use crate::ramps::Place;
 use crate::traffic::catalogs;
@@ -95,7 +97,12 @@ impl Trip {
 
     /// The same two players in a courier that stands in the field.
     fn on_ground() -> Result<Self, String> {
-        let (vehicles, universe) = catalogs(&text())?;
+        Self::on_ground_with(&text())
+    }
+
+    /// The same with the records `text`.
+    fn on_ground_with(text: &str) -> Result<Self, String> {
+        let (vehicles, universe) = catalogs(text)?;
         let universe = Arc::new(universe);
         let level = level_of("field", ground(), &Arc::new(vehicles));
         let level = level.with_universe(Arc::clone(&universe));
@@ -251,6 +258,47 @@ fn over_the_ramp() -> Result<String, String> {
             said(&[up, outside, inside])
         ),
     )
+}
+
+/// The door of a ramp looks into another direction than the ramp itself. People walk on in the
+/// direction in which they see the ground through the door, and in the same way back.
+fn same_direction() -> Result<String, String> {
+    const DOOR: &str = "facing_deg = 180.0";
+    let mut said = Vec::new();
+    let mut is_right = true;
+    // How the door is turned in the area, and in which direction people walk out of it. The ramp of
+    // the courier looks into the opposite direction in the first case. In the other two cases the
+    // angle is a right one, as for the Ebon Hawk.
+    for (facing, out) in [(180.0, 0.0_f32), (90.0, -90.0), (-90.0, 90.0)] {
+        let changed = text().replacen(DOOR, &format!("facing_deg = {facing:.1}"), 1);
+        let mut trip = Trip::on_ground_with(&changed)?;
+        trip.opens(DECK)?;
+        trip.fly(Command::default(), 1.5)?;
+        trip.guest_stands_up()?;
+        let (sin, cos) = collision::trig::sin_cos_deg(out);
+        let [x, y] = [46.0, 30.0];
+        stand_at(
+            &mut trip.drive,
+            GUEST,
+            (DECK, [x - 1.5 * cos, y - 1.5 * sin, 0.0]),
+        )?;
+        let nothing = &mut |_: &mut Trip| Ok(());
+        let down = trip.goes_straight(out, nothing)?;
+        let outside = trip.guest_as(Command::default())?;
+        // They came out in this direction, so the way back is the opposite one.
+        let foot = openings::seen(&trip.drive.universe, SPACE);
+        let foot = foot.into_iter().find(|one| one.cell == DECK);
+        let [ahead_x, ahead_y, _] = openings::axes(&foot.ok_or("there is no ramp")?)[0];
+        let up = trip.goes_straight(sim::math::atan2_deg(ahead_y, ahead_x), nothing)?;
+        let inside = trip.guest_as(Command::default())?;
+        is_right &= down.goes_on() && up.goes_on();
+        is_right &= [outside.cell, inside.cell] == [SPACE, DECK];
+        said.push(format!(
+            "with the door at {facing} degrees the player is turned by {:.3} degrees on the way down and by {:.3} on the way up, and the speed changes by {:.3} and {:.3} m/s",
+            down.turned, up.turned, down.speed, up.speed
+        ));
+    }
+    check(is_right, said.join(". "))
 }
 
 /// The airlock of the ship is in its second area. The ship docks at a station that has an area too.
@@ -414,6 +462,22 @@ fn of_the_games() -> Result<String, String> {
                 return Err(format!("no door of the {name} belongs to {closed:?}"));
             }
             says.push(format!("{} {name} {}", game.key(), area.module));
+            let named = ship.hardpoints.iter().filter(|h| h.is_ramp());
+            for (hardpoint, ramp) in named.zip(ship.ramps()) {
+                let door = ship.door_inside(&hardpoint.name);
+                let door = door.and_then(AreaDoor::place);
+                let foot = ship.seen_inside().carry(&ramp.foot);
+                if let Some((door, foot)) = door.zip(foot) {
+                    let [out, down] = [door, foot].map(|end| end.rot.turn_f32([1.0, 0.0, 0.0]));
+                    let turned = sim::math::atan2_deg(
+                        out[0] * down[1] - out[1] * down[0],
+                        out[0] * down[0] + out[1] * down[1],
+                    );
+                    says.push(format!(
+                        "whose door is turned by {turned:.0} degrees against the ramp"
+                    ));
+                }
+            }
         }
     }
     Ok(says.join(", "))
@@ -452,7 +516,7 @@ fn wrong_records() -> Result<String, String> {
     let problems = |text: &str| -> Result<String, String> {
         let own = parse_record_toml(&format!("schema = 1\n{text}"), "decks.rec.toml")?;
         let records = vehicle_builtin::records()?.with(&[("probe.decks".to_string(), own)])?;
-        Ok(checked(&records).err().unwrap_or_default())
+        Ok(checked(&records).err().unwrap_or_else(String::new))
     };
     let right = problems(DECKS)?;
     if !right.is_empty() {
@@ -474,6 +538,10 @@ pub fn probes() -> Checks {
         (
             "people walk out of the area of a ship over its ramp",
             over_the_ramp(),
+        ),
+        (
+            "people look and walk in the same direction on both ends of a ramp",
+            same_direction(),
         ),
         (
             "people walk through a port in another area of a ship",

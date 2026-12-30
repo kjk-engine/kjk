@@ -40,15 +40,17 @@ use sim::{
 };
 use vehicle_api::{Inside, VehicleCatalog};
 
-use crate::exterior_sun::{Rooms, SunShines, SunlitRooms};
+use crate::doorway_walls::WallsBehind;
+use crate::exterior_sun::{Rooms, RoomsOfScene, SunShines, SunlitRooms};
+use crate::lifecycle_view::SceneCamera;
 use crate::net_join::Joined;
-use crate::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
+use crate::scene::{ControlledAt, RenderOrigin, game_to_bevy, to_bevy_exact, to_game_world};
 use crate::ship_rooms;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_view;
 use crate::vehicle_shots::{self, DrawnShot, DrawnShots, OwnShots};
 use crate::vehicle_use::{self, DrawnCraft, DrawnCrafts};
-use crate::viewer::LoadedScene;
+use crate::viewer::{LoadedScene, Placed};
 
 /// The light of the lamps in a room.
 const LAMPS: [f32; 3] = [0.62, 0.62, 0.66];
@@ -56,6 +58,9 @@ const LAMPS: [f32; 3] = [0.62, 0.62, 0.66];
 /// The own ship is at most so far from the middle of its room, in metres. It is not exactly
 /// there while the client moves the ship and the room on between two snapshots.
 const SAME_PLACE_M: f64 = 3.0;
+
+/// Sparks and marks on a wall of a room are at most so far outside of the room, in metres.
+const AT_WALL_M: f32 = 0.2;
 
 /// The scene of the room inside of the ship with the record `ship`. `level` is the level of
 /// the room, and `at` is the place of the cell in which the ship flies.
@@ -70,10 +75,14 @@ pub fn scene(name: &str, level: &Level, ship: InternId, at: Option<&InGalaxy>) -
         room.is_static = false;
         room.ir = ship_rooms::shutters(inside);
         scene.models.push(room.clone());
-        let (rooms, pictures) = ship_rooms::model(&light_name(ship), inside);
-        room.ir = rooms;
-        scene.models.push(room);
+        let docks = vehicle.into_iter().flat_map(|vehicle| vehicle.docks());
+        let ports: Vec<Affine3A> = docks.map(|port| ship_rooms::of_port(&port.at)).collect();
+        let (models, pictures) = ship_rooms::split_at_ports(&light_name(ship), inside, &ports);
+        for ir in models.into_iter().filter(|ir| !ir.meshes.is_empty()) {
+            scene.models.push(Placed { ir, ..room.clone() });
+        }
         scene.textures.extend(pictures);
+        scene.builds.insert(Arc::new(RoomsOfScene(inside.clone())));
     }
     scene.ambient = LAMPS;
     scene.windowed = true;
@@ -130,13 +139,23 @@ fn classes(level: &Level) -> Vec<InternId> {
 /// The cell in which the ship around `level` is, and the ship. There is none when `level` is
 /// no inside of a ship, or when the client does not have that cell.
 fn own_ship<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a CellPicture, SimId)> {
+    ship_around(own, level, RigidXform::IDENTITY)
+}
+
+/// The same for a cell with the level `level` that is drawn beside the shown one. `way` leads from
+/// its places to those of the shown cell.
+fn ship_around<'a>(
+    own: &'a OwnView,
+    level: &Level,
+    way: RigidXform,
+) -> Option<(&'a CellPicture, SimId)> {
     if own.others.is_empty() {
         return None;
     }
     let classes = classes(level);
     let catalog = level.vehicles();
     let vehicle = catalog.vehicle(*classes.first()?)?;
-    let middle = DVec3::from_array(vehicle.seen_inside().pos.metres());
+    let middle = moved(way, DVec3::from_array(vehicle.seen_inside().pos.metres()))?;
     let is_it = |craft: &CraftState| craft.body.is_some_and(|body| classes.contains(&body.class));
     let near = own.others.iter().flat_map(|picture| {
         let crafts = picture.shown.current().crafts.iter();
@@ -515,24 +534,72 @@ impl Crew {
     }
 }
 
-/// Adds what is outside of the ship to the crafts and the shots that are drawn.
+/// The middle of a character is so far above the feet, in metres.
+const MIDDLE_M: f32 = 1.0;
+
+/// Adds what is outside of the ship, and the crafts and the shots in the cells behind the
+/// doorways, to those that are drawn.
+///
+/// The camera follows the character through a doorway, and is still in the cell before for a
+/// moment. The ship that is left out is the one that the camera is in. So the hulls stay as they
+/// are when the character steps through, and they change when the camera follows.
 pub(crate) fn look_out(
     (own, swap): (Res<OwnView>, Res<SceneSwap>),
     joined: Option<Res<Joined>>,
+    behind: Option<Res<WallsBehind>>,
+    (character, origin): (Option<Res<ControlledAt>>, Option<Res<RenderOrigin>>),
+    cameras: Query<&Transform, SceneCamera>,
     mut crafts: ResMut<DrawnCrafts>,
     mut shots: ResMut<DrawnShots>,
 ) {
     let level = &swap.level;
-    let Some((outside, ship)) = own_ship(&own, level) else {
-        return;
+    let around = own_ship(&own, level);
+    let camera_in = || {
+        let feet = character.as_ref()?.0?;
+        let camera = to_game_world(cameras.iter().next()?.translation, origin.as_deref());
+        (behind.as_ref()?).around(feet + Vec3::Z * MIDDLE_M, camera)
     };
+    let camera_in = camera_in();
+    let without = match camera_in {
+        Some(behind) => ship_around(&own, behind.walls().0, behind.doorway().way),
+        None => around,
+    };
+    let without = without.map(|(_, ship)| ship);
+    let mut to = (&mut *crafts, &mut *shots);
     // An area of the game has no shutters. What stands beside the ship on the ground is not
     // where the windows of the area are.
-    let in_space = || joined.and_then(|joined| joined.cells.is_open_space(outside.cell));
-    if !sim::is_inside(level.name()) && in_space() != Some(true) {
-        return;
+    let in_space = |cell| joined.as_ref()?.cells.is_open_space(cell);
+    let outside = around.filter(|(outside, _)| {
+        sim::is_inside(level.name()) || in_space(outside.cell) == Some(true)
+    });
+    if let Some((outside, _)) = outside {
+        add_crafts(&outside.shown, (level, outside.way), without, &mut to);
     }
-    let (way, shown) = (outside.way, &outside.shown);
+    let mut added = Vec::from_iter(outside.map(|(outside, _)| outside.cell));
+    for behind in behind.iter().flat_map(|behind| behind.iter()) {
+        let doorway = behind.doorway();
+        let picture = own.others.iter().find(|own| own.cell == doorway.cell);
+        if let Some(picture) = picture.filter(|_| !added.contains(&doorway.cell)) {
+            let there = (behind.walls().0, doorway.way);
+            add_crafts(&picture.shown, there, without, &mut to);
+            added.push(doorway.cell);
+        }
+    }
+    // A character who has left a landed ship is in the cell in which the ship stands.
+    if let Some(ship) = without.filter(|_| camera_in.is_some()) {
+        crafts.0.remove(&ship);
+    }
+}
+
+/// Adds the crafts and the shots of another cell to those that are drawn. `shown` has the
+/// snapshots of that cell, `level` is its level, and `way` leads from its places to those of the
+/// shown cell. The ship `without` is left out, because the player is in its room.
+fn add_crafts(
+    shown: &Presented,
+    (level, way): (&Level, RigidXform),
+    without: Option<SimId>,
+    (crafts, shots): &mut (&mut DrawnCrafts, &mut DrawnShots),
+) {
     let history = [
         Arc::clone(shown.previous_shared()),
         Arc::clone(shown.current_shared()),
@@ -548,7 +615,9 @@ pub(crate) fn look_out(
         };
         vehicle_shots::drawn_shots((&history, ms), (None, &mut OwnShots::default()), &scene)
     };
-    seen.remove(&ship);
+    if let Some(ship) = without {
+        seen.remove(&ship);
+    }
     let turn = quat(way.rotation());
     crafts.0.extend(seen.into_iter().filter_map(|(id, craft)| {
         let exact = moved(way, craft.exact)?;
@@ -572,6 +641,27 @@ pub(crate) fn look_out(
         };
         Some((key, shot))
     }));
+}
+
+/// Whether `at` (metres) is in one of the rooms of the ship that `level` is the inside of. None
+/// when `level` is no such room.
+pub(crate) fn is_in_rooms(level: &Level, at: Vec3) -> Option<bool> {
+    let vehicle = level.vehicles().vehicle(level.ship_around()?)?;
+    let inside = vehicle.inside.as_ref()?;
+    let holds = |from: [f32; 3], to: [f32; 3]| {
+        let margin = Vec3::splat(AT_WALL_M);
+        at.cmpge(Vec3::from(from) - margin).all() && at.cmple(Vec3::from(to) + margin).all()
+    };
+    if !inside.air.is_empty() {
+        return Some(inside.air.iter().any(|air| holds(air.from, air.to)));
+    }
+    // A record with only single boxes does not say where the rooms are.
+    let walls = inside.walls.iter().map(|wall| (wall.from, wall.to));
+    let around = walls.reduce(|(low, high), (from, to)| {
+        let least = std::array::from_fn(|axis| low[axis].min(from[axis]));
+        (least, std::array::from_fn(|axis| high[axis].max(to[axis])))
+    });
+    Some(around.is_some_and(|(low, high)| holds(low, high)))
 }
 
 /// Closes the shutters of the windows while the ship is not in open space, and opens them there.

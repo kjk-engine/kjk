@@ -454,7 +454,11 @@ impl GamePlayer {
 /// told so and cannot join.
 pub fn the_game_plays_on_a_server(folder: &Path) -> Result<String, String> {
     let settings = settings(folder, 4)?;
-    let world = Ports::with_files(&settings, Mods::default(), Some(&|_| Ok(Arc::new(MadeUp))))?;
+    let world = Ports::with_files(
+        &settings,
+        Mods::default(),
+        Some(&|_, _| Ok(Arc::new(MadeUp))),
+    )?;
     let started = Instant::now();
     let clock: Clock = Arc::new(move || NetTime(started.elapsed().as_micros() as u64 + 1));
     let stops = AtomicBool::new(false);

@@ -131,6 +131,8 @@ macro_rules! probes {
 #[cfg(feature = "probes")]
 mod classic_force_probes;
 #[cfg(feature = "probes")]
+mod doorway_pictures;
+#[cfg(feature = "probes")]
 mod grapple_probes;
 #[cfg(feature = "probes")]
 mod gui_catalogue;
@@ -2471,7 +2473,13 @@ fn play_with_context(
                 app.add_plugins(game_action_hud::ActionHudPlugin);
                 #[cfg(feature = "combat-rtwp")]
                 app.add_plugins(game_rtwp_hud::RtwpPlugin);
-                add_vehicle_views(app, VEHICLE_VIEWS.get().copied().unwrap_or_default());
+                add_vehicle_views(
+                    app,
+                    VEHICLE_VIEWS
+                        .get()
+                        .copied()
+                        .unwrap_or_else(Default::default),
+                );
             }))
         }
         runtime::Scene::Sim(_) => {

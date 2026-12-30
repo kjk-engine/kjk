@@ -53,7 +53,8 @@
 //!
 //! The play view draws every craft at the moment that it draws the characters at
 //! ([`drawn`]), and its camera stands where the seat says ([`Chase`]). A player whose camera
-//! is in first person looks out from the seat. The console command `seat` gets the character
+//! is in first person looks out from the seat, and so does a player in a pod at an open port
+//! (`hatches`). The console command `seat` gets the character
 //! into a seat and chooses another camera ([`VehicleUse::ask`]).
 
 use std::collections::BTreeMap;
@@ -76,6 +77,8 @@ use vehicle_api::{
 use vfs::resolver::Resolver;
 
 use crate::console_view::ConsoleLog;
+use crate::doorways::SeenDoorways;
+use crate::hatches::{self, Hatch};
 use crate::joystick::{Flight, Joystick};
 use crate::leader_view::{Busy, busy};
 use crate::loot::Outgoing;
@@ -356,6 +359,8 @@ pub struct VehicleUse {
     /// How far the vehicle turns the player's view in this frame, in degrees to the right and
     /// down (`sim_host::PlayerInput::read`).
     pub(crate) turned: Vec2,
+    /// Whether the player looks through the port of a vehicle without an inside (`hatches`).
+    pub(crate) looks_out: bool,
     /// How many notches of the mouse wheel closer the camera `orbit` is.
     closer: f32,
     /// The camera that the console asked for in place of the one of the seat.
@@ -575,6 +580,7 @@ pub struct VehicleUsePlugin;
 
 impl Plugin for VehicleUsePlugin {
     fn build(&self, app: &mut App) {
+        add_take_keys(app);
         app.init_resource::<VehicleUse>()
             .init_resource::<DrawnCrafts>()
             .init_resource::<DrawnShots>()
@@ -582,12 +588,20 @@ impl Plugin for VehicleUsePlugin {
             .init_resource::<Cockpit>()
             .add_systems(
                 PreUpdate,
-                take_keys
+                hatches::look
                     .in_set(crate::pad::Sampled)
-                    .after(crate::photo_mode::take_keys)
-                    .run_if(resource_exists::<PresentedSnapshot>)
-                    .run_if(resource_exists::<OwnSeat>)
-                    .run_if(resource_exists::<SceneSwap>),
+                    .after(take_keys)
+                    .run_if(resource_exists::<Hatch>)
+                    .run_if(resource_exists::<OwnView>)
+                    .run_if(resource_exists::<OwnSeat>),
+            )
+            .add_systems(
+                PostUpdate,
+                hatches::follow
+                    .in_set(crate::play_view::Drawn)
+                    .after(crate::play_view::draw)
+                    .run_if(resource_exists::<Hatch>)
+                    .run_if(resource_exists::<SeenDoorways>),
             )
             .add_systems(
                 Update,
@@ -804,7 +818,7 @@ pub(crate) fn shown(
 }
 
 /// The seat that the character `who` sits in.
-fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Option<Seated> {
+pub(crate) fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Option<Seated> {
     let (vehicle, body, seats, state) = snapshot.crafts.iter().find_map(|(id, state)| {
         let (body, seats) = (state.body.as_ref()?, state.seats.as_ref()?);
         seats.of(who).map(|_| (*id, body, seats, state))
@@ -888,9 +902,13 @@ fn repair<'a>(
 /// and down. It is for a player whose character has just sat down. Without it, a
 /// vehicle turns at once to where the player looked on foot.
 fn turn_to_the_front(snapshot: &Snapshot, seat: sim::Seat, rot: DetQuat) -> Option<Vec2> {
+    turn_to(snapshot, seat, rot.turn_f32([1.0, 0.0, 0.0]))
+}
+
+/// How the view has to turn to look along `front`, in degrees to the right and down.
+pub(crate) fn turn_to(snapshot: &Snapshot, seat: sim::Seat, front: [f32; 3]) -> Option<Vec2> {
     use sim::combat::mind::turn;
     let view = snapshot.body(seat)?.player?.view;
-    let front = rot.turn_f32([1.0, 0.0, 0.0]);
     let yaw = front[1].atan2(front[0]).to_degrees();
     let down = (-front[2]).atan2(front[0].hypot(front[1])).to_degrees();
     Some(Vec2::new(turn(view[1], yaw), turn(down, view[0])))
@@ -918,10 +936,24 @@ fn turned_on_way(had: &Seated, now: &Seated) -> Option<Vec2> {
     (is_on_way && turned.length() < MOST_TURN_DEG).then_some(turned)
 }
 
+/// The keys of a vehicle are taken after those of the photo mode, as soon as there is a player in
+/// a scene.
+pub(crate) fn add_take_keys(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        take_keys
+            .in_set(crate::pad::Sampled)
+            .after(crate::photo_mode::take_keys)
+            .run_if(resource_exists::<PresentedSnapshot>)
+            .run_if(resource_exists::<OwnSeat>)
+            .run_if(resource_exists::<SceneSwap>),
+    );
+}
+
 /// Finds the seat of the player's character, takes the keys away that do
 /// nothing in it, and turns the view with the keys that turn a ground vehicle.
-#[allow(clippy::too_many_arguments)]
-fn take_keys(
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn take_keys(
     mut used: ResMut<VehicleUse>,
     mut actions: ResMut<Actions>,
     mut outgoing: Option<ResMut<Outgoing>>,
@@ -1530,6 +1562,13 @@ const EYES_M: [f32; 2] = [0.25, 0.75];
 /// How much wider the view gets at the vehicle's top speed.
 const FAST_FOV: f32 = 0.18;
 
+/// Where the eyes of somebody in `seat` are, seen from the middle of the vehicle.
+pub(crate) fn eyes_in(seat: &SeatRecord) -> Vec3 {
+    let [ahead, up] = EYES_M;
+    let own = Vec3::from_array(seat.at) + Vec3::new(ahead, 0.0, up);
+    seat.camera_at.map_or(own, Vec3::from_array)
+}
+
 impl Chase {
     /// Where the camera stands, with all its digits. `from` is where the walls
     /// let it stand.
@@ -1661,9 +1700,7 @@ impl Chase {
         (view, leans): ([f32; 3], Option<Quat>),
         fov: f32,
     ) -> Self {
-        let [ahead, up] = EYES_M;
-        let own = Vec3::from_array(seat.at) + Vec3::new(ahead, 0.0, up);
-        let eyes = seat.camera_at.map_or(own, Vec3::from_array);
+        let eyes = eyes_in(seat);
         let turn = leans.unwrap_or_else(|| {
             let forward = looking(view) * Vec3::X;
             let left = (craft.rot * Vec3::Z).cross(forward).try_normalize();
@@ -1826,7 +1863,9 @@ pub fn seat_camera(
         (SeatCamera::Cockpit, _) => {
             return Some(Chase::from_seat(seat, craft, (view, used.leans), fov));
         }
-        _ if first => return Some(Chase::from_seat(seat, craft, (view, used.leans), fov)),
+        _ if first || (used.looks_out && used.asked_camera.is_none()) => {
+            return Some(Chase::from_seat(seat, craft, (view, used.leans), fov));
+        }
         (SeatCamera::Turret, Some(turret)) => {
             return Some(Chase::at_turret(turret, craft, view, fov));
         }

@@ -7,7 +7,7 @@ use std::ops::Index;
 use record_types::{CatalogError, FieldError, FromRecord, ShownText, Value, join};
 use sim_core::quat::{DVec3, dot};
 use sim_core::rng::{GOLDEN_64, mix64};
-use sim_core::{DetQuat, GravityField, InternId, MAX_ORIGIN_MM, Medium};
+use sim_core::{CraftPos, DetQuat, GravityField, InternId, MAX_ORIGIN_MM, Medium};
 use vehicle_api::records::{ENCOUNTER, OBJECT, VEHICLE};
 use vehicle_api::{HardpointDef, VehicleCatalog};
 
@@ -872,7 +872,7 @@ impl UniverseCatalog {
             for (nth, row) in rows.iter().enumerate() {
                 if let Some(other) = on_map.insert(*row, name) {
                     let why = format!("`{other}` has the row {row} of the galaxy map already");
-                    faults.add(name, &format!("map_rows[{nth}]"), why);
+                    faults.add(name, format!("map_rows[{nth}]"), why);
                 }
             }
         }
@@ -1172,7 +1172,7 @@ impl UniverseCatalog {
                 faults.find(&site.name, &path("ship"), &story.ship, &[VEHICLE], known);
                 if story.global.is_empty() {
                     let says = "a variable of the game's scripts has a name".to_string();
-                    faults.add(&site.name, &path("global"), says);
+                    faults.add(&site.name, path("global"), says);
                 }
             }
         }
@@ -1202,6 +1202,19 @@ impl UniverseCatalog {
                     "station",
                     "the station has no vehicle, so it has no ports",
                 );
+            }
+            if port.record.door.is_some() && port.record.at.is_some() {
+                let says =
+                    "the port has the field `door` already, and it needs only one of the two";
+                faults.add(&port.name, "at", says);
+            }
+            let place = (port.record.at).map(|at| CraftPos::from_metres(at.map(f64::from)));
+            if place.is_some_and(|place| place.is_none()) {
+                faults.add(&port.name, "at", "the place is out of the reach of an area");
+            }
+            if !(-360.0..=360.0).contains(&port.record.facing_deg) {
+                let says = "the direction is between -360 and 360 degrees";
+                faults.add(&port.name, "facing_deg", says);
             }
             let Some(site) = &port.record.site else {
                 continue;

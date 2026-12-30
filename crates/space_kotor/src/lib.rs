@@ -19,8 +19,13 @@
 //! The Star Forge, Yavin Station, Citadel Station and the mine of Peragus are stations with a hull.
 //! Each has a file of its own with this hull and with a port that leads into one of its areas. The
 //! games have no model of these stations, so the hulls consist of simple shapes.
+//!
+//! None of the four areas has an airlock that the story does not need itself. So each of them has a
+//! file in the folder `areas` that puts a short airlock with a closed hatch in front of a wall. The
+//! airlocks are there only in a world with flights ([`SpaceAreas`]). They use textures that the
+//! areas have already.
 
-use record::{ContentRecords, GameRecords, own_records};
+use record::{ContentRecords, GameRecords, SpaceAreas, own_records};
 use sim_world::engine::{EngineBuilder, EngineError, NativePlugin};
 use vfs::Game;
 
@@ -68,6 +73,24 @@ const CITADEL_STATION: (&str, &str) = (
     include_str!("../records/citadel_station.rec.toml"),
 );
 
+/// The airlocks in the areas of KOTOR and of KOTOR 2.
+const AREAS: [(Game, [&str; 2]); 2] = [
+    (
+        Game::Kotor1,
+        [
+            include_str!("../areas/liv_m99aa.toml"),
+            include_str!("../areas/sta_m45aa.toml"),
+        ],
+    ),
+    (
+        Game::Kotor2,
+        [
+            include_str!("../areas/101per.toml"),
+            include_str!("../areas/201tel.toml"),
+        ],
+    ),
+];
+
 /// What the record of the Ebon Hawk says in KOTOR, and what it says in KOTOR 2. The first pair is
 /// the area inside of the ship, which has the same rooms in both games. The second one is the
 /// line of the talk table with the name of the ship.
@@ -91,13 +114,18 @@ pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
         version: VERSION,
         several_cells: true,
     })?;
+    let wrong = |why| EngineError::Wrong {
+        id: PLUGIN.to_string(),
+        why,
+    };
     for game in [Game::Kotor1, Game::Kotor2] {
         records(game)
             .and_then(|own| engine.registry::<GameRecords>().add(game, own))
-            .map_err(|why| EngineError::Wrong {
-                id: PLUGIN.to_string(),
-                why,
-            })?;
+            .map_err(wrong)?;
+    }
+    for (game, texts) in AREAS {
+        let areas = engine.registry::<SpaceAreas>();
+        areas.add(game, &texts).map_err(wrong)?;
     }
     Ok(())
 }

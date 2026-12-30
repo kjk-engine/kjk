@@ -519,7 +519,7 @@ fn files_of(
 }
 
 /// Turns what the vehicles do into sounds for the mixer.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn play(
     (mut asked, mut mix, mut view): (ResMut<ShipSounds>, ResMut<ShipMix>, Local<View>),
     style: Res<SpaceSound>,
@@ -544,6 +544,9 @@ pub(crate) fn play(
         return;
     };
     let view = &mut *view;
+    if swap.step_since(view.generation).is_some() {
+        view.generation = swap.generation;
+    }
     if view.generation != swap.generation {
         let mut clips = std::mem::take(&mut view.clips);
         let files = clips.values().filter(|asked| asked.is_file);
@@ -624,7 +627,7 @@ pub(crate) fn play(
         let (Some(vehicle), Some(body)) = (vehicle, &state.body) else {
             continue;
         };
-        let mut own = view.crafts.remove(&id).unwrap_or_default();
+        let mut own = view.crafts.remove(&id).unwrap_or_else(Default::default);
         let is_new = !own.is_known;
         if is_new {
             own.is_known = true;

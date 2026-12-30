@@ -81,10 +81,11 @@ use sim::motion::{self, Anim, MotionState};
 use sim::remote::Remote;
 use sim::script::dialogue::Conversation;
 use sim::skeleton::{Blade, Hand};
-use sim::{EntityState, Instances, Kind, Seat, SimId, Snapshot};
+use sim::{EntityState, Instances, Kind, Rebase, Seat, SimId, Snapshot};
 
 use crate::acting;
 use crate::aim_pose::{self, Lift};
+use crate::doorways::Twins;
 use crate::draw_anim::DrawPose;
 use crate::foot_plant;
 use crate::ground_lean::{self, Floor, Lean};
@@ -1835,6 +1836,19 @@ impl Raised {
 pub(crate) const RAISE_MS: u32 = 150;
 
 impl Figure {
+    /// The way it faces and what it aims at, seen from another cell. `way` leads
+    /// there. The rest of a figure counts from the body itself.
+    fn move_along(&mut self, way: sim::RigidXform) {
+        let yaw = yaw_of(way);
+        self.look.turn(yaw);
+        if let Some(turned) = &mut self.turned {
+            turned.turn(yaw);
+        }
+        if let Some((_, at)) = &mut self.flick {
+            *at = Vec3::from_array(way.apply_metres(at.to_array()));
+        }
+    }
+
     pub(crate) fn new(rig: &Rig, yaw: f32, ready: &'static str) -> Figure {
         let mut g2 = G2::new(rig.gla);
         g2.quirks = rig.quirks;
@@ -3443,6 +3457,9 @@ struct Member {
     body: Body,
     figure: Figure,
     own: Option<Body>,
+    /// The disguise's body that it had before a step through a doorway, until it
+    /// has the one in this scene.
+    disguised_before: Option<Body>,
     /// The events its KOTOR clip passed since they were taken (`heard`).
     heard: Vec<crate::clip_events::Heard>,
     /// As its snapshots last had it while dead: a body the sim has taken
@@ -3469,7 +3486,155 @@ impl Body {
     }
 }
 
+/// How long (sim ms) somebody without a body in the scene after a step through a
+/// doorway can still go on where they were in the scene before.
+const BEFORE_KEPT_MS: u64 = 3_000;
+
+/// How far `way` turns a place on the floor, in degrees to the left.
+pub fn yaw_of(way: sim::RigidXform) -> f32 {
+    if !way.turns() {
+        return 0.0;
+    }
+    let [x, y, _] = way.turn([1.0, 0.0, 0.0]);
+    y.atan2(x).to_degrees()
+}
+
+/// The turn of `way`.
+fn turn_of(way: sim::RigidXform) -> Quat {
+    Quat::from_array(way.rotation().unit().map(|part| part as f32)).normalize()
+}
+
+impl Blended {
+    /// The same, seen from another cell. `way` leads there.
+    fn move_along(&mut self, way: sim::RigidXform) {
+        self.state.rebase(way);
+        if let Some(fighter) = &mut self.fighter {
+            fighter.rebase(way);
+        }
+        self.origin = way.apply_units(self.origin);
+        self.view[1] += yaw_of(way);
+        self.thrown_at = self.thrown_at.map(|at| way.apply_units(at));
+    }
+}
+
+impl Look {
+    /// Goes on where `before` was, the look of a body of the same model in
+    /// another scene. This body has the node entities `nodes`.
+    fn go_on(&mut self, before: Look, nodes: &Arc<[Entity]>, yaw: f32) {
+        match (self, before) {
+            (
+                Look::Retargeted {
+                    shows,
+                    throw,
+                    baton,
+                    unarmed,
+                    draw,
+                    flinch,
+                    gait,
+                    ..
+                },
+                Look::Retargeted {
+                    shows: shows_before,
+                    throw: throw_before,
+                    baton: baton_before,
+                    unarmed: unarmed_before,
+                    draw: draw_before,
+                    flinch: flinch_before,
+                    gait: gait_before,
+                    ..
+                },
+            ) => {
+                (*shows, *throw, *baton) = (shows_before, throw_before, baton_before);
+                (*unarmed, *draw, *flinch) = (unarmed_before, draw_before, flinch_before);
+                if let (Some(gait), Some(before)) = (gait, gait_before) {
+                    gait.go_on(*before, nodes, yaw);
+                }
+            }
+            (Look::Clips(clips), Look::Clips(before)) => {
+                clips.shown = before.shown;
+                clips.fading = before.fading;
+                clips.shows = before.shows;
+                clips.flinch = before.flinch;
+                clips.attack = before.attack;
+                clips.throw = before.throw;
+                clips.cycles = before.cycles;
+                clips.cycled_ms = before.cycled_ms;
+                clips.lean = before.lean;
+                (clips.kneel, clips.kneel_ms) = (before.kneel, before.kneel_ms);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Body {
+    /// Goes on where `before` was, the body of the same character in another
+    /// scene, whose places are turned by `yaw`. Its entities go into `twins`. A
+    /// body of another model starts from its standing pose, as after a change of
+    /// clothes.
+    fn go_on(&mut self, before: Body, (yaw, twins): (f32, &mut Twins)) {
+        self.fell = before.fell;
+        self.facing = before.facing.map(|facing| facing + yaw);
+        twins.pair([before.root], [self.root]);
+        if before.nodes.len() != self.nodes.len() {
+            return;
+        }
+        twins.pair(before.nodes.iter().copied(), self.nodes.iter().copied());
+        if let (Some(was), Some(is)) = (&before.loose, &self.loose)
+            && was.nodes.len() == is.nodes.len()
+        {
+            twins.pair(was.nodes.iter().copied(), is.nodes.iter().copied());
+        }
+        if let (Some(before), Some(face)) = (&before.face, &mut self.face) {
+            face.go_on(before, twins);
+        }
+        let nodes: Arc<[Entity]> = Arc::from(self.nodes.as_slice());
+        self.look.go_on(before.look, &nodes, yaw);
+    }
+}
+
 impl Member {
+    /// The scene that it is drawn in is left. One in a disguise goes back to its
+    /// own body there, and the disguise's waits hidden.
+    fn leave_scene(&self, commands: &mut Commands) {
+        if let Some(own) = &self.own {
+            commands.entity(own.root).try_insert(Visibility::Inherited);
+            commands
+                .entity(self.body.root)
+                .try_insert(Visibility::Hidden);
+        }
+    }
+
+    /// Everything that it keeps of its place and of where it looks, seen from
+    /// another cell. `way` leads there.
+    fn move_along(&mut self, way: sim::RigidXform) {
+        self.floor = None;
+        self.figure.move_along(way);
+        if let Some(gone) = &mut self.gone {
+            gone.move_along(way);
+        }
+        if let Some(offset) = &mut self.last_head_offset {
+            *offset = Vec3::from_array(way.turn(offset.to_array()));
+        }
+    }
+
+    /// Goes on where `before` was, the same character in the scene before a step
+    /// through a doorway.
+    fn go_on(&mut self, before: Member, (yaw, twins): (f32, &mut Twins)) {
+        self.figure = before.figure;
+        self.heard = before.heard;
+        self.gone = before.gone;
+        self.last_head_offset = before.last_head_offset;
+        let body = match before.own {
+            Some(own) => {
+                self.disguised_before = Some(before.body);
+                own
+            }
+            None => before.body,
+        };
+        self.body.go_on(body, (yaw, twins));
+    }
+
     /// Its body's scale against JA's, where JA's clips drive it.
     fn ja_scale(&self) -> Option<f32> {
         match &self.body.look {
@@ -3959,6 +4124,16 @@ fn rig_of(rigs: &[Arc<BodyRig>], seat: Seat) -> Option<Arc<BodyRig>> {
     rigs.get(usize::from(seat.0) % rigs.len().max(1)).cloned()
 }
 
+/// `seat` has the rig `rig` among `rigs` from now on.
+fn put_rig(rigs: &mut Vec<Arc<BodyRig>>, seat: Seat, rig: Arc<BodyRig>) {
+    let at = usize::from(seat.0);
+    if rigs.len() <= at {
+        let first = rigs.first().cloned().unwrap_or(rig.clone());
+        rigs.resize(at + 1, first);
+    }
+    rigs[at] = rig;
+}
+
 /// The characters' things of a hidden scene (`left_scenes`).
 #[derive(Default)]
 pub struct InScene {
@@ -3971,6 +4146,41 @@ pub struct InScene {
     /// many characters were asked for one.
     ready: BTreeMap<usize, Body>,
     asked: usize,
+}
+
+impl InScene {
+    /// The composed weapons of the scene `loaded`, as [`Cast::seed`] reads them.
+    pub fn seed(&mut self, loaded: &LoadedScene, models: &[Option<(Entity, Vec<Entity>)>]) {
+        self.holdings.seed_from(loaded, models);
+    }
+
+    /// `owner` has the weapons `arms` in this scene from now on. Blades' indices
+    /// returned to retire.
+    pub fn rearm(
+        &mut self,
+        owner: Owner,
+        sheet: &Sheet,
+        arms: [Option<Armed>; 2],
+        commands: &mut Commands,
+    ) -> Vec<usize> {
+        self.holdings.rearm((owner, None), sheet, arms, commands)
+    }
+
+    /// The body of each player. They are `seats` in a scene that was not shown
+    /// and in which nobody was dressed again. A body that a player wore before
+    /// that is not among them.
+    pub fn seat_bodies(&self, seats: &[usize]) -> Vec<usize> {
+        let Some((bodies, _)) = &self.seats else {
+            return seats.to_vec();
+        };
+        let mut now = bodies.at.clone();
+        for (seat, body) in &bodies.dressed {
+            if let Some(was) = now.get_mut(usize::from(seat.0)) {
+                *was = *body;
+            }
+        }
+        now
+    }
 }
 
 /// The sim's blades in hand of the characters posed, each with its hand:
@@ -3986,6 +4196,15 @@ pub struct Cast {
     /// model).
     bodies: Bodies,
     player_rigs: Vec<Arc<BodyRig>>,
+    /// Those drawn in the scene before a step through a doorway who have no body
+    /// in this scene yet, how their weapons were drawn, since when they wait
+    /// (sim ms), and how far their places were turned (degrees).
+    before: BTreeMap<SimId, Member>,
+    carried_before: BTreeMap<SimId, crate::weapons::Carried>,
+    before_since: Option<u64>,
+    turned: f32,
+    /// Which entity took whose place at that step.
+    pub twins: Twins,
     /// By character; `None` for one with nothing to draw it.
     members: BTreeMap<SimId, Option<Member>>,
     /// The doors' states the members' floors were found with: another
@@ -4152,13 +4371,14 @@ impl Cast {
         transforms: &mut Query<&mut Transform>,
         globals: &Query<&GlobalTransform>,
         scene_root: Option<Entity>,
+        commands: &mut Commands,
     ) {
         let sways = crate::hilt_stow::sways();
         // The scene's own down is its -Z, turned into Bevy's space.
         let world_down = (scene_root.and_then(|root| globals.get(root).ok()))
             .map_or(Vec3::NEG_Z, |root| root.rotation() * Vec3::NEG_Z);
         for wielded in self.holdings.all_wielded_mut() {
-            wielded.hang_hilts((ms, sways), transforms, globals, world_down);
+            wielded.hang_hilts((ms, sways), transforms, globals, world_down, commands);
         }
     }
 
@@ -4173,6 +4393,11 @@ impl Cast {
             seat: Seat(0),
             bodies,
             player_rigs,
+            before: BTreeMap::new(),
+            carried_before: BTreeMap::new(),
+            before_since: None,
+            turned: 0.0,
+            twins: Twins::default(),
             members: BTreeMap::new(),
             floor_states: None,
             holdings: Holdings::default(),
@@ -4286,6 +4511,33 @@ impl Cast {
         }
     }
 
+    /// A seat of the hidden scene `loaded` is dressed again (`wardrobe`), as
+    /// [`Cast::redress`] does it in the scene that is shown. `seats` are the
+    /// seats' bodies in a scene that was not shown yet.
+    pub fn dress_hidden(
+        &mut self,
+        hidden: &mut InScene,
+        (seat, body, rig): (Seat, usize, Arc<BodyRig>),
+        (loaded, seats): (&LoadedScene, &[usize]),
+        models: &[Option<(Entity, Vec<Entity>)>],
+        commands: &mut Commands,
+    ) {
+        let (bodies, rigs) = hidden.seats.get_or_insert_with(|| {
+            let bodies = Bodies {
+                at: seats.to_vec(),
+                seats: self.bodies.seats,
+                dressed: BTreeMap::new(),
+            };
+            (bodies, self.player_rigs.clone())
+        });
+        bodies.dressed.insert(seat, body);
+        put_rig(rigs, seat, Arc::clone(&rig));
+        if usize::from(seat.0) < hidden.asked {
+            let made = self.seat_body((body, Some(rig)), false, loaded, models, commands);
+            hidden.ready.extend(made.map(|made| (made.model, made)));
+        }
+    }
+
     /// Makes the body of one more character of the hidden scene `loaded`: first
     /// the seats', then the creatures'. A crowd takes many milliseconds, which
     /// the frame that shows the scene does not have. `seats` are the seats'
@@ -4339,13 +4591,10 @@ impl Cast {
         // The disguised go back to their own bodies (in the same scene,
         // the disguises' wait hidden for them to be cast again).
         for member in self.members.values().flatten() {
-            if let Some(own) = &member.own {
-                commands.entity(own.root).try_insert(Visibility::Inherited);
-                commands
-                    .entity(member.body.root)
-                    .try_insert(Visibility::Hidden);
-            }
+            member.leave_scene(commands);
         }
+        self.before.clear();
+        self.carried_before.clear();
         let members = std::mem::take(&mut self.members);
         let ready = std::mem::take(&mut self.ready);
         let mut ragdolls = std::mem::take(&mut self.ragdolls);
@@ -4385,12 +4634,7 @@ impl Cast {
             });
             self.drawn_floor = (rooms, floor);
         }
-        self.holdings.seed(scene.arms.iter().map(|(&owner, arms)| {
-            let armed = arms
-                .each_ref()
-                .map(|held| held.as_ref().and_then(|held| held.armed(models)));
-            (owner, armed)
-        }));
+        self.holdings.seed_from(scene, models);
     }
 
     /// Every drawn character's guns (`Guns`): for each hand its body's own
@@ -4627,13 +4871,73 @@ impl Cast {
                 body,
                 figure: Figure::new(&self.rig, player.view[1], ready),
                 own: None,
+                disguised_before: None,
                 heard: Vec::new(),
                 gone: None,
                 floor: None,
                 last_head_offset: None,
             };
+            let member = match self.take_before(entity.id, snapshot.time_ms) {
+                Some(before) => {
+                    let mut member = member;
+                    member.go_on(before, (self.turned, &mut self.twins));
+                    if let (Some(before), Some(wielded)) = (
+                        self.carried_before.remove(&entity.id),
+                        self.holdings.wielded_mut(entity.id),
+                    ) {
+                        wielded.go_on(&before, &mut self.twins, commands);
+                    }
+                    member
+                }
+                None => member,
+            };
             self.members.insert(entity.id, Some(member));
         }
+    }
+
+    /// Character `id` as it was drawn in the scene before a step through a
+    /// doorway, if it has no body in this scene yet. `now_ms` is the time of the
+    /// newest snapshot.
+    fn take_before(&mut self, id: SimId, now_ms: u64) -> Option<Member> {
+        let since_ms = *self.before_since.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since_ms) > BEFORE_KEPT_MS && !self.before.is_empty() {
+            self.before.clear();
+            self.carried_before.clear();
+        }
+        self.before.remove(&id)
+    }
+
+    /// The player steps through a doorway. The characters go on in the scene
+    /// that comes in ([`Cast::enter`]), each in the body that it has there, with
+    /// everything that moves it now. `way` leads from the places of the scene
+    /// before to those of the one that comes in. Blades' indices returned to
+    /// retire, as [`Cast::reset`] does.
+    pub fn step(&mut self, way: sim::RigidXform, commands: &mut Commands) -> Vec<usize> {
+        let carried = self.holdings.carried();
+        let mut ragdolls = std::mem::take(&mut self.ragdolls);
+        let small_posed = std::mem::take(&mut self.small_posed);
+        let mut members = std::mem::take(&mut self.members);
+        for member in members.values_mut().flatten() {
+            member.leave_scene(commands);
+            member.move_along(way);
+        }
+        let retired = self.reset(true, commands);
+        ragdolls.move_along(ragdoll::Frame::new(
+            Vec3::from_array(way.apply_metres([0.0; 3])),
+            turn_of(way),
+        ));
+        self.ragdolls = ragdolls;
+        self.small_posed = small_posed;
+        self.before = (members.into_iter())
+            .filter_map(|(id, member)| Some((id, member?)))
+            .collect();
+        self.carried_before = carried;
+        self.before_since = None;
+        self.turned = yaw_of(way);
+        for hit in &mut self.bolt_hits {
+            hit.move_along(way);
+        }
+        retired
     }
 
     /// Each seat's body (the scene composes one per seat, standing at the
@@ -4723,6 +5027,11 @@ impl Cast {
                 None => member.own.take(),
             };
             if let Some(mut body) = body {
+                if wanted.is_some()
+                    && let Some(before) = member.disguised_before.take()
+                {
+                    body.go_on(before, (self.turned, &mut self.twins));
+                }
                 let hands = self.fit((id, carries, droid), &mut body, scene, models, hitboxes);
                 self.holdings.rehang(id, &sheet, hands, commands);
                 self.grip(&mut body, id);
@@ -4840,12 +5149,7 @@ impl Cast {
         commands: &mut Commands,
     ) -> Vec<usize> {
         self.bodies.dressed.insert(seat, body);
-        let at = usize::from(seat.0);
-        if self.player_rigs.len() <= at {
-            let first = self.player_rigs.first().cloned().unwrap_or(rig.clone());
-            self.player_rigs.resize(at + 1, first);
-        }
-        self.player_rigs[at] = rig;
+        put_rig(&mut self.player_rigs, seat, rig);
         let Some(id) = id else {
             return Vec::new();
         };
@@ -5770,12 +6074,12 @@ impl Cast {
                 .iter()
                 .any(|talk| talk.owner == kept.owner && talk.dialog == kept.dialog)
         });
-        let (Some(snapshot), Some(scripts)) = (snapshot, level.scripts()) else {
+        let Some(snapshot) = snapshot else {
             return;
         };
         let mut objects = None;
         for talk in talks {
-            let Some(dlg) = scripts.dialogue(&talk.dialog) else {
+            let Some(dlg) = snapshot.talk.dialogue(talk, level) else {
                 continue;
             };
             // `UnequipHItem` hides the head item, not the weapons (TSL's
@@ -7055,7 +7359,7 @@ pub(crate) fn on_stunts(
     objects: &Instances,
     talk: &Conversation,
 ) -> Vec<SimId> {
-    let dlg = (level.scripts()).and_then(|scripts| scripts.dialogue(&talk.dialog));
+    let dlg = snapshot.talk.dialogue(talk, level);
     let Some((dlg, line)) = dlg.and_then(|dlg| Some((dlg, dlg.entries.get(talk.entry as usize)?)))
     else {
         return Vec::new();
@@ -7081,14 +7385,15 @@ pub(crate) fn speakers<'a>(
     level: &sim::Level,
 ) -> Vec<(&'a Conversation, SimId)> {
     let talks = &snapshot.talk.conversations;
-    let Some(scripts) = level.scripts().filter(|_| !talks.is_empty()) else {
+    if talks.is_empty() {
         return Vec::new();
-    };
+    }
     let objects = Instances::in_snapshot(level, snapshot);
+    let dialogue = |talk: &Conversation| snapshot.talk.dialogue(talk, level);
     talks
         .iter()
         .filter(|talk| talk.speaker != ObjectId::INVALID)
-        .filter(|talk| (scripts.dialogue(&talk.dialog)).is_some_and(|dlg| !dlg.animated_cut))
+        .filter(|talk| dialogue(talk).is_some_and(|dlg| !dlg.animated_cut))
         .map(|talk| (talk, SimId(talk.speaker.0)))
         .filter(|(talk, who)| !on_stunts(snapshot, level, &objects, talk).contains(who))
         .collect()
@@ -7097,14 +7402,9 @@ pub(crate) fn speakers<'a>(
 /// Whether `entity` participates in an animated cut under way in `snapshot`,
 /// leaving other co-op characters in the level unaffected.
 fn in_animated_cut(snapshot: &Snapshot, level: &sim::Level, entity: &EntityState) -> bool {
-    let Some(scripts) = level.scripts() else {
-        return false;
-    };
     let who = ObjectId(entity.id.0);
     (snapshot.talk.conversations.iter()).any(|talk| {
-        scripts
-            .dialogue(&talk.dialog)
-            .is_some_and(|dlg| dlg.animated_cut)
+        (snapshot.talk.dialogue(talk, level)).is_some_and(|dlg| dlg.animated_cut)
             && (talk.holds(who)
                 || talk.speaker == who
                 || talk.owner == who

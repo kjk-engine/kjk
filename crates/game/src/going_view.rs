@@ -22,7 +22,9 @@
 //! once one it had is gone (a script destroyed it, and it is done
 //! departing), its model is hidden. One a script destroyed before this
 //! scene began (in a save loaded, or in a module the party comes back to)
-//! is hidden from the first snapshot of its module.
+//! is hidden from the first snapshot of its module. The scene of a cell behind a
+//! doorway (`doorways`) hides its own in the same way, by the snapshot of that
+//! cell.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +32,9 @@ use bevy::prelude::*;
 use sim::SimId;
 use sim::module::ObjectKind;
 
+use crate::active_scenes::RenderCell;
 use crate::cast::BodyRoots;
+use crate::doorway_walls::WallsBehind;
 use crate::made::Made;
 use crate::scene::{DormantCell, PrimaryScene, SceneModel};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
@@ -52,6 +56,7 @@ impl<M: ViewMaterial> Plugin for GoingViewPlugin<M> {
             PostUpdate,
             fade::<M>
                 .run_if(resource_exists::<crate::play_view::View>)
+                .in_set(crate::view_material::MaterialsSwapped)
                 .after(crate::play_view::Drawn)
                 .after(crate::dismemberment::Severed),
         );
@@ -72,6 +77,22 @@ pub const MOST_LYING: usize = 10;
 pub struct Fading {
     meshes: BTreeMap<SimId, Vec<(UntypedHandle, f32)>>,
     generation: u32,
+    /// In the shown scene, and the cell of it.
+    here: Gone,
+    of: Option<RenderCell>,
+    /// In the scenes that the player sees through a doorway (`doorways`).
+    behind: BTreeMap<RenderCell, Gone>,
+    /// Those of the scene before, to be shown again. That scene may stay for
+    /// the player to come back to (`left_scenes`).
+    show_again: BTreeSet<Entity>,
+    lying: Vec<Lying>,
+    /// The dead that lay in the scene before, for `play_view`.
+    pub left_lying: Vec<Lying>,
+}
+
+/// The doors and placeables of one scene that are hidden, and those seen in it.
+#[derive(Default)]
+struct Gone {
     placed_seen: BTreeSet<u32>,
     placed_hidden: BTreeSet<u32>,
     /// Doors and placeables hidden by `EnableRendering(..., FALSE)`.
@@ -80,12 +101,6 @@ pub struct Fading {
     module_seen: bool,
     /// The roots of the doors and placeables hidden in this scene.
     hidden: BTreeSet<Entity>,
-    /// Those of the scene before, to be shown again. That scene may stay for
-    /// the player to come back to (`left_scenes`).
-    show_again: BTreeSet<Entity>,
-    lying: Vec<Lying>,
-    /// The dead that lay in the scene before, for `play_view`.
-    pub left_lying: Vec<Lying>,
 }
 
 /// A dead body the sim took away, drawn lying: whose, its root, when it
@@ -105,16 +120,40 @@ pub enum Leaves {
 }
 
 impl Fading {
-    /// For scene swap `generation`: everything from another starts over.
-    pub fn starts(&mut self, generation: u32) {
-        if self.generation != generation {
-            let was = std::mem::take(self);
-            *self = Fading {
-                generation,
-                show_again: was.hidden,
-                left_lying: was.lying,
-                ..Fading::default()
-            };
+    /// For the scene of `swap`: everything from another starts over. After a step
+    /// through a doorway, what is hidden in the two scenes stays hidden.
+    pub fn starts(&mut self, swap: &SceneSwap) {
+        if self.generation == swap.generation {
+            return;
+        }
+        let is_step = swap.step_since(self.generation).is_some();
+        let mut was = std::mem::take(self);
+        *self = Fading {
+            generation: swap.generation,
+            left_lying: was.lying,
+            ..Fading::default()
+        };
+        if let Some(left) = was.of {
+            was.behind.insert(left, was.here);
+        } else {
+            self.show_again = was.here.hidden;
+        }
+        if is_step {
+            self.behind = was.behind;
+        } else {
+            let gone = was.behind.into_values();
+            self.show_again.extend(gone.flat_map(|gone| gone.hidden));
+        }
+    }
+
+    /// The scene of `cell` is the shown one.
+    fn draws(&mut self, cell: Option<RenderCell>) {
+        if self.of == cell {
+            return;
+        }
+        self.of = cell;
+        if let Some(kept) = cell.and_then(|cell| self.behind.remove(&cell)) {
+            self.here = kept;
         }
     }
 
@@ -175,13 +214,16 @@ pub fn lies_on(level: &sim::Level, facts: Option<&sim::module::ObjectData>) -> b
 /// Each frame: the things going drawn as faded as their time left says
 /// (the dead taken away whole, those done lying faded), and the module's
 /// placeables gone hidden.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn fade<M: ViewMaterial>(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     primary: PrimaryScene,
-    (roots, made): (Res<BodyRoots>, Option<Res<Made>>),
-    scene_models: Query<(Entity, &SceneModel), Without<DormantCell>>,
+    (roots, made, behind): (Res<BodyRoots>, Option<Res<Made>>, Option<Res<WallsBehind>>),
+    (scene_models, hidden_models): (
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
+        Query<(Entity, &SceneModel), With<DormantCell>>,
+    ),
     children: Query<&Children>,
     (mut meshes, mut visibility): (Query<&mut MeshMaterial3d<M>>, Query<&mut Visibility>),
     mut materials: ResMut<Assets<M>>,
@@ -190,7 +232,18 @@ pub fn fade<M: ViewMaterial>(
     let Some(scene) = primary.get() else { return };
     let primary_cell = primary.cell();
     let snapshot = presented.0.current();
-    fading.starts(swap.generation);
+    let fading = &mut *fading;
+    fading.starts(&swap);
+    fading.draws(primary_cell);
+    let seen = primary.scenes().zip(behind.as_deref());
+    let seen: Vec<_> = seen
+        .into_iter()
+        .flat_map(|(scenes, behind)| behind.scenes(scenes))
+        .collect();
+    let is_seen = |cell: &RenderCell| seen.iter().any(|(entry, ..)| entry.cell == *cell);
+    for (_, gone) in fading.behind.extract_if(.., |cell, _| !is_seen(cell)) {
+        fading.show_again.extend(gone.hidden);
+    }
     for root in std::mem::take(&mut fading.show_again) {
         if let Ok(mut shown) = visibility.get_mut(root) {
             *shown = Visibility::Inherited;
@@ -218,14 +271,14 @@ pub fn fade<M: ViewMaterial>(
     hide_placed_gone(
         snapshot,
         &swap.level,
-        &mut fading,
+        &mut fading.here,
         placed_root,
         &mut visibility,
     );
     sync_script_hidden(
         snapshot,
         &swap.level,
-        &mut fading,
+        &mut fading.here,
         |index| {
             made.as_ref()
                 .and_then(|made| made.prop_root(index))
@@ -233,6 +286,23 @@ pub fn fade<M: ViewMaterial>(
         },
         &mut visibility,
     );
+    for (entry, _, behind) in &seen {
+        let gone = fading.behind.entry(entry.cell).or_default();
+        let (snapshot, level) = (behind.snapshot(), behind.walls().0);
+        let placed_root = |index: u32| {
+            let model = *entry.scene.instance_models.get(&index)?;
+            let is_it = |its: &SceneModel| its.index == model && its.cell == entry.cell;
+            let found = hidden_models.iter().find(|(_, its)| is_it(its));
+            found.map(|(root, _)| root)
+        };
+        let made = made.as_deref();
+        let object_root = |index: u32| {
+            made.and_then(|made| made.prop_root_in(entry.cell, index))
+                .or_else(|| placed_root(index))
+        };
+        hide_placed_gone(snapshot, level, gone, placed_root, &mut visibility);
+        sync_script_hidden(snapshot, level, gone, object_root, &mut visibility);
+    }
     // The dead fading in the world, then those departing, then those done
     // lying.
     let in_world = snapshot
@@ -291,7 +361,7 @@ pub fn fade<M: ViewMaterial>(
 fn hide_placed_gone(
     snapshot: &sim::Snapshot,
     level: &sim::Level,
-    fading: &mut Fading,
+    gone: &mut Gone,
     placed_root: impl Fn(u32) -> Option<Entity>,
     visibility: &mut Query<&mut Visibility>,
 ) {
@@ -306,13 +376,13 @@ fn hide_placed_gone(
         })
         .collect();
     // One whose model is not spawned yet is tried again next frame.
-    for index in fading.placed_gone(present, || module_placed(level)) {
+    for index in gone.placed_gone(present, || module_placed(level)) {
         if let Some(root) = placed_root(index)
             && let Ok(mut shown) = visibility.get_mut(root)
         {
             *shown = Visibility::Hidden;
-            fading.placed_hidden.insert(index);
-            fading.hidden.insert(root);
+            gone.placed_hidden.insert(index);
+            gone.hidden.insert(root);
         }
     }
 }
@@ -321,7 +391,7 @@ fn hide_placed_gone(
 fn sync_script_hidden(
     snapshot: &sim::Snapshot,
     level: &sim::Level,
-    fading: &mut Fading,
+    gone: &mut Gone,
     object_root: impl Fn(u32) -> Option<Entity>,
     visibility: &mut Query<&mut Visibility>,
 ) {
@@ -337,28 +407,28 @@ fn sync_script_hidden(
         })
         .collect();
     for &index in &hidden_now {
-        if !fading.script_hidden.contains(&index)
+        if !gone.script_hidden.contains(&index)
             && let Some(root) = object_root(index)
             && let Ok(mut shown) = visibility.get_mut(root)
         {
             *shown = Visibility::Hidden;
-            fading.script_hidden.insert(index);
-            fading.hidden.insert(root);
+            gone.script_hidden.insert(index);
+            gone.hidden.insert(root);
         }
     }
-    let unhide: Vec<u32> = fading
+    let unhide: Vec<u32> = gone
         .script_hidden
         .difference(&hidden_now)
         .copied()
         .collect();
     for index in unhide {
-        if fading.placed_hidden.contains(&index) {
-            fading.script_hidden.remove(&index);
+        if gone.placed_hidden.contains(&index) {
+            gone.script_hidden.remove(&index);
             continue;
         }
         if let Some(mut shown) = object_root(index).and_then(|root| visibility.get_mut(root).ok()) {
             *shown = Visibility::Inherited;
-            fading.script_hidden.remove(&index);
+            gone.script_hidden.remove(&index);
         }
     }
 }
@@ -382,7 +452,7 @@ fn module_placed(level: &sim::Level) -> Vec<u32> {
         .collect()
 }
 
-impl Fading {
+impl Gone {
     /// The placeables to hide: those this scene's snapshots drew, and those
     /// its module places (`module`), that the snapshot (`present`) no
     /// longer draws and that are not hidden yet. A script that destroyed

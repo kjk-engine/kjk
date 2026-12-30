@@ -1105,6 +1105,15 @@ impl FirstPerson {
         self.cut = cut;
     }
 
+    /// The eye goes on in another cell, whose places are turned by `yaw`
+    /// (degrees).
+    pub fn turn(&mut self, yaw: f32) {
+        let turn = Quat::from_rotation_z(yaw.to_radians());
+        for offset in [&mut self.offset, &mut self.head, &mut self.planned] {
+            *offset = offset.map(|offset| turn * offset);
+        }
+    }
+
     /// Starts over in a new world, what it hid still known (a body kept
     /// from the last is shown again when another camera takes the view).
     pub fn restart(&mut self) {

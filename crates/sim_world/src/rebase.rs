@@ -76,7 +76,11 @@ impl Rebase for MotionState {
         way.move_units(&mut self.origin);
         way.turn_kept(&mut self.velocity);
         if way.turns() {
-            self.set_view(turn_view(way, self.view));
+            // In `ground_nav` the body turns apart from the heading of its
+            // commands (`MotionState::heading`), so each turns by itself.
+            let view = turn_view(way, self.view);
+            self.set_view(turn_view(way, self.heading()));
+            self.view = view;
         }
     }
 }

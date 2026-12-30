@@ -95,6 +95,15 @@ pub struct Trail {
     pub sniper: bool,
 }
 
+impl Trail {
+    /// The character went through a doorway. Moves the trail to the cell that is shown now.
+    pub fn move_along(&mut self, step: &crate::doorways::Step) {
+        self.base = step.place_units(self.base);
+        self.velocity = step.turn(self.velocity);
+        self.launch = step.turn(self.launch);
+    }
+}
+
 /// The trail of `by`'s bolt that hit at `ms` (the view's) near `node`
 /// (game space, units). Of `by`'s bolts drawn within `TRAIL_MATCH_MS` of the
 /// hit whose lines pass within `TRAIL_NEAR_M` of the node, it is the one
@@ -185,6 +194,16 @@ pub struct BoltHit {
     /// Whether the body's head is armour or metal (`cast::Hitboxes::1`), so
     /// that a hit there may burn.
     pub armoured_head: bool,
+}
+
+impl BoltHit {
+    /// The same hit, seen from another cell. `way` leads there.
+    pub fn move_along(&mut self, way: sim::RigidXform) {
+        for at in std::iter::once(&mut self.from).chain(&mut self.node) {
+            *at = Vec3::from_array(way.apply_metres(at.to_array()));
+        }
+        self.way = Vec3::from_array(way.turn(self.way.to_array()));
+    }
 }
 
 /// The bolt hits of the last `KEPT_MS`, oldest first.

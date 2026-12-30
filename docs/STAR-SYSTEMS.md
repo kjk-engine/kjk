@@ -451,14 +451,42 @@ door = "wp_airlock"
 | `station` | The station. It needs the field `vehicle`, because only a vehicle has dock ports. |
 | `hardpoint` | The name of the dock port in the record of that vehicle. |
 | `site` | The area. It has to be in the list `sites` of the station. |
-| `door` | The tag of a door or a waypoint in the area. People come out there and look in the direction of the door or the waypoint. Without this field they come out where the area begins. |
+| `door` | The tag of a door or a waypoint in the area. The doorway is there, and people come out of it in the direction of the door or the waypoint. Without this field and without `at` it is where the area begins. |
+| `at` | The place of the doorway on the floor of the area, in metres. A port has either `door` or `at`. |
+| `facing_deg` | The direction in which people come out at `at`, in degrees. 0 is along the X axis of the area, and 90 is along its Y axis. |
 
-The game loads the area when a ship with a player on board is at the port. The way back into
-the ship begins 60 cm behind the place where people come out, and it is open as long as the ship
-is there. Whoever is in the area when the ship leaves stays there.
+The game loads the area when a ship with a player on board is at the port. The doorway is open as
+long as the ship is there. Whoever is in the area when the ship leaves stays there.
 
-An escape pod or a boarding pod has no inside, so there is no way to walk back into it. A player
-who stands close to the place where people come out can take a seat of the pod with the key for
+A player in the ship sees the area through the open airlock, and a player in the area sees the
+rooms of the ship. The area can be much larger than the station. The game draws only the part of it
+that is seen through the opening of the port, so it is not seen through the windows of the ship. A
+door of two halves is in the opening until the area is loaded.
+A player in the ship sees and hears the people of the area through the airlock, and a player in the
+area sees and hears those in the ship. The step through the port is no cut in the picture
+([`NET.md`](NET.md), "People behind a doorway").
+
+People walk through this doorway in both directions as through the one between two docked ships. A
+character comes out as far to the side as it went in. It keeps its speed, and it walks and looks
+in the same direction through the doorway. Blaster bolts fly through, and people fight each other
+through the doorway. When something low is in the way behind it, a character comes out up to 30 cm
+higher. A character who has no room there stays on its own side. A fight near the doorway does not
+put anybody into the wall or the closed hatch behind it. A character who walks away from an enemy
+gets through the doorway too.
+
+The area needs 90 cm of free space behind the opening. Whoever is in this space is in the ship in the
+next step of the simulation. The fastest bolt flies 71 cm in one step, so it does not hit what is
+behind the free space.
+
+The area is not at the place of the station in the universe. So the doorway itself says how the two
+cells lie to each other (`Portal::way` and `Joint::Opening` in `sim_core`). The dock port of the ship
+and the place with the `door` look at each other there, and both floors are at the same height. The
+frame of the area does not change for this, so two ports of a station can lead into the same area.
+
+An escape pod or a boarding pod has no inside. The player in its seat looks through the port into
+the area while the pod is there ([`VEHICLES.md`](VEHICLES.md), "Docking by force"). The use key takes the
+player out into the area. There is no way to walk back into the pod. A player
+who stands close to the opening in the area can take a seat of the pod with the key for
 seats. The game shows the name of the pod and the key there, as beside every other vehicle. The
 player gets the first free seat. The player's computer then loads the space around the station, and
 the player sits down when it has done so. This takes at most 30 seconds, or else nothing happens.
@@ -476,15 +504,23 @@ with flights and in the space stage.
 These stations of the games have a hull and a port. The hulls consist of simple shapes, because the
 games have no model of the stations. Shots do not damage them.
 
-| Game | Station | The port leads to | People come out at |
-|---|---|---|---|
-| KOTOR | Yavin Station | The station's only area, `liv_m99aa` | `k_live1_ebon_hawk_transition` |
-| KOTOR | Star Forge | The first deck, `sta_m45aa` | `k_sta_ebon_hawk_transition` |
-| KOTOR 2 | Citadel Station | The docks, `201tel` | `wp_from_ebonhawk` |
-| KOTOR 2 | Peragus Mining Facility | The administration level, `101per` | `From_151HAR` |
+| Game | Station | The port leads to | Place of the airlock | People come out |
+|---|---|---|---|---|
+| KOTOR | Yavin Station | The station's only area, `liv_m99aa` | 6.0, 4.9 | at 0 degrees |
+| KOTOR | Star Forge | The first deck, `sta_m45aa` | 45.6, 157.9 | at 45 degrees |
+| KOTOR 2 | Citadel Station | The docks, `201tel` | -3.85, 11.6 | at 180 degrees |
+| KOTOR 2 | Peragus Mining Facility | The administration level, `101per` | 46.2, -78.4 | at 90 degrees |
 
-These are the waypoints where the games themselves put the party when it comes out of a ship. At
-Peragus that ship is the Harbinger, and at the other three it is the Ebon Hawk.
+The doors to the Ebon Hawk on Yavin Station and to the Harbinger at Peragus belong to the story. A
+docked ship in front of them would be in its way. The other two areas have no door to space at all.
+So each of the four areas has a short airlock of simple shapes. It stands in front of a wall where
+nobody of the story walks. It has a frame of 1.6 m by 2.5 m and a hatch that is closed while no ship
+is at the port, and it uses textures of its area.
+
+The airlocks are there only in a world with flights. In every other game the four areas stay as they
+are. The files are in the folder `areas` of `crates/space_kotor`, and they are written like those of a
+mod (`areas/<module>.toml`). A mod can replace a part of an airlock with an entry of the same name. A
+crate of a project adds files for areas in the same way (`record::SpaceAreas`).
 
 The story can keep a port shut. The rule uses the two fields of the site that also decide about
 landings and about the ships of the story.
@@ -497,7 +533,9 @@ landings and about the ships of the story.
 
 Of the four stations only the Star Forge is of the last kind. Its port is open while the story has
 the Ebon Hawk there. A ship can dock at a shut port, but the game does not load the area, and the
-people stay in the ship. No message says why.
+people stay in the ship. A player who comes within 1.5 m of the port inside of the ship reads that
+the port opens only while the story is at this station. The player in a pod reads it when the pod
+docks. Everybody reads it once, and again after they were 3 m away from the port.
 
 ### Rules for travel
 
@@ -1006,14 +1044,18 @@ The checks are the groups `travel` and `landing` of `kjk sim probes`.
 
 `crates/sim/src/universe_ports.rs` makes the way from a docked ship into the area behind a port.
 It is a portal between the cell inside of the ship and the cell of the area. The area is not where
-the station is, so nobody sees or shoots through this portal. `Universe::wanted_sites` also names
+the station is, so the portal itself has the way between its two cells (`Joint::Opening`). Whatever
+goes through it is moved along this way (`Universe::go_through_gate`), and the client moves its own
+character in the same way before the host says so. `Universe::wanted_sites` also names
 the areas behind ports. The cell with the station keeps running while a player is in such an area,
 also when nobody is on board of a ship there. `Universe::story_opens` says whether the story keeps
 a port shut. A stored cell keeps the names of these areas
 (`universe_space::Asleep`), and it comes back when a player is in one of them.
 
 A craft without an inside gets no portal. `Universe::crafts_at_ports` lists these crafts for the
-players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at ports"). A player who
+players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at ports"). It also lists
+the crafts with a player for the cell that they are in, each with the way through its port
+(`CraftAtPort::hatch`). `crates/game/src/hatches.rs` makes a doorway of it. A player who
 takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
 of the craft, for at most `cells.area_wait_ms`. The checks are the group `ports into areas` of `kjk
 sim probes`.

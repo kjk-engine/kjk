@@ -294,8 +294,8 @@ The next functions ask for a change. When the change is not possible, the mod re
 | `create_craft(map)` | A new vehicle appears. |
 | `create_object(map)` | A new object appears in space. |
 | `remove_craft(craft)` | A vehicle or an object that this mod created disappears. |
-| `seat_character(who, craft, seat)` | A character takes a seat. With `""` it takes the first free one. A locked seat stays empty. The check of a seat is not asked. |
-| `unseat_character(who)` | A character gets up from its seat. |
+| `seat_character(who, craft, seat)` | A character takes a seat. With `""` it takes the first free one. A locked seat stays empty. The check of a seat is not asked. The change is refused when the character sits in another vehicle, or when the vehicle has rooms of its own. |
+| `unseat_character(who)` | A character gets up from its seat. The change is refused when the vehicle has rooms of its own. |
 | `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. |
 | `set_craft_gunner(craft, seat, gunner)` | The gunner with this record fires the guns of the seat while no player does, for example `kjk.vehicles:gunner/veteran`. `""` stands for what the record of the seat says. A seat without a crew member gets one. |
 | `lock_craft_seat(craft, seat, is_locked)` | A seat is locked or unlocked. Nobody can enter a locked seat. Whoever sits there stays. |

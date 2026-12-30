@@ -42,6 +42,7 @@ use crate::motion::{self, Anim};
 use crate::notice::{Notice, Notices};
 use crate::script::mods::{Refusal, refusals};
 use crate::script::vehicles::SeatAsk;
+use crate::world::Level;
 
 /// How far under an exit the ground is looked for. A character that finds none
 /// falls.
@@ -496,6 +497,12 @@ fn vehicles(world: &mut World) -> Vec<Vehicle> {
     vehicles
 }
 
+/// The seats of `entity`. A craft that never had seats has none.
+fn seats_of(world: &World, entity: Entity) -> Seats {
+    let seats = world.get::<Seats>(entity).cloned();
+    seats.unwrap_or_else(Seats::default)
+}
+
 /// Gives every craft as many seats as its record has. A saved game can have more or fewer of them,
 /// when a mod was changed or taken away since then. Nobody could get out of a seat without a
 /// record, because only the record has its exits.
@@ -515,13 +522,13 @@ fn fit_the_seats(world: &mut World) {
     changed.sort_unstable_by_key(|(id, ..)| *id);
     let aim = |class, nth| (catalog.vehicle(class)).map_or([0; 2], |def| def.first_aim(nth));
     for (id, entity, class, wanted) in changed {
-        let seats = world.get::<Seats>(entity).cloned().unwrap_or_default();
+        let seats = seats_of(world, entity);
         for (nth, seat) in seats.0.iter().enumerate().skip(wanted) {
             if let (Some(who), Ok(nth)) = (seat.occupant, u8::try_from(nth)) {
                 seat_again(world, who, (id, nth));
             }
         }
-        let mut seats = world.get::<Seats>(entity).cloned().unwrap_or_default();
+        let mut seats = seats_of(world, entity);
         seats.0.truncate(wanted);
         let new = (seats.0.len()..wanted).map(|nth| SeatState {
             aim: aim(class, nth),
@@ -1572,6 +1579,31 @@ pub(crate) fn let_out(world: &mut World, who: SimId) {
     }
 }
 
+/// As [`let_out`], when the universe does it between two steps of the cells. The mods and the
+/// scripts hear of it, which they otherwise do only for what a step changes.
+pub(crate) fn rise(world: &mut World, who: SimId) {
+    let person = people(world).into_iter().find(|person| person.id == who);
+    if let Some(on) = person.and_then(|person| person.on) {
+        super::craft_news::after_change(world, on.parent, |world| let_out(world, who));
+    }
+}
+
+/// As [`sit`], when the universe does it between two steps of the cells. The mods and the scripts
+/// hear of it.
+pub(crate) fn sit_between_steps(
+    world: &mut World,
+    who: SimId,
+    (craft, nth): (SimId, u8),
+    changes: bool,
+) {
+    super::craft_news::after_change(world, craft, |world| {
+        if changes {
+            let_out(world, who);
+        }
+        sit(world, who, (craft, nth), changes);
+    });
+}
+
 /// Takes everybody out of the seats of `craft`. They stay at the places of their seats.
 pub(crate) fn empty(world: &mut World, craft: SimId) {
     let is_on = |person: &Person| person.on.is_some_and(|on| on.parent == craft);
@@ -1609,8 +1641,14 @@ pub(crate) fn fits(world: &mut World, origin: Vec3) -> bool {
             .iter(world)
             .map(|object| (object.index, &object.state)),
     );
+    is_free(&level, states.as_deref(), origin)
+}
+
+/// The same in an area with the level `level`, whose doors stand as `states` says
+/// (`Level::states`).
+pub(crate) fn is_free(level: &Level, states: Option<&[u8]>, origin: Vec3) -> bool {
     let body = Shape::Upright(motion::body_box(motion::STAND_HEIGHT));
-    level.with(states.as_deref(), |collision| {
+    level.with(states, |collision| {
         let hit = collision.sweep(origin, origin, &body, Contents::PLAYER_SOLID);
         !hit.start_solid
     })

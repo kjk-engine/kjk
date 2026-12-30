@@ -358,6 +358,7 @@ impl Stage {
                 level: sim::Level::arena().with_scripts(library(8)),
                 scene: true,
                 resolver: None,
+                step: None,
             });
         Ok(Stage {
             app,

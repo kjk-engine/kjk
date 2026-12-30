@@ -10,7 +10,7 @@ use net::session::InstallRequest;
 use net::session::cells_msg::CellPlace;
 use net::session::server::CellAbout;
 use sim::combat::Sheet;
-use sim::{CellFrame, CellId, Level, NewCharacter, Seat, WorldConfig};
+use sim::{CellFrame, CellId, FIRST_OWN_CELL, Level, NewCharacter, Seat, WorldConfig};
 use sim_core::InternId;
 use space_api::UniverseCatalog;
 use universe_host::host::{CellChange, Cells, NewCell, Used};
@@ -32,6 +32,11 @@ pub const FIRST_AREA: u32 = 10_000;
 /// The areas are so far apart in the coordinates of the universe, in millimetres. The ports are
 /// on the other side.
 const AREAS_APART_MM: i64 = -100_000_000;
+
+/// Whether `cell` is an area of a game, and neither a port nor a cell that the universe made.
+pub fn is_area(cell: CellId) -> bool {
+    (FIRST_AREA..FIRST_OWN_CELL).contains(&cell.0)
+}
 
 /// An area of a game where ships can land.
 #[derive(Debug, Clone, PartialEq, Eq)]

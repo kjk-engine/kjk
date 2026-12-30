@@ -15,7 +15,7 @@ use sim::probe::{Checks, check};
 use super::echo_probes::{clip, jump};
 use super::round::{Floor, Rounds};
 use super::wall_probes::{FRAME_MS, doors, near, placed};
-use super::walls::{Before, Hearing, Held, Place, Playing, Reach, Walls, Within};
+use super::walls::{Before, Doorways, Hearing, Held, Place, Playing, Reach, Walls, Within};
 
 pub fn probes() -> Checks {
     vec![
@@ -94,6 +94,7 @@ impl Ground {
         };
         Hearing {
             level: Before::Playing(&self.level),
+            behind: Doorways::default(),
             doors: Some(states),
             rounds: Some(Rounds::new(floor, ear)),
             ear,
@@ -377,7 +378,12 @@ fn in_the_wall() -> Result<String, String> {
     let mut heard = |open: bool, ear: [f32; 3], at: [f32; 3]| {
         let hearing = ground.hearing(open, ear);
         let core = walls.side(&hearing, at, falloff);
-        let place = Place { at, core, falloff };
+        let place = Place {
+            at,
+            core,
+            falloff,
+            behind: None,
+        };
         (hearing.hides(at), core, hearing.begins(place))
     };
     let (buried, core, inside) = heard(false, within, at);

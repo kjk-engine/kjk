@@ -16,7 +16,8 @@
 //! the list [`FarCrafts`], from which the crate `game_space` draws it.
 //!
 //! While the camera is at the eyes of somebody in a seat ([`Cockpit`]), a vehicle whose record has
-//! an inside shows its room, and its own model is hidden with its parts.
+//! an inside shows its room, and its own model is hidden with its parts. A pod has no inside. It
+//! shows a small cabin while the player looks through its port ([`Hatch`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,17 +27,19 @@ use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use kjk_game::doorways::Hulls;
 use kjk_game::exterior_sun::{Rooms, SunlitRooms};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
-use kjk_game::hud_api::{Cockpit, DrawnCrafts, OwnView, PresentedSnapshot, SceneCamera, SceneSwap};
+use kjk_game::hud_api::{
+    Cockpit, DrawnCrafts, Hatch, OwnView, PresentedSnapshot, SceneCamera, SceneSwap,
+};
+use kjk_game::left_scenes::join;
 use kjk_game::lights::AreaLight;
-use kjk_game::model_fx::ModelFx;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, game_to_bevy, to_bevy_exact, to_mat4};
 use kjk_game::ship_inside;
 use kjk_game::space_bodies::{Far, FarCraft, FarCrafts, SpaceSky};
-use kjk_game::viewer::Placed;
 use sim::craft::CraftSystems;
 use sim::{DetQuat, InternId, SimId, Snapshot};
 use vehicle_api::{HardpointDef, Inside, PartDef, VehicleDef, model_place, turned};
@@ -191,15 +194,7 @@ fn socket(
 
 /// A model without clips and particles that can be drawn.
 pub fn plain_model(ir: ModelIr) -> Model {
-    Model {
-        placed: Placed::at(ir, [0.0; 3]),
-        rotating: true,
-        clips: BTreeMap::new(),
-        bound: Arc::default(),
-        fx: Arc::new(ModelFx::default()),
-        chunks: Arc::default(),
-        floor: 0.0,
-    }
+    Model::still(ir)
 }
 
 /// The first model of `names` that the game has, or the boxes of `plain`.
@@ -313,7 +308,8 @@ fn systems_of(snapshot: &Snapshot, id: SimId) -> Option<&CraftSystems> {
 pub fn load<H: RenderHub>(
     mut looks: ResMut<Looks>,
     (crafts, presented): (Res<DrawnCrafts>, Res<PresentedSnapshot>),
-    (swap, joined, cockpit): (Res<SceneSwap>, Option<Res<OwnView>>, Res<Cockpit>),
+    (swap, joined): (Res<SceneSwap>, Option<Res<OwnView>>),
+    (cockpit, hatch): (Res<Cockpit>, Option<Res<Hatch>>),
     primary: PrimaryScene,
     mut models: StaticSystemParam<H::Models>,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
@@ -325,9 +321,15 @@ pub fn load<H: RenderHub>(
     }
     let mut gone = Vec::new();
     if swap.generation != looks.generation {
+        // Somebody who steps through a doorway sees the same ships through the windows as before.
+        let goes_on = swap.step_since(looks.generation).is_some();
         looks.generation = swap.generation;
-        looks.classes.clear();
-        gone.extend(std::mem::take(&mut looks.crafts).into_values());
+        if !goes_on {
+            looks.classes.clear();
+            gone.extend(std::mem::take(&mut looks.crafts).into_values());
+        } else if let (Some(space), Some(cell)) = (looks.space, primary.cell()) {
+            commands.queue(move |world: &mut World| join(world, space, cell));
+        }
     }
     let catalog = swap.level.vehicles();
     // A ship that is seen from the room inside of another one is in another cell.
@@ -362,7 +364,7 @@ pub fn load<H: RenderHub>(
     };
     let root = *looks.space.get_or_insert_with(|| {
         let axes = Transform::from_rotation(game_to_bevy());
-        commands.spawn((axes, Visibility::default())).id()
+        commands.spawn((Hulls, axes, Visibility::default())).id()
     });
     // The star shines into the rooms of a ship through the windows alone. A ship is in the light
     // of the star itself, also when somebody sees it from the room of another one.
@@ -425,13 +427,17 @@ pub fn load<H: RenderHub>(
         let Some(shown) = looks.crafts.get_mut(id) else {
             continue;
         };
-        let inside = (vehicle.inside.as_ref()).filter(|_| cockpit.0 == Some(*id));
-        match (inside, shown.room.is_some()) {
-            (Some(inside), false) => {
-                let ready = rooms_of(&mut looks.classes, vehicle, inside);
-                shown.room = ready.map(|ready| spawn(ready, true, None));
+        let looks_out = hatch.as_ref().is_some_and(|hatch| hatch.is_open_in(*id));
+        let has_room = cockpit.0 == Some(*id) && (vehicle.inside.is_some() || looks_out);
+        match (has_room, shown.room.is_some()) {
+            (true, false) => {
+                let own = vehicle.inside.clone();
+                if let Some(inside) = own.or_else(|| vehicle.cabin().map(Arc::new)) {
+                    let ready = rooms_of(&mut looks.classes, vehicle, &inside);
+                    shown.room = ready.map(|ready| spawn(ready, true, None));
+                }
             }
-            (None, true) => rooms.extend(shown.room.take()),
+            (false, true) => rooms.extend(shown.room.take()),
             _ => {}
         }
         let systems = systems_now(*id);

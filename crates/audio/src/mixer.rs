@@ -753,6 +753,25 @@ impl Mixer {
         });
     }
 
+    /// Measures everything from another origin from now on, the listener too. `place` moves a point
+    /// (units) there, and `turn` turns a direction. Nothing is heard differently, because
+    /// everything keeps its place around the listener.
+    pub fn move_along(&mut self, place: &dyn Fn(Vec3) -> Vec3, turn: &dyn Fn(Vec3) -> Vec3) {
+        let voices = (self.voices.iter_mut())
+            .map(|voice| (&mut voice.emitter, &mut voice.core, &mut voice.heard_at));
+        let queue = (self.queue.iter_mut())
+            .map(|(_, sound)| (&mut sound.emitter, &mut sound.core, &mut sound.heard_at));
+        for (emitter, core, heard_at) in voices.chain(queue) {
+            emitter.at = place(emitter.at);
+            *core = place(*core);
+            *heard_at = heard_at.map(place);
+        }
+        let listener = &mut self.listener;
+        listener.origin = place(listener.origin);
+        listener.right = turn(listener.right);
+        listener.up = turn(listener.up);
+    }
+
     /// Who hears from now on.
     pub fn listen(&mut self, listener: Listener) {
         self.listener = listener;

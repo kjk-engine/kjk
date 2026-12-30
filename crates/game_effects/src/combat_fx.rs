@@ -77,7 +77,7 @@ use console::DumpFacts;
 use sim::combat::specials::Special;
 use sim::combat::{Delivery, Event, Missile, Outcome, mind, weapons};
 use sim::module::ObjectKind;
-use sim::{EntityState, Instances, Kind, SimId, Snapshot};
+use sim::{EntityState, Instances, Kind, Rebase as _, SimId, Snapshot};
 
 use crate::saber_marks::{self, DrawnLevel};
 use crate::scene_fx::{self, ShaderMeshes};
@@ -85,6 +85,7 @@ use game_render::quad_list::SprayStores;
 use kjk_game::blaster_view::{BlasterShots, BoltShown, Flash, Flashed, Pulse};
 use kjk_game::bolt_hits::{self, BoltHit, BoltHits, Trail};
 use kjk_game::cast::{self, Guns, Hitboxes};
+use kjk_game::doorways::Step;
 use kjk_game::fight_effects::wall_marks::Cuts;
 use kjk_game::fight_effects::{
     Added, BLADE_HIT_SOUNDS, Bursts, CONVERGE, Contact, Contacts, FightDrawn, Pending,
@@ -232,6 +233,41 @@ struct Drawn {
     own: [usize; 5],
 }
 
+impl Drawn {
+    /// The character went through a doorway. Everything that is drawn goes on in the cell that is
+    /// shown now, at the same place in the world.
+    fn move_along(&mut self, step: &Step) {
+        let place = |at: Vec3| step.place_units(at);
+        let turn = |along: Vec3| step.turn(along);
+        let marks = self.marks.iter_mut().map(|(mark, _)| mark);
+        for spawned in self.impacts.iter_mut().chain(marks) {
+            spawned.move_along(&place, &turn);
+        }
+        self.saber_marks.move_along(step);
+        for bolt in &mut self.own_bolts {
+            bolt.move_along(step);
+        }
+        for handover in self.handovers.values_mut() {
+            handover.offset = turn(handover.offset);
+        }
+        for (shot, _) in self.flashing.iter_mut().chain(&mut self.fired) {
+            shot.move_along(step);
+        }
+        for pulse in &mut self.pulses {
+            pulse.at = place(pulse.at);
+        }
+        for launch in self.launches.values_mut() {
+            *launch = turn(*launch);
+        }
+        for trail in self.trails.values_mut() {
+            trail.move_along(step);
+        }
+        if let Some(last) = &mut self.last {
+            Arc::make_mut(last).rebase(step.way);
+        }
+    }
+}
+
 /// The contact sparks shown, and of them those the authority's hit
 /// confirmed and those none confirmed in `CONTACT_MATCH_MS`.
 #[derive(Default)]
@@ -325,8 +361,10 @@ fn cries(
         return;
     };
     if cried.generation != swap.generation {
+        if swap.step_since(cried.generation).is_none() {
+            cried.alive.clear();
+        }
         cried.generation = swap.generation;
-        cried.alive.clear();
     }
     for snapshot in &presented.1 {
         for entity in &snapshot.entities {
@@ -549,6 +587,13 @@ fn draw(
     let kotor = kotor.as_deref();
     let drawn = &mut *drawn;
     let cues = &mut cues.0;
+    if let Some(step) = swap.step_since(drawn.generation) {
+        drawn.generation = swap.generation;
+        drawn.move_along(&step);
+        for hit in &mut records.0 {
+            hit.move_along(step.way);
+        }
+    }
     if swap.generation != drawn.generation {
         drawn.generation = swap.generation;
         drawn.impacts.clear();

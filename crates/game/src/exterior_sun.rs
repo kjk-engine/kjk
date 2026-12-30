@@ -27,7 +27,7 @@ use sim::InternId;
 use vehicle_api::Inside;
 
 use crate::lights::GpuLight;
-use crate::scene::SceneLights;
+use crate::scene::{SceneLights, game_to_bevy};
 use crate::shadows::SUN_RADIUS;
 
 /// The buffer that the materials in the rooms of a ship bind.
@@ -263,8 +263,21 @@ impl ExteriorSun {
     }
 }
 
+/// The rooms of the ship that a scene shows, which `ship_inside::scene` keeps among the builds of
+/// the scene.
+pub struct RoomsOfScene(pub Arc<Inside>);
+
+/// The windows and the boxes of the rooms `inside` for a cell that is seen through a doorway. All
+/// places count from the middle of the ship, along the axes of Bevy. The star is along `way`.
+pub fn shining_at_rest(inside: &Inside, way: Vec3) -> ExteriorSun {
+    let from_world = Affine3A::from_quat(game_to_bevy()).inverse();
+    let mut sun = shining(inside, from_world.transform_vector3(way));
+    sun.place(&from_world);
+    sun
+}
+
 /// Whether `light` is a sun that shines.
-fn is_sun(light: &GpuLight) -> bool {
+pub fn is_sun(light: &GpuLight) -> bool {
     light.kind.x == 0 && light.position_radius.w >= SUN_RADIUS && light.color_multiplier.w > 0.0
 }
 
@@ -304,7 +317,7 @@ fn fill(
             }
         }
     }
-    let new = new.unwrap_or_default();
+    let new = new.unwrap_or_else(ExteriorSun::default);
     if shown.as_ref().unwrap_or(&ExteriorSun::default()) == &new {
         return;
     }

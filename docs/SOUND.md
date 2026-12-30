@@ -287,6 +287,34 @@ The probe group is "doorways". kjk Studio shows the route and a map of a sound's
 volume on the floor
 ([guide](modding-sdk/studio/GUIDE.md#listening-to-sounds-in-a-level)).
 
+## Sounds behind a doorway into another cell
+
+A docked ship, and the area behind the port of a station, are cells of their own
+([`NET.md`](NET.md), "People behind a doorway"). While the doorway between two cells
+is there, the player hears the people of the other cell. Voices, footsteps, shots,
+blades and explosions are heard. The music and the sound objects of the other cell are
+not heard.
+
+- **Lines** (`game::sound::walls`): one part of the rays goes from the listener to the
+  opening, through the walls of the listener's cell. The other part goes from the
+  opening to the sound, through the walls of the other cell. A sound beside the
+  straight line through the opening is partly occluded. 1 m beside it, the sound is
+  fully occluded.
+- **Direction**: an occluded sound comes from the opening, as in "Doorways" above.
+- **A shut door** (`ShutDoorways`) occludes the sound completely, as a wall does. The sound is
+  quieter and more muffled then, and it comes from the door.
+- **Sounds without an owner**, such as a bolt that hits a wall, do not say in which cell they
+  are. The game takes the way on which less of the sound is occluded.
+- **The step through the doorway** (`Mixer::move_along`): all sounds and the listener move
+  into the other cell together. A sound that plays goes on, and it stays where it was
+  around the listener. The reverb changes to that of the new room as it does between
+  two rooms of an area. The music and the sound objects of the new cell begin as after a
+  change of module.
+- **Limitation**: there is no search for a route around the walls of the other cell. A sound
+  behind one of its walls is muffled as if it came through that wall.
+
+The probe is in the group "walls and distance".
+
 ## Headphones
 
 `audio::ears`. The normal mix pans sounds between two speakers. On headphones, a

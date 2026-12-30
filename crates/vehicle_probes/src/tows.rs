@@ -375,7 +375,8 @@ fn goes_on() -> Result<String, String> {
 
 /// A move of the origin of the cell changes nothing on a line.
 fn origin_moves() -> Result<String, String> {
-    let run = |moves: bool| -> Result<Vec<(f32, [[f32; 3]; 2])>, String> {
+    type Seen = Vec<(f32, [[f32; 3]; 2])>;
+    let run = |moves: bool| -> Result<Seen, String> {
         let mut fight = flight("")?;
         let wreck = wreck(&mut fight, COURIER, [-120.0, 50.0, 0.0])?;
         presses(&mut fight);

@@ -3235,7 +3235,7 @@ fn probe_short_presses(probes: &mut crate::probes::Probes) {
         if frame % 4 == 0 {
             (snap.tick, snap.time_ms) = (snap.tick + 1, snap.time_ms + 8);
             let input = server.commands_for(snap.tick);
-            let command = input.get(Seat(0)).copied().unwrap_or_default();
+            let command = (input.get(Seat(0)).copied()).unwrap_or_else(Command::default);
             let is = is_down(command);
             for (nth, count) in arrived.iter_mut().enumerate() {
                 *count += u64::from(is[nth] && !had[nth]);

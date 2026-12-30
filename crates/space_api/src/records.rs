@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use record_types::{FromRecord, Shape, ShownText, Value, choice, record};
 use sim_core::{GravityField, Medium};
-use vehicle_api::records::ModelRecord;
+use vehicle_api::records::{AreaDoor, ModelRecord};
 
 /// The kind in the id of a galaxy's record (`kjk.space:galaxy/frontier`).
 pub const GALAXY: &str = "galaxy";
@@ -443,8 +443,27 @@ record! {
         hardpoint: String,
         /// The site that a character comes to through the port.
         site: Option<String> = None,
-        /// The tag of the door or the waypoint in that area.
+        /// The tag of a door or a waypoint in that area. People come in there as they do in the
+        /// game.
         door: Option<String> = None,
+        /// The place on the floor of that area where people come in, in metres. A port has either
+        /// `door` or `at`. Without both of them people come in where the area begins.
+        at: Option<[f32; 3]> = None,
+        /// The direction in which people come in at `at`, in degrees. 0 is along the X axis of the
+        /// area, and 90 is along its Y axis.
+        facing_deg: f32 = 0.0,
+    }
+}
+
+impl PortRecord {
+    /// Where people come into the area through the port.
+    pub fn way_in(&self) -> AreaDoor {
+        AreaDoor {
+            module: None,
+            tag: self.door.clone(),
+            at: self.at,
+            facing_deg: self.facing_deg,
+        }
     }
 }
 
