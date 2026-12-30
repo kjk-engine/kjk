@@ -12,7 +12,7 @@ pub mod craft;
 mod drawn;
 mod fights;
 mod hostile;
-mod liar;
+pub mod liar;
 mod limits;
 mod modules;
 mod places;

@@ -1140,9 +1140,10 @@ impl Server {
         self.no_waits = true;
     }
 
-    /// From now on no player can do what only the host can: cheat, say who can cheat, and turn
-    /// mods on or off while the game runs. The simulation takes the player in the first seat for
-    /// the host. On a server without a host that is only the player who joined first.
+    /// From now on no player can do what only the host can: cheat, say who can cheat, turn
+    /// mods on or off while the game runs, and make others leave an area who are not ready. The
+    /// simulation takes the player in the first seat for the host. On a server without a host that
+    /// is only the player who joined first.
     pub fn without_host(&mut self) {
         self.no_host = true;
     }
@@ -1154,7 +1155,11 @@ impl Server {
         if self.no_waits && matches!(action, Action::SkipTime { .. }) {
             return Some(NO_WAITS);
         }
-        if self.no_host && matches!(action, Action::Cheat(_) | Action::SetModMode { .. }) {
+        let needs_host = matches!(
+            action,
+            Action::Cheat(_) | Action::SetModMode { .. } | Action::Force
+        );
+        if self.no_host && needs_host {
             return Some(NO_HOST);
         }
         let begins = *action == Action::Break;

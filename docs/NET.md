@@ -319,6 +319,13 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
     hold, the threads killed mid-session, a KOTOR module) and from every
     snapshot as before. Every session checks that what a client shows of
     its own seat never goes back in time while its clocks run.
+- **A flood of datagrams**: a host reads its socket until nothing is there
+  and then plays its next tick. After `io::MAX_READS_IN_A_ROW` datagrams
+  `recv` answers once that nothing is there, also when more are waiting. So a
+  sender who never stops cannot keep the host from its tick. The datagrams
+  that are too long count too. What does not fit into the buffer of the
+  socket is lost, as on a bad line. This is the group "flood" of
+  `kjk net probes`.
 - **Through Steam** (`io::steam`, the `steam` feature, on by default):
   beside UDP, a host takes players through Steam's relayed messages
   (`ISteamNetworkingMessages`), so nobody forwards a port. The session's
@@ -1119,10 +1126,22 @@ not stop the game. One ship after the other leaves or comes:
    down. After that the first host sends the players to the other server. It remembers for a
    minute where they went.
 
-The other host can refuse the ship, for example when it has no free seat or does not know
-the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship
-down. The ship comes back to its players, who are still connected. After 5 seconds it can
+The other host can refuse the ship, for example when too many players are there or when it does
+not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the
+ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
+
+A seat whose player is gone still has the character of this player. The crew of a ship gets the
+seats without a character first. When these are not enough, a player of the crew gets a seat with
+such a character. `Universe::take_in` then stores this character in a cell of its own, with
+everything that it has. Nobody can play it again. A universe keeps as many of these characters as
+it has seats. When there is one more, the one that was stored first is removed for good.
+
+A ship cannot leave while somebody aboard fights, trades or talks, and it can be turned down again
+and again. The host counts from the first try. After `cells.leave_wait_ms` in
+`data/rules/space.toml` it ends the journey (`Universe::gives_up`). A ship in a jump comes out between
+the stars. A ship on its way down to an area flies up again, and one on its way up flies down again.
+The host reports this as `Passage::GaveUp`.
 
 The host changes its universe first, and the ferry writes the change afterwards. In between,
 the host does not copy the universe for the database, and no other ship leaves or comes. A

@@ -4,6 +4,8 @@
 //! disk. A universe that starts again has only its last save and what the disk has of the
 //! ships on the way.
 
+mod left_characters;
+
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -1576,6 +1578,10 @@ pub fn probes() -> Checks {
         ("ships and new starts at random", at_random(300, false)),
         ("ships, new starts and a database", at_random(300, true)),
         ("somebody who is left behind", left_behind()),
+        (
+            "characters whose seats a crew gets",
+            left_characters::are_stored(),
+        ),
         ("a start without room for a ship", no_room_after_a_start()),
         ("handoffs in a folder", in_a_folder()),
         ("handoffs that are saved and replayed", repeats()),

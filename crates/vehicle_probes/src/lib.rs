@@ -49,6 +49,7 @@ pub mod journeys;
 mod keys;
 pub mod landing;
 pub mod large_battles;
+pub mod liars;
 pub mod limits;
 pub mod locks;
 pub mod matchups;

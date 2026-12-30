@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use bevy_ecs::prelude::Has;
+use bevy_ecs::prelude::{Has, With, Without};
 use bevy_ecs::query::Allow;
 use bevy_ecs::world::World;
 use collision::{UNIT, trig};
@@ -28,7 +28,7 @@ use sim_core::{
 };
 use sim_world::craft::Attached;
 use sim_world::travel::Travel;
-use sim_world::{Away, Benched, Clock, Fighting, Id};
+use sim_world::{Absent, Avatar, Away, Benched, Clock, Fighting, Id, Object, Player};
 
 use crate::cell_world::{CellSources, CellState, CellWorld};
 use crate::handoff::{
@@ -244,6 +244,16 @@ impl Universe {
             taken.insert(new);
             seats.insert(old, new);
         }
+        self.arrival_with(handoff, seats)
+    }
+
+    /// The same when the players get the seats `seats`, by those that they had. A seat can have
+    /// the character of a player who is gone ([`Self::take_in`]).
+    pub fn arrival_with(
+        &self,
+        handoff: &Handoff,
+        seats: BTreeMap<Seat, Seat>,
+    ) -> Result<Arrival, Refused> {
         let mut numbers = (self.space.next_number()..).map(CellId);
         let mut next = || numbers.next().ok_or(Refused::NoRoom);
         Ok(Arrival {
@@ -275,6 +285,10 @@ impl Universe {
     /// numbers that they get here. It is not asked for those that the universe makes by itself.
     /// The answer is false when the handoff was done before, and then nothing happens. Nothing
     /// happens either when it is refused.
+    ///
+    /// A ship on its way can get a seat that has a character. The caller names such a seat only
+    /// when its player is gone. This character is stored in a cell of its own, with everything
+    /// that it has.
     pub fn take_in(
         &mut self,
         handoff: &Handoff,
@@ -345,7 +359,17 @@ impl Universe {
                 own.child_of(arrival.cell, way).ok_or(Refused::NoRoom)?
             }
         };
-        self.insert_restored_cell(carrier, frame, worlds.next().ok_or(Refused::NoRoom)?);
+        let first = worlds.next().ok_or(Refused::NoRoom)?;
+        for seat in arrival.seats.values() {
+            if self.seat_cell(*seat).is_some() {
+                // The cells of the ship have their numbers already.
+                for new in &numbers {
+                    self.space.note_number(*new);
+                }
+                self.store_character(*seat)?;
+            }
+        }
+        self.insert_restored_cell(carrier, frame, first);
         let loose = self.loose(carrier);
         if !handoff.travels
             && !(loose.iter()).all(|id| self.can_go_with_riders(*id, carrier, arrival.cell))
@@ -581,7 +605,9 @@ impl Universe {
         for seat in handoff.seats() {
             let new = *arrival.seats.get(&seat).ok_or(Refused::Seat(seat))?;
             let is_held = new.0 < self.campaign().seats_held;
-            if !is_held || self.seat_cell(new).is_some() || !taken.insert(new) {
+            let is_free = self.seat_cell(new).is_none()
+                || (handoff.travels && self.character_of(new).is_some());
+            if !is_held || !is_free || !taken.insert(new) {
                 return Err(Refused::Seat(new));
             }
         }
@@ -599,6 +625,82 @@ impl Universe {
             true => Ok(()),
             false => Err(Refused::NoRoom),
         }
+    }
+
+    /// The own character of `seat` and its cell. There is none while the seat plays somebody
+    /// else.
+    fn character_of(&mut self, seat: Seat) -> Option<(SimId, CellId)> {
+        let home = self.seat_cell(seat)?;
+        let world = self.cell_mut(home)?.peek();
+        let mut all = world.query_filtered::<
+            (&Id, Option<&Avatar>, Option<&Absent>),
+            (With<Player>, Without<Object>, Allow<Away>),
+        >();
+        let own = all.iter(world).find(|(_, avatar, absent)| {
+            let own = avatar.map(|avatar| avatar.0);
+            own.or(absent.map(|absent| absent.seat)) == Some(seat)
+        });
+        Some((own?.0.0, home))
+    }
+
+    /// Stores the character of `seat`, whose player is gone, in a cell of its own. Then
+    /// somebody else can have the seat. What the character has stays in the campaign, as for
+    /// everybody in a stored cell.
+    ///
+    /// As many of them are kept as the universe has seats. When there is one more, the one
+    /// that was stored first is gone for good. Otherwise players who come and leave could fill
+    /// the universe with them.
+    fn store_character(&mut self, seat: Seat) -> Result<(), Refused> {
+        let (id, home) = self.character_of(seat).ok_or(Refused::Seat(seat))?;
+        if let Some(cell) = self.cell_mut(home) {
+            craft_seats::rise(&mut cell.sim_mut().world, id);
+        }
+        let carrier = self.carrier_beside(home).ok_or(Refused::NoRoom)?;
+        if !self.rehome_one(id, home, carrier) {
+            self.end_carrier(carrier);
+            return Err(Refused::Seat(seat));
+        }
+        self.merge_cells();
+        let packed = self.pack(&[carrier]);
+        let entry = packed.and_then(|mut packed| packed.cells.pop().ok_or(Refused::Seat(seat)));
+        if entry.is_err() {
+            self.rehome_one(id, carrier, home);
+        }
+        self.end_carrier(carrier);
+        let entry = StashedCellEntry {
+            frame: nowhere(carrier),
+            ..entry?
+        };
+        self.keep_stored(entry);
+        self.change_campaign(|campaign| {
+            Arc::make_mut(&mut campaign.personas).retain(|own| own.seat != seat);
+        });
+        let most = usize::from(self.campaign().seats_held);
+        let stored = self.stored_characters();
+        let over = stored.len().saturating_sub(most);
+        for (cell, everybody) in &stored[..over] {
+            self.drop_cell(*cell);
+            self.change_campaign(|campaign| {
+                Belongings::take(campaign, everybody, &BTreeSet::new());
+            });
+        }
+        Ok(())
+    }
+
+    /// The cells of [`Self::store_character`] with those in them, the first one in front.
+    fn stored_characters(&self) -> Vec<(CellId, BTreeSet<SimId>)> {
+        let entries = self.stashed_cells().iter();
+        let alone = entries.filter(|(cell, entry)| entry.frame == nowhere(**cell));
+        let mut stored: Vec<(CellId, BTreeSet<SimId>)> = alone
+            .filter_map(|(cell, entry)| {
+                let all = entry.decompress().ok()?.snapshot.entities;
+                let is_one = |kind: &Kind| matches!(kind, Kind::Avatar(_));
+                let are_all = !all.is_empty() && all.iter().all(|one| is_one(&one.kind));
+                are_all.then(|| (*cell, all.iter().map(|one| one.id).collect()))
+            })
+            .collect();
+        stored.sort_unstable_by_key(|(cell, _)| *cell);
+        stored
     }
 
     /// Where `lead` is in the cell `cell`, and how it is turned.
@@ -672,6 +774,11 @@ impl Universe {
             craft_seats::put_down(&mut cell.sim_mut().world, lead, origin);
         }
     }
+}
+
+/// The frame of a stored character. No ship comes close to it, so it never comes back by itself.
+fn nowhere(cell: CellId) -> CellFrame {
+    CellFrame::root(cell).of_kind(CellKind::Space)
 }
 
 #[derive(Default)]

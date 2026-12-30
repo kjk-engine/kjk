@@ -524,6 +524,29 @@ impl Trip {
         Ok(self.refused.get(before).copied())
     }
 
+    /// The pilot orders `goal` and stops it again, 30 times in each tick of 3 seconds. The answer
+    /// is how many cells were active before it, at most meanwhile, and 1.5 s after it.
+    pub fn changes_its_mind(&mut self, goal: Goal) -> Result<[usize; 3], String> {
+        let cell = (self.drive.universe.seat_cell(PILOT)).ok_or("the pilot is in no cell")?;
+        let mut input = TickInput::default();
+        for order in [TravelOrder::Go(goal), TravelOrder::Stop].repeat(30) {
+            let action = Box::new(Action::OrderTravel(order));
+            input.act(PILOT, Action::InCell { cell, action });
+        }
+        let count = |trip: &Self| trip.drive.universe.active_cell_ids().len();
+        let (before, heard) = (count(self), self.refused.len());
+        let mut most = before;
+        for _ in 0..3 * TICKS_A_SECOND {
+            self.tick(&input)?;
+            most = most.max(count(self));
+        }
+        if let Some(why) = self.refused.get(heard) {
+            return Err(format!("an order was refused: {why:?}, with {most} cells"));
+        }
+        self.fly(Command::default(), 1.5)?;
+        Ok([before, most, count(self)])
+    }
+
     /// The same for an order that nothing forbids.
     pub fn goes(&mut self, goal: Goal) -> Result<(), String> {
         match self.order(TravelOrder::Go(goal))? {
@@ -1161,6 +1184,21 @@ fn waits_for_room() -> Result<String, String> {
     )
 }
 
+/// A pilot who orders and stops without an end uses one cell more and not all of them. The ship
+/// can still go after that.
+fn keeps_one_berth() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let [before, most, after] = trip.changes_its_mind(Goal::Cruise(None))?;
+    trip.goes(Goal::Cruise(None))?;
+    trip.until_told(15.0, TravelStep::Started(None))?;
+    check(
+        most == before + 1 && after == before,
+        format!(
+            "{before} cells were active before the orders, at most {most} meanwhile, and {after} after them"
+        ),
+    )
+}
+
 /// A project changes how many ships can be at a place before others wait. A ship takes off to a
 /// planet where another ship is.
 fn changed_room() -> Result<String, String> {
@@ -1399,6 +1437,10 @@ pub fn probes() -> Checks {
         (
             "a ship waits for room at the end of its jump",
             waits_for_room(),
+        ),
+        (
+            "orders that a pilot stops at once use one cell",
+            keeps_one_berth(),
         ),
         (
             "a project changes how many ships can arrive",

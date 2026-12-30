@@ -606,17 +606,33 @@ impl Universe {
 
     /// Ends the journey of the ship `id` in the next tick, whatever the travel rules say. A
     /// script or a mod can do this. A charge stops, a fast flight ends where the ship is, and
-    /// a ship in a jump comes out between the stars. It is false when the ship does not
-    /// travel, or when it is on its way to an area or from one.
+    /// a ship in a jump comes out between the stars. A ship on its way to an area or from one
+    /// turns around when the end of this way is in another universe of the server. It is false
+    /// for any other ship on such a way, and for one that does not travel.
     ///
     /// A host that records the game records this too (`RecordedCellLifecycle`).
     pub fn interrupt_travel(&mut self, id: SimId) -> bool {
         let travel = self.craft(id).and_then(|craft| craft.travel);
-        let ends = travel.is_some_and(|on| !matches!(on, Travel::Descent(_) | Travel::Moored(_)));
+        let ends = match travel {
+            Some(way @ Travel::Descent(_)) => self.is_bound_elsewhere(id, &way),
+            Some(Travel::Moored(_)) | None => false,
+            Some(_) => true,
+        };
         if ends {
             self.space.journeys.interrupts.insert(id);
         }
         ends
+    }
+
+    /// Whether a ship that has tried to leave for another universe for `waited_ms` gives up
+    /// (`interrupt_travel`). So nobody can keep the others on board on their way for ever.
+    pub fn gives_up(&mut self, id: SimId, waited_ms: u64) -> bool {
+        waited_ms >= self.rules().space.cells.leave_wait_ms && self.interrupt_travel(id)
+    }
+
+    fn is_bound_elsewhere(&mut self, id: SimId, way: &Travel) -> bool {
+        let sky = self.entity_cell(id).and_then(|cell| self.sky(cell));
+        sky.is_some_and(|sky| self.ends_elsewhere(way, &sky).is_some())
     }
 
     fn interrupt(&mut self, id: SimId) {
@@ -634,6 +650,23 @@ impl Universe {
                 let whole = jump.until_ms.saturating_sub(jump.since_ms).max(1);
                 let gone = now.saturating_sub(jump.since_ms).min(whole);
                 self.pull_out((cell, id), &ship, (&jump, gone, whole), None, &sky);
+            }
+            Some(way @ Travel::Descent(descent)) if self.ends_elsewhere(&way, &sky).is_some() => {
+                let back = Travel::Descent(Descent {
+                    is_up: !descent.is_up,
+                    until_ms: self.campaign().clock.time_ms,
+                    ..descent
+                });
+                if let Some(cell) = self.cell_mut(cell) {
+                    craft_travel::set(&mut cell.sim_mut().world, id, Some(back));
+                }
+                self.told(
+                    id,
+                    match descent.is_up {
+                        true => TravelStep::Descending(descent.site),
+                        false => TravelStep::Launched(descent.site),
+                    },
+                );
             }
             Some(Travel::Descent(_) | Travel::Moored(_)) | None => {}
         }
@@ -945,10 +978,14 @@ impl Universe {
         self.told(id, TravelStep::Charging(goal));
     }
 
-    /// Ends the charge of a ship.
+    /// Ends the charge of a ship. Its berth stays for the next order, without players. A crew
+    /// that orders and stops without an end would otherwise make a new cell each time and use up
+    /// the cells of all others. `forget_journeys` ends a berth that no order needs again.
     pub(crate) fn stop(&mut self, cell: CellId, id: SimId, goal: Goal) {
         self.put_travel(cell, id, None);
-        self.space.journeys.berths.remove(&id);
+        if let Some(berth) = self.space.journeys.berths.get_mut(&id) {
+            berth.seats.clear();
+        }
         self.told(id, TravelStep::Stopped(goal));
     }
 
@@ -995,8 +1032,9 @@ impl Universe {
     /// The cell into which the ships in `group` leave from `cell`. There is none when no more
     /// cells can be active.
     fn berth(&mut self, cell: CellId, lead: SimId, group: &[SimId]) -> Option<CellId> {
-        if let Some(known) = self.known_berth(lead) {
-            return Some(known);
+        let known = self.known_berth(lead);
+        if known.is_some() && self.has_passengers(lead) {
+            return known;
         }
         let frame = self.frames().get(&cell).copied()?;
         let mut ships = Vec::new();
@@ -1005,9 +1043,19 @@ impl Universe {
         }
         let (_, at) = *ships.iter().find(|(id, _)| *id == lead)?;
         let seats = self.crews(cell, &ships).into_iter().flatten().collect();
-        let new = self.new_cell_at(cell, at)?;
+        let new = match known {
+            Some(known) => known,
+            None => self.new_cell_at(cell, at)?,
+        };
         self.keep_berth(lead, new, seats);
         Some(new)
+    }
+
+    /// Whether the berth of the ship `id` waits for players. That of a ship that was stopped
+    /// does not.
+    pub(crate) fn has_passengers(&self, id: SimId) -> bool {
+        let berth = self.space.journeys.berths.get(&id);
+        berth.is_some_and(|berth| !berth.seats.is_empty())
     }
 
     /// Whether the ship `lead` can go from `cell` into `home`, the empty cell that waits for it and
