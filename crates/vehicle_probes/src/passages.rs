@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use collision::UNIT;
+use collision::{Solid, UNIT};
 use net::session::probes::conditions;
 use sim::interest::AddedInterest;
 use sim::module::Repute;
@@ -25,7 +25,7 @@ use universe_host::probes::rig::{Begun, Rig};
 use crate::boarding::stand_at;
 use crate::docks::{ABOARD, FLOOR_M, frame_of, level_at};
 use crate::openings::{axes, middle, seen};
-use crate::ports::{SITE, STATION, TEXT, area};
+use crate::ports::{SITE, STATION, TEXT, area, area_with};
 use crate::traffic::catalogs;
 use crate::travel::{GUEST, LevelFor, PILOT, Trip, level_for};
 use crate::travellers::Planet;
@@ -36,6 +36,15 @@ pub(crate) const LOUNGE: CellId = CellId(25);
 
 /// The inside of a second courier.
 const SECOND: CellId = CellId(3);
+
+/// The inside of a second courier with a higher number than the area. A fight at its port is
+/// therefore in the area (`PortalSpec::band_owner`).
+const LATER: CellId = CellId(30);
+
+/// The rear airlock of the area with a closed hatch, and how far the hatch is behind the opening,
+/// in metres. The four airlocks of the games have the same distance.
+const HATCH_AT: [f32; 2] = [40.0, 12.0];
+const HATCH_M: f32 = 0.95;
 
 /// The second port of the station leads into the same area.
 const REAR: &str = r#"
@@ -70,10 +79,19 @@ pub(crate) fn lounge(space: &Level) -> Level {
 
 /// The level of `cell` in which people can fight.
 fn armed(cell: CellId, space: &Level) -> Level {
-    let level = level_for(cell, space);
-    if cell == SPACE {
-        return level;
+    let level = match cell {
+        // It is the inside of a courier too.
+        LATER => level_for(ABOARD, space),
+        _ => level_for(cell, space),
+    };
+    match cell {
+        SPACE => level,
+        _ => with_fights(level),
     }
+}
+
+/// `level` with two sides that are at war.
+fn with_fights(level: Level) -> Level {
     // Only a level with the tables of a module knows who is an enemy.
     let own = level.module().map(|module| (**module).clone());
     let level = match own.map_or_else(crate::empty_module, Ok) {
@@ -86,37 +104,56 @@ fn armed(cell: CellId, space: &Level) -> Level {
     level.with_stage_plugins(combat_builtin::stage_plugins())
 }
 
+/// The same with a closed hatch behind the rear airlock of the area.
+fn armed_with_hatch(cell: CellId, space: &Level) -> Level {
+    if cell != LOUNGE {
+        return armed(cell, space);
+    }
+    let [x, y] = HATCH_AT;
+    let hatch = Solid::level(
+        [x - 2.0, y + HATCH_M, 0.0],
+        [x + 2.0, y + HATCH_M + 0.2, 3.0],
+    );
+    let airlocks = [
+        ("wp_airlock", [10.0, 5.0], 35.0),
+        ("wp_rear", HATCH_AT, -90.0),
+    ];
+    with_fights(area_with(space, ("hall", &[hatch]), &airlocks))
+}
+
 /// A character after a tick.
 #[derive(Clone, Copy)]
-struct Now {
-    cell: CellId,
+pub(crate) struct Now {
+    pub cell: CellId,
     /// Where the soles are, in metres.
-    at: Vec3,
+    pub at: Vec3,
     /// In metres per second.
-    speed: Vec3,
+    pub speed: Vec3,
     /// In which direction the character looks, in degrees.
-    looks: f32,
+    pub looks: f32,
 }
 
 /// What a crossing changed, as somebody sees it who looks through the opening.
 #[derive(Clone, Copy, Debug)]
-struct Through {
+pub(crate) struct Through {
     /// How far the character came out beside the place where it went in, in metres.
-    off_m: f32,
+    pub off_m: f32,
     /// How far it was from the middle of the opening to its side, before and after, in metres.
-    side_m: [f32; 2],
+    pub side_m: [f32; 2],
     /// How much its speed changed, in metres per second.
-    speed: f32,
+    pub speed: f32,
     /// By how many degrees the direction changed in which it looks.
-    turned: f32,
+    pub turned: f32,
 }
 
 impl Through {
     fn is_smooth(&self) -> bool {
-        self.off_m < OFF_M
-            && (self.side_m[0] - self.side_m[1]).abs() < OFF_M
-            && self.speed < 0.2
-            && self.turned.abs() < 0.1
+        self.off_m < OFF_M && (self.side_m[0] - self.side_m[1]).abs() < OFF_M && self.goes_on()
+    }
+
+    /// Whether the character walks and looks in the same direction as before.
+    pub fn goes_on(&self) -> bool {
+        self.speed < 0.2 && self.turned.abs() < 0.1
     }
 }
 
@@ -154,7 +191,7 @@ impl Trip {
     }
 
     /// The second player. `command` is what they do now.
-    fn guest_as(&mut self, command: Command) -> Result<Now, String> {
+    pub(crate) fn guest_as(&mut self, command: Command) -> Result<Now, String> {
         let universe = &mut self.drive.universe;
         let cell = (universe.seat_cell(GUEST)).ok_or("the second player is in no cell")?;
         let world = universe.cell_mut(cell).ok_or("no cell")?;
@@ -187,7 +224,7 @@ impl Trip {
 
     /// The second player holds the same keys and does not turn the mouse, until they are in
     /// another cell and for half a second after that. `between` runs after each tick.
-    fn goes_straight(
+    pub(crate) fn goes_straight(
         &mut self,
         looks: f32,
         between: &mut dyn FnMut(&mut Self) -> Result<(), String>,
@@ -480,17 +517,21 @@ fn fight() -> Result<String, String> {
     )
 }
 
-/// A second courier at the other port of the station. The answer is its number.
-fn docks_second(trip: &mut Trip, station: SimId) -> Result<SimId, String> {
+/// A second courier at the other port of the station. The answer is its number. `inside` is the
+/// cell of its inside.
+fn docks_second(trip: &mut Trip, station: SimId, inside: CellId) -> Result<SimId, String> {
     let beside = trip.drive.universe.craft(trip.ship);
     let beside = beside.and_then(|craft| craft.body).ok_or("no ship")?;
     let mut at = beside.body.pos.metres_f32();
     at[1] -= 60.0;
     let still = (0.0, [0.0; 3]);
     let second = crate::guns::put_as(&mut trip.drive, COURIER, at, still, |_| {})?;
-    let level = level_at(ABOARD, &trip.drive.level, trip.drive.level.vehicles());
-    let frame = frame_of(SECOND, second);
-    (trip.drive.universe).activate_cell(SECOND, frame, level, WorldConfig::one_seat())?;
+    let level = match inside {
+        LATER => armed(LATER, &trip.drive.level),
+        _ => level_at(ABOARD, &trip.drive.level, trip.drive.level.vehicles()),
+    };
+    let frame = frame_of(inside, second);
+    (trip.drive.universe).activate_cell(inside, frame, level, WorldConfig::one_seat())?;
     // The first player goes over to the second ship and docks it.
     let mut input = TickInput::default();
     let leave = Command {
@@ -500,7 +541,7 @@ fn docks_second(trip: &mut Trip, station: SimId) -> Result<SimId, String> {
     input.insert(PILOT, leave);
     trip.tick(&input)?;
     trip.fly(Command::default(), 0.2)?;
-    stand_at(&mut trip.drive, PILOT, (SECOND, [6.0, 0.6, FLOOR_M]))?;
+    stand_at(&mut trip.drive, PILOT, (inside, [6.0, 0.6, FLOOR_M]))?;
     let mut input = TickInput::default();
     let (vehicle, seat) = (second, 0);
     input.act(PILOT, sim::action::Action::EnterSeat { vehicle, seat });
@@ -522,7 +563,7 @@ fn docks_second(trip: &mut Trip, station: SimId) -> Result<SimId, String> {
 fn two_ships() -> Result<String, String> {
     let text = [TEXT, REAR].concat();
     let (mut trip, station) = Trip::at_lounge(&text)?;
-    docks_second(&mut trip, station)?;
+    docks_second(&mut trip, station, SECOND)?;
     let openings = seen(&trip.drive.universe, LOUNGE);
     let behind: Vec<CellId> = openings.iter().map(|one| one.cell).collect();
     let apart = match openings[..] {
@@ -552,6 +593,95 @@ fn two_ships() -> Result<String, String> {
             "the two openings of the area are {apart:.1} m apart. The second player came into the cells {} and {}. The four ways: {all:.3?}",
             arrived.0, home.0
         ),
+    )
+}
+
+/// A fight at an airlock with a closed hatch. The cell of the area has the lower number, so the
+/// fight is in the area. The hatch is close behind the opening, and nobody may be put into it. The
+/// second player walks out of the ship to an enemy, hits it, and walks back into the ship while
+/// the enemy is still near.
+fn fight_before_a_hatch() -> Result<String, String> {
+    let text = [TEXT, REAR].concat();
+    let (mut trip, station) = Trip::at_lounge_with(&text, armed_with_hatch)?;
+    docks_second(&mut trip, station, LATER)?;
+    let out = trip.puts_before_opening((LATER, LOUNGE), [2.5, 0.0])?;
+    let opening = seen(&trip.drive.universe, LOUNGE);
+    let opening = opening.into_iter().find(|one| one.cell == LATER);
+    let opening = opening.ok_or("there is no opening")?;
+    let [x, y, _] = opening.at.apply_metres([-0.9, 0.0, 0.0]);
+    let origin = [x / UNIT, y / UNIT, -sim::motion::SOLE_Z];
+    let universe = &mut trip.drive.universe;
+    let enemy =
+        universe.spawn_npc_in_cell(LOUNGE, "ENEMY", "n_enemy", origin, 400, factions::HOSTILE_1);
+    let enemy = enemy.ok_or("no number is left")?;
+    let before = hit_points(universe, enemy);
+    // How far each way through the opening put the player from where they had to come out, and how
+    // far behind the opening they were in the area.
+    let mut ways: Vec<(CellId, Through)> = Vec::new();
+    let mut deepest = f32::NEG_INFINITY;
+    let mut hurt_at = None;
+    let mut home_at = None;
+    for tick in 0..12 * TICKS_A_SECOND {
+        let own = trip.guest_as(Command::default())?;
+        if own.cell == LOUNGE {
+            deepest = deepest.max(dot(sub(own.at, middle(&opening)), axes(&opening)[0]));
+        }
+        let is_hurt = hit_points(&mut trip.drive.universe, enemy) < before;
+        if is_hurt && hurt_at.is_none() {
+            hurt_at = Some(tick);
+        }
+        // They go on fighting for a second, and then they turn round and walk away.
+        let flees = hurt_at.is_some_and(|at| tick > at + TICKS_A_SECOND);
+        if flees && own.cell == LATER && home_at.is_none() {
+            home_at = Some(tick);
+        }
+        if home_at.is_some_and(|at| tick > at + TICKS_A_SECOND / 2) {
+            break;
+        }
+        let heading_out = if own.cell == LATER { out } else { -90.0 };
+        let looks = if flees {
+            heading_out + 180.0
+        } else {
+            heading_out
+        };
+        let mut angles = view_angles(0.0, looks);
+        let offset = (own.looks / 360.0 * 65_536.0).round() as i32 as i16;
+        angles[1] = angles[1].wrapping_sub(offset);
+        let strikes = own.cell == LOUNGE && !flees && tick % (TICKS_A_SECOND / 2) < 4;
+        let command = Command {
+            angles,
+            // They stop in front of the enemy, because the way past it leads beside the door.
+            forward: if flees || own.cell == LATER { 127 } else { 0 },
+            buttons: if strikes { buttons::ATTACK } else { 0 },
+            ..Command::default()
+        };
+        let mut input = TickInput::default();
+        input.insert(PILOT, Command::default());
+        input.insert(GUEST, command);
+        let start = trip.guest_as(command)?;
+        trip.tick(&input)?;
+        let now = trip.guest_as(command)?;
+        if now.cell != start.cell {
+            ways.push((now.cell, trip.compares(start, now)?));
+        }
+    }
+    let after = hit_points(&mut trip.drive.universe, enemy);
+    let is_smooth = ways.iter().all(|(_, way)| way.off_m < OFF_M);
+    let cells: Vec<CellId> = ways.iter().map(|(cell, _)| *cell).collect();
+    // A character is 0.76 m wide, so its middle stays so far in front of the hatch.
+    let room_m = HATCH_M - 0.38;
+    let said = format!(
+        "the player went into the cells {cells:?} and came out at most {:.4} m beside the way. In the area they were at most {deepest:.2} m behind the opening, and the hatch leaves {room_m:.2} m. The enemy had {before:?} hit points and has {after:?}. The player was in the ship again {:?} ticks after the first hit",
+        ways.iter().map(|(_, way)| way.off_m).fold(0.0, f32::max),
+        home_at.zip(hurt_at).map(|(home, hurt)| home - hurt),
+    );
+    check(
+        is_smooth
+            && cells == [LOUNGE, LATER]
+            && deepest < room_m + OFF_M
+            && after < before
+            && home_at.is_some(),
+        said,
     )
 }
 
@@ -659,6 +789,10 @@ pub fn probes() -> Checks {
         ),
         ("shots through the port of a station", shots()),
         ("a fight through the port of a station", fight()),
+        (
+            "a fight in front of the closed hatch of an airlock",
+            fight_before_a_hatch(),
+        ),
         (
             "two ships at two ports that lead into one area",
             two_ships(),

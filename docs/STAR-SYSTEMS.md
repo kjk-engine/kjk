@@ -456,7 +456,9 @@ People walk through this doorway in both directions as through the one between t
 character comes out as far to the side as it went in. It keeps its speed, and it walks and looks
 in the same direction through the doorway. Blaster bolts fly through, and people fight each other
 through the doorway. When something low is in the way behind it, a character comes out up to 30 cm
-higher. A character who has no room there stays on its own side.
+higher. A character who has no room there stays on its own side. A fight near the doorway does not
+put anybody into the wall or the closed hatch behind it. A character who walks away from an enemy
+gets through the doorway too.
 
 The area needs 90 cm of free space behind the opening. Whoever is in this space is in the ship in the
 next step of the simulation. The fastest bolt flies 71 cm in one step, so it does not hit what is

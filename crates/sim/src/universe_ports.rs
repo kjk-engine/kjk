@@ -288,13 +288,20 @@ pub fn way_with_room(there: &mut SimWorld, way: RigidXform, at: Vec3) -> Option<
 }
 
 fn way_to_room(there: &mut World, way: RigidXform, at: Vec3) -> Option<RigidXform> {
-    let [x, y, z] = way.apply_metres(at);
-    let mut fits = |lift: &i64| {
-        let higher = *lift as f32 / 1000.0;
-        craft_seats::fits(there, [x, y, z + higher])
-    };
-    let lift = LIFTS_MM.into_iter().find(|lift| fits(lift))?;
+    let lift = lift_to_room(way.apply_metres(at), |at| craft_seats::fits(there, at))?;
     way.then(RigidXform::by_mm([0, 0, lift]))
+}
+
+/// Whether a character has room at `at` or a little higher, in metres, in an area with the level
+/// `level` whose doors stand as `states` says.
+pub(crate) fn has_room(level: &Level, states: Option<&[u8]>, at: Vec3) -> bool {
+    lift_to_room(at, |at| craft_seats::is_free(level, states, at)).is_some()
+}
+
+/// How much higher than `at` a character comes out, in millimetres, when `fits` says where there is
+/// room for it.
+fn lift_to_room([x, y, z]: Vec3, mut fits: impl FnMut(Vec3) -> bool) -> Option<i64> {
+    (LIFTS_MM.into_iter()).find(|lift| fits([x, y, z + *lift as f32 / 1000.0]))
 }
 
 impl Universe {
@@ -517,6 +524,23 @@ impl Universe {
     /// Whether the portal with the number `id` leads into an area at another place.
     pub(crate) fn leads_through_gate(&self, id: u32) -> bool {
         (self.portals().iter()).any(|portal| portal.spec.id == id && is_gate(portal))
+    }
+
+    /// The ways of the characters `who` through an opening along `way`, from the first cell into
+    /// the second one. Whoever has no room there is not in the answer.
+    pub(crate) fn ways_with_room(
+        &mut self,
+        (from, to): (CellId, CellId),
+        way: RigidXform,
+        who: &[SimId],
+    ) -> BTreeMap<SimId, RigidXform> {
+        let mut own = |who: SimId| {
+            let at = self.cell_mut(from)?.entity(who)?.position;
+            way_to_room(self.cell_mut(to)?.peek(), way, at)
+        };
+        (who.iter())
+            .filter_map(|&who| Some((who, own(who)?)))
+            .collect()
     }
 
     /// Lets somebody or a shot go through a port into the area behind it or back, together with
