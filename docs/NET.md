@@ -58,9 +58,19 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   late command is repeated until one comes in time. So a press counts once, also
   when the key stays down over several late commands. Packets can change their
   order, so the host compares a late command with the commands before and after
-  its tick, and not with the newest one. A press does not count when its command
-  comes more than 250 ms late (`PRESS_US`). Two presses of the same key in one
+  its tick, and not with the newest one. Two presses of the same key in one
   late packet count as one.
+- A press does not count when the player made it more than 250 ms ago (`PRESS_US`)
+  and its command comes that late too. So a connection that was held up does not
+  carry out old presses. The host finds the age of a packet from the newest packet
+  of its own that the player had then (`Link::age_us`). The clock of the player's
+  game does not matter for this. On a slow PC it can be seconds behind the host, and
+  what the player presses there still counts. While commands come late, the last one
+  is repeated for up to 32 ticks and not 16, because a slow PC sends them only once
+  in a long frame.
+- When the clock of the player's game stands still, a frame makes no command. A key
+  that was down only in such frames is pressed in the next command. It is forgotten
+  after 250 ms when the host says nothing meanwhile.
 - Client lead: slack + loss margin; remote view D = interval + p95 jitter
   + 4 ms behind arriving snapshots. The host measures each command's slack
   when its tick is stepped (a late one's too, negative); the loss margin
