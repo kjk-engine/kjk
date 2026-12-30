@@ -114,6 +114,10 @@ highest number of `[mod].schema_version` and of its tables.
 **A save without the mod.** The rows of a mod that is not in the profile stay in the save. They
 are there again when the mod comes back. `kjk save inspect` lists the tables of a save.
 
+**A server with several universes.** The tables and the values of a mod stay in their universe
+when a character flies to another one ([`SERVER.md`](../SERVER.md)). Store what has to go with the
+character in a component with `lifetime = "game"` ([`MODS.md`](../MODS.md)).
+
 ## Owners
 
 A mod names an owner in one of these ways.

@@ -415,7 +415,11 @@ impl Universe {
             ..Arriving::default()
         };
         let mut went = Vec::new();
-        for from in self.active_cell_ids() {
+        // Those who are in `to` already come first. After the others have come, they would be
+        // found there once more.
+        let mut cells = self.active_cell_ids();
+        cells.sort_by_key(|cell| *cell != to);
+        for from in cells {
             let Some(cell) = self.cell_mut(from) else {
                 continue;
             };
