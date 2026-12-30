@@ -13,11 +13,11 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use kjk_game::hud_api::{
-    Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
-    OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SCREEN_KEY,
-    SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party,
-    is_at_workshop, is_enemy_craft, is_jammed, known, leader_busy, lock_of, nearby, photo_mode_off,
-    place_name, text_of,
+    Actions, ActiveModeCapabilities, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS,
+    KeyAction, OBJECT_KEY, Outgoing, OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot,
+    Prompts, Repair, SCREEN_KEY, SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS,
+    hostile_to_party, is_at_workshop, is_enemy_craft, is_jammed, known, leader_busy, lock_of,
+    nearby, photo_mode_off, place_name, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
@@ -28,6 +28,7 @@ use sim::craft::{
     AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order, RigidState,
     vehicle_buttons,
 };
+use sim::hooks::ModeCaps;
 use sim::travel::{Goal, Travel};
 use sim::{Instances, InternId, Level, SimId, Snapshot};
 use ui::bus::VehicleValues;
@@ -411,23 +412,27 @@ fn damage_of<'a>(
 
 /// Says that a vehicle can be entered, and enters it when the use key is
 /// pressed. When the crosshair is on something that can be used or talked to, that
-/// goes first. A damaged part that the character is close enough to for a repair goes
-/// before the seats. In the room inside of a ship these are the seats and the parts of that
-/// ship, and the seats of a pod at one of its dock ports. In an area they are also the seats of a
-/// pod at a port of a station that leads into this area.
+/// goes first. KOTOR's controls have no crosshair. They select somebody far away by
+/// themselves, so the vehicle goes first there. A damaged part that the character is close
+/// enough to for a repair goes before the seats. In the room inside of a ship these are the
+/// seats and the parts of that ship, and the seats of a pod at one of its dock ports. In an
+/// area they are also the seats of a pod at a port of a station that leads into this area.
 #[allow(clippy::too_many_arguments)]
 pub fn enter(
     (presented, seat, swap): (Res<PresentedSnapshot>, Option<Res<OwnSeat>>, Res<SceneSwap>),
     (joined, book): (Option<Res<OwnView>>, Option<Res<ActiveRules>>),
-    (targeted, prompts, actions): (Option<Res<Targeted>>, Prompts, Option<Res<Actions>>),
+    (targeted, modes): (Option<Res<Targeted>>, Option<Res<ActiveModeCapabilities>>),
+    (prompts, actions): (Prompts, Option<Res<Actions>>),
     (taken, photo, mut used): (Busy, Option<Res<PhotoMode>>, Option<ResMut<VehicleUse>>),
     mut outgoing: Option<ResMut<Outgoing>>,
     mut line: Line<EnterLine>,
 ) {
     let snapshot = presented.0.current();
+    let has_crosshair = modes.is_none_or(|modes| !modes.has(ModeCaps::KOTOR_CONTROLS));
     let busy = leader_busy(taken)
         || !photo_mode_off(photo)
         || targeted
+            .filter(|_| has_crosshair)
             .is_some_and(|targeted| targeted.object.is_some() && !targeted.choices.is_empty());
     let resolver = swap.resolver.as_deref();
     let ports = (joined.as_deref()).map_or_else(Vec::new, |own| at_ports(own, &swap.level));

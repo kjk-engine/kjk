@@ -4,8 +4,11 @@
 use std::sync::Arc;
 
 use bevy::ecs::system::RunSystemOnce;
+use kjk_game::hud_api::CombatModeIds;
 use kjk_game::ship_inside::{view_from_room, view_in_area};
+use sim::hooks::SimModeSpec;
 use sim::probe::{Checks, check};
+use sim::target::Choice;
 use sim::{Command, CraftAtPort, Presented, RuleBook, Seat, notice::Notice};
 use vehicle_probes::Drive;
 use vehicle_probes::docks::{GAP_M, Voyage};
@@ -27,8 +30,12 @@ fn scene(level: Level) -> SceneSwap {
 }
 
 /// The line at the bike that stands beside the player, and whether the simulation lets the player
-/// get on it, when characters reach vehicles that are `reach` metres away.
-fn at_the_bike(reach: f32) -> Result<(Option<String>, bool), String> {
+/// get on it, when characters reach vehicles that are `reach` metres away. `sees` puts what the
+/// player sees apart from the bike into the game.
+fn at_the_bike(
+    reach: f32,
+    sees: impl FnOnce(&mut World),
+) -> Result<(Option<String>, bool), String> {
     let mut drive = Drive::bike()?;
     let book = drive.change_rules(|book| book.vehicles.seats.reach_m = reach)?;
     drive.step(Command::default(), None);
@@ -40,6 +47,7 @@ fn at_the_bike(reach: f32) -> Result<(Option<String>, bool), String> {
     world.insert_resource(ActiveRules(book));
     world.insert_resource(scene(drive.level().clone()));
     world.spawn(Screen);
+    sees(&mut world);
     let done = world.run_system_once(enter);
     done.map_err(|error| error.to_string())?;
     let mut lines = world.query_filtered::<&Text, With<EnterLine>>();
@@ -56,12 +64,42 @@ fn at_the_bike(reach: f32) -> Result<(Option<String>, bool), String> {
 
 /// The line is there when the character can get on the bike, and only then.
 fn seat_in_reach() -> Result<String, String> {
-    let (near, gets_on) = at_the_bike(3.0)?;
-    let (far, still_gets_on) = at_the_bike(0.5)?;
+    let (near, gets_on) = at_the_bike(3.0, |_| ())?;
+    let (far, still_gets_on) = at_the_bike(0.5, |_| ())?;
     check(
         near.is_some() && gets_on && far.is_none() && !still_gets_on,
         format!(
             "with a reach of 3 m the line is {near:?}. With a reach of 0.5 m it is {far:?}, and the simulation refuses the bike"
+        ),
+    )
+}
+
+/// Somebody whom the player could talk to is the target. Under the crosshair, the use key talks
+/// to them. KOTOR's controls select somebody far away without the player, so the line about the
+/// bike has to be there all the same.
+fn seat_beside_a_target() -> Result<String, String> {
+    let line = |caps: ModeCaps| {
+        let (line, _) = at_the_bike(3.0, |world| {
+            let mode = SimModeSpec {
+                mod_index: 0,
+                caps,
+                ground_nav: false,
+                switchable: false,
+            };
+            let modes = ActiveModeCapabilities::of(&[mode], &[], &CombatModeIds::default());
+            world.insert_resource(modes);
+            let mut targeted = Targeted::default();
+            targeted.object = Some(0);
+            targeted.choices = vec![Choice::Talk];
+            world.insert_resource(targeted);
+        })?;
+        Ok::<_, String>(line)
+    };
+    let (crosshair, kotor) = (line(ModeCaps::default())?, line(ModeCaps::KOTOR_CONTROLS)?);
+    check(
+        crosshair.is_none() && kotor.is_some(),
+        format!(
+            "with somebody under the crosshair the line is {crosshair:?}. With somebody selected by KOTOR's controls it is {kotor:?}"
         ),
     )
 }
@@ -240,6 +278,7 @@ fn over_the_speed() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("the key for a seat follows the rule", seat_in_reach()),
+        ("the key for a seat beside a target", seat_beside_a_target()),
         ("the key for docking follows the rule", port_in_reach()),
         ("a boarder gets back into the pod", pod_at_the_port()),
         ("the key for a pod at an area", pod_at_an_area()),

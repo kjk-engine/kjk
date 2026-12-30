@@ -62,7 +62,7 @@ itself on foot, frees the mouse pointer and has a camera of its own. While the c
 sits in a vehicle, all of these belong to the vehicle, and the screen of the classic mode is
 hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
 mode picks the next target with E. When the screen offers to enter a vehicle or to repair
-one, E does that instead.
+one, E does that instead. This is also so while the mode has somebody else selected.
 
 The classic mode can pause the game by itself, for example when an enemy comes into sight. The
 space bar ends this pause in a vehicle too. It does not start a pause there, because it is the
