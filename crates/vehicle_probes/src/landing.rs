@@ -21,7 +21,7 @@ use sim_core::events::topics;
 use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest};
 use sim_core::systems::{Cadence, Called, Cursor, System, SystemHook, Work};
 use sim_core::universe::CellFrame;
-use sim_core::{CellId, InternId, SimId};
+use sim_core::{CellId, InternId};
 use sim_world::travel::{Refusal, Travel};
 use vehicle_api::apart;
 

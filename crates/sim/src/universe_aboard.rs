@@ -13,12 +13,12 @@
 //! scripts there know the character. So somebody inside of the ship stays there until the cells
 //! have stepped, and sits down at the end of the tick.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sim_core::math::Vec3;
 use sim_core::universe::CrossingEntry;
 use sim_core::{CellId, InternId, SimId};
-use sim_world::craft::{CellPhysics, RigidState};
+use sim_world::craft::{Attached, CellPhysics, RigidState};
 
 use crate::action::Action;
 use crate::input::{Seat, TickInput, buttons};
@@ -26,7 +26,7 @@ use crate::notice::{Notice, Notices};
 use crate::script::vehicles::SeatAsk;
 use crate::universe::Universe;
 use crate::world::craft_repairs::{self, Work};
-use crate::world::craft_seats::Person;
+use crate::world::craft_seats::{Person, Rising};
 use crate::world::{craft_pods, craft_seats};
 
 /// The number that a crossing over a seat has in the place of a portal's.
@@ -42,12 +42,24 @@ pub(crate) struct WayToSeat {
     pub place: Vec3,
 }
 
+/// What the first step of a tick did with the seats of ships that have an inside, and with those
+/// of crafts at a port.
+#[derive(Debug, Default)]
+pub(crate) struct SeatsTaken {
+    pub went: Vec<CrossingEntry>,
+    /// The wishes for a seat that have their answer: who wants which seat of which craft. The
+    /// cells do not get these `Action::EnterSeat`.
+    pub answered: BTreeSet<(Seat, SimId, u8)>,
+    /// Everybody who sits in a ship with an inside that is in open space, with the seat.
+    pub seated: Vec<(SimId, Attached)>,
+}
+
 impl Universe {
     /// Step 1 of a tick: whoever wants to sit down in a ship with an inside goes
-    /// to the seat, and whoever wants to stand up goes inside. The ship's own
-    /// cell lets the character sit down in the same tick. Whoever stands at an escape
+    /// to the seat and sits down at once, so that nobody else gets the seat in the same tick.
+    /// Whoever wants to stand up goes inside. Whoever stands at an escape
     /// pod and presses its key leaves in it.
-    pub(crate) fn seats_with_insides(&mut self, input: &TickInput) -> Vec<CrossingEntry> {
+    pub(crate) fn seats_with_insides(&mut self, input: &TickInput) -> SeatsTaken {
         // A pod at a port that leads into an area works without the inside of any ship.
         let insides = self.insides();
         let pressed: Vec<Seat> = (input.iter())
@@ -86,10 +98,8 @@ impl Universe {
                 }
             }
         }
-        let asked = asked.into_iter().map(|ask| (ask, false));
-        for ((seat, craft, nth), has_waited) in
-            asked.chain(waited.into_iter().map(|ask| (ask, true)))
-        {
+        let mut answered = BTreeSet::new();
+        for (seat, craft, nth) in asked.into_iter().chain(waited) {
             let Some(here) = self.seat_cell(seat) else {
                 continue;
             };
@@ -102,24 +112,99 @@ impl Universe {
                     None => continue,
                 },
             };
-            let gone = way.and_then(|way| Ok((way, self.go_or_ask(way, (craft, nth), seat)?)));
-            match gone {
-                Ok((way, entry)) => {
-                    // The cell of the craft lets somebody sit down who asks in this tick. Whoever
-                    // waited asked in an earlier one.
-                    if has_waited
-                        && entry.is_some()
-                        && let Some(cell) = self.cell_mut(way.cells.1)
-                    {
-                        let world = &mut cell.sim_mut().world;
-                        craft_seats::sit_between_steps(world, way.who, (craft, nth), false);
-                    }
-                    went.extend(entry);
-                }
+            answered.insert((seat, craft, nth));
+            match way.and_then(|way| self.sit_or_ask(way, (craft, nth), seat)) {
+                Ok(entry) => went.extend(entry),
                 Err(notice) => self.tell(here, seat, notice),
             }
         }
+        let mut seated = Vec::new();
+        for (&craft, &inside) in &insides {
+            let home = self.entity_cell(craft).filter(|home| *home != inside);
+            if let Some(home) = home.filter(|home| self.is_open_space(*home))
+                && let Some(cell) = self.cell_mut(home)
+            {
+                seated.extend(craft_seats::riders(cell.peek(), craft));
+            }
+        }
+        SeatsTaken {
+            went,
+            answered,
+            seated,
+        }
+    }
+
+    /// Whether things float in the cell `cell`.
+    fn is_open_space(&self, cell: CellId) -> bool {
+        (self.frames().get(&cell)).is_some_and(|frame| CellPhysics::of(frame).is_open_space())
+    }
+
+    /// Step 4 of a tick: whoever had a seat of a ship in open space at the start of the tick
+    /// (`seated`) and has none now comes back into the ship. Otherwise the ship would fly away
+    /// without the character. The character stands beside its old seat, or lies where the seat
+    /// is. When the inside of the ship is not there, or the player's client does not have it yet,
+    /// the character gets a free seat.
+    pub(crate) fn bring_back(&mut self, seated: &[(SimId, Attached)]) -> Vec<CrossingEntry> {
+        let mut went = Vec::new();
+        if seated.is_empty() {
+            return went;
+        }
+        let insides = self.insides();
+        for (who, on) in seated {
+            let (craft, home) = (on.parent, self.entity_cell(*who));
+            let Some((&inside, home)) = insides.get(&craft).zip(home) else {
+                continue;
+            };
+            if home == inside || self.entity_cell(craft) != Some(home) || !self.is_open_space(home)
+            {
+                continue;
+            }
+            let Some(cell) = self.cell_mut(home) else {
+                continue;
+            };
+            let person = craft_seats::person_of(cell.peek(), *who);
+            let Some(person) = person.filter(|person| person.on.is_none()) else {
+                continue;
+            };
+            let is_there = self.cell(inside).is_some() && !self.is_held_back(person.seat, inside);
+            if !is_there
+                && let Some(cell) = self.cell_mut(home)
+                && craft_seats::take_aboard(&mut cell.sim_mut().world, *who, craft)
+            {
+                continue;
+            }
+            let one = on.slot.seat().map(|nth| Rising {
+                id: *who,
+                seat: person.seat,
+                nth,
+                at: on.local,
+                falls: true,
+            });
+            let place = one.and_then(|one| self.place_inside((craft, home, inside), &one));
+            went.extend(place.and_then(|place| self.carry_over(*who, (home, inside), place)));
+        }
         went
+    }
+
+    /// Where `one`, who has or had a seat of `craft`, stands in the cell `inside` of it, as its
+    /// origin in units. Somebody who falls lies where the seat is when no exit is free.
+    fn place_inside(
+        &mut self,
+        (craft, home, inside): (SimId, CellId, CellId),
+        one: &Rising,
+    ) -> Option<Vec3> {
+        let cell = self.cell_mut(home)?;
+        let class = cell.craft_body(craft)?.class;
+        let catalog = std::sync::Arc::clone(cell.sim().level().vehicles());
+        let def = catalog.vehicle(class);
+        let room = (self.cell_mut(inside).zip(def))
+            .and_then(|(cell, def)| craft_seats::way_inside(cell.peek(), def, one));
+        let at_seat = || {
+            let ship = def.map_or_else(RigidState::default, |def| def.seen_inside());
+            let at = ship.point(one.at.pos.metres_f32());
+            at.map(|metres| metres as f32 / collision::UNIT)
+        };
+        room.or_else(|| one.falls.then(at_seat))
     }
 
     /// Tells the player `seat`, who is in the cell `cell`, why something does not work.
@@ -161,9 +246,7 @@ impl Universe {
     ) -> Result<CrossingEntry, Notice> {
         let home = self.entity_cell(craft).filter(|home| *home != inside);
         let home = home.ok_or(Notice::CannotUse)?;
-        let is_in_space =
-            (self.frames().get(&home)).is_some_and(|frame| CellPhysics::of(frame).is_open_space());
-        if !is_in_space || !person.is_free() || self.is_held_back(person.seat, home) {
+        if !self.is_open_space(home) || !person.is_free() || self.is_held_back(person.seat, home) {
             return Err(Notice::CannotUse);
         }
         let ship = self.ship_inside(home, craft);
@@ -192,29 +275,19 @@ impl Universe {
         let Some(home) = self.entity_cell(craft).filter(|home| *home != inside) else {
             return Vec::new();
         };
-        let body = self.cell_mut(home).and_then(|cell| cell.craft_body(craft));
-        let (Some(body), true) = (body, self.cell(inside).is_some()) else {
+        if self.cell(inside).is_none() {
             return Vec::new();
-        };
+        }
         let Some(cell) = self.cell_mut(home) else {
             return Vec::new();
         };
-        let catalog = std::sync::Arc::clone(cell.sim().level().vehicles());
         let rising = craft_seats::rising(cell.peek(), craft, (pressed, asked), false);
         let mut went = Vec::new();
         for one in rising {
             if self.is_held_back(one.seat, inside) {
                 continue;
             }
-            let room = (self.cell_mut(inside).zip(catalog.vehicle(body.class)))
-                .and_then(|(cell, def)| craft_seats::way_inside(cell.peek(), def, &one));
-            let at_seat = || {
-                let ship = catalog.vehicle(body.class).map(|def| def.seen_inside());
-                let ship = ship.unwrap_or_else(RigidState::default);
-                let at = ship.point(one.at.pos.metres_f32());
-                at.map(|metres| metres as f32 / collision::UNIT)
-            };
-            let Some(place) = room.or_else(|| one.falls.then(at_seat)) else {
+            let Some(place) = self.place_inside((craft, home, inside), &one) else {
                 continue;
             };
             if let Some(cell) = self.cell_mut(home) {
@@ -225,9 +298,9 @@ impl Universe {
         went
     }
 
-    /// Brings a character to the seat `nth` of `craft`, whose cell lets it sit down. When the seat
+    /// Sits a character down in the seat `nth` of `craft`. When the seat
     /// has a check, the character stays where it is, and its cell asks the script in this tick.
-    fn go_or_ask(
+    fn sit_or_ask(
         &mut self,
         way: WayToSeat,
         (craft, nth): (SimId, u8),
@@ -241,8 +314,22 @@ impl Universe {
             craft_seats::ask(&mut cell.sim_mut().world, ask);
             return Ok(None);
         }
+        self.sit_across(way, (craft, nth)).map(Some)
+    }
+
+    /// Brings a character into the cell of `craft` and sits it down in the seat `nth`, which is
+    /// free. Both happen at once, because a character without a seat is lost in space.
+    fn sit_across(
+        &mut self,
+        way: WayToSeat,
+        (craft, nth): (SimId, u8),
+    ) -> Result<CrossingEntry, Notice> {
         let went = self.carry_over(way.who, way.cells, way.place);
-        went.map(Some).ok_or(Notice::CannotUse)
+        let went = went.ok_or(Notice::CannotUse)?;
+        if let Some(cell) = self.cell_mut(way.cells.1) {
+            craft_seats::sit_between_steps(&mut cell.sim_mut().world, way.who, (craft, nth), false);
+        }
+        Ok(went)
     }
 
     /// Step 4 of a tick: everybody in another cell than the seat whom the check of the seat lets
@@ -304,11 +391,7 @@ impl Universe {
             }
             way
         };
-        let went = self.carry_over(way.who, way.cells, way.place);
-        if let Some(cell) = self.cell_mut(way.cells.1) {
-            craft_seats::sit_between_steps(&mut cell.sim_mut().world, way.who, (craft, nth), false);
-        }
-        went.ok_or(Notice::CannotUse)
+        self.sit_across(way, (craft, nth))
     }
 
     /// The way of the player `seat`, who is inside of `craft`, to the seat `nth` of it.
@@ -379,13 +462,7 @@ impl Universe {
             return Ok(None);
         }
         let cells = (inside, home);
-        let went = self.go_or_ask(WayToSeat { who, cells, place }, (craft, nth), seat)?;
-        if went.is_some()
-            && let Some(cell) = self.cell_mut(home)
-        {
-            craft_seats::sit_between_steps(&mut cell.sim_mut().world, who, (craft, nth), false);
-        }
-        Ok(went)
+        self.sit_or_ask(WayToSeat { who, cells, place }, (craft, nth), seat)
     }
 
     /// The character `who` stands up from its seat in `craft`, which is in the cell `home`, and

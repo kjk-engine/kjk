@@ -342,7 +342,9 @@ impl HandlingModel for Atmosphere {
             (_, true) => throttle * top,
             (_, false) => throttle * n[key::REVERSE_SPEED],
         };
-        let thicker = fmax(own[0] / stats.top_speed, 1.0);
+        // The air slows down a ship that is faster than its top speed. That does not depend on what
+        // its parts and mods make of the top speed, so a ship without any glides on.
+        let thicker = fmax(own[0] / fmax(stats.top_speed, n[key::TOP_SPEED]), 1.0);
         let push = if aim > own[0] {
             if boost {
                 forward * n[key::BOOST_ACCEL]

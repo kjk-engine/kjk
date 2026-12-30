@@ -721,6 +721,7 @@ has such a seat for a distance of at most 80 m.
   there.
 - When the vehicle goes to another area or to another part of space, the character stays behind.
 - The seat has no `enter_ms`, no `leave_ms` and no `open`.
+- A vehicle with an `inside` cannot have such a seat. The game refuses its record and names the field.
 
 The droid that KOTOR 2 lets the player steer in some scenes has nothing to do with this. It works
 as in the game.
@@ -797,6 +798,9 @@ something to stand on. When no place is free, the character stays in the seat.
 - A companion that is still on its way into the vehicle leaves at once when the player leaves.
 - A script or a mod that takes a character out of a vehicle does so at once.
 - A character that walks through a dock port plays no animation of a seat.
+- A character that is knocked out or dead falls out of the vehicle, or into the room of a ship. In
+  open space, a character in a vehicle without a room stays in the seat. The vehicle gets no commands
+  from this seat until the character gets up.
 
 The speeder bike of kjk has all of these fields. Its driver needs 0.9 s to get on and 0.8 s to get
 off.
@@ -1434,8 +1438,14 @@ The mod writes the state of the port into the row of the ship. The engine reads 
 | First byte | Meaning |
 |---|---|
 | 0, or no row | The port is open. |
-| 1 | The ship can dock, but nobody walks through the doorway. |
-| 2 or more | The port takes no ship, and nobody walks through the doorway. |
+| 1 | The ship can dock, but nobody gets through the port. |
+| 2 or more | The port takes no ship, and nobody gets through it. |
+
+A shut port lets nobody through in either direction. This is also so for a craft without an inside,
+such as an escape pod or a boarding pod. A player in the seat of the pod who presses the use key stays
+in the seat. A player on the other side of the port cannot take a seat of the pod. Both read "This
+port is shut, so nobody can get through it." The key for the seat is still shown beside the port, so
+that the player finds out why the way is blocked.
 
 The other bytes belong to the mod. It can keep there whether the port is locked, hacked, breached or
 sealed. The component needs `sync = "all_peers"`, so that the games of the players know the state too.
@@ -1594,6 +1604,10 @@ A player in a seat leaves in the first pod that has a free way. A player who wal
 inside of the ship has to stand near `enter_at` of a pod. The part is gone after that. A crew
 cannot repair it, and only a station with a workshop puts a new pod in its place.
 
+Nobody can leave a ship in a pod while the ship is landing or taking off. The pod would stay behind
+in space at a place that nobody can reach. The player reads "Nobody can leave the ship while it is
+landing or taking off."
+
 ```toml
 [fields.hardpoints.pod_left]
 kinds = ["pod"]
@@ -1608,7 +1622,8 @@ pod_left = "kjk.vehicles:part/one_person_pod"
 A ship without hull points is out of action, and it stays in space as a wreck. With
 `breaks_up_ms` in its record it breaks up after that time and is gone. Characters in its seats
 leave in its pods before that, and those without a pod drift in space. A ship with an inside, one
-that holds another ship and one that is held by another ship stay. The ships of kjk do not have
+that holds another ship and one that is held by another ship stay. A ship that is landing or taking
+off does not break up before it has arrived. The ships of kjk do not have
 this field, so their wrecks stay. Only the escape pod has it. It breaks up ten seconds after nobody
 is in it any more, so that it does not block a dock port. This is also so at a port that leads into an
 area. A player who left the pod there has ten seconds to get back into it.

@@ -3932,7 +3932,8 @@ fn beside_traffic(
         let way = traffic.flight(who, own.gun.is_some(), book, sides, &sees);
         // Straight away from it, or past whatever is there.
         let away = way.and_then(|yaw| {
-            let turns = [0.0, 40.0, -40.0, 80.0, -80.0];
+            let aside = rules.flee_turn_deg;
+            let turns = [0.0, aside, -aside, 2.0 * aside, -2.0 * aside];
             turns.into_iter().find_map(|turn| runs(yaw + turn))
         });
         if away.is_some() {

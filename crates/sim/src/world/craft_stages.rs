@@ -268,7 +268,7 @@ pub(super) fn vehicle_controls(
         Res<super::craft_seats::Late>,
         Res<super::craft_seats::Insides>,
     ),
-    mut crafts: Query<Manned>,
+    (mut crafts, all): (Query<Manned>, Query<(), With<CraftBody>>),
     mut people: Query<(
         &Id,
         Option<&Avatar>,
@@ -331,6 +331,11 @@ pub(super) fn vehicle_controls(
             seated.view = [player.0.view[0], player.0.view[1]];
         }
         let command = command.filter(|_| !late.0.contains(&seat));
+        // Somebody who is knocked out in space stays in the seat and does nothing there.
+        let command = match fighting.0.alive() {
+            true => command,
+            false => command.as_ref().map(Command::idle),
+        };
         (seated.is_keyed, seated.command) = (true, command);
         asked.push(seated);
     }
@@ -341,7 +346,8 @@ pub(super) fn vehicle_controls(
     };
     let predicting = clock.reason == StepReason::Predict;
     let most = usize::try_from(rulebook.0.vehicles.detail.crafts).unwrap_or(usize::MAX);
-    let is_large = !predicting && crafts.iter().count() > most;
+    // A station counts too, although nobody can sit in it.
+    let is_large = !predicting && all.iter().count() > most;
     last.clear();
     for (id, entity, mut craft, mut seats, systems, pilot, helm, stats) in &mut crafts {
         let Some(vehicle) = level.0.vehicles().vehicle(craft.class) else {
