@@ -67,6 +67,7 @@ pub(super) mod pictures;
 
 use self::cells::{CellAudit, CellSet, MAX_TICK};
 pub use self::pictures::CellPicture;
+use super::PRESS_US;
 use super::cells_msg::CellPlace;
 use super::clock::{Clocks, Margins, tick_at, time_us};
 use super::msg::{
@@ -121,10 +122,6 @@ const LOGGED: usize = 64;
 /// The most actions a client holds while the host has not heard that it
 /// loaded (`Client::act`). Later ones are dropped.
 const HELD_ACTIONS: usize = 256;
-
-/// How long a key counts that was pressed in a frame that made no command. A
-/// game that was held for longer does not carry out what was pressed meanwhile.
-const UNMADE_US: u64 = 250_000;
 
 /// How long a client at least tries to join the server that it was sent to.
 const MOVE_US: u64 = 10_000_000;
@@ -3706,7 +3703,7 @@ fn predict(session: &mut Session, now: NetTime, input: Command) -> u64 {
     let remote = session.clocks.remote_at(now);
     // A frame can be shorter than a tick, and the clock can stand still for a
     // moment. A key that was down only in such a frame still counts.
-    let unmade = (session.unmade.take()).filter(|(since, _)| now.since(*since) <= UNMADE_US);
+    let unmade = (session.unmade.take()).filter(|(since, _)| now.since(*since) <= PRESS_US);
     let (since, input) = unmade.map_or((now, input), |(since, unmade)| {
         let input = Command {
             buttons: input.buttons | unmade.buttons,

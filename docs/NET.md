@@ -52,6 +52,13 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   100 ms RTT and 375 at 300; the sim rewinds at most 400, and holds blade hits
   on that seat for the defender's grace, at most 100). A missing one: the seat's last
   for 16 ticks, then its idle command (`Command::idle`, `COOP.md`).
+- A command that comes after the step of its tick began is late. The host can
+  still be stepping this tick on a thread beside the network. What the player
+  pressed in a late command is pressed in the next command of the seat, and the
+  late command is repeated until one comes in time. So a press counts once, also
+  when the key stays down over several late commands. A press does not count when
+  its command comes more than 250 ms late (`PRESS_US`). Two presses of the same
+  key in one late packet count as one.
 - Client lead: slack + loss margin; remote view D = interval + p95 jitter
   + 4 ms behind arriving snapshots. The host measures each command's slack
   when its tick is stepped (a late one's too, negative); the loss margin
@@ -665,10 +672,14 @@ needs (`Server::set_interest`).
     sends a new keyframe. A client that loads a level slowly names the newest
     snapshot that it has, and not the first one.
 - Idle cells: a cell in which nothing has changed for 64 ticks goes in one of 8
-  sends. This is counted for each cell. In the classic form it is counted for the
-  one cell that those players see, and it changes nothing for a player in the
-  cell form. When the gates of a player change, that player's next 4 sends go
-  without this wait, because the gates are in the same datagram.
+  sends. This is counted for each cell. The cell with the player's own character
+  goes at least every 8 ticks. A client makes commands only for 50 ticks past the
+  newest snapshot of that cell, or for 62 ticks when the player steers a vehicle.
+  On a slow connection there are 8 ticks between two sends. One of 8 sends would
+  be too rare then, and the client would stop making commands. In the classic form
+  it is counted for the one cell that those players see, and it changes nothing for
+  a player in the cell form. When the gates of a player change, that player's next
+  4 sends go without this wait, because the gates are in the same datagram.
 - Too large cells: a cell with more than 200 creatures that can fight is sent to
   nobody (`ServerEvent::CellRefused`). The creatures are counted once, when the cell
   begins to run.

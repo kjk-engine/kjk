@@ -2582,6 +2582,7 @@ pub fn transport_fix_probes() -> crate::probes::Probes {
     probe_sends_on_stagger_and_adapt(&mut probes);
     probe_idle_nonzero_angles(&mut probes);
     probe_short_presses(&mut probes);
+    probe_late_presses(&mut probes);
     probe_rebuild_beside_install_resumes(&mut probes);
     probe_hold_before_keyframe_resumes(&mut probes);
     probe_in_process_unpaced_on_hosted_server(&mut probes);
@@ -3255,6 +3256,121 @@ fn probe_short_presses(probes: &mut crate::probes::Probes) {
         empty > PRESSES / 2 && arrived == [PRESSES; 3],
         format!("{PRESSES} presses, {empty} of them in a frame without a tick; the host saw {arrived:?} (buttons, holds, extra)"),
     );
+}
+
+/// Commands that come after the step of their tick began.
+struct LateKeys {
+    name: &'static str,
+    expect: &'static str,
+    /// Ticks in a frame of the player's game. Each frame sends its commands.
+    ticks: u64,
+    /// The key goes down in the first frame of a press and stays down for so
+    /// many of them.
+    down: u64,
+    /// How many ticks the client's clock is behind the host in a frame of a
+    /// press.
+    behind: fn(u64) -> i64,
+    /// How often the host may press each button for one press of the key.
+    counts: u64,
+}
+
+const LATE_KEYS: [LateKeys; 4] = [
+    LateKeys {
+        name: "commands: a key in a command that comes while its tick is stepped",
+        expect: "every press counts once",
+        ticks: 1,
+        down: 1,
+        behind: |_| 0,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a key in late commands",
+        expect: "a press counts once, also when the key stays down over several late packets",
+        ticks: 3,
+        down: 5,
+        behind: |_| 6,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a key that is still down when the commands come in time again",
+        expect: "a press counts once",
+        ticks: 3,
+        down: 8,
+        behind: |frame| if (4..25).contains(&frame) { -8 } else { 6 },
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a key in commands that come 320 ms late",
+        expect: "no press counts",
+        ticks: 3,
+        down: 1,
+        behind: |_| 40,
+        counts: 0,
+    },
+];
+
+/// The host makes up for what was pressed in late commands (`SeatState`). A
+/// press of a key counts once, or never when it comes too late.
+fn probe_late_presses(probes: &mut crate::probes::Probes) {
+    const PRESSES: u64 = 10;
+    /// Frames from one press to the next.
+    const APART: u64 = 40;
+    let pressed = Command {
+        buttons: sim::buttons::USE,
+        holds: sim::holds::KICK,
+        extra: 1 << 40,
+        ..Command::default()
+    };
+    for case in LATE_KEYS {
+        let Some((mut server, mut hand, mut snap)) = loaded_host() else {
+            probes.check(case.name, case.expect, false, "no host".into());
+            continue;
+        };
+        let (mut made, mut sent) = (1, 0);
+        let (mut had, mut counted) = ([false; 3], [0; 3]);
+        // The first press comes after a while, and time passes after the last one.
+        for frame in 0..PRESSES * APART + APART / 2 {
+            let of_press = (frame + APART / 2) % APART;
+            let is_down = frame >= APART / 2 && of_press < case.down;
+            for nth in 0..case.ticks {
+                let tick = 2 + frame * case.ticks + nth;
+                let now = NetTime(tick * 8_000);
+                let input = server.commands_for(tick);
+                let target = tick.saturating_add_signed(-(case.behind)(of_press));
+                if nth == 0 && target > made {
+                    let mut commands = Commands::new(0, Some(0));
+                    // The client makes none for ticks that its clock jumped over.
+                    for tick in (made + 1).max(target.saturating_sub(7))..=target {
+                        let command = if is_down { pressed } else { Command::default() };
+                        sent += u64::from(commands.push(tick, command, 0));
+                    }
+                    made = target;
+                    let mut payload = Vec::new();
+                    commands.encode(&mut payload);
+                    hand.send_frame(&mut server, now, frame::COMMANDS, &payload);
+                }
+                let command = input.get(Seat(0)).copied().unwrap_or_else(Command::default);
+                let is = [
+                    command.buttons & pressed.buttons != 0,
+                    command.holds & pressed.holds != 0,
+                    command.extra & pressed.extra != 0,
+                ];
+                for (button, count) in counted.iter_mut().enumerate() {
+                    *count += u64::from(is[button] && !had[button]);
+                }
+                had = is;
+                (snap.tick, snap.time_ms) = (tick, tick * 8);
+                server.stepped_shared(now.plus(2_000), &input, Arc::new(snap.clone()));
+            }
+        }
+        let late = (server.stats().connections.first()).map_or(0, |seat| seat.stats.late);
+        probes.check(
+            case.name,
+            case.expect,
+            counted == [PRESSES * case.counts; 3] && late > 0,
+            format!("{PRESSES} presses in {sent} commands, {late} of them late; the host pressed {counted:?} times (buttons, holds, extra)"),
+        );
+    }
 }
 
 /// Regression probe for the v0.23.0 co-op module transition deadlock:

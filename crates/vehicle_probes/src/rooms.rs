@@ -54,7 +54,7 @@ const TO_THE_REAR: [[f32; 2]; 2] = [[0.0, 1.6], [-3.6, 1.6]];
 const TO_THE_SEATS: [[f32; 2]; 2] = [[0.0, 1.6], [5.4, -0.6]];
 
 /// A game that only knows the cell in open space. The universe makes all others.
-struct OnlySpace;
+pub(crate) struct OnlySpace;
 
 impl Cells for OnlySpace {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
@@ -78,7 +78,7 @@ impl Cells for OnlySpace {
     fn failed(&mut self, _: CellId, _: &str) {}
 }
 
-fn empty_space() -> Result<Level, String> {
+pub(crate) fn empty_space() -> Result<Level, String> {
     let catalog = Arc::new(vehicles()?);
     Ok(level_of("void", BoxWorld::new(), &catalog))
 }

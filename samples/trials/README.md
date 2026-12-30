@@ -70,19 +70,24 @@ The racer drives on the plains beside the old Jedi Enclave. The character first 
 rock, so that there is room for the racer.
 
 The combat mode of KOTOR pauses the game when an enemy comes into sight, and kinraths live on these
-plains. After this pause the game does not pause again while the party sees an enemy, and for 10
-seconds after that. The trial therefore calls a kinrath as soon as the character sits in the racer,
-waits for the pause and ends it with the key Z. In a vehicle this is the key for the pause, because
-the space bar belongs to the vehicle. The character cannot be hurt in this trial.
+plains. After this pause the game does not pause by itself again while the party sees an enemy, and
+for 10 seconds after that. The trial therefore calls a kinrath as soon as the character sits in the
+racer, and waits for the pause. The character cannot be hurt in this trial.
+
+The trial ends this pause with the key Z. In a vehicle this is the key for the pause, because the space
+bar belongs to the vehicle. With the same key the trial pauses the game for each of the pictures 3 to
+5, and it changes the pressed keys before it ends the pause. Between two pauses the trial waits until
+the racer has a certain speed, or until it turns fast enough. The way of the racer is therefore almost
+the same on a slow computer and on a fast one.
 
 | Picture | What it has to show |
 |---|---|
 | `1-beside-the-racer` | The racer beside the character. It has no model, so it is three boxes: two long engines in front and a cockpit behind them. It floats 1.4 m over the ground. |
 | `2-in-the-racer` | The camera is low behind the racer. The character sits in the open cockpit, and only the upper body is above it. |
-| `3-speeds-up` | The racer is some metres further ahead. |
-| `4-turns-left` | The racer leans to the left and points to the left of where it moves. In the dump its speed is more than 5 m/s. |
-| `5-boosts` | In the dump the speed is higher than in the dump before, unless a wall or a rock stopped the racer. |
-| `6-has-braked` | The racer stands still or almost still. In the dump its speed is under 5 m/s. |
+| `3-speeds-up` | The word "Paused" is at the top of the screen. The racer is a few metres further ahead. In the dump its speed is more than 4 m/s. |
+| `4-turns-left` | The game is paused. The racer leans to the left and points to the left of where it moves. In the dump its speed is more than 5 m/s. |
+| `5-boosts` | The game is paused. In the dump the speed is more than 35 m/s, and higher than in the dump before. |
+| `6-has-braked` | The game is not paused. The racer stands still or almost still. In the dump its speed is under 5 m/s. |
 
 ## Stealth Field (`cloak`)
 
