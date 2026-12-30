@@ -286,7 +286,7 @@ impl UniverseRecording {
         filter: &LogFilter,
         each: &mut dyn FnMut(LogEntry),
     ) -> Result<Universe, String> {
-        let mut universe = begin_again(&self.initial_head, &mut level_for_cell)?;
+        let mut universe = begin_again(&self.initial_head, &self.rules, &mut level_for_cell)?;
         universe.keep_mod_events(true);
         for tick in &self.ticks {
             tick.repeat(&mut universe, &mut level_for_cell)?;

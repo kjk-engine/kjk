@@ -637,7 +637,7 @@ listen = "127.0.0.1:7401"
     );
     assert_eq!(settings.universes[0].address, settings.universes[0].listen);
     let world = Ports::new(&settings).expect("the world of the right settings");
-    let port = world.level_of(0, FIRST, "").expect("the first port");
+    let port = world.level_of(0, FIRST, None, "").expect("the first port");
     let port = SimWorld::new(WorldConfig::one_seat(), port).expect("a world in the port");
     let defeat = port.hooks().session.defeat;
     assert_eq!(defeat, DefeatRule::SafePlace, "no player can load a save");

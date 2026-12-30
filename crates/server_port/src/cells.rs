@@ -1,6 +1,10 @@
 //! Which areas of a world with ports run. The first area, where the players begin, always runs.
 //! The other ports only run while somebody is there or flies down to them. The same is true for
 //! the areas of a game, when the world has some ([`Area`]).
+//!
+//! The areas in generated star systems get their cells when the first ship flies down to them
+//! ([`Made`]). A save and a recording have only the number and the place of such a cell, so its
+//! place in the universe says which area it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -10,8 +14,9 @@ use net::session::InstallRequest;
 use net::session::cells_msg::CellPlace;
 use net::session::server::CellAbout;
 use sim::combat::Sheet;
-use sim::{CellFrame, CellId, FIRST_OWN_CELL, Level, NewCharacter, Seat, WorldConfig};
+use sim::{CellFrame, CellId, FIRST_OWN_CELL, Level, NewCharacter, Seat, Universe, WorldConfig};
 use sim_core::InternId;
+use sim_core::campaign::{copy_of_area, files_of_area};
 use space_api::UniverseCatalog;
 use universe_host::host::{CellChange, Cells, NewCell, Used};
 
@@ -33,9 +38,93 @@ pub const FIRST_AREA: u32 = 10_000;
 /// on the other side.
 const AREAS_APART_MM: i64 = -100_000_000;
 
+/// The areas in generated star systems have the numbers from this one on. Each kind of area has so
+/// many numbers for itself, and the ports are the first kind.
+const FIRST_MADE: u32 = 1 << 20;
+
+/// They are in a lattice around the middle of the universe, whose points are so far apart, in
+/// millimetres. The whole lattice is nearer to the middle than the journeys between the stars.
+const MADE_APART_MM: i64 = 9_000_000;
+/// The number of a record in three parts, one for each axis: so many bits each.
+const MADE_BITS: [u32; 3] = [22, 21, 21];
+
 /// Whether `cell` is an area of a game, and neither a port nor a cell that the universe made.
 pub fn is_area(cell: CellId) -> bool {
-    (FIRST_AREA..FIRST_OWN_CELL).contains(&cell.0)
+    (FIRST_AREA..FIRST_OWN_CELL).contains(&cell.0) && !Made::PORTS.contains(&cell.0)
+}
+
+/// Where the cell of the area `site` in a generated star system is.
+fn made_frame(cell: CellId, site: InternId) -> CellFrame {
+    let mut left = site.0;
+    let at = MADE_BITS.map(|bits| {
+        let own = (left & ((1 << bits) - 1)) as i64;
+        left >>= bits;
+        (own - (1 << (bits - 1))) * MADE_APART_MM
+    });
+    CellFrame::at_mm(cell, at)
+}
+
+/// The record of the area whose cell is at `frame` ([`made_frame`]).
+fn made_site(frame: &CellFrame) -> InternId {
+    let mut site = 0;
+    let parts = MADE_BITS.iter().zip(frame.origin_mm);
+    for (bits, at) in parts.rev() {
+        let own = at.div_euclid(MADE_APART_MM) + (1 << (bits - 1));
+        site = (site << bits) | own as u64;
+    }
+    InternId(site)
+}
+
+/// The areas in generated star systems that a world can have.
+#[derive(Clone)]
+pub struct Made {
+    /// Makes a port from its name.
+    port: MakesPort,
+    /// The name of a port without the number of its place, and then the modules of the game.
+    kinds: Vec<String>,
+}
+
+type MakesPort = Arc<dyn Fn(&str) -> Option<Level> + Send + Sync>;
+
+impl Made {
+    /// The numbers of the ports.
+    const PORTS: std::ops::Range<u32> = FIRST_MADE..2 * FIRST_MADE;
+
+    /// Those in `stars`, whose ports `port` makes.
+    pub fn of(
+        stars: &UniverseCatalog,
+        port: impl Fn(&str) -> Option<Level> + Send + Sync + 'static,
+    ) -> Self {
+        let galaxies = stars.generated_galaxies();
+        let settled = galaxies.filter_map(|(galaxy, _)| galaxy.record.settled.as_ref());
+        let areas = settled.flat_map(|settled| settled.areas.values());
+        let names: BTreeSet<String> = areas.map(|area| area.site.module.clone()).collect();
+        let (mut kinds, modules): (Vec<_>, Vec<_>) =
+            names.into_iter().partition(|name| crate::is_port(name));
+        kinds.extend(modules);
+        Self {
+            port: Arc::new(port),
+            kinds,
+        }
+    }
+
+    /// The area whose cell is at `frame`. Another cell has none.
+    pub fn area(&self, frame: &CellFrame) -> Option<Area> {
+        let own = Some(frame.id.0).filter(|own| *own < FIRST_OWN_CELL)?;
+        let kind = (own / FIRST_MADE).checked_sub(1)?;
+        let files = self.kinds.get(kind as usize)?;
+        let site = made_site(frame);
+        Some(Area {
+            cell: frame.id,
+            site,
+            module: copy_of_area(files, &space_api::copy_at(site)),
+        })
+    }
+
+    /// The port with the name `name` in a generated star system.
+    pub fn port(&self, name: &str) -> Option<Level> {
+        (self.port)(name)
+    }
 }
 
 /// An area of a game where ships can land.
@@ -50,6 +139,9 @@ pub struct Area {
 impl Area {
     /// Where the area is in the universe.
     pub fn frame(&self) -> CellFrame {
+        if self.cell.0 >= FIRST_MADE {
+            return made_frame(self.cell, self.site);
+        }
         let nth = i64::from(self.cell.0 - FIRST_AREA) + 1;
         CellFrame::at_mm(self.cell, [nth * AREAS_APART_MM, 0, 0])
     }
@@ -185,6 +277,9 @@ pub struct PortCells<B> {
     /// The ports of the other planets, each with the record of its landing places.
     others: BTreeMap<CellId, (InternId, Level)>,
     areas: Option<GameAreas>,
+    /// The areas in generated star systems. They come to the others when a ship flies down to
+    /// them.
+    made: Option<Made>,
     /// Ships fly down to these.
     wanted: BTreeSet<CellId>,
     /// Since when nobody is in a port that runs.
@@ -215,6 +310,7 @@ where
                 .filter(|(_, (_, level))| level.name() != first)
                 .collect(),
             areas: None,
+            made: None,
             wanted: BTreeSet::new(),
             unused: BTreeMap::new(),
             failed: BTreeMap::new(),
@@ -226,6 +322,15 @@ where
     #[must_use]
     pub fn with_areas(self, areas: Option<GameAreas>) -> Self {
         Self { areas, ..self }
+    }
+
+    /// Ships can land in generated star systems too.
+    #[must_use]
+    pub fn with_made(self, made: Made) -> Self {
+        Self {
+            made: Some(made),
+            ..self
+        }
     }
 }
 
@@ -240,13 +345,57 @@ impl<B> PortCells<B> {
         self.others.contains_key(&cell) || self.area(cell).is_some()
     }
 
+    /// The world has `area` in a generated star system from now on.
+    fn add_made(&mut self, area: Area) {
+        if Made::PORTS.contains(&area.cell.0) {
+            let level = self.made.as_ref().and_then(|made| made.port(&area.module));
+            let level = level.map(|level| (area.cell, (area.site, level)));
+            self.others.extend(level);
+        } else if let Some(areas) = &mut self.areas {
+            areas.all.insert(area.cell, area);
+        }
+    }
+
+    /// A ship flies down to `site`, whose area is `name`. When it is in a generated star system
+    /// and has no number yet, it gets the next one.
+    fn learn(&mut self, site: InternId, name: &str) {
+        let files = files_of_area(name);
+        let kinds = self.made.iter().flat_map(|made| &made.kinds);
+        let kind = kinds.zip(1..).find(|(own, _)| *own == files);
+        let Some((_, kind)) = kind.filter(|_| files != name) else {
+            return;
+        };
+        let numbers = CellId(kind * FIRST_MADE)..CellId((kind + 1) * FIRST_MADE);
+        let ports = self.others.range(numbers.clone());
+        let ports = ports.map(|(cell, (site, _))| (*cell, *site));
+        let areas = self.areas.iter().map(|areas| &areas.all);
+        let areas = areas.flat_map(|all| all.range(numbers.clone()));
+        let areas = areas.map(|(cell, area)| (*cell, area.site));
+        let mut next = numbers.start;
+        for (cell, own) in ports.chain(areas) {
+            if own == site {
+                return;
+            }
+            next = CellId(cell.0 + 1);
+        }
+        self.add_made(Area {
+            cell: next,
+            site,
+            module: name.to_string(),
+        });
+    }
+
     fn new_cell(&mut self, cell: CellId) -> Option<CellChange> {
-        let Some((_, level)) = self.others.get(&cell) else {
+        let Some((site, level)) = self.others.get(&cell) else {
             return self.areas.as_mut()?.new_cell(cell);
+        };
+        let frame = match Made::PORTS.contains(&cell.0) {
+            true => made_frame(cell, *site),
+            false => CellFrame::at_mm(cell, [i64::from(cell.0) * PORTS_APART_MM, 0, 0]),
         };
         Some(CellChange::Activate(Box::new(NewCell {
             cell,
-            frame: CellFrame::at_mm(cell, [i64::from(cell.0) * PORTS_APART_MM, 0, 0]),
+            frame,
             level: level.clone(),
             config: WorldConfig::one_seat(),
             digest: level.id().digest,
@@ -258,6 +407,17 @@ impl<B> Cells for PortCells<B>
 where
     B: Fn(Seat) -> ([f32; 3], f32, Sheet) + Send,
 {
+    fn begins(&mut self, universe: &Universe) {
+        let stored = universe.stashed_cells().iter();
+        let stored = stored.map(|(_, cell)| cell.frame);
+        let frames: Vec<CellFrame> = universe.frames().values().copied().chain(stored).collect();
+        for frame in frames {
+            if let Some(area) = self.made.as_ref().and_then(|made| made.area(&frame)) {
+                self.add_made(area);
+            }
+        }
+    }
+
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
         if let Some((area, areas)) = self.area(cell).zip(self.areas.as_ref()) {
             return Some(area.about(areas.game));
@@ -304,6 +464,9 @@ where
     }
 
     fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+        for (site, name) in sites {
+            self.learn(*site, name);
+        }
         let ports = self.others.iter().map(|(cell, (site, _))| (*cell, *site));
         let areas = self.areas.iter().flat_map(|areas| areas.all.values());
         let all = ports.chain(areas.map(|area| (area.cell, area.site)));

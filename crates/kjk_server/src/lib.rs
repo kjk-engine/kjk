@@ -24,8 +24,11 @@ pub use settings::{Settings, UniverseSettings};
 pub use universe_host::Landed;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
-use sim::{CellId, Level, Universe};
+use sim::{
+    CellFrame, CellId, Level, RecordedCellLifecycle, Universe, UniverseHead, UniverseRecording,
+};
 use universe_host::host::Cells;
 
 /// Gives the saved cells of a universe their levels. A cell whose level the world cannot make
@@ -33,21 +36,42 @@ use universe_host::host::Cells;
 pub struct SavedLevels<'a> {
     world: &'a dyn World,
     nth: u16,
+    /// Where the cells are.
+    frames: BTreeMap<CellId, CellFrame>,
     wrong: RefCell<Option<String>>,
 }
 
 impl<'a> SavedLevels<'a> {
-    pub fn new(world: &'a dyn World, nth: u16) -> Self {
+    /// The levels for the save `head` of the universe `nth`.
+    pub fn new(world: &'a dyn World, nth: u16, head: &UniverseHead) -> Self {
+        let stored = head
+            .stashed
+            .iter()
+            .map(|(cell, entry)| (*cell, entry.frame));
+        let frames = head.frames.iter().map(|(cell, frame)| (*cell, *frame));
         Self {
             world,
             nth,
+            frames: frames.chain(stored).collect(),
             wrong: RefCell::new(None),
         }
     }
 
+    /// The levels for a recording of the universe `nth`. Cells can begin while it runs.
+    pub fn of_recording(world: &'a dyn World, nth: u16, recording: &UniverseRecording) -> Self {
+        let mut levels = Self::new(world, nth, &recording.initial_head);
+        for change in recording.ticks.iter().flat_map(|tick| &tick.lifecycle) {
+            if let RecordedCellLifecycle::ActivateCell { cell, frame, .. } = change {
+                levels.frames.insert(*cell, *frame);
+            }
+        }
+        levels
+    }
+
     /// The level of `cell`, which has the module `module` or none.
     pub fn of(&self, cell: CellId, module: &str) -> Level {
-        let level = self.world.level_of(self.nth, cell, module);
+        let place = self.frames.get(&cell);
+        let level = self.world.level_of(self.nth, cell, place, module);
         level.unwrap_or_else(|why| {
             self.wrong.borrow_mut().get_or_insert(why);
             Level::arena().as_open_space()
@@ -66,10 +90,16 @@ pub trait World {
     /// The universe `nth` before anybody was in it, at the tick and the time `clock`.
     fn begin(&self, nth: u16, clock: (u64, u64)) -> Result<Universe, String>;
 
-    /// The level of a cell of the universe `nth` that was saved. `module` is the name of its
-    /// module, and it is empty when the cell has none. The process ends when it cannot get a
-    /// level.
-    fn level_of(&self, nth: u16, cell: CellId, module: &str) -> Result<Level, String>;
+    /// The level of a cell of the universe `nth` that was saved. `place` is where the cell is in
+    /// the universe. `module` is the name of its module, and it is empty when the cell has none.
+    /// The process ends when it cannot get a level.
+    fn level_of(
+        &self,
+        nth: u16,
+        cell: CellId,
+        place: Option<&CellFrame>,
+        module: &str,
+    ) -> Result<Level, String>;
 
     /// Which cells of the universe `nth` run, and where its new players begin.
     fn cells(&self, nth: u16) -> Box<dyn Cells>;

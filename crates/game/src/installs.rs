@@ -939,6 +939,7 @@ fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Cont
 pub fn stage_ports_of(engine: &sim::Engine) -> Result<server_port::Ports, String> {
     let (plugins, site) = (Plugins::of(engine), crate::space_arena::site());
     let content = server_port::Content {
+        game: Game::Kotor1,
         records: content_catalog::records_of(engine, Game::Kotor1)?,
         vehicles: &plugins.vehicles,
         space: &plugins.space,
@@ -2305,6 +2306,7 @@ impl Install {
 
     fn port_content<'a>(&'a self, site: &'a str) -> Result<server_port::Content<'a>, String> {
         Ok(server_port::Content {
+            game: self.game,
             records: self.content_records()?,
             vehicles: &self.plugins.vehicles,
             space: &self.plugins.space,

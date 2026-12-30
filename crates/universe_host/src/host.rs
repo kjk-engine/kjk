@@ -103,6 +103,12 @@ pub enum CellChange {
 
 /// The cells of a game: what they are, and when they run.
 pub trait Cells: Send {
+    /// The host starts with `universe`. A saved one can have cells that the game made while it
+    /// ran before.
+    fn begins(&mut self, universe: &Universe) {
+        let _ = universe;
+    }
+
     /// What the players are told of `cell`. There is no answer for a cell that
     /// the game does not know, or not yet. The host then asks again.
     fn about(&mut self, cell: CellId) -> Option<CellAbout>;
@@ -341,10 +347,11 @@ impl UniverseHost {
         now: NetTime,
         server: &mut Server,
         mut universe: Universe,
-        cells: Box<dyn Cells>,
+        mut cells: Box<dyn Cells>,
         added: AddedInterest,
     ) -> UniverseHost {
         universe.set_portals_wait(true);
+        cells.begins(&universe);
         let ids = universe.active_cell_ids();
         let snapshots: BTreeMap<_, _> = (ids.iter())
             .filter_map(|id| Some((*id, universe.cell_mut(*id)?.shared_snapshot())))

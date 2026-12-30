@@ -59,6 +59,7 @@ pub use objects::{MOST_OBJECTS_AT_POI, PlacedObject};
 pub use orbit::{Orbit, Spin};
 pub use record_types::{CatalogError, FieldError, ShownText};
 pub use replaced::without_replaced;
+pub use settle::copy_at;
 pub use traffic::{
     Fight, FightRules, Fighter, Fleet, FleetShip, Helper, Skies, Stay, Traffic, TrafficDef,
     TrafficEvent, TrafficStep,

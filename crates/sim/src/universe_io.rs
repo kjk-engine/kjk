@@ -589,9 +589,11 @@ pub enum RecordedCellLifecycle {
 /// The universe at the beginning of a recording.
 pub(crate) fn begin_again(
     head: &UniverseHead,
+    rules: &Arc<rules::RuleBook>,
     level_for_cell: &mut dyn FnMut(CellId) -> Level,
 ) -> Result<Universe, String> {
-    let outcome = Universe::from_head(head, level_for_cell, UniverseLoadPolicy::default());
+    let (policy, rules) = (UniverseLoadPolicy::default(), Arc::clone(rules));
+    let outcome = Universe::from_head_with_rules(head, level_for_cell, policy, rules);
     let mut universe = outcome.map_err(|e| e.to_string())?.universe;
     universe.waits = head.waits.clone();
     Ok(universe)
@@ -697,14 +699,30 @@ pub struct UniverseRecordedTick {
 pub struct UniverseRecording {
     pub initial_head: UniverseHead,
     pub ticks: Vec<UniverseRecordedTick>,
+    /// The rules of the universe. They are not in the file, so one that was read has the
+    /// normal rules ([`Self::with_rules`]).
+    pub rules: Arc<rules::RuleBook>,
 }
 
 impl UniverseRecording {
     pub fn start(universe: &mut Universe) -> Self {
+        let rules = universe.rules();
+        Self::from_head(universe.to_head()).with_rules(rules)
+    }
+
+    /// A recording that begins at `initial_head` and has no ticks yet. It has the normal rules.
+    pub fn from_head(initial_head: UniverseHead) -> Self {
         Self {
-            initial_head: universe.to_head(),
+            initial_head,
             ticks: Vec::new(),
+            rules: Arc::new(rules::RuleBook::defaults()),
         }
+    }
+
+    /// The same recording for a replay with `rules`, such as those of a server with mods.
+    #[must_use]
+    pub fn with_rules(self, rules: Arc<rules::RuleBook>) -> Self {
+        Self { rules, ..self }
     }
 
     /// Records one completed tick alongside any lifecycle actions that occurred
@@ -953,8 +971,8 @@ impl UniverseRecording {
         }
         r.finish()?;
         Ok(Self {
-            initial_head,
             ticks,
+            ..Self::from_head(initial_head)
         })
     }
 
@@ -978,7 +996,7 @@ impl UniverseRecording {
     where
         F: FnMut(CellId) -> Level,
     {
-        let mut universe = begin_again(&self.initial_head, &mut level_for_cell)?;
+        let mut universe = begin_again(&self.initial_head, &self.rules, &mut level_for_cell)?;
         for rec in &self.ticks {
             rec.repeat(&mut universe, &mut level_for_cell)?;
             after(&mut universe, rec.tick);
@@ -1007,12 +1025,7 @@ impl UniverseRecording {
         let state = parts.decode_state().map_err(|e| e.to_string())?;
         let campaign = (self.initial_head.campaign_scripts()).map_err(|e| e.to_string())?;
         let mut cell = parts
-            .restore(
-                state,
-                campaign,
-                level,
-                Arc::new(rules::RuleBook::defaults()),
-            )
+            .restore(state, campaign, level, Arc::clone(&self.rules))
             .map_err(|e| e.to_string())?;
         // A universe tells its cells this in every tick.
         let world = &mut cell.sim_mut().world;
