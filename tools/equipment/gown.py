@@ -19,7 +19,9 @@ The field `gown` has these keys. Heights are in centimetres above the floor, ang
                them), room (the least distance to the legs), legs (how much the hem follows the thighs), below (the first name of the
                parts that the skirt hangs from), slit (a hidden opening in the fold in the middle of the back: high, the height of its upper
                end, flap, the degrees that one panel goes on below the other, and under, how far below) and guide (columns, rows, first,
-               ease, seat, slip, soft)
+               ease, seat, slip, soft, mean, and the keys test_gap, fold,
+               arm, crease, hilt, spread and lap of `guides.py`. apart is the thickness of the simulated cloth. Without it,
+               that is half of `thick`. With more, the deep pleats keep more room above the legs)
     links      oval rings that hold the skirt: at (angles for the left side), size (width and height), rod (the diameter), strap (the width)
     cowl       edge (the lower edge as angle and height), top (the upper edge in the same way), hood (half of its width, its depth and the
                height of its middle), round (the form of its tip), folds in front and behind, room, thick
@@ -764,7 +766,7 @@ def guide(name: str) -> dict:
     above = on | kind(p.get("below", "hip"), "belt", "vest")[part] | (x[:, 1] > top) & (x[:, 1] < top + 0.15) & (np.hypot(x[:, 0], x[:, 2]) < 0.25)
     share[above & (share <= 0)] = guides.ABOVE
     got = {"name": np.array("skirt"), "kind": np.array("skirt"), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": ring.held, "bones": b["bones"], "weight": np.einsum("pk,pkb->pb", w, b["weight"][ids[i]]).astype("f4"),
-           "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(p["thick"] / 2000), "links": ids_of.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
+           "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(g["apart"] / 1000 if "apart" in g else p["thick"] / 2000), "links": ids_of.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
     got.update(guides.wool(g))
     save(BUILD / name / "cloth.npz", **got)
     e = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0)
