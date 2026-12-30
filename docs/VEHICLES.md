@@ -341,6 +341,27 @@ forward, the second is to the left and the third is up.
 | `spared` | Whether AI pilots and AI gunners leave the vehicle alone. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
 
+### The most that a record can have
+
+A record with more than this is refused, and the message names the field. The limits keep a mod from using
+up the memory of a server. No record of kjk comes close to them.
+
+| Field | The most |
+|---|---|
+| `hull` | 256 boxes |
+| `collision` | 64 files |
+| `seats` | 64 seats, each with 32 `exits` |
+| `hardpoints` | 128 hardpoints |
+| Places on parts | 4,096 for one vehicle. Every place of every part counts for each hardpoint that takes the part. All vehicles together can have 262,144. |
+| `inside` | 2,048 boxes, 128 rooms, 512 doorways and windows together, and 8,192 shapes of the furniture. Each doorway and each window cuts the walls around it into more boxes. The insides of all ships together can have 1,048,576 boxes and shapes. |
+| `inside.area` | 64 areas |
+| `solids` and `shapes` of a piece of furniture | 256 each |
+| `points` of a path | The curve can have 65,536 places, which are about 1 m apart. The curves of all paths together can have 1,048,576. |
+| `groups` of a fight | 32 ships in one group and 512 ships in all groups |
+
+The size of a box, which is `half`, has to be more than 0 for a hull and for a hardpoint. `radius_m`,
+`length_m` and `width_m` of a shot and `row_m` of a formation cannot be less than 0.
+
 ### The outside of a ship without a model
 
 A vehicle without a model of the game can have a list of shapes. The game then draws these and not the
@@ -2356,7 +2377,7 @@ layout has a mistake, the log names it and the game shows its own lines.
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `limits of records`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on

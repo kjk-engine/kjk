@@ -15,6 +15,9 @@ const MOST_STEPS: usize = 256;
 /// How many places the curve of a path has at most.
 const MOST_PLACES: usize = 65_536;
 
+/// How many places the curves of all paths have together at most.
+pub(crate) const MOST_PLACES_IN_ALL: usize = 1_048_576;
+
 /// A checked path. It is a row of places that are close together, and each of them
 /// knows how far along the path it is.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,7 +98,9 @@ impl PathDef {
                 along.push(so_far + f64::from(far(last, place)));
             }
             if places.len() > MOST_PLACES {
-                return Err(wrong("the path is too long".to_string()));
+                return Err(wrong(format!(
+                    "the path is too long. Its curve can have {MOST_PLACES} places"
+                )));
             }
         }
         Ok(Self {
@@ -105,6 +110,11 @@ impl PathDef {
             places,
             along,
         })
+    }
+
+    /// How many places the finished curve has.
+    pub(crate) fn places(&self) -> usize {
+        self.places.len()
     }
 
     /// How long the path is, in metres.

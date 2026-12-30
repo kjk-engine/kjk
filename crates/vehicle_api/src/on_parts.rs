@@ -26,6 +26,13 @@ const MOST_PLACES: usize = 16;
 /// hardpoint in the list as one byte.
 const MOST_BOXES: usize = 256;
 
+/// How many places on parts one vehicle can have. Every place of every part counts for each
+/// hardpoint of the vehicle that takes the part.
+const MOST_ON_PARTS: usize = 4_096;
+
+/// How many of these places all vehicles and creatures can have together.
+const MOST_ON_PARTS_IN_ALL: usize = 262_144;
+
 /// The kinds of hardpoints that lead somewhere. A part has none of them.
 const WAYS: [&str; 4] = [DOCK, BREACH, RAMP, POD];
 
@@ -273,7 +280,31 @@ impl VehicleCatalog {
         below.sort_by(|a, b| a.name.cmp(&b.name));
         let ridden: BTreeSet<InternId> = self.mounts.keys().copied().collect();
         let mounts = self.mounts.values_mut().map(|mount| &mut mount.seats);
+        let mut in_all = 0;
         for vehicle in self.vehicles.values_mut().chain(mounts) {
+            let own = vehicle.hardpoints.iter().filter(|own| !own.is_way());
+            let fitting =
+                own.flat_map(|own| below.iter().filter(move |part| fits(own, part).is_ok()));
+            let count: usize = fitting.map(|part| part.record.hardpoints.len()).sum();
+            in_all += count;
+            let says = if count > MOST_ON_PARTS {
+                format!(
+                    "the parts that fit have {count} places for other parts, and a vehicle can have {MOST_ON_PARTS}"
+                )
+            } else if in_all > MOST_ON_PARTS_IN_ALL {
+                format!(
+                    "with this one, all vehicles have {in_all} places on the parts that fit, and they can have {MOST_ON_PARTS_IN_ALL} together"
+                )
+            } else {
+                String::new()
+            };
+            if !says.is_empty() {
+                errors.push(CatalogError {
+                    record: vehicle.name.clone(),
+                    field: FieldError::new("hardpoints", says),
+                });
+                continue;
+            }
             let mut places: Vec<HardpointDef> = Vec::new();
             for hardpoint in vehicle.hardpoints.iter().filter(|own| !own.is_way()) {
                 let fitting = (below.iter()).filter(|part| fits(hardpoint, part).is_ok());

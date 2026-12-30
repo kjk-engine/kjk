@@ -26,11 +26,11 @@ use crate::fitting::{LoadoutDef, Misfit, PartNames, fitted};
 use crate::guidance::MissileGuide;
 use crate::handling::{HandlingModel, HookDef, ModelCost, ModelKey, Moving, VehicleModels};
 use crate::hull::{Ball, HitBox};
-use crate::inside::Inside;
+use crate::inside::{Inside, MOST_IN_ALL, at_most};
 use crate::mount::MountDef;
 use crate::object::object;
 use crate::on_parts::OnPart;
-use crate::path::PathDef;
+use crate::path::{MOST_PLACES_IN_ALL, PathDef};
 use crate::pilot::PilotModel;
 use crate::power::{ActiveDef, BALANCED, Channel, DELTAS, Effect, PartRules};
 use crate::records::{
@@ -106,6 +106,15 @@ const MOST_JUMP: f32 = 20.0;
 
 /// The most heat that one part can make in a second, in percent of what it can take.
 const MOST_HEAT_PER_S: f32 = 1_000.0;
+
+/// The most boxes that a hull can have. Each shot is tested against all of them.
+const MOST_HULL_BOXES: usize = 256;
+
+/// The most files with baked shapes that a vehicle can have.
+const MOST_SHAPE_FILES: usize = 64;
+
+/// The most places where a character can stand after leaving a seat.
+const MOST_EXITS: usize = 32;
 
 /// How many spheres stand in for one box of a hull along one side at most.
 const MOST_BUMPERS: usize = 8;
@@ -889,6 +898,7 @@ impl VehicleCatalog {
         let mut errors = Vec::new();
         let mut names: BTreeMap<InternId, &str> = BTreeMap::new();
         let mut wrong = BTreeSet::new();
+        let mut path_places = 0;
         for (name, value) in records {
             let kind = (name.split_once(':'))
                 .and_then(|(_, path)| path.split_once('/'))
@@ -950,8 +960,16 @@ impl VehicleCatalog {
                     catalog.guidances.insert(id, guidance);
                     Ok(())
                 }),
-                PATH => PathDef::read(id, name, value).map(|path| {
+                PATH => PathDef::read(id, name, value).and_then(|path| {
+                    path_places += path.places();
+                    if path_places > MOST_PLACES_IN_ALL {
+                        let says = format!(
+                            "with this one, the curves of all paths have {path_places} places, and they can have {MOST_PLACES_IN_ALL} together"
+                        );
+                        return Err(FieldError::new("points", says));
+                    }
                     catalog.paths.insert(id, path);
+                    Ok(())
                 }),
                 LOADOUT => LoadoutDef::read(id, name, value).map(|loadout| {
                     catalog.loadouts.insert(id, loadout);
@@ -1107,12 +1125,25 @@ impl VehicleCatalog {
     /// of them has a message of its own already.
     fn furnish(&mut self, faulty: &BTreeSet<InternId>) -> Vec<CatalogError> {
         let mut errors = Vec::new();
+        let mut in_all = 0;
         for vehicle in self.vehicles.values_mut() {
             let room = vehicle.record.inside.as_ref();
             let Some(record) = room.filter(|inside| inside.area.is_none()) else {
                 continue;
             };
-            match record.build(&self.furniture, |id| faulty.contains(&id)) {
+            let built = record.build(&self.furniture, |id| faulty.contains(&id));
+            in_all += built.as_ref().map_or(0, Inside::size);
+            match built {
+                Ok(_) if in_all > MOST_IN_ALL => {
+                    let says = format!(
+                        "with this one, the insides of all ships have {in_all} boxes and shapes, and they can have {MOST_IN_ALL} together"
+                    );
+                    errors.push(CatalogError {
+                        record: vehicle.name.clone(),
+                        field: FieldError::new("inside", says),
+                    });
+                    break;
+                }
                 Ok(inside) => vehicle.inside = Some(Arc::new(inside)),
                 Err(field) => errors.push(CatalogError {
                     record: vehicle.name.clone(),
@@ -1801,6 +1832,12 @@ pub(crate) fn shaped(
     shapes: &Shapes,
 ) -> Result<VehicleDef, FieldError> {
     let mut own = Vec::new();
+    at_most(
+        "collision",
+        "files",
+        record.collision.len(),
+        MOST_SHAPE_FILES,
+    )?;
     for (at, file) in record.collision.iter().enumerate() {
         let shape = shapes.get(file).ok_or_else(|| {
             FieldError::new(
@@ -1827,6 +1864,16 @@ pub(crate) fn shaped(
     Ok(vehicle)
 }
 
+fn not_negative(field: &str, number: f32) -> Result<(), FieldError> {
+    if number >= 0.0 {
+        return Ok(());
+    }
+    Err(FieldError::new(
+        field,
+        format!("it is {number} and cannot be less than 0"),
+    ))
+}
+
 /// Checks `record`. `bounds` is the box around the vehicle.
 pub(crate) fn with_seats(
     id: InternId,
@@ -1840,6 +1887,7 @@ pub(crate) fn with_seats(
             .ok_or_else(|| FieldError::new(path, format!("it is {value} and must be more than 0")))
     };
     positive("mass_kg", record.mass_kg)?;
+    at_most("hull", "boxes", record.hull.len(), MOST_HULL_BOXES)?;
     for (at, hull) in record.hull.iter().enumerate() {
         for half in hull.half {
             positive(&format!("hull[{at}].half"), half)?;
@@ -1849,12 +1897,7 @@ pub(crate) fn with_seats(
         ("sensors_m", record.sensors_m),
         ("signature", record.signature),
     ] {
-        if number < 0.0 {
-            return Err(FieldError::new(
-                field,
-                format!("it is {number} and cannot be less than 0"),
-            ));
-        }
+        not_negative(field, number)?;
     }
     if let Some(inside) = &record.inside {
         inside.check()?;
@@ -1870,6 +1913,8 @@ pub(crate) fn with_seats(
         .collect();
     for seat in &seats {
         seat.check()?;
+        let path = join(&join("seats", &seat.name), "exits");
+        at_most(&path, "places", seat.record.exits.len(), MOST_EXITS)?;
     }
     seats.sort_by(|a, b| (a.record.order, &a.name).cmp(&(b.record.order, &b.name)));
     if seats.len() > MAX_SEATS {
@@ -1911,6 +1956,9 @@ pub(crate) fn with_seats(
     for hardpoint in &hardpoints {
         let path = join("hardpoints", &hardpoint.name);
         size(hardpoint.record.size, &path)?;
+        for half in hardpoint.record.half.iter().flatten() {
+            positive(&join(&path, "half"), *half)?;
+        }
         if hardpoint.name.contains('/') {
             return Err(FieldError::new(
                 path,
@@ -2442,7 +2490,6 @@ fn shot(id: InternId, name: &str, value: &Value) -> Result<ShotDef, FieldError> 
     for (field, number) in [
         ("speed_m_s", record.speed_m_s),
         ("life_ms", record.life_ms as f32),
-        ("radius_m", record.radius_m + 1.0),
     ] {
         if number <= 0.0 {
             return Err(FieldError::new(
@@ -2450,6 +2497,15 @@ fn shot(id: InternId, name: &str, value: &Value) -> Result<ShotDef, FieldError> 
                 format!("it is {number} and must be more than 0"),
             ));
         }
+    }
+    // A shot can be as thin as a line. With less than that it would make every box that it
+    // meets smaller.
+    for (field, number) in [
+        ("radius_m", record.radius_m),
+        ("length_m", record.length_m),
+        ("width_m", record.width_m),
+    ] {
+        not_negative(field, number)?;
     }
     let named = |name: &Option<String>| name.as_ref().map(|name| InternId::of(name));
     Ok(ShotDef {
