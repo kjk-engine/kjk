@@ -532,8 +532,9 @@ impl UniverseHost {
             true => Some(BTreeMap::new()),
             false => keep_seats(now, server, &coming),
         };
+        let left = coming.seated.clone();
         let (Some(levels), Some(seats)) = (levels, seats) else {
-            let seated = coming.seated.iter().copied().collect();
+            let seated = left.into_iter().collect();
             return self.has_not_come(now, server, coming, HandoffRefused::NoRoom, seated);
         };
         let handoff = Arc::clone(&coming.handoff);
@@ -542,6 +543,7 @@ impl UniverseHost {
             false => Sail::Come {
                 handoff,
                 seats,
+                left,
                 levels,
             },
         };
@@ -552,10 +554,14 @@ impl UniverseHost {
 }
 
 /// Chooses a seat for each player of the ship, and keeps it for those with a key. They keep
-/// the numbers of their seats when they can. There is no answer when too few seats are free.
+/// the numbers of their seats when they can. When too few seats are free, they also get seats
+/// with the characters of players who are gone. A new player gets the free seat with the lowest
+/// number and the character in it, so these seats are taken from the other end. There is no
+/// answer when the players here have too many of the seats.
 fn keep_seats(now: NetTime, server: &mut Server, coming: &Coming) -> Option<BTreeMap<Seat, Seat>> {
-    let mut open: BTreeSet<Seat> = server.open_seats().into_iter().collect();
-    open.retain(|seat| !coming.seated.contains(seat));
+    let has_character = |seat: &Seat| coming.seated.contains(seat);
+    let (mut left, mut open): (BTreeSet<Seat>, BTreeSet<Seat>) =
+        server.open_seats().into_iter().partition(has_character);
     let mut seats = BTreeMap::new();
     let olds: Vec<Seat> = coming.handoff.seats().collect();
     let kept = olds.iter().filter(|old| open.contains(old));
@@ -563,7 +569,7 @@ fn keep_seats(now: NetTime, server: &mut Server, coming: &Coming) -> Option<BTre
     open.retain(|seat| !seats.contains_key(seat));
     for old in olds {
         if let Entry::Vacant(seat) = seats.entry(old) {
-            seat.insert(open.pop_first()?);
+            seat.insert(open.pop_first().or_else(|| left.pop_last())?);
         }
     }
     let until = now.plus(RECONNECT_US);

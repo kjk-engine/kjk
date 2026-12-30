@@ -12,7 +12,7 @@
 //!   the exact recorded cell layout regardless of local hardware tier — `S9`),
 //!   and NEVER halts stepping on seamless crossings, activations, or demotions!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -32,11 +32,13 @@ pub enum Sail {
     /// The ship `lead` leaves for the universe `to` (`Universe::hand_off`).
     Leave { lead: SimId, to: u16 },
     /// The ship comes from another universe (`Universe::take_in`). Its players get the seats
-    /// `seats`, by those that they had. `levels` are those of its insides.
+    /// `seats`, by those that they had. Of these, only the seats `left` can have a character.
+    /// Their players are gone. `levels` are those of its insides.
     /// The universe makes some insides by itself, and there is none for these.
     Come {
         handoff: Arc<Handoff>,
         seats: BTreeMap<Seat, Seat>,
+        left: BTreeSet<Seat>,
         levels: Vec<Option<Level>>,
     },
     /// The ship comes back to the universe that it left.
@@ -641,10 +643,16 @@ fn sail_on(
         Sail::Come {
             handoff,
             seats,
+            left,
             levels,
         } => {
-            let arrival = universe.arrival_of(&handoff);
-            let arrival = arrival.map(|arrival| Arrival { seats, ..arrival });
+            // The host does not know of every character before its first try.
+            let is_new =
+                |seat: &&Seat| universe.seat_cell(**seat).is_some() && !left.contains(*seat);
+            let arrival = match seats.values().find(is_new) {
+                Some(seat) => Err(HandoffRefused::Seat(*seat)),
+                None => universe.arrival_with(&handoff, seats),
+            };
             come_in(universe, &handoff, arrival, levels, events, lifecycle)
         }
         Sail::Return { handoff, levels } => {

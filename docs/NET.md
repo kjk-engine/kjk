@@ -1085,10 +1085,16 @@ not stop the game. One ship after the other leaves or comes:
    down. After that the first host sends the players to the other server. It remembers for a
    minute where they went.
 
-The other host can refuse the ship, for example when it has no free seat or does not know
-the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship
-down. The ship comes back to its players, who are still connected. After 5 seconds it can
+The other host can refuse the ship, for example when too many players are there or when it does
+not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the
+ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
+
+A seat whose player is gone still has the character of this player. The crew of a ship gets the
+seats without a character first. When these are not enough, a player of the crew gets a seat with
+such a character. `Universe::take_in` then stores this character in a cell of its own, with
+everything that it has. Nobody can play it again. A universe keeps as many of these characters as
+it has seats. When there is one more, the one that was stored first is removed for good.
 
 The host changes its universe first, and the ferry writes the change afterwards. In between,
 the host does not copy the universe for the database, and no other ship leaves or comes. A

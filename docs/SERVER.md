@@ -353,6 +353,9 @@ player begins.
   with a system that looks at the players in regular intervals.
 - When a new player gets a free seat whose old player left a character behind, that
   character becomes the new player's.
+- A ship from another universe can arrive when every free seat has the character of a player who is
+  gone. Its players then get such seats. The characters that were there are stored, and nobody can
+  play them again. A universe keeps as many of them as it has seats, and removes the oldest ones.
 - The messages between the processes have a checksum but are not encrypted. Do not put the
   address of the directory on the public internet.
 
