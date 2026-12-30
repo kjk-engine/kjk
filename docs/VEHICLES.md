@@ -657,7 +657,7 @@ These rules apply to such a ship.
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. |
 | `remote_m` | Only for an `operator`. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
-| `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. `animloop01` sits as on a chair, and so does a character whose model lacks the animation or whose seat names none. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
+| `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. `animloop01` sits as on a chair, and so does a character whose model lacks the animation or whose seat names none. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. `kjk mod check` names an animation of a mod that does not exist. When the game is installed, it also warns about a name that is no row of `animations.2da`. |
 | `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. See "Entering and leaving". |
 | `leave`, `leave_ms` | The animation of leaving the seat and how long it takes. |
 | `ik` | What the hands and the feet hold on to. See "Hands and feet". |

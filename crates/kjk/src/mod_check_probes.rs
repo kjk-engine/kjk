@@ -4,12 +4,13 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use record::ModManifest;
+use record::{ModManifest, parse_record_toml};
 use sim::probe::Checks;
 
 use crate::cli_mod::{OutputFormat, exec_check};
 use crate::cli_mod_pkg::{PackCompression, exec_pack};
 use crate::cli_mod_wasm::{never, view_mods_checked};
+use crate::mod_names::unknown_animations;
 use crate::sample_mods::{scratch, write_files};
 
 /// Checks a mod of `files`, where a warning is an error too. The error is what the check says.
@@ -107,6 +108,24 @@ fn seats_of_mounts() -> Result<String, String> {
         refused(with(&wrong), &[&path, value])?;
     }
     Ok("A wrong channel, animation and faction are named".to_string())
+}
+
+/// When the game is there, the check also looks for the animations of the game that seats name.
+fn animations_of_the_game() -> Result<String, String> {
+    let known = ["sit", "animloop01"].map(str::to_string).into();
+    let seats = format!(
+        "{DEWBACK}pose = \"Sit\"\nenter = \"sitt\"\nleave = \"rider:anim/off\"\n[fields.seats.boy]\npose = \"speeder_ride\"\n"
+    );
+    let patches = parse_record_toml(&seats, "dewback.rec.toml")?;
+    let found: Vec<_> = (patches.iter())
+        .flat_map(|patch| unknown_animations(patch, &known))
+        .collect();
+    let mut sorted = found.clone();
+    sorted.sort_unstable();
+    match sorted == [("enter", "sitt"), ("pose", "speeder_ride")] {
+        true => Ok("Two names are wrong, and four are right".to_string()),
+        false => Err(format!("{found:?}")),
+    }
 }
 
 /// What the check says about a drawing module that waits for the notices of a mod. The module is not
@@ -306,6 +325,7 @@ fn short_paths() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("seats of mounts", seats_of_mounts()),
+        ("animations of the game", animations_of_the_game()),
         ("notices of scripts", notices_of_scripts()),
         ("short paths", short_paths()),
     ]
