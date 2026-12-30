@@ -877,10 +877,11 @@ session in the classic form does not run this code.
 - The sky behind a doorway (`game::space_view`, `SpaceSky::behind`): two docked ships are at the
   same place in space, so both have the sky of the shown cell. The area at the port of a station
   has a sky of its own or none. A docked ship that is seen from there has another sky around it,
-  and each of the two skies ends at the opening. The host tells the place in the galaxy only of
-  the cell with the player's character. The game therefore keeps the last place that it heard of
-  each cell. For a ship in which the character has not been yet, it takes the place for which the
-  scene of the ship was made.
+  and each of the two skies ends at the opening. When a ship is docked at a station and at
+  another ship, its sky ends only at the opening into the station. The host tells the place in
+  the galaxy only of the cell with the player's character. The game therefore keeps the last
+  place that it heard of each cell. For a ship in which the character has not been yet, it takes
+  the place for which the scene of the ship was made.
 - The scene of a cell behind a doorway that is at most 30 m away from the character is
   spawned before the scenes of other cells for which nobody waits. It also takes the place
   of such a scene (`NetCells::look_into`).

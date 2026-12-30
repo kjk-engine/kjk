@@ -307,7 +307,9 @@ fn dress(scene: LoadedScene, body: &BodyScene) -> DressedScene {
     }
 }
 
-/// The name of the scene of the cell `cell` in open space.
+/// The name of the scene of the cell `cell` in open space, or of the room inside of a ship. The box
+/// of the stars has it too. The box is turned by its name (`SkyBodies`), so two cells never have the
+/// same one.
 fn space_name(cell: CellId) -> String {
     format!("space{}", cell.0)
 }
