@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use asset_odyssey::anim::{AnimationIr, NodeTrack};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use collision::UNIT;
@@ -24,21 +25,23 @@ use sim::script::dialogue::Conversation;
 use sim::snapshot::Spawned;
 use sim::target::{Look, Looker};
 use sim::{
-    CellId, EntityState, Instances, Kind, Level, Presented, RigidXform, Seat, SimId, Snapshot,
-    Universe, frame_xform,
+    CellId, EntityState, Instances, Kind, Level, ObjectState, Presented, RigidXform, Seat, SimId,
+    Snapshot, Universe, frame_xform,
 };
 use vehicle_probes::docks::{ABOARD, FLOOR_M, GAP_M, INSIDE, Voyage, level_at};
 
-use crate::active_scenes::{ActiveScenes, set_primary_scene_world};
+use crate::active_scenes::{ActiveScenes, CellRenderState, DormantCell, set_primary_scene_world};
 use crate::ambience::TalkMusic;
 use crate::behind::{Before, Brought, Cells, Expected, Kept, People, bring_into, mark};
 use crate::cast::BodyRoots;
 use crate::doorway_walls::{Sights, WallsBehind};
 use crate::doorways::{Behind, GoesWith, SeenDoorway, Step, affine};
 use crate::left_scenes::ForNow;
+use crate::lifecycle_view::doors_of_a_check;
 use crate::play_view::stop_short_through;
+use crate::scene::SceneModel;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
-use crate::viewer::LoadedScene;
+use crate::viewer::{DoorView, LoadedScene, Placed};
 
 /// The records of the two people. Only the library of the cell that they are in has theirs.
 const GUARD: &str = "guard";
@@ -747,6 +750,139 @@ fn marks() -> Result<String, String> {
     )
 }
 
+/// How far the door of the check has opened, from 0 to 1. The door begins to open in the station
+/// while the player looks at it from the ship. The first number is from one second later, and the
+/// second one is from half a second after that. `is_step` says whether the player has come into the
+/// station meanwhile through the doorway, or in another way.
+fn door_opens(is_step: bool) -> Result<[f32; 2], String> {
+    const LEAF: &str = "leaf";
+    const DOOR: u32 = 9_999;
+    const OPENS_S: f32 = 2.0;
+    const HEIGHT: f32 = 3.0;
+    let walk = Walk::new()?;
+    let doorway = *walk.doors.first().ok_or("there is no doorway")?;
+    let opening = AnimationIr {
+        name: "opening1".into(),
+        length: OPENS_S,
+        transition: 0.0,
+        root: None,
+        tracks: vec![NodeTrack {
+            node: LEAF.into(),
+            positions: vec![(0.0, [0.0; 3]), (OPENS_S, [0.0, 0.0, HEIGHT])],
+            orientations: Vec::new(),
+        }],
+        settings: Vec::new(),
+        events: Vec::new(),
+    };
+    let mut leaf = crate::course::model_of(LEAF, Vec::new());
+    leaf.nodes[0].animated = true;
+    let mut hall = LoadedScene::default();
+    hall.models.push(Placed::at(leaf, [0.0; 3]));
+    hall.doors.push(DoorView {
+        object: DOOR,
+        model: 0,
+        opening: [Some(Arc::new(opening)), None],
+        closing: [None, None],
+        busted: None,
+        fx: None,
+    });
+
+    let mut world = World::new();
+    let ship = set_primary_scene_world(&mut world, Box::<LoadedScene>::default());
+    let root = world.spawn_empty().id();
+    let mut scenes = world.resource_mut::<ActiveScenes>();
+    let cell = scenes.allocate_cell(None);
+    scenes.mount_hidden(cell, None, Box::new(hall), [0; 3]);
+    for (cell, of) in [(ship, ABOARD), (cell, INSIDE)] {
+        let entry = scenes.entry_mut(cell).ok_or("no scene")?;
+        (entry.sim_cell, entry.root) = (Some(of), Some(root));
+    }
+    scenes.entry_mut(cell).ok_or("no scene")?.state = CellRenderState::ResidentHidden;
+    let node = world.spawn(Transform::default()).id();
+    let model = SceneModel {
+        cell,
+        index: 0,
+        nodes: vec![node],
+    };
+    let model = world.spawn((model, DormantCell)).id();
+
+    // The snapshot of `of`, so many milliseconds after the first one. The door is in the station.
+    let begun = walk.last[&INSIDE].time_ms;
+    let snapshot = |of: CellId, after_ms: u64, is_open: bool| {
+        let mut snapshot = Snapshot::clone(&walk.last[&of]);
+        snapshot.time_ms = begun + after_ms;
+        if of == INSIDE {
+            snapshot.entities.push(EntityState {
+                id: SimId(900_003),
+                kind: Kind::Object(ObjectKind::Door, DOOR),
+                player: None,
+                object: Some(ObjectState {
+                    state: u8::from(is_open),
+                    ..ObjectState::default()
+                }),
+                ..snapshot.entities[0]
+            });
+        }
+        Arc::new(snapshot)
+    };
+    let shows = |of: CellId, after_ms: u64| {
+        PresentedSnapshot(Presented::shared(snapshot(of, after_ms, true)), Vec::new())
+    };
+    let levels = &walk.cells.levels;
+    let through = |after_ms: u64, is_open: bool| {
+        let mut walls = WallsBehind::default();
+        let there = snapshot(INSIDE, after_ms, is_open);
+        walls.show([(doorway, &levels[&INSIDE], there)]);
+        walls
+    };
+    let system = doors_of_a_check(&mut world);
+    let run = |world: &mut World| -> Result<f32, String> {
+        (world.run_system(system)).map_err(|error| error.to_string())?;
+        let at = world.get::<Transform>(node).ok_or("no door")?.translation;
+        Ok(at.z / HEIGHT)
+    };
+    world.insert_resource(walk.swap);
+    for (after_ms, is_open) in [(0, false), (100, true)] {
+        world.insert_resource(shows(ABOARD, after_ms));
+        world.insert_resource(through(after_ms, is_open));
+        run(&mut world)?;
+    }
+    world.insert_resource(shows(ABOARD, 1_100));
+    world.insert_resource(through(1_100, true));
+    let seen = run(&mut world)?;
+
+    let mut scenes = world.resource_mut::<ActiveScenes>();
+    scenes.promote_primary(cell, None, true, false);
+    world.entity_mut(model).remove::<DormantCell>();
+    let mut swap = world.resource_mut::<SceneSwap>();
+    swap.step = is_step.then_some(Step {
+        before: swap.generation,
+        portal: doorway.portal,
+        from: ABOARD,
+        way: doorway.way.inverse(),
+    });
+    swap.generation += 1;
+    swap.level = levels[&INSIDE].clone();
+    world.insert_resource(shows(INSIDE, 1_600));
+    world.insert_resource(WallsBehind::default());
+    Ok([seen, run(&mut world)?])
+}
+
+/// A door in the station opens while the player looks at it from the ship. It moves in the hidden
+/// scene of the station, and it goes on opening when the player steps through the doorway. A player
+/// who comes there in another way finds it open.
+fn door_behind_a_doorway() -> Result<String, String> {
+    let step = door_opens(true)?;
+    let other = door_opens(false)?;
+    let is_near = |a: [f32; 2], b: [f32; 2]| (0..2).all(|at| (a[at] - b[at]).abs() < 0.01);
+    check(
+        is_near(step, [0.5, 0.75]) && is_near(other, [0.5, 1.0]),
+        format!(
+            "the door is open by {step:?} before and after the step, and by {other:?} without a step"
+        ),
+    )
+}
+
 /// The probe group `doorways`.
 pub fn probes() -> Checks {
     vec![
@@ -768,6 +904,10 @@ pub fn probes() -> Checks {
             guard_as_target(),
         ),
         ("somebody talks behind a doorway", talk_behind_a_doorway()),
+        (
+            "a door behind a doorway opens and goes on",
+            door_behind_a_doorway(),
+        ),
         ("what is behind a doorway has its mark", marks()),
     ]
 }

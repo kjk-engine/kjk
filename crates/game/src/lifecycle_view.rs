@@ -1134,6 +1134,76 @@ impl DoorAnim {
     }
 }
 
+/// No door of a check keys its look.
+#[cfg(feature = "probes")]
+struct NoLooks;
+
+#[cfg(feature = "probes")]
+impl crate::model_fx::FxLooks for NoLooks {
+    fn own_materials(
+        &mut self,
+        _: (
+            &crate::model_fx::ModelFx,
+            &asset_odyssey::model::ModelIr,
+            &[Entity],
+        ),
+        _: &[usize],
+    ) -> Option<Vec<crate::model_fx::Lit>> {
+        None
+    }
+
+    fn show(&mut self, _: &crate::model_fx::Lit) {}
+
+    fn fade(&mut self, _: &[Entity], _: f32) -> bool {
+        false
+    }
+
+    fn sides(
+        &mut self,
+        _: &[Entity],
+        _: &[crate::model_fx::Lit],
+        _: bool,
+        _: (f32, f32),
+    ) -> crate::fx_model::SidesSet {
+        crate::fx_model::SidesSet::Waiting
+    }
+
+    fn change_spray(
+        &mut self,
+        _: &crate::model_fx::EffectMaterial,
+        _: crate::model_fx::SprayChange,
+    ) {
+    }
+}
+
+/// The system that moves the doors, for the checks of the doorways.
+#[cfg(feature = "probes")]
+pub(crate) fn doors_of_a_check(world: &mut World) -> bevy::ecs::system::SystemId {
+    world.init_resource::<Doors>();
+    world.register_system(
+        |primary: PrimaryScene,
+         swap: Option<Res<crate::sim_host::SceneSwap>>,
+         presented: Res<PresentedSnapshot>,
+         models: DoorModels,
+         transforms: Query<&mut Transform>,
+         doors: ResMut<Doors>,
+         last_rev: Local<u64>,
+         behind: Option<Res<WallsBehind>>| {
+            doors_with(
+                primary,
+                swap,
+                presented,
+                models,
+                transforms,
+                &mut NoLooks,
+                doors,
+                last_rev,
+                behind,
+            );
+        },
+    )
+}
+
 #[cfg(feature = "probes")]
 pub fn scene_hold_probes() -> sim::probe::Checks {
     use sim::probe::check;
