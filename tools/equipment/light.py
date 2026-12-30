@@ -482,7 +482,10 @@ def make(name: str) -> dict:
         out["turn"] = np.concatenate([out["turn"], turns(v, f, split[2], z_move, split[1], split[3])], 1)
         out["move"] = np.concatenate([out["move"], z_move[:, split[1]]], 1)
         keep, way = np.r_[keep, split[1]], np.r_[way, split[2]]
-    place, own = placed[keep], skirt_inside(name, m, names, placed, n, weight, bones, (out["of1"], out["f1"], None))
+    middle = out["of1"], out["f1"], None
+    place, own = placed[keep], skirt_inside(name, m, names, placed, n, weight, bones, middle)
+    if own is None and "middle_inside" in outfit:
+        own = middle_inside(name, m, names, placed, n, weight, bones, middle, outfit["middle_inside"])
     if own is not None:
         # The middle mesh gets its own copies of the points that go inward, after all other points. The other two meshes stay as they are.
         row = np.nonzero((own != placed)[out["of1"]].any(1))[0]
@@ -972,6 +975,22 @@ def skirt_inside(name: str, m, names, v, n, weight, bones: list, level):
     apart = {**m, "part": np.where(low, k, m["part"]), "face": np.where(low, 0, m["face"]), "names": np.append(names, "the inner side of the skirt")}
     inner = point_part(apart) == k
     return stay_inside(name[-1], apart, out, np.where(inner[:, None], -n, n), weight, bones, (of, f, None), k, clear=0.001, most=0.008)
+
+
+def middle_inside(name: str, m, names, v, n, weight, bones: list, level, wishes: list) -> np.ndarray:
+    """The points `v` with some soft layers of a robe below the layers on them in the middle mesh, in the base pose and in the clips.
+
+    The outfit file names these layers without their side, such as `"middle_inside": ["boot"]`. The middle mesh of a robe has triangles of up to 8 cm. A knee
+    bends the wide end of the trousers, but not the shaft of the boot in it, and then the boot came out behind the knee as a row of teeth. Of `n_m`
+    this was 0.104 % in a kick. The corners of the named layers now go inward by up to 8 mm where another layer hides them, also when only a part of a
+    triangle is hidden. Only the middle mesh changes."""
+    side = lambda x: x[:-2] if x[-2:] in ("_l", "_r") else x  # noqa: E731
+    lower = [k for k, x in enumerate(names) if side(x) in wishes]
+    if gone := set(wishes) - {side(names[k]) for k in lower}:
+        raise SystemExit(f"{name}: `middle_inside` names layers that the garment does not have: {sorted(gone)}")
+    for k in lower:
+        v = stay_inside(name[-1], m, v, n, weight, bones, level, k, clear=0.001, most=0.008, tilt=True)
+    return v
 
 
 def soft_layers(name: str, m, names, v, n) -> list:
