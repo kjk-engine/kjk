@@ -298,9 +298,12 @@ record = "city:mount/dewback"
 [records.fields.seats.rider]
 pose = "city:anim/ride"
 leave = "city:anim/dismont"
+leave_ms = 800
 "#;
     let vehicles = checked(&with(vehicle_builtin::records()?, &[CITY, DEWBACK, SEATS])?)?;
-    let errors = vehicles.unknown_animations(|name| name == "city:anim/ride");
+    // The passenger of the bike still gets out with the animation of the bike's own record.
+    let there = ["city:anim/ride", "kjk.vehicles:anim/dismount"];
+    let errors = vehicles.unknown_animations(|name| there.contains(&name));
     let missing = |record: &str, field: &str, name: &str| {
         format!("{record}: field `{field}`: there is no animation record `{name}`")
     };
