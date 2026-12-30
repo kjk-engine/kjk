@@ -1743,10 +1743,25 @@ for whom there is no room stays where it is.
 ### AI pilots
 
 A record of the kind `pilot` is an AI pilot. The field `model` names the way the
-pilot flies. kjk has the model `fighter`, which attacks the nearest enemy, breaks
-away when it gets too close, flies around other ships, and comes back. Its numbers
-say how far the pilot sees, how quickly the pilot notices a turn, and how well the
-pilot aims.
+pilot flies, and every record needs it. kjk has the models `fighter`, `captain` and `helm`. Every
+other field can be missing, and the pilot then has the usual number.
+
+A pilot with the model `fighter` attacks the nearest enemy, breaks away when it gets too close, flies
+around other ships, and comes back. These numbers say how well the pilot flies and aims.
+
+| Field of a `pilot` with the model `fighter` | Meaning | Usual number |
+|---|---|---|
+| `sight_m` | How far away the pilot sees an enemy, in metres. | 8,000 |
+| `reaction_ms` | How long it takes until the pilot notices that the enemy turned, in milliseconds. | 400 |
+| `aim_error_deg` | How far the pilot aims past the enemy at most, in degrees. | 1 |
+| `turn_share` | How much of the ship's turn rate the pilot uses, from 0.1 to 1. | 0.8 |
+| `fire_angle_deg` | The pilot fires when the nose is closer to the right direction than this, in degrees. | 3 |
+| `fire_range_share` | The pilot fires from this share of the reach of the guns on. | 0.7 |
+| `break_m` | The pilot breaks away when the enemy is closer than this, in metres. The sizes of both ships come on top. | 150 |
+| `break_ms` | How long the pilot flies away before the next attack, in milliseconds. | 3,500 |
+| `chase_m` | From this distance on the pilot slows down to the speed of the enemy, in metres. | 500 |
+| `avoid_s` | How many seconds ahead the pilot looks for other ships in the way. | 3 |
+| `chaff_m` | The pilot uses the countermeasures when a missile that follows the ship is closer than this, in metres. | 500 |
 
 A pilot with the model `fighter` can also decide to give a fight up. These fields say
 when. A pilot whose record has none of them fights until its ship is out of action.
@@ -1759,10 +1774,10 @@ when. A pilot whose record has none of them fights until its ship is out of acti
 | `drops_cargo` | With `yes` a pilot who gives up throws the cargo away, so that the enemies stop to take it. |
 | `yield_hull_share` | A pilot who gives up and cannot get away surrenders when less than this share of the hull is left. |
 
-A pilot who gives up flees when its ship is fast enough to get away. It needs at least 95%
-of the speed of its fastest enemy for that. A pilot who flees comes back when the hull and
-the odds are 1.25 times as high as in the two fields above. These numbers are the same for all
-pilots. They are in the section `choices` of `data/rules/vehicles.toml`. The enemies leave a
+A pilot who gives up flees when its ship is fast enough to get away. The rule
+`vehicles.choices.gets_away` compares its speed with that of its fastest enemy. A pilot who flees
+comes back when the hull and the odds are clearly better than in the two fields above. The rule
+`vehicles.choices.flees_on` says how much better. Both rules are the same for all pilots. The enemies leave a
 ship alone that has surrendered. kjk has the pilots `kjk.vehicles:pilot/trader`,
 `kjk.vehicles:pilot/raider` and `kjk.vehicles:pilot/patrol`, which decide like this. The
 pilot `kjk.vehicles:pilot/regular` never gives up.
@@ -1771,14 +1786,14 @@ A pilot with the model `fighter` can also evade. It does that when an enemy is b
 points its nose at it. The pilot then leaves its target for some time. These fields say how it flies
 in that time. A pilot whose record has no `evade` does not do it.
 
-| Field of a `pilot` with the model `fighter` | Meaning |
-|---|---|
-| `evade` | The pattern. With `weave` the ship swings to the left and to the right. With `spiral` it flies around the straight line. With `jink` it changes to a new direction twice in each swing. |
-| `evade_m` | How close the enemy behind the ship has to be. |
-| `evade_angle_deg` | How far the nose of the enemy can point past the ship. |
-| `evade_ms` | How long the pilot evades. Afterwards it fights for at least as long before it evades again. |
-| `evade_turn_deg` | How far the ship turns away from the straight line. |
-| `evade_swing_ms` | How long one swing takes, from one side to the other and back. |
+| Field of a `pilot` with the model `fighter` | Meaning | Usual value |
+|---|---|---|
+| `evade` | The pattern. With `weave` the ship swings to the left and to the right. With `spiral` it flies around the straight line. With `jink` it changes to a new direction twice in each swing. | `none` |
+| `evade_m` | How close the enemy behind the ship has to be, in metres. | 1,000 |
+| `evade_angle_deg` | How far the nose of the enemy can point past the ship, in degrees. | 10 |
+| `evade_ms` | How long the pilot evades, in milliseconds. Afterwards it fights for at least as long before it evades again. | 4,000 |
+| `evade_turn_deg` | How far the ship turns away from the straight line, in degrees. | 30 |
+| `evade_swing_ms` | How long one swing takes, from one side to the other and back, in milliseconds. | 3,000 |
 
 A pilot with a pattern also flies like this when it breaks away from its target and when it flees.
 The pilot `kjk.vehicles:pilot/evasive` flies like the regular one and evades with a spiral. The ships
@@ -1797,16 +1812,16 @@ and missiles").
 The model `captain` commands a large ship. The captain keeps one side of the ship to the
 nearest enemy, so that the turrets on that side can fire. These are its numbers.
 
-| Field of a `pilot` with the model `captain` | Meaning |
-|---|---|
-| `sight_m` | How far away the captain sees an enemy. |
-| `keep_m` | How far away from the enemy the ship stays. |
-| `side` | The side that points to the enemy: `front`, `left`, `right` or `rear`. With `broadside` it is the left or the right one, whichever is closer. |
-| `speed_share` | How fast the ship flies in a fight, as a share of its top speed. |
-| `turn_share` | How much of its turning speed the ship uses. |
-| `settle_s` | How many seconds the ship takes to get back to its distance. A larger number makes it calmer. |
-| `avoid_s` | How many seconds before a collision the ship turns away. |
-| `chaff_m` | How close a missile has to be until the captain uses the countermeasures. |
+| Field of a `pilot` with the model `captain` | Meaning | Usual value |
+|---|---|---|
+| `sight_m` | How far away the captain sees an enemy, in metres. | 12,000 |
+| `keep_m` | How far away from the enemy the ship stays, in metres. | 3,000 |
+| `side` | The side that points to the enemy: `front`, `left`, `right` or `rear`. With `broadside` it is the left or the right one, whichever needs the shorter turn. | `broadside` |
+| `speed_share` | How fast the ship flies around the enemy, as a share of its top speed. It flies faster while it is too close or too far away. | 0.5 |
+| `turn_share` | How much of its turn rate the ship uses, from 0.1 to 1. | 1 |
+| `settle_s` | In how many seconds the ship tries to finish a turn. A heavy ship that swings past the direction it wants needs a larger number. | 3 |
+| `avoid_s` | How many seconds before a collision the ship turns away. | 8 |
+| `chaff_m` | How close a missile has to be until the captain uses the countermeasures, in metres. | 1,000 |
 
 ### Orders for a ship
 
@@ -1857,12 +1872,12 @@ Several ships that come together form a squad. One of them is the leader. The ot
 their places behind the leader, as a record of the kind `formation` says. When the leader
 is out of action, the next ship leads.
 
-| Field of a formation | Meaning |
-|---|---|
-| `places` | The place of each ship behind the leader, in metres forward, to the left and up. |
-| `row_m` | How far the next row is behind the last ship when there are more ships than places. |
-| `attackers` | How many ships attack the same enemy while there are other enemies. |
-| `engage_m` | How far from the leader an enemy can be at most for the squad to attack it. |
+| Field of a formation | Meaning | Without the field |
+|---|---|---|
+| `places` | The place of each ship behind the leader, in metres forward, to the left and up. This field is required. | |
+| `row_m` | How far the next row is behind the last ship when there are more ships than places, in metres. | 40 |
+| `attackers` | How many ships attack the same enemy while there are other enemies. | 2 |
+| `engage_m` | How far from the leader an enemy can be at most for the squad to attack it, in metres. | 4,000 |
 
 Every ship of a squad knows the enemies that the sensors of the others have found.
 
@@ -1879,27 +1894,28 @@ command makes such a mod.
 kjk mod new my_fight --template encounter --game k1
 ```
 
-The fight is a record of the kind `encounter`.
+The fight is a record of the kind `encounter`. It needs `groups` with at least one group of enemies.
+A fight in the place of a turret fight also needs `replaces` and `ship.ship`.
 
 | Field | Meaning |
 |---|---|
-| `replaces` | The modules whose turret fight this fight takes the place of. Two mods cannot replace the same one. A fight that waits on a lane between two star systems or at a point of interest has neither this field nor `ship`. |
+| `replaces` | A list of the modules whose turret fight this fight takes the place of. Two mods cannot replace the same one. A fight that waits on a lane between two star systems or at a point of interest has neither this field nor `ship`. |
 | `ship.ship` | The ship of the players: a record of the kind `vehicle` or `loadout`. |
-| `ship.at_m`, `ship.facing_deg` | Where the ship is at the beginning, in metres in the area of the module, and where it looks. |
+| `ship.at_m`, `ship.facing_deg` | Where the ship is at the beginning, in metres in the area of the module, and where it looks, in degrees to the left of the X axis of the area. All numbers are 0 when they are missing. |
 | `ship.seat` | The seat of the first player. Without this field it is the seat that steers. |
 | `groups` | The other ships. Each group has a name of its own. |
 
-These are the fields of a group.
+These are the fields of a group. A group needs `ship` and `pilot`.
 
 | Field | Meaning |
 |---|---|
-| `ship`, `pilot`, `count` | The ship, its AI pilot, and how many of them come. A group can have 32 ships at most. |
-| `side` | `enemy` or `ally`. Allies come behind the ship of the players and fly with it. |
-| `at_m`, `facing_deg` | Where the first ship comes, in metres forward, to the left and up from the ship of the players, and where it looks. |
-| `after_s` | How many seconds after the beginning of the fight the group comes. |
-| `formation` | How the ships of the group fly together. |
-| `hull` | How much of its hull the first ship and the last ship of the group have left, such as `[0.9, 0.4]`. The ships between them have something in between. |
-| `adrift` | How many ships of the group are out of action already when it comes. They are the last ones of the group, and they float in space. |
+| `ship`, `pilot`, `count` | The ship, its AI pilot, and how many of them come. `ship` is a record of the kind `vehicle` or `loadout`. A group can have 1 to 32 ships, and it has 1 when `count` is missing. |
+| `side` | `enemy` or `ally`. Allies come behind the ship of the players and fly with it. It is `enemy` when it is missing. |
+| `at_m`, `facing_deg` | Where the first ship comes, in metres forward, to the left and up from the ship of the players, and where it looks, in degrees to the left of where the ship of the players looks. They are `[2000, 0, 0]` and 180 when they are missing. The ships then come from the front and fly towards the ship of the players. |
+| `after_s` | How many seconds after the beginning of the fight the group comes, from 0 to 3,600. It is 0 when it is missing. |
+| `formation` | How the ships of the group fly together: a record of the kind `formation`. It is `kjk.vehicles:formation/arrowhead` when it is missing. |
+| `hull` | How much of its hull the first ship and the last ship of the group have left, such as `[0.9, 0.4]`. The ships between them have something in between. It is `[1, 1]` when it is missing. |
+| `adrift` | How many ships of the group are out of action already when it comes. They are the last ones of the group, and they float in space. It is 0 when it is missing. |
 | `faction` | The faction of the ships, as the number of a row in `repute.2da`. Without this field enemies have the hostile faction 1. Only a fight in open space can have this field. |
 | `attacks` | The name of another group that these ships attack from the beginning. That group has to come at the same time, and the two factions have to be enemies. |
 | `docked_at` | The name of another group at whose ships these ships are docked in the beginning. That group has to come at the same time and be on the same side. See "Carriers". |
@@ -1949,14 +1965,16 @@ two pilots aim. A mod that adds a ship should measure these records. Without the
 only estimated from the guns and the pilot. In our eight test fights the estimate named the same
 winner as the full fights, but the stronger side won up to 30% fewer of them.
 
+A `duel` needs `ship`, `pilot` and `target`.
+
 | Field of a `duel` | Meaning |
 |---|---|
 | `ship`, `pilot`, `target` | The ship that attacks, its AI pilot, and the ship that it attacks. |
 | `against` | The AI pilot of the ship that it attacks. How well that pilot flies changes how often the ship hits. A record without this field counts for every pilot that has no record of its own. |
 | `pass` | How well the ship hits when both groups pass each other at the beginning. |
-| `turn_s` | How many seconds pass from the beginning until its first attack run after that. |
-| `meet_s` | How many seconds pass until two ships meet, after one has turned on the other. |
-| `keeps_s` | How many seconds the ship keeps its target in sight on average. |
+| `turn_s` | How many seconds pass from the beginning until its first attack run after that. It is 30 when it is missing. |
+| `meet_s` | How many seconds pass until two ships meet, after one has turned on the other. It is 6 when it is missing. |
+| `keeps_s` | How many seconds the ship keeps its target in sight on average. It is 100 when it is missing. |
 | `open` | How well it hits a target that attacks nobody, or that attacks a third ship which does not fight back. |
 | `busy` | How well it hits a target while that target and a third ship attack each other. |
 | `held` | How well it hits a target that has just turned on it, when the two meet. |
@@ -1965,14 +1983,15 @@ winner as the full fights, but the stronger side won up to 30% fewer of them.
 | `chase` | How well it hits a target that flees. |
 | `beside` | How well its turrets hit other enemies than the target of its pilot. |
 
-The fields from `open` to `beside`, and `pass`, have four fields of their own.
+The fields from `open` to `beside`, and `pass`, have four fields of their own. `points`, `hit` and
+`runs` are required.
 
 | Field | Meaning |
 |---|---|
 | `points` | How many points the shots take away in a second, on average over many attacks and the pauses between them. For `pass`, `held` and `late` it is the number for the whole attack instead. |
 | `hit` | How many points a single hit takes away. |
-| `runs` | How many points a single attack run takes away. A run has one of five sizes, and each is as likely as the others. |
-| `lasts` | How many seconds a run of each size takes. |
+| `runs` | Five numbers: how many points a single attack run takes away. A run has one of these five sizes, and each is as likely as the others. |
+| `lasts` | Five numbers: how many seconds a run of each size takes. They are `[0, 0, 1, 3, 6]` when they are missing. |
 
 A ship never hits with a kind of attack that its record leaves out.
 
