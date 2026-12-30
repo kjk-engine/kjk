@@ -34,6 +34,9 @@ STEM = {"female": "p_bastilah", "male": "p_carthh"}
 class Head:
     """One head on one body: every point, bone and matrix that the game needs."""
 
+    # How much of the sideways pull of the brows in the game's clips reaches the face, see `drivers.calm_brows`.
+    brow_pull = 1.0
+
     def __init__(self, gender: str, identity=None, placed=None, joints=None) -> None:
         self.gender = gender
         self.prefix = c.PREFIX[gender]
@@ -303,7 +306,7 @@ def write_face_file(h: Head, path: Path, names, at, world, lashes: dict | None =
     face = ex.mean_face()
     m = np.concatenate([h.matrices, h.meet], 2)
     ctrl = bone_rows(h, np.concatenate([m, lashes["m"]]) if lashes else m, world[at["head_g"]])
-    mix = dr.control_mix(h.gender, face)
+    mix = dr.calm_brows(dr.control_mix(h.gender, face), h.brow_pull)
     follow = ctrl[:, : len(rig.names)] @ mix
     apart = np.r_[lip_tuck.opens(h), np.zeros(ctrl.shape[1] - len(rig.names))]
     data = {

@@ -51,8 +51,10 @@ These are the parts of a character file:
 - `face` is a file with the shape of the face. `likeness.py` writes it.
 - `expression` is how much of the picture's own expression the person always wears, from 0 to 1.
 - `adjust` holds small corrections by hand, such as `{"brow_height": 0.3}`. The names and the range are those of the face sliders.
+- `sculpt` holds changes by hand in millimetres, for what no slider can reach, such as the rim of a nostril. `sculpt.py` describes the entries.
+- `brow_pull` is how much of the sideways pull of the brows in the game's clips the face shows, from 0 to 1. The clips of Bastila hold her brows together all the time, which looks like a frown on a new face. Her file has 0.
 - `look` names the eyes, the brows, the lashes and the hair, and gives them their colours.
-- `skin` holds a tone and layers such as `freckles`, `lipstick`, `stubble` and `wrinkles_eyes`. `skin_layers.py` lists all layers.
+- `skin` holds a tone and layers such as `freckles`, `lipstick`, `stubble` and `wrinkles_eyes`. `skin_layers.py` lists all layers. The layers for make-up need their pictures first (`textures/makeup_look.py`).
 - `models` names the head and the body of the game that the character replaces.
 
 ## Make a face from a picture
@@ -90,6 +92,14 @@ $P skin_bank.py $W/hero/stage
 ```
 
 The first command makes all 14 skins of the list, and takes about 6 minutes for each pair. The second command writes them into a mod for the character creator.
+
+## Put on make-up
+
+```
+$P textures/makeup_look.py $W/hero/characters/bastila_2.json $W/hero/textures/chars/bastila_2
+```
+
+This tool paints the pictures of nine layers on the shape of this one face, such as `lid_shade`, `wing`, `lip_color` and `contour`. It measures them from the lids, the lips and the cheekbones, so a wing starts exactly at the corner of the eye. Run it again after every change of the face's shape. The `skin` of the character file then sets the colour and the amount of each layer.
 
 ## Export for Unreal Engine or Blender
 
@@ -176,9 +186,11 @@ Run these after you change the head, the rig or the sliders.
 | `smooth_sliders.py` | Changes the face sliders by up to half a millimetre where a mix of them folds the skin of the resting face. It practises on 4000 random faces. The men needed `--count 12000`, because rare mixes of their sliders fold as well. It rewrites `face_sliders_female.npz` and `face_sliders_male.npz` in the `hero` folder. |
 | `face_sliders.py`, `guards.py`, `head_bank.py` | The face sliders, their safety limits, and the slider bank for Studio. |
 | `shapes.py`, `original_looks.py` | The ready-made faces and what the people of the games look like. |
+| `sculpt.py` | Small changes of one face by hand, in millimetres. |
 | `skin_layers.py`, `stage.py`, `body_models.py` | Skin recipes, textures, and the bodies of a mod. |
 | `textures/skin_structure.py`, `textures/skin_marks.py` | The fine structure of a skin, and its wrinkles, spots and pigment. |
 | `textures/skin_grain.py` | The fine relief of a skin. It has small grains in rows, as the scans of real faces show. |
+| `textures/makeup_look.py` | The pictures of the make-up layers, painted on the shape of one face. |
 | `textures/skin_colour.py` | The colours of the areas of a face, and the uneven pattern of blood and pigment. |
 | `skin_library.py`, `skins.json`, `skin_bank.py` | The library of skins, and the skins of a mod for the creator. |
 | `textures/details/` | The pictures of the eyes, brows, lashes and teeth. |
