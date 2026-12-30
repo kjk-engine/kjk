@@ -20,6 +20,7 @@ from typing import NamedTuple
 import numpy as np
 
 import speech
+from words import WORD, is_note, spoken
 
 NETWORK = "MIT/ast-finetuned-audioset-10-10-0.4593"
 KINDS = ("Laughter", "Giggle", "Snicker", "Belly laugh", "Chuckle, chortle")
@@ -34,16 +35,26 @@ TWICE = {"ho", "hee"}
 NOTE = re.compile(r"\b(laugh(s|ing|ter)?|chuckl(e|es|ing)|giggl(e|es|ing)|snicker(s|ing)?|cackl(e|es|ing)|guffaws?)\b", re.I)
 # A stretch in a line with such a note is also a laugh when it has this many "ha", and each comes within so many seconds after the last.
 PULSES, PULSE_S = 3, 0.4
+# Someone who laughs once in a line often laughs again. A stretch in a line with a written laugh needs only the second number above when
+# it has this many "ha".
+AGAIN = 2
+# No written laugh is shorter than this (seconds). The timing of the words has then put it beside its real place, which is the stretch at
+# most so many seconds away that the network takes for a laugh most, if it is surer than the third number. Without such a stretch, a sound
+# quieter than the last number (dB) is no laugh.
+TOO_SHORT_S, BESIDE_S, SURE_BESIDE, TOO_QUIET_DB = 0.1, 2.0, 0.005, -25.0
 # Nothing in a pause that is quieter than this (dB against the loud syllables) belongs to a laugh, and a pause of the second number
 # (seconds) between two parts of it ends the laugh.
 QUIET_DB, APART_S = -30.0, 0.9
 SHORTEST_S = 0.12
+# The timing of the words can put a written laugh beside its sound. The nearest sound then belongs to it, if it is at most this far away.
+NEAR_S = 0.15
+# When the writer notes another noise beside a written laugh, such as a cough, the laugh begins at most this long before its word and ends
+# at most this long after it (seconds).
+BESIDE_NOISE_S = (0.1, 0.45)
 # One value of the loudness curve for the "ha" (seconds), how far (dB) the voice sinks between two of them, and how close they get.
 STEP_S, SINKS_DB, CLOSE_S = 0.005, 2.5, 0.1
 # A sound this much quieter (dB) than the loudest "ha" is a breath, and the laugh ends where the last "ha" has sunk by so much.
 BREATH_DB, ENDS_DB = 15.0, 14.0
-# How hard the character laughs: with one "ha", for each further one, at most from their number, and for the loudness.
-HARD = (0.2, 0.1, 0.8, 0.2)
 # Whether the mouth is open shows in how much weaker (dB) the bright part of the voice and its hiss are than the dark part. These are the
 # parts between the two numbers (Hz). A chuckle through the nose, "hm hm hm", is hardly brighter than a hum and has no hiss. Only the
 # loudest moments of a laugh count, which are at most so many dB quieter than the loudest one, and of those the brightest fifth.
@@ -52,6 +63,8 @@ BRIGHT_HZ, HISS_HZ, DARK_HZ, LOUDEST_DB, BRIGHTEST = (1300, 3500), (3500, 7000),
 # numbers the lips are a little apart. A single puff of air shorter than the third number (seconds) also parts them. Fifteen laughs were
 # judged by ear. The five closed ones lay below -22.1, those with a relaxed mouth between -22.6 and -18.9, and the open ones above -17.5.
 CLOSED_DB, PARTED_DB, PUFF_S = -22.05, -18.0, 0.25
+# How hard the character laughs: with one "ha", for each further one, at most from their number, and for the loudness.
+HARD = (0.2, 0.1, 0.8, 0.2)
 
 
 class Stretch(NamedTuple):
@@ -67,26 +80,24 @@ def is_laugh(words: list, at: int) -> bool:
     return LAUGH.fullmatch(word) is not None
 
 
-def asked(text: str) -> tuple[set[int], bool]:
-    """Before which words the writer asks for a laugh, and whether a note about the whole line does."""
-    places, whole, count, last = set(), False, 0, 0
-    for note in re.finditer(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\*[^*]{1,40}\*", text):
-        said = re.sub(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>", " ", text[last : note.start()])
-        count, last = count + len(re.findall(r"[A-Za-z']+", said)), note.end()
+def asked(text: str) -> tuple[set[int], bool, set[int]]:
+    """Before which words the writer asks for a laugh, whether any note does, and before which words the writer notes another noise."""
+    places, whole, noises = set(), False, set()
+    for note in re.finditer(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\*[^*]{1,60}\*", text):
+        before = len(re.findall(WORD, spoken(text[: note.start()])))
         if NOTE.search(note[0]):
             if note[0][0] in "*[":
-                places.add(count)
+                places.add(before)
             whole = True
-        elif note[0][0] == "*":
-            # A stressed word.
-            count += len(re.findall(r"[A-Za-z']+", note[0]))
-    return places, whole
+        elif note[0][0] == "*" and is_note(note[0]):
+            noises.add(before)
+    return places, whole, noises
 
 
 def stretches(line: dict, text: str) -> tuple[list[Stretch], list[Stretch]]:
     """The parts of the recording that are a laugh for sure, and those that the network has to hear."""
     words, length = line["words"], line["length"]
-    places, whole = asked(text)
+    places, whole, noises = asked(text)
     loud = np.array(line["loudness"])
     times = np.arange(len(loud)) / line["rate"]
     laughs = [is_laugh(words, at) for at in range(len(words))]
@@ -103,9 +114,15 @@ def stretches(line: dict, text: str) -> tuple[list[Stretch], list[Stretch]]:
         heard = times[inside]
         if not len(heard):
             continue
-        for part in np.split(heard, np.nonzero(np.diff(heard) > APART_S)[0] + 1):
-            a, b = max(begin, part[0] - 0.02), min(end, part[-1] + 0.03)
-            holds = spelled and a <= words[after - 1][2] and b >= words[before + 1][1]
+        parts = np.split(heard, np.nonzero(np.diff(heard) > APART_S)[0] + 1)
+        edges = [(max(begin, part[0] - 0.02), min(end, part[-1] + 0.03)) for part in parts]
+        away = [max(a - words[after - 1][2], words[before + 1][1] - b, 0.0) if spelled else 1.0 for a, b in edges]
+        for (a, b), far in zip(edges, away):
+            holds = far == 0 or (far == min(away) and far <= NEAR_S)
+            if holds and before + 1 in noises:
+                a = max(a, words[before + 1][1] - BESIDE_NOISE_S[0])
+            if holds and after in noises:
+                b = min(b, words[after - 1][2] + BESIDE_NOISE_S[1])
             if b - a < SHORTEST_S and not holds:
                 continue
             known = holds or (after in places and b - a > 2 * SHORTEST_S)
@@ -203,19 +220,40 @@ def pulses(found: list[list[float]]) -> bool:
     return len(found) >= PULSES and all(b[0] - a[0] < PULSE_S for a, b in zip(found, found[1:]))
 
 
+def real_places(laughs: list[Stretch], others: list[tuple[Stretch, float]], line: dict) -> list[Stretch]:
+    """The laughs, with each one that is too short to be real moved to where the character does laugh. `others` has the other stretches and
+    how sure the network is of each."""
+    loud, out = np.array(line["loudness"]), []
+    for laugh in laughs:
+        if laugh.end - laugh.begin < TOO_SHORT_S:
+            beside = [(sure, s) for s, sure in others if max(s.begin - laugh.end, laugh.begin - s.end) < BESIDE_S and sure > SURE_BESIDE]
+            if beside:
+                laugh = max(beside)[1]
+            elif loud[int(laugh.begin * line["rate"]) : int(laugh.end * line["rate"]) + 1].max(initial=-99.0) < TOO_QUIET_DB:
+                continue
+        out.append(laugh)
+    return out
+
+
 def find(wave: np.ndarray, line: dict, text: str) -> list[dict]:
     """The laughs of a line file, as docs/FACE.md describes them. `text` has the notes of the writer. Every sound of `line` that is a
     laugh becomes a pause."""
-    bare = [[word, 0.0, line["length"]] for word in re.findall(r"[A-Za-z']+", re.sub(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\*[^*]*\*", " ", text))]
+    bare = [[word, 0.0, line["length"]] for word in re.findall(WORD, spoken(text))]
     if not line["words"] and not (bare and all(is_laugh(bare, at) for at in range(len(bare)))):
         # The recording does not say its text, so nobody knows where the speech is.
         return []
     laughs, others = stretches(line if line["words"] else {**line, "words": bare}, text)
     parts = [wave[int(s.begin * speech.RATE) : int(s.end * speech.RATE)] for s in others]
-    for stretch, sure in zip(others, sureness(parts)):
-        heard = sure > (SURE_IF_ASKED if stretch.asked else SURE)
-        if heard or (stretch.asked and pulses(beats(wave, stretch.begin, stretch.end)[0])):
+    judged = list(zip(others, sureness(parts)))
+    written = any(is_laugh(line["words"], at) for at in range(len(line["words"])))
+    laughs = real_places(laughs, judged, line)
+    for stretch, sure in judged:
+        found = beats(wave, stretch.begin, stretch.end)[0]
+        likely = stretch.asked or (written and len(found) >= AGAIN)
+        if sure > (SURE_IF_ASKED if likely else SURE) or (stretch.asked and pulses(found)):
             laughs.append(stretch)
+    # A stretch can be there twice, as the real place of a written laugh and as one that the network heard.
+    laughs = list(dict.fromkeys(laughs))
     loud = np.array(line["loudness"])
     ends = [*[begin for _, begin in line["sounds"][1:]], line["length"]]
     out = []
@@ -230,7 +268,7 @@ def find(wave: np.ndarray, line: dict, text: str) -> list[dict]:
         out.append(
             {
                 "from": round(max(begin, found[0][0] - 0.05), 3),
-                "to": round(min(over, line["length"]), 3),
+                "to": round(float(min(over, line["length"])), 3),
                 "by": round(min(max(by, 0.1), 1.0), 2),
                 "beats": [[round(at, 3), round(size, 2)] for at, size in found],
                 "mouth": mouth_of(wave, max(begin, found[0][0] - 0.05), min(over, line["length"]), line),

@@ -10,6 +10,7 @@ This file explains every file that the production writes. CRAFT.md says what a g
 6. The scene file
 7. The catalogue of movements
 8. How the engine plays it
+9. When the words get other numbers
 
 ## 1. Where everything lies
 
@@ -79,7 +80,8 @@ Keep these things in mind while you write the program.
 - **The limits of a body** come from `sheets/limits.json`, because the game files do not hold them. An entry looks like this: `{"who": "kreia", "limit": "blind", "from": "the beginning"}`. Fill in the facts again when the sheets are finished.
 - **`can_wait` is true** only for a line that offers the player a real choice. A line with one empty reply goes on by itself.
 - **`may_reset` is true** for the line of a conversation to which the player returns after each question, and for a second opening. Everyone may go back to their places there.
-- **Letters with an accent** belong to the word. "Naïve" is one word. `tools/face_lines/speech.py` cuts it into two, so give that program the text without accents and keep the real words by their number.
+- **Letters with an accent** belong to the word. "Naïve" is one word, and `tools/face_lines/words.py` writes it without the accent. Keep the real words by their number.
+- **Numbers are words.** "T3", "47" and "3,000" are one word each, and "HK-47" is two. Noises such as "(zzzt!)" and "*sigh*" are no words. Until 29 December 2026, `lines.py` left out every number, so older facts have fewer words. When you measure the recordings again, run `renumber.py` before you use the new line files (chapter 9).
 
 Portable scenes have no fixed place, such as a talk with a companion that can happen anywhere. Their spots are only `talk_place`, `near`, `far` and `aside`, and their props are only what people carry. Talks on the ship have the spots of the ship.
 
@@ -272,3 +274,16 @@ A program can play every key, except the ones that the schema marks as "For peop
 The first step that can be seen is the face. Write `export_faces.py`, which turns `face` of the speaker into the `moods` of the line files (docs/FACE.md, "Lines without a handwritten script"). `moods` knows only word numbers, so a feeling at a sound begins at the next word. It has no place for `stress`, because the program finds the stress in the voice. Then the owner can see the pilot in the game with its new faces before any body moves.
 
 The order for the engine is this. First come faces and eyes for everyone, then cameras, then gestures that use stand-ins, then walks and postures, and last objects and touch.
+
+## 9. When the words get other numbers
+
+Everything in a scene names the words of its facts by number. After a change in `tools/face_lines`, `lines.py` can count the words of a line in another way, and then the numbers no longer fit the new line files. The change of 29 December 2026 gave 353 of 26,630 recordings other words.
+
+`python renumber.py LINES --root ~/kjk-scenes` compares the facts with the new line files in the folder `LINES`. It only counts and shows what would change. With `--apply` it moves the numbers.
+
+- It changes the facts, the finished scenes, and the files in the folders of the jobs, which are the listening report, the draft, the three parts and the scene.
+- Every number names the same word as before. When a word is gone, such as a noise, the nearest word takes its place, and the program prints the line. A stress on such a word goes away.
+- It keeps the old files in `before_renumber`, and it writes the new digests into `state.db`. So no finished scene counts as out of date.
+- It refuses to change anything while a job runs.
+- Texts for people, such as a treatment, can still name an old number.
+- Run it before `export_faces.py`, because that program puts the word numbers of the facts into the line files.

@@ -18,6 +18,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from words import cut
+
 FEELINGS = (
     "smile polite shy smirk happy grin laughing sad angry afraid surprised disgusted contempt pain".split()
 )
@@ -132,7 +134,7 @@ def ask(rows: list[dict], lines: Path, room: Path, per: int, hide: bool):
             hz, level = np.median(np.array(known), 0)
             higher = 12 * np.log2(max(line["hz"], 60) / max(hz, 60))
             louder = line["level"] - level
-        words = re.findall(r"[A-Za-z']+[^A-Za-z']*", line["text"])
+        words = cut(line["text"])
         if len(words) != len(line["words"]):
             words = [f"{word[0]} " for word in line["words"]]
         said = ""

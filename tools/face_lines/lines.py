@@ -11,33 +11,16 @@ from __future__ import annotations
 import argparse
 import io
 import json
-import re
 import subprocess
 import time
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
 
 import laughs
 import speech
-
-# Noises that a writer puts between stars. Every other word between stars is a word that the speaker stresses.
-NOISES = set(
-    "ahem beep chuckle chuckles click cough coughs cries gasp gasps groan groans growl grunt grunts gulp hic laugh laughs moan pause "
-    "scoff shock shrug sigh sighs sniff snort sob sobs wheeze whisper whispers whistle yawn yawns".split()
-)
-
-
-def spoken(text: str) -> str:
-    """The words that the speaker says, without the directions of the writer."""
-    text = re.sub(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>", " ", text)
-
-    def starred(match):
-        first = match[1].strip().lower().split()[:1]
-        return " " if not first or first[0] in NOISES else match[1]
-
-    return " ".join(re.sub(r"\*([^*]{1,40})\*", starred, text).split())
-
+from words import spoken
 
 def decode(path: Path) -> np.ndarray:
     """The games keep an MP3 behind a short WAV header, or a false beginning in front of the real sound."""
@@ -73,6 +56,14 @@ def line(wave: np.ndarray, written: str) -> dict:
     return made
 
 
+def kept(moods: list[dict], before: list[list], after: list[list]) -> list[dict]:
+    """The moods of an older line file, each at the same word as before. The words can have other numbers now."""
+    old, new = ([word[0].lower() for word in words] for words in (before, after))
+    places = {a + k: b + k for a, b, many in SequenceMatcher(None, old, new, False).get_matching_blocks() for k in range(many)}
+    found = [max((at for at in places if at <= mood["at"]), default=None) for mood in moods]
+    return [{**mood, "at": 0 if at is None else places[at]} for mood, at in zip(moods, found)]
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("list", type=Path)
@@ -94,6 +85,8 @@ def main():
         if out.exists():
             old = json.loads(out.read_text(encoding="utf8"))
             made.update({key: old[key] for key in ("moods", "acting") if key in old})
+            if "moods" in made:
+                made["moods"] = kept(made["moods"], old["words"], made["words"])
         out.write_text(json.dumps(made), encoding="utf8")
         minutes += made["length"] / 60
         strange += made["fits"] < speech.FITS
