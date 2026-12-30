@@ -75,8 +75,9 @@
     "k1_04": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
     "k1_05": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
     "k1_06": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
-    "k1_07": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
+    "k1_07": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"], "yoke_side": ["back_strap", "back_end", "d_ring"]},
     "tsl_08": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]}},
+   "unpainted_in": {"k1_02": ["pocket/iron"], "k1_04": ["vest", "suit/suit"], "k1_05": ["vest"], "tsl_08": ["vest"]},
    "always": ["ribs", "placket", "clasp_1", "clasp_2", "clasp_4", "pocket", "pocket_flap", "trousers", "belt", "buckle_core", "holster", "holster_flap",
     "strap_patch", "strap_patch_back", "strap_buckle", "strap_buckle_back", "strap_slide", "strap_slide_back", "back_end", "d_ring"],
    "others": {"quilt": {"like": "plate", "rough": 0.45, "wear": 0.2, "weave": null, "stains": null}},
@@ -112,6 +113,7 @@
     "rubber": {"colour": [0.09, 0.088, 0.09]},
     "glove": {"colour": [0.36, 0.085, 0.045]},
     "zip": {"like": "steel", "metal": "iron", "tone": 0.5},
+    "light_tube": {"like": "plate", "colour": [0.15, 0.55, 0.95], "rough": 0.25, "wear": 0, "stained": 0},
     "iron": {"like": "steel", "metal": "iron", "tone": 0.4},
     "steel": {"tone": 0.66},
     "tread": {"like": "rubber", "colour": [0.12, 0.118, 0.115]}},
@@ -228,6 +230,12 @@
     {"in": "suit", "on": "upperarm", "do": "seam", "line": [[-85, 20], [-85, 104]], "width": 6},
     {"in": "boot", "do": "stitch", "line": [[-150, 7.4], [-60, 7], [0, 6.4], [60, 7], [150, 7.4]], "pitch": 4.5},
     {"in": "rand", "do": "groove", "line": [[-179, 2.6], [179, 2.6]], "width": 3, "depth": 1.4},
-    {"in": "hand_plate", "do": "groove", "inset": 5, "width": 2.0, "depth": 0.8}]}
+    {"in": "hand_plate", "do": "groove", "inset": 5, "width": 2.0, "depth": 0.8},
+    {"in": "belt_plate", "do": "step", "outline": [[29.5, 32.0], [38.0, 32.2], [37.0, 29.45], [28.2, 29.0]], "height": 0.5, "corner": 1.2, "material": "light_tube", "looks": ["k1_07"]},
+    {"in": "belt", "do": "step", "outline": [[59.6, 33.7], [82.75, 34.7], [80.55, 33.3], [59.5, 32.2]], "height": 0.5, "corner": 1.2, "material": "light_tube", "looks": ["k1_07"]},
+    {"in": "yoke", "do": "paint", "outline": [[48, 83], [48.5, 90.5], [53, 92], [62, 92.3], [66, 94.5], [72, 98], [82, 98], [82, 83]], "corner": 5, "soft": 1.6, "dyed": true, "over": "yoke/yoke", "colour": [0.8, 0.61, 0.13], "looks": ["tsl_08"]},
+    {"in": "vest", "do": "paint", "line": [[8.4, 64.0], [28, 63.4], [47, 63.2], [63.6, 64], [72.4, 68.2], [78.6, 75.6], [78.4, 81]], "width": 2.4, "soft": 0.8, "round": 1, "dyed": true, "over": "vest/vest", "colour": [0.33, 0.2, 0.4], "looks": ["k1_04"]},
+    {"in": "vest", "do": "paint", "line": [[8.4, 64.0], [28, 63.4], [47, 63.2], [63.6, 64], [72.4, 68.2], [78.6, 75.6], [78.4, 81]], "width": 2.4, "soft": 0.8, "round": 1, "dyed": true, "over": "vest/vest", "colour": [0.38, 0.51, 0.56], "looks": ["k1_05"]},
+    {"in": "vest", "do": "paint", "line": [[8.4, 64.0], [28, 63.4], [47, 63.2], [63.6, 64], [72.4, 68.2], [78.6, 75.6], [78.4, 81]], "width": 2.4, "soft": 0.8, "round": 1, "dyed": true, "over": "vest/vest", "colour": [0.2, 0.4, 0.3], "looks": ["tsl_08"]}]}
  ]
 }
