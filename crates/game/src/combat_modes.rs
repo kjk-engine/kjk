@@ -1390,11 +1390,75 @@ fn send_hud_actions(
 fn add_classic_controls(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        classic_controls
+        (
+            resume_in_vehicle.before(vehicle_use::take_keys),
+            classic_controls.after(vehicle_use::take_keys),
+        )
             .in_set(crate::pad::Sampled)
-            .after(crate::photo_mode::take_keys)
-            .after(vehicle_use::take_keys),
+            .after(crate::photo_mode::take_keys),
     );
+}
+
+/// In the seat of a vehicle, Space and RB end a pause while a mode has KOTOR's controls. Such a
+/// mode pauses the game by itself, for example when an enemy comes into sight. The two start no
+/// pause there, because Space lets the vehicle jump or rise, and RB orders a ship to fly on.
+///
+/// This runs before the vehicle reads its keys. So the press that ends the pause does nothing
+/// else until the key is released.
+#[allow(clippy::type_complexity)]
+fn resume_in_vehicle(
+    caps: Res<ActiveModeCapabilities>,
+    (taken, photo): (
+        crate::leader_view::Busy,
+        Option<Res<crate::photo_mode::PhotoMode>>,
+    ),
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    (presses, pads, pad_map): (
+        Option<Res<crate::pad::PadPresses>>,
+        Query<&Gamepad>,
+        Option<Res<crate::pad::PadMap>>,
+    ),
+    (presented, outgoing): (Option<Res<PresentedSnapshot>>, Option<ResMut<Outgoing>>),
+    actions: Option<ResMut<crate::pad::Actions>>,
+    (mut space_resumed, mut rb_resumed): (Local<bool>, Local<bool>),
+) {
+    use crate::settings::Action;
+    let sits = !caps.has(ModeCaps::KOTOR_CONTROLS) && caps.has_on_foot(ModeCaps::KOTOR_CONTROLS);
+    let space_held = keys.as_ref().is_some_and(|k| k.pressed(KeyCode::Space));
+    *space_resumed &= sits && space_held;
+    *rb_resumed &= sits && pads.iter().any(|pad| pad.pressed(crate::pad::RB));
+    let (Some(presented), Some(mut outgoing), Some(mut actions)) = (presented, outgoing, actions)
+    else {
+        return;
+    };
+    let snapshot = presented.0.current();
+    if !sits || snapshot.minigame.is_some() {
+        return;
+    }
+    let is_blocked = crate::leader_view::busy(taken) || photo.is_some_and(|p| p.is_on());
+    if snapshot.paused_by.is_some() && !is_blocked {
+        let space = keys.is_some_and(|k| k.just_pressed(KeyCode::Space));
+        let rb = presses.is_some_and(|p| p.any(&[crate::pad::RB]));
+        if space || rb {
+            outgoing.0.push(crate::party_calls::break_call(snapshot));
+            actions.clear_pressed(Action::Break);
+        }
+        *space_resumed |= space;
+        *rb_resumed |= rb;
+    }
+    let mut let_go = |action| {
+        actions.set_held(action, false);
+        actions.clear_pressed(action);
+    };
+    if *space_resumed {
+        let_go(Action::Jump);
+    }
+    if *rb_resumed {
+        let pad_map = (pad_map.as_deref()).unwrap_or_else(|| crate::pad::PadMap::defaults());
+        (pad_map.bindings.iter())
+            .filter(|(_, chord)| chord.modifier.is_none() && chord.button == crate::pad::RB)
+            .for_each(|(action, _)| let_go(*action));
+    }
 }
 
 /// Applies the Classic KOTOR controls preset while a combat mode is on and no
@@ -1408,9 +1472,8 @@ fn add_classic_controls(app: &mut App) {
 /// The Modern `WASD + RMB` preset leaves `W`/`A`/`S`/`D` untouched, and
 /// switching back to Jedi Academy / Advanced restores stock JA controls cleanly.
 ///
-/// In a vehicle only one of these controls is left. The mode pauses the game by itself, for
-/// example when an enemy comes into sight, and Space and RB end that pause. They start none
-/// there, because Space lets the vehicle jump or rise.
+/// In a vehicle none of these controls is left. Space and RB still end a pause there
+/// ([`resume_in_vehicle`]).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn classic_controls(
     caps: Res<ActiveModeCapabilities>,
@@ -1445,18 +1508,14 @@ fn classic_controls(
     mut actions: Option<ResMut<crate::pad::Actions>>,
     mut rig: ResMut<HostCameraRig>,
     mut classic_target: ResMut<ClassicTarget>,
-    mut space_resumed: Local<bool>,
 ) {
     rig.pan = 0.0;
     classic_target.pending_cycle = 0;
     let in_minigame = presented
         .as_deref()
         .is_some_and(|p| p.0.current().minigame.is_some());
-    let on_foot = caps.has(ModeCaps::KOTOR_CONTROLS);
-    if !on_foot || in_minigame {
+    if !caps.has(ModeCaps::KOTOR_CONTROLS) || in_minigame {
         classic_target.entity_id = None;
-    }
-    if !caps.has_on_foot(ModeCaps::KOTOR_CONTROLS) || in_minigame {
         return;
     }
     let ui_open = ui.as_deref().is_some_and(|ui| ui.stack.is_open());
@@ -1472,27 +1531,16 @@ fn classic_controls(
     let rb_pressed = pad_presses
         .as_deref()
         .is_some_and(|p| p.any(&[GamepadButton::RightTrigger]));
-    *space_resumed &= key_held(KeyCode::Space);
     if !pause_blocked
         && (key_pressed(KeyCode::Space) || rb_pressed)
         && let (Some(presented), Some(outgoing)) = (presented.as_deref(), outgoing.as_deref_mut())
-        && (on_foot || presented.0.current().paused_by.is_some())
     {
         outgoing
             .0
             .push(crate::party_calls::break_call(presented.0.current()));
-        *space_resumed = !on_foot && key_held(KeyCode::Space);
         if let Some(actions) = actions.as_deref_mut() {
             actions.clear_pressed(crate::settings::Action::Break);
         }
-    }
-    if !on_foot {
-        // The press that ended the pause is no jump as well.
-        if *space_resumed && let Some(actions) = actions.as_deref_mut() {
-            actions.set_held(crate::settings::Action::Jump, false);
-            actions.clear_pressed(crate::settings::Action::Jump);
-        }
-        return;
     }
 
     // Clicking the right stick (R3) toggles first-person look in Classic mode,

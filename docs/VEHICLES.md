@@ -69,8 +69,10 @@ one, E does that instead. This is also so while the mode has somebody else selec
 
 On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
 key Z does this ("Pause" in the options), also after the game has paused by itself because an
-enemy came into sight. The space bar ends such a pause in a vehicle too. It does not start a
-pause there, because it is the key for a jump or for moving up.
+enemy came into sight. The space bar ends such a pause in a vehicle too, and so does RB on a
+controller. They do not start a pause there, because the space bar is the key for a jump or for
+moving up, and RB orders a ship to fly on by itself. The press that ends the pause does nothing
+else.
 
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
