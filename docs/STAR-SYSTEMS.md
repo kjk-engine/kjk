@@ -65,11 +65,12 @@ description = "A quiet harbour on a cold sea."
 left edge at 0 to the right edge at 1. The second number goes from the top edge at 0
 to the bottom edge at 1.
 
-A site is on the map from the start of the game. Three fields of `galaxy_map` change
-that.
+A site is on the map from the start of the game. The table `galaxy_map` needs only the field
+`at`. It has four more fields.
 
 | Field | What it does |
 |---|---|
+| `description` | The text that the map shows under the name. |
 | `needs_global` | The name of a global variable of the game's scripts. The map offers the site only when the variable is true, or a number other than 0. A script of the mod can set the variable when the party learns of the planet. |
 | `script` | The name of a script. It runs when the host chooses the site, and the area is not loaded. The script then decides what happens. |
 | `movies` | The names of the movies that play before the area is loaded. A site with a script cannot have movies here, because the script plays them. |
@@ -277,8 +278,9 @@ A ship has two ways to travel far.
 
 Both begin with a charge of a few seconds. During that time the ship flies as usual, and
 others can shoot at it. The charge ends early when the ship docks, when it is out of
-action, or when its drive breaks. The ships of its squad come along when they are within
-10 km. The crew can walk around in the ship all the time, and it can repair parts.
+action, or when its drive breaks. The ships of its squad come along when they are close
+enough. The rule `space.cells.merge_m` of `data/rules/space.toml` says how close. The crew can
+walk around in the ship all the time, and it can repair parts.
 
 Mods can send ships on journeys too, and they hear when a journey begins and ends. The rules
 are the same for them. `docs/modding-sdk/tier2-spec.md` has the function `start_travel` in its
@@ -313,9 +315,9 @@ With it the game keeps running while it loads another area. These are the differ
   needs it any more, the game stores it as it is. When somebody comes back, everything is as
   it was left.
 - When players go to another area through a door or because a script says so, they stand still
-  until all of their computers have loaded it. They wait for at most 30 seconds. This number
-  is `area_wait_ms` in the section `cells` of `data/rules/space.toml`. The time stands still
-  in an area whose players all wait. The game goes on in all other areas.
+  until all of their computers have loaded it. The rule `space.cells.area_wait_ms` says how long
+  they wait at most. The time stands still in an area whose players all wait. The game goes on in
+  all other areas.
 - The session rule `new_module` says who goes to the other area. It can be all players, the
   players in the same area as the caller, or only the group of the caller. The caller is the
   player who went through the door, or the player for whom the script ran.
@@ -360,7 +362,8 @@ A ship with a ramp lets it down when it stands still on the ground, and everybod
 in and out. The ramp goes up when the ship prepares to take off. Whoever is outside then
 stays in the area. `docs/VEHICLES.md` describes the ramps.
 
-The landing places belong to the record of the area.
+The landing places belong to the record of the area. Only the field `module` is required in a record
+of the kind `site`.
 
 ```toml
 [[records]]
@@ -374,13 +377,21 @@ landings = [
 ]
 ```
 
-| Field | Meaning |
+| Field of a `site` | Meaning |
 |---|---|
-| `at` | The ground under the middle of the ship, in metres of the area. A ship is put higher when the ground around it is higher. |
-| `facing_deg` | Where the nose points, in degrees to the left of the area's X axis. |
-| `least_ms` | How long the way down or up takes at least, in milliseconds. |
-| `transition` | What the crew sees on the way. `loading` shows the loading screen of the area. `masked` shows the planet coming closer. |
-| `copy` | A short name of small letters and digits. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
+| `module` | The name of the area. It has at most 16 letters for a module of the game and at most 12 for a map. |
+| `kind` | `module` for a module of the game or of a mod, and `map` for a map of kjk Studio. It is `module` without this field. |
+| `name` | The name that the player reads. A site without it shows the name of its body or its station. |
+| `waypoint` | The tag of the waypoint where the party arrives from the galaxy map. Without it the party arrives where the area begins. |
+| `landings` | The landing places, at most 256. Each of them needs the field `at`. |
+| `at` | A field of a landing place. It is the ground under the middle of the ship, in metres of the area. Each of the three numbers is at most 100,000. A ship is put higher when the ground around it is higher. |
+| `facing_deg` | A field of a landing place. It says where the nose points, in degrees to the left of the area's X axis. It is 0 without this field. |
+| `least_ms` | How long the way down or up takes at least, in milliseconds. It is 0 without this field. |
+| `transition` | What the crew sees on the way. `loading` shows the loading screen of the area, and it is the default. `masked` shows the planet coming closer. |
+| `copy` | A short name of 1 to 32 letters, digits and underscores. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
+| `at_deg` | Where the site is on the body, as its latitude and its longitude in degrees. The landing ports of a server use it for the time of day. It is `[0, 0]` without this field. |
+| `story_ships` | The ships that the story has at the site ("The ships of the story"). |
+| `galaxy_map` | How the galaxy map offers the site ("Adding a planet to the galaxy map"). |
 | `gravity` | How strong the gravity of the area is, from 0.1 to 3. The default is 1, which is the gravity of the KOTOR games. |
 | `medium` | What the area is filled with. It is `air` (the default), `vacuum` for a moon without air, or `water` for the bottom of a sea. |
 
@@ -410,7 +421,7 @@ all of them need the same `gravity` and the same `medium`.
 
 With `transition = "masked"` the crew sees the planet come closer, and then the air of the
 planet covers the view. The area loads during this time. The way takes as long as `least_ms`
-says, so such a site needs this number. When the area needs more than 1.5 seconds longer than
+says, so such a site needs a number above 0 there. When the area needs more than 1.5 seconds longer than
 that, the crew sees its loading screen. The areas of both games use `masked` with 8 seconds.
 
 These areas of the games have landing places.
@@ -449,6 +460,8 @@ record = "kjk.space:site/tatooine_docking_bay"
 [records.fields]
 story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 35 }]
 ```
+
+All three fields are required.
 
 | Field | Meaning |
 |---|---|
@@ -513,14 +526,16 @@ site = "my_mod:site/hall"
 door = "wp_airlock"
 ```
 
+A `port` needs the fields `station` and `hardpoint`.
+
 | Field | Meaning |
 |---|---|
 | `station` | The station. It needs the field `vehicle`, because only a vehicle has dock ports. |
 | `hardpoint` | The name of the dock port in the record of that vehicle. |
-| `site` | The area. It has to be in the list `sites` of the station. |
+| `site` | The area. It has to be in the list `sites` of the station. A port without this field leads to no area. |
 | `door` | The tag of a door or a waypoint in the area. The doorway is there, and people come out of it in the direction of the door or the waypoint. Without this field and without `at` it is where the area begins. |
 | `at` | The place of the doorway on the floor of the area, in metres. A port has either `door` or `at`. |
-| `facing_deg` | The direction in which people come out at `at`, in degrees. 0 is along the X axis of the area, and 90 is along its Y axis. |
+| `facing_deg` | The direction in which people come out at `at`, in degrees from -360 to 360. 0 is along the X axis of the area, and 90 is along its Y axis. It is 0 without this field. |
 
 The game loads the area when a ship with a player on board is at the port. The doorway is open as
 long as the ship is there. Whoever is in the area when the ship leaves stays there.
@@ -556,7 +571,8 @@ player out into the area. There is no way to walk back into the pod. A player
 who stands close to the opening in the area can take a seat of the pod with the key for
 seats. The game shows the name of the pod and the key there, as beside every other vehicle. The
 player gets the first free seat. The player's computer then loads the space around the station, and
-the player sits down when it has done so. This takes at most 30 seconds, or else nothing happens.
+the player sits down when it has done so. When this takes longer than the rule
+`space.cells.area_wait_ms` allows, nothing happens.
 In an area with two ports each pod is at the door of its own port.
 
 The ship or the pod stays as it is while a player is in the area. When all players go on to another
