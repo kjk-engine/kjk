@@ -17,6 +17,7 @@ use bevy::prelude::*;
 use kjk_game::doorways::SeenDoorways;
 use kjk_game::scene::{ActiveScenes, CellMember, RenderCell};
 
+use super::Livers;
 use crate::material::{CellLight, OdysseyMaterial, ThroughDoorway};
 use crate::mesh_shapes::Shapes;
 use crate::motion_proxy::MotionProxy;
@@ -79,7 +80,7 @@ type CutMeshes = (
 pub(super) fn read(
     (doorways, scenes): (Res<SeenDoorways>, Option<Res<ActiveScenes>>),
     (mut ready, mut pairs): (ResMut<Ready>, ResMut<DoorwayPairs>),
-    members: Query<(Entity, &CellMember), CutMeshes>,
+    (members, livers): (Query<(Entity, Option<&CellMember>), CutMeshes>, Livers),
     drawn: Query<(&Mesh3d, &MeshMaterial3d<OdysseyMaterial>)>,
     (meshes, materials, shapes): (
         Res<Assets<Mesh>>,
@@ -119,9 +120,13 @@ pub(super) fn read(
         let (cell, side) = *key;
         let own = ready.cells.entry(*key).or_insert_with(|| {
             is_new = true;
-            let own = members.iter().filter(|(_, member)| member.0 == cell);
+            // Some parts of a model do not name their cell themselves.
+            let own = members.iter().filter(|(mesh, member)| {
+                let named = member.map(|member| member.0);
+                named.or_else(|| livers.cell_of(*mesh)) == Some(cell)
+            });
             Meshes {
-                left: own.map(|(entity, _)| entity).collect(),
+                left: own.map(|(mesh, _)| mesh).collect(),
                 ..Meshes::default()
             }
         });

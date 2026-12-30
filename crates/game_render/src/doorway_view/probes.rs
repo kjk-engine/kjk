@@ -6,11 +6,14 @@ use kjk_game::camera_tune::{BodyFadePlugin, OwnNear};
 use kjk_game::cast::BodyRoots;
 use kjk_game::lights::AreaLights;
 use kjk_game::probe_kit::{Checks, check};
-use kjk_game::scene::game_to_bevy;
+use kjk_game::scene::{CellRenderState, game_to_bevy};
+use kjk_game::surface::Surface;
 use kjk_game::view_material::ViewMaterial;
 use sim::{CellId, RigidXform, SimId};
 
 use super::*;
+use crate::mesh_shapes::Shapes;
+use crate::warmup::DoorwayPairs;
 
 /// The number of the player's character.
 const CHARACTER: SimId = SimId(1);
@@ -214,8 +217,67 @@ fn nothing_changes_in_between() -> Result<String, String> {
     )
 }
 
+/// The door in front of the other cell waits for each mesh behind it, also for one that is a part
+/// of a model and does not name its cell itself.
+fn door_waits_for_all_meshes() -> Result<String, String> {
+    let mut stage = Stage::new();
+    let other = stage.other;
+    let cell = CellId(2);
+    let world = stage.app.world_mut();
+    world.init_resource::<ready::Ready>();
+    world.init_resource::<DoorwayPairs>();
+    world.init_resource::<Shapes>();
+    let mut scenes = world.resource_mut::<ActiveScenes>();
+    let entry = scenes.entry_mut(other).ok_or("the other cell is gone")?;
+    entry.sim_cell = Some(cell);
+    entry.state = CellRenderState::ResidentHidden;
+    world.insert_resource(SeenDoorways(vec![doorway(cell)]));
+    let mut pairs = Vec::new();
+    let glass = crate::fx_looks::probes::opaque().as_surface(Surface::Additive);
+    let mut materials = world.resource_mut::<Assets<OdysseyMaterial>>();
+    let [wall, glass] = [crate::fx_looks::probes::opaque(), glass].map(|made| materials.add(made));
+    let mesh = Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+    let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+    let root = world.spawn(CellSceneRoot(other)).id();
+    let wall = (
+        Mesh3d(mesh.clone()),
+        MeshMaterial3d(wall),
+        CellMember(other),
+        ChildOf(root),
+    );
+    world.spawn(wall);
+    for glass in [
+        None,
+        Some((Mesh3d(mesh), MeshMaterial3d(glass), ChildOf(root))),
+    ] {
+        if let Some(glass) = glass {
+            world.spawn(glass);
+        }
+        world.insert_resource(ready::Ready::default());
+        world
+            .run_system_cached(ready::read)
+            .map_err(|error| error.to_string())?;
+        pairs.push(world.resource::<DoorwayPairs>().now.len());
+    }
+    check(
+        pairs[0] > 0 && pairs[1] > pairs[0],
+        format!(
+            "the door waits for {} pairs, and for {} with the glass",
+            pairs[0], pairs[1]
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "the door waits for all meshes behind it",
+            door_waits_for_all_meshes(),
+        ),
         ("a body fades at a doorway", fade_at_a_doorway()),
         (
             "a material changes while nobody looks",
