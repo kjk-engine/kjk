@@ -39,7 +39,7 @@ const SECONDS: u32 = 8;
 const LOOKS: u32 = 10;
 
 /// The host's own cells. There is only open space, which the universe parts by itself.
-struct OneSystem;
+pub(crate) struct OneSystem;
 
 impl Cells for OneSystem {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
