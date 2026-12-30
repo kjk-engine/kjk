@@ -531,10 +531,7 @@ impl Guest {
 /// Changes the world of a cell that runs.
 pub fn change_world(universe: &mut Universe, cell: CellId, change: impl FnOnce(&mut Snapshot)) {
     let cell = universe.cell_mut(cell).expect("it is active").sim_mut();
-    let mut snapshot = cell.snapshot();
-    change(&mut snapshot);
-    let level = cell.level().clone();
-    cell.restore_from(&snapshot, &level).expect("it restores");
+    cell.change(change).expect("it restores");
 }
 
 /// The command that takes a character from `place` to `goal`. Each seat walks

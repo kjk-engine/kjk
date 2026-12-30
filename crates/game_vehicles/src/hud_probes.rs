@@ -11,9 +11,10 @@ use sim::hooks::SimModeSpec;
 use sim::probe::{Checks, check};
 use sim::target::Choice;
 use sim::{Command, CraftAtPort, Presented, RuleBook, Seat, notice::Notice};
+use ui::screens::combat_options::CONTROLS_PRESET_KEY;
 use vehicle_probes::Drive;
 use vehicle_probes::docks::{GAP_M, Voyage};
-use vehicle_probes::{forced, port_crews};
+use vehicle_probes::{forced, on_foot, port_crews};
 
 use super::*;
 use crate::VehicleHudPlugin;
@@ -102,6 +103,75 @@ fn seat_beside_a_target() -> Result<String, String> {
         crosshair.is_none() && kotor.is_some(),
         format!(
             "with somebody under the crosshair the line is {crosshair:?}. With somebody selected by KOTOR's controls it is {kotor:?}"
+        ),
+    )
+}
+
+/// What the use key does with KOTOR's controls beside a bike, while the game itself selects
+/// somebody whom the player can talk to and who stands `ahead_m` metres in front of the player.
+/// `preset` is the option for the controls of this mode. The line about the bike, whether somebody
+/// is selected, and what the key asks for.
+fn use_beside_somebody(
+    ahead_m: f32,
+    preset: &str,
+) -> Result<(Option<String>, bool, Vec<Action>), String> {
+    let mut drive = on_foot::beside_a_talker([ahead_m, 0.0, 0.0])?;
+    drive.step(Command::default(), None);
+    let now = Arc::new(drive.snapshot()?);
+    let mode = SimModeSpec {
+        mod_index: 0,
+        caps: ModeCaps::KOTOR_CONTROLS,
+        ground_nav: false,
+        switchable: false,
+    };
+    let modes = ActiveModeCapabilities::of(&[mode], &[], &CombatModeIds::default());
+    let mut app = App::new();
+    kjk_game::target_view::add_target_alone(&mut app);
+    app.insert_resource(PresentedSnapshot(Presented::shared(now), Vec::new()))
+        .insert_resource(OwnSeat(Seat(0)))
+        .insert_resource(scene(drive.level().clone()))
+        .insert_resource(modes)
+        .init_resource::<VehicleUse>()
+        .init_resource::<Actions>()
+        .add_systems(Update, enter);
+    app.world_mut().spawn(Screen);
+    let options = &mut app.world_mut().resource_mut::<Ui>().vm.settings;
+    options.insert(CONTROLS_PRESET_KEY.into(), preset.into());
+    // The first frame finds the target, and the line of the next one follows it.
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let mut lines = world.query_filtered::<(&Text, &Visibility), With<EnterLine>>();
+    let line = (lines.iter(world))
+        .find(|(_, shown)| **shown != Visibility::Hidden)
+        .map(|(text, _)| text.0.clone());
+    let is_selected = world.resource::<Targeted>().object.is_some();
+    world.resource_mut::<Actions>().set_pressed(KeyAction::Use);
+    app.update();
+    let asked = std::mem::take(&mut app.world_mut().resource_mut::<Outgoing>().0);
+    Ok((line, is_selected, asked))
+}
+
+/// With KOTOR's controls the use key talks to somebody who stands beside the player, also when a
+/// bike is within reach. When they stand too far away for a talk, the key gets the player on the
+/// bike. It also does so with the Classic KOTOR controls preset, where the key E of the keyboard
+/// only steps from target to target.
+fn target_in_reach() -> Result<String, String> {
+    let near = use_beside_somebody(1.2, "modern")?;
+    let far = use_beside_somebody(6.0, "modern")?;
+    let steps = use_beside_somebody(1.2, "classic")?;
+    let talks = |asked: &[Action]| {
+        let verb = sim::action::Verb::Talk;
+        matches!(asked, [Action::Use { verb: own, .. }] if *own == verb)
+    };
+    let rides = |asked: &[Action]| matches!(asked, [Action::EnterSeat { seat: 0, .. }]);
+    check(
+        near.0.is_none()
+            && talks(&near.2)
+            && [&far, &steps].map(|(line, _, asked)| line.is_some() && rides(asked)) == [true; 2]
+            && [near.1, far.1, steps.1] == [true; 3],
+        format!(
+            "(the line about the bike, whether somebody is selected, what the key asks for) with somebody 1.2 m away: {near:?}, with somebody 6 m away: {far:?}, with somebody 1.2 m away and the Classic KOTOR controls preset: {steps:?}"
         ),
     )
 }
@@ -386,6 +456,10 @@ pub fn probes() -> Checks {
         ("the crosshair fits to its picture", marks_in_the_picture()),
         ("the key for a seat follows the rule", seat_in_reach()),
         ("the key for a seat beside a target", seat_beside_a_target()),
+        (
+            "with KOTOR's controls the use key goes to a target within reach",
+            target_in_reach(),
+        ),
         ("the key for docking follows the rule", port_in_reach()),
         ("a boarder gets back into the pod", pod_at_the_port()),
         ("the key for a pod at an area", pod_at_an_area()),

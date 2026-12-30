@@ -1214,7 +1214,11 @@ fn any_tick_of(catalog: &VehicleCatalog, vehicle: &str, medium: Medium) -> Resul
 /// The pilot of a ship is knocked out in open space. There is nothing to fall onto, so the
 /// character stays in the seat. The ship does nothing until the character gets up.
 fn faints_in_space() -> Result<String, String> {
-    let mut drive = Drive::flying()?;
+    // With ground below the ship, the character would fall out of the seat onto it.
+    let nothing = (BoxWorld::new(), vehicles()?);
+    let mut drive = Drive::with(COURIER, [-6.5, -0.6, 1.0], true, nothing)?;
+    drive.enter(0);
+    drive.seated(0)?;
     drive.run(ahead(1.0), 1.0);
     let mut seen = vec![(drive.seat()?, drive.body()?.control.throttle)];
     let player = drive.player;

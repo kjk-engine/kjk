@@ -937,20 +937,21 @@ fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Cont
 /// The ports of [`Install::stage_ports`] with the records of `engine` alone, for the checks.
 #[cfg(feature = "probes")]
 pub fn stage_ports_of(engine: &sim::Engine) -> Result<server_port::Ports, String> {
-    let records = content_catalog::records_of(engine, Game::Kotor1)?;
-    stage_ports_with(engine, records)
+    let game = Game::Kotor1;
+    stage_ports_with(engine, game, content_catalog::records_of(engine, game)?)
 }
 
-/// The same with the `records` of a project.
+/// The same with other `records` for `game`, such as those of a project.
 #[cfg(feature = "probes")]
 pub fn stage_ports_with(
     engine: &sim::Engine,
+    game: Game,
     records: record::ContentRecords,
 ) -> Result<server_port::Ports, String> {
     let plugins = Plugins::of(engine);
     let home = crate::space_arena::Home::in_stars(&catalogue(&records, &plugins)?.universe);
     let content = server_port::Content {
-        game: Game::Kotor1,
+        game,
         records,
         vehicles: &plugins.vehicles,
         space: &plugins.space,

@@ -70,6 +70,7 @@ use crate::shots::{self, OwnFire, Shot};
 use crate::sim_blades::{self, SimBlades};
 use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 use crate::sound::Cues;
+use crate::vehicle_use::{DrawnCrafts, stopped_by_hulls};
 use crate::weapon_sounds::WeaponSounds;
 use crate::weapons::{Owner, Props};
 
@@ -846,6 +847,8 @@ pub struct View {
     doors: Option<Vec<u8>>,
     /// The levels behind the doorways, as the camera's walls.
     walls_behind: WallsBehind,
+    /// The ships that stop the camera ([`CameraWalls::ships`]), as the last frame drew them.
+    ships: Option<DrawnCrafts>,
     /// The scene swap this view was built for.
     generation: u32,
     /// The scene's models by index: root and node entities.
@@ -1256,6 +1259,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             trace,
             doors: None,
             walls_behind: WallsBehind::default(),
+            ships: None,
             generation: 0,
             models: Vec::new(),
             me: None,
@@ -1447,6 +1451,41 @@ pub(crate) fn stop_short_through(
         return stopped;
     }
     trace(!through.begins_there, middle, to)
+}
+
+/// What stops the camera of a character: the level, and the ships that stand in it.
+#[derive(Clone, Copy)]
+struct CameraWalls<'a> {
+    /// The level, and how its doors stand.
+    level: (&'a sim::Level, Option<&'a [u8]>),
+    behind: &'a WallsBehind,
+    /// There are none while the player's character sits in a vehicle. The hull of that vehicle
+    /// would stop the camera behind it.
+    ships: Option<&'a DrawnCrafts>,
+}
+
+impl CameraWalls<'_> {
+    /// Where the camera stops on its way from `from` to `to`. All of them are in units.
+    fn stop(&self, from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+        let at = stop_short_through((self.level, self.behind), CAMERA_BOX, from, to);
+        let Some(ships) = self.ships else {
+            return at;
+        };
+        let metres = |v: [f32; 3]| v.map(|x| x * UNIT);
+        let (catalog, end) = (self.level.0.vehicles(), metres(at));
+        let stopped = stopped_by_hulls(catalog, &ships.0, metres(from), end);
+        if stopped == end {
+            at
+        } else {
+            stopped.map(|x| x / UNIT)
+        }
+    }
+
+    /// The same as [`Self::stop`] with everything in metres.
+    fn stop_m(&self, from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+        let units = |v: [f32; 3]| v.map(|x| x / UNIT);
+        self.stop(units(from), units(to)).map(|x| x * UNIT)
+    }
 }
 
 /// `d` with its sideways offset from `ideal` taken out: whatever lagged
@@ -2047,8 +2086,12 @@ impl View {
             at.view = sim::motion::view_of(at.state.command_angles, at.state.view_offset);
         }
         self.pay_owed(at.view, frame_ms);
-        let walls = ((&self.level, self.doors.as_deref()), &self.walls_behind);
-        let trace = |from, to| stop_short_through(walls, CAMERA_BOX, from, to);
+        let walls = CameraWalls {
+            level: (&self.level, self.doors.as_deref()),
+            behind: &self.walls_behind,
+            ships: self.ships.as_ref(),
+        };
+        let trace = |from, to| walls.stop(from, to);
         // The steady glide (Camera Glide Steady, and Off without its glides;
         // Camera Glide On frames by its own glide, below): a weapon readied
         // in the watched hand (drawn for a fight, not only carried), or the
@@ -3415,6 +3458,12 @@ pub(crate) fn draw(
         view.me,
         origin.as_deref(),
     );
+    // The ships of this frame are only known after the steps. The camera stops only at ships that
+    // stand still, so it can take those of the last frame.
+    let sits = (vehicle.as_deref()).is_some_and(|vehicle| vehicle.seated.is_some());
+    view.ships = (drawn_crafts.as_deref_mut())
+        .map(std::mem::take)
+        .filter(|_| !sits);
     let shown_ms = view.render_ms;
     while view.render_ms + 1e-6 < target {
         let next = (view.render_ms + STEP_MS).min(target);
@@ -3903,6 +3952,8 @@ pub(crate) fn draw(
         let looking_around = first.is_some() && free_look;
         fire.reticle_input = own.filter(|_| !looking_around).and_then(|(own, ms)| {
             let ps = own.player?;
+            // In a seat the shots spread like those of somebody who stands.
+            let ps = seated.map_or(ps, |_| sim::combat::bloom::seated(&ps));
             let now_ms = ms.max(0.0) as u64;
             let shooting = own
                 .fighter
@@ -3956,15 +4007,6 @@ pub(crate) fn draw(
     });
     taken.0 = talk.is_some() || view.fixed || watching || minigame || photo.is_some();
     let mod_pose = mod_cam_cmd.as_deref().and_then(|c| c.0);
-    let wall_trace = |from_m: [f32; 3], to_m: [f32; 3]| {
-        stop_short_through(
-            ((&view.level, view.doors.as_deref()), &view.walls_behind),
-            CAMERA_BOX,
-            from_m.map(|x| x / UNIT),
-            to_m.map(|x| x / UNIT),
-        )
-        .map(|x| x * UNIT)
-    };
     // While a combat mode is on, the camera rig places the camera: a view
     // mod's rig shot, else the game's own rig (`combat_modes::HostCameraRig`).
     // It stands at most 12 metres from the character's eyes.
@@ -3977,19 +4019,24 @@ pub(crate) fn draw(
     if let Some(rig) = host_rig.as_deref_mut() {
         rig.sync_first_person(first.is_some(), first_view[1]);
     }
-    let hull_trace = |from: [f32; 3], to: [f32; 3]| {
-        let to = wall_trace(from, to);
-        drawn_crafts.as_deref().map_or(to, |crafts| {
-            let catalog = view.level.vehicles();
-            crate::vehicle_use::stopped_by_hulls(catalog, &crafts.0, from, to)
-        })
+    let walls = CameraWalls {
+        level: (&view.level, view.doors.as_deref()),
+        behind: &view.walls_behind,
+        ships: drawn_crafts.as_deref().filter(|_| chase.is_none()),
     };
+    let camera_trace = |from, to| walls.stop_m(from, to);
     let host_shot = if first.is_some() {
         None
     } else {
-        host_rig
-            .as_deref_mut()
-            .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, hull_trace))
+        host_rig.as_deref_mut().and_then(|rig| {
+            rig.shot(
+                soles.to_array(),
+                head_height_m,
+                at.view[1],
+                fov,
+                camera_trace,
+            )
+        })
     };
     let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
     let (shot, aimed, mod_active) = place_camera(
@@ -3998,7 +4045,7 @@ pub(crate) fn draw(
         (camera_soles, fov, shaken),
         (mod_pose, time.elapsed_secs(), rig_shot, eye_m, chase),
         origin.as_deref(),
-        wall_trace,
+        camera_trace,
         &mut transforms,
         &mut cameras,
     );
@@ -5287,6 +5334,78 @@ fn aim_framing() -> Result<String, String> {
         } else {
             wrong.join("; ")
         },
+    )
+}
+
+/// A character stands 1 m beside a ship and looks away from it, so the camera would be in the
+/// hull. Neither the camera of the default mode nor a camera that a mod puts 4 m behind the
+/// character goes in there. Without the ships both would.
+#[cfg(feature = "probes")]
+pub(crate) fn camera_at_a_hull() -> Result<String, String> {
+    const BESIDE_M: f32 = 1.0;
+    const BEHIND_M: f32 = 4.0;
+    let mut drive = vehicle_probes::Drive::flying()?;
+    let body = drive.body()?;
+    let catalog = drive.level().vehicles();
+    let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;
+    let level = ceiling_level(None).with_vehicles(std::sync::Arc::clone(catalog));
+    let mut far = 0.0;
+    while vehicle.holds([0.0, far, 0.0], 0.1) {
+        far += 0.05;
+    }
+    let middle = Vec3::new(10.0, -20.0, shoulder_aim()? * UNIT);
+    let craft = crate::vehicle_use::DrawnCraft {
+        at: middle,
+        exact: middle.as_dvec3(),
+        rot: Quat::IDENTITY,
+        ..crate::vehicle_use::DrawnCraft::around(&body)
+    };
+    let ships = DrawnCrafts([(SimId(3), craft)].into());
+    let (mut at, _) = arena_body()?;
+    at.origin = [middle.x / UNIT, (middle.y + far + BESIDE_M) / UNIT, 0.0];
+    at.view = [0.0, 90.0, 0.0];
+    let eye = [at.origin[0] * UNIT, at.origin[1] * UNIT, middle.z];
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    let behind = WallsBehind::default();
+    let cameras = |ships: Option<&DrawnCrafts>| {
+        let walls = CameraWalls {
+            level: (&level, None),
+            behind: &behind,
+            ships,
+        };
+        let mut camera = ThirdPerson::default();
+        for _ in 0..60 {
+            follow_camera(
+                &mut camera,
+                (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
+                SHOULDER_FRAMING.shoulder,
+                PROBED_FOLLOW,
+                SHOULDER_FRAME_MS,
+                &|from, to| walls.stop(from, to),
+            );
+        }
+        let own = (
+            camera.shown.map(|x| x * UNIT),
+            at.view,
+            SHOULDER_FRAMING.fov,
+        );
+        let asked = ([eye[0], eye[1] - BEHIND_M, eye[2]], at.view, 60.0);
+        let trace = |from, to| walls.stop_m(from, to);
+        let (of_a_mod, ..) =
+            session::view_rig::apply_rig_camera((own, None), asked, eye, false, trace);
+        // How far each camera is behind the character, and whether it is in the hull.
+        [own.0, of_a_mod.0].map(|place| {
+            let seen = Vec3::from_array(place) - middle;
+            (eye[1] - place[1], vehicle.holds(seen.to_array(), 0.05))
+        })
+    };
+    let (stopped, through) = (cameras(Some(&ships)), cameras(None));
+    let is_outside = |(far, is_in): (f32, bool)| !is_in && (0.5..BESIDE_M).contains(&far);
+    sim::probe::check(
+        stopped.into_iter().all(is_outside) && through.into_iter().all(|(_, is_in)| is_in),
+        format!(
+            "how many metres the default camera and the camera of a mod are behind the character, and whether they are in the hull: {stopped:?}, and without the ships {through:?}"
+        ),
     )
 }
 

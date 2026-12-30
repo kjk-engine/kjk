@@ -6,7 +6,7 @@ use crate::combat::specials::Shooting;
 use crate::combat::weapons;
 use crate::math;
 use crate::math::DetFloat as _;
-use crate::motion::MotionState;
+use crate::motion::{Ground, MotionState};
 
 /// How one blaster blooms and kicks (degrees, degrees a second, ms).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,6 +116,18 @@ pub fn stance_with_rules(ps: &MotionState, shooting: &Shooting, book: &rules::Ru
         crouched: ps.ducked(),
         airborne: ps.ground.is_none(),
         aiming: shooting.aiming,
+    }
+}
+
+/// The body `ps` of a character in the seat of a vehicle, as it counts for the
+/// spread of its shots. It counts as standing on the ground, although the
+/// vehicle moves and nothing is under its feet.
+#[inline]
+pub fn seated(ps: &MotionState) -> MotionState {
+    MotionState {
+        velocity: [0.0; 3],
+        ground: Some(Ground::World),
+        ..*ps
     }
 }
 

@@ -3271,17 +3271,21 @@ struct LateKeys {
     /// How many ticks the client's clock is behind the host in a frame of a
     /// press.
     behind: fn(u64) -> i64,
+    /// The packet of every second frame, which is the one in which the key goes
+    /// down, comes after the packet of the next frame.
+    swaps: bool,
     /// How often the host may press each button for one press of the key.
     counts: u64,
 }
 
-const LATE_KEYS: [LateKeys; 4] = [
+const LATE_KEYS: [LateKeys; 7] = [
     LateKeys {
         name: "commands: a key in a command that comes while its tick is stepped",
         expect: "every press counts once",
         ticks: 1,
         down: 1,
         behind: |_| 0,
+        swaps: false,
         counts: 1,
     },
     LateKeys {
@@ -3290,6 +3294,7 @@ const LATE_KEYS: [LateKeys; 4] = [
         ticks: 3,
         down: 5,
         behind: |_| 6,
+        swaps: false,
         counts: 1,
     },
     LateKeys {
@@ -3298,6 +3303,7 @@ const LATE_KEYS: [LateKeys; 4] = [
         ticks: 3,
         down: 8,
         behind: |frame| if (4..25).contains(&frame) { -8 } else { 6 },
+        swaps: false,
         counts: 1,
     },
     LateKeys {
@@ -3306,7 +3312,35 @@ const LATE_KEYS: [LateKeys; 4] = [
         ticks: 3,
         down: 1,
         behind: |_| 40,
+        swaps: false,
         counts: 0,
+    },
+    LateKeys {
+        name: "commands: a short press in late packets that change their order",
+        expect: "a press counts once, also when the packet after it comes first",
+        ticks: 3,
+        down: 1,
+        behind: |_| 6,
+        swaps: true,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a long press in late packets that change their order",
+        expect: "a press counts once",
+        ticks: 3,
+        down: 6,
+        behind: |_| 6,
+        swaps: true,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a press in a late packet after one that came in time",
+        expect: "a press counts once",
+        ticks: 3,
+        down: 1,
+        behind: |_| -3,
+        swaps: true,
+        counts: 1,
     },
 ];
 
@@ -3327,7 +3361,7 @@ fn probe_late_presses(probes: &mut crate::probes::Probes) {
             probes.check(case.name, case.expect, false, "no host".into());
             continue;
         };
-        let (mut made, mut sent) = (1, 0);
+        let (mut made, mut sent, mut waits) = (1, 0, None);
         let (mut had, mut counted) = ([false; 3], [0; 3]);
         // The first press comes after a while, and time passes after the last one.
         for frame in 0..PRESSES * APART + APART / 2 {
@@ -3348,7 +3382,15 @@ fn probe_late_presses(probes: &mut crate::probes::Probes) {
                     made = target;
                     let mut payload = Vec::new();
                     commands.encode(&mut payload);
-                    hand.send_frame(&mut server, now, frame::COMMANDS, &payload);
+                    let mut packets = vec![payload];
+                    if case.swaps && frame.is_multiple_of(2) {
+                        waits = packets.pop();
+                    } else {
+                        packets.extend(waits.take());
+                    }
+                    for payload in packets {
+                        hand.send_frame(&mut server, now, frame::COMMANDS, &payload);
+                    }
                 }
                 let command = input.get(Seat(0)).copied().unwrap_or_else(Command::default);
                 let is = [
