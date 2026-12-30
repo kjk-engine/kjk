@@ -156,7 +156,8 @@ reads them too.
 kjk-server audit 1 saves/recordings/universe-1/000000005417.kjkr server.toml --actor "player 1"
 ```
 
-`docs/modding-sdk/event-log.md` describes the lines of the list and the options.
+It has the options of `kjk mod audit`, and `kjk-server audit --help` lists them.
+`docs/modding-sdk/event-log.md` describes the options and the lines of the list.
 
 A cell alone does not know what comes from another cell, such as a ship that arrives. The
 recording of the cell ends at such a tick, and the next one begins right after it.

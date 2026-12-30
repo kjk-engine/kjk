@@ -32,6 +32,13 @@ kjk mod audit flight-1.kjkf --actor "player 1" --json --out player.jsonl
 
 Name the profile with `--profile <file>` when the game had mods.
 
+`kjk-server audit` does the same for a recording of a server. It has the options of the table below
+too. The number of the universe and the settings of the server stand before them.
+
+```sh
+kjk-server audit 1 saves/recordings/universe-1/000000005417.kjkr server.toml --count
+```
+
 | Option | What it does |
 |---|---|
 | `--topic <topic>` | Only events with this topic. `faction.*` means every topic that begins with `faction.`. You can give the option more than once. |

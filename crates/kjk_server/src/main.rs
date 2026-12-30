@@ -1,13 +1,15 @@
 //! The program `kjk-server` (docs/SERVER.md).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use audit_log::LogArgs;
+use clap::Parser as _;
 use kjk_server::{Ports, Settings, replay, run};
 use sim::CellId;
-use sim::event_log::LogFilter;
+use sim::event_log::LogEntry;
 
 const HELP: &str = "\
 Runs a server of several universes without a window.
@@ -34,15 +36,26 @@ Runs a server of several universes without a window.
 
   kjk-server audit <number> <recording> <settings.toml> [options]
       Replays a recording and lists every event in it, such as who died, who
-      docked and what a mod changed. The options are:
-      --topic <topic>   Only events with this topic. \"faction.*\" means every
-                        topic that begins with \"faction.\".
-      --actor <name>    Only events about this character, ship or object.
-      --from <mod>      Only events that this mod sent.
-      --json            One line of JSON for each event.
+      docked and what a mod changed. The options are those of
+      \"kjk mod audit\", and \"kjk-server audit --help\" lists them.
 
 Ctrl+C stops a process. It saves its universe before it ends.
 docs/SERVER.md describes the settings.";
+
+/// Replays a recording of a universe and lists every event in it, such as who died, who docked and
+/// what a mod changed.
+#[derive(clap::Parser)]
+#[command(name = "kjk-server audit")]
+struct Audit {
+    /// The number of the universe. The first one has the number 0.
+    number: String,
+    /// The recording (`.kjkr`).
+    recording: PathBuf,
+    /// The settings of the server (`.toml`).
+    settings: String,
+    #[command(flatten)]
+    log: LogArgs,
+}
 
 fn main() -> ExitCode {
     let asked: Vec<String> = std::env::args().skip(1).collect();
@@ -77,22 +90,13 @@ fn main() -> ExitCode {
             ));
             Ok(())
         }),
-        ["audit", nth, recording, file, ref options @ ..] => {
-            audit_options(options).and_then(|(filter, is_json)| {
-                with_world(nth, file, |world, nth| {
-                    let mut events = 0;
-                    let each = &mut |entry: sim::event_log::LogEntry| {
-                        events += 1;
-                        match is_json {
-                            true => say(&entry.json()),
-                            false => say(&entry.to_string()),
-                        }
-                    };
-                    let ticks = replay::audit(world, nth, Path::new(recording), &filter, each)?;
-                    eprintln!("{events} events in {ticks} ticks");
-                    Ok(())
-                })
-            })
+        ["audit", ref words @ ..] => {
+            let asked = std::iter::once("kjk-server audit").chain(words.iter().copied());
+            match Audit::try_parse_from(asked) {
+                Ok(audit) => audits(&audit),
+                // The answer to `--help` comes this way too.
+                Err(why) => why.exit(),
+            }
         }
         ["check", file] => Settings::read(Path::new(file)).and_then(|settings| {
             let world = Ports::new(&settings)?;
@@ -115,26 +119,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// What the options of `audit` ask for, and whether the list is JSON.
-fn audit_options(options: &[&str]) -> Result<(LogFilter, bool), String> {
-    let (mut filter, mut is_json) = (LogFilter::default(), false);
-    let mut options = options.iter();
-    while let Some(option) = options.next() {
-        let mut value = || {
-            let value = options.next().map(|value| value.to_string());
-            value.ok_or_else(|| format!("{option} needs a value"))
-        };
-        match *option {
-            "--topic" => filter.topics.push(value()?),
-            "--actor" => filter.actor = Some(value()?),
-            "--from" => filter.sender = Some(value()?),
-            "--json" => is_json = true,
-            other => return Err(format!("audit has no option {other:?}")),
-        }
-    }
-    Ok((filter, is_json))
 }
 
 fn number_of(nth: &str) -> Result<u16, String> {
@@ -161,6 +145,19 @@ fn replays(world: &Ports, nth: u16, recording: &Path) -> Result<(), String> {
         say(&format!("the cell {} has {ticks} ticks", cell.0));
     }
     Ok(())
+}
+
+/// Writes the log of a recording, and says how many events it has.
+fn audits(audit: &Audit) -> Result<(), String> {
+    with_world(&audit.number, &audit.settings, |world, nth| {
+        let mut log = audit.log.writer()?;
+        let filter = audit.log.filter();
+        let each = &mut |entry: LogEntry| log.take(&entry);
+        let ticks = replay::audit(world, nth, &audit.recording, &filter, each);
+        let events = log.end()?;
+        eprintln!("{events} in {} ticks", ticks?);
+        Ok(())
+    })
 }
 
 fn say(what: &str) {
