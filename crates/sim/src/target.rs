@@ -285,7 +285,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
     // creatures. An invisible creature that is not hostile to the party,
     // such as a neutral character who speaks, stays in. The player can still
     // talk to it or use it.
-    let standing = level.module().map(|module| snapshot.standings(module));
+    let standing = snapshot.standings_in(level);
     let viewer = crate::module::Side {
         id: me.map_or(u32::MAX, |me| me.0),
         faction: crate::combat::sheet::factions::PLAYER,
@@ -351,11 +351,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                     if facts.useable || {
                         let fallback = crate::snapshot::ObjectState::default();
                         let state = entity.object.as_ref().unwrap_or(&fallback);
-                        hostile_placeable(
-                            facts,
-                            state,
-                            level.module().map(|module| snapshot.standings(module)),
-                        )
+                        hostile_placeable(facts, state, snapshot.standings_in(level))
                     } =>
                 {
                     (PLACEABLE_RADIUS, PLACEABLE_HEIGHT)

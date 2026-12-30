@@ -1500,6 +1500,19 @@ aboard the other one. That is also so for players of one session, who are friend
 other time. It ends when the ships part. Somebody who comes aboard later stands to the
 others as the factions do.
 
+People fight in the rooms of a ship as they do in an area. The rooms have the factions, the items and
+the Force powers of the area that the ship left. A crew that the computer controls attacks the enemies
+who are in the same ship. It does not walk through the doorway to an enemy in the other ship. When two
+enemies stand close to each other at the doorway, both of them are taken into the same ship, and they
+fight there.
+
+A player or a companion who sits down in the pilot's seat takes the ship. An AI pilot of another side
+then leaves the ship and does not come back when the player gets up. A ship that is out of action
+because its hull has no points left flies again only after a workshop has repaired it. A ship that
+lost its parts, such as the frigate, flies again after somebody has repaired them by hand. The code is
+in `crates/sim/src/world/craft_stages.rs`, and the group `ships that are taken` of `kjk sim probes`
+plays the whole way.
+
 A pod has no inside. While it is at a port of a ship with rooms, or at a port of a station that
 leads into an area, the player in its seat looks through the port. The camera is at the eyes of
 the character then, and the view turns to the port once. It stops turning when the player turns the
@@ -1508,10 +1521,11 @@ between two ships. Nobody sees the player from there, because the people in the 
 opening. When a mod has shut the port, the seat keeps its usual camera. Another camera that the
 console asked for stays too. The code is in `crates/game/src/hatches.rs`.
 
-The game draws a small cabin around the player in this time, and not the model of the pod. The cabin is
-as large as the first box in `hull`. It has a lamp, and it has a hole of the size of the first dock
-port (`VehicleDef::cabin`). A pod of a mod gets one without any new field. The port has to be on a side
-of this box, and the box must not be turned.
+The game draws a small cabin around the player in this time, and not the model of the pod. The cabin
+is as large as the first box in `hull`. It has a lamp, and it has a hole of the size of the first dock
+port (`VehicleDef::cabin`). The walls reach to the edge of this hole, which the group `walls of pods`
+of `kjk sim probes` checks. A pod of a mod gets a cabin without any new field. The port has to be on a
+side of this box, and the box must not be turned.
 
 A ship and a station have their rooms only in open space (`STAR-SYSTEMS.md`). A pod that docks beside
 the landing pad of the stage `space` therefore keeps its usual camera. To see the view in the game,
@@ -2551,7 +2565,7 @@ vehicle, because the main screen is hidden there.
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `duels between ships`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ships that are taken`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `duels between ships`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on

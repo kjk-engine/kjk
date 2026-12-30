@@ -60,11 +60,34 @@ pub struct Looks {
     /// The model of each vehicle and of each part that was seen.
     classes: BTreeMap<InternId, Look>,
     crafts: BTreeMap<SimId, Shown>,
-    /// What the models hang from. It has the axes of the game, and its middle is
-    /// the render origin.
-    space: Option<Entity>,
+    roots: Option<Roots>,
     /// The seed of the next model's particles.
     seed: u32,
+}
+
+/// What the models hang from. Both have the axes of the game, and their middle is the render origin.
+#[derive(Clone, Copy)]
+pub struct Roots {
+    /// The ships and their parts.
+    pub hulls: Entity,
+    /// The rooms around the camera, such as the walls of a pod. They end at the opening of a port,
+    /// and the player sees them up to its edge. A hull is left out there ([`Hulls`]).
+    pub rooms: Entity,
+}
+
+impl Roots {
+    pub fn spawn(commands: &mut Commands) -> Self {
+        let axes = Transform::from_rotation(game_to_bevy());
+        let own = (axes, Visibility::default());
+        Self {
+            hulls: commands.spawn((Hulls, own)).id(),
+            rooms: commands.spawn(own).id(),
+        }
+    }
+
+    fn all(self) -> [Entity; 2] {
+        [self.hulls, self.rooms]
+    }
 }
 
 /// The model of a record. There is none for a part that has nothing to show.
@@ -246,8 +269,8 @@ fn take_away(spawned: &Spawned, commands: &mut Commands) {
 /// Takes the models away when the game goes back to the main menu.
 pub fn uninstall(world: &mut World) {
     let looks = std::mem::take(&mut *world.resource_mut::<Looks>());
-    if let Some(space) = looks.space {
-        world.despawn(space);
+    for root in looks.roots.into_iter().flat_map(Roots::all) {
+        world.despawn(root);
     }
 }
 
@@ -327,8 +350,10 @@ pub fn load<H: RenderHub>(
         if !goes_on {
             looks.classes.clear();
             gone.extend(std::mem::take(&mut looks.crafts).into_values());
-        } else if let (Some(space), Some(cell)) = (looks.space, primary.cell()) {
-            commands.queue(move |world: &mut World| join(world, space, cell));
+        } else if let (Some(roots), Some(cell)) = (looks.roots, primary.cell()) {
+            for root in roots.all() {
+                commands.queue(move |world: &mut World| join(world, root, cell));
+            }
         }
     }
     let catalog = swap.level.vehicles();
@@ -362,20 +387,17 @@ pub fn load<H: RenderHub>(
     let Some(scene) = primary.get() else {
         return;
     };
-    let root = *looks.space.get_or_insert_with(|| {
-        let axes = Transform::from_rotation(game_to_bevy());
-        commands.spawn((Hulls, axes, Visibility::default())).id()
-    });
+    let roots = *(looks.roots).get_or_insert_with(|| Roots::spawn(&mut commands));
     // The star shines into the rooms of a ship through the windows alone. A ship is in the light
     // of the star itself, also when somebody sees it from the room of another one.
-    let mut spawn = |ready: &Ready, windowed: bool, paint: Option<[f32; 3]>| {
+    let mut spawn = |ready: &Ready, is_room: bool, paint: Option<[f32; 3]>| {
         looks.seed = looks.seed.wrapping_add(1);
         let models = <H::Models as ModelsParam>::models(&mut models);
         let mut spawning = Spawning {
             spawner: models.spawner(
                 (&ready.textures, None),
                 AreaLight {
-                    windowed,
+                    windowed: is_room,
                     ..scene.area_light()
                 },
                 Batch::default(),
@@ -383,7 +405,10 @@ pub fn load<H: RenderHub>(
             hazes: &mut hazes,
             textures: &ready.textures,
             lit: scene.lit,
-            root,
+            root: match is_room {
+                true => roots.rooms,
+                false => roots.hulls,
+            },
             seed: looks.seed,
             commands: &mut commands,
         };
@@ -709,3 +734,7 @@ pub fn place(
         far.0 = tiny.into_iter().map(|(_, craft)| craft).collect();
     }
 }
+
+#[cfg(feature = "probes")]
+#[path = "looks_probes.rs"]
+pub mod probes;
