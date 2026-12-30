@@ -360,6 +360,7 @@ const GROUPS: &[Group] = &[
     ("ship fights", vehicle_probes::encounters::probes),
     ("vehicle keys", kjk_game::vehicle_use::probes),
     ("ports of pods", kjk_game::hatches::probes),
+    ("ships outside of windows", kjk_game::ship_inside::probes::probes),
     ("hands and feet", kjk_game::limbs::probes::probes),
     ("vehicle systems", vehicle_systems),
     ("riders", game_vehicles::rider_probes::probes),

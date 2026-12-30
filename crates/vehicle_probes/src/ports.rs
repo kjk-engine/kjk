@@ -11,10 +11,11 @@ use sim::action::Action;
 use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::probe::{Checks, check};
 use sim::{
-    Command, Level, RecordedCellLifecycle, TickInput, UniverseRecording, WorldConfig, buttons,
+    Command, Level, RecordedCellLifecycle, Snapshot, TickInput, UniverseRecording, WorldConfig,
+    buttons,
 };
 use sim_core::math::{Vec3, length, sub};
-use sim_core::universe::CellFrame;
+use sim_core::universe::{CellFrame, RigidXform, frame_xform};
 use sim_core::{CellId, CraftPos, SimId};
 use sim_world::craft::{Contact, RigidState, vehicle_buttons};
 use sim_world::notice::Notice;
@@ -28,7 +29,7 @@ use crate::pods::POD;
 use crate::ramps::{AT_DOOR, Place, THROUGH_DOOR, is_at};
 use crate::traffic::{catalogs, id};
 use crate::travel::{GUEST, PILOT, Trip, level_for};
-use crate::{CELL as SPACE, holding, soles};
+use crate::{CELL as SPACE, COURIER, holding, soles};
 
 pub(crate) const STATION: &str = "kjk.space:station/halvane_waystation";
 
@@ -535,6 +536,107 @@ fn into_a_guarded_pod() -> Result<String, String> {
             out.0, stays.0, back.0
         ),
     )
+}
+
+/// A cell of a ship at a port, as the computer of a player there has it.
+pub struct Near {
+    pub cell: CellId,
+    pub level: Level,
+    pub snapshot: Arc<Snapshot>,
+}
+
+/// The two sides of the port of a station: the ship at the port, and the area behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Ship,
+    Area,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Ship => Side::Area,
+            Side::Area => Side::Ship,
+        }
+    }
+}
+
+/// A courier at the port of a station whose area runs.
+pub struct AtBerth {
+    pub ship: SimId,
+    pub station: SimId,
+    pub portal: u32,
+    /// The space around the ship.
+    pub space: Near,
+    sides: [Near; 2],
+    /// Where the opening is for each of the two sides.
+    openings: [RigidXform; 2],
+    /// The way from the ship to the area, and from the space around the ship to the ship.
+    ways: [RigidXform; 2],
+}
+
+impl AtBerth {
+    pub fn side(&self, side: Side) -> &Near {
+        &self.sides[usize::from(side == Side::Area)]
+    }
+
+    /// The opening as `side` sees it.
+    pub fn opening(&self, side: Side) -> RigidXform {
+        self.openings[usize::from(side == Side::Area)]
+    }
+
+    /// The way from the places of the side `from` to those of the side `to`.
+    pub fn way(&self, from: Side, to: Side) -> RigidXform {
+        match (from, to) {
+            (Side::Ship, Side::Area) => self.ways[0],
+            (Side::Area, Side::Ship) => self.ways[0].inverse(),
+            _ => RigidXform::IDENTITY,
+        }
+    }
+
+    /// The way from the space around the ship to the places of `side`.
+    pub fn out(&self, side: Side) -> Option<RigidXform> {
+        self.ways[1].then(self.way(Side::Ship, side))
+    }
+}
+
+/// A courier with two players that has docked at a station. The area behind the port runs.
+pub fn at_berth() -> Result<AtBerth, String> {
+    let (mut trip, station) = Trip::at_station()?;
+    trip.docks(station)?;
+    trip.opens_hall()?;
+    let universe = &mut trip.drive.universe;
+    let mut near = |cell: CellId| {
+        let world = universe.cell_mut(cell).ok_or("a cell does not run")?;
+        let snapshot = Arc::new(world.snapshot());
+        let level = world.sim().level().clone();
+        Ok::<Near, String>(Near {
+            cell,
+            level,
+            snapshot,
+        })
+    };
+    let (space, mut sides) = (near(SPACE)?, [near(ABOARD)?, near(HALL)?]);
+    // The room of these checks does not say which ship is around it, as one of the game does.
+    let room = space.level.inside_of(id(COURIER));
+    sides[0].level = room.ok_or("the ship has no room")?;
+    let out = frame_xform(universe.frames(), SPACE, ABOARD).ok_or("the ship has no place")?;
+    let mut portals = universe.portals().iter();
+    let portal = portals.find(|portal| portal.other_side(ABOARD) == Some(HALL));
+    let portal = portal.ok_or("there is no way into the hall")?;
+    let into_area = portal.own_way(ABOARD).ok_or("the port has no way")?;
+    let [Some(of_ship), Some(of_area)] = [ABOARD, HALL].map(|cell| portal.axes(cell)) else {
+        return Err("the port has no place".into());
+    };
+    Ok(AtBerth {
+        ship: trip.ship,
+        station,
+        portal: portal.spec.id,
+        space,
+        sides,
+        openings: [of_ship, of_area],
+        ways: [into_area, out],
+    })
 }
 
 pub fn probes() -> Checks {
