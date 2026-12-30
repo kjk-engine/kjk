@@ -156,7 +156,7 @@ impl CampaignCells {
             .collect();
         Self {
             cells: GameCells::new(
-                StreamPolicyConfig::default(),
+                StreamPolicyConfig::for_host(),
                 cells,
                 active,
                 Box::new(loader),

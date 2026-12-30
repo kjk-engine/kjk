@@ -1,7 +1,7 @@
 //! Checks of the universe that `kjk net host-space` hosts. The level is the stage's own one
 //! without the parts that come from a game.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use sim::{
     CellId, CellKind, Command, InternId, Level, Origin, RuleBook, Seat, SimId, Snapshot,
     StepReason, TickInput, TravelStep, Universe, WorldConfig, buttons,
 };
+use universe_host::host::{CellChange, Cells};
 
 const PILOT: Seat = Seat(0);
 const COURIER: &str = "kjk.vehicles:vehicle/courier";
@@ -572,6 +573,37 @@ fn alone(courtyard: bool) -> Result<String, String> {
     Err("no turn is left".to_string())
 }
 
+/// Somebody stands in the room of a ship at a port of a station. The stage, the space around the
+/// ship and the room run already, and the area behind the port gets a place too.
+fn area_for_who_stands() -> Result<String, String> {
+    let ports = ports()?;
+    let areas = stage_cells::areas(ports.stars(), space_arena::NAME);
+    let site = InternId::of(COURTYARD);
+    let area = areas.iter().find(|area| area.site == site);
+    let area = area.ok_or("no area for the port")?.clone();
+    let loader = Fields {
+        level: level(&ports),
+        asked: Vec::new(),
+    };
+    let key = Box::new(|module: &str| CellKey::module(vfs::Game::Kotor1, module));
+    let own = own_host::cells(Sheet::dev_jedi(), &Vec::new());
+    let mut cells = StageCells::with_loader(own, &areas, ("k1", key), Box::new(loader));
+    let (used, active) = (BTreeMap::new(), BTreeSet::from([PAD]));
+    // The universe itself runs the space and the room.
+    let living = 2;
+    let begins = (1..=10).find(|tick| {
+        cells.active_budget(living, usize::from(sim::MAX_ACTIVE_CELLS));
+        cells.sites_wanted(&[(site, area.module.clone())]);
+        let changes = cells.choose(*tick, &used, &active);
+        let mut changes = changes.iter();
+        changes.any(|change| matches!(change, CellChange::Activate(new) if new.cell == area.cell))
+    });
+    check(
+        begins.is_some(),
+        format!("the area behind the port begins after this many ticks: {begins:?}"),
+    )
+}
+
 const MEDPAC: &str = "medpac";
 
 /// The space stage with a player who hosts it. The player has a character before anybody joins, with
@@ -787,6 +819,10 @@ pub fn probes() -> Checks {
             view_mods(),
         ),
         ("getting out of a ship beside the pad", gets_out()),
+        (
+            "an area behind a port for somebody who stands in the ship",
+            area_for_who_stands(),
+        ),
         ("a player alone flies to another planet", planet),
         ("a player alone lands in an area of a game", courtyard),
     ];

@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::Resource;
-use sim::{CellId, DEFAULT_ACTIVE_CELLS, OutOfLimits, UniverseMode, within};
+use sim::{CellId, DEFAULT_ACTIVE_CELLS, MAX_ACTIVE_CELLS, OutOfLimits, UniverseMode, within};
 
 use crate::hardware_budget::{GpuStreamingClass, HardwareBudget};
 use crate::stream_loader::CellKey;
@@ -156,6 +156,14 @@ impl StreamPolicyConfig {
             mode.max_active_cells(),
             gpu.allows_background_staging(budget),
         )
+    }
+
+    /// The policy of a host whose universe says before each tick how many cells can be
+    /// active ([`StreamPolicy::set_active_budget`]). The policy has no lower limit of its
+    /// own. The space around a ship and the room in which somebody stands count too, so an
+    /// area behind a port of a station would find no free place with a low limit.
+    pub fn for_host() -> Self {
+        Self::with(MAX_ACTIVE_CELLS, false).expect("the usual numbers are within their limits")
     }
 
     /// The same policy for a host that makes no scenes of its cells, so that no

@@ -262,14 +262,17 @@ pub(crate) fn catalogs(
     catalogs_with(text, |_| Ok(()))
 }
 
-/// The same with what `add` puts into the engine.
+/// The same with what `add` puts into the engine. A mod with an empty `text` has no records.
 pub(crate) fn catalogs_with(
     text: &str,
     add: impl Fn(&mut EngineBuilder) -> Result<(), EngineError>,
 ) -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
     let mut records: ContentRecords = vehicle_builtin::records()?;
     records.add(space_builtin::records()?)?;
-    let own = parse_record_toml(text, "trade.rec.toml").map_err(|error| error.to_string())?;
+    let own = match text {
+        "" => Vec::new(),
+        text => parse_record_toml(text, "trade.rec.toml")?,
+    };
     let records = records.with(&[("probe.trade".to_string(), own)])?;
     let vehicles = checked(&records)?;
     let mut engine = EngineBuilder::new();
