@@ -63,6 +63,12 @@ pub(super) const RESTS: f32 = 0.001;
 /// the forearm, but it never slides over the elbow.
 const SLIDE: f32 = 0.4;
 
+/// A sleeve is wide when it stands farther off the bare arm than this below the shoulder, in
+/// metres. The arm of the same body counts, because the bare arm of a man is thicker than the
+/// sleeve of a woman. A bare arm that counted as thick as its shoulder would press a skirt that a
+/// dive threw onto the shoulder right through it.
+const LOOSE: f32 = 0.010;
+
 /// A point of a sleeve that may slide along its arm.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Slide {
@@ -372,11 +378,18 @@ impl Pattern {
             }
         }
         let (mut skin, skin_load) = body(cut, dress, &slot);
+        let bare = Field {
+            place: (cut.skin.source.iter())
+                .map(|&i| dress.skin.points[i as usize].into())
+                .collect(),
+            normal: skin.normal.clone(),
+            ..Field::default()
+        };
         let on_top = (0..dress.guides.len())
-            .map(|guide| on_top(cut, dress, guide, &skin))
+            .map(|guide| on_top(cut, dress, guide, (&bare, &skin)))
             .collect::<Vec<_>>();
         cover_boots(cut, dress, &mut skin);
-        let axes = std::array::from_fn(|limb| {
+        let axes: [Vec<_>; LIMBS - 1] = std::array::from_fn(|limb| {
             (cut.axes[limb].iter())
                 .map(|joints| {
                     (joints.iter())
@@ -389,6 +402,14 @@ impl Pattern {
                 })
                 .filter(|list| !list.is_empty())
                 .collect()
+        });
+        let sleeve = std::array::from_fn(|arm| {
+            let line = line(&axes[arm], |_, rest| rest);
+            if stands_off(cut, dress, &bare, (arm + 1, &line)) > LOOSE {
+                SLEEVE
+            } else {
+                HAND
+            }
         });
         let place = |own: usize| nodes.iter().position(|&(_, node)| node as usize == own);
         let helps: Vec<_> = (nodes.iter())
@@ -424,7 +445,7 @@ impl Pattern {
             sample_home: Vec::new(),
             skin_piece: Vec::new(),
             arm_thick: [[0.0; PIECES]; 2],
-            sleeve: [HAND; 2],
+            sleeve,
             hands: Default::default(),
             feet: Default::default(),
             foot_edges: Default::default(),
@@ -653,10 +674,6 @@ impl Pattern {
         const SWELLS: f32 = 1.25;
         /// The thinnest arm that counts, in metres.
         const THIN: f32 = 0.03;
-        /// An arm that is thicker than this below its shoulder has a wide sleeve, in metres. The
-        /// bare arm of a woman has 64 mm, and the sleeves of the robes and armors have 71 mm and
-        /// more.
-        const WIDE: f32 = 0.068;
         let cut = self.cut.clone();
         self.cores = vec![[[0.0; PIECES]; LIMBS - 1]; cut.triangles.len()];
         self.around = vec![[0; LIMBS - 1]; cut.triangles.len()];
@@ -730,13 +747,6 @@ impl Pattern {
                 let end = |k: &usize| usize::from(self.skin_piece[*k]) == last;
                 let hand = (0..self.skin.place.len()).filter(own).filter(end);
                 self.hands[limb - 1] = hand.map(|k| k as u16).collect();
-                // The first piece has the shoulder too, so only the others tell whether the
-                // sleeve is wide. A bare arm that counted as thick as its shoulder would press a
-                // skirt that a dive threw onto the shoulder right through it.
-                let mut below = near.iter().take(near.len().saturating_sub(2)).skip(1);
-                if below.any(|list| list.iter().any(|far| *far > WIDE)) {
-                    self.sleeve[limb - 1] = SLEEVE;
-                }
                 let own = self.arm_thick[limb - 1].iter_mut().zip(&near);
                 for (at, (thick, list)) in own.enumerate() {
                     let most = list.iter().copied().fold(0.0, f32::max);
@@ -1242,24 +1252,42 @@ fn body(cut: &Cut, dress: &Dress, slot: &[u16]) -> (Field, Loads) {
 }
 
 /// How far the things on top of a guide raised the body, for each point that stands for it. An
-/// empty list means that there are none. `body` is the body with all of them.
-fn on_top(cut: &Cut, dress: &Dress, guide: usize, body: &Field) -> Vec<f32> {
+/// empty list means that there are none. `bare` is the bare body, and `body` has all of them.
+fn on_top(cut: &Cut, dress: &Dress, guide: usize, (bare, body): (&Field, &Field)) -> Vec<f32> {
     let lies_on =
         |k: usize| guide < 8 && dress.on_top.get(k).is_some_and(|on| on >> guide & 1 == 1);
     if !(0..dress.worn.points.len()).any(lies_on) {
         return Vec::new();
     }
     let mut own = Field {
-        place: (cut.skin.source.iter())
-            .map(|&i| dress.skin.points[i as usize].into())
-            .collect(),
-        normal: body.normal.clone(),
+        place: bare.place.clone(),
+        normal: bare.normal.clone(),
         ..Field::default()
     };
     cover(cut, dress, &mut own, |k| !lies_on(k));
     (own.place.iter().zip(&body.place).zip(&body.normal))
         .map(|((own, all), normal)| (*all - *own).dot(*normal).max(0.0))
         .collect()
+}
+
+/// How far a garment stands off an arm at most, in metres. `line` runs through the middle of the
+/// arm. Its first piece has the shoulder and its last two are the hand, so only the others count.
+fn stands_off(cut: &Cut, dress: &Dress, bare: &Field, (limb, line): (usize, &[Vec3A])) -> f32 {
+    let skin = &cut.skin;
+    let homes = &skin.home[dress.skin.points.len()..];
+    let on_arm = |home: u16| home != NONE && usize::from(skin.limb[usize::from(home)]) == limb;
+    (dress.worn.points.iter().zip(homes))
+        .filter(|(_, home)| on_arm(**home))
+        .filter_map(|(p, &home)| {
+            let p = Vec3A::from(*p);
+            let far = |w: &[Vec3A]| on_line(p, [w[0], w[1]]).distance_squared(p);
+            let pieces = line.windows(2).map(far).enumerate();
+            let (at, _) = pieces.min_by(|a, b| a.1.total_cmp(&b.1))?;
+            let home = usize::from(home);
+            (at > 0 && at + 3 < line.len())
+                .then(|| measure(bare, &skin.patch[home], skin.reach[home], p).0)
+        })
+        .fold(0.0, f32::max)
 }
 
 /// The smooth surface through the points that stand for the body lies a little below some
