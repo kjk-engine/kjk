@@ -85,6 +85,7 @@ fn make_scene_swap(generation: u32) -> SceneSwap {
         level: Level::arena(),
         scene: false,
         resolver: None,
+        step: None,
     }
 }
 

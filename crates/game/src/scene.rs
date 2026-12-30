@@ -188,6 +188,15 @@ impl Culling {
             .reduce(|(low, high), (lower, higher)| (low.min(lower), high.max(higher)))
     }
 
+    /// Whether `at` (game space) is in the box of one of `rooms`. A room that
+    /// is only seen (a sky) does not count.
+    pub fn holds(&self, rooms: &[RoomView], at: Vec3) -> bool {
+        rooms.iter().zip(&self.bounds).any(|(room, bounds)| {
+            !crate::fight_rooms::seen_only(room)
+                && bounds.is_some_and(|(low, high)| at.cmpge(low).all() && at.cmple(high).all())
+        })
+    }
+
     /// Whether room `room` shows now; every room before the first check.
     pub fn shows(&self, room: usize) -> bool {
         self.shown.get(room).copied().unwrap_or(true)
@@ -1950,9 +1959,23 @@ pub fn animate(
     held: Res<AnimationTime>,
     slow: Option<Res<crate::loose_view::Slow>>,
     mut animators: Query<(&Animator, Option<&mut Unposed>), Without<DormantCell>>,
+    hidden: Query<(&Animator, &CellMember), With<DormantCell>>,
+    (behind, scenes): (
+        Option<Res<crate::doorway_walls::WallsBehind>>,
+        Option<Res<ActiveScenes>>,
+    ),
     mut transforms: Query<&mut Transform>,
 ) {
     let seconds = clip_seconds(&time, &held, slow.as_deref());
+    // The models of a hidden scene that is seen through a doorway.
+    if let Some((behind, scenes)) = behind.filter(|behind| !behind.is_empty()).zip(scenes) {
+        let seen: Vec<RenderCell> = (behind.scenes(&scenes))
+            .map(|(entry, ..)| entry.cell)
+            .collect();
+        for (animator, _) in (hidden.iter()).filter(|(_, member)| seen.contains(&member.0)) {
+            animator.pose(animator.looped(seconds), &mut transforms);
+        }
+    }
     for (animator, unposed) in &mut animators {
         animator.pose(animator.looped(seconds), &mut transforms);
         if let Some(mut unposed) = unposed {
@@ -1995,6 +2018,15 @@ impl Animator {
             .filter_map(|&(index, rest_t, rest_r, track)| {
                 Some((*self.nodes.get(index)?, rest_t, rest_r, track))
             })
+    }
+
+    /// The same clip on `nodes`, the node entities of another spawn of the
+    /// same model.
+    pub(crate) fn on(&self, nodes: &std::sync::Arc<[Entity]>) -> Animator {
+        Animator {
+            nodes: std::sync::Arc::clone(nodes),
+            ..self.clone()
+        }
     }
 
     /// This animator with its position keys times `scale` instead of the

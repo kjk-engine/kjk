@@ -84,12 +84,12 @@ pub struct TalkHides {
 
 impl TalkHides {
     /// Notes the speaker and listener of the line each conversation says
-    /// whose DLG hides headgear (`hides_headgear`, by DLG name), and
+    /// whose DLG hides headgear (`hides_headgear`), and
     /// forgets those of a conversation that has ended.
     pub fn note(
         &mut self,
         conversations: &[sim::script::dialogue::Conversation],
-        hides_headgear: &dyn Fn(&str) -> bool,
+        hides_headgear: &dyn Fn(&sim::script::dialogue::Conversation) -> bool,
         named: &dyn Fn(&sim::script::dialogue::Conversation) -> [Option<String>; 2],
     ) {
         self.noted.retain(|(owner, dialog, _)| {
@@ -97,10 +97,7 @@ impl TalkHides {
                 .iter()
                 .any(|talk| talk.owner == *owner && talk.dialog == *dialog)
         });
-        for talk in conversations
-            .iter()
-            .filter(|talk| hides_headgear(&talk.dialog))
-        {
+        for talk in conversations.iter().filter(|talk| hides_headgear(talk)) {
             for who in named(talk).into_iter().flatten() {
                 let noted = (talk.owner, talk.dialog.clone(), who);
                 if !self.noted.contains(&noted) {
@@ -126,14 +123,9 @@ pub fn note_talks(
 ) {
     let snapshot = presented.0.current();
     let level = &swap.level;
-    let Some(scripts) = level.scripts() else {
-        return;
-    };
     let objects = Instances::in_snapshot(level, snapshot);
-    let hides_headgear = |dialog: &str| {
-        scripts
-            .dialogue(dialog)
-            .is_some_and(|dlg| dlg.unequip_headgear)
+    let hides_headgear = |talk: &sim::script::dialogue::Conversation| {
+        (snapshot.talk.dialogue(talk, level)).is_some_and(|dlg| dlg.unequip_headgear)
     };
     let named = |talk: &sim::script::dialogue::Conversation| {
         let pair = crate::cast::line_pair(snapshot, talk);
@@ -171,7 +163,7 @@ pub fn probes() -> sim::probe::Checks {
         owner: script_ncs::vm::ObjectId(owner),
         ..Conversation::default()
     };
-    let flagged = |dialog: &str| dialog == "masked";
+    let flagged = |talk: &Conversation| talk.dialog == "masked";
     fn line(names: [&'static str; 2]) -> impl Fn(&Conversation) -> [Option<String>; 2] {
         move |_| names.map(|name| Some(name.to_string()))
     }

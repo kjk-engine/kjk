@@ -55,6 +55,7 @@ pub mod asset_shelf;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;
+pub mod behind;
 pub mod blade_fx;
 pub mod blaster_view;
 mod blasts;
@@ -83,6 +84,7 @@ pub mod dismemberment;
 pub mod display;
 #[cfg(dlss)]
 mod dlss_pass;
+pub mod doorway_walls;
 pub mod doorways;
 mod dotenv;
 pub mod draw_anim;

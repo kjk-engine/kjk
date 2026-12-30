@@ -22,6 +22,7 @@ fn scene(level: Level) -> SceneSwap {
         level,
         scene: false,
         resolver: None,
+        step: None,
     }
 }
 

@@ -2574,6 +2574,7 @@ fn uncut_rehung_probe() -> Result<String, String> {
         level: sim::Level::arena(),
         scene: true,
         resolver: None,
+        step: None,
     });
 
     let whole_mesh = world.resource_mut::<Assets<Mesh>>().add(Mesh::new(
@@ -2783,6 +2784,7 @@ fn uncut_dead_hook_probe() -> Result<String, String> {
         level: sim::Level::arena(),
         scene: true,
         resolver: None,
+        step: None,
     });
 
     let dead_hook = world.spawn(Transform::IDENTITY).id();

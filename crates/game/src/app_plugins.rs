@@ -242,6 +242,7 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
             crate::landing_view::LandingViewPlugin,
             (
                 crate::ship_inside::ShipInsidePlugin,
+                crate::behind::BehindPlugin,
                 crate::hull_shake::HullShakePlugin,
             ),
             crate::exterior_sun::ExteriorSunPlugin,

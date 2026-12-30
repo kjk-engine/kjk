@@ -1305,8 +1305,13 @@ A port of a station can also lead straight into an area of the game. [`STAR-SYST
 "Ports that lead into an area", describes this. Whoever leaves an escape pod or a boarding pod at
 such a port stands in the area, and gets back into the pod from there with the key for seats.
 
-While two ships are docked, people walk through the doorway between their insides. A mod can shut
-this doorway. Its record names one of its components in the field `shut_by` of the port.
+While two ships are docked, people walk through the doorway between their insides. The player sees
+and hears the people of the other ship through it, and can aim at them. The camera, the animations
+and the sounds go on when the player's character walks through ([`NET.md`](NET.md), "People behind a
+doorway").
+
+A mod can shut this doorway. Its record names one of its components in the field `shut_by` of the
+port.
 
 ```toml
 schema = 1

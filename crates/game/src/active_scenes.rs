@@ -43,7 +43,7 @@ use sim::{OutOfLimits, within};
 
 use crate::hardware_budget::{HardwareBudget, Slice, StreamingTier};
 use crate::lights::GpuLight;
-use crate::scene::{Culling, game_to_bevy};
+use crate::scene::{Culling, LiveBlade, LiveBlades, game_to_bevy};
 use crate::shadows::Surface;
 use crate::stream_loader::{CellKey, drop_off_thread};
 use crate::viewer::{LoadedScene, Placed};
@@ -215,10 +215,54 @@ impl CellSceneEntry {
         Arc::get_mut(&mut self.scene)
     }
 
+    /// The scene of a hidden cell with its entities, for a view that adds models
+    /// and blades to it before the player sees it. None while another thread
+    /// reads the scene.
+    ///
+    /// The cell cannot be spawned again from this scene from then on
+    /// ([`TurnedAway::scene`]), because the view has its own list of what it
+    /// added.
+    pub fn to_prepare(&mut self) -> Option<HiddenScene<'_>> {
+        if self.state != CellRenderState::ResidentHidden {
+            return None;
+        }
+        let blades = &mut self.area_data.as_mut()?.blades_count;
+        let scene = Arc::get_mut(&mut self.scene)?;
+        self.was_shown = true;
+        Some(HiddenScene {
+            had: scene.models.len(),
+            scene,
+            lives: LiveBlades(vec![LiveBlade::default(); *blades]),
+            blades,
+            content_rev: &mut self.content_rev,
+        })
+    }
+
     /// `scene_mut` for a change of the scene's models.
     fn content_mut(&mut self) -> Option<&mut LoadedScene> {
         self.content_rev = self.content_rev.wrapping_add(1);
         self.scene_mut()
+    }
+}
+
+/// The scene of a hidden cell while a view prepares it
+/// ([`CellSceneEntry::to_prepare`]).
+pub struct HiddenScene<'a> {
+    pub scene: &'a mut LoadedScene,
+    /// The blades of this scene, all of them out.
+    pub lives: LiveBlades,
+    blades: &'a mut usize,
+    content_rev: &'a mut u64,
+    /// How many models it had before.
+    had: usize,
+}
+
+impl Drop for HiddenScene<'_> {
+    fn drop(&mut self) {
+        *self.blades = self.lives.0.len();
+        if self.scene.models.len() != self.had {
+            *self.content_rev = self.content_rev.wrapping_add(1);
+        }
     }
 }
 

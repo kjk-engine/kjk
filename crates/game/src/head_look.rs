@@ -45,10 +45,7 @@ pub(crate) fn looks(snapshot: &Snapshot, level: &sim::Level) -> Vec<(SimId, SimI
     };
     let mut looks = Vec::new();
     for talk in &snapshot.talk.conversations {
-        if scripts
-            .dialogue(&talk.dialog)
-            .is_none_or(|dlg| dlg.animated_cut)
-        {
+        if (snapshot.talk.dialogue(talk, level)).is_none_or(|dlg| dlg.animated_cut) {
             continue;
         }
         let stunts = on_stunts(snapshot, level, &objects, talk);

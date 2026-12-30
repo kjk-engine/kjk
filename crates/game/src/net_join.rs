@@ -1079,6 +1079,7 @@ pub fn install(
         level: level.clone(),
         scene: false,
         resolver: (lifecycle.as_ref()).and_then(|own| own.files_of(&level)),
+        step: None,
     });
     app.get_resource_or_insert_with(States::default)
         .0
@@ -1488,6 +1489,7 @@ pub(crate) fn advance(
                     level: joined.level.clone(),
                     scene: false,
                     resolver: swap.resolver.take(),
+                    step: None,
                 };
             }
             ClientEvent::Rejoining { .. } => {
@@ -1656,6 +1658,7 @@ pub(crate) fn advance(
                     level: joined.level.clone(),
                     scene,
                     resolver: prepared.resolver,
+                    step: None,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());

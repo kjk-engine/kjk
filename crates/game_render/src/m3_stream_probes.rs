@@ -446,6 +446,7 @@ fn dummy_scene_swap(
         level: sim::Level::arena(),
         scene: true,
         resolver,
+        step: None,
     }
 }
 

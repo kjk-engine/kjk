@@ -1,0 +1,540 @@
+//! The people behind the doorways, and the step through a doorway.
+//!
+//! The game draws the snapshots of the cell with the player's character. While a doorway leads
+//! into another cell ([`SeenDoorways`]), the people in there are put into these snapshots
+//! ([`bring`]). They have the places at which they are seen from here. So every view draws them as
+//! it draws the people of the shown cell, with their clothes, their weapons, their wounds, their
+//! names, their shots and their sounds, and the player can aim at them.
+//!
+//! The renderer has to know who they are, because it draws them only where they are seen through
+//! the opening. [`People`] says it, and the bodies get [`Behind`]. Their blades get it too, and so
+//! does every shot, blast and effect whose place is in the cell behind a doorway ([`mark`]).
+//!
+//! **The step through a doorway.** The player's character goes into the other cell, and this cell
+//! is the one that is shown from then on. The people whom the player saw behind the doorway are
+//! then those of the shown cell, and the people around the player are those behind the doorway.
+//! Nobody of them changes. Only the places are counted from the origin of the other cell. [`Step`]
+//! has the way from the old places to the new ones. The views move what they keep along this way
+//! and go on.
+//!
+//! The scene of a cell behind a doorway is spawned already. Its creatures, the clothes and the
+//! weapons in it are made ready while the player only sees it ([`Expected`]), so that nothing is
+//! missing after the step.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use sim::{CellId, Level, Presented, SeenCell, SeenPeople, SimId, Snapshot};
+
+use crate::active_scenes::{
+    ActiveScenes, CellRenderState, CellSceneEntry, PrimaryScene, RenderCell,
+};
+use crate::cast::BodyRoots;
+use crate::doorway_walls::{BehindDoorway, WallsBehind};
+use crate::doorways::{Behind, GoesWith, SeenDoorway, SeenDoorways, ShutDoorways, Step, Twins};
+use crate::left_scenes::{Away, ForNow};
+use crate::net_join::Joined;
+use crate::scene::Culling;
+use crate::sim_host::{Loading, OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
+use crate::viewer::LoadedScene;
+
+/// So many snapshots of each cell are kept, so that those of the same tick are found.
+const KEPT: usize = 24;
+
+/// So many of them are drawn from after a step through a doorway.
+const BEFORE: usize = 12;
+
+/// A scene behind a doorway is made ready for the people who can come into it at most this often,
+/// in seconds.
+const EXPECTED_S: f32 = 0.2;
+
+/// Who is drawn in the shown cell but is in another one, with the doorway behind which each of
+/// them is.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct People(pub BTreeMap<SimId, u32>);
+
+/// In the frame of a step through a doorway, these are the last snapshots of the cell that is shown
+/// from now on, by rising tick, with those who are seen from it. A view that draws a moment
+/// between two snapshots has them from here. What happened in them was seen and heard already.
+#[derive(Resource, Default)]
+pub struct Before(pub Vec<Arc<Snapshot>>);
+
+/// How a cell behind a doorway will be drawn after a step into it.
+pub struct Coming {
+    pub level: Level,
+    /// Its own snapshot, with those who are then seen from there.
+    pub snapshot: Arc<Snapshot>,
+}
+
+/// The cells behind the doorways, as they will be drawn after a step into them.
+///
+/// It changes a few times in a second. A view that asks for the change does nothing in the frames
+/// between.
+#[derive(Resource, Default)]
+pub struct Expected(pub BTreeMap<CellId, Coming>);
+
+impl Expected {
+    /// The hidden scenes of these cells that have their entities, with the roots of the scenes.
+    pub fn scenes<'a>(&'a self, scenes: &ActiveScenes) -> Vec<(RenderCell, Entity, &'a Coming)> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let coming = |entry: &CellSceneEntry| {
+            let coming = self.0.get(&entry.sim_cell?)?;
+            let is_hidden = entry.state == CellRenderState::ResidentHidden;
+            Some((entry.cell, entry.root.filter(|_| is_hidden)?, coming))
+        };
+        (scenes.iter())
+            .filter_map(|(_, entry)| coming(entry))
+            .collect()
+    }
+
+    /// The level `shown` and those of these cells. None without a doorway.
+    pub fn levels(&self, shown: &Level) -> Vec<Level> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let behind = self.0.values().map(|coming| &coming.level);
+        std::iter::once(shown).chain(behind).cloned().collect()
+    }
+}
+
+/// A snapshot with the people of other cells, and what it was made from.
+struct Made {
+    own: Arc<Snapshot>,
+    doors: Vec<SeenDoorway>,
+    theirs: Vec<Arc<Snapshot>>,
+    all: Arc<Snapshot>,
+}
+
+/// The snapshots of one cell with the people of others.
+#[derive(Default)]
+struct Shown {
+    people: SeenPeople,
+    made: VecDeque<Made>,
+}
+
+impl Shown {
+    /// `own` of `level` with the people of `others`. Each snapshot is a copy, which takes time, so
+    /// it is made once.
+    fn with(
+        &mut self,
+        (own, level): (&Arc<Snapshot>, &Level),
+        others: &[(SeenDoorway, &Level, Arc<Snapshot>)],
+    ) -> Arc<Snapshot> {
+        if others.is_empty() {
+            return Arc::clone(own);
+        }
+        let is_it = |made: &&Made| {
+            let theirs = made.doors.iter().zip(&made.theirs);
+            Arc::ptr_eq(&made.own, own)
+                && made.doors.len() == others.len()
+                && (theirs.zip(others)).all(|((door, theirs), other)| {
+                    *door == other.0 && Arc::ptr_eq(theirs, &other.2)
+                })
+        };
+        if let Some(made) = self.made.iter().find(is_it) {
+            return Arc::clone(&made.all);
+        }
+        let cells: Vec<SeenCell<'_>> = (others.iter())
+            .map(|(door, level, snapshot)| SeenCell {
+                level,
+                snapshot,
+                way: door.way,
+            })
+            .collect();
+        let all = Arc::new(self.people.with((own, level), &cells));
+        if self.made.len() >= KEPT {
+            self.made.pop_front();
+        }
+        self.made.push_back(Made {
+            own: Arc::clone(own),
+            doors: others.iter().map(|(door, ..)| *door).collect(),
+            theirs: others
+                .iter()
+                .map(|(.., theirs)| Arc::clone(theirs))
+                .collect(),
+            all: Arc::clone(&all),
+        });
+        all
+    }
+}
+
+/// What [`bring`] keeps between two frames.
+#[derive(Default)]
+pub(crate) struct Kept {
+    cells: BTreeMap<CellId, Shown>,
+    /// The last snapshots of each cell behind a doorway, by rising tick.
+    seen: BTreeMap<CellId, VecDeque<Arc<Snapshot>>>,
+    /// The shown cell in the last frame, and the doorways that it had then.
+    last: Option<(CellId, u32, Vec<SeenDoorway>)>,
+    expected_s: f32,
+}
+
+impl Kept {
+    /// The snapshot of `cell` for the tick of `own`. It is the nearest one while the client has
+    /// none of the same tick.
+    fn beside(&self, cell: CellId, own: &Snapshot) -> Option<Arc<Snapshot>> {
+        let seen = self.seen.get(&cell)?;
+        let nearest = seen.iter().min_by_key(|seen| seen.tick.abs_diff(own.tick));
+        nearest.cloned()
+    }
+
+    fn note(&mut self, cell: CellId, shown: &Presented) {
+        let seen = self.seen.entry(cell).or_default();
+        for snapshot in [shown.previous_shared(), shown.current_shared()] {
+            let at = seen.partition_point(|seen| seen.tick < snapshot.tick);
+            match seen.get_mut(at) {
+                Some(seen) if seen.tick == snapshot.tick => *seen = Arc::clone(snapshot),
+                _ => seen.insert(at, Arc::clone(snapshot)),
+            }
+        }
+        while seen.len() > KEPT {
+            seen.pop_front();
+        }
+    }
+}
+
+/// The step that the player's character made since the last frame, if it went through one of the
+/// doorways that it saw then.
+fn step(
+    last: Option<&(CellId, u32, Vec<SeenDoorway>)>,
+    shown: CellId,
+    generation: u32,
+) -> Option<(Step, SeenDoorway)> {
+    let (from, was, doors) = last?;
+    if *from == shown || *was == generation {
+        return None;
+    }
+    let through = doors.iter().find(|door| door.cell == shown)?;
+    let step = Step {
+        before: *was,
+        portal: through.portal,
+        from: *from,
+        way: through.way.inverse(),
+    };
+    Some((step, through.from_behind(*from)))
+}
+
+/// The cells of a player's game, for [`bring`].
+pub(crate) trait Cells {
+    fn shown(&self) -> Option<CellId>;
+    fn level(&self, cell: CellId) -> Option<&Level>;
+}
+
+impl Cells for Joined {
+    fn shown(&self) -> Option<CellId> {
+        self.cells.shown()
+    }
+
+    fn level(&self, cell: CellId) -> Option<&Level> {
+        self.cells.level(cell)
+    }
+}
+
+/// What [`bring_into`] tells the views.
+pub(crate) struct Brought<'a> {
+    pub presented: &'a mut PresentedSnapshot,
+    pub people: &'a mut People,
+    /// `SceneSwap::step`, when the player's character stepped through a doorway in this frame.
+    pub step: &'a mut Option<Step>,
+    pub expected: &'a mut Expected,
+    pub walls: &'a mut WallsBehind,
+    pub before: &'a mut Before,
+}
+
+/// Puts the people behind the doorways into the snapshots that are drawn. These are the open ones
+/// and the shut ones. `is_whole` says that the scene of the shown cell is there, so that a step
+/// into it is no cut. Returns whether `Expected` changed.
+pub(crate) fn bring_into(
+    kept: &mut Kept,
+    (cells, own, swap): (&impl Cells, &OwnView, &SceneSwap),
+    (open, shut): (&[SeenDoorway], &[SeenDoorway]),
+    (seat, is_whole, passed_s): (sim::Seat, bool, f32),
+    to: Brought<'_>,
+) -> bool {
+    let Some(shown) = cells.shown() else {
+        *kept = Kept::default();
+        to.people.0.clear();
+        let had = !to.expected.0.is_empty();
+        to.expected.0.clear();
+        to.walls.clear();
+        to.before.0.clear();
+        return had;
+    };
+    let mut back = None;
+    if kept
+        .last
+        .as_ref()
+        .is_some_and(|(_, was, _)| *was != swap.generation)
+    {
+        let through = step(kept.last.as_ref(), shown, swap.generation).filter(|_| is_whole);
+        *to.step = through.map(|(step, _)| step);
+        back = through.map(|(_, back)| back);
+    }
+    if !to.before.0.is_empty() {
+        to.before.0.clear();
+    }
+    let is_step = back.is_some();
+    if open.is_empty() && shut.is_empty() && !is_step {
+        // Nothing here takes time in a cell without a doorway.
+        let had = !kept.cells.is_empty();
+        if had {
+            (kept.cells.clear(), kept.seen.clear());
+            to.people.0.clear();
+            to.expected.0.clear();
+            to.walls.clear();
+        }
+        kept.last = Some((shown, swap.generation, Vec::new()));
+        return had;
+    }
+    // Somebody can be seen through two doorways into the same cell. The nearer one counts.
+    let me = to.presented.0.current().body(seat);
+    let me = me.map(|body| Vec3::from_array(body.position));
+    let away = |doorway: &SeenDoorway| {
+        me.map_or(0.0, |me| {
+            Vec3::from(doorway.at.translation).distance_squared(me)
+        })
+    };
+    let mut doors: Vec<(f32, SeenDoorway)> = (open.iter().chain(shut))
+        .filter(|doorway| doorway.cell != shown)
+        .map(|doorway| (away(doorway), *doorway))
+        .collect();
+    doors.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut doors: Vec<SeenDoorway> = doors.into_iter().map(|(_, door)| door).collect();
+    // In the frame of a step, the doorways can still be those of the cell before.
+    if let Some(back) = back.filter(|back| doors.iter().all(|door| door.cell != back.cell)) {
+        doors.push(back);
+    }
+    let pictures = |cell: CellId| own.others.iter().find(|picture| picture.cell == cell);
+    let is_near = |cell: CellId| cell == shown || doors.iter().any(|door| door.cell == cell);
+    (kept.seen).retain(|cell, _| is_near(*cell));
+    kept.note(shown, &to.presented.0);
+    for door in &doors {
+        if let Some(picture) = pictures(door.cell) {
+            kept.note(door.cell, &picture.shown);
+        }
+    }
+    let mut here = kept.cells.remove(&shown).unwrap_or_default();
+    let mut with_people = |own: &Arc<Snapshot>| {
+        let others: Vec<(SeenDoorway, &Level, Arc<Snapshot>)> = (doors.iter())
+            .filter_map(|door| {
+                let theirs = kept.beside(door.cell, own)?;
+                Some((*door, cells.level(door.cell)?, theirs))
+            })
+            .collect();
+        here.with((own, &swap.level), &others)
+    };
+    let own_shown = to.presented.0.clone();
+    let [from, current] =
+        [own_shown.previous_shared(), own_shown.current_shared()].map(&mut with_people);
+    to.people.0.clear();
+    for door in &doors {
+        let Some(theirs) = kept.beside(door.cell, own_shown.current()) else {
+            continue;
+        };
+        for entity in theirs.all_drawn() {
+            if own_shown.current().get(entity.id).is_none() && current.drawn(entity.id).is_some() {
+                to.people.0.entry(entity.id).or_insert(door.portal);
+            }
+        }
+    }
+    if is_step && let Some(seen) = kept.seen.get(&shown) {
+        let first = seen.len().saturating_sub(BEFORE);
+        to.before.0 = seen.range(first..).map(&mut with_people).collect();
+    }
+    to.presented.0 = Presented::between(from, current, own_shown.alpha());
+    for fresh in &mut to.presented.1 {
+        *fresh = with_people(fresh);
+    }
+    let is_open = |door: &&SeenDoorway| shut.iter().all(|shut| shut.portal != door.portal);
+    to.walls
+        .show(doors.iter().filter(is_open).filter_map(|door| {
+            let theirs = kept.beside(door.cell, own_shown.current())?;
+            Some((*door, cells.level(door.cell)?, theirs))
+        }));
+    kept.expected_s += passed_s;
+    let is_known = |door: &SeenDoorway| to.expected.0.contains_key(&door.cell);
+    let is_due = kept.expected_s >= EXPECTED_S || !doors.iter().all(is_known);
+    if is_due {
+        kept.expected_s = 0.0;
+        (to.expected.0).retain(|cell, _| doors.iter().any(|door| door.cell == *cell));
+        for door in &doors {
+            let (Some(level), Some(theirs)) = (
+                cells.level(door.cell),
+                kept.beside(door.cell, own_shown.current()),
+            ) else {
+                continue;
+            };
+            let back = door.from_behind(shown);
+            let there = kept.cells.entry(door.cell).or_default();
+            let own = Arc::clone(own_shown.current_shared());
+            let all = there.with((&theirs, level), &[(back, &swap.level, own)]);
+            let coming = Coming {
+                level: level.clone(),
+                snapshot: all,
+            };
+            to.expected.0.insert(door.cell, coming);
+        }
+    }
+    kept.cells.insert(shown, here);
+    kept.last = Some((shown, swap.generation, doors));
+    is_due
+}
+
+/// Puts the people behind the doorways into the snapshots that are drawn, after the frame of the
+/// client.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bring(
+    (joined, own, mut swap, loading): (Res<Joined>, Res<OwnView>, ResMut<SceneSwap>, Res<Loading>),
+    (seen, shut): (Res<SeenDoorways>, Res<ShutDoorways>),
+    (seat, time): (Res<OwnSeat>, Res<Time<Real>>),
+    mut presented: ResMut<PresentedSnapshot>,
+    (mut people, mut expected): (ResMut<People>, ResMut<Expected>),
+    (mut walls, mut before): (ResMut<WallsBehind>, ResMut<Before>),
+    mut kept: Local<Kept>,
+) {
+    let mut step = None;
+    let to = Brought {
+        presented: &mut presented,
+        people: &mut people,
+        step: &mut step,
+        expected: expected.bypass_change_detection(),
+        walls: &mut walls,
+        before: &mut before,
+    };
+    let is_new = bring_into(
+        &mut kept,
+        (&*joined, &own, &swap),
+        (&seen.0, &shut.0),
+        (seat.0, !loading.active, time.delta_secs()),
+        to,
+    );
+    if is_new {
+        expected.set_changed();
+    }
+    if step.is_some() {
+        swap.step = step;
+    }
+}
+
+/// The models that are right under the scene's root and can be on either side of a doorway.
+type Roaming = (Or<(With<ForNow>, With<Away>)>, Without<GoesWith>);
+
+/// What [`mark`] looks through.
+#[derive(SystemParam)]
+pub(crate) struct Marked<'w, 's> {
+    marked: Query<'w, 's, &'static Behind>,
+    roaming: Query<'w, 's, (Entity, &'static Transform, &'static ChildOf), Roaming>,
+    belonging: Query<'w, 's, (Entity, &'static GoesWith)>,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
+
+/// Whether `at` (metres of that cell) is in a room of the cell with this level and this scene.
+fn is_in_cell(level: &Level, scene: Option<(&LoadedScene, &Culling)>, at: Vec3) -> bool {
+    crate::ship_inside::is_in_rooms(level, at)
+        .or_else(|| scene.map(|(scene, culling)| culling.holds(&scene.rooms, at)))
+        .unwrap_or(false)
+}
+
+/// The doorway behind which something at `at` (metres) is. It has to be in a room of the cell
+/// behind the doorway. What flies in front of a window is not, and it stays seen through the
+/// window. `is_here` says whether the place is in a room of the shown cell.
+fn portal_at(
+    at: Vec3,
+    (walls, scenes): (&WallsBehind, Option<&ActiveScenes>),
+    is_here: impl Fn(Vec3) -> bool,
+) -> Option<u32> {
+    let is_there = |behind: &&BehindDoorway| {
+        let cell = behind.doorway().cell;
+        let scene = scenes.and_then(|scenes| {
+            let (_, entry) = (scenes.iter()).find(|(_, entry)| entry.sim_cell == Some(cell))?;
+            Some((&*entry.scene, &entry.area_data.as_ref()?.culling))
+        });
+        let there = Vec3::from_array(behind.there_metres(at));
+        is_in_cell(behind.walls().0, scene, there)
+    };
+    let mut beyond = walls
+        .iter()
+        .filter(|behind| behind.doorway().is_beyond(at))
+        .peekable();
+    beyond.peek()?;
+    if is_here(at) {
+        return None;
+    }
+    let found = beyond.find(is_there)?;
+    Some(found.doorway().portal)
+}
+
+/// Marks everything that is drawn in the shown scene and is behind a doorway: the bodies of the
+/// people there, their blades, and the shots, the blasts and the effects at places in that cell.
+/// Takes the mark from what came into the shown cell.
+pub(crate) fn mark(
+    (people, roots, walls): (Res<People>, Res<BodyRoots>, Res<WallsBehind>),
+    (primary, culling, swap): (PrimaryScene, Option<Res<Culling>>, Option<Res<SceneSwap>>),
+    things: Marked,
+    mut had: Local<BTreeMap<Entity, u32>>,
+    mut commands: Commands,
+) {
+    if people.0.is_empty() && walls.is_empty() && had.is_empty() {
+        return;
+    }
+    let mut now: BTreeMap<Entity, u32> = (people.0.iter())
+        .filter_map(|(id, portal)| Some((*roots.0.get(id)?, *portal)))
+        .collect();
+    if let Some(swap) = swap.as_deref().filter(|_| !walls.is_empty()) {
+        let scene = primary.get().zip(culling.as_deref());
+        let is_here = |at: Vec3| is_in_cell(&swap.level, scene, at);
+        for (entity, place, parent) in &things.roaming {
+            if Some(parent.parent()) != primary.root() {
+                continue;
+            }
+            let there = (&*walls, primary.scenes());
+            if let Some(portal) = portal_at(place.translation, there, is_here) {
+                now.insert(entity, portal);
+            }
+        }
+    }
+    if !now.is_empty() {
+        let belongs = |(entity, of): (Entity, &GoesWith)| {
+            let mut above = std::iter::once(of.0).chain(things.parents.iter_ancestors(of.0));
+            Some((entity, above.find_map(|above| now.get(&above).copied())?))
+        };
+        let belonging: Vec<_> = things.belonging.iter().filter_map(belongs).collect();
+        now.extend(belonging);
+    }
+    for entity in had.keys().filter(|entity| !now.contains_key(entity)) {
+        if things.marked.contains(*entity) {
+            commands.entity(*entity).try_remove::<Behind>();
+        }
+    }
+    for (entity, portal) in &now {
+        let marked = things.marked.get(*entity);
+        if !marked.is_ok_and(|behind| behind.0 == *portal) {
+            commands.entity(*entity).try_insert(Behind(*portal));
+        }
+    }
+    *had = now;
+}
+
+pub struct BehindPlugin;
+
+impl Plugin for BehindPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<SeenDoorways>()
+            .init_resource::<ShutDoorways>()
+            .init_resource::<People>()
+            .init_resource::<Expected>()
+            .init_resource::<Before>()
+            .init_resource::<WallsBehind>()
+            .init_resource::<Twins>()
+            .add_systems(
+                PostUpdate,
+                mark.after(crate::play_view::Drawn)
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .run_if(resource_exists::<BodyRoots>),
+            );
+    }
+}

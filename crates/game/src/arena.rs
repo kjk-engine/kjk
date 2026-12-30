@@ -590,6 +590,7 @@ pub fn probes() -> sim::probe::Checks {
                 level,
                 scene: true,
                 resolver: None,
+                step: None,
             });
         app
     }

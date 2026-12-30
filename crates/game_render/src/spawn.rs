@@ -34,7 +34,7 @@ use crate::material::{self, OdysseyMaterial, OdysseyMaterialPlugin};
 use crate::parted_spawn::SpawnJobs;
 use crate::quad_list::{QuadList, Quads};
 use kjk_game::asset_shelf::Shelf;
-use kjk_game::left_scenes::{ForNow, Left};
+use kjk_game::left_scenes::ForNow;
 use kjk_game::lights::{AreaLight, GpuLight, LightList, Lighting, MAX_LIGHTS};
 use kjk_game::scene::{
     ActiveScenes, AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights,
@@ -3248,7 +3248,8 @@ impl<'t> Spawner<'t> {
             })
             .id();
         self.join_cell(commands, parent);
-        commands.entity(parent).insert(Blade {
+        let belongs = kjk_game::doorways::GoesWith(hilt);
+        commands.entity(parent).insert(belongs).insert(Blade {
             spec: index,
             live: spec.live.then(Live::default),
             trail_only: spec.trail_only,
@@ -4285,6 +4286,10 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
                 crate::cell_streamer::tick_cell_teardown_queue,
             )
                 .chain(),
+        )
+        .add_systems(
+            Last,
+            forget_left_models.run_if(resource_exists::<ModelsLeft>),
         );
 }
 
@@ -4563,10 +4568,34 @@ pub(crate) struct ActivateAreaState<'w, 's> {
     /// The blades are no children of their cell's root.
     blades: Query<'w, 's, (Entity, &'static CellMember), With<Blade>>,
     lives: Option<ResMut<'w, LiveBlades>>,
-    /// How many live blades each scene that the player left has.
-    left_lives: Local<'s, Left<usize>>,
+    /// The cell whose blades `lives` has.
+    lives_of: Local<'s, Option<RenderCell>>,
     for_now: Query<'w, 's, Entity, With<ForNow>>,
     parents: Query<'w, 's, &'static ChildOf>,
+    swap: Option<Res<'w, kjk_game::sim_host::SceneSwap>>,
+}
+
+/// The player stepped through a doorway in this frame, so models for a moment can be left in the
+/// scene before.
+#[derive(Resource)]
+pub(crate) struct ModelsLeft;
+
+/// Removes the models for a moment that no view took along through a doorway.
+pub(crate) fn forget_left_models(
+    models: Query<Entity, With<ForNow>>,
+    parents: Query<&ChildOf>,
+    roots: Query<(), (With<CellSceneRoot>, With<DormantCell>)>,
+    mut commands: Commands,
+) {
+    commands.remove_resource::<ModelsLeft>();
+    for model in &models {
+        if parents
+            .iter_ancestors(model)
+            .any(|parent| roots.contains(parent))
+        {
+            commands.entity(model).try_despawn();
+        }
+    }
 }
 
 /// An entity of a cell, for `activate_area`: whether it sleeps, whether it is a
@@ -4628,12 +4657,18 @@ pub(crate) fn activate_area(
             .entity(blade)
             .try_insert((Visibility::Hidden, DormantCell));
     }
-    // Some of them are on a hook of a body, and not right under the root.
-    for model in &state.for_now {
+    // Some of them are on a hook of a body, and not right under the root. After a
+    // step through a doorway the views take them along in this frame, and
+    // `forget_left_models` removes the others.
+    let is_step = (state.swap.as_deref()).is_some_and(|swap| swap.step.is_some());
+    for model in state.for_now.iter().filter(|_| !is_step) {
         let mut above = state.parents.iter_ancestors(model);
         if above.any(|parent| hidden_roots.contains(&parent)) {
             commands.entity(model).try_despawn();
         }
+    }
+    if is_step {
+        commands.insert_resource(ModelsLeft);
     }
     // Wait until the primary cell has been spawned by `spawn_cells` (`M2`):
     // do NOT bump `PrimarySceneRev` until activation actually runs.
@@ -4681,6 +4716,14 @@ pub(crate) fn activate_area(
         scenes.mark_activated();
         return;
     };
+    // The scene that was left also has the blades that the views added to it.
+    if let Some(left) = state.lives_of.filter(|left| *left != primary_cell)
+        && let Some(area) = (scenes.entry_mut(left)).and_then(|entry| entry.area_data.as_mut())
+        && let Some(lives) = state.lives.as_deref()
+    {
+        area.blades_count = area.blades_count.max(lives.0.len());
+    }
+    *state.lives_of = Some(primary_cell);
     let Some(entry) = scenes.entry(primary_cell) else {
         scenes.mark_activated();
         return;
@@ -4844,12 +4887,8 @@ pub(crate) fn activate_area(
             }
         }
 
-        // Every blade is out until a view lights it. A scene that the player
-        // comes back to also has the blades that the views added to it.
-        let mut blades = (state.lives.as_ref()).map_or(0, |lives| lives.0.len());
-        state.left_lives.follow(&mut blades, Some(&*scenes), true);
-        let lives = LiveBlades(vec![LiveBlade::default(); blades.max(area.blades_count)]);
-        commands.insert_resource(lives);
+        // Every blade is out until a view lights it.
+        commands.insert_resource(LiveBlades(vec![LiveBlade::default(); area.blades_count]));
         let mut shifted_lights = area.lights.clone();
         if cell_offset_bevy != Vec3::ZERO {
             for light in &mut shifted_lights {

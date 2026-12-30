@@ -222,6 +222,7 @@ impl ShaderMeshes {
                     Aabb::default(),
                     NoAutoAabb,
                     kjk_game::passes::DynamicLegacyBounds::Empty,
+                    kjk_game::doorways::OnBothSides,
                 ))
                 .id();
             shaders.insert(name.clone(), (entity, list, Look { blend, strip }));

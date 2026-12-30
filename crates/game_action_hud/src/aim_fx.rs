@@ -89,6 +89,9 @@ fn draw(
         *since = Since::default();
         return;
     };
+    if swap.step_since(since.generation).is_some() {
+        since.generation = swap.generation;
+    }
     if since.generation != swap.generation {
         *since = Since {
             generation: swap.generation,

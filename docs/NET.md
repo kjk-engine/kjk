@@ -776,8 +776,9 @@ session in the classic form does not run this code.
 - Which scenes: the hardware tier allows 1 to 3 scenes with entities
   (`HardwareBudget::max_resident_render_cells`). The scene of a cell that has no
   room is loaded, and is spawned at the crossing behind the loading screen.
-- A crossing puts the other scene in and starts the views over, as a module change
-  does. The scene that was left stays, hidden, with the creatures, clothes and
+- A crossing puts the other scene in. It starts the views over, as a module change
+  does, unless the player saw the cell through the doorway (the next section).
+  The scene that was left stays, hidden, with the creatures, clothes and
   weapons that the views put into it (`game::left_scenes`). A player who turns
   round sees it again without a loading screen. When there is no room for it, it is
   taken down, and its cell is loaded once more. A cell for which a character waits
@@ -789,9 +790,8 @@ session in the classic form does not run this code.
   fit. The pause doubles each time, up to 64 seconds, and starts over when the
   player was in the cell. Until then the player comes into the cell behind the
   loading screen.
-- What is drawn: only the cell with the player's own character. The level and the
-  creatures behind a doorway are not drawn yet, and the sounds and explosions of
-  other cells are not played.
+- What is drawn: only the level of the cell with the player's own character. The
+  people behind a doorway are drawn too (the next section).
 - The loading screen: when a cell for which the character waits is not ready after
   4 seconds, the player sees the loading screen of its module. The same happens
   when the character is in a cell whose scene is not there.
@@ -841,6 +841,64 @@ players' snapshots with the host's worlds, and it measures the work of each tick
 the replay of the host's recording. It fails when a player saw a loading screen,
 when a scene was not spawned before its crossing, and when a frame around a
 crossing was too long.
+
+## People behind a doorway (`game::behind`)
+A player sees the people of another cell through an open doorway, and hears them. The
+host sends nothing more for this. The client already has the snapshots of the cells that
+are close to the character.
+
+- People: `bring` puts the people behind the doorways of `SeenDoorways` into the snapshots
+  that are drawn, at the places where they are seen from here (`sim::SeenPeople`). It takes
+  the snapshot of the same tick. Every view then draws them like the people of the shown
+  cell, with their clothes, their weapons, their wounds, their names, their shots and
+  their sounds. Only the view has these snapshots. The snapshots of the sim, of a save and
+  of the network never have them.
+- Whoever is in the snapshots of both cells for a tick is drawn once, by the shown cell.
+- Object numbers: an object has another number in each cell. A person from another cell gets
+  a number that is at least 64 above those of the shown cell, and keeps it as long as
+  possible, because a view finds the models of a body by this number.
+- Doors, containers and dropped things there belong to the hidden scene of their cell. The
+  views move them in that scene, from the snapshot of that cell.
+- `Behind` is on each body, blade, shot, blast and effect that is in the other cell. The
+  renderer draws such a thing only where the camera sees it through the opening. The mark
+  follows the place of the thing, so a shot loses it when it comes through the doorway. A
+  mesh with `OnBothSides` has things of both cells and is drawn without a cut.
+- Targets: the player can choose somebody behind an open doorway as a target. The line to them
+  goes through the opening, and only the walls of the cell in which that part of the line
+  is can block it. The people in the seats of a ship are still no targets from its rooms.
+- The camera: the walls of the shown cell stop it up to the opening, and the walls of
+  the other cell stop it behind the opening.
+- Conversations: somebody who talks behind a doorway moves and is heard as they are in their own
+  cell. The words are not in the player's dialogue window, there is no music for them, and
+  they ask the player nothing. When one of the two people of a conversation goes into
+  another cell, the conversation ends there, and its script for a broken conversation runs.
+
+**The step through the doorway.** `SceneSwap::step` says that the character went through a
+doorway which the player saw. It has the way from the places of the old cell to those of
+the new one.
+
+- A view that keeps something of the scene asks `SceneSwap::step_since`. With a step it
+  moves what it keeps along the way and goes on. The camera, the animations, the lightsabers, the
+  target, the shots, the effects and the sounds do this. Without a step it starts over. This is so
+  after a loading screen, and after a crossing through a doorway that was not seen.
+- Each scene has its own bodies. The people who can be seen after a step get their bodies,
+  clothes and weapons in the hidden scene in advance (`Expected`). At the step the body in the
+  new scene takes over the pose of the one in the old scene, and `Twins` says which entity takes
+  the place of which.
+- The camera can still be in the cell that the character has left. The doorway is then seen
+  from its other side.
+- Without a doorway, `bring` changes no snapshot and copies none. The probe group `doorways`
+  measures its time.
+
+Known limits:
+
+- A cape and a hilt on a belt start their movement again at a step. The marks on a body and the
+  cut of a severed body are gone after it. A body that stays on the floor after the sim has
+  removed it is gone too.
+- The host tells sounds of scripts and explosions of mines only for the cell of the player's
+  character. Those behind a doorway are neither seen nor heard.
+- The player can talk to somebody behind a doorway, or use an item on them, only after the step.
+- The mods with a screen of their own hear of a step as of every other change of the scene.
 
 ## Several universes of one server (`sim::handoff`, `universe_host::ferry`)
 

@@ -544,6 +544,9 @@ pub(crate) fn play(
         return;
     };
     let view = &mut *view;
+    if swap.step_since(view.generation).is_some() {
+        view.generation = swap.generation;
+    }
     if view.generation != swap.generation {
         let mut clips = std::mem::take(&mut view.clips);
         let files = clips.values().filter(|asked| asked.is_file);

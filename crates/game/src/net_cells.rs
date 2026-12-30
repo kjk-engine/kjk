@@ -879,6 +879,15 @@ impl NetCells {
         }
     }
 
+    /// What each player wears in the hidden scene of `cell`. The wardrobe changes it when it
+    /// dresses them there.
+    pub fn wears_in(&mut self, cell: CellId) -> Option<&mut Vec<Wear>> {
+        match &mut self.cells.get_mut(&cell)?.scene {
+            Scene::Spawned(spawned) => Some(&mut spawned.seated.wears),
+            Scene::None | Scene::Loaded(_) => None,
+        }
+    }
+
     /// What the loading screen does at `now`. It comes up when a character
     /// waited for [`PATIENCE`] at a closed portal, and when the character is in a
     /// cell that cannot be shown yet. It is also up while the player's ship flies down to the
@@ -1100,6 +1109,7 @@ pub(crate) fn follow(
         body: bodies,
         level: entered.level,
         resolver: entered.resolver,
+        step: None,
     };
     let was = std::mem::replace(&mut *swap, now);
     if let Some(left) = entered.left {

@@ -28,7 +28,7 @@ use collision::{CollisionWorld as _, Contents, Extents};
 use sim::combat::sheet::Blaster;
 use sim::combat::{Delivery, Missile, Outcome, grenades, mind, weapons};
 use sim::motion::Anim;
-use sim::{EntityState, Instances, Level, SimId, Snapshot};
+use sim::{EntityState, Instances, Level, Rebase, SimId, Snapshot};
 
 use crate::blaster_view::{BlasterShots, Tracer};
 use crate::cast;
@@ -138,10 +138,16 @@ fn shoot(
     let own = seat.map_or(sim::Seat(0), |seat| seat.0);
     let shots = &mut *shots;
     if swap.generation != shots.generation {
-        *shots = Shots {
-            generation: swap.generation,
-            ..Shots::default()
-        };
+        match swap.step_since(shots.generation) {
+            Some(step) => {
+                for (missile, _) in shots.bolts.values_mut() {
+                    missile.rebase(step.way);
+                }
+                (shots.last_wall, shots.own_wall, shots.fired_camera) = (None, None, None);
+            }
+            None => *shots = Shots::default(),
+        }
+        shots.generation = swap.generation;
     }
     let camera = cameras.iter().next().copied();
     let mut sparked = Vec::new();

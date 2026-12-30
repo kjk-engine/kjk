@@ -99,8 +99,10 @@ use sim::combat::{Fighter, Sheath};
 use sim::skeleton::Hand;
 use vfs::resolver::Resolver;
 
+use crate::doorways::Twins;
 use crate::hilt_stow::swing::{self, Swing};
 use crate::hilt_stow::{HiltStowShape, HipMount};
+use crate::left_scenes::Away;
 use crate::scene::LiveBlades;
 use crate::viewer::{self, BladeSpec, Placed, SaberColor};
 use crate::viewer_ja::{self, Files};
@@ -2516,6 +2518,14 @@ enum Hung {
     Rest,
 }
 
+/// How a character's weapons were drawn in the scene before a step through a
+/// doorway: the slot of the hand out, and for each slot the model's root, its
+/// blades and where it hung.
+pub struct Carried {
+    out: usize,
+    slots: [Option<(Entity, Vec<usize>, Hung)>; 2],
+}
+
 /// What a character's weapons drew last frame.
 #[derive(Default, Clone)]
 pub struct Drawn {
@@ -2982,6 +2992,34 @@ impl Wielded {
         [right.or(right_kept), left.or(left_kept)]
     }
 
+    /// How it was drawn last, for [`Wielded::go_on`].
+    pub fn carried(&self) -> Carried {
+        Carried {
+            out: self.out,
+            slots: self.slots.each_ref().map(|wield| {
+                let wield = wield.as_ref()?;
+                Some((wield.root, wield.blades.clone(), wield.hung))
+            }),
+        }
+    }
+
+    /// Goes on where `before` was, the same weapons in another scene. So a
+    /// hilt on the belt does not fall onto the leg again. The blades go into
+    /// `twins`.
+    pub fn go_on(&mut self, before: &Carried, twins: &mut Twins) {
+        self.out = before.out;
+        for (wield, before) in self.slots.iter_mut().zip(&before.slots) {
+            let (Some(wield), Some((root, blades, hung))) = (wield, before) else {
+                continue;
+            };
+            wield.hung = *hung;
+            twins.pair([*root], [wield.root]);
+            if blades.len() == wield.blades.len() {
+                twins.pair_blades(blades, &wield.blades);
+            }
+        }
+    }
+
     /// The gun in the hand out as last drawn, if it is one with a muzzle:
     /// the model's root and where shots leave it, in the model's space
     /// (metres).
@@ -3197,6 +3235,7 @@ impl Wielded {
                 (Some((thrown, units)), Some(root)) => {
                     if !wield.away || parent != Some(root) {
                         hang(props.commands, wield.root, root, None);
+                        props.commands.entity(wield.root).try_insert(Away);
                     }
                     wield.away = true;
                     wield.hung = hung;
@@ -3239,6 +3278,9 @@ impl Wielded {
                         let place_local =
                             (hung != Hung::Belt || wield.hip.is_none()).then_some(local);
                         hang(props.commands, wield.root, to, place_local);
+                        if returned {
+                            props.commands.entity(wield.root).try_remove::<Away>();
+                        }
                         if returned
                             && let Some(local) = place_local
                             && let Ok(mut transform) = transforms.get_mut(wield.root)
