@@ -78,6 +78,7 @@ GOES_ON = 0.16           # So far the pattern of a plate goes on where no pictur
 EVEN = 0.05              # Changes that are wider than this count as light where a pattern goes on evenly, in metres (`go_on`).
 FACING = 0.05            # So far apart two places count there that face at right angles to each other, divided by 1.4, in metres.
 SHINE = 0.045            # The most white shine that a matt or half matt plate shows in our pictures in the middle, as a share of white paint.
+OUTWARD = 3.0           # Straight out from the surface the paint reaches this many times as far as along it (`Seen.matches`).
 LAMPS = 0.2             # How much more shine the lamps of our pictures give in one colour than in another, at most.
 SHARP = 4                # How strongly the picture with the better view of a place wins over the others.
 RELIEF = 0.0003          # The depth of a thin painted line that is almost black, in metres.
@@ -178,6 +179,8 @@ class Seen:
     def __init__(self, name: str, look: dict | None = None) -> None:
         self.side, path = name[-1], folder(name, look) / "dots.npz"
         self.cut = bool(look and look.get("follows_cut"))
+        # The paint of a whole look follows a plate that lies further out now. The first look keeps the reach that it was approved with.
+        self.outward = bool(look and look.get("auto"))
         if not path.is_file():
             raise SystemExit(f"{path} is missing. Draw the pictures with `overpaint.py views` first.")
         with np.load(path) as z:
@@ -196,7 +199,7 @@ class Seen:
         import warp
 
         to = [x.cpu().numpy() for x in (c.pos, c.nor)]
-        mark = hashlib.blake2b(" ".join([self.side, c.side, *self.names, "|", *c.names, *["cut"] * self.cut]).encode())
+        mark = hashlib.blake2b(" ".join([self.side, c.side, *self.names, "|", *c.names, *["cut"] * self.cut, *["outward"] * self.outward]).encode())
         for x in (self.pos.cpu().numpy(), self.nor.cpu().numpy(), self.part, self.skin, *to, c.part.cpu().numpy()):
             mark.update(np.ascontiguousarray(x))
         if KEPT.get("mark") == mark.digest():
@@ -221,12 +224,21 @@ class Seen:
                 pos = bent(closer(still, pos, part, *goal), self.nor.cpu().numpy(), part, *to, goal[1])
         key = lambda x, n, k: np.c_[x, 0.004 * n, 0.5 * k]  # noqa: E731
         tree = core.B.cKDTree(key(pos, self.nor.cpu().numpy(), part))
-        far, near = tree.query(key(*to, c.part.cpu().numpy()), k=4, workers=-1, distance_upper_bound=reach)
+        outward = self.outward and self.side == c.side
+        far, near = tree.query(key(*to, c.part.cpu().numpy()), k=4, workers=-1, distance_upper_bound=OUTWARD * reach if outward else reach)
+        gone = np.minimum(far[:, 0], 1.0)
+        if outward:
+            # When a plate was made thicker or was laid further out, each place still has the same paint. So the way straight out counts
+            # only a part. Otherwise the painting of the other body gets mixed in, and it has its lines a little beside ours.
+            found = np.nonzero(np.isfinite(far[:, 0]))[0]
+            first = near[found, 0]
+            straight = ((to[0][found] - pos[first]) * self.nor.cpu().numpy()[first]).sum(1)
+            gone[found] = np.sqrt((gone[found] ** 2 - (1 - OUTWARD**-2) * straight**2).clip(0))
         # A place without a dot inside of the reach has an endless distance, and it counts nothing. A dot that finds none at all gets no paint.
         # It would else take everything from the last dot of the list, because that is the number that the search gives for a missing one.
         near, w = T(near.clip(0, len(pos) - 1), torch.long), T(np.where(np.isfinite(far), 1 / (np.minimum(far, 1e6) + 1e-5) ** 2, 0.0))
         w = w / w.sum(1, keepdim=True).clamp_min(1e-12)
-        KEPT.update(mark=mark.digest(), found=(near, w, ramp(T(np.minimum(far[:, 0], 1.0)), reach, reach / 2)))
+        KEPT.update(mark=mark.digest(), found=(near, w, ramp(T(gone), reach, reach / 2)))
         return KEPT["found"]
 
 
