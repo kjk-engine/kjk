@@ -3903,6 +3903,8 @@ pub(crate) fn draw(
         let looking_around = first.is_some() && free_look;
         fire.reticle_input = own.filter(|_| !looking_around).and_then(|(own, ms)| {
             let ps = own.player?;
+            // In a seat the shots spread like those of somebody who stands.
+            let ps = seated.map_or(ps, |_| sim::combat::bloom::seated(&ps));
             let now_ms = ms.max(0.0) as u64;
             let shooting = own
                 .fighter
