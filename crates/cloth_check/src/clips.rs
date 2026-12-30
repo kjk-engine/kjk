@@ -307,11 +307,11 @@ impl Academy {
             hold,
             ja_sole: self.sole,
             style: MoveStyle::Auto,
+            // In play the head turns to what it looks at, and not as the clip has it.
+            still_head: true,
             ..Options::default()
         };
-        let mut ir = retarget_with(body, &self.gla, &baked, &options);
-        // In play the head turns to what it looks at, and not as the clip has it.
-        (ir.tracks).retain(|track| !track.node.eq_ignore_ascii_case("headhook"));
+        let ir = retarget_with(body, &self.gla, &baked, &options);
         let keys = own_keys(body, &self.gla, &baked, &options).unwrap_or_else(Vec::new);
         Ok((ir, Moves::academy(name, keys)))
     }
