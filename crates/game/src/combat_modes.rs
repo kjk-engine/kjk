@@ -1461,6 +1461,21 @@ fn resume_in_vehicle(
     }
 }
 
+/// Whether the use key steps to the next target and does nothing with the selected one. This is so
+/// for a player at the keyboard with the Classic KOTOR controls preset, where E steps through the
+/// targets and a click uses one. A controller has a button for each of the two.
+pub(crate) fn use_key_steps(
+    vm: &ui::vm::ViewModel,
+    keymap: Option<&crate::settings::KeyMap>,
+    device: crate::pad::Device,
+) -> bool {
+    use session::view_rig::ControlsPreset;
+    let keymap = keymap.unwrap_or_else(|| crate::settings::KeyMap::defaults());
+    device == crate::pad::Device::Keys
+        && ControlsPreset::parse(controls_preset(vm)) == ControlsPreset::Classic
+        && keymap.key(crate::settings::Action::Use) == Some(KeyCode::KeyE)
+}
+
 /// Applies the Classic KOTOR controls preset while a combat mode is on and no
 /// screen or dialogue is open (`session::view_rig::resolve_controls`):
 /// - `W`/`S`: move forward / backward

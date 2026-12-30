@@ -131,6 +131,23 @@ fn among(people: Vec<ObjectData>) -> Result<Drive, String> {
     Drive::in_level(level, false)
 }
 
+/// The player on foot with a bike to the left, and somebody at `at` whom the player can talk to.
+/// `at` is in metres, and the player looks along the first axis.
+pub fn beside_a_talker(at: [f32; 3]) -> Result<Drive, String> {
+    let faction = factions::NEUTRAL;
+    let talker = ObjectData {
+        sheet: Some(Sheet {
+            max_hp: HP,
+            faction,
+            ..Sheet::commoner()
+        }),
+        faction,
+        conversation: "probe_talk".into(),
+        ..ObjectData::unknown("probe_talker", at, 180.0)
+    };
+    among(vec![talker])?.parked(BIKE, [0.0, 2.0, 0.9], false)
+}
+
 /// Gives the cell of `universe` rules in which `share` thousandths of the people jump out of the
 /// way of a vehicle.
 pub(crate) fn dodging(universe: &mut Universe, share: u16) -> Result<(), String> {

@@ -63,9 +63,12 @@ what the screen does.
 These keys are the same in every combat mode. The classic combat mode uses many of them for
 itself on foot, frees the mouse pointer and has a camera of its own. While the character
 sits in a vehicle, all of these belong to the vehicle, and the screen of the classic mode is
-hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
-mode picks the next target with E. When the screen offers to enter a vehicle or to repair
-one, E does that instead. This is also so while the mode has somebody else selected.
+hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot, the
+use key gets the character into the vehicle that the screen offers, or repairs it. While the mode
+has a target selected and the character is close enough to use it, the use key uses this target
+instead, and the screen offers no vehicle. With the controls preset "Classic KOTOR", the key E
+picks the next target. When the screen offers a vehicle or a repair there, E does that instead,
+and a click uses the target.
 
 On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
 key Z does this ("Pause" in the options), also after the game has paused by itself because an
