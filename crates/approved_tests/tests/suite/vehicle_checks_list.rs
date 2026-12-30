@@ -51,27 +51,30 @@ fn ci_runs_every_group_of_the_vehicle_checks() {
 
 #[test]
 fn every_module_with_vehicle_checks_is_run() {
-    let folder = "crates/vehicle_probes";
-    let files = |part: &str| {
-        let found = fs::read_dir(root().join(folder).join(part)).expect("the folder");
+    // The code of each file, with its path. A program can have the same file name as a module.
+    let files = |folder: &str| {
+        let found = fs::read_dir(root().join(folder)).expect("the folder");
         let names = found.map(|file| file.expect("a file").file_name());
         let names = names.map(|name| name.into_string().expect("a name"));
         let names = names.filter(|name| name.ends_with(".rs"));
         names
-            .map(|name| (code(&format!("{folder}/{part}/{name}")), name))
+            .map(|name| format!("{folder}/{name}"))
+            .map(|path| (code(&path), path))
             .collect::<Vec<_>>()
     };
-    let sources = files("src");
-    let all = [sources.clone(), files("examples")].concat();
+    let folder = "crates/vehicle_probes/src/";
+    let sources = files(folder.trim_end_matches('/'));
+    let all = [sources.clone(), files("crates/vehicle_probes/examples")].concat();
     let mut modules = 0;
-    for (own, name) in &sources {
+    for (own, path) in &sources {
         if !own.contains("pub fn probes(") {
             continue;
         }
         modules += 1;
-        let call = format!("{}::probes", name.trim_end_matches(".rs"));
-        let is_run = (all.iter()).any(|(code, other)| other != name && code.contains(&call));
-        assert!(is_run, "nothing in {folder} runs `{call}`");
+        let name = path.trim_start_matches(folder).trim_end_matches(".rs");
+        let call = format!("{name}::probes");
+        let is_run = (all.iter()).any(|(code, other)| other != path && code.contains(&call));
+        assert!(is_run, "nothing runs `{call}`");
     }
     assert!(modules > 0);
 }
