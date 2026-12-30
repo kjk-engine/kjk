@@ -1327,11 +1327,15 @@ never runs them, and client prediction never runs them either.
 | `kjk_on_mode_change` | `int32_t kjk_on_mode_change(const ModeChangeCtx *ctx, uint32_t is_active)` | Runs when a player turns the mod's switchable `[sim]` mode on or off. `ctx->flags` has bit 0 (`mode_change_flags::INITIAL`) set for the first call after the game loads the profile, and bit 1 (`mode_change_flags::PAUSED`) set when the switch happens while the game is paused. |
 
 Both hooks read the world through the imports of the module `"kjk_sim"`
-and change it only by emitting commands. The imports are these:
+and change it only by emitting commands. `kjk_on_action` of a module with
+version 7 can use these imports too. The imports are these:
 
-- `list_active_combatants`, `read_actor_summary`, `read_combat_sheet`,
-  `has_feat`, `has_power` and `query_inventory_consumables` read
-  characters, their sheets and their items. A combatant's
+- `list_active_combatants`, `list_active_combatants_from`,
+  `read_actor_summary`, `read_combat_sheet`, `has_feat`, `has_power` and
+  `query_inventory_consumables` read characters, their sheets and their
+  items. `list_active_combatants_from` begins with the combatant at the
+  position `start` of the list and returns how many combatants there are in
+  all, so a module can read a long list in parts. A combatant's
   `PLAYER_CONTROLLED` flag marks the character a seat's commands move.
   That is the seat's own character, or the companion who leads the party
   in its place. While a companion leads, the seat's own character does not
@@ -1365,7 +1369,7 @@ available, -2 when the id names nothing, -3 for a bad pointer, -4 when the
 mod may not do this, -5 when a limit is reached, -6 for a command the host
 refuses, and -7 for a command that may not run while the game is paused.
 
-`emit_sim_cmd` takes one of 17 commands (`mod_abi::sim_v7::sim_cmd`). One
+`emit_sim_cmd` takes one of 18 commands (`mod_abi::sim_v7::sim_cmd`). One
 hook call may emit at most 128 commands (`MAX_SIM_CMDS_PER_TICK`). The host
 checks every command before it keeps it, and it carries out the commands
 after the hook returns, in the order the mods emitted them.
@@ -1387,8 +1391,9 @@ after the hook returns, in the order the mods emitted them.
 | 13 | `APPLY_TEMP_ROUND_MOD` | Changes a character's numbers for one combat round. |
 | 14 | `EMIT_COMBAT_LOG` | Writes a line to the combat log. |
 | 15 | `EMIT_FLOATING_FEEDBACK` | Shows floating text over a character. |
-| 16 | `REQUEST_PAUSE` | Pauses the game, or resumes a pause the mod started (section "Co-op pauses and mode switches"). |
+| 16 | `REQUEST_PAUSE` | Pauses the game (section "Co-op pauses and mode switches"). |
 | 17 | `EMIT_MOD_NOTICE` | Sends a notice to the mod's view module (section "Discrete mod notices"). |
+| 18 | `LAY_MINE` | Makes a character lay a mine from the inventory at its feet. With `lay_mine_flags::AT_POINT` the mine lies at `point_m` instead. |
 
 While the game is paused, only seven commands run: `SET_FIGHTER_TARGET`,
 `SWITCH_WEAPON_SET`, `CANCEL_NAV_GOAL`, `EMIT_COMBAT_LOG`,
@@ -1448,9 +1453,12 @@ View ABI v4 adds one hostcall and two flags:
 - `pick_flags::NEAREST` marks a world pick that met no object along the
   cursor's ray. When the ray meets no object, the pick takes the object
   whose reticle point is nearest the cursor on the window, as KOTOR's
-  cursor does. That point must be within 10% of the window's diagonal of
-  the cursor. The object must be within 30 metres of the player's
-  character, in front of the camera, and in sight of the camera. The
+  cursor does. The rule `targeting.classic.head_reach` says how near the
+  cursor that point must be, as a fraction of the window's diagonal. The
+  object must be in front of the camera, in sight of the camera, and within
+  the selection range of the player's character. The rules
+  `targeting.classic.keep_hostile_m`, `targeting.classic.keep_other_m` and
+  `targeting.classic.keep_other_m_tsl` say how far that range goes. The
   pick's `world_pos`, `distance_m` and `walkable` still describe where the
   ray met the level.
 
