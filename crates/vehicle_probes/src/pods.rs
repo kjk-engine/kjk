@@ -12,7 +12,7 @@ use sim_world::craft::{Contact, CraftPilot, CraftState, vehicle_buttons};
 use sim_world::notice::Notice;
 use vehicle_api::{VehicleCatalog, VehicleDef};
 
-use crate::docks::{INSIDE, STATION, frame_of, level_at};
+use crate::docks::{ABOARD, GAP_M, INSIDE, STATION, Voyage, frame_of, level_at, void_with};
 use crate::forced::{MATE, OWNER, RAIDER, Raid};
 use crate::guns::{Fight, put_as};
 use crate::repairs::{sit_down, with_gunner};
@@ -598,6 +598,27 @@ fn repeats() -> Result<String, String> {
     check(is_same && left == 0, says)
 }
 
+/// A mod's courier breaks up half a second after nobody is in its seats. It does not do this while
+/// the pilot stands in its room.
+fn seats_are_empty() -> Result<String, String> {
+    let fields = "[fields]\nbreaks_up_ms = 500\nbreaks_up_empty = true";
+    let drive = Drive::in_level(void_with(COURIER, fields)?, true)?;
+    let mut voyage = Voyage::from_drive(drive, GAP_M, 4.0)?.with_insides()?;
+    voyage.stands_up()?;
+    let ship = voyage.drive.craft;
+    voyage.drive.run(Command::default(), 2.0);
+    let is_there = voyage.drive.universe.craft(ship).is_some();
+    voyage.stands_in(ABOARD)?;
+    voyage.drive.enter(0);
+    let sits = voyage.drive.seated(0);
+    check(
+        is_there && sits.is_ok(),
+        format!(
+            "2 s after the pilot stood up the ship was still there: {is_there}. The pilot could sit down again: {sits:?}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("a pilot leaves a ship in a pod", from_the_seat()),
@@ -608,6 +629,10 @@ pub fn probes() -> Checks {
         ("AI crews leave their wrecks", ai_crews_leave()),
         ("a crew waits for its player", crews_wait_for_players()),
         ("no pod leaves a ship on the ground", on_the_ground()),
+        (
+            "a ship with somebody in its room does not break up",
+            seats_are_empty(),
+        ),
         (
             "an escape that is saved, turned round and replayed",
             repeats(),

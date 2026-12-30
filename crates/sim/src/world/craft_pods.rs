@@ -488,11 +488,13 @@ pub(super) fn break_up(world: &mut World) {
         };
         // A wreck that another craft holds or tows stays there.
         let is_held = on.is_some() || towed.contains(&id.0);
-        let is_wreck = is_out && !is_held && !insides.has(id.0);
         if is_out && systems.spent_ms == CraftSystems::OLD_WRECK {
             continue;
         }
-        let is_spent = is_wreck || vehicle.record.breaks_up_empty && is_empty;
+        // Somebody can still be inside of a ship whose seats are all empty.
+        let stays = insides.has(id.0);
+        let is_wreck = is_out && !is_held;
+        let is_spent = !stays && (is_wreck || vehicle.record.breaks_up_empty && is_empty);
         let spent_ms = match is_spent {
             true => systems.spent_ms.saturating_add(msec).min(after),
             false => 0,
