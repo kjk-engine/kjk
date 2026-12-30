@@ -662,10 +662,25 @@ fn changed_fight() -> Result<String, String> {
     )
 }
 
-/// A ship that surrenders throws its part of the cargo away. The other ship of the group keeps
-/// its own part.
+/// A pilot who throws the cargo away after the first hit on the hull. A second later the pilot
+/// surrenders when the ship is too slow to flee.
+const MEEK: &str = r#"
+[[records]]
+record = "probe.trade:pilot/meek"
+[records.fields]
+model = "fighter"
+flee_hull_share = 1.0
+yield_hull_share = 1.0
+drops_cargo = "yes"
+"#;
+
+/// Two slow traders fly together. A ship that surrenders throws its own part of the cargo away,
+/// and the other ship keeps its part or throws all of it away later.
 fn keeps_other_part() -> Result<String, String> {
-    let pairs = at_war().replacen("fleets = 200\n", "fleets = 200\ncount = 2\n", 1);
+    let one = "fleets = 200\nship = \"kjk.vehicles:vehicle/courier\"\n";
+    let two = "fleets = 200\ncount = 2\nship = \"kjk.vehicles:vehicle/freighter\"\n";
+    let pairs = at_war().replacen(one, two, 1);
+    let pairs = pairs.replacen("kjk.vehicles:pilot/trader", "probe.trade:pilot/meek", 1) + MEEK;
     let mut galaxy = Galaxy::of(&pairs)?;
     let cargo = |galaxy: &Galaxy| -> BTreeMap<UniverseId, u32> {
         let fleets = galaxy.traffic.fleets();
@@ -682,29 +697,40 @@ fn keeps_other_part() -> Result<String, String> {
             of.entry(event.fleet).or_default().push(event.what);
         }
         for (fleet, steps) in of {
-            // One ship surrendered, and nothing else happened to the group in this second.
-            let [
-                TrafficStep::Dropped { units, .. },
-                TrafficStep::Surrendered,
-                TrafficStep::Lost(1),
-            ] = steps[..]
-            else {
-                continue;
+            // One ship or both surrendered, and nothing else happened to the group in this
+            // second.
+            let thrown = match steps[..] {
+                [
+                    TrafficStep::Dropped { units, .. },
+                    TrafficStep::Surrendered,
+                    TrafficStep::Lost(1),
+                ] => units,
+                [
+                    TrafficStep::Dropped { units, .. },
+                    TrafficStep::Surrendered,
+                    TrafficStep::Lost(1),
+                    TrafficStep::Dropped { units: other, .. },
+                    TrafficStep::Surrendered,
+                    TrafficStep::Lost(0),
+                ] => units + other,
+                _ => continue,
             };
             let had = before.get(&fleet).copied().unwrap_or(0);
             let has = cargo(&galaxy).get(&fleet).copied().unwrap_or(0);
             cases += 1;
-            if has + units != had {
-                wrong.push(format!("{has} of {had} units after {units} were gone"));
+            if has + thrown != had {
+                wrong.push(format!(
+                    "{has} of {had} units after {thrown} were thrown away"
+                ));
             }
         }
     }
     check(
         cases > 0 && wrong.is_empty(),
         format!(
-            "in 12 hours one of two ships surrendered {cases} times. The other ship lost some of its own cargo {} times: {}",
+            "in 12 hours ships of {cases} groups of two traders surrendered. {} of these groups lost more cargo than their ships threw away: {}",
             wrong.len(),
-            wrong.first().map_or("never", String::as_str)
+            wrong.first().map_or("none", String::as_str)
         ),
     )
 }
