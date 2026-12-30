@@ -437,7 +437,8 @@ pub struct ControlledRoom(pub Option<usize>);
 
 /// Where the controlled character stands (game space, metres): its feet
 /// as the sim presents them, else (the viewers, no sim) on the floor
-/// under the camera (the eye height under it off every floor).
+/// under the camera (the eye height under it off every floor). In a cell
+/// with a doorway its feet are where they are drawn.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
 pub struct ControlledAt(pub Option<Vec3>);
 
@@ -2444,11 +2445,20 @@ fn floor_at_band(
 /// Where the controlled character stands and the room it stands in: its
 /// body's feet in the presented snapshot (the own seat's, seat 0's
 /// without one), else the floor under the camera.
+///
+/// The presented snapshot is a moment old. For a third of a second after a
+/// step through a doorway the character is still in the other cell there,
+/// up to a few metres away from the doorway. So the place where the body is
+/// drawn counts while there is a doorway.
 pub fn find_controlled(
     scene: PrimaryScene,
     origin: Option<Res<RenderOrigin>>,
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     seat: Option<Res<crate::sim_host::OwnSeat>>,
+    (own, doorways): (
+        Option<Res<crate::sim_host::OwnView>>,
+        Option<Res<crate::doorways::SeenDoorways>>,
+    ),
     cameras: Query<&Transform, crate::lifecycle_view::SceneCamera>,
     (mut at, mut room): (ResMut<ControlledAt>, ResMut<ControlledRoom>),
 ) {
@@ -2462,7 +2472,10 @@ pub fn find_controlled(
         .and_then(|presented| {
             let current = presented.0.current();
             let seat = seat.as_ref().map_or(sim::Seat(0), |seat| seat.0);
-            crate::script_fx::feet(current, current.body(seat)?.id)
+            let feet = crate::script_fx::feet(current, current.body(seat)?.id)?;
+            let is_at_doorway = doorways.is_some_and(|doorways| !doorways.0.is_empty());
+            let drawn = own.filter(|_| is_at_doorway);
+            Some(drawn.and_then(|own| own.drawn_feet(seat)).unwrap_or(feet))
         });
     let under_eye = || {
         let eye = to_game_world(cameras.iter().next()?.translation, origin.as_deref());

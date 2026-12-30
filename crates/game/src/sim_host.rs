@@ -417,6 +417,18 @@ impl OwnView {
     pub fn forget_contacts(&mut self, epoch: u16) {
         self.contacts.take_if(|contacts| contacts.epoch != epoch);
     }
+
+    /// Where the feet of the body of `seat` are drawn (metres). The client works this out ahead of
+    /// the host. The place in the host's snapshots is a moment older.
+    pub fn drawn_feet(&self, seat: Seat) -> Option<Vec3> {
+        let feet = |snapshot: &Snapshot| {
+            let at = crate::script_fx::feet(snapshot, snapshot.body(seat)?.id)?;
+            Some(at + Vec3::from_array(self.correction) * collision::UNIT)
+        };
+        let now = feet(self.presented.current())?;
+        let before = feet(self.presented.previous()).unwrap_or(now);
+        Some(before.lerp(now, self.presented.alpha()))
+    }
 }
 
 pub struct SimHostPlugin(Mutex<Option<SimSetup>>);

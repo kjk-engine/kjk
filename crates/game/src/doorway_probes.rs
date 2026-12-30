@@ -5,8 +5,8 @@
 //! snapshots of the two cells go through [`bring_into`], as in each frame of the game. What comes out
 //! is what every view draws.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use asset_odyssey::anim::{AnimationIr, NodeTrack};
@@ -15,7 +15,9 @@ use bevy::prelude::*;
 use collision::UNIT;
 use fmt_odyssey::dlg::Dlg;
 use fmt_odyssey::gff::GffStruct;
+use net::session::cells_msg::CellPlace;
 use net::session::client::CellPicture;
+use net::session::{ClientEvent, InstallRequest};
 use script_ncs::vm::ObjectId;
 use sim::combat::Sheet;
 use sim::inventory::Catalog;
@@ -25,22 +27,26 @@ use sim::script::dialogue::Conversation;
 use sim::snapshot::Spawned;
 use sim::target::{Look, Looker};
 use sim::{
-    CellId, EntityState, Instances, Kind, Level, ObjectState, Presented, RigidXform, Seat, SimId,
-    Snapshot, Universe, frame_xform,
+    CellId, DetQuat, EntityState, InGalaxy, Instances, InternId, Kind, Level, ObjectState,
+    Presented, RigidXform, Seat, SimId, Snapshot, Universe, frame_xform,
 };
+use space_api::Spot;
 use vehicle_probes::docks::{ABOARD, FLOOR_M, GAP_M, INSIDE, Voyage, level_at};
 
 use crate::active_scenes::{ActiveScenes, CellRenderState, DormantCell, set_primary_scene_world};
 use crate::ambience::TalkMusic;
 use crate::behind::{Before, Brought, Cells, Expected, Kept, People, bring_into, mark};
 use crate::cast::BodyRoots;
+use crate::cell_loader::{LoadedModule, LoadsModules, Progress, SpaceRequest};
 use crate::doorway_walls::{Sights, WallsBehind};
-use crate::doorways::{Behind, GoesWith, SeenDoorway, Step, affine};
+use crate::doorways::{Behind, GoesWith, SeenDoorway, SeenDoorways, Step, affine};
 use crate::left_scenes::ForNow;
 use crate::lifecycle_view::doors_of_a_check;
+use crate::net_cells::NetCells;
 use crate::play_view::stop_short_through;
-use crate::scene::SceneModel;
-use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
+use crate::scene::{ControlledAt, ControlledRoom, SceneModel, find_controlled};
+use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
+use crate::stream_loader::StreamPriority;
 use crate::viewer::{DoorView, LoadedScene, Placed};
 
 /// The records of the two people. Only the library of the cell that they are in has theirs.
@@ -119,6 +125,10 @@ struct Walk {
     before: Before,
     doors: Vec<SeenDoorway>,
     last: BTreeMap<CellId, Arc<Snapshot>>,
+    /// The snapshots of the host are drawn so many ticks after the player's own steps. The first
+    /// of `told` are those that are drawn.
+    late: usize,
+    told: VecDeque<BTreeMap<CellId, Arc<Snapshot>>>,
     /// The doorway is shut, there is none, or the scene behind it is not ready.
     is_shut: bool,
     is_alone: bool,
@@ -217,6 +227,8 @@ impl Walk {
             before: Before::default(),
             doors: Vec::new(),
             last: BTreeMap::new(),
+            late: 0,
+            told: VecDeque::new(),
             is_shut: false,
             is_alone: false,
             is_whole: true,
@@ -261,9 +273,15 @@ impl Walk {
 
     /// What the client does in a frame, up to the views.
     fn frame(&mut self) -> Result<(), String> {
-        let now = self.snapshots()?;
+        let newest = self.snapshots()?;
         let universe = self.voyage.universe();
         let shown = universe.entity_cell(self.me).ok_or("the player is gone")?;
+        self.own.presented = Presented::shared(Arc::clone(&newest[&shown]));
+        self.told.push_back(newest);
+        while self.told.len() > self.late + 1 {
+            self.told.pop_front();
+        }
+        let now = self.told.front().cloned().ok_or("no snapshots")?;
         let doors = match self.is_alone {
             true => Vec::new(),
             false => doorways(universe, shown),
@@ -604,57 +622,98 @@ fn classic_camera_goes_through() -> Result<String, String> {
     })
 }
 
+/// Whether the player who looks at the guard chooses them with the crosshair and with the target key.
+fn chosen(walk: &Walk) -> Result<(bool, bool), String> {
+    let (level, drawn) = (&walk.swap.level, walk.drawn());
+    let candidates = sim::target::candidates(level, drawn, Some(walk.me));
+    let guard = drawn.get(GUARD_ID).copied();
+    let me = walk.place(walk.me)?;
+    let eyes = me + Vec3::Z * 0.9;
+    let to = (candidates.iter())
+        .find(|one| Some(one.index) == guard.as_ref().and_then(sim::target::number))
+        .ok_or("the guard is no candidate")?;
+    let to = Vec3::from_array(to.up(0.5));
+    let (feet, along) = (me - Vec3::Z * MIDDLE_M, (to - eyes).normalize());
+    let facing = along.truncate().normalize().to_array();
+    let mut world = World::new();
+    world.insert_resource(OwnSeat(Seat(0)));
+    world.insert_resource(People(walk.people.0.clone()));
+    world.insert_resource(walk.walls.clone());
+    let level = level.clone();
+    let drawn = Arc::clone(walk.presented.0.current_shared());
+    let picks = move |sights: Sights| {
+        let seeing = sights.of(&drawn, (&level, None), eyes.to_array());
+        let elsewhere = |from, to, index| seeing.elsewhere(from, to, index);
+        let sight = sim::target::Sight {
+            level: &level,
+            states: None,
+            elsewhere: &elsewhere,
+        };
+        let look = Look {
+            from: eyes.to_array(),
+            forward: along.to_array(),
+        };
+        let looker = Looker {
+            feet: feet.to_array(),
+            facing,
+        };
+        let number = guard.as_ref().and_then(sim::target::number);
+        let picked = sim::target::pick_in_sight(&sight, &look, &looker, &candidates);
+        let stepped = sim::target::stepping_in_sight(&sight, &look, &looker, &candidates);
+        let is_step = |(_, index): &(f32, u32)| Some(*index) == number;
+        (
+            picked.is_some() && picked == number,
+            stepped.iter().any(is_step),
+        )
+    };
+    world
+        .run_system_once(picks)
+        .map_err(|error| error.to_string())
+}
+
+/// The snapshots of the host are older than the player's own steps. Right after the step through the
+/// doorway the character is still in the ship there, a few metres away from the doorway. The
+/// character then counts as being where the view draws it, and still sees the guard.
+fn place_after_a_step() -> Result<String, String> {
+    const LATE: usize = 50;
+    let mut walk = Walk::new()?;
+    walk.late = LATE;
+    walk.walk(OUT_OF_SHIP, |_| Ok(()))?;
+    let doorway = (walk.doors.iter()).find(|door| door.cell == ABOARD);
+    let doorway = *doorway.ok_or("no doorway leads back into the ship")?;
+    // How far a place is behind the opening, in the ship.
+    let in_ship = |at: Vec3| doorway.at.inverse().transform_point3(at).x;
+    let told = in_ship(walk.place(walk.me)?);
+    let target = chosen(&walk)?;
+
+    let mut world = World::new();
+    set_primary_scene_world(&mut world, Box::<LoadedScene>::default());
+    world.insert_resource(OwnSeat(Seat(0)));
+    world.insert_resource(walk.presented);
+    world.insert_resource(walk.own);
+    world.init_resource::<ControlledAt>();
+    world.init_resource::<ControlledRoom>();
+    let place = |world: &mut World, doors: &[SeenDoorway]| -> Result<f32, String> {
+        world.insert_resource(SeenDoorways(doors.to_vec()));
+        (world.run_system_once(find_controlled)).map_err(|error| error.to_string())?;
+        let at = world.resource::<ControlledAt>().0;
+        Ok(in_ship(at.ok_or("the character is nowhere")?))
+    };
+    let at = place(&mut world, &walk.doors)?;
+    let without = place(&mut world, &[])?;
+    check(
+        told > 1.5 && at.abs() < TICK_M && (without - told).abs() < 0.001 && target == (true, true),
+        format!(
+            "in the frame after the step the character is {told:.2} m inside of the ship in the snapshot of the host, and {at:.2} m for the views. Without a doorway it is {without:.2} m. The crosshair and the target key find the guard: {target:?}"
+        ),
+    )
+}
+
 /// The player in the ship looks for the guard in the station: through the open doorway, with the
 /// wall of the ship between them, and with the door shut. The guard can be chosen only where the
 /// player sees them.
 fn guard_as_target() -> Result<String, String> {
     let mut walk = Walk::new()?;
-    let chosen = |walk: &Walk| -> Result<(bool, bool), String> {
-        let (level, drawn) = (&walk.swap.level, walk.drawn());
-        let candidates = sim::target::candidates(level, drawn, Some(walk.me));
-        let guard = drawn.get(GUARD_ID).copied();
-        let me = walk.place(walk.me)?;
-        let eyes = me + Vec3::Z * 0.9;
-        let to = (candidates.iter())
-            .find(|one| Some(one.index) == guard.as_ref().and_then(sim::target::number))
-            .ok_or("the guard is no candidate")?;
-        let to = Vec3::from_array(to.up(0.5));
-        let (feet, along) = (me - Vec3::Z * MIDDLE_M, (to - eyes).normalize());
-        let facing = along.truncate().normalize().to_array();
-        let mut world = World::new();
-        world.insert_resource(People(walk.people.0.clone()));
-        world.insert_resource(walk.walls.clone());
-        let level = level.clone();
-        let drawn = Arc::clone(walk.presented.0.current_shared());
-        let picks = move |sights: Sights| {
-            let seeing = sights.of(&drawn, (&level, None), eyes.to_array());
-            let elsewhere = |from, to, index| seeing.elsewhere(from, to, index);
-            let sight = sim::target::Sight {
-                level: &level,
-                states: None,
-                elsewhere: &elsewhere,
-            };
-            let look = Look {
-                from: eyes.to_array(),
-                forward: along.to_array(),
-            };
-            let looker = Looker {
-                feet: feet.to_array(),
-                facing,
-            };
-            let number = guard.as_ref().and_then(sim::target::number);
-            let picked = sim::target::pick_in_sight(&sight, &look, &looker, &candidates);
-            let stepped = sim::target::stepping_in_sight(&sight, &look, &looker, &candidates);
-            let is_step = |(_, index): &(f32, u32)| Some(*index) == number;
-            (
-                picked.is_some() && picked == number,
-                stepped.iter().any(is_step),
-            )
-        };
-        world
-            .run_system_once(picks)
-            .map_err(|error| error.to_string())
-    };
     let open = chosen(&walk)?;
     walk.is_shut = true;
     walk.frame()?;
@@ -897,6 +956,104 @@ fn door_behind_a_doorway() -> Result<String, String> {
     )
 }
 
+/// What a loader was asked for, and what it tells next.
+#[derive(Default)]
+struct Loads {
+    /// The rooms of ships, with the place in the galaxy that each scene is made for.
+    rooms: Vec<(CellId, Option<InGalaxy>)>,
+    next: Progress,
+}
+
+/// Loads nothing by itself.
+struct Loader(Arc<Mutex<Loads>>);
+
+impl Loader {
+    fn loads(&self) -> MutexGuard<'_, Loads> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl LoadsModules for Loader {
+    fn start(&mut self, _: CellId, _: &InstallRequest, _: StreamPriority) {}
+
+    fn start_space(&mut self, cell: CellId, space: &SpaceRequest, _: StreamPriority) {
+        self.loads().rooms.push((cell, space.at));
+    }
+
+    fn start_port(&mut self, _: CellId, _: &str, _: StreamPriority) {}
+
+    fn cancel(&mut self, _: CellId) {}
+
+    fn poll(&mut self) -> Progress {
+        std::mem::take(&mut self.loads().next)
+    }
+}
+
+/// The host tells the place in the galaxy only of the cell with the character. The scene of
+/// another ship at the doorway is made for the same place, and the place stays when the character
+/// steps into that ship. In an area of the game it does not stay.
+fn sky_of_the_other_ship() -> Result<String, String> {
+    let walk = Walk::new()?;
+    let like = InstallRequest {
+        game: "kjk".into(),
+        module: "port".into(),
+        arrival: String::new(),
+        seats: 1,
+        players: 1,
+    };
+    let module = CellPlace::Module(like);
+    let room = CellPlace::Inside {
+        ship: InternId(1),
+        like: Some(Box::new(module.clone())),
+    };
+    let place = |galaxy_ms| InGalaxy {
+        spot: Some(Spot::Between([1, 2, 3])),
+        rot: DetQuat::default(),
+        galaxy_ms,
+    };
+    let after_a_step = |next: CellPlace| {
+        let loader = Loader(Arc::default());
+        let own = Loader(Arc::clone(&loader.0));
+        let mut cells = NetCells::new(Some(Box::new(own)), false, 2);
+        let level = walk.cells.levels[&ABOARD].clone();
+        cells.begin_in(ABOARD, room.clone(), level.clone());
+        cells.hear(&ClientEvent::Place(place(5)));
+        cells.hear(&ClientEvent::NeedCell {
+            cell: INSIDE,
+            place: next,
+            urgent: false,
+        });
+        let now = (&level, Instant::now());
+        cells.follow(&[], Some(ABOARD), now, None);
+        let loaded = LoadedModule {
+            level: walk.cells.levels[&INSIDE].clone(),
+            digest: [0; 32],
+            scene: None,
+            resolver: None,
+            made: Vec::new(),
+        };
+        loader.loads().next.done.push((INSIDE, Ok(loaded)));
+        let entered = cells.follow(&[], Some(INSIDE), now, None).1.is_some();
+        let after = cells.in_galaxy();
+        cells.hear(&ClientEvent::Place(place(9)));
+        let rooms = std::mem::take(&mut loader.loads().rooms);
+        (entered, rooms, after, cells.in_galaxy())
+    };
+    let ship = after_a_step(room.clone());
+    let area = after_a_step(module);
+    check(
+        ship == (
+            true,
+            vec![(INSIDE, Some(place(5)))],
+            Some(place(5)),
+            Some(place(9)),
+        ) && area == (true, Vec::new(), None, Some(place(9))),
+        format!(
+            "the step into a ship, its scene and its place: {ship:?}, and into an area: {area:?}"
+        ),
+    )
+}
+
 /// The probe group `people behind doorways`.
 pub fn probes() -> Checks {
     vec![
@@ -920,6 +1077,14 @@ pub fn probes() -> Checks {
         (
             "the player chooses a target through a doorway",
             guard_as_target(),
+        ),
+        (
+            "the player's place is right after a step",
+            place_after_a_step(),
+        ),
+        (
+            "the sky stays when the player steps into another ship",
+            sky_of_the_other_ship(),
         ),
         ("somebody talks behind a doorway", talk_behind_a_doorway()),
         (

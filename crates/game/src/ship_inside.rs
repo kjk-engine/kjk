@@ -553,11 +553,7 @@ pub(crate) fn look_out(
     let camera_in = || {
         let feet = character.as_ref()?.0?;
         let camera = to_game_world(cameras.iter().next()?.translation, origin.as_deref());
-        let mut all = behind.as_ref()?.iter();
-        all.find(|behind| {
-            let way_back = behind.doorway().crossing(feet + Vec3::Z * MIDDLE_M, camera);
-            way_back.is_some()
-        })
+        (behind.as_ref()?).around(feet + Vec3::Z * MIDDLE_M, camera)
     };
     let camera_in = camera_in();
     let without = match camera_in {

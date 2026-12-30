@@ -804,7 +804,10 @@ session in the classic form does not run this code.
   star systems the cell has, which is the one that its ship left. The game takes the level of
   that area and removes everything that has a place. It loads the area for this only when it
   has never had it. The scene has nothing but the sky. The sky is painted for the place that
-  message 34 tells, and it is painted again when the host tells another place.
+  message 34 tells, and it is painted again when the host tells another place. The host tells the
+  place only of the cell with the player's character. The game makes the scene of another cell for
+  the last place that it heard. This is the right one for a docked ship, so its stars do not change when
+  the player steps into it.
 - The room inside of a ship (`CellPlace::Inside`): the host names the record of the ship, and
   the area as for a cell of open space. The game makes the walls and the windows from the
   record. The scene also has the sky and the light of the star. The player also gets the
@@ -893,6 +896,11 @@ the new one.
   the place of which.
 - The camera can still be in the cell that the character has left. The doorway is then seen
   from its other side.
+- The client works out the own character ahead of the host (`OwnView::presented`), and the
+  snapshots of the host are up to 0.4 seconds older. After a step they still have the character in the old
+  cell. The camera, the cut at the opening and the choice of the ship that is not drawn need the place
+  where the character is drawn. They take it from `OwnView::drawn_feet` while the shown cell has a
+  doorway.
 - A dump has the fact `doorways`. It lists the doorways of the shown cell with their places, and
   it says whether the scene behind each of them is there and who is drawn behind which doorway.
   The log says when a step through a doorway let the views go on.

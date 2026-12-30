@@ -216,6 +216,11 @@ impl Cell {
         )
     }
 
+    /// Whether it is the room inside of a ship.
+    fn is_inside(&self) -> bool {
+        matches!(self.place, CellPlace::Inside { .. })
+    }
+
     /// Whether `level` is the level of its place. No run begins in open space or in the room
     /// inside of a ship, because their levels are made from another one.
     fn is_of(&self, level: &Level) -> bool {
@@ -369,6 +374,8 @@ pub struct NetCells {
     /// The cell that is shown. None in the classic form, and when the level on
     /// the screen is that of no cell in the set.
     shown: Option<CellId>,
+    /// The last place in the galaxy that the host told of the cell that is shown.
+    last_place: Option<InGalaxy>,
     /// The scenes whose entities are taken away next.
     gone: Vec<RenderCell>,
     /// What the loading screen is up for.
@@ -397,6 +404,7 @@ impl NetCells {
             cells: BTreeMap::new(),
             spaces: BTreeMap::new(),
             shown: None,
+            last_place: None,
             gone: Vec::new(),
             waits_for: None,
             counts: Counts::default(),
@@ -674,6 +682,7 @@ impl NetCells {
 
     /// Takes what is loaded, and starts to load what is missing.
     fn load(&mut self, home: Option<CellId>, now: Instant) {
+        self.last_place = self.in_galaxy().or(self.last_place);
         let Some(loader) = &mut self.loader else {
             for cell in self.cells.values_mut() {
                 cell.level
@@ -740,7 +749,10 @@ impl NetCells {
                     continue;
                 }
             };
-            let at = had.in_galaxy;
+            // The host tells the place only of the cell with the character. The rooms of two
+            // docked ships and the space around them are at one place, so the sky of such a cell
+            // is right before the character comes into it.
+            let at = had.in_galaxy.or(self.last_place);
             let space = SpaceRequest { level, inside, at };
             loader.start_space(*cell, &space, priority);
         }
@@ -833,11 +845,28 @@ impl NetCells {
             left,
             was_spawned,
         };
+        self.stay_in_place(left, home);
         self.shown = Some(home);
         self.frames.enter(home.0);
         self.counts.entered += 1;
         self.counts.were_spawned += u32::from(was_spawned);
         Some(entered)
+    }
+
+    /// The character goes from the cell `left` into `home`. When one of them is the room inside of
+    /// a ship and the other one is another such room or the space around it, both are at one place
+    /// of the galaxy. The sky then stays as it is until the host tells the place of `home`.
+    fn stay_in_place(&mut self, left: Option<CellId>, home: CellId) {
+        let Some(left) = left.and_then(|left| self.cells.get(&left)) else {
+            return;
+        };
+        let (place, was_inside) = (left.in_galaxy, left.is_inside());
+        let flew = left.is_made();
+        if let Some(had) = self.cells.get_mut(&home)
+            && ((flew && had.is_inside()) || (was_inside && had.is_made()))
+        {
+            had.in_galaxy = place.or(had.in_galaxy);
+        }
     }
 
     /// Shows the scene `render` of `home`. The scene of the cell `left` stays,

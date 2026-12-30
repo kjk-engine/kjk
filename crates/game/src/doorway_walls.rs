@@ -22,9 +22,10 @@ use sim::{Level, Snapshot};
 use crate::active_scenes::{ActiveScenes, CellRenderState, CellSceneEntry, RenderCell};
 use crate::behind::People;
 use crate::doorways::SeenDoorway;
+use crate::sim_host::OwnSeat;
 
 /// The character's drawn place can be this far through a doorway, in metres, while the cell on the
-/// other side is the one that is shown. The snapshots are drawn a moment after they came.
+/// other side is the one that is shown. The character is drawn between two ticks.
 const THROUGH_M: f32 = 1.5;
 
 /// No object has this number. A line to somebody in another cell ends at nothing of that cell.
@@ -96,6 +97,7 @@ impl BehindDoorway {
 /// Finds out whom the player sees, also through a doorway.
 #[derive(SystemParam)]
 pub struct Sights<'w> {
+    seat: Option<Res<'w, OwnSeat>>,
     people: Option<Res<'w, People>>,
     walls: Option<Res<'w, WallsBehind>>,
 }
@@ -117,10 +119,12 @@ impl Sights<'_> {
         let numbered = |(id, portal): (&sim::SimId, &u32)| {
             Some((sim::target::number(snapshot.get(*id)?)?, *portal))
         };
+        let me = (self.seat.as_ref()).and_then(|seat| snapshot.body(seat.0));
         Seeing {
             level,
             doors,
             walls: self.walls.as_deref(),
+            came_through: me.and_then(|me| self.portal_of(me.id)),
             people: people.filter_map(numbered).collect(),
             head: Vec3::from_array(head),
         }
@@ -132,6 +136,9 @@ pub struct Seeing<'a> {
     level: &'a Level,
     doors: Option<&'a [u8]>,
     walls: Option<&'a WallsBehind>,
+    /// The portal through which the player's character just came. The snapshot is a moment old, and
+    /// the character is still in the other cell there.
+    came_through: Option<u32>,
     /// The object numbers of those behind a doorway, each with the number of its portal.
     people: BTreeMap<u32, u32>,
     head: Vec3,
@@ -154,7 +161,10 @@ impl Seeing<'_> {
         }
         let [from, to] = [from, to].map(Vec3::from_array);
         let own = (self.level, self.doors);
-        let seer = walls.and_then(|walls| walls.around(self.head, from));
+        let seer = walls.and_then(|walls| match self.came_through {
+            Some(portal) => walls.get(portal),
+            None => walls.around(self.head, from),
+        });
         match (seer, portal) {
             (None, None) => None,
             (Some(seer), None) => Some(seer.is_seen(own, to, from)),
@@ -225,7 +235,7 @@ impl WallsBehind {
 
     /// The cell in which the camera at `eye` (metres) is, when that is not the shown one, for a
     /// character with its head at `head`.
-    fn around(&self, head: Vec3, eye: Vec3) -> Option<&BehindDoorway> {
+    pub fn around(&self, head: Vec3, eye: Vec3) -> Option<&BehindDoorway> {
         self.iter().find(|behind| {
             let doorway = &behind.doorway;
             doorway.crossing(head, eye).is_some()
