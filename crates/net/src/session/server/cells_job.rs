@@ -18,7 +18,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use sim::{CellFrame, CellId, FramePos, Redacted, Seat, SimId, Snapshot, TickInput};
+use sim::{
+    CellFrame, CellId, FramePos, Kind as EntityKind, Redacted, Seat, SimId, Snapshot, TickInput,
+};
 
 use super::super::cells_msg::{CellChange, UniversePart, datagrams};
 use super::super::cells_rows::{CellRows, Estimates, Skips, Wish, choose_rows};
@@ -500,5 +502,10 @@ impl<'a> Choice<'a> {
 /// Whether the character of `seat` itself is hidden, while its player moves
 /// another body.
 fn hides_player(there: &Snapshot, seat: Seat, hidden: &BTreeSet<SimId>) -> bool {
-    !hidden.is_empty() && (there.own(seat)).is_some_and(|own| hidden.contains(&own.id))
+    !hidden.is_empty()
+        && there.slot_for_seat(seat).is_some_and(|slot| {
+            (there.entities.iter()).any(|entity| {
+                entity.kind == EntityKind::Avatar(slot) && hidden.contains(&entity.id)
+            })
+        })
 }

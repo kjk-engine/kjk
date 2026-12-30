@@ -444,12 +444,11 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
     use crate::script::dialogue::{Bark, Chosen, Conversation, PickedReply, Said};
     use crate::{Seat, ground_nav, inventory, minigame, pazaak, snapshot as shot, visuals};
     let (id, name) = (who.0, script_ncs::vm::ObjectId(who.0));
-    let slot = crate::PcSlot(1);
-    let seat = (snapshot.pc_entry(slot.0).and_then(|entry| entry.seat)).unwrap_or(Seat(slot.0));
+    let seat = Seat(1);
     let is_avatar = |entity: &&crate::EntityState| matches!(entity.kind, shot::Kind::Avatar(_));
     let mut body = *(snapshot.entities.iter().find(is_avatar)).expect("the first player's body");
     let other = body.id;
-    (body.id, body.kind) = (who, shot::Kind::Avatar(slot));
+    (body.id, body.kind) = (who, shot::Kind::Avatar(crate::PcSlot(seat.0)));
     snapshot.ids = sim_world::NextId::alone(id + 1);
     snapshot.entities.push(body);
 

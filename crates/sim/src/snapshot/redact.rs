@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use script_ncs::vm::ObjectId;
 
-use super::{Departing, Parts, Progress, Snapshot, Transition};
+use super::{Departing, Kind, Parts, Progress, Snapshot, Transition};
 use crate::inventory::Goods;
 use crate::minigame::Course;
 use crate::pazaak::Match;
@@ -113,9 +113,18 @@ impl<'a> Named<'a> {
         hidden.leave_out(&mut named.departing, |going| [going.entity.id]);
         // A remote droid has no entity of its own. It is where its player's
         // hidden character could be looked for.
-        hidden.leave_out(&mut named.remotes, |remote| {
-            [snapshot.own(remote.seat).map_or(NOBODY, |own| own.id)]
-        });
+        let players: Vec<_> = (snapshot.entities.iter())
+            .filter(|entity| hidden.has(entity.id))
+            .filter_map(|entity| match entity.kind {
+                Kind::Avatar(slot) => Some(slot),
+                _ => None,
+            })
+            .collect();
+        if !players.is_empty() {
+            (named.remotes.to_mut()).retain(|remote| {
+                (snapshot.slot_for_seat(remote.seat)).is_none_or(|slot| !players.contains(&slot))
+            });
+        }
         hidden.leave_out(&mut named.puppets, |id| [*id]);
         hidden.leave_out(&mut named.waiting, |id| [*id]);
         hidden.leave_out(&mut named.combat_exchanges, |exchange| [exchange.attacker]);
