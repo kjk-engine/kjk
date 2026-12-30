@@ -605,6 +605,21 @@ needs (`Server::set_interest`).
   portal has the way between its two cells itself (`sim::Joint::Opening`), and everything
   above works in the same way there. Only the space of 8 m behind the box does not count
   at the end in the area, because the area goes on behind the opening.
+- What an area behind a port adds: a player within 30 m of an open port is sent the people
+  in the area, as with the doorway between two ships. Each send then has up to 300 bytes for
+  the people whose rows changed, 1 byte for each one that waits, and less than 100 bytes for
+  the rest of the cell. The table is for 64 players in front of one doorway who are each sent
+  the world 62 times in a second. It was measured with the session "64 players see a full
+  area through a doorway" (`universe_host::probes::crowds`).
+
+  | Doorway | Bytes for each player in a second | Bytes until the player has the area |
+  |---|---|---|
+  | Shut | 9,743 | 0 |
+  | Open, with 60 creatures behind it | 35,930 | 4,242 in 0.21 s |
+  | Open, with 200 creatures behind it, which is the most a cell can have | 45,223 | 8,256 in 0.21 s |
+
+  The host sends 23 Mbit/s to all 64 players together in the last case. The oldest state of a
+  creature that a player had was 102 ticks old.
 - Which form: a session starts in the classic form. A session in open space changes to
   the cell form after its first step. In every other session, after the first step with two
   active cells the host tells every loaded player that its module is now a cell.
