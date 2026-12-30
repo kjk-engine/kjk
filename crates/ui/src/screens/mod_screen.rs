@@ -11,12 +11,10 @@ use crate::draw::Textures;
 use crate::intent::{GameAction, Intent, ScreenAct};
 use crate::paint::{Column, ControlState, ListView, Row};
 use crate::screen::{Screen, ScreenId, ShownTable};
-use crate::screen_files::PREFIX;
+use crate::screen_files::{PREFIX, TITLE};
 use crate::skin::Source;
 use crate::vm::ViewModel;
 
-/// The label that shows the title of the screen, unless its file gives it words of its own.
-const TITLE: &str = "LBL_TITLE";
 /// How many rows the screen asks for at once.
 const PAGE_ROWS: usize = 20;
 /// How many rows above and below the ones that show are kept ready.
@@ -36,6 +34,7 @@ const BACK_TWICE: f32 = 2.0;
 pub struct ModScreenView {
     /// The mod and the name, such as `my-mod:market`.
     pub id: String,
+    /// What the label `LBL_TITLE` shows in place of the words it has in the layout.
     pub title: Option<String>,
     pub close_on_esc: bool,
     /// The world goes on behind the screen in a game played alone.
@@ -237,12 +236,9 @@ impl Screen for ModScreen {
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
-        let is_titled = control.text.as_ref().is_some_and(|text| {
-            !text.text.is_empty() || text.strref.is_some() || control.own.bind_text.is_some()
-        });
         ControlState {
             text: (self.view.title.as_deref())
-                .filter(|_| control.tag == TITLE && !is_titled)
+                .filter(|_| control.tag == TITLE)
                 .map(crate::strings::bytes),
             list: (self.lists.get(&control.tag)).map(|list| self.list_view(list, vm)),
             ..ControlState::default()
