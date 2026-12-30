@@ -11,7 +11,9 @@ use kjk_game::host_cells::{LoadedCell, LoadsCells};
 use kjk_game::own_host::{self, Joins, OwnHost, PAD, Spec, begin};
 use kjk_game::stage_cells::{self, StageCells};
 use kjk_game::stream_loader::CellKey;
-use kjk_game::{arena, console_view, installs, net_join, solo, space_arena, space_bodies};
+use kjk_game::{
+    arena, console_view, installs, net_join, own_host_probes, solo, space_arena, space_bodies,
+};
 use net::io::Udp;
 use net::netem::Conditions;
 use net::session::cells_msg::CellPlace;
@@ -696,6 +698,13 @@ fn things_in_space() -> Result<String, String> {
 /// The game of the player who plays the space stage alone asks its own host for the rule of the
 /// cheats, as it does in a game of KOTOR.
 fn asks_for_cheats() -> Result<String, String> {
+    plays_alone(console_view::probes::asks_its_own_host)
+}
+
+/// The game of the player who plays the space stage alone, with the host in the same program.
+fn plays_alone(
+    plays: impl FnOnce(net_join::Joining, Level, Snapshot) -> Result<String, String>,
+) -> Result<String, String> {
     let (ports, sheet) = (ports()?, Sheet::dev_jedi());
     let pad = level(&ports);
     let rules = Arc::new(RuleBook::defaults());
@@ -723,7 +732,7 @@ fn asks_for_cheats() -> Result<String, String> {
         Arc::clone(&rules),
     )?;
     joining.own_host = Some(host);
-    console_view::probes::asks_its_own_host(joining, pad, start)
+    plays(joining, pad, start)
 }
 
 /// Mods that change only what a player sees are off where players fight each other, but a player who
@@ -845,6 +854,10 @@ pub fn areas() -> Checks {
         (
             "an area behind a port for somebody who stands in the ship",
             area_for_who_stands(),
+        ),
+        (
+            "the recordings of a player alone on the space stage",
+            plays_alone(own_host_probes::leaves_recordings),
         ),
     ]
 }

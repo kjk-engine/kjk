@@ -45,6 +45,7 @@ use crate::hatches::Hatch;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
 use crate::own_character::Turn;
+use crate::own_host::{Order, RECORDINGS};
 use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
@@ -1026,6 +1027,13 @@ pub fn install(
         .then(|| std::fs::File::create(folder.join("rebuilt.txt")).ok())
         .flatten()
         .map(std::io::BufWriter::new);
+    if let Some(host) = joining
+        .own_host
+        .as_ref()
+        .filter(|own| own.about().is_none())
+    {
+        host.order(Order::Record(folder.join(RECORDINGS)));
+    }
     app.insert_resource(crate::sim_host::LiveRules(joining.client().rules()));
     // Until the host's snapshots come, the stage's own start is shown.
     let first = Presented::new(start);

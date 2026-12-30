@@ -135,7 +135,8 @@ The stage has the ships, the scripts and the creatures of one game. It is the ga
 that `--profile` names, and otherwise KOTOR, or KOTOR 2 when only KOTOR 2 is installed.
 
 A host runs inside of the player's program for this (`kjk_game::own_host`), and the player's
-own game joins it. The stage cannot be saved. The options of `kjk play` for scripts, such as
+own game joins it. The stage cannot be saved. The run folder gets recordings of the last hour
+([`RUN.md`](RUN.md), "The run folder"). The options of `kjk play` for scripts, such as
 `--moves`, `--aim`, `--at`, `--hostile`, `--ally` and `--replay`, start the stage without such a
 host. No ship can leave it then.
 
