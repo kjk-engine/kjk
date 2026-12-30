@@ -15,7 +15,7 @@ use crate::levels::Installers;
 /// Which part of the log somebody wants, and how.
 #[derive(Debug, Clone, clap::Args)]
 pub struct AuditArgs {
-    /// One or more recordings (`.kjkr`), in the order in which they were made.
+    /// One or more recordings (`.kjkf` or `.kjkr`), in the order in which they were made.
     #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Only events with this topic, such as `character.died`. `faction.*` means every topic that
