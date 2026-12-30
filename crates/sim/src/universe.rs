@@ -1640,7 +1640,8 @@ impl Universe {
         // melee seam-band range) into the deterministic `portal.band_owner()` cell
         // BEFORE Step 2 runs, and pin them in `band_owner()` during Step 4!
         let (mut band_crossings, band_pinned) = self.enforce_single_authority_portal_band();
-        band_crossings.extend(self.seats_with_insides(input));
+        let seats = self.seats_with_insides(input);
+        band_crossings.extend(seats.went);
 
         // Handle universe-level Break / Resume / Solo actions ONCE (`B1` / `S12`).
         let cell_ids = self.active_cell_ids();
@@ -1675,6 +1676,11 @@ impl Universe {
             let is_of_host = matches!(act.bare(), Action::Host(_));
             let is_universe = matches!(route, ActionRoute::Universe);
             if gone_seats.contains(seat) && !is_universe && !is_of_host {
+                continue;
+            }
+            if let Action::EnterSeat { vehicle, seat: nth } = act.bare()
+                && seats.answered.contains(&(*seat, *vehicle, *nth))
+            {
                 continue;
             }
             match route {
@@ -1886,6 +1892,7 @@ impl Universe {
         // =====================================================================
         let mut crossings = band_crossings;
         crossings.extend(self.sit_after_checks());
+        crossings.extend(self.bring_back(&seats.seated));
         if !universe_paused {
             crossings.extend(self.collect_and_apply_crossings(&band_pinned));
             crossings.extend(self.change_modules());

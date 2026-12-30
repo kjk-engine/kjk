@@ -1386,6 +1386,18 @@ pub(super) fn seat_with(world: &World, who: SimId, channel: &str) -> Option<Acti
     let (id, body, nth) =
         (all.iter(world)).find_map(|(id, body, seats)| Some((id.0, body, seats.of(who)?)))?;
     let level = &world.resource::<Static>().0;
+/// Everybody who says that they are in a seat of `craft`, by rising number. The craft does not
+/// have to agree. Those who have a seat from a distance are not in it.
+pub(crate) fn riders(world: &mut World, craft: SimId) -> Vec<(SimId, Attached)> {
+    let mut all = world.query_filtered::<(&Id, &Attached), With<Player>>();
+    let mut riders: Vec<(SimId, Attached)> = (all.iter(world))
+        .filter(|(_, on)| on.parent == craft && matches!(on.slot, AttachSlot::Seat(_)))
+        .map(|(id, on)| (id.0, *on))
+        .collect();
+    riders.sort_unstable_by_key(|(id, _)| *id);
+    riders
+}
+
     let vehicle = level.vehicles().vehicle(body.class)?;
     let seat = vehicle.seats.get(usize::from(nth))?;
     seat.controls(channel).then(|| ActionSeat {
@@ -1528,7 +1540,7 @@ pub(crate) fn way_inside(world: &mut World, def: &VehicleDef, one: &Rising) -> O
 /// it is. A seat from which nobody steers comes first. The answer is no when no seat is free for
 /// this character. Seats that are locked, have a check or belong to a faction that the character
 /// is not in stay free.
-pub(super) fn take_aboard(world: &mut World, who: SimId, craft: SimId) -> bool {
+pub(crate) fn take_aboard(world: &mut World, who: SimId, craft: SimId) -> bool {
     let level = world.resource::<Static>().0.clone();
     let person = people(world).into_iter().find(|person| person.id == who);
     let ship = vehicles(world).into_iter().find(|ship| ship.id == craft);

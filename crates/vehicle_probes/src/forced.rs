@@ -29,6 +29,8 @@ use crate::{
     soles, vehicles,
 };
 
+mod same_seat;
+
 const POD: &str = "kjk.vehicles:vehicle/boarding_pod";
 
 /// The two players in the pod.
@@ -761,11 +763,13 @@ fn captive() -> Result<String, String> {
 }
 
 pub fn probes() -> Checks {
-    vec![
+    let mut all: Checks = vec![
         ("boarders break into a ship and leave again", boards()),
         ("a frigate pulls a ship to its port", pulls()),
         ("what a tractor beam does not take", refuses()),
         ("a player in a ship that is held", captive()),
         ("a raid that is saved, turned round and replayed", repeats()),
-    ]
+    ];
+    all.extend(same_seat::probes());
+    all
 }
