@@ -1062,6 +1062,7 @@ pub fn install(
         followed: None,
         contacts: None,
         place: None,
+        has_flights: has_flights(&level, lifecycle.as_ref()),
         ports: Arc::default(),
         others: Vec::new(),
         moved: None,
@@ -1139,6 +1140,13 @@ pub fn install(
         #[cfg(feature = "steam")]
         steam_info: None,
     });
+}
+
+/// Whether ships can fly from the areas of the game into space. They can in the space stage, and
+/// in a world whose areas were planned for flights.
+fn has_flights(level: &Level, lifecycle: Option<&Lifecycle>) -> bool {
+    crate::own_host::has_travel(level.name())
+        || lifecycle.is_some_and(|lifecycle| lifecycle.installer.is_in_space())
 }
 
 /// The loading screen a player sees from joining until the host's world

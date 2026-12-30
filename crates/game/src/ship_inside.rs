@@ -335,6 +335,7 @@ pub fn view_in_area(area: Arc<Snapshot>, ports: Vec<sim::CraftAtPort>) -> OwnVie
         followed: None,
         contacts: None,
         place: None,
+        has_flights: false,
         ports: ports.into(),
         others: Vec::new(),
         moved: None,

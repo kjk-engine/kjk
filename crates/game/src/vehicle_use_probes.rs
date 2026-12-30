@@ -22,7 +22,7 @@ use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
     Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, SeatLook, Seated, Travel, VehicleCamera,
     VehicleUse, angles_of, between, chase, look_view_angles, looking, nearby, next_aim,
-    seat_camera, seated, side_turn, steer, stopped_by_hulls, turn_rates, turned_on_way,
+    seat_camera, seated, side_turn, steer, stopped_by_hulls, trips_of, turn_rates, turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -1089,6 +1089,48 @@ fn generated_goals() -> Result<String, String> {
     )
 }
 
+/// The pilot of a courier on the pad of the space stage. The host has told no place in the galaxy
+/// yet, because nobody has taken off. The ship can take off and stop again. It cannot do so in a
+/// game without flights, and a vehicle that cannot fly in space never can.
+fn first_take_off() -> Result<String, String> {
+    use sim::action::Goal;
+    let ports = crate::installs::stage_ports_of(crate::installs::engine())?;
+    let anims = Arc::new(sim::motion::AnimTable::stand_in());
+    let ground = Arc::new(collision::BoxWorld::floor(100.0, 0.0, 1.0));
+    let pad = sim::Level::new(crate::space_arena::NAME, ground, anims)
+        .with_universe(Arc::clone(ports.stars()));
+    let mut drive = Drive::flying()?;
+    let snapshot = drive.snapshot()?;
+    let pilot = seated(&snapshot, drive.catalog(), drive.player());
+    let pilot = pilot.ok_or("the player sits in no vehicle")?;
+    let own = |has_flights| OwnView {
+        has_flights,
+        ..crate::ship_inside::view_in_area(Arc::new(snapshot.clone()), Vec::new())
+    };
+    let ask = |now: Seated, has_flights| trips_of(&now, &own(has_flights), &pad, 0);
+    let launch = TravelOrder::Go(Goal::Launch);
+    let prepares = Seated {
+        travel: Some(Travel::Charging {
+            goal: Goal::Launch,
+            since_ms: 0,
+            until_ms: 1,
+        }),
+        ..pilot
+    };
+    let of_the_air = Seated {
+        flies_in_space: false,
+        ..pilot
+    };
+    let (before, stops) = (ask(pilot, true), ask(prepares, true));
+    let (none, never) = (ask(pilot, false), ask(of_the_air, true));
+    check(
+        before == [launch] && stops == [TravelOrder::Stop] && none.is_empty() && never.is_empty(),
+        format!(
+            "before the first take-off the pilot can choose {before:?}, and {stops:?} while the ship prepares. In a game without flights it is {none:?}, and in a vehicle for the air {never:?}"
+        ),
+    )
+}
+
 /// The pilot stands up above Halvane Prime. The room has no ship with charts in it, and its
 /// windows still show the generated systems around the ship. They stay while the client does not
 /// have the cell around the room.
@@ -1107,6 +1149,7 @@ fn stars_of_a_room() -> Result<String, String> {
         followed: None,
         contacts: None,
         place: None,
+        has_flights: false,
         ports: Arc::default(),
         others: vec![CellPicture {
             cell: sim::CellId(1),
@@ -1454,6 +1497,10 @@ pub fn probes() -> Checks {
         ),
         ("the key that refuses a duel opens no screen", refusal()),
         ("the words of mods keep their letters", words_of_mods()),
+        (
+            "the pilot can take off for the first time",
+            first_take_off(),
+        ),
         ("the pilot can jump to generated systems", generated_goals()),
         (
             "the room of a ship knows generated systems",

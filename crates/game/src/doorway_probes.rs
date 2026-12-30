@@ -218,6 +218,7 @@ impl Walk {
                 followed: None,
                 contacts: None,
                 place: None,
+                has_flights: false,
                 ports: Arc::default(),
                 others: Vec::new(),
                 moved: None,

@@ -252,6 +252,8 @@ pub struct Seated {
     pub steers: bool,
     /// Whether the player can give an order to the ship from this seat ([`HELM_KEYS`]).
     pub commands: bool,
+    /// Whether the vehicle can fly in space. The host refuses the journey of any other one.
+    pub flies_in_space: bool,
     /// The order that the ship carries out by itself.
     pub helm: Option<Helm>,
     /// How the ship travels through the galaxy.
@@ -525,6 +527,7 @@ impl VehicleUse {
                 seat: 0,
                 steers: true,
                 commands: true,
+                flies_in_space: false,
                 helm: None,
                 travel: None,
                 side_keys_turn: false,
@@ -855,6 +858,7 @@ pub(crate) fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) 
             .get(usize::from(seat))
             .is_some_and(|seat| seat.commands())
             && catalog.flies(body),
+        flies_in_space: def.tuning(sim_core::Medium::Vacuum).is_some(),
         helm: state.helm,
         travel: state.travel,
         side_keys_turn,
@@ -960,6 +964,26 @@ pub(crate) fn add_take_keys(app: &mut App) {
     );
 }
 
+/// The orders for a journey that the player in the seat `now` can choose from.
+fn trips_of(now: &Seated, own: &OwnView, level: &sim::Level, time_ms: u64) -> Vec<TravelOrder> {
+    if !now.commands || !now.flies_in_space {
+        return Vec::new();
+    }
+    // A pilot whose ship cannot land can bring it back into space.
+    if let Some(Travel::Descent(descent)) = &now.travel
+        && descent.waits(time_ms)
+    {
+        return vec![TravelOrder::Stop];
+    }
+    match own.place {
+        Some(place) => space_trips::choices(level, &place.now(time_ms), now.travel.as_ref()),
+        None if own.has_flights => {
+            space_trips::without_place(level, now.travel.as_ref()).unwrap_or_else(Vec::new)
+        }
+        None => Vec::new(),
+    }
+}
+
 /// Finds the seat of the player's character, takes the keys away that do
 /// nothing in it, and turns the view with the keys that turn a ground vehicle.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1048,18 +1072,8 @@ pub(crate) fn take_keys(
     let ejected_s = std::mem::take(&mut used.eject_held_s);
     used.flight = Flight::default();
     used.repair = None;
-    let trips = now.filter(|now| now.commands).zip(own.as_ref());
-    let trips = trips.and_then(|(now, own)| {
-        let place = own.place?.now(snapshot.time_ms);
-        let level = &swap.level;
-        // A pilot whose ship cannot land can bring it back into space.
-        if let Some(Travel::Descent(descent)) = &now.travel
-            && descent.waits(snapshot.time_ms)
-        {
-            return Some(vec![TravelOrder::Stop]);
-        }
-        Some(space_trips::choices(level, &place, now.travel.as_ref()))
-    });
+    let trips = (now.as_ref().zip(own.as_deref()))
+        .map(|(now, own)| trips_of(now, own, &swap.level, snapshot.time_ms));
     let trips = trips.unwrap_or_else(Vec::new);
     used.trips = trips.len();
     used.trip = used.trip.filter(|trip| trips.contains(trip));
