@@ -1195,7 +1195,7 @@ a port shut. A stored cell keeps the names of these areas
 (`universe_space::Asleep`), and it comes back when a player is in one of them.
 
 A craft without an inside gets no portal. `Universe::crafts_at_ports` lists these crafts for the
-players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at ports"). It also lists
+players in the area, and message 35 tells them ([`NET.md`](NET.md), "Several active cells"). It also lists
 the crafts with a player for the cell that they are in, each with the way through its port
 (`CraftAtPort::hatch`). `crates/game/src/hatches.rs` makes a doorway of it. A player who
 takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
