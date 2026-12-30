@@ -594,9 +594,10 @@ places are in metres along the axes of the vehicle, which point forward, to the 
 - The output is a `HandlingOut` (96 bytes). It has the acceleration, the change of the turning,
   whether the ground carries the vehicle, and 64 bytes that the next call gets back. These bytes
   are a part of the save.
-- The host adds the gravity, moves the vehicle and stops it at walls. It cuts the acceleration to
-  500 m/s², the turning to 720 degrees per second and the speed to the limits in `RULEBOOK.md`. A
-  number that is not finite counts as 0.
+- The host adds the gravity, moves the vehicle and stops it at walls. The rule
+  `vehicles.limits.push_m_s2` limits the acceleration, the rule `vehicles.limits.spin_deg_s` limits
+  the turning, and the other rules of `vehicles.limits` limit the speed. A number that is not finite
+  counts as 0.
 - A call has 50,000 units of fuel. `cast` costs 1,000. When a call fails, only the gravity and the
   walls act on the vehicle in this tick, and the 64 bytes stay as they were.
 - The numbers of `[wasm].rules` are there. A row of `[wasm].rows` is NaN in this function, because
@@ -652,7 +653,9 @@ the host calls it.
   400,000 in a tick, and the part functions come first. A pilot who gets no turn because of this
   keeps its plan. The log names the mod.
 - When a call fails, the host undoes everything that it did, and the pilots carry out their orders.
-  A plan with an unknown number or with a place that is out of reach counts as a failed call.
+- A plan with an unknown number, or a plan to hold or to go to a place that is out of reach, counts
+  as a fault of the mod. Only the pilot of this plan carries out its order then. The other plans of
+  the call count, and what the function changed stays.
 
 **`kjk_pilot_decide`** says what an AI pilot does about a fight as a whole. It gets the pilots whose
 record names a function of the list `[vehicle].choices` in the field `choices`.
@@ -661,8 +664,8 @@ record names a function of the list `[vehicle].choices` in the field `choices`.
   left of the hull, how strong the side of the pilot is, how fast its ship is, whether it has goods
   and whether somebody could help. The output is a number for each row. `mod_abi::pilots::choice`
   names these numbers. `BY_RECORD` leaves the decision to the numbers in the record of the pilot.
-- In the game the host asks for each pilot who knows an enemy, about 12 times in a second. It also
-  asks in fights that no player sees. There the hull, the odds and the speed are rounded to 64ths,
+- In the game the host asks for each pilot who knows an enemy, once in as many ticks as the rule
+  `vehicles.pilots.plan_ticks` says. It also asks in fights that no player sees. There the hull, the odds and the speed are rounded to 64ths,
   and the host asks again only when one of them has changed.
 - When a call fails, the record of the pilot decides.
 
@@ -702,8 +705,8 @@ These rules hold for `kjk_pilot_decide`, `kjk_turret_choose` and `kjk_missile_gu
 #### Reading vehicles
 
 These functions work in `kjk_part_tick`, `kjk_pilot_plan`, `kjk_on_event`, `kjk_on_action`,
-`kjk_system_tick`, `kjk_on_time_advance`, and in a service that one of them asks. In every other
-hook they answer `SIM_ERR_UNAVAILABLE`.
+`kjk_actor_tick`, `kjk_system_tick`, `kjk_on_time_advance`, `kjk_price_quote`, and in a service that
+one of them asks. In every other hook they answer `SIM_ERR_UNAVAILABLE`.
 
 | Function of `mod_abi::vehicle::vehicle` | What it does | Fuel |
 |---|---|---|
@@ -734,7 +737,8 @@ as in a `PlanRow`, so a mod can compare two ships with it.
 These functions ask for a change. The host carries it out at the end of the tick, and a change that
 is not possible comes back as the event `change.refused`. A mod can ask for 64 changes in a tick.
 Each of these calls costs 2,000 units of fuel. They work in the same hooks as the functions that
-read, but not in a service. In an action that runs while the game is paused they answer
+read, but not in `kjk_price_quote` and not in a service. In an action that runs while the game is
+paused they answer
 `SIM_ERR_PAUSED_FORBIDDEN`.
 
 | Function of `mod_abi::vehicle::vehicle` | What it asks for |
@@ -769,8 +773,8 @@ read, but not in a service. In an action that runs while the game is paused they
 - `create_object(new)` asks for a new object in open space, such as a cargo capsule or a mine
   (`docs/VEHICLES.md`, section "Objects in space"). `NewObject` has the number of the record, the
   vehicle near which it appears, the place, the speed, the turn and how long it stays. With
-  `stays_ms` 0 the record decides about the time. A mod can create 16 objects in a tick, and a cell
-  can have 512. The event `space.object.created` has the number of the new object and the `key` that
+  `stays_ms` 0 the record decides about the time. A mod can create 16 objects in a tick. The rule
+  `vehicles.orders.objects` says how many objects a cell can have before a mod is refused. The event `space.object.created` has the number of the new object and the `key` that
   the mod chose.
 
 These rules hold for `change_stat`.
@@ -786,8 +790,8 @@ These rules hold for `change_stat`.
   `spread_deg`. The guns of kjk have none.
 
 These rules hold for `create`.
-- A mod can create 8 vehicles in a tick. A cell can have 300 vehicles before a mod is refused
-  (`RULEBOOK.md`, chapter "Vehicles of Mods"). The log then names the mod and the cell.
+- A mod can create 8 vehicles in a tick. The rule `vehicles.orders.crafts` says how many vehicles a
+  cell can have before a mod is refused. The log then names the mod and the cell.
 - Only a vehicle or a loadout that has a record can be created.
 - In space the place is seen from the vehicle or the character `near`. When something is there
   already, the new ship appears higher. On a planet the vehicle stands on the ground, and it needs
@@ -808,8 +812,8 @@ the ways `replace`, `claim` and `modify`.
 
 | Export | Input | Answer | When the host asks |
 |---|---|---|---|
-| `kjk_space_sensors` | `RowsCtx` (8 bytes), up to 51 `LookRow`s (72 bytes each) | A `Reading` (8 bytes) for each row | About ten times a second for each vehicle with sensors and everything within its reach |
-| `kjk_space_detail` | `RowsCtx`, up to 146 `DetailRow`s (24 bytes each) | A rank (`f32`) for each row | In each tick of a cell that has more than 300 vehicles |
+| `kjk_space_sensors` | `RowsCtx` (8 bytes), up to 51 `LookRow`s (72 bytes each) | A `Reading` (8 bytes) for each row | For each vehicle with sensors and everything within its reach, once in as many ticks as the rule `vehicles.pilots.plan_ticks` says |
+| `kjk_space_detail` | `RowsCtx`, up to 146 `DetailRow`s (24 bytes each) | A rank (`f32`) for each row | In each tick of a cell that has more vehicles than the rule `vehicles.detail.crafts` says |
 | `kjk_space_travel` | A `TravelRow` (128 bytes) | A `Way` (32 bytes) | Twice in each tick for a ship on a fast flight, once for each other question, and 100 to 300 times for a trip that the traffic plans |
 | `kjk_space_prices` | `RowsCtx`, up to 68 `GoodRow`s (56 bytes each) | A price (`u32`) for each row | Once an hour of the galaxy for each market that somebody trades with |
 | `kjk_space_trade` | `TraderCtx` (88 bytes), `PlaceRow`s and `ShelfRow`s (24 bytes each) | A `Deal` (24 bytes) | Each time a trader leaves a place |
