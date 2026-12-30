@@ -915,6 +915,19 @@ struct InScene {
     rev: u64,
 }
 
+impl InScene {
+    /// Shows the bodies that were hidden while another scene was shown. This
+    /// happens at once and not with a command. The same system hides some of
+    /// them again, such as the own body of somebody in a disguise
+    /// (`Cast::disguise`). A command would run after that, and the person would
+    /// have two bodies.
+    fn reveal(&mut self, visibility: &mut Query<&mut Visibility>) {
+        for root in std::mem::take(&mut self.concealed) {
+            cast::show(visibility, root, true);
+        }
+    }
+}
+
 /// What the armory and the wardrobe made for the hidden scenes.
 type MadeBehind<'w> = (
     Option<Res<'w, crate::behind::Expected>>,
@@ -2445,7 +2458,7 @@ impl View {
         swap: &SceneSwap,
         scenes: Option<&ActiveScenes>,
         redressed: &mut Vec<crate::wardrobe::Redress>,
-        commands: &mut Commands,
+        (visibility, commands): (&mut Query<&mut Visibility>, &mut Commands),
     ) -> Vec<usize> {
         let was = std::mem::replace(&mut self.generation, swap.generation);
         // The frames before were of another place, however near the camera
@@ -2454,7 +2467,8 @@ impl View {
         let kept = !swap.scene || self.elsewhere.stays(scenes);
         let mut retired = self.cast.reset(kept, commands);
         if swap.scene {
-            retired = self.turn_scene((was, swap), scenes, redressed, retired, commands);
+            let shown = (visibility, commands);
+            retired = self.turn_scene((was, swap), scenes, redressed, retired, shown);
         } else {
             self.departed.clear();
         }
@@ -2506,7 +2520,7 @@ impl View {
         (swap, before): (&SceneSwap, &[Arc<Snapshot>]),
         scenes: Option<&ActiveScenes>,
         redressed: &mut Vec<crate::wardrobe::Redress>,
-        commands: &mut Commands,
+        (visibility, commands): (&mut Query<&mut Visibility>, &mut Commands),
     ) -> Vec<usize> {
         let was = std::mem::replace(&mut self.generation, swap.generation);
         // Every body is another entity than in the frame before, and the camera
@@ -2515,7 +2529,8 @@ impl View {
         let way = step.way;
         let retired = self.cast.step(way, commands);
         self.cast.twins = Twins::new(swap.generation);
-        let retired = self.turn_scene((was, swap), scenes, redressed, retired, commands);
+        let shown = (visibility, commands);
+        let retired = self.turn_scene((was, swap), scenes, redressed, retired, shown);
         self.level = swap.level.clone();
         self.history = before.to_vec();
         crate::presented_universe::follow_origin(&mut self.own.history, way);
@@ -2610,7 +2625,7 @@ impl View {
         scenes: Option<&ActiveScenes>,
         redressed: &mut Vec<crate::wardrobe::Redress>,
         mut retired: Vec<usize>,
-        commands: &mut Commands,
+        (visibility, commands): (&mut Query<&mut Visibility>, &mut Commands),
     ) -> Vec<usize> {
         // Those still gone when the player comes back are hidden anew.
         for root in std::mem::take(&mut self.departed).into_values().flatten() {
@@ -2626,9 +2641,7 @@ impl View {
             ..InScene::default()
         };
         self.elsewhere.turn(&mut scene, scenes);
-        for root in std::mem::take(&mut scene.concealed) {
-            commands.entity(root).try_insert(Visibility::Inherited);
-        }
+        scene.reveal(visibility);
         self.cast.enter(scene.cast, swap.body.as_deref());
         retired = scene.retired;
         *redressed = new;
@@ -3204,12 +3217,13 @@ pub(crate) fn draw(
         // scene before are still there.
         let step = swap.step_since(view.generation);
         let step = step.filter(|_| view.elsewhere.stays(scenes));
+        let shown = (&mut visibility, &mut commands);
         let blades = match step {
             Some(step) => {
                 let before = before.as_deref().map_or(&[][..], |before| &before.0);
-                view.go_on(step, (&swap, before), scenes, redressed, &mut commands)
+                view.go_on(step, (&swap, before), scenes, redressed, shown)
             }
-            None => view.reset(&swap, scenes, redressed, &mut commands),
+            None => view.reset(&swap, scenes, redressed, shown),
         };
         retired.0.extend(blades);
         hitboxes.0.clear();
@@ -4290,6 +4304,35 @@ fn rides_head(at: &cast::Blended, ms: f64) -> bool {
 fn own_shooting(view: &View, me: SimId) -> Option<(sim::combat::specials::Shooting, f64)> {
     let (own, ms) = own_at(view, me)?;
     Some((own.fighter.as_ref()?.shooting, ms))
+}
+
+/// Nobody has a second body after a step through a doorway. Everybody has a body
+/// in the scene that comes in, and it was hidden there until the step. Somebody
+/// in a disguise has two. In the frame of the step the own one is hidden and the
+/// disguise is shown, as `Cast::disguise` does it.
+#[cfg(feature = "probes")]
+pub fn one_body_after_a_step() -> Result<String, String> {
+    use bevy::ecs::system::RunSystemOnce as _;
+    let mut world = World::new();
+    let [own, disguise, other] = [(); 3].map(|()| world.spawn(Visibility::Hidden).id());
+    let mut scene = InScene {
+        concealed: [own, other].into(),
+        ..InScene::default()
+    };
+    let step = move |mut visibility: Query<&mut Visibility>| {
+        scene.reveal(&mut visibility);
+        cast::show(&mut visibility, own, false);
+        cast::show(&mut visibility, disguise, true);
+    };
+    (world.run_system_once(step)).map_err(|error| error.to_string())?;
+    let seen = [own, disguise, other]
+        .map(|body| world.get::<Visibility>(body) == Some(&Visibility::Inherited));
+    sim::probe::check(
+        seen == [false, true, true],
+        format!(
+            "after the step the own body of somebody in a disguise, the disguise, and the body of somebody else are shown: {seen:?}"
+        ),
+    )
 }
 
 /// The probes of the camera's kick (`kjk sim probes --only "camera kick"`):

@@ -1027,6 +1027,9 @@ the new one.
   clothes and weapons in the hidden scene in advance (`Expected`). At the step the body in the
   new scene takes over the pose of the one in the old scene, and `Twins` says which entity takes
   the place of which.
+- The bodies in a hidden scene are hidden, and the step shows them again (`InScene::reveal`). Somebody
+  in a disguise has two bodies in a scene, their own and that of the disguise. The same frame hides
+  their own body again, so the bodies are shown at once and not with a command, which would run later.
 - The camera can still be in the cell that the character has left. The doorway is then seen
   from its other side.
 - With the Classic controls, the body turns separately from the heading of the player's keys. The
