@@ -1041,6 +1041,9 @@ pub enum Notice {
     PortShut,
     /// A mod has shut the port between the craft and the other side, so nobody gets through.
     PortLocked,
+    /// The ship is on its way between space and an area. Nobody leaves it in an escape pod or
+    /// without one, because they would stay behind where no other ship can come.
+    StaysAboard,
     /// The vehicle is not at a station with a workshop, so nobody can change its parts
     /// (`CraftOrder::Part`).
     NoWorkshop,

@@ -29,6 +29,7 @@ use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, Choice, CraftBody, CraftPilot, CraftSystems, Order,
     Presence, RigidState, Seats, Tow, vehicle_buttons,
 };
+use sim_world::travel::Travel;
 use vehicle_api::{ADRIFT, HardpointDef, VehicleCatalog, VehicleDef, turned};
 
 use super::craft_around::Hull;
@@ -80,7 +81,10 @@ pub(super) fn from_seats(world: &mut World) {
             false => Err(Notice::CannotUse),
         };
         let gone = gone.or_else(|notice| {
-            let can = is_in_space && person.is_free() && is_wreck(world, on.parent);
+            let can = is_in_space
+                && person.is_free()
+                && notice != Notice::StaysAboard
+                && is_wreck(world, on.parent);
             let adrift = can.then(|| set_adrift(world, person.id, on.parent));
             adrift.flatten().map(|_| ()).ok_or(notice)
         });
@@ -153,9 +157,11 @@ type Ready<'c> = (&'c HardpointDef, &'c VehicleDef);
 
 /// Launches an escape pod of the craft `id`, and returns its number. `from` is the place of
 /// a character inside of the craft, in metres from its middle. The nearest pod in reach is
-/// launched then, and otherwise the first one with a free way. The craft has to be in space.
-/// Whoever asks makes sure of that, because a cell that was just loaded knows its own
-/// [`CellPhysics`] only from its first tick on.
+/// launched then, and otherwise the first one with a free way. No pod leaves a craft that is on
+/// its way between space and an area, because the area takes only the craft itself.
+///
+/// The craft has to be in space. Whoever asks makes sure of that, because a cell that was just
+/// loaded knows its own [`CellPhysics`] only from its first tick on.
 pub(crate) fn launch(
     world: &mut World,
     id: SimId,
@@ -165,9 +171,12 @@ pub(crate) fn launch(
     let catalog = &**level.vehicles();
     let book = &world.resource::<RuleBookRes>().0;
     let (speed_m_s, reach_m) = (book.vehicles.pods.speed_m_s, book.vehicles.seats.reach_m);
-    let mut all = world.query::<(&Id, &CraftBody, &CraftSystems)>();
+    let mut all = world.query::<(&Id, &CraftBody, &CraftSystems, Option<&Travel>)>();
     let craft = (all.iter(world)).find(|(own, ..)| own.0 == id);
-    let (_, craft, systems) = craft.ok_or(Notice::CannotUse)?;
+    let (_, craft, systems, travel) = craft.ok_or(Notice::CannotUse)?;
+    if matches!(travel, Some(Travel::Descent(_))) {
+        return Err(Notice::StaysAboard);
+    }
     let vehicle = catalog.vehicle(craft.class).ok_or(Notice::CannotUse)?;
     let body = craft.body;
     let mut pods: Vec<Ready<'_>> = catalog.pods_left(vehicle, systems).collect();
@@ -469,9 +478,10 @@ pub(super) fn break_up(world: &mut World) {
         Option<&Seats>,
         Option<&Attached>,
         Option<&CraftPilot>,
+        Option<&Travel>,
     )>();
     let mut due: Vec<(SimId, bool)> = Vec::new();
-    for (id, craft, mut systems, seats, on, pilot) in all.iter_mut(world) {
+    for (id, craft, mut systems, seats, on, pilot, travel) in all.iter_mut(world) {
         let Some(vehicle) = level.vehicles().vehicle(craft.class) else {
             continue;
         };
@@ -491,8 +501,9 @@ pub(super) fn break_up(world: &mut World) {
         if is_out && systems.spent_ms == CraftSystems::OLD_WRECK {
             continue;
         }
-        // Somebody can still be inside of a ship whose seats are all empty.
-        let stays = insides.has(id.0);
+        // Somebody can still be inside of a ship whose seats are all empty. A ship that is landing
+        // or taking off cannot leave anybody behind.
+        let stays = insides.has(id.0) || matches!(travel, Some(Travel::Descent(_)));
         let is_wreck = is_out && !is_held;
         let is_spent = !stays && (is_wreck || vehicle.record.breaks_up_empty && is_empty);
         let spent_ms = match is_spent {

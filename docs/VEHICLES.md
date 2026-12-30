@@ -1482,6 +1482,10 @@ cannot repair it, and only a station with a workshop puts a new pod in its place
 ```toml
 [fields.hardpoints.pod_left]
 kinds = ["pod"]
+Nobody can leave a ship in a pod while the ship is landing or taking off. The pod would stay behind
+in space at a place that nobody can reach. The player reads "Nobody can leave the ship while it is
+landing or taking off."
+
 at = [6.5, 3.2, 0.0]
 turn_deg = [90.0, 0.0, 0.0]
 enter_at = [6.5, 2.0, -1.0]
@@ -1493,7 +1497,8 @@ pod_left = "kjk.vehicles:part/one_person_pod"
 A ship without hull points is out of action, and it stays in space as a wreck. With
 `breaks_up_ms` in its record it breaks up after that time and is gone. Characters in its seats
 leave in its pods before that, and those without a pod drift in space. A ship with an inside, one
-that holds another ship and one that is held by another ship stay. The ships of kjk do not have
+that holds another ship and one that is held by another ship stay. A ship that is landing or taking
+off does not break up before it has arrived. The ships of kjk do not have
 this field, so their wrecks stay. Only the escape pod has it. It breaks up ten seconds after nobody
 is in it any more, so that it does not block a dock port. This is also so at a port that leads into an
 area. A player who left the pod there has ten seconds to get back into it.
