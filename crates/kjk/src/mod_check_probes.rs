@@ -82,6 +82,8 @@ channels = ["flight", "rider:reins"]
 order = 1
 kind = "passenger"
 at = [-0.7, 0.0, 2.2]
+enter_ms = 900
+leave_ms = 800
 "#;
 
 /// The names in the seats of a mount are checked like those in the seats of a vehicle.
@@ -197,6 +199,7 @@ mods = ["cuts"]
 
 [capabilities]
 maps = true
+ja_assets = true
 "#;
 
 const LANE_MAP: &str = r#"
@@ -249,6 +252,9 @@ wasm = true
 
 [wasm]
 module = "still.wasm"
+
+[wasm.hooks]
+kjk_on_damage = 0
 "#;
 
 /// What `kjk mod` says when somebody calls it with `words` in `folder`.
