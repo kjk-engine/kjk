@@ -161,6 +161,7 @@
       "cell_index",
       "cell_pool",
       "cell_world",
+      "seen_cells",
       "anchor",
       "universe",
       "universe_alone",
