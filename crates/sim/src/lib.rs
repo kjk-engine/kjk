@@ -106,6 +106,7 @@ mod universe_openings;
 mod universe_ports;
 mod universe_ramps;
 mod universe_riders;
+mod universe_shut_ports;
 mod universe_space;
 pub mod universe_stash;
 mod universe_story_ships;

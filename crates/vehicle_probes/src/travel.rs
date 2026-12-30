@@ -243,6 +243,8 @@ pub(crate) struct Trip {
     /// What happened to the ship, each with the time in seconds.
     pub told: Vec<(f32, TravelStep)>,
     refused: Vec<Refusal>,
+    /// What each player was told.
+    pub heard: Vec<(Seat, Notice)>,
     /// Where the second player stands in the ship.
     pub stood: Option<[f32; 3]>,
     /// How far that place was ever from there, in metres.
@@ -423,6 +425,7 @@ impl Trip {
             pilot,
             told: Vec::new(),
             refused: Vec::new(),
+            heard: Vec::new(),
             stood: None,
             moved: 0.0,
             homes: Vec::new(),
@@ -461,10 +464,11 @@ impl Trip {
         }
         for cell in universe.active_cell_ids() {
             let told = universe.cell_mut(cell).map(|cell| cell.take_notices());
-            for (_, notice) in told.into_iter().flatten() {
+            for (seat, notice) in told.into_iter().flatten() {
                 if let Notice::CannotTravel(why) = notice {
                     self.refused.push(why);
                 }
+                self.heard.push((seat, notice));
             }
         }
         let home = (universe.entity_cell(self.ship)).ok_or("the ship is in no cell")?;

@@ -1037,6 +1037,8 @@ pub enum Notice {
     /// The seat or the dock port is only for members of a faction, and the character is none or
     /// has a lower rank than it needs.
     NotAMember,
+    /// The ship is at a port of a station that the story of the game keeps shut now.
+    PortShut,
     /// The vehicle is not at a station with a workshop, so nobody can change its parts
     /// (`CraftOrder::Part`).
     NoWorkshop,

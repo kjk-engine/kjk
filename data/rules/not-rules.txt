@@ -1879,6 +1879,8 @@ crates/sim/src/universe_ramps.rs HIGH_M  # how far the way out to a ramp reaches
 crates/sim/src/universe_ramps.rs LIFTS_M  # how much higher somebody is put when the ground is in the way, in metres
 crates/sim/src/universe_ramps.rs RAMP  # the bit that the number of every ramp has
 crates/sim/src/universe_ramps.rs UNEVEN_M  # how far the ground at the foot of a ramp can be lower and higher than where the ship expects it, in metres
+crates/sim/src/universe_shut_ports.rs AWAY_M  # how far a player has to go away from a port that the story keeps shut to be told so again, in metres
+crates/sim/src/universe_shut_ports.rs NEAR_M  # how close to a port that the story keeps shut a player is told so, in metres
 crates/sim/src/universe_traffic.rs FIGHT_M  # the ships of a fight that becomes real are at most so far from the middle of it along each axis, in metres
 crates/sim/src/universe_traffic.rs FLED_M  # a ship that has fled from this fight already is so far away, in metres
 crates/sim/src/universe_traffic.rs MM_PER_M  # unit conversion, millimetres in a metre

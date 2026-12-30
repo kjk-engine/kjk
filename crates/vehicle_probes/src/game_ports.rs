@@ -6,8 +6,10 @@
 //! the waystation and a courier shows this rule. The group `ports of the games` of `kjk sim
 //! probes` looks for the doors in the areas of the installed games.
 
+use sim::Seat;
 use sim::probe::{Checks, check};
 use sim_world::craft::Contact;
+use sim_world::notice::Notice;
 use space_api::UniverseCatalog;
 use vehicle_api::VehicleCatalog;
 use vfs::Game;
@@ -17,7 +19,7 @@ use crate::port_crews::tells_every_port;
 use crate::ports::{HALL, SITE, STATION, TEXT};
 use crate::ramps::{AT_DOOR, THROUGH_DOOR};
 use crate::traffic::{catalogs, id};
-use crate::travel::{Trip, catalogs_of};
+use crate::travel::{GUEST, PILOT, Trip, catalogs_of};
 
 /// The stations of each game that have a port.
 const STATIONS: [(Game, [&str; 2]); 2] = [
@@ -168,11 +170,62 @@ fn not_without_flights() -> Result<String, String> {
     )
 }
 
+/// A player in the ship who walks up to a port that the story keeps shut is told so once. A player
+/// who goes away from it and comes back is told again. After the story has opened the port nobody
+/// is told anything. The player in a pod is told once when the pod docks.
+fn told_that_it_is_shut() -> Result<String, String> {
+    /// Close to the port, a step away from it, and where the second player begins.
+    const NEAR: [f32; 2] = [3.0, 2.2];
+    const STEP_AWAY: [f32; 2] = [3.0, 1.0];
+    const FAR: [f32; 2] = [1.0, 0.0];
+    let text = TEXT.replacen("module = \"hall\"", OF_STORY, 1);
+    let times = |trip: &Trip, seat: Seat| {
+        let told = |(to, notice): &&(Seat, Notice)| *to == seat && *notice == Notice::PortShut;
+        trip.heard.iter().filter(told).count()
+    };
+    /// How long the station needs to pull a ship into its place, in seconds.
+    const PULLS_S: f32 = 5.0;
+    let docks = |trip: &mut Trip| {
+        trip.presses_dock()?;
+        trip.fly(Default::default(), PULLS_S)
+    };
+    let (mut trip, _) = Trip::at_station_with(catalogs(&text)?)?;
+    trip.story_says(ELSEWHERE)?;
+    docks(&mut trip)?;
+    let mut told = vec![times(&trip, GUEST)];
+    for goal in [NEAR, STEP_AWAY, NEAR, FAR, NEAR] {
+        trip.walks(goal)?;
+        trip.fly(Default::default(), 0.2)?;
+        told.push(times(&trip, GUEST));
+    }
+    trip.walks(FAR)?;
+    trip.story_says(THERE)?;
+    trip.walks(NEAR)?;
+    told.push(times(&trip, GUEST));
+    let pilot = times(&trip, PILOT);
+
+    let (mut trip, _) = Trip::in_a_pod(&text)?;
+    trip.story_says(ELSEWHERE)?;
+    let before = times(&trip, PILOT);
+    docks(&mut trip)?;
+    let in_pod = [before, times(&trip, PILOT)];
+    check(
+        told == [0, 1, 1, 1, 1, 2, 2] && pilot == 0 && in_pod == [0, 1],
+        format!(
+            "the player in the ship was told {told:?} times until each place of the walk, the pilot in the seat {pilot} times, and the player in the pod {in_pod:?} times before and after the pod docked"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("the records of the games' ports", records()),
         ("the host tells of every port of the games", told()),
         ("a port that waits for the story", only_with_the_story()),
+        (
+            "a player is told that the story keeps a port shut",
+            told_that_it_is_shut(),
+        ),
         (
             "the stations of the games without flights",
             not_without_flights(),

@@ -517,7 +517,9 @@ landings and about the ships of the story.
 
 Of the four stations only the Star Forge is of the last kind. Its port is open while the story has
 the Ebon Hawk there. A ship can dock at a shut port, but the game does not load the area, and the
-people stay in the ship. No message says why.
+people stay in the ship. A player who comes within 1.5 m of the port inside of the ship reads that
+the port opens only while the story is at this station. The player in a pod reads it when the pod
+docks. Everybody reads it once, and again after they were 3 m away from the port.
 
 ### Rules for travel
 

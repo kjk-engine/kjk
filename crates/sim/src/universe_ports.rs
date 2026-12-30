@@ -20,7 +20,8 @@
 //! doorway between two ships, the portal follows from the crafts alone.
 //!
 //! The story of a game can keep a port shut (`Universe::story_opens`). A ship can dock there, but
-//! the host does not load the area, and nobody gets into it.
+//! the host does not load the area, and nobody gets into it. A player in front of the port is told
+//! why (`Universe::tell_of_shut_ports`).
 //!
 //! A craft without an inside, such as a boarding pod, has no portal. A player in the area gets
 //! into it with the key for seats. The snapshot of the area does not have the craft, so the host
