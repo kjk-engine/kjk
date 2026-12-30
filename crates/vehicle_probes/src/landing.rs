@@ -286,7 +286,10 @@ fn from_the_ground() -> Result<String, String> {
 
 /// The items and the credits that a player sees, and whether the player's computer can find out what
 /// each item is.
-fn shown(trip: &mut Trip) -> Result<(Vec<(String, u16)>, i32, bool), String> {
+type Shown = (Vec<(String, u16)>, i32, bool);
+
+/// What the player in `trip` sees now.
+fn shown(trip: &mut Trip) -> Result<Shown, String> {
     let cell = (trip.drive.universe.seat_cell(PILOT)).ok_or("the player is in no cell")?;
     let cell = (trip.drive.universe.cell_mut(cell)).ok_or("the player's cell is gone")?;
     let goods = cell.snapshot().goods;
