@@ -16,7 +16,7 @@ use sim::interest::{AddedInterest, Doors};
 use sim::probe::{Checks, check};
 use sim::{CraftPos, Seat, Snapshot, TickInput, Universe};
 use sim_core::{CellId, InternId, SimId};
-use sim_world::craft::{CraftState, CraftSystems, Tow};
+use sim_world::craft::{Course, CraftPilot, CraftState, CraftSystems, Helm, HelmSide, Tow, Wing};
 use universe_host::host::{CellChange, Cells, Used};
 use universe_host::probes::rig::{Begun, Rig};
 
@@ -346,8 +346,9 @@ fn on_a_line() -> Result<String, String> {
     large.end(exact == [true, true], &said)
 }
 
-/// The host sends only what the sensors know. One ship is too far away for them. Two others carry
-/// goods, and only the closer one of them has been scanned.
+/// The host sends only what the sensors know. One ship is too far away for them. Two others have
+/// goods, and only the closer one of them has been scanned. The player knows everything about the
+/// own squad, and knows the ship of an order to the helm.
 fn by_sensors() -> Result<String, String> {
     const GOODS_KG: f32 = 900.0;
     let catalog = Arc::new(vehicles()?);
@@ -384,6 +385,49 @@ fn by_sensors() -> Result<String, String> {
         [of.hidden, of.sealed].map(|set| set.iter().copied().collect::<Vec<_>>())
     };
     let found = [table(&now, false), table(&now, true)];
+    let after = |ship: SimId, change: &dyn Fn(&mut CraftState)| {
+        let mut now = now.clone();
+        let there = Arc::make_mut(now.get_mut(&SPACE)?);
+        let at = there.crafts.binary_search_by_key(&ship, |(id, _)| *id);
+        change(&mut there.crafts[at.ok()?].1);
+        Some(table(&now, true))
+    };
+    let follows = |craft: &mut CraftState| {
+        craft.pilot = Some(CraftPilot {
+            wing: Some(Wing {
+                leader: own,
+                slot: 1,
+                formation: InternId::NONE,
+            }),
+            ..CraftPilot::default()
+        });
+    };
+    let steers = |to: SimId| {
+        move |craft: &mut CraftState| {
+            craft.helm = Some(Helm {
+                course: Course::Keep {
+                    to,
+                    side: HelmSide::Front,
+                    far_m: 1_000,
+                },
+                speed: 0,
+                is_let_go: true,
+            });
+        }
+    };
+    let of_crew = [
+        after(far, &follows),
+        after(near, &follows),
+        after(own, &steers(far)),
+        after(own, &steers(near)),
+    ];
+    let is_known = of_crew
+        == [
+            Some([vec![], vec![near]]),
+            Some([vec![far], vec![]]),
+            Some([vec![], vec![near, far]]),
+            Some([vec![far], vec![near]]),
+        ];
     let there = now.get_mut(&SPACE).ok_or("the cell is not active")?;
     Arc::make_mut(there).contacts.clear();
     let [blind, _] = table(&now, true);
@@ -421,9 +465,10 @@ fn by_sensors() -> Result<String, String> {
     let (shown, tick) = (goods(&newest.shown), newest.state.tick);
     let real = rig.world_at(SPACE, tick).map(goods);
     let all = Some(GOODS_KG);
-    let is_right = is_table && shown == [all, Some(0.0), None] && real == Some([all; 3]);
+    let is_right =
+        is_table && is_known && shown == [all, Some(0.0), None] && real == Some([all; 3]);
     let said = format!(
-        "Without the switch the hidden ships and those with unknown goods were {:?}, and with it {:?}. Without a contact {blind:?} were hidden. The goods of the scanned, the found and the unknown ship on the player's computer: {shown:?}, and on the host: {real:?}",
+        "Without the switch the hidden ships and those with unknown goods were {:?}, and with it {:?}. With the far or the near ship in the squad, and with an order to the helm about the far or the near ship, they were {of_crew:?}. Without a contact {blind:?} were hidden. The goods of the scanned, the found and the unknown ship on the player's computer: {shown:?}, and on the host: {real:?}",
         found[0], found[1]
     );
     let mut probes = Probes::default();
