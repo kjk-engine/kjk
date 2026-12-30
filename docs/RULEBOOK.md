@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `476685c9dc46f021`.
+Edition `097d9814c3c24f7a`.
 
 ## Contents
 
@@ -9843,8 +9843,8 @@ When a player walks into an exit, the party is asked to leave the area. A
 player counts as ready after walking into the exit, using it, standing at it
 or choosing Ready. A player with no character always counts as ready. The
 party leaves when every player is ready. The host can also force the party
-to leave 5 seconds after the request. The party cannot
-leave during combat.
+to leave 5 seconds after the request. Nobody can do that on
+a server without a host. The party cannot leave during combat.
 
 <a id="party-exits-force-after-ms"></a>**Force Exit** = **5 seconds** (`5000 ms`) · `party.exits.force_after_ms`
 

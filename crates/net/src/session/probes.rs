@@ -2051,6 +2051,7 @@ fn pause_rules(probes: &mut crate::probes::Probes) {
             mod_index: 0,
             active: true,
         },
+        Action::Force,
         Action::Holster,
     ];
     let reached = |is_refused: bool| -> Option<Vec<(u8, Action)>> {
@@ -2075,8 +2076,8 @@ fn pause_rules(probes: &mut crate::probes::Probes) {
     let all = |actions: &[Action]| actions.iter().map(|own| (0, own.clone())).collect();
     probes.check(
         "actions: a server without a host",
-        "the player in the first seat allows cheats, takes credits, turns on a mod and asks for another action; all of it reaches the simulation, but on a server without a host only the other action does",
-        found == [Some(all(&asked)), Some(all(&asked[3..]))],
+        "the player in the first seat allows cheats, takes credits, turns on a mod, makes the others leave the area and asks for another action; all of it reaches the simulation, but on a server without a host only the other action does",
+        found == [Some(all(&asked)), Some(all(&asked[4..]))],
         format!("{found:?}"),
     );
 }

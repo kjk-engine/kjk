@@ -125,7 +125,8 @@ kjk join 203.0.113.5:7401
   has them. When the server has files in `records`, the player needs a mod with the same
   records. A player whose records differ cannot join, and the game says why.
 - Nobody is the host. So nobody can cheat, turn a mod on or off while the game runs, or move the
-  clock forward by resting. A player who tries it is told so.
+  clock forward by resting. Nobody can make other players leave an area before they are ready
+  either. A player who tries it is told so.
 - Nobody can pause the game on `kjk-server`. A project with a server of its own can allow it with
   `pause = "anyone"`, which is also what counts when the project says nothing
   (`docs/modding-sdk/campaign.md`).
