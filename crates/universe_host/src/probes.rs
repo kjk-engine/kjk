@@ -16,7 +16,7 @@ mod liar;
 mod limits;
 mod modules;
 mod places;
-mod player;
+pub mod player;
 mod players;
 pub mod rig;
 mod saving;

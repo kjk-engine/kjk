@@ -16,6 +16,7 @@ use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::{self, Joiner, Report, Scenario, Setup};
 use net::session::sessions::{self, Expect};
 use sim::action::Action;
+use sim::interest::AddedInterest;
 use sim::motion::AnimTable;
 use sim::probe::{Checks, check};
 use sim::{
@@ -26,9 +27,13 @@ use sim_core::universe::CellKind;
 use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
 use sim_world::craft::{Course, Helm, HelmSide, RigidState, vehicle_buttons};
 use sim_world::input::VehicleAxes;
+use universe_host::probes::player::Player;
+use universe_host::probes::rig::{Begun, Rig};
 
-use crate::guns::STATION;
-use crate::{BIKE, COURIER, length, vehicles};
+use crate::crew::craft_in;
+use crate::guns::{STATION, put_as};
+use crate::rooms::{OnlySpace, drive_in, empty_space};
+use crate::{BIKE, CELL, COURIER, length, soles, vehicles};
 
 const DRIVER: Seat = Seat(1);
 const PASSENGER: Seat = Seat(2);
@@ -445,6 +450,55 @@ fn driven(kind: Vehicle, line: &Line) -> Result<String, String> {
     )
 }
 
+/// A player sits in a ship that does not move, so nothing changes in the player's cell. The
+/// connection loses so many packets that the host sends to this player only every 8 ticks. The
+/// game's client makes commands only for a short time past the newest snapshot of that cell, so
+/// the snapshots have to come often enough.
+fn rests() -> Result<String, String> {
+    const WATCHED_S: f64 = 20.0;
+    let space = empty_space()?;
+    let mut drive = drive_in(&space, 1, 1)?;
+    let from = soles(&drive.character()?);
+    let at = [from[0] - 6.5, from[1] - 0.6, from[2] + 0.4];
+    let vehicle = put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?;
+    let mut input = TickInput::default();
+    input.act(Seat(0), Action::EnterSeat { vehicle, seat: 0 });
+    drive.tick(&input);
+    drive.universe.set_space_lives(true);
+    let mut rig = Rig::begin(Begun {
+        seats: 1,
+        link: probes::conditions(60, 5, 12, 1),
+        universe: drive.universe,
+        levels: [(CELL, space)].into(),
+        cells: Box::new(OnlySpace),
+        added: AddedInterest::default(),
+    });
+    // It checks a session that keeps its one cell.
+    rig.mirror = None;
+    rig.gather_players(1, &Player::config());
+    // The host looks at a connection every 2 seconds, and sends less in steps.
+    rig.run(16.0);
+    let count = |rig: &Rig| {
+        let stats = rig.players[0].client.stats();
+        (rig.host.tick(), stats.commands, stats.held)
+    };
+    let every = rig.connection(0).map_or(0, |view| view.every);
+    let before = count(&rig);
+    rig.run(WATCHED_S);
+    let after = count(&rig);
+    let (ticks, commands) = (after.0 - before.0, after.1 - before.1);
+    let ship = rig.world(CELL).and_then(|world| craft_in(world, vehicle));
+    let seats = ship.and_then(|ship| ship.seats.as_ref());
+    let sits = seats.is_some_and(|seats| seats.0[0].occupant.is_some());
+    check(
+        sits && every == 8 && commands * 100 >= ticks * 99,
+        format!(
+            "the host sends every {every} ticks; the client made {commands} commands in {ticks} ticks, and its clock stood still in {} frames",
+            after.2 - before.2
+        ),
+    )
+}
+
 /// The probe group `vehicle network`.
 ///
 /// The packets that are lost at 250 ms are single ones. When two or three in a row
@@ -482,5 +536,6 @@ pub fn probes() -> Checks {
             "a ship that flies by itself with 250 ms of delay",
             driven(Vehicle::Ordered, &line(250, 15, 8, 1)),
         ),
+        ("a player in a ship that does not move", rests()),
     ]
 }

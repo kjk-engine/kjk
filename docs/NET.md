@@ -624,10 +624,14 @@ needs (`Server::set_interest`).
     sends a new keyframe. A client that loads a level slowly names the newest
     snapshot that it has, and not the first one.
 - Idle cells: a cell in which nothing has changed for 64 ticks goes in one of 8
-  sends. This is counted for each cell. In the classic form it is counted for the
-  one cell that those players see, and it changes nothing for a player in the
-  cell form. When the gates of a player change, that player's next 4 sends go
-  without this wait, because the gates are in the same datagram.
+  sends. This is counted for each cell. The cell with the player's own character
+  goes at least every 8 ticks. A client makes commands only for 50 ticks past the
+  newest snapshot of that cell, or for 62 ticks when the player steers a vehicle.
+  On a slow connection there are 8 ticks between two sends. One of 8 sends would
+  be too rare then, and the client would stop making commands. In the classic form
+  it is counted for the one cell that those players see, and it changes nothing for
+  a player in the cell form. When the gates of a player change, that player's next
+  4 sends go without this wait, because the gates are in the same datagram.
 - Too large cells: a cell with more than 200 creatures that can fight is sent to
   nobody (`ServerEvent::CellRefused`). The creatures are counted once, when the cell
   begins to run.

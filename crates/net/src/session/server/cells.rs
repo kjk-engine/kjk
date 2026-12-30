@@ -62,8 +62,8 @@ use super::cells_job::{
     CellNow, CellsDone, CellsJob, Goal, SentView, Target, TargetCell, TargetDone,
 };
 use super::{
-    Connection, FRAGMENT_PACE_US, KEYFRAME_EVERY_US, Phase, Server, ServerEvent, Slot, applied_at,
-    attach_clock_report, has_room, lookup_view_for_base, send_control,
+    Connection, FRAGMENT_PACE_US, IDLE_EVERY, KEYFRAME_EVERY_US, Phase, Server, ServerEvent, Slot,
+    applied_at, attach_clock_report, has_room, lookup_view_for_base, send_control,
 };
 use crate::codec::{CELL_RING, CellState, Confirmed, ServerRing};
 use crate::link::Link;
@@ -72,7 +72,10 @@ use crate::{NetTime, Peer};
 
 /// How long a cell stays in a player's set after its reason has ended.
 pub const LEAVE_US: u64 = 5_000_000;
-/// A cell in which nothing changes goes in one of so many sends.
+/// A cell in which nothing changes goes in one of so many sends. The character's
+/// own cell goes at least every `IDLE_EVERY` ticks, as in the classic form,
+/// because its client makes commands only for `HORIZON` ticks past the newest
+/// snapshot of it.
 const IDLE_SENDS: u64 = 8;
 /// New gates go in so many sends, also when nothing changes in any cell. A
 /// datagram can be lost.
@@ -1417,6 +1420,7 @@ impl SeatCells {
                 }
             }
             let known = picked.iter().position(|cell| cell.cell == id);
+            let last = stay.views.newest().map_or(0, |sent| sent.state.tick);
             cells.push(TargetCell {
                 now: known.unwrap_or_else(|| {
                     picked.push(now.clone());
@@ -1429,6 +1433,7 @@ impl SeatCells {
                 own: at == 0,
                 eye: cell.interest.eye,
                 always: cell.interest.always.clone(),
+                with_idle: at == 0 && host.tick >= last + u64::from(IDLE_EVERY),
                 drawn: cell.interest.drawn.clone(),
                 skips: std::mem::take(&mut stay.skips),
                 turns: std::mem::take(&mut stay.turns),
