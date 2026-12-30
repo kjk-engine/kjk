@@ -245,7 +245,7 @@ pub(crate) fn note_forces(
         };
         let outer = (frame.parent)
             .and_then(|parent| frames.get(&parent)?.forces)
-            .unwrap_or_default();
+            .unwrap_or_else(FrameForces::default);
         let (turns, at) = (outer.spin(), frame.way_to_parent().apply_metres([0.0; 3]));
         let around = quat::cross(turns, quat::cross(turns, at.map(f64::from)));
         let aside = quat::cross(turns, velocity.map(f64::from));

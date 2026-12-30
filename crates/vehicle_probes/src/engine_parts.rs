@@ -84,7 +84,7 @@ fn with_own_crate() -> Result<String, String> {
     let (vehicles, systems) = (vehicles.vehicles().count(), universe.systems().count());
     let same: [Register; 2] = [dunes, dunes];
     let twice = Engine::of(same).err();
-    let twice = twice.map(|why| why.to_string()).unwrap_or_default();
+    let twice = twice.map_or_else(String::new, |why| why.to_string());
     check(
         vehicles > 0 && systems == 1 && has_dunes(&engine)? && twice.contains(DUNES.0),
         format!("{vehicles} vehicles and {systems} star system. The same crate twice: {twice:?}"),

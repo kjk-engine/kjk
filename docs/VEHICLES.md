@@ -17,38 +17,41 @@ beside the pad, and a waystation is about 600 m away. Press the use key near the
 ship to sit down in the pilot's seat. The view then turns to where the ship points.
 In any other area the console command `vehicle speeder_bike` puts a speeder bike in
 front of the character. The display for a character on foot, with the action bar and
-the portraits, is hidden while the character sits in a vehicle. The console refuses a
-vehicle that cannot move in the area. A character can get into a vehicle from any side
-of its hull. Ground vehicles need ground. A ship flies in space, and also in air when it has a
-handling record for air, as the courier does.
+the portraits, is hidden while the character sits in a vehicle. When the character sits in
+a ship, a small vehicle or object from the console appears outside of the hull of this
+ship. The console refuses a vehicle that cannot move in the area. A character can get into
+a vehicle from any side of its hull. Ground vehicles need ground. A ship flies in space,
+and also in air when it has a handling record for air, as the courier does.
+
+The first column has the names of the keys in the options of the game.
 
 | Key | Ground vehicle | Ship |
 |---|---|---|
 | Mouse | Where the vehicle turns to | Where the ship turns to |
 | Forward, Backward | Throttle and reverse | Throttle and reverse |
-| Left, Right | Turn | Move to the side |
+| Strafe left, Strafe right | Turn | Move to the side |
 | Jump | Jump | Move up |
-| Crouch | Brake | Move down |
+| Crouch (hold) | Brake | Move down |
 | Walk | Boost | Boost |
-| Attack, Alternate Attack | Fire the guns | Fire the guns. On the courier, Attack fires the lasers and Alternate Attack fires a missile. |
+| Attack, Alt attack | Fire the guns | Fire the guns. On the courier, Attack fires the lasers and Alt attack fires a missile. |
 | Aim | Aim a pistol in an open seat | Lock the missiles on the ship that is closest to the crosshair |
-| Lock On | | Pick another target for the missiles |
+| Lock-On | | Pick another target for the missiles |
 | Swap camera shoulder | | Let the missiles fly to the next part of the target. After the last part they fly to the whole ship again. |
-| Stealth | | Switch the flight assist off while the key is held |
-| Holster | Take the pistol out or put it away, in an open seat | Dock, and leave the dock port again |
-| Block | | Put the landing gear out while the key is held, in space |
+| Stealth mode | | Switch the flight assist off while the key is held |
+| Low ready or holster weapon | Take the pistol out or put it away, in an open seat | Dock, and leave the dock port again |
+| Block (Advanced rules) | | Put the landing gear out while the key is held, in space |
 | Kick | Use the special part, such as an afterburner | Use the special part, such as an afterburner |
-| Next Feat | Use the countermeasures | Use the countermeasures, such as chaff against missiles |
+| Next feat attack | Use the countermeasures | Use the countermeasures, such as chaff against missiles |
 | Saber throw/kata/ranged feat | | Use an object in space, such as taking a cargo capsule on board |
 | Use | Leave the seat | Leave the seat |
-| Action bar 1 to 6 | Change to the seat with this number | Change to the seat with this number |
-| Action bar 7 to 10 | Give more power to the engines, the shields, the weapons or the systems | Give more power to the engines, the shields, the weapons or the systems |
-| Form | | Order your squad to attack |
-| Switch Weapons | | Let every ship of your squad choose its own enemy |
-| Left Hand | | Order your squad to follow you |
-| Right Hand | | Order your squad to stay where it is |
-| Power Wheel | | Let the ship fly on by itself to where you look, or end its order |
-| Saber Style | | Let the ship keep one of its sides to the target. Each further press takes the next side. |
+| Action bar slot 1 to 6 | Change to the seat with this number | Change to the seat with this number |
+| Action bar slot 7 to 10 | Give more power to the engines, the shields, the weapons or the systems | Give more power to the engines, the shields, the weapons or the systems |
+| Next Form | | Order your squad to attack |
+| Switch weapons | | Let every ship of your squad choose its own enemy |
+| Left hand | | Order your squad to follow you |
+| Right hand | | Order your squad to stay where it is |
+| Power wheel | | Let the ship fly on by itself to where you look, or end its order |
+| Saber style or pistol grip | | Let the ship keep one of its sides to the target. Each further press takes the next side. |
 | Swap to previous interaction, Swap to next interaction | | Choose where the ship flies to, in a game with travel |
 | Switch party leader | | Set out for the chosen place, in a game with travel |
 | Security, held for one second | | Leave the ship in an escape pod |
@@ -63,6 +66,9 @@ sits in a vehicle, all of these belong to the vehicle, and the screen of the cla
 hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
 mode picks the next target with E. When the screen offers to enter a vehicle or to repair
 one, E does that instead.
+On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
+key Z does this ("Pause" in the options), also after the game has paused by itself because an
+enemy came into sight.
 
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
@@ -100,8 +106,9 @@ the squad can give these orders.
 can buy another part for a place, or sell the part that is there. A ship is at a workshop while it is
 docked at a station that has one, such as the waystation. A vehicle on the ground is at a workshop
 while it stands beside one. The console command `vehicle workshop` puts a workshop on the ground. It
-reaches the vehicles that are up to 7 m away from its middle. The workshop takes the old part for half of its price, and for less
-when the part is damaged. A part that does not fit is shown with the reason. A place that must have
+reaches the vehicles that are up to 7 m away from its middle. The workshop takes the old part for a
+share of its price, and for less when the part is damaged. The rule `vehicles.workshop.trade_in` sets
+this share. A part that does not fit is shown with the reason. A place that must have
 a part cannot be emptied. Every player in the vehicle can change its parts. For a crafted part the page
 says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
 page says which numbers such a part can change and how far each change can go.
@@ -164,11 +171,11 @@ The courier, the freighter and the frigate have rooms inside. While such a ship 
 everybody on board can leave the
 seat with the use key and walk about in the ship. The windows show space, the star and the other
 ships. A ship that nobody steers comes to a stop. If it should fly on, give it an order before
-you get up, for example with the key "Power Wheel". A journey to another place also goes on
+you get up, for example with the key "Power wheel". A journey to another place also goes on
 without a pilot in the seat. To sit down again, go to a seat and press the use key.
 
 The console command `vehicle courier regular` calls a second courier with an enemy
-pilot. The command `refit courier_scout` gives the courier that you sit in other parts.
+pilot. The command `refit courier_scout` puts other parts into the courier that you sit in.
 It then has ion cannons, a sensor cloak and a shield overcharger. `refit courier` brings
 the usual parts back. A ship with no hull points left is out of action. It no longer steers or
 fires. In space it drifts on, and in air it falls down.
@@ -184,8 +191,8 @@ fire the turrets yourself. A turret turns to where you look.
 
 The command `vehicle frigate` calls a capital ship in open space. It is 190 m long and
 has three heavy turrets on each side. Its crew fires them. Such a ship turns slowly, so
-its captain gives it orders. With the key "Saber Style" the ship keeps its left side to
-the target and stays as far away as it is now. The target is the ship that your missiles
+its captain orders where it flies. With the key "Saber style or pistol grip" the ship keeps its left
+side to the target and stays as far away as it is now. The target is the ship that your missiles
 are locked on. Without a lock it is the ship that is closest to the direction of your
 nose. The console command `helm left 50 3000` does the same with half of the top speed
 and 3,000 m between the two. `helm course` lets the ship fly on to where you look, and
@@ -208,8 +215,8 @@ The command `vehicle boarding_pod` calls a pod with room for six. It breaks into
 courier, the freighter and the frigate at the places that these ships have for that.
 
 The command `vehicle cargo_capsule` puts a cargo capsule in front of the ship. Fly closer than 40 m
-to it and press the key "Saber throw/kata/ranged feat", which is R. The capsule is then gone. kjk
-itself does not give anything for it, because a mod decides what is in it.
+to it and press the key "Saber throw/kata/ranged feat", which is R. The capsule is then gone. The
+player gets nothing for it from kjk itself, because a mod decides what is in the capsule.
 
 The courier has two escape pods, the freighter four and the frigate six. A pod takes one
 character, and it works only in space. It also works when the ship is out of action. Hold the
@@ -230,12 +237,14 @@ to repair a part.
   the ship's own crew works there while the seat is empty. This member stops when the ship is out
   of action. A character can still repair the engines or the reactor then, and the ship works again.
 - A station with a workshop repairs everything of a docked ship. The waystation is one.
-- A workshop on the ground repairs everything of a vehicle or a ship that stands beside it and that
-  is not faster than 0.5 m/s. It does not work in open space.
+- A workshop on the ground repairs everything of a vehicle or a ship that stands beside it. The
+  vehicle has to stand almost still. The rule `vehicles.workshop.stands_m_s` is the highest speed at
+  which the workshop still works on it. A workshop on the ground does not work in open space.
 
-A crew can repair a part up to 75% of its strength, and it cannot repair the hull. Only a
-workshop can do that. The skill Repair makes a character faster. The chapter "Repairs" of
-[`RULEBOOK.md`](RULEBOOK.md) has the numbers.
+A crew cannot repair a part completely, and it cannot repair the hull. Only a workshop can do that.
+The rule `vehicles.repair.field_most` says how far a crew can repair a part. The skill Repair makes a
+character faster. The sections "Repairs" and "Workshops" of [`RULEBOOK.md`](RULEBOOK.md) have the
+numbers.
 
 ### Joysticks
 
@@ -306,40 +315,42 @@ seats, hull boxes, hardpoints and the boxes of its room can be moved with the mo
 All distances are in metres from the middle of the vehicle. The first number is
 forward, the second is to the left and the third is up.
 
+Every vehicle needs `name` and `mass_kg`. All other fields can be missing.
+
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
 | `model` | The model from the game's files. A vehicle without a model is drawn from the shapes in `outside`, or as the boxes of its hull when it has none. |
 | `outside` | The shapes of a vehicle without a model ("The outside of a ship without a model" below). |
 | `model_at`, `model_turn_deg` | Where the model is, seen from the middle of the vehicle, and how it is turned. Use them when the model's own origin or front is somewhere else. |
-| `mass_kg` | The mass without any parts. Heavy parts make the vehicle speed up more slowly. |
-| `max_mass_kg` | The most that the vehicle and its parts can weigh together. Heavier parts are refused. Without this field there is no limit. |
-| `hull` | A list of boxes. `at` is the middle of a box, `half` is half its length, width and height, and `turn_deg` turns it. Shots and other vehicles meet these boxes. |
-| `collision` | The baked shape of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
+| `mass_kg` | The mass without any parts, in kilograms. It is more than 0. Heavy parts make the vehicle speed up more slowly. |
+| `max_mass_kg` | The most that the vehicle and its parts can weigh together, in kilograms. Heavier parts are refused. Without this field there is no limit. |
+| `hull` | A list of boxes. `at` is the middle of a box and `half` is half its length, width and height. A box needs both. `turn_deg` turns it: yaw, pitch and roll in degrees. Shots and other vehicles meet these boxes. |
+| `collision` | A list with the baked shapes of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
 | `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. The area around it says which medium there is ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md#landing-and-taking-off)). |
-| `hull_points` | How much damage the hull takes. |
+| `hull_points` | How much damage the hull takes. It is 0 when the record does not say, and then nothing can damage the vehicle. |
 | `armour` | How strong the hull is: `light`, `medium`, `heavy` or `capital`. Each kind of damage says how much it does to each of them. The default is `medium`. |
-| `shield_sides` | `front_rear` gives the vehicle a shield at the front and one at the rear. `quadrants` gives it four, with one at the left and one at the right as well. |
-| `disabled_by` | What puts the vehicle out of action. With `hull` it is a hull without points. With `parts` it is the loss of every part in a hardpoint that has `required = true`. |
-| `sensors_m` | How far the sensors reach, in metres. A vehicle with 0 has none, and it cannot lock a missile on anything. |
-| `signature` | How easy it is to find the vehicle. The sensors of others find it from `sensors_m` times this number on. |
+| `shield_sides` | With `front_rear` the vehicle has a shield at the front and one at the rear. With `quadrants` it has four, with one at the left and one at the right as well. The default is `front_rear`. |
+| `disabled_by` | What puts the vehicle out of action. With `hull` it is a hull without points. With `parts` it is the loss of every part in a hardpoint that has `required = true`. Each of these hardpoints then needs the field `half`. The default is `hull`. |
+| `sensors_m` | How far the sensors reach, in metres. A vehicle with 0 has none, and it cannot lock a missile on anything. The default is 0. |
+| `signature` | How easy it is to find the vehicle. The sensors of others find it from `sensors_m` times this number on. The default is 1. |
 | `seats` | The seats, each under its own name. |
 | `wheels` | The wheels, each under its own name. Only vehicles with the handling model `wheeled` have them. |
 | `path` | The ID of the path that the vehicle follows. Only vehicles with the handling model `rail` have one. |
 | `hardpoints` | The places for parts, each under its own name. |
 | `loadout` | The part that a new vehicle has in each hardpoint. |
-| `autopilot`, `on_disconnect`, `disconnect_by` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
+| `autopilot`, `on_disconnect`, `despawn_after_s`, `disconnect_by` | The AI pilot of the vehicle, and what happens when the pilot loses the connection. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `inside` | The inside of a ship. It has rooms with windows and furniture, or it is an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
-| `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
-| `workshop_m` | How far a workshop on the ground reaches, in metres. It repairs the vehicles and the ships that stand there, and players can buy and sell parts. The hull of a vehicle has to be so close to the middle of the workshop. Any vehicle can have such a workshop, so it can also be a truck. Without this field there is none. |
+| `repairs_docked` | With `true` the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. The default is `false`. |
+| `workshop_m` | How far a workshop on the ground reaches, in metres. The number is more than 0 and at most 200. The workshop repairs the vehicles and the ships that stand there, and players can buy and sell parts. The hull of a vehicle has to be so close to the middle of the workshop. Any vehicle can have such a workshop, so it can also be a truck. Without this field there is none. |
 | `adrift` | The object in which somebody drifts who leaves the vehicle in space without an escape pod. Without this field it is `kjk.vehicles:object/person_adrift`. See "People who drift in space". |
 | `engine_sound` | The sound of the engine. It is the name of a sound file of the game, or `ion`, `repulsor` or `motor`. See "The sounds of vehicles". |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
-| `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
-| `spared` | Whether AI pilots and AI gunners leave the vehicle alone. |
-| `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
+| `breaks_up_empty` | With `true` the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. The default is `false`. |
+| `spared` | With `true` AI pilots and AI gunners leave the vehicle alone. The default is `false`. |
+| `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. The name of a script has 1 to 16 letters, digits and underscores, without the ending `.ncs`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
 
 ### The outside of a ship without a model
 
@@ -354,17 +365,19 @@ outside = [
 ]
 ```
 
+Every shape needs `at` and `half`.
+
 | Field | Meaning |
 |---|---|
 | `at` | The middle of the shape in metres from the middle of the vehicle. X is the front, Y is the left side and Z is up. |
 | `half` | Half of its length, its width and its height in metres. |
 | `kind` | `box`, `cylinder` or `ring`. It is `box` when it is missing. |
 | `along` | The direction of a cylinder or a ring from one end to the other: `x`, `y` or `z`. It is `x` when it is missing. |
-| `front` | How wide and how high the front is, as a share of the rear. `[1.0, 0.0]` makes a wedge from a box. |
+| `front` | How wide and how high the front is, as a share of the rear. Each number is from 0 to 4. `[1.0, 0.0]` makes a wedge from a box. It is `[1.0, 1.0]` when it is missing. |
 | `turn_deg` | How the shape is turned: yaw, pitch and roll in degrees. |
-| `color` | Red, green and blue, each from 0 to 1. |
-| `glows` | With `true` the shape glows in its colour, such as a row of windows or an engine. |
-| `both_sides` | With `true` the ship has the same shape on its other side too. |
+| `color` | Red, green and blue, each from 0 to 1. It is `[0.45, 0.48, 0.53]` when it is missing, which is a grey. |
+| `glows` | With `true` the shape glows in its colour, such as a row of windows or an engine. It is `false` when it is missing. |
+| `both_sides` | With `true` the ship has the same shape on its other side too. It is `false` when it is missing. |
 
 A shape that does not glow has plates of slightly different brightness. All shapes of one colour are drawn
 together, so a ship with few colours takes less time. A vehicle can have 512 shapes. Do not let the
@@ -455,23 +468,27 @@ furniture = [
 ]
 ```
 
+An inside needs at least one of `rooms`, `walls` and `area`. A room and every box need `from` and
+`to`. Stairs need `up_deg` as well. A piece of furniture needs `kind` and `at`.
+
 | Field | Meaning |
 |---|---|
 | `rooms` | The rooms, each with a name. The game puts a floor, a ceiling and four walls around each room. |
 | `rooms.<name>.from`, `to` | The corner of the room with the smallest numbers, and the corner with the largest numbers. |
-| `rooms.<name>.wall_m` | How thick the walls, the floor and the ceiling are. It is 0.15 m without this field. |
-| `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. |
+| `rooms.<name>.wall_m` | How thick the walls, the floor and the ceiling are, from 0.05 to 2 m. It is 0.15 m without this field. |
+| `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. The walls are light grey without this field. The floor and the ceiling have the colour of the walls when they have none of their own. |
 | `doorways` | Boxes that are cut out of the walls, the floors and the ceilings. Each doorway gets a frame. The walls of the two rooms have to touch each other there. Otherwise there is a gap in the floor between them, and nobody finds a way through the doorway. |
-| `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. |
+| `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. `color` is the colour of the steps, which are grey without it. |
 | `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
 | `walls` | More boxes, such as a wall inside of a room. A box can have a `color`. A record without `rooms` can also make its whole room from such boxes. |
-| `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270. `size` and `color` change the piece. |
+| `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270, and it is 0 when it is missing. `size` and `color` change the piece. |
 | `gravity` | How strong the gravity inside is, from 0.1 to 3. 1 is the gravity of the KOTOR games, and the field has this value when it is missing. |
 | `wheel_m` | The room is a wheel that turns about the X axis of the ship. `gravity` is the strength at this distance from the axis, in metres. It can be from 1 to 500. |
 | `feels_flight` | With `true` the people inside feel how the ship flies. The field is `false` when it is missing. |
 
-The rooms, the stairs and the furniture can have 2,048 boxes together. A ship can have 128 rooms, and
-512 doorways and windows together. Let the floor go on for about 1.3 m behind a dock port and behind
+The walls, the windows, the stairs and the solid boxes of the furniture can be 2,048 boxes together.
+The furniture can have 8,192 shapes. A ship can have 128 rooms, and 512 doorways and windows
+together. No box can be more than 500 m away from the middle of the ship. Let the floor go on for about 1.3 m behind a dock port and behind
 the door to a ramp, and put a wall there. A character then has room to walk through the doorway while
 the ship is docked, and it cannot fall out of the ship at other times.
 
@@ -491,7 +508,7 @@ degrees to its left, so that the star shines through other windows.
 The star shines through the windows into the rooms of a ship. The patches of sunlight move over the
 floor, the walls and the furniture when the ship turns. They have soft edges, which become wider with
 the distance from the window. The walls and the solid boxes of the furniture throw shadows. The star
-gives no light while the shutters of the windows are closed, as in a jump. A player sees this light in
+does not shine in while the shutters of the windows are closed, as in a jump. A player sees this light in
 the room that the character walks through and in the rooms around the camera `cockpit`.
 
 Some things are simpler than in reality.
@@ -510,13 +527,15 @@ A piece of furniture is a record of the kind `furniture`. X is where the piece l
 side and Z is up. The middle of its foot is at `[0, 0, 0]`. A piece for a wall has the wall behind it
 at x = 0.
 
+Every piece needs `size`, `color` and `shapes`. Every shape needs `from` and `to`.
+
 | Field | Meaning |
 |---|---|
 | `size` | How long, wide and high the piece is, in metres. |
-| `color` | The main colour of the piece. |
-| `light` | How bright the glowing shapes of the piece light the room. A lamp under a ceiling has 1. |
-| `solids` | The boxes that nobody gets through. Without them the piece stops nobody. |
-| `shapes` | What is drawn. Each shape has a box from `from` to `to`. `kind` is `box`, `cylinder` or `ring`, and `along` is the direction of a cylinder. `pitch_deg` leans the shape to the front. `color` gives it an own colour, and with `glows = true` it glows. |
+| `color` | The main colour of the piece: red, green and blue, each from 0 to 1. |
+| `light` | How bright the glowing shapes of the piece light the room. A lamp under a ceiling has 1. It is 0 when it is missing. |
+| `solids` | The boxes that nobody gets through, each with `from` and `to`. Without them the piece stops nobody. |
+| `shapes` | What is drawn. Each shape has a box from `from` to `to`. `kind` is `box`, `cylinder` or `ring`, and it is `box` when it is missing. `along` is the direction of a cylinder or a ring: `x`, `y` or `z`. It is `z` when it is missing. `pitch_deg` leans the shape to the front by so many degrees. `color` is the colour of the shape, and without it the shape has the colour of the piece. With `glows = true` the shape glows. |
 
 kjk has these pieces, all under `kjk.vehicles:furniture/`: `chair`, `console`, `screen`, `bunk`,
 `holotable`, `table`, `bench`, `locker`, `crate`, `barrel`, `shelf`, `column`, `pipes`, `machine`,
@@ -531,26 +550,31 @@ on the walls and the furniture, and they throw shadows.
 
 Whoever walks about in the room sees the people who sit in the seats of the ship, with the
 animations of their seats. These people can only be looked at. They cannot be spoken to or
-attacked until they stand up. The people in the seats do not see who walks about in the room.
+attacked until they stand up. The people in the seats see who walks about in the room with the
+camera `cockpit`, but not with the other cameras.
 
 `kjk mod check` and the vehicle editor of kjk Studio warn about a place that is not in the
 rooms. They look at the exits of each seat, at the doorways of dock ports, ramps and places for
 boarders, and at the places for repairs and for getting into an escape pod. A character needs
 a floor there, 50 cm of free width and a height of 1.7 m. Walls, windows and furniture can be in
-the way. A seat needs one good exit. The
+the way. A seat needs one good exit. It does not matter what is between the seat and this exit, such
+as the back of the chair or the floor under a turret. The
 template `ship` of `kjk mod new` has a shuttle with a small room to start from.
 
 The room exists while a player is aboard and the ship is in open space, and it stays after
-the ship has landed. All of these rooms together can use half of the cells that a game runs
-at once. The rule `space.insides.most_share` sets this share. A room that nobody is in gives up
-its place when an area or a group of ships in space needs it, and it comes back later. A player
+the ship has landed. A ship that stands on the ground or beside a pad and has not flown yet has no
+room. A player who leaves the seat there gets out beside the ship. All of these rooms together can
+use only a share of the cells that a game runs at once. The rule `space.insides.most_share` sets this
+share. When an area or a group of ships in space needs a cell, the game stores a room that nobody is
+in. The room comes back later. A player
 whose ship has no room at the moment stays in the seat.
 
-In such a room and in open space, only 48 characters act in every tick of the game. These are
-the characters of the players and those nearest to them. The others act in every fifth tick, and
-then they do as much as in five ticks. The rules are `space.cells.most_lively` and
-`space.cells.slow_every`. The limit counts for each room and each part of space alone, because
-each of them is stepped on a thread of its own. An area on the ground has no such limit.
+In such a room and in open space, only a limited number of characters act in every tick of the game.
+The rule `space.cells.most_lively` sets this number. These are the characters of the players and
+those nearest to them. The others act only once in several ticks, and then they do as much as in all
+of these ticks. The rule `space.cells.slow_every` says how many ticks these are. The limit counts for
+each room and each part of space alone, because each of them is stepped on a thread of its own. An
+area on the ground has no such limit.
 
 #### Gravity inside of a ship
 
@@ -561,9 +585,10 @@ Then three things pull at them:
 - When the ship turns, they are pushed away from the axis about which it turns.
 - When they walk or jump while the ship turns, they are pushed to the side (the Coriolis force).
 
-All three together push with at most 25 m/s². The rule `space.insides.most_push_m_s2` sets this
-number. A character that stands on the floor holds on against a push of up to about 15 m/s² along
-the floor. A stronger push moves the character. A character that jumps is moved by every push. A
+The rule `space.insides.most_push_m_s2` says how hard all three together can push at most. Friction
+keeps a character that stands on the floor in its place until the push along the floor is too strong.
+This limit is the product of the rules `movement.ground.friction` and `movement.ground.stop_speed`. A
+stronger push moves the character. A character that jumps is moved by every push. A
 push upwards that is stronger than the gravity lifts a character off the floor.
 
 In a wheel the floor is on the inside of the rim, below the axis. People stand with their feet
@@ -605,12 +630,14 @@ facing_deg = 90.0
 ramp = { at = [67.0, 47.9, 1.95], facing_deg = -90.0 }
 ```
 
+Only `module` is required.
+
 | Field | Meaning |
 |---|---|
-| `module` | The area. |
-| `more` | The other areas of the same ship. The doors of the game lead there. |
-| `at` | Where the middle of the ship is in the area `module`, in metres. |
-| `facing_deg` | Where the front of the ship points in the area. 0 is along the X axis of the area, and 90 is along its Y axis. |
+| `module` | The area, by the name of its module. |
+| `more` | A list with the other areas of the same ship. The doors of the game lead there. |
+| `at` | Where the middle of the ship is in the area `module`, in metres. It is `[0, 0, 0]` when it is missing. |
+| `facing_deg` | Where the front of the ship points in the area. 0 is along the X axis of the area, and 90 is along its Y axis. It is 0 when it is missing. |
 | `doors` | Where people come in, for each hardpoint of the kinds `dock`, `breach` and `ramp`. The name of an entry is the name of the hardpoint. |
 
 A door has these fields. It needs either `tag` or `at`. A hardpoint without an entry leads to the
@@ -650,25 +677,27 @@ These rules apply to such a ship.
 
 ### Fields of a seat
 
+Every seat needs `kind` and `at`. A field that is `true` or `false` is `false` when it is missing.
+
 | Field | Meaning |
 |---|---|
-| `order` | The place of the seat in lists. The seat with the smallest number is the first one. |
+| `order` | The place of the seat in lists. The seat with the smallest number is the first one. It is 0 when it is missing. Seats with the same number are in the order of their names. |
 | `name` | The name of the seat that the player reads on the vehicle screen. Without it the player reads the seat's name in the record. |
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
-| `at`, `facing_deg` | Where the character sits, and which way the character looks. |
-| `remote_m` | Only for an `operator`. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
+| `at`, `facing_deg` | Where the character sits, and which way the character looks. `facing_deg` counts in degrees to the left of the front, and it is 0 when it is missing. |
+| `remote_m` | Only for an `operator`. It is more than 0. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
 | `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. `animloop01` sits as on a chair, and so does a character whose model lacks the animation or whose seat names none. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
-| `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. See "Entering and leaving". |
-| `leave`, `leave_ms` | The animation of leaving the seat and how long it takes. |
-| `ik` | What the hands and the feet hold on to. See "Hands and feet". |
+| `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. `enter` needs `enter_ms`. See "Entering and leaving". |
+| `leave`, `leave_ms` | The animation of leaving the seat and how long it takes in milliseconds. `leave` needs `leave_ms`. |
+| `ik` | Where the hands and the feet are. See "Hands and feet". |
 | `exits` | Where a character can stand after leaving. The first place that is not blocked is used. |
 | `open` | With `true`, the character sits in the open. Bolts, shots and characters outside of the vehicle can hit the character there, and the character can use a pistol. Without this field the seat is closed. See "Pistols from open seats". |
-| `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
+| `channels` | What the seat controls. A seat with `flight` steers. A seat with `weapon.0` fires the guns of group 0. The first weapon channel is on the attack key and the second one is on the alternate attack key. A seat with `turret` turns the turrets of its groups, and at least one hardpoint of these groups needs an `arc`. A seat with `power` shares the power, and a seat with `systems` can use the special part and the countermeasures. The character who steers can do both when nobody sits in such a seat. A seat with `helm` gives orders to the ship, and so does one with `flight`. A character in a seat with `repair` repairs the part that is damaged the most. A name such as `my_mod:sensors` is a channel of a mod. The keys of that mod that belong to the channel work in the seat ([`MODS.md`](MODS.md), section "Keys for a seat in a vehicle"). |
 | `camera` | Where the camera is. It is `chase`, `chase_low`, `turret`, `cockpit`, `orbit` or `rail`. See "The cameras of a seat". |
 | `camera_at` | Where the camera `cockpit` is, in metres from the middle of the vehicle. In a pod the player looks through the port from there. Without this field it is 0.25 m in front of `at` and 0.75 m above it, where the eyes of a sitting character are. |
-| `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire. A mod or a script can choose another gunner for one vehicle (`set_craft_gunner`, `SetVehicleGunner`). |
-| `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. This crew member repairs nothing while the vehicle is out of action. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
-| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
+| `crew` | The record of the kind `gunner` for the member of the crew who fires the turrets of the seat while nobody sits there. A companion in the seat fires like this gunner too. Without this field the turrets of an empty seat do not fire, unless the seat has `crew_skill`. The seat needs a weapon channel, and it cannot have `flight`. A mod or a script can choose another gunner for one vehicle (`set_craft_gunner`, `SetVehicleGunner`). |
+| `crew_skill` | A member of the ship's own crew without a body works in the seat while nobody sits there. The number is the skill of this crew member: the points of Repair of an engineer, and the points of Awareness of a gunner. The seat needs the channel `repair`, or a weapon channel without `flight`. This crew member repairs nothing while the vehicle is out of action. A mod or a script can change it for one vehicle (`set_crew_skill`, `SetCrewSkill`). |
+| `faction`, `rank` | Only members of this faction can sit down in the seat. `faction` is the id of a record of the kind `faction`. `rank` is the name of the lowest rank that can sit there. Without `rank` every member can. `rank` needs `faction`. A mod or a script can put any character into the seat (`seat_character`, `EnterVehicleSeat`). |
 | `locked` | With `true`, nobody can enter the seat until a mod or a script unlocks it. See "Locked seats and checks". |
 | `check` | The name of a script that decides whether a character can enter the seat. See "Locked seats and checks". |
 
@@ -755,9 +784,15 @@ A character goes from the ground to the seat in `enter_ms` milliseconds, and it 
 milliseconds. The character then stands at one of the `exits`. It can enter and leave at once when
 the record has none of these fields.
 
+When none of the `exits` is free, the game tries the left side of the vehicle, the right side and
+the rear. It looks at the height of the ground there first, and then at the height of the floor
+under the seat. A ship can thus float beside a platform that is higher than the lowest part of its
+hull. The last place is the top of the vehicle. In space a character gets out only where it has
+something to stand on. When no place is free, the character stays in the seat.
+
 - A character that changes from one seat to another does not play an animation.
-- A character leaves at once when the vehicle is faster than 3 m/s. The number is
-  `jump_off_m_s` in the section `vehicles.seats` of the rules.
+- A character leaves a fast vehicle at once. The rule `vehicles.seats.jump_off_m_s` says from which
+  speed on.
 - A companion that is still on its way into the vehicle leaves at once when the player leaves.
 - A script or a mod that takes a character out of a vehicle does so at once.
 - A character that walks through a dock port plays no animation of a seat.
@@ -783,7 +818,8 @@ feet_at = [[-1.2, 0.3, -0.3], [-1.2, -0.3, -0.3]]
 | `hands`, `feet` | The names of nodes in the model of the vehicle. The hands and feet go along when such a node moves, as handles do that turn with the wheel. |
 | `hands_at`, `feet_at` | Places in metres. They count from the nodes when the record names nodes, and from the middle of the vehicle when it does not. The hands are held at the palms, and the feet at the ankles. |
 
-Each list has the left side first and then the right side. The left is the left of the character. A
+All four fields can be missing. Each list has at most two entries, the left side first and then the
+right side. The left is the left of the character. A
 place that an arm or a leg cannot reach is as far away as it goes.
 
 ### The cameras of a seat
@@ -818,52 +854,61 @@ player's character into the seat with the name `pilot`, and `seat 2` into the se
 Three numbers can follow `orbit`. With `seat camera orbit 90 10 1` the camera is 90 degrees to the
 left of the nose and 10 degrees above the vehicle, at the usual distance.
 
-This command puts a soldier into the cabin of the courier and saves a picture of the soldier from the
-seat of the pilot.
+This command flies the courier into space, puts a soldier into its cabin and saves a picture of the
+soldier from the seat of the pilot. The game pauses when the soldier comes into sight. The pilot can
+only sit down after that pause, so the command ends it with the space bar. The order `helm course`
+lets the pilot look to the side while the ship keeps its course.
 
 ```
-kjk play --stage space --headless --cmds "seat pilot; wait 1s; seat leave; wait 3s; spawn g_sithtroop01; wait 1s; seat pilot; wait 2s; seat camera cockpit; wait 1s; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
+kjk play --stage space --headless --cmds "wait world; seat pilot; wait 1s; voyage launch; wait 20s; seat leave; wait 3s; god; spawn g_sithtroop01; await /rtwp/paused == true 20s; ui keys tap Space; await /rtwp/paused == false 20s; seat pilot; wait 2s; seat camera cockpit; wait 1s; helm course; wait 500ms; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
 ```
 
 ### Fields of a wheel
 
+Every wheel needs `at` and `radius_m`.
+
 | Field | Meaning |
 |---|---|
 | `at` | Where the middle of the wheel is while the vehicle stands on level ground. |
-| `radius_m`, `width_m` | Half the height of the wheel, and how wide it is. |
-| `steers` | Whether the wheel turns to the side with the steering. It only changes what the player sees. |
-| `drives` | Whether the engine drives the wheel. A vehicle speeds up and brakes only with wheels that it drives and that touch the ground. |
+| `radius_m`, `width_m` | Half the height of the wheel, and how wide it is, in metres. `width_m` is 0.3 when it is missing. |
+| `steers` | Whether the wheel turns to the side with the steering. It only changes what the player sees. It is `false` when it is missing. |
+| `drives` | Whether the engine turns the wheel. A vehicle speeds up and brakes only with such wheels, and only while they touch the ground. It is `true` when it is missing. |
 | `node` | The part of the vehicle's model that is the wheel. The game turns it and moves it up and down. A vehicle without a model gets plain wheels. |
 
-A vehicle has at most 16 wheels. It needs at least one wheel that it drives.
+A vehicle has at most 16 wheels. At least one of them has to have `drives = true`.
 
 ### Hardpoints, guns and shots
 
-A hardpoint is a place for a part. These are its fields.
+A hardpoint is a place for a part. Its name cannot have a `/`. Every hardpoint needs `kinds`. These
+are its fields.
 
 | Field | Meaning |
 |---|---|
-| `order` | The place of the hardpoint in lists. |
+| `order` | The place of the hardpoint in lists. It is 0 when it is missing. |
 | `name` | The name of the place that the player reads on the vehicle screen. Without it the player reads the hardpoint's name in the record. |
 | `kinds` | What fits here, such as `weapon`, `dock`, `breach`, `ramp` or `pod`. |
-| `size` | The largest part that fits. |
-| `at`, `turn_deg` | Where the hardpoint is, and which way it looks. |
-| `half` | Half the size of the part's box. A shot that hits this box damages the part. For a dock port and a ramp it is half the depth, the width and the height of the doorway. |
+| `size` | The largest part that fits, from 1 to 5. It is 1 when it is missing. |
+| `at`, `turn_deg` | Where the hardpoint is, and which way it looks: yaw, pitch and roll in degrees. All of these numbers are 0 when they are missing. |
+| `half` | Half the size of the part's box. A shot that hits this box damages the part. Without this field no shot can hit the part. For a dock port and a ramp it is half the depth, the width and the height of the doorway, and it is `[0.5, 0.8, 1.25]` when it is missing. |
 | `door_at` | Only for a ramp. The middle of the doorway inside of the ship that leads to the ramp. |
-| `faction`, `rank` | Only for a dock port. Only a ship with a member of this faction in one of its seats can dock here. `rank` is the name of the lowest rank that is enough. Every ship can dock at a vehicle that is out of action. |
-| `breaches` | Only for a dock port. Whether it also docks at the `breach` hardpoints of other ships. |
+| `faction`, `rank` | Only for a dock port. Only a ship with a member of this faction in one of its seats can dock here. `rank` is the name of the lowest rank that is enough, and it needs `faction`. Every ship can dock at a vehicle that is out of action. |
+| `breaches` | Only for a dock port. Whether it also docks at the `breach` hardpoints of other ships. It is `false` when it is missing. |
 | `shut_by` | Only for a dock port and a `breach`. The component of a mod that shuts the port, such as `my_mod:hatch`. See "Dock ports". |
 | `enter_at` | Only for an escape pod. Where a character inside of the ship stands to get into it. |
 | `group` | The group of guns that fire together. It is 0 when the record does not say. |
 | `arc` | How far a turret here can turn. See "Turrets". |
 | `repair_at` | Where a character stands to repair the part. Without this field only an engineer and a station can repair it. |
-| `required` | Whether the vehicle must have a part here. A vehicle with `disabled_by = "parts"` is out of action when it has lost all of these parts. |
+| `required` | Whether the vehicle must have a part here. A vehicle with `disabled_by = "parts"` is out of action when it has lost all of these parts. It is `false` when it is missing. |
 | `socket` | The node of the vehicle's model at which the part is drawn. Without it, or when the model has no such node, the part is drawn at `at`. |
 
-A gun is a part with the field `gun`. The gun says which shot it fires (`shot`)
-and how long it takes from one shot to the next (`interval_ms`). `points` says how
-much damage the part takes. A gun with less than half of its points fires more
-slowly. A gun without any points left does not fire.
+A vehicle can have 64 seats and 128 hardpoints. At most 2 of the hardpoints can be ramps.
+
+A gun is a part of the kind `weapon` with the field `gun`. The gun says which shot it fires (`shot`)
+and how long it takes from one shot to the next in milliseconds (`interval_ms`). It needs both
+fields. The field `points` of the part says how much damage the part takes. A worn gun fires more
+slowly. The rule `vehicles.guns.worn_at` says from which loss of points on, and the rule
+`vehicles.guns.worn_delay` says how slow the gun gets at most. A gun without any points left does not
+fire.
 
 A gun can also have `spread_deg`. Each shot then strays from the direction of the gun by chance, by at
 most so many degrees. The spread gets smaller or larger in this order.
@@ -872,21 +917,46 @@ most so many degrees. The spread gets smaller or larger in this order.
    of it.
 2. The changes of mods (`change_craft_stat` with `spread`) and of crafted parts.
 3. The skill of a companion or of a crew member without a body who fires the gun. Each point of
-   Dexterity modifier and Awareness takes away 4% of the spread, up to 60%.
+   Dexterity modifier and Awareness makes the spread smaller. The rules `vehicles.crew.aim_per_point`
+   and `vehicles.crew.aim_most` set how much one point and all points together take away.
 
 A guided missile never strays. The guns of kjk have no spread, and their gunners aim past the target
 by a little instead. A player who fires a gun with a spread sees the own shots at once, because the
 game of the player finds the same directions as the host.
 
-A record of the kind `shot` has the speed, the time that the shot flies, the
-damage, the kind of damage and the look. `sound` is the sound of the gun and
-`hit_sound` is the sound where the shot hits. Both are names of sound files of the
-game. The speed of the vehicle that fires comes on top of the speed of the shot.
+A record of the kind `shot` describes what a gun fires. It needs `speed_m_s`, `life_ms` and
+`damage`.
 
-A record of the kind `damage_type` says how much of the damage a shield, each class of
-armour, the hull, a part and a character take, in thousandths. 1,000 means all of it.
-kjk has the kinds `energy` and `ion`. An ion shot does twice its damage to shields and
-to parts, 15% of it to the hull, and nothing to a character.
+| Field of a `shot` | Meaning |
+|---|---|
+| `speed_m_s` | How fast the shot is, in metres per second. The speed of the vehicle that fires comes on top of this. |
+| `life_ms` | How long the shot flies, in milliseconds. |
+| `damage` | How many points of damage the shot does. |
+| `damage_type` | The ID of a record of the kind `damage_type`. Without this field everything that the shot hits takes the same damage. |
+| `guidance` | The ID of a record of the kind `guidance`. A shot with this field is a guided missile. See "Guided missiles". |
+| `radius_m` | How thick the shot is for what it hits: half of its width in metres. It is 0.05 when it is missing. |
+| `color` | The colour of its light: red, green and blue, each from 0 to 1. It is `[1.0, 0.25, 0.1]` when it is missing, which is a red. |
+| `length_m`, `width_m` | How long and how wide the shot is drawn, in metres. They are 3 and 0.12 when they are missing. |
+| `sound`, `hit_sound` | The sound of the gun, and the sound where the shot hits. Both are names of sound files of the game, without the ending. |
+
+A record of the kind `damage_type` says how much of the damage of a shot something takes, in
+thousandths. 1,000 means all of it, and every number is 1,000 when it is missing. Only `name` is
+required.
+
+| Field of a `damage_type` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `shield_thousandths` | How much of the damage a shield takes. A shot with 0 never gets through a shield. |
+| `armour_thousandths` | How much of the damage a vehicle with each class of armour takes. The fields inside are `light`, `medium`, `heavy` and `capital`. A shot with 0 for a class cannot damage the hull or the parts of such a vehicle. |
+| `hull_thousandths` | How much of the damage the hull takes. |
+| `part_thousandths` | How much of the damage the part takes that is hit. |
+| `crew_thousandths` | How much of the damage a character takes. |
+| `row` | The row of `damagetypes.2da` that counts for the resistances and the immunities of a character. |
+
+The number for the armour is multiplied with the one for the hull or the part. kjk has the kinds
+`energy`, `ion` and `small_arms`. An ion shot does twice its damage to shields and to parts, 15% of it
+to the hull, and nothing to a character. `small_arms` is the kind of the blaster bolts that
+characters on foot fire at vehicles.
 
 ```toml
 schema = 1
@@ -905,8 +975,9 @@ width_m = 0.25
 ### Turrets
 
 A gun in a hardpoint with the field `arc` is a turret. `yaw_deg` is how far it turns to
-the right and to the left, `pitch_deg` is how far it turns down and up, and `turn_deg_s`
-is how fast it turns. The degrees count from the direction in which the hardpoint looks.
+the right and to the left, from -180 to 180. `pitch_deg` is how far it turns down and up, from -90 to
+90. An `arc` needs both. `turn_deg_s` is how many degrees the turret turns in a second, and it is 90
+when it is missing. The degrees count from the direction in which the hardpoint looks.
 
 ```toml
 [fields.hardpoints.turret_top]
@@ -921,16 +992,24 @@ turrets of a seat look the same way, and they turn as fast as the slowest of the
 does not fire while the player looks to a place outside of its arc.
 
 A record of the kind `gunner` describes a member of the crew who fires turrets. The
-gunner picks the enemy with the most points. `near` is the points for an enemy that is
-close, `attacker` those for an enemy that attacks the ship, and `weak` those for an enemy
-with a damaged hull. `aim_error_deg` is how far the gunner aims past the enemy at most,
-and `reaction_ms` is how long the gunner keeps the same mistake. The field `policy` can name a
-function of a mod, for example `my_mod:weakest`. This function then picks the enemy.
+gunner picks the enemy with the most points. No field is required.
+
+| Field of a `gunner` | Meaning | Without the field |
+|---|---|---|
+| `policy` | What picks the enemy. `threat` counts the points of the fields below. The field can also name a function of a mod, for example `my_mod:weakest`. This function then picks the enemy. | `threat` |
+| `near` | The points for an enemy right next to the ship. An enemy that is farther away has fewer points. An enemy at the end of the range has 0. | 1 |
+| `attacker` | The points for an enemy that attacks the ship. | 1 |
+| `weak` | The points for an enemy with almost no hull left. An enemy without damage has 0. | 0.5 |
+| `keep` | The points for the enemy that the gunner fires at already. | 0.3 |
+| `aim_error_deg` | How far the gunner aims past the enemy at most, in degrees. | 1 |
+| `reaction_ms` | How long the gunner keeps the same mistake, in milliseconds. | 600 |
+| `fire_angle_deg` | The gunner fires when the guns point closer to the right direction than this, in degrees. | 3 |
+| `range_share` | The gunner fires from this share of the reach of the guns on. | 0.8 |
 
 kjk has two gunners. `kjk.vehicles:gunner/regular` fires the turrets of all ships. A mod or a script
-can give a turret of one ship the gunner `kjk.vehicles:gunner/veteran`, who aims better and fires from
-farther away, or a gunner of its own. It names the ship, the seat and the gunner. A saved game keeps
-the new gunner.
+can choose another gunner for a turret of one ship. This can be `kjk.vehicles:gunner/veteran`, who
+aims better and fires from farther away, or a gunner of the mod. The mod or the script names the ship,
+the seat and the gunner. A saved game keeps the new gunner.
 
 ### Parts on parts
 
@@ -961,7 +1040,7 @@ right = "kjk.vehicles:part/light_laser_cannon"
 
 | Field of a place | Meaning |
 |---|---|
-| `kinds`, `size` | What fits here, as for a hardpoint of a vehicle. A part with places of its own does not fit, and neither does a dock port, a ramp or an escape pod. |
+| `kinds`, `size` | What fits here, as for a hardpoint of a vehicle. `kinds` is required, and it cannot have `dock`, `breach`, `ramp` and `pod`. A part with places of its own does not fit. |
 | `at`, `turn_deg` | Where the place is and which way it looks, seen from the hardpoint of the part below. All guns of a turret point where the turret points, so `turn_deg` counts only on a part that does not turn. |
 | `half` | Half the size of the box where a shot damages the part. |
 | `order`, `name` | The order in lists, and the name that the player reads. |
@@ -977,43 +1056,47 @@ turret_top = "kjk.vehicles:part/modular_turret"
 "turret_top/left" = "kjk.vehicles:part/light_ion_cannon"
 ```
 
-These rules hold for a part on another part.
+These rules apply to a part on another part.
 
 - It belongs to the same group of guns as the hardpoint below, and the same seat fires it.
 - On a turret it goes around the turret when the turret turns.
 - It does not work while the part below is switched off or destroyed.
 - It has a permanent number, points, heat and power of its own, as every part has.
 - It has its own line on the vehicle screen, and a workshop can change it there.
-- A workshop that removes the part below also takes the parts on it, and pays for all of them.
+- A workshop that removes the part below also takes the parts on it. The player gets the credits for
+  all of them.
 
 A part can have 16 places. The records name up to 256 boxes on one vehicle that shots can hit,
 counting the places on every part that fits.
 
 ### Parts
 
-A part is a record of the kind `part`. Every part has these fields.
+A part is a record of the kind `part`. Every part needs `name` and `kind`. These are the fields.
 
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
-| `kind`, `size` | Where the part fits. A hardpoint takes the kinds in its list `kinds`, up to its `size`. |
-| `mass_kg` | The mass of the part. |
+| `kind`, `size` | Where the part fits. A hardpoint takes the kinds in its list `kinds`, up to its `size`. `size` is from 1 to 5, and it is 1 when it is missing. |
+| `mass_kg` | The mass of the part in kilograms. It is 0 when it is missing. |
 | `price` | How many credits a workshop asks for the part. Without this field the part costs nothing. |
-| `points` | How much damage the part takes. A part with less than half of its points works worse, and a part without any points does not work. |
-| `power_output` | How much power the part makes. A part with this field is a reactor. |
-| `power_draw` | How much power the part needs. |
+| `points` | How much damage the part takes. It is 100 when it is missing. A part that has lost too many of its points works worse, and a part without any points does not work. The rule `vehicles.guns.worn_at` says how many points these are. |
+| `gun` | The gun of a part of the kind `weapon`. See "Hardpoints, guns and shots". |
+| `shield` | The shield of a part of the kind `shield`. See "Shields". |
+| `power_output` | How much power the part makes, up to 10,000. A part with this field is a reactor. It is 0 when it is missing. |
+| `power_draw` | How much power the part needs, up to 10,000. It is 0 when it is missing. |
 | `priority` | Which parts stop first when the power is not enough. The part with the smallest number stops first. It is 0 when the record does not say. |
-| `heat_per_s` | How hot the part gets in a second of work, as a percentage of what it can take. |
-| `tuning_deltas` | How the part changes the numbers of the vehicle. |
+| `heat_per_s` | How hot the part gets in a second of work, as a percentage of what it can take, up to 1,000. A gun works from a shot until it can fire again. A part with `active` works while its effect lasts, an engine while the pilot boosts, and every other part always. It is 0 when it is missing. |
+| `tuning_deltas` | How the part changes the numbers of the vehicle. See "The effects of parts". |
+| `rolled` | The numbers that each part of this kind changes by chance. See "The effects of parts". |
 | `active` | What the part does when its key is pressed. |
 | `hook` | The function of a mod that does the work of the part, such as `cloak:stealth`. See "Events, damage and orders for mods". |
-| `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). |
+| `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). It is from 0.05 to 20. |
 | `pod` | The vehicle that an escape pod becomes when it leaves the ship. Every part of the kind `pod` needs this field. |
 | `audio` | The sounds of the part, each under the moment at which it plays. See "The sounds of vehicles". |
 | `hardpoints`, `loadout` | The places for other parts on this part, and the parts that a new part has there. See "Parts on parts". |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
-| `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
-| `lods` | Simpler models for a camera that is farther away. Each has a `model` and the distance `from_m` in metres. |
+| `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. `model_scale` is from 0.01 to 100, and it is 1 when it is missing. |
+| `lods` | Simpler models for a camera that is farther away. Each needs a `model` and the distance `from_m` in metres. Each distance is larger than the one before it. |
 | `paint` | The red, green and blue that the vehicle is painted in, from 0 to 1. The colours of its model are multiplied by them. When several parts have a paint, the first one counts. A room inside of a ship keeps its colours, and the pieces of a ship that breaks up have its paint. |
 | `glow` | The red, green and blue of the light that the part makes. |
 | `vfx` | The effects of the part, each under the moment at which it shows. See "The effects of parts". |
@@ -1069,22 +1152,23 @@ the vehicle, and one with `add` adds to it.
 | `spread_mul` | How far the shots of the guns stray. |
 
 A vehicle with parts of the kind `engine` needs them. When one of two engines is broken,
-the vehicle speeds up half as fast. It also turns more slowly, because the engines feed the
-thrusters that turn it. A vehicle whose engines are all broken has lost half of its turn rate,
-and one with one broken engine of two has lost a quarter. A vehicle without such parts has its
-engines built in.
+the vehicle speeds up half as fast. It also turns more slowly. The rule `vehicles.power.turn_lost`
+says how much of its turn rate a vehicle has lost when all of its engines are broken. With one broken
+engine of two it has lost half of that. A vehicle without such parts has its engines built in.
 
 A ship whose engines push only on one side turns towards the other side by itself. `at` of the
-hardpoints says where each engine is. At full thrust the ship turns with a quarter of its turn
-rate, and with less thrust it turns more slowly. The pilot can steer against it, and an AI pilot
+hardpoints says where each engine is. The rule `vehicles.power.lopsided_pull` says how fast the ship
+turns at full thrust. With less thrust it turns more slowly. The pilot can steer against it, and an AI pilot
 always does. The handling models `space`, `atmosphere` and `hover` do this. Wheels, tracks, legs
 and rails keep a vehicle on its course. A handling model of a mod decides about this by itself.
 
 `rolled` is for crafted parts. Every part of such a kind changes some numbers of the vehicle by
 chance, and it keeps them for good. A part gets four of the numbers in the list, or all of them
-when the list is shorter. Each entry has the smallest and the largest change in thousandths. The
-names are those of `change_craft_stat`, such as `accel`, `yaw`, `top_speed`, `shield` and
-`signature`. This engine gives a ship 5% to 20% more thrust and may make it easier to find:
+when the list is shorter. Each entry has the smallest and the largest change in thousandths, from
+-1,000 to 9,000. The names are those of `change_craft_stat`: `mass`, `accel`, `brake`, `left_accel`,
+`right_accel`, `up_accel`, `down_accel`, `pitch`, `yaw`, `roll`, `top_speed`, `boost_speed`, `shield`,
+`shield_recharge`, `sensors`, `signature`, `jump_time`, `thrust`, `turn` and `spread`. With this engine
+a ship speeds up 5% to 20% faster, and it may be easier to find:
 
 ```toml
 [fields.rolled]
@@ -1103,7 +1187,8 @@ The host works out what a vehicle can do in this order.
 2. The parts with their `tuning_deltas`, in the order of the hardpoints. A worn part does only a
    share of them.
 3. The skill of the pilot. Each point of Dexterity modifier and Awareness makes the vehicle turn
-   1% faster, up to 15%.
+   faster. The rules `vehicles.crew.turn_per_point` and `vehicles.crew.turn_most` set how much one
+   point and all points together add.
 4. The changes of mods (`change_craft_stat`) and of crafted parts. All of them add up.
 5. The mass of the cargo. A script sets it with `set_craft_cargo` or `SetVehicleCargo` and reads it
    with `read_craft_cargo` or `GetVehicleCargo`. A WASM mod does the same with `set_cargo` and
@@ -1117,13 +1202,16 @@ The players get only the result (`CraftStats`).
 
 #### Parts with a key
 
+An `active` needs `effect`, `slot`, `duration_ms` and `cooldown_ms`. A part with a `gun` cannot have
+an `active`.
+
 | Field of `active` | Meaning |
 |---|---|
 | `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `ecm` jams the missiles of the enemies in reach. See "Jammers". `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". `tow_line` takes a wreck, an empty ship or an object in tow. See "Tow lines". `hook` leaves the effect to the function of a mod, which the part names with `hook`. It needs a `cooldown_ms` of at least 100. |
 | `slot` | The key: `special`, `countermeasures`, `boost` or `jump`. All parts with the same key start together. |
-| `duration_ms`, `cooldown_ms` | How long the effect lasts, and how long the part rests after that. |
-| `heat_cost` | How hot one use makes the part, in percent. |
-| `power_draw` | How much more power the part needs while the effect lasts. |
+| `duration_ms`, `cooldown_ms` | How long the effect lasts, and how long the part rests after that, in milliseconds. `duration_ms` is more than 0, and both together are at most 65,535. |
+| `heat_cost` | How hot one use makes the part, in percent, from 0 to 100. It is 0 when it is missing. |
+| `power_draw` | How much more power the part needs while the effect lasts. It is 0 when it is missing. |
 | `reach_m` | Only for `tractor_beam`, `tow_line` and `ecm`, which need it. How far it reaches. A beam counts from the dock port, a line from the hull, and a jammer from the middle of the vehicle. |
 | `pull_m_s` | Only for `tractor_beam` and `tow_line`, which need it. How fast it pulls. |
 | `length_m` | Only for `tow_line`, which needs it. How many metres of room the line leaves between the two ships. |
@@ -1152,26 +1240,39 @@ a missile that follows the ship is close.
 
 #### Power and heat
 
-A vehicle with a reactor shares its power by 16 points between the engines, the shields,
-the weapons and the systems. At first each of the four has 4 points. A key gives one of
-them 7 points and each of the others 3. The same key brings the balance back. More points
+A vehicle with a reactor divides its power by 16 points between the engines, the shields,
+the weapons and the systems. At first each of the four has 4 points. A key moves points to one of
+them. This one then has as many points as the rule `vehicles.power.favoured_pips` says, and the
+other three divide the rest. The same key brings the balance back. More points
 also make the engines faster and let the vehicle turn faster, charge the shields faster, let the
 guns fire more often and let the sensors reach further.
 
+The kind of a part says which of the four its power comes from.
+
+| Kind of the part | Where its power comes from |
+|---|---|
+| `engine`, `booster`, `repulsor` | The engines |
+| `shield` | The shields |
+| `weapon` | The weapons |
+| Every other kind | The systems |
+
 What one of the four does not need goes to the others. When the power is still not enough,
-parts stop. The part with the smallest `priority` stops first. Of two parts with the same
+parts stop. Each of the four stops its own parts, and the part with the smallest `priority` stops
+first. Of two parts with the same
 priority the one whose hardpoint comes later stops first. `kjk mod check` warns when the usual
 parts of a vehicle need more power than its reactor makes. The page **Parts** of the vehicle screen
 warns the player too, for the parts that the vehicle has and for a part that a workshop offers. It
 names the parts that stay without power when each of the four has 4 points. The player can still buy
 such a part. A vehicle without a reactor has all the power that it needs.
 
-A part with 100% heat stops. It works again when it has cooled down to 50%.
+A part with 100% heat stops. It works again when it has cooled down. The rule
+`vehicles.heat.cooled_at` says how much heat it can still have then.
 
 #### Sets of parts
 
 The field `loadout` of a vehicle names its usual parts. A record of the kind `loadout` is
-another set of parts for the same vehicle.
+another set of parts for the same vehicle. It needs `name` and `vehicle`. A hardpoint that is not in
+`parts` stays empty.
 
 ```toml
 schema = 1
@@ -1200,18 +1301,20 @@ inside.
 
 ### Shields
 
-A shield generator is a part with the field `shield`.
+A shield generator is a part of the kind `shield` with the field `shield`. It needs `points` and
+`recharge_per_s`.
 
-| Field | Meaning |
+| Field of `shield` | Meaning |
 |---|---|
-| `points` | How much damage the shield takes on each side of the vehicle. A vehicle with several generators has the sum of their points. |
+| `points` | How much damage the shield takes on each side of the vehicle. It is more than 0. A vehicle with several generators has the sum of their points. |
 | `recharge_per_s` | How many points each side gets back in a second. |
-| `recharge_after_ms` | How long a side has to be without a hit until it gets points back. |
-| `color` | The light of the shield where a shot hits it. |
+| `recharge_after_ms` | How long a side has to be without a hit until it gets points back, in milliseconds. It is 4,000 when it is missing. |
+| `color` | The light of the shield where a shot hits it: red, green and blue, each from 0 to 1. It is `[0.3, 0.6, 1.0]` when it is missing, which is a blue. |
 
 The shield of the side that is hit takes the damage first. The rest of a shot that is
-too strong for it goes on to the hull. A generator with less than half of its points
-charges the shield more slowly, and a broken one makes no shield.
+too strong for it goes on to the hull. A worn generator charges the shield more slowly, and a broken
+one makes no shield. The rule `vehicles.guns.worn_at` says from which loss of points on a part is
+worn.
 
 ### Sensors
 
@@ -1222,8 +1325,8 @@ between two ships hides them from each other. The sensors know a ship in three w
 | Level | From where on | What the pilot reads |
 |---|---|---|
 | Detected | The whole range | "Unknown ship" and the distance |
-| Identified | 60% of the range | The name and the distance |
-| Scanned | 15% of the range, after 5 seconds | The name, the distance and how much of the hull is left |
+| Identified | A part of the range (`vehicles.sensors.identify_share`) | The name and the distance |
+| Scanned | A smaller part of the range (`vehicles.sensors.scan_share`), after some seconds (`vehicles.sensors.scan_ms`) | The name, the distance and how much of the hull is left |
 
 The numbers are in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md). A
 native plugin can replace the rule with `VehicleEngine::sensor_rules`. A mod with a WASM module can
@@ -1240,22 +1343,24 @@ game draws them. A server can hold them back (the setting `hide_unknown_ships` i
 A missile is a shot whose record names a `guidance` record. The gun that fires it is a
 launcher, and it works like any other gun.
 
-| Field of a `guidance` record | Meaning |
-|---|---|
-| `pursuit` | How the missile turns. `pure` always points at the target. `lead` points at the place where the two will meet. `proportional` turns faster than the direction to the target turns, and it needs the smallest turns. |
-| `gain` | How many times as fast as that direction the missile turns. Only `proportional` uses it. |
-| `turn_deg_s` | How fast the missile turns at most. |
-| `seeker_deg` | How far from its nose the missile sees the target. When the target is further to the side, the missile loses it for good and flies straight on. |
-| `straight_ms` | How long the missile flies straight on after it left the launcher. |
-| `lock_ms` | How long a target has to be in front of the launcher until the lock is complete. |
-| `lock_deg`, `lock_m` | How far to the side and how far away the target can be for that. |
-| `decoyed_thousandths` | How likely it is that chaff leads the missile astray, in thousandths. |
-| `jammed_thousandths` | How likely it is that a jammer leads the missile astray when it starts, in thousandths. It is 400 when the record does not have it. |
-| `guide` | The function of a mod that says where the missile turns, for example `my_mod:climb`. Then `pursuit` and `gain` count only when that function fails. |
+Only `turn_deg_s` is required.
+
+| Field of a `guidance` record | Meaning | Without the field |
+|---|---|---|
+| `pursuit` | How the missile turns. `pure` always points at the target. `lead` points at the place where the two will meet. `proportional` turns faster than the direction to the target turns, and it needs the smallest turns. | `proportional` |
+| `gain` | How many times as fast as that direction the missile turns. Only `proportional` uses it. | 4 |
+| `turn_deg_s` | How many degrees the missile turns in a second at most. | |
+| `seeker_deg` | How far from its nose the missile sees the target, in degrees. When the target is further to the side, the missile loses it for good and flies straight on. | 60 |
+| `straight_ms` | How long the missile flies straight on after it left the launcher, in milliseconds. | 250 |
+| `lock_ms` | How long a target has to be in front of the launcher until the lock is complete, in milliseconds. | 1,500 |
+| `lock_deg`, `lock_m` | How many degrees to the side and how many metres away the target can be for that. | 12 and 3,000 |
+| `decoyed_thousandths` | How likely it is that chaff leads the missile astray, in thousandths. | 700 |
+| `jammed_thousandths` | How likely it is that a jammer leads the missile astray when it starts, in thousandths. | 400 |
+| `guide` | The function of a mod that says where the missile turns, for example `my_mod:climb`. Then `pursuit` and `gain` count only when that function fails. | No function |
 
 The seat of a launcher locks on an enemy before anybody else, and then on the ship that
 is closest to the direction of the launcher. The key "Aim" locks on the ship that is closest to that
-direction, also when it is no enemy. The key "Lock On" picks the next one. A
+direction, also when it is no enemy. The key "Lock-On" picks the next one. A
 missile that is fired before the lock is complete flies straight on. An AI pilot locks
 only on the ship that it attacks, and it waits for the lock.
 
@@ -1291,14 +1396,15 @@ lock_ms = 2500
 A dock port is a hardpoint with the kind `dock`. It looks out of the vehicle along
 its own first axis. A ship docks when its pilot presses the key and one of its free
 ports is close to a free port of another vehicle, faces it and is slow enough. The
-limits are in the chapter "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
+limits are in the section "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
 not fit a port that is smaller than itself. The other vehicle then draws the ship to
 its port. An enemy ship does not open its ports until it is out of action.
 
-The hulls of the two ships must let their ports come within 3 m of each other. A port on the side of
+The hulls of the two ships must let their ports come close to each other. The rule
+`vehicles.dock.reach_m` says how close. A port on the side of
 a ship should therefore be one of the outermost places of that side. The wings of the courier reach
-1.6 m past its airlock. A ship whose wings reach 3 m or more past its port cannot dock at another
-ship with a flat side. The check "every ship docks at every other one" in the group `docks` flies
+1.6 m past its airlock. A ship whose wings reach farther past its port than this rule says cannot
+dock at another ship with a flat side. The check "every ship docks at every other one" in the group `docks` flies
 every pair of kjk's ships together, and the hulls have to let the ports come within 2 m.
 
 A port of a station can also lead straight into an area of the game. [`STAR-SYSTEMS.md`](STAR-SYSTEMS.md),
@@ -1346,8 +1452,8 @@ docked at it.
   formation.
 - The fighters wait in their ports while no enemy is within the range of the carrier's sensors
   (`sensors_m`).
-- When an enemy comes, the carrier lets one fighter go every 3 seconds. The fighter in the first port
-  goes first. The rule `vehicles.dock.launch_every_ms` has this time.
+- When an enemy comes, the carrier lets one fighter go after another. The fighter in the first port
+  goes first. The rule `vehicles.dock.launch_every_ms` sets the time between two of them.
 - A fighter with the order to attack somebody leaves its port at any distance. A fighter with the
   order to follow or to hold its position stays docked until the order changes.
 - A ship with a player in the pilot's seat leaves only when the player presses the key.
@@ -1442,7 +1548,8 @@ something that is towed cannot tow anything itself.
 
 The line also lets go by itself in these cases.
 
-- The two are 1.25 times as far apart as the line reaches. Then it tears.
+- The two are much farther apart than the line reaches. Then it tears. The rule
+  `vehicles.tow.tears_share` says at how many times its reach this happens.
 - The part or the ship with the line does not work any more.
 - One of the two docks, lands, or sets out on a way through the star system or on a jump.
 - Somebody flies the other ship again.
@@ -1465,8 +1572,8 @@ kjk play --stage space --headless --cmds "seat pilot; wait 1s; refit courier_sal
 An escape pod is a part of the kind `pod`. Its field `pod` names a vehicle with at least one
 seat. When somebody leaves the ship in it, the game makes a new vehicle with this record at the
 place of the hardpoint. The character sits in its first seat. The pod flies away along the
-first axis of the hardpoint, with 20 m/s on top of the speed of the ship. The number is
-`speed_m_s` in the section `vehicles.pods` of the rules.
+first axis of the hardpoint. The rule `vehicles.pods.speed_m_s` sets how much faster than the ship
+it is then.
 
 A player in a seat leaves in the first pod that has a free way. A player who walks around
 inside of the ship has to stand near `enter_at` of a pod. The part is gone after that. A crew
@@ -1515,8 +1622,8 @@ Somebody without an escape pod can leave a ship too. This happens in two cases.
 - A ship breaks up, and somebody is still in one of its seats.
 - A player in a seat of a ship that is out of action holds the key for the pods, and no pod is left.
 
-The character then drifts away from the ship with 1.5 m/s. The number is `adrift_m_s` in the section
-`vehicles.pods` of the rules. The pilot of another ship who is within 40 m takes the character on
+The character then drifts away from the ship. The rule `vehicles.pods.adrift_m_s` sets how fast. The
+pilot of another ship who is within 40 m takes the character on
 board with the key for objects, and the character sits in a free seat of this ship. A seat from which
 nobody steers is taken first. A seat that is locked, has a check or is only for members of a faction
 stays free. Without a free seat the pilot is told that it does not work. Nobody attacks the character
@@ -1527,14 +1634,15 @@ The character sits in an object with a seat. It is the record
 another object for its crew.
 
 The crew of a ship leaves it too when the ship is out of action and no player is aboard. That is
-the AI pilot, the crew of the guns, and every character in a seat who has no player. One of them
-leaves every 1.5 seconds until everybody is out or the ship has no more pods. Each pod flies 2,000
-metres away from the wreck and waits there. Nobody attacks it. An AI pilot or gunner has no body
-in the game, so its pod is gone after 60 seconds, as if somebody had picked it up. A pod with a
+the AI pilot, the crew of the guns, and every character in a seat who has no player. They leave one
+after another until everybody is out or the ship has no more pods. The rule
+`vehicles.pods.crew_every_ms` sets the time between two pods. Each pod flies away from the wreck and
+waits there. The rule `vehicles.pods.away_m` sets how far it flies. Nobody attacks it. An AI pilot or
+gunner has no body in the game, so its pod disappears after some time, as if somebody had picked it
+up. The rule `vehicles.pods.crew_adrift_ms` sets this time. A pod with a
 character in it stays. The crew stays in the ship while another ship holds it, while its inside
-is in use, and while a player is aboard. The numbers `crew_every_ms`, `away_m` and
-`crew_adrift_ms` are in the section `vehicles.pods` of the rules. The record of a pod needs the
-field `autopilot`, which names the pilot who flies it, or else the pilot of the ship flies it.
+is in use, and while a player is aboard. The field `autopilot` in the record of a pod
+names the pilot who flies it. Without this field the pilot of the ship flies it.
 
 ### Objects in space
 
@@ -1561,6 +1669,8 @@ at = [0.0, 0.0, 0.0]
 half = [0.82, 0.82, 1.89]
 ```
 
+Only `name` is required.
+
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
@@ -1569,16 +1679,17 @@ half = [0.82, 0.82, 1.89]
 | `collision` | The exact shape of a large object, as for a ship (section "The shape of a large ship"). |
 | `solid` | Whether ships run into the object. With `false` they fly through it, but shots still hit it. It is `true` without this field. |
 | `hull_points` | How much damage the object takes before it is destroyed. Without this field it cannot be damaged. |
-| `armour`, `destroyed_sound` | As for a vehicle. |
-| `signature` | How easy it is for sensors to find the object. With 0.5 a ship has to be twice as close, and with 0 no sensor finds it. |
-| `blocks_sensors` | With `true` the sensors of ships cannot look through the object. |
-| `use_m` | How close the hull of a ship has to be to the middle of the object to use it, in metres. Without this field nobody can use it. |
+| `armour` | How strong the object is, as for a vehicle. It is `light` without this field. |
+| `destroyed_sound` | The sound of the object when it is destroyed. It is the name of a sound file of the game. |
+| `signature` | How easy it is for sensors to find the object. With 0.5 a ship has to be twice as close, and with 0 no sensor finds it. It is 1 without this field. |
+| `blocks_sensors` | With `true` the sensors of ships cannot look through the object. It is `false` without this field. |
+| `use_m` | How close the hull of a ship has to be to the middle of the object to use it, in metres. It is 10,000 at most. Without this field nobody can use the object. |
 | `used_by` | `key` when a pilot has to press the key for it. `near` when every ship that comes close enough uses it, as with a mine. It is `key` without this field. |
-| `use_text` | What the pilot reads who can use the object with the key. |
-| `used_up` | With `true` the object is gone after a ship used it once. |
-| `stays_s` | How long the object stays, in seconds. Without this field it stays for good. |
+| `use_text` | What the pilot reads who can use the object with the key. It needs `use_m`, and an object with `used_by = "near"` cannot have it. |
+| `used_up` | With `true` the object is gone after a ship used it once. It needs `use_m`. It is `false` without this field. |
+| `stays_s` | How long the object stays, from 1 to 2,592,000 seconds, which are 30 days. Without this field it stays for good. |
 | `seats` | Seats for people who drift in space, each under its own name. They have the fields of the seats of a vehicle, but they control nothing. A ship that uses the object takes the people in it into its own free seats. An object with seats needs `use_m`, and it cannot have `hull_points` or `stays_s`. Without a `model` only the people are drawn. |
-| `ports` | Dock ports, each under its own name. A tractor beam needs one to hold the object. |
+| `ports` | Places for ships to dock, each under its own name. They are hardpoints of the kind `dock` or `breach`. A tractor beam can only take an object that has one. |
 | `towable` | Whether a ship can take the object in tow with a tow line. It is `true` without this field. |
 | `mass_kg` | How heavy the object is for a ship that tows it, in kilograms. It is 1,000 without this field. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) for the events `used`, `damaged`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
@@ -1650,26 +1761,41 @@ for whom there is no room stays where it is.
 ### AI pilots
 
 A record of the kind `pilot` is an AI pilot. The field `model` names the way the
-pilot flies. kjk has the model `fighter`, which attacks the nearest enemy, breaks
-away when it gets too close, flies around other ships, and comes back. Its numbers
-say how far the pilot sees, how quickly the pilot notices a turn, and how well the
-pilot aims.
+pilot flies, and every record needs it. kjk has the models `fighter`, `captain` and `helm`. Every
+other field can be missing, and the pilot then has the usual number.
+
+A pilot with the model `fighter` attacks the nearest enemy, breaks away when it gets too close, flies
+around other ships, and comes back. These numbers say how well the pilot flies and aims.
+
+| Field of a `pilot` with the model `fighter` | Meaning | Usual number |
+|---|---|---|
+| `sight_m` | How far away the pilot sees an enemy, in metres. | 8,000 |
+| `reaction_ms` | How long it takes until the pilot notices that the enemy turned, in milliseconds. | 400 |
+| `aim_error_deg` | How far the pilot aims past the enemy at most, in degrees. | 1 |
+| `turn_share` | How much of the ship's turn rate the pilot uses, from 0.1 to 1. | 0.8 |
+| `fire_angle_deg` | The pilot fires when the nose is closer to the right direction than this, in degrees. | 3 |
+| `fire_range_share` | The pilot fires from this share of the reach of the guns on. | 0.7 |
+| `break_m` | The pilot breaks away when the enemy is closer than this, in metres. The sizes of both ships come on top. | 150 |
+| `break_ms` | How long the pilot flies away before the next attack, in milliseconds. | 3,500 |
+| `chase_m` | From this distance on the pilot slows down to the speed of the enemy, in metres. | 500 |
+| `avoid_s` | How many seconds ahead the pilot looks for other ships in the way. | 3 |
+| `chaff_m` | The pilot uses the countermeasures when a missile that follows the ship is closer than this, in metres. | 500 |
 
 A pilot with the model `fighter` can also decide to give a fight up. These fields say
 when. A pilot whose record has none of them fights until its ship is out of action.
 
 | Field of a `pilot` with the model `fighter` | Meaning |
 |---|---|
-| `flee_hull_share` | The pilot gives up when less than this share of the hull is left. |
-| `flee_odds` | The pilot gives up when its side has less than this share of the strength of both sides. With 0.5 it fights only as long as its side is the stronger one. |
-| `calls_for_help` | With `yes` a pilot who would give up first calls the ships of its side that are close. It fights on until they come. |
-| `drops_cargo` | With `yes` a pilot who gives up throws the cargo away, so that the enemies stop to take it. |
-| `yield_hull_share` | A pilot who gives up and cannot get away surrenders when less than this share of the hull is left. |
+| `flee_hull_share` | The pilot gives up when less than this share of the hull is left. 0.3 means 30%. It is 0 when it is missing. |
+| `flee_odds` | The pilot gives up when its side has less than this share of the strength of both sides. With 0.5 it fights only as long as its side is the stronger one. It is 0 when it is missing. |
+| `calls_for_help` | With `yes` a pilot who would give up first calls the ships of its side that are close. It fights on until they come. It is `no` when it is missing. |
+| `drops_cargo` | With `yes` a pilot who gives up throws the cargo away, so that the enemies stop to take it. It is `no` when it is missing. |
+| `yield_hull_share` | A pilot who gives up and cannot get away surrenders when less than this share of the hull is left. It is 0 when it is missing, and then the pilot never surrenders. |
 
-A pilot who gives up flees when its ship is fast enough to get away. It needs at least 95%
-of the speed of its fastest enemy for that. A pilot who flees comes back when the hull and
-the odds are 1.25 times as high as in the two fields above. These numbers are the same for all
-pilots. They are in the section `choices` of `data/rules/vehicles.toml`. The enemies leave a
+A pilot who gives up flees when its ship is fast enough to get away. The rule
+`vehicles.choices.gets_away` compares its speed with that of its fastest enemy. A pilot who flees
+comes back when the hull and the odds are clearly better than in the two fields above. The rule
+`vehicles.choices.flees_on` says how much better. Both rules are the same for all pilots. The enemies leave a
 ship alone that has surrendered. kjk has the pilots `kjk.vehicles:pilot/trader`,
 `kjk.vehicles:pilot/raider` and `kjk.vehicles:pilot/patrol`, which decide like this. The
 pilot `kjk.vehicles:pilot/regular` never gives up.
@@ -1678,14 +1804,14 @@ A pilot with the model `fighter` can also evade. It does that when an enemy is b
 points its nose at it. The pilot then leaves its target for some time. These fields say how it flies
 in that time. A pilot whose record has no `evade` does not do it.
 
-| Field of a `pilot` with the model `fighter` | Meaning |
-|---|---|
-| `evade` | The pattern. With `weave` the ship swings to the left and to the right. With `spiral` it flies around the straight line. With `jink` it changes to a new direction twice in each swing. |
-| `evade_m` | How close the enemy behind the ship has to be. |
-| `evade_angle_deg` | How far the nose of the enemy can point past the ship. |
-| `evade_ms` | How long the pilot evades. Afterwards it fights for at least as long before it evades again. |
-| `evade_turn_deg` | How far the ship turns away from the straight line. |
-| `evade_swing_ms` | How long one swing takes, from one side to the other and back. |
+| Field of a `pilot` with the model `fighter` | Meaning | Usual value |
+|---|---|---|
+| `evade` | The pattern. With `weave` the ship swings to the left and to the right. With `spiral` it flies around the straight line. With `jink` it changes to a new direction twice in each swing. | `none` |
+| `evade_m` | How close the enemy behind the ship has to be, in metres. | 1,000 |
+| `evade_angle_deg` | How far the nose of the enemy can point past the ship, in degrees. | 10 |
+| `evade_ms` | How long the pilot evades, in milliseconds. Afterwards it fights for at least as long before it evades again. | 4,000 |
+| `evade_turn_deg` | How far the ship turns away from the straight line, in degrees. | 30 |
+| `evade_swing_ms` | How long one swing takes, from one side to the other and back, in milliseconds. | 3,000 |
 
 A pilot with a pattern also flies like this when it breaks away from its target and when it flees.
 The pilot `kjk.vehicles:pilot/evasive` flies like the regular one and evades with a spiral. The ships
@@ -1704,16 +1830,16 @@ and missiles").
 The model `captain` commands a large ship. The captain keeps one side of the ship to the
 nearest enemy, so that the turrets on that side can fire. These are its numbers.
 
-| Field of a `pilot` with the model `captain` | Meaning |
-|---|---|
-| `sight_m` | How far away the captain sees an enemy. |
-| `keep_m` | How far away from the enemy the ship stays. |
-| `side` | The side that points to the enemy: `front`, `left`, `right` or `rear`. With `broadside` it is the left or the right one, whichever is closer. |
-| `speed_share` | How fast the ship flies in a fight, as a share of its top speed. |
-| `turn_share` | How much of its turning speed the ship uses. |
-| `settle_s` | How many seconds the ship takes to get back to its distance. A larger number makes it calmer. |
-| `avoid_s` | How many seconds before a collision the ship turns away. |
-| `chaff_m` | How close a missile has to be until the captain uses the countermeasures. |
+| Field of a `pilot` with the model `captain` | Meaning | Usual value |
+|---|---|---|
+| `sight_m` | How far away the captain sees an enemy, in metres. | 12,000 |
+| `keep_m` | How far away from the enemy the ship stays, in metres. | 3,000 |
+| `side` | The side that points to the enemy: `front`, `left`, `right` or `rear`. With `broadside` it is the left or the right one, whichever needs the shorter turn. | `broadside` |
+| `speed_share` | How fast the ship flies around the enemy, as a share of its top speed. It flies faster while it is too close or too far away. | 0.5 |
+| `turn_share` | How much of its turn rate the ship uses, from 0.1 to 1. | 1 |
+| `settle_s` | In how many seconds the ship tries to finish a turn. A heavy ship that swings past the direction it wants needs a larger number. | 3 |
+| `avoid_s` | How many seconds before a collision the ship turns away. | 8 |
+| `chaff_m` | How close a missile has to be until the captain uses the countermeasures, in metres. | 1,000 |
 
 ### Orders for a ship
 
@@ -1764,12 +1890,12 @@ Several ships that come together form a squad. One of them is the leader. The ot
 their places behind the leader, as a record of the kind `formation` says. When the leader
 is out of action, the next ship leads.
 
-| Field of a formation | Meaning |
-|---|---|
-| `places` | The place of each ship behind the leader, in metres forward, to the left and up. |
-| `row_m` | How far the next row is behind the last ship when there are more ships than places. |
-| `attackers` | How many ships attack the same enemy while there are other enemies. |
-| `engage_m` | How far from the leader an enemy can be at most for the squad to attack it. |
+| Field of a formation | Meaning | Without the field |
+|---|---|---|
+| `places` | The place of each ship behind the leader, in metres forward, to the left and up. This field is required. | |
+| `row_m` | How far the next row is behind the last ship when there are more ships than places, in metres. | 40 |
+| `attackers` | How many ships attack the same enemy while there are other enemies. | 2 |
+| `engage_m` | How far from the leader an enemy can be at most for the squad to attack it, in metres. | 4,000 |
 
 Every ship of a squad knows the enemies that the sensors of the others have found.
 
@@ -1786,27 +1912,28 @@ command makes such a mod.
 kjk mod new my_fight --template encounter --game k1
 ```
 
-The fight is a record of the kind `encounter`.
+The fight is a record of the kind `encounter`. It needs `groups` with at least one group of enemies.
+A fight in the place of a turret fight also needs `replaces` and `ship.ship`.
 
 | Field | Meaning |
 |---|---|
-| `replaces` | The modules whose turret fight this fight takes the place of. Two mods cannot replace the same one. A fight that waits on a lane between two star systems or at a point of interest has neither this field nor `ship`. |
+| `replaces` | A list of the modules whose turret fight this fight takes the place of. Two mods cannot replace the same one. A fight that waits on a lane between two star systems or at a point of interest has neither this field nor `ship`. |
 | `ship.ship` | The ship of the players: a record of the kind `vehicle` or `loadout`. |
-| `ship.at_m`, `ship.facing_deg` | Where the ship is at the beginning, in metres in the area of the module, and where it looks. |
+| `ship.at_m`, `ship.facing_deg` | Where the ship is at the beginning, in metres in the area of the module, and where it looks, in degrees to the left of the X axis of the area. All numbers are 0 when they are missing. |
 | `ship.seat` | The seat of the first player. Without this field it is the seat that steers. |
 | `groups` | The other ships. Each group has a name of its own. |
 
-These are the fields of a group.
+These are the fields of a group. A group needs `ship` and `pilot`.
 
 | Field | Meaning |
 |---|---|
-| `ship`, `pilot`, `count` | The ship, its AI pilot, and how many of them come. A group can have 32 ships at most. |
-| `side` | `enemy` or `ally`. Allies come behind the ship of the players and fly with it. |
-| `at_m`, `facing_deg` | Where the first ship comes, in metres forward, to the left and up from the ship of the players, and where it looks. |
-| `after_s` | How many seconds after the beginning of the fight the group comes. |
-| `formation` | How the ships of the group fly together. |
-| `hull` | How much of its hull the first ship and the last ship of the group have left, such as `[0.9, 0.4]`. The ships between them have something in between. |
-| `adrift` | How many ships of the group are out of action already when it comes. They are the last ones of the group, and they float in space. |
+| `ship`, `pilot`, `count` | The ship, its AI pilot, and how many of them come. `ship` is a record of the kind `vehicle` or `loadout`. A group can have 1 to 32 ships, and it has 1 when `count` is missing. |
+| `side` | `enemy` or `ally`. Allies come behind the ship of the players and fly with it. It is `enemy` when it is missing. |
+| `at_m`, `facing_deg` | Where the first ship comes, in metres forward, to the left and up from the ship of the players, and where it looks, in degrees to the left of where the ship of the players looks. They are `[2000, 0, 0]` and 180 when they are missing. The ships then come from the front and fly towards the ship of the players. |
+| `after_s` | How many seconds after the beginning of the fight the group comes, from 0 to 3,600. It is 0 when it is missing. |
+| `formation` | How the ships of the group fly together: a record of the kind `formation`. It is `kjk.vehicles:formation/arrowhead` when it is missing. |
+| `hull` | How much of its hull the first ship and the last ship of the group have left, such as `[0.9, 0.4]`. The ships between them have something in between. It is `[1, 1]` when it is missing. |
+| `adrift` | How many ships of the group are out of action already when it comes. They are the last ones of the group, and they float in space. It is 0 when it is missing. |
 | `faction` | The faction of the ships, as the number of a row in `repute.2da`. Without this field enemies have the hostile faction 1. Only a fight in open space can have this field. |
 | `attacks` | The name of another group that these ships attack from the beginning. That group has to come at the same time, and the two factions have to be enemies. |
 | `docked_at` | The name of another group at whose ships these ships are docked in the beginning. That group has to come at the same time and be on the same side. See "Carriers". |
@@ -1856,14 +1983,16 @@ two pilots aim. A mod that adds a ship should measure these records. Without the
 only estimated from the guns and the pilot. In our eight test fights the estimate named the same
 winner as the full fights, but the stronger side won up to 30% fewer of them.
 
+A `duel` needs `ship`, `pilot` and `target`.
+
 | Field of a `duel` | Meaning |
 |---|---|
 | `ship`, `pilot`, `target` | The ship that attacks, its AI pilot, and the ship that it attacks. |
 | `against` | The AI pilot of the ship that it attacks. How well that pilot flies changes how often the ship hits. A record without this field counts for every pilot that has no record of its own. |
 | `pass` | How well the ship hits when both groups pass each other at the beginning. |
-| `turn_s` | How many seconds pass from the beginning until its first attack run after that. |
-| `meet_s` | How many seconds pass until two ships meet, after one has turned on the other. |
-| `keeps_s` | How many seconds the ship keeps its target in sight on average. |
+| `turn_s` | How many seconds pass from the beginning until its first attack run after that. It is 30 when it is missing. |
+| `meet_s` | How many seconds pass until two ships meet, after one has turned on the other. It is 6 when it is missing. |
+| `keeps_s` | How many seconds the ship keeps its target in sight on average. It is 100 when it is missing. |
 | `open` | How well it hits a target that attacks nobody, or that attacks a third ship which does not fight back. |
 | `busy` | How well it hits a target while that target and a third ship attack each other. |
 | `held` | How well it hits a target that has just turned on it, when the two meet. |
@@ -1872,14 +2001,15 @@ winner as the full fights, but the stronger side won up to 30% fewer of them.
 | `chase` | How well it hits a target that flees. |
 | `beside` | How well its turrets hit other enemies than the target of its pilot. |
 
-The fields from `open` to `beside`, and `pass`, have four fields of their own.
+The fields from `open` to `beside`, and `pass`, have four fields of their own. `points`, `hit` and
+`runs` are required.
 
 | Field | Meaning |
 |---|---|
 | `points` | How many points the shots take away in a second, on average over many attacks and the pauses between them. For `pass`, `held` and `late` it is the number for the whole attack instead. |
 | `hit` | How many points a single hit takes away. |
-| `runs` | How many points a single attack run takes away. A run has one of five sizes, and each is as likely as the others. |
-| `lasts` | How many seconds a run of each size takes. |
+| `runs` | Five numbers: how many points a single attack run takes away. A run has one of these five sizes, and each is as likely as the others. |
+| `lasts` | Five numbers: how many seconds a run of each size takes. They are `[0, 0, 1, 3, 6]` when they are missing. |
 
 A ship never hits with a kind of attack that its record leaves out.
 
@@ -1889,7 +2019,8 @@ The field `model` of a handling record names the handling model. kjk has six.
 
 - `hover` moves vehicles that float over the ground. It needs `hover_height_m`,
   `top_speed_m_s`, `accel_m_s2` and `turn_deg_s`.
-- `space` moves ships in a vacuum. Its field `assist` says what the flight
+- `space` moves ships in a vacuum. It needs `top_speed_m_s`, `accel_m_s2`, `brake_m_s2`,
+  `pitch_deg_s`, `yaw_deg_s` and `roll_deg_s`. Its field `assist` says what the flight
   computer does. With `velocity` the ship keeps the speed of the throttle and stops every
   drift. With `cruise` it flies where its nose points, as in an arcade game. With `rate` it
   only stops turning, and with `off` it does nothing, so the ship flies as Newton says. With
@@ -1913,16 +2044,68 @@ The field `model` of a handling record names the handling model. kjk has six.
 - `walker` moves machines on two or more legs. It needs `height_m`, `stride_m`,
   `top_speed_m_s`, `accel_m_s2` and `turn_deg_s`. The machine goes in whole steps and
   stops with its feet on the ground. It does not climb a slope that is steeper than
-  `climb_deg`. When the record names a model, the model's own walking animation runs
-  at the pace of the steps.
+  `climb_deg`. When the record names a model, the model's own walking animation takes each step at
+  the same time as the machine does.
 - `rail` moves trains and racers along a path. It needs `top_speed_m_s` and
   `accel_m_s2`. With `driver = "itself"` it goes at its top speed without a pilot. `half_width_m` says how far a
   pilot can steer to each side of the path.
 
-Each model has more numbers with sensible values. `kjk mod check` lists every
-name that a model knows when a record has an unknown one. A top speed over the
-limits in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md) is
-refused.
+These numbers are in the records of more than one model. The table has the value that the model takes
+when the record does not name the number. An empty cell means that the model does not have the number.
+
+| Number | Meaning | `hover` | `space` | `atmosphere` | `wheeled` | `walker` | `rail` |
+|---|---|---|---|---|---|---|---|
+| `top_speed_m_s` | The speed at full throttle. | required | required | required | required | required | required |
+| `boost_speed_m_s` | The speed while the boost key is held. A vehicle with 0 has no boost. | 0 | 0 | 0 | 0 | 0 | 0 |
+| `reverse_speed_m_s` | The speed backwards. | 6 | 0 | 0 | 6 | 2 | 0 |
+| `strafe_speed_m_s` | The speed to the sides. A ship in space also moves up and down with it. | 0 | 0 | 0 | | | |
+| `accel_m_s2` | How much faster the vehicle gets each second. | required | required | required | required | required | required |
+| `brake_m_s2` | How much slower the vehicle gets each second when the pilot brakes. | 25 | required | required | 12 | 8 | 15 |
+| `coast_m_s2` | How much slower the vehicle gets each second when the pilot lets go of the throttle. | 6 | | 8 | 2 | | 2 |
+| `boost_accel_mul` | How many times faster the vehicle speeds up while the boost key is held. | 1.5 | 2 | 2 | 1.5 | 1.5 | 1.5 |
+| `turn_deg_s` | How many degrees the vehicle turns in a second at most. | required | | | required | required | |
+| `pitch_deg_s`, `yaw_deg_s`, `roll_deg_s` | How many degrees the ship pitches, yaws and rolls in a second at most. | | required | required | | | |
+| `turn_response_hz` | How quickly the vehicle begins and ends a turn. A heavy vehicle has a small number. | 8 | 4 | 4 | 8 | 4 | |
+| `strafe_accel_m_s2` | How strong the thrusters to the sides, up and down are. | | 10 | 0 | | | |
+| `hover_height_m` | How high the middle of the vehicle floats over the ground. A ship floats only while its landing gear is out, and a ship with 0 has no landing gear. | required | 0 | | | | |
+| `height_m` | How high the middle of the vehicle is over the ground or over the path. | | | | | required | 0 |
+| `spring_hz` | How stiff the springs or the legs are. | 4 | | | 1.8 | 1.5 | |
+| `damping` | How fast the vehicle stops swinging up and down. With 1 it does not swing at all. | 0.7 | | | 0.5 | | |
+
+These numbers are in the records of one model.
+
+| Model | Number | Meaning | Without the number |
+|---|---|---|---|
+| `hover` | `grip_hz` | How quickly the vehicle stops sliding to the side. With a small number it drifts through turns. | 3 |
+| `hover` | `tilt_response_hz` | How quickly the vehicle leans the way the ground does. | 6 |
+| `hover` | `air_control` | How much of the throttle and of the grip is left when there is no ground below, from 0 to 1. | 0.25 |
+| `hover` | `jump_speed_m_s` | The speed upwards of a jump. A vehicle with 0 cannot jump. | 0 |
+| `space` | `assist` | What the flight computer does: `velocity`, `cruise`, `rate`, `off` or `hover`. | `velocity` |
+| `space` | `assist_off` | What is left of the flight computer while the pilot holds the key that switches it off: `rate` or `off`. | `rate` |
+| `atmosphere` | `stall_speed_m_s` | The speed from which on the wings carry the ship. | required |
+| `atmosphere` | `climb_speed_m_s` | The speed straight up and down with the repulsors. | 0 |
+| `atmosphere` | `repulsor_m_s2` | How hard the repulsors push the ship up. A ship with 0 has none. | 0 |
+| `atmosphere` | `most_lift_g` | How many times the weight of the ship its wings carry at most. With a small number the turns are wide at a high speed. | 4 |
+| `atmosphere` | `level_hz` | How quickly the wings become level again when the pilot does not roll. A ship with 0 stays as it is. | 1 |
+| `wheeled` | `steering` | `wheels` or `tracks`. | `wheels` |
+| `wheeled` | `turn_radius_m` | How wide the tightest turn of a vehicle with wheels is, from the middle of the circle to the vehicle. | 5 |
+| `wheeled` | `grip_m_s2` | How well the wheels keep the vehicle from sliding to the side. With a small number the turns are wide at a high speed. | 9 |
+| `wheeled` | `travel_m` | How far a wheel can move up from its place, and how far down. | 0.25 |
+| `wheeled` | `body_roll` | How much the body leans in turns, from 0 to 1. With 1 a high and narrow vehicle can fall over. | 0.3 |
+| `walker` | `stride_m` | How far the machine comes with two steps, one of each foot. | required |
+| `walker` | `sway` | How much slower the body is while a foot comes down, from 0 to 0.6. | 0.25 |
+| `walker` | `turn_stride_deg` | How many degrees the machine turns with two steps on the spot. | 60 |
+| `walker` | `follow_ground` | How much the body leans the way the ground does, from 0 to 1. | 0.2 |
+| `walker` | `climb_deg` | The steepest slope that the machine walks up, in degrees. | 40 |
+| `rail` | `driver` | Who sets the speed: `pilot` or `itself`. | `pilot` |
+| `rail` | `half_width_m` | How far the vehicle can go to each side of the path. | 0 |
+| `rail` | `side_speed_m_s` | How fast the vehicle goes to the side. | 0 |
+| `rail` | `side_response_hz` | How quickly the vehicle begins and ends its way to the side. | 6 |
+| `rail` | `bank` | How much the vehicle leans into the curves of the path, from 0 to 1. | 0 |
+
+`kjk mod check` lists every name that a model knows when a record has an unknown one, and it says
+which values a number can have. No speed can be higher than the rule for the model in the section
+"Speed Limits" of [`RULEBOOK.md`](RULEBOOK.md).
 
 A mod can add handling models of its own. A native crate implements the trait
 `HandlingModel` and registers it with `EngineBuilder`.
@@ -1935,9 +2118,10 @@ accelerations. A record then says `model = "<mod id>:<name>"`. The sample
 
 ### Paths
 
-A record of the kind `path` is a way through an area. Its places are in metres of
-the area, and the path is a smooth curve from one place to the next. With
-`closed = true` it goes back from the last place to the first one. A new vehicle on a
+A record of the kind `path` is a way through an area. Its field `points` is required. It is a list of
+places in metres of the area, and the path is a smooth curve from one place to the next. A path needs
+at least 2 places. With `closed = true` it goes back from the last place to the first one, and it
+needs at least 3 places. A new vehicle on a
 path begins at the place of the path that is nearest to it.
 
 When several areas are open at a time, a path can lead through a doorway into the next area. The
@@ -1956,11 +2140,12 @@ points = [[60.0, 0.0, 1.0], [0.0, 60.0, 1.0], [-60.0, 0.0, 1.0], [0.0, -60.0, 1.
 
 ### Running people over
 
-A vehicle that drives into a character at 5 metres per second or more hurts the character. The
-damage is 4 points for every metre per second above that speed. At 30 metres per second that is
-100 points. The damage is bludgeoning damage, so resistances to it help. The character is also knocked
-down for 1 second and thrown away from the vehicle. The same driver cannot hurt the character
-again within 1 second.
+A vehicle that drives into a character fast enough hurts the character. The rule
+`vehicles.run_over.least_m_s` is the lowest speed at which this happens. For every metre per second
+above it the damage grows by the rule `vehicles.run_over.damage_per_m_s`. The damage is bludgeoning
+damage, so resistances to it help. The character is also thrown away from the vehicle and knocked
+down for the time in the rule `vehicles.run_over.knockdown_ms`. The same driver cannot hurt the
+character again within the time in the rule `vehicles.run_over.again_ms`.
 
 A slower vehicle only pushes the character aside. So does a ship that lands on somebody. A
 vehicle passes over a character that already lies on the ground. A creature that is ridden does
@@ -1991,15 +2176,15 @@ part in the rounds.
 Characters that nobody plays watch the vehicles near them. These rules are in the section
 `vehicles.minds` of the rules.
 
-1. **They jump aside.** A character looks at each vehicle that will run into it within 1.1 seconds.
-   In 60% of the cases it runs out of the way, to the nearer side. The rest do not notice the vehicle
-   in time. A character decides again after 4 seconds.
-2. **They run away.** A character flees from an enemy vehicle with guns that comes closer than 25 m
+1. **They jump aside.** A character looks at each vehicle that will run into it soon (`dodge_ms`).
+   Some of the characters run out of the way, to the nearer side (`dodge_share`). The rest do not
+   notice the vehicle in time. A character decides again after some seconds (`dodge_dice_ms`).
+2. **They run away.** A character flees from an enemy vehicle with guns that comes close (`flee_m`)
    when the character's weapon does nothing to that vehicle. Companions stay with the party.
 3. **They shoot.** A character with a blaster shoots at an enemy vehicle that its bolts can hurt, when
    no other enemy is closer. It aims ahead of a vehicle that moves.
-4. **They get in.** When an enemy vehicle is within 150 m, a character gets into a free seat with guns
-   within 15 m. It also gets into a free pilot's seat when the record of the vehicle has the field
+4. **They get in.** When an enemy vehicle is near (`alarm_m`), a character gets into a free seat with
+   guns that is close to the character (`board_m`). It also gets into a free pilot's seat when the record of the vehicle has the field
    `autopilot`, and then this AI pilot flies the vehicle. Companions wait for an order from the player.
 
 A character does none of this during a scene or a conversation, or while a script tells it to use a
@@ -2015,9 +2200,9 @@ character cannot hurt. A mod changes the numbers with records of the same names.
 
 ### Touching down
 
-A ship has touched down when its belly is on the ground, the ground is no steeper than 18
-degrees, and the ship does not sink faster than 4 m/s. The numbers are in the section
-`vehicles.landing` of the rules. Rays under the four corners of the hull look for the ground.
+A ship has touched down when its belly is on the ground, the ground is not too steep, and the ship
+does not sink too fast. The rules `vehicles.landing.slope_deg` and `vehicles.landing.sink_m_s` set
+these limits. Rays under the four corners of the hull look for the ground.
 
 In air every ship can do this. In space a ship needs landing gear, which is the field
 `hover_height_m` of its handling record. The courier, the freighter and the boarding pod have it.
@@ -2052,7 +2237,7 @@ of the three engines that kjk makes itself.
 | `motor` | A motor that knocks. | all other handling models |
 
 **Parts.** The field `audio` of a part has a sound for each of these moments. `engine` replaces the
-sound of the vehicle's engine. `active` plays when the effect of the part begins. `breaks` plays
+sound of the vehicle's engine, and `engine_loop` is another name for it. `active` plays when the effect of the part begins. `breaks` plays
 when the part breaks.
 
 ```toml
@@ -2098,36 +2283,38 @@ distance, the speed and the engines that kjk makes.
 
 A record of the kind `mount` lets characters ride a creature. The creature stays an
 ordinary creature with its own model, health and scripts. While a player steers it,
-it goes where the player wants and does nothing by itself.
+it goes where the player wants and does nothing by itself. A mount needs `name`, `creatures`, `gaits`
+and `seats`.
 
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
-| `creatures` | The creatures that the record is for. Each is the name of a `.utc` file without the ending. A creature can be in one mount record only. |
-| `size_m` | How long, wide and high the creature is. |
-| `accel_m_s2`, `brake_m_s2` | How much faster and slower it gets each second. |
-| `turn_deg_s` | How far it turns in a second. |
-| `reverse_m_s` | How fast it goes backwards. |
-| `rest_s` | How long it takes to get its whole stamina back. |
-| `gaits` | The ways to go, each under its own name. |
-| `seats` | The seats, as in a vehicle. The places are in metres from the ground between the creature's feet. |
+| `creatures` | A list of the creatures that the record is for. Each is the name of a `.utc` file without the ending. A creature can be in one mount record only. |
+| `size_m` | How long, wide and high the creature is, in metres. It is `[2.5, 1.2, 2.0]` when it is missing. |
+| `accel_m_s2`, `brake_m_s2` | How much faster and slower it gets each second. They are 3 and 5 when they are missing. |
+| `turn_deg_s` | How many degrees it turns in a second. It is 90 when it is missing. |
+| `reverse_m_s` | How fast it goes backwards, in metres per second. It is 1 when it is missing. |
+| `rest_s` | How many seconds it takes to get its whole stamina back. It is 30 when it is missing. |
+| `gaits` | The ways to go, each under its own name. At least one gait has to be without `stamina_s`. |
+| `seats` | The seats, as in a vehicle. A mount needs at least one. The places are in metres from the ground between the creature's feet. |
 | `mass_kg` | How heavy the creature is, in kilograms. The usual value is 500. |
 | `max_mass_kg` | The mass that the creature can have with its parts. Without this number there is no limit. |
 | `hardpoints` | The places for a saddle, a barding, saddlebags and other parts, each under its own name. |
 | `loadout` | The part that the creature has in each hardpoint when the game sees it for the first time. |
 
-These are the fields of a gait.
+These are the fields of a gait. Only `speed_m_s` is required.
 
 | Field | Meaning |
 |---|---|
-| `speed_m_s` | How fast it is. |
+| `speed_m_s` | How fast it is, in metres per second. The rule `vehicles.limits.mount_m_s` is the highest speed that a gait can have. |
 | `stamina_s` | How many seconds the creature can go on like this. A gait without this number never tires it. |
 | `turn_deg_s` | How far the creature turns in a second in this gait, when that is another number than the creature's own. |
 | `legs` | `walk` or `run`, the animation of the legs. Without it the slowest gait walks and the others run. |
 
 The forward key asks for the fastest gait that does not tire the creature. The boost
 key asks for the fastest gait of all, and the brake key for the slowest one. A
-creature that is out of breath can charge again when it has 30% of its stamina back.
+creature that is out of breath can go fast again when it has a part of its stamina back. The rule
+`vehicles.mounts.recovered` says how much.
 
 A creature has parts in the same way as a vehicle. A saddle, a barding and a saddlebag are
 records of the kind `part`, and each says in `kind` where it fits. This example is for the bantha of
@@ -2178,7 +2365,7 @@ tuning_deltas = { top_speed_mul = 1.25 }
 An enemy does not let anybody ride it, and a creature that becomes an enemy throws its
 riders off. A creature cannot be mounted during a conversation. A member of the party
 cannot be a mount. Force powers that slow a creature down or make it faster do not
-change its pace while somebody rides it.
+change its speed while somebody rides it.
 
 A creature that somebody rides comes along when its riders go to another area. All riders who go
 sit in their seats there. A rider of another group, who stays, gets off first. The creature keeps
@@ -2339,9 +2526,16 @@ bind_text = "core.vehicle.part.#.name"
 bind_visible = "core.vehicle.part.#.works"
 ```
 
-The game draws the layout while the player sits in a vehicle and the main HUD shows. The names of
-other ships, the marks of targets, and the lines about seats and docks stay as they are. When the
-layout has a mistake, the log names it and the game shows its own lines.
+The game draws the layout while the player sits in a vehicle. The names of other ships, the marks
+of targets, and the lines about seats and docks stay as they are. When the layout has a mistake,
+the log names it and the game shows its own lines.
+
+A mod that only adds something leaves out the line `replaces`. The game then draws its own lines
+and the layout `ui/vehicle_hud.toml` of the mod. The sample mod `samples/mods/customs` adds a list
+of the ships around in this way. When more than one mod has this file, the game draws only the
+one of the last mod. A layout for KOTOR's main screen (`ui/mipc28x6.toml`) does not show in a
+vehicle, because the main screen is hidden there.
+
 [`UI-LAYOUTS.md`](UI-LAYOUTS.md) describes the format of layouts. The approved test
 `vehicle_hud_layout` checks this.
 
@@ -2349,14 +2543,14 @@ layout has a mistake, the log names it and the game shows its own lines.
 
 | Crate | What it has |
 |---|---|
-| `vehicle_api` | The typed records, the checked catalogue (`VehicleCatalog`), the paces of mounts (`mount`), paths (`path`) and the test drive (`trial`). It also has the traits that a crate or a mod can implement. These are `HandlingModel`, `PilotModel`, `ChoiceModel`, `TurretPolicy`, `MissileGuide`, `SensorRules`, `DetailPolicy` and `DamageRules`. |
+| `vehicle_api` | The typed records, the checked catalogue (`VehicleCatalog`), the gaits of mounts (`mount`), paths (`path`) and the test drive (`trial`). It also has the traits that a crate or a mod can implement. These are `HandlingModel`, `PilotModel`, `ChoiceModel`, `TurretPolicy`, `MissileGuide`, `SensorRules`, `DetailPolicy` and `DamageRules`. |
 | `vehicle_handling` | The models `hover`, `wheeled`, `walker`, `rail`, `atmosphere` and `space`. |
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on
@@ -2397,7 +2591,7 @@ got too hot.
 
 `VehicleCatalog::supply` works out which parts have power, and `VehicleCatalog::stats`
 works out what the vehicle can do with them. Both need only what is in the snapshot. The
-computer of the player who steers therefore predicts an afterburner or a new share of the
+computer of the player who steers therefore predicts an afterburner or a new division of the
 power as well as the host does. Only the host charges shields and decides which missiles
 chaff leads astray.
 
@@ -2414,7 +2608,7 @@ A mount is not a `Craft`. It stays a creature and keeps its own movement, so it 
 on the ground, stops at walls and falls as any creature does. The stage of the seats
 gives it a `CraftBody` and `Seats`, and the stage of the vehicles copies its place and
 speed into them after it has moved. Seats, riders, the camera and the network
-therefore treat it like a vehicle. `CraftBody::model` has its pace and its stamina.
+therefore treat it like a vehicle. `CraftBody::model` has its gait and its stamina.
 
 A mount goes to another area with its riders (`world::craft_mounts::Ride`). In a universe with
 several cells it changes the cell as every other creature does. An install makes it anew from its
@@ -2445,7 +2639,7 @@ hull points away.
 
 A player sees the other ships as they were some time ago. The host therefore looks up
 where everybody was at that time when it tests the shots of that player
-(`CraftShot::lag_ms`). It goes back by at most 400 ms (`sabers.lag.rewind_ms`). In the
+(`CraftShot::lag_ms`). The rule `sabers.lag.rewind_ms` says how far it goes back at most. In the
 check `two pilots with 250 ms of delay fight fairly` the pilots saw 269 hits, and the
 host counted the same 269.
 
@@ -2458,10 +2652,11 @@ The list of the ships that the sensors know is in `Snapshot::contacts`. It is a 
 that only the host has. The host saves it, but it does not send it.
 
 An object in space is an entity of the kind `Craft` too, with the component `SpaceObject` and without
-seats and engines. Only the host decides who uses it and when it disappears, and it looks in every
-fourth tick.
+seats and engines. Only the host decides who uses it and when it disappears. The rule
+`vehicles.orders.looks_ticks` says in how many ticks it looks once.
 
-An AI pilot decides in every tenth tick and only on the host. It moves the same
+An AI pilot decides only on the host, and not in every tick. The rule `vehicles.pilots.plan_ticks`
+says in how many ticks it decides once. It moves the same
 controls that a player has, so it cannot turn faster than the ship can. It knows
 the place, the speed and the change of speed of its target from its last look. A
 target that changes its turn often is thus harder to hit than one in a steady turn.
@@ -2566,24 +2761,25 @@ in the same cell as the camera.
 ### Many ships in one battle
 
 A battle can have more ships than the simulation can work out in full. In a cell with
-more than 300 vehicles, some of them therefore have simple detail. The vehicles of the
-players keep full detail. So do their targets, and all ships that attack them. After
-these the ships within 3 km of a player keep full detail, the nearest first, until 300
-vehicles have it.
+very many vehicles, some of them therefore have simple detail. The rule `vehicles.detail.crafts` says
+how many vehicles of a cell can have full detail. The vehicles of the
+players keep it. So do their targets, and all ships that attack them. After
+these the ships near a player keep full detail, the nearest first, until so many
+vehicles have it. The rule `vehicles.detail.near_m` says how near these ships are.
 
 A ship with simple detail differs from the others in three ways.
 
-- Its AI pilot and its gunners move the controls in every fifth tick only.
-- Its guns fire four shots as one, in four times the usual time. The damage stays the
-  same.
+- Its AI pilot and its gunners move the controls only once in several ticks. The rule
+  `vehicles.detail.steer_ticks` sets this number.
+- Its guns fire several shots as one, and they need as many times the usual time for it. The rule
+  `vehicles.detail.volley` sets this number. The damage stays the same.
 - A shot meets it as a stretched sphere instead of its boxes. Such a hit damages the
   shield and the hull, but no parts.
 
 The simulation chooses these ships anew in every tick, and no saved game contains the
-choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A project can raise
-the 64 in its own rules, for example to 300 for a game for one player.
-[`EXPERIMENTS.md`](EXPERIMENTS.md#e9-300-ships-on-a-small-server) has a command that measures how long
-a tick takes then. A Rust
+choice. A project can change these rules, for example to a lower `vehicles.detail.crafts` for a small
+server. [`EXPERIMENTS.md`](EXPERIMENTS.md#e9-300-ships-on-a-small-server) has a command that measures
+how long a tick takes with many ships. A Rust
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.
 
@@ -2645,12 +2841,15 @@ kjk play --stage fleet:grand_ammar@2 --headless --cmds "seat pilot; wait 1s; sea
 ### Many ships in one star system
 
 Ships in open space fly in cells that the universe makes by itself
-(`Universe::set_space_lives`). Two groups of ships that come within 10 km of each
-other get into one cell. A group that has been more than 20 km away from the others
-for 10 seconds gets a cell of its own. The origin of a cell moves along with its
+(`Universe::set_space_lives`). Two groups of ships that come close to each
+other get into one cell (`space.cells.merge_m`). A group that has been far away from the others
+(`space.cells.split_m`) for some time (`space.cells.split_after_ms`) gets a cell of its own. For a
+large ship or a station both distances are larger (`space.cells.big_merge_m` and
+`space.cells.big_split_m`), so that it does not appear too late. A ship counts as large by the rule
+`space.cells.big_m`. The origin of a cell moves along with its
 ships. A cell that no player needs is stored, and it comes back when a ship comes
-close. The numbers are in `data/rules/space.toml`. The host can keep the cell of a ship
-active with the order `HostOrder::KeepActive`.
+close. The section "Cells in Open Space" of [`RULEBOOK.md`](RULEBOOK.md) has the numbers. The host can
+keep the cell of a ship active with the order `HostOrder::KeepActive`.
 
 A host has to turn this on. The server does it for its universes, and the game does it for
 a campaign with flights (`game::campaign_host`). KOTOR and TSL without flights never do.

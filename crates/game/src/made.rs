@@ -802,24 +802,8 @@ impl Made {
         }));
     }
 
-    /// The modules a made object's template is looked for in: the scene's,
-    /// then those before it, the latest first; then the module whose data
-    /// the level runs on, where it is named otherwise (the arena's); then the
-    /// same of the levels behind the doorways.
     fn names(&self, level: &sim::Level) -> Vec<String> {
-        let data = |level: &'_ sim::Level| {
-            (level.module())
-                .map(|module| module.name.to_string())
-                .filter(|name| name.as_str() != level.name())
-        };
-        let nearby = (self.nearby.iter())
-            .flat_map(|level| std::iter::once(level.name().to_string()).chain(data(level)));
-        std::iter::once(level.name())
-            .chain(self.visited.iter().rev().map(String::as_str))
-            .map(str::to_string)
-            .chain(data(level))
-            .chain(nearby)
-            .collect()
+        names(level, &self.visited, &self.nearby)
     }
 
     /// Placeable `prop`, read, into `scene` and spawned under `root`: its
@@ -1697,6 +1681,62 @@ fn owner_of(installer: Option<&Installer>, item: Option<&str>) -> Option<Resolve
     installer?.resolver(module).ok()
 }
 
+/// Stands in a list of modules for the files that all areas of the game share.
+const SHARED: &str = "";
+
+/// The modules a made object's template is looked for in: the scene's,
+/// then those before it (`visited`), the latest first; then the module whose data
+/// the level runs on, where it is named otherwise (the arena's); then the same of
+/// the levels behind the doorways (`nearby`). Open space and the room of a ship are
+/// no modules, and a stage has none before them. So the files that all areas share
+/// come last when one of these levels is no module.
+fn names(level: &sim::Level, visited: &[String], nearby: &[sim::Level]) -> Vec<String> {
+    let data = |level: &'_ sim::Level| {
+        (level.module())
+            .map(|module| module.name.to_string())
+            .filter(|name| name.as_str() != level.name())
+    };
+    let behind = (nearby.iter())
+        .flat_map(|level| std::iter::once(level.name().to_string()).chain(data(level)));
+    let shared = std::iter::once(level)
+        .chain(nearby)
+        .any(|level| level.module().is_none());
+    std::iter::once(level.name())
+        .chain(visited.iter().rev().map(String::as_str))
+        .map(str::to_string)
+        .chain(data(level))
+        .chain(behind)
+        .chain(shared.then(|| SHARED.to_string()))
+        .collect()
+}
+
+/// How many models creature `template` is drawn with when play makes it in `level` on a
+/// stage. The error says why it is not drawn.
+#[cfg(feature = "probes")]
+pub fn models_of(
+    installer: &Installer,
+    level: &sim::Level,
+    template: &str,
+) -> Result<usize, String> {
+    let names = names(level, &[], &[]);
+    let module = module_with(
+        installer,
+        &Modules::default(),
+        &names,
+        |module, resolver| {
+            let mut load = module.load.lock().map_err(|_| "a module's load lock")?;
+            Ok(load.has(resolver, template))
+        },
+    )?;
+    let resolver = module.resolver.get().ok_or("no resolver")?.as_ref();
+    let mut load = module.load.lock().map_err(|_| "a module's load lock")?;
+    let source = (resolver.map_err(Clone::clone)?, installer.game);
+    let mut models = Vec::new();
+    load.place(source, (0, template), ([0.0; 3], 0.0), &mut models)?
+        .ok_or_else(|| format!("{template}: {:?}", load.refusals))?;
+    Ok(models.len())
+}
+
 /// The first of `names`' modules (each one's resolver opened the first time
 /// it is asked) that `has` the template, else the first (its refusal is
 /// noted).
@@ -1714,7 +1754,10 @@ fn module_with(
             .entry(name.clone())
             .or_default()
             .clone();
-        let resolver = module.resolver.get_or_init(|| installer.resolver(name));
+        let resolver = module.resolver.get_or_init(|| match name.as_str() {
+            SHARED => installer.base_resolver().cloned(),
+            _ => installer.resolver(name),
+        });
         let found = match resolver {
             Ok(resolver) => has(&module, resolver)?,
             Err(_) => false,
