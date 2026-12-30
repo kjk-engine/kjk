@@ -442,12 +442,23 @@ fn terminal(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Stri
     let count = game.count(PARTY, MEDPAC) + game.count(game.players[0].0, MEDPAC);
     let after = stock_here(&bought[0].1);
     let said = bought[0].0.get("said").cloned();
-    let is_bought = Some(paid) == price && count == 1 && after < before;
+    let is_told = said.as_deref() == Some("You bought a medpac.");
+    // The terminal sends the new stock at once, and not only in the next second.
+    let is_less = after.is_some() && after < before;
+    let is_bought = Some(paid) == price && count == 1 && is_less && is_told;
 
     // Everybody gets the new stock each second. Then the first player closes the screen.
     game.steps(130);
     let next = terminal_news(&mut game, 2);
     let is_refreshed = is_page(&next[0].1, 10, 10) && is_page(&next[1].1, 50, 50);
+    // Without credits the player gets nothing, and the terminal says why.
+    let had = game.money(Owner::Group(0));
+    game.fund(game.players[0], -had);
+    game.step([act(0, press("BTN_MEDPAC", 0))]);
+    game.steps(4);
+    let poor = terminal_news(&mut game, 2)[0].0.get("said").cloned();
+    let is_refused = poor.as_deref() == Some("You have too few credits.")
+        && game.count(PARTY, MEDPAC) + game.count(game.players[0].0, MEDPAC) == 1;
     game.step([act(0, ScreenUse::Closed)]);
     game.steps(130);
     let last = terminal_news(&mut game, 2);
@@ -467,12 +478,13 @@ fn terminal(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Stri
         && is_alone
         && is_bought
         && is_refreshed
+        && is_refused
         && is_closed
         && (kept, faults) == (0, 0);
     Ok((
         is_right,
         format!(
-            "Two players got 20 of 50 rows each: {is_paged}, and different ones: {is_other_page}. The first row is {:?}. The first player chose medicine and got {} rows, and the other one got nothing: {is_alone}. A medpac cost {price:?}, and the player paid {paid} and has {count}. The stock went from {before:?} to {after:?}. The terminal said {said:?}. After a second both got new rows: {is_refreshed}. After the first player closed the screen only the other one did: {is_closed}. {kept} choices are still kept and {faults} calls failed.",
+            "Two players got 20 of 50 rows each: {is_paged}, and different ones: {is_other_page}. The first row is {:?}. The first player chose medicine and got {} rows, and the other one got nothing: {is_alone}. A medpac cost {price:?}, and the player paid {paid} and has {count}. The stock went from {before:?} to {after:?}. The terminal said {said:?}, and to a player without credits {poor:?}. After a second both got new rows: {is_refreshed}. After the first player closed the screen only the other one did: {is_closed}. {kept} choices are still kept and {faults} calls failed.",
             first[0].1.rows.first(),
             goods.rows.len(),
         ),
