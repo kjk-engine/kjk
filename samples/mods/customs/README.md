@@ -49,8 +49,9 @@ looks for every item whose name begins with `contra_`, so another mod can add mo
   game of each player gets it.
 - The module in `view_wasm/` reads the ships with `view_vehicle::crafts` and the component `notice`.
   It writes words, colours and places to keys such as `mod:customs:name_1`.
-- The layout `ui/mipc28x6.toml` shows these keys on KOTOR 2's main screen. You can move the display or
-  give it other colours there without building a module.
+- The layout `ui/vehicle_hud.toml` shows these keys while the player sits in a vehicle, together with
+  the game's own lines about the vehicle. You can move the display or give it other colours there
+  without building a module.
 
 The guide is in `docs/modding-sdk/tier3-spec.md`, and `docs/WASM.md`, sections "Vehicles" and "Drawing
 vehicles and star systems", has all functions. Build the modules with `kjk mod build samples/mods/customs`, and add the folder to a

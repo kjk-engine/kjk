@@ -867,8 +867,9 @@ title = "Vehicles from the Console"
 summary = """
 The console's vehicle command puts a vehicle in front of the player's
 character. When something is in the way there, the vehicle appears on another
-side of the character. When there is no room on any side, no vehicle appears and
-the console says so.
+side of the character. When the character sits in a ship and there is no room on
+any side of the character, the vehicle appears beside that ship. When there is no
+room there either, no vehicle appears and the console says so.
 """
 
 [console.gap_m]

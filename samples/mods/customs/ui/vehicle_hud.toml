@@ -1,13 +1,14 @@
-# The scanner display on KOTOR 2's main screen. The positions are in the pixels of a screen of 800 by
+# The scanner display in the seat of a ship. The positions are in the pixels of a screen of 800 by
 # 600. `view_wasm/src/lib.rs` writes the keys `mod:customs:…`.
-override = "mipc28x6"
+layout = "vehicle_hud"
+frame = [800, 600]
 
 [[control]]
 tag = "LBL_CUSTOMS_WARNING"
 kind = "label"
-left = 220
+left = 90
 top = 92
-width = 360
+width = 620
 height = 20
 font = "font.small"
 align = "centre middle"
@@ -18,9 +19,9 @@ bind_visible = "mod:customs:is_warned"
 [[control]]
 tag = "LBL_CUSTOMS_WARNING_MORE"
 kind = "label"
-left = 220
+left = 90
 top = 112
-width = 360
+width = 620
 height = 18
 font = "font.small"
 align = "centre middle"
@@ -31,9 +32,9 @@ bind_visible = "mod:customs:is_warned"
 [[control]]
 tag = "LBL_CUSTOMS_TITLE"
 kind = "label"
-left = 590
+left = 550
 top = 150
-width = 200
+width = 240
 height = 18
 font = "font.small"
 align = "left middle"
@@ -44,9 +45,9 @@ bind_visible = "mod:customs:is_on"
 [[control]]
 tag = "LBL_CUSTOMS_NAME_1"
 kind = "label"
-left = 590
+left = 550
 top = 168
-width = 140
+width = 150
 height = 18
 font = "font.small"
 align = "left middle"
@@ -57,9 +58,9 @@ bind_visible = "mod:customs:shown_1"
 [[control]]
 tag = "LBL_CUSTOMS_AWAY_1"
 kind = "label"
-left = 730
+left = 700
 top = 168
-width = 60
+width = 90
 height = 18
 font = "font.small"
 align = "right middle"
@@ -70,9 +71,9 @@ bind_visible = "mod:customs:shown_1"
 [[control]]
 tag = "LBL_CUSTOMS_NAME_2"
 kind = "label"
-left = 590
+left = 550
 top = 186
-width = 140
+width = 150
 height = 18
 font = "font.small"
 align = "left middle"
@@ -83,9 +84,9 @@ bind_visible = "mod:customs:shown_2"
 [[control]]
 tag = "LBL_CUSTOMS_AWAY_2"
 kind = "label"
-left = 730
+left = 700
 top = 186
-width = 60
+width = 90
 height = 18
 font = "font.small"
 align = "right middle"
@@ -96,9 +97,9 @@ bind_visible = "mod:customs:shown_2"
 [[control]]
 tag = "LBL_CUSTOMS_NAME_3"
 kind = "label"
-left = 590
+left = 550
 top = 204
-width = 140
+width = 150
 height = 18
 font = "font.small"
 align = "left middle"
@@ -109,9 +110,9 @@ bind_visible = "mod:customs:shown_3"
 [[control]]
 tag = "LBL_CUSTOMS_AWAY_3"
 kind = "label"
-left = 730
+left = 700
 top = 204
-width = 60
+width = 90
 height = 18
 font = "font.small"
 align = "right middle"
@@ -122,9 +123,9 @@ bind_visible = "mod:customs:shown_3"
 [[control]]
 tag = "LBL_CUSTOMS_NAME_4"
 kind = "label"
-left = 590
+left = 550
 top = 222
-width = 140
+width = 150
 height = 18
 font = "font.small"
 align = "left middle"
@@ -135,9 +136,9 @@ bind_visible = "mod:customs:shown_4"
 [[control]]
 tag = "LBL_CUSTOMS_AWAY_4"
 kind = "label"
-left = 730
+left = 700
 top = 222
-width = 60
+width = 90
 height = 18
 font = "font.small"
 align = "right middle"
@@ -148,9 +149,9 @@ bind_visible = "mod:customs:shown_4"
 [[control]]
 tag = "LBL_CUSTOMS_NAME_5"
 kind = "label"
-left = 590
+left = 550
 top = 240
-width = 140
+width = 150
 height = 18
 font = "font.small"
 align = "left middle"
@@ -161,9 +162,9 @@ bind_visible = "mod:customs:shown_5"
 [[control]]
 tag = "LBL_CUSTOMS_AWAY_5"
 kind = "label"
-left = 730
+left = 700
 top = 240
-width = 60
+width = 90
 height = 18
 font = "font.small"
 align = "right middle"

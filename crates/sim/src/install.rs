@@ -387,7 +387,10 @@ impl SimWorld {
         let by_index: std::collections::BTreeMap<u32, ObjectState> = objects(&others)
             .map(|(index, state)| (index, *state))
             .collect();
-        let object_state = |index: u32| by_index.get(&index).copied().unwrap_or_default();
+        let object_state = |index: u32| {
+            let state = by_index.get(&index).copied();
+            state.unwrap_or_else(ObjectState::default)
+        };
         let space_of = |entity: &EntityState| {
             let facts = instances.of_entity(entity);
             crate::world::strikes::humanoid_space(facts.map_or(0.0, |facts| facts.personal_space))

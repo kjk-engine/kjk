@@ -14,6 +14,7 @@ use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvVal
 use sim_core::events::{EventSubscription, fact, topics};
 use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest, Membership, Regard};
 use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, HookKey};
+use sim_core::math::fmin_f64;
 use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
 use sim_core::services::{self, NativeService, RpcRequest, Services};
 use sim_core::systems::{
@@ -853,7 +854,7 @@ fn purse_ranks() -> Result<String, String> {
         game.desk.ask(trade(6, thief, money(party, None, 10)));
         game.steps(2);
         let heard = game.desk.heard();
-        let of = |number| outcome(&heard, number).unwrap_or_default();
+        let of = |number| outcome(&heard, number).unwrap_or_else(String::new);
         Ok((
             (1..=6).map(of).collect(),
             game.money(Owner::Faction(faction)),
@@ -901,7 +902,7 @@ fn full_purse() -> Result<String, String> {
             legs: vec![money(None, me, amount), money(None, me, amount)],
         }));
         game.steps(2);
-        let answer = outcome(&game.desk.heard(), number).unwrap_or_default();
+        let answer = outcome(&game.desk.heard(), number).unwrap_or_else(String::new);
         seen.push((answer, game.money(Owner::Group(0)) - has));
     }
     check(
@@ -1948,7 +1949,7 @@ fn late_in_another_area() -> Result<String, String> {
     let during = (has(&universe), universe.held_trades().len());
     steps(&mut universe, 12);
     let after = (has(&universe), universe.held_trades().len());
-    let answer = outcome(&desk.heard(), 1).unwrap_or_default();
+    let answer = outcome(&desk.heard(), 1).unwrap_or_else(String::new);
     check(
         before == [0, 100]
             && during == ([0, 60], 1)
@@ -2186,7 +2187,7 @@ fn far_components() -> Result<String, String> {
             let snapshot = cell.snapshot();
             let mut sections = snapshot.mod_components.iter();
             let mark = sections.find(|section| section.component_id == "mark");
-            Ok(mark.map(|section| section.rows.clone()).unwrap_or_default())
+            Ok(mark.map_or_else(Vec::new, |section| section.rows.clone()))
         };
         all.does(move |cx| {
             cx.comp_set(0, first, vec![1])?;
@@ -2325,11 +2326,11 @@ fn store_away() -> Result<String, String> {
             answers.collect()
         });
         all.desk.heard();
-        all.step(answers.unwrap_or_default());
+        all.step(answers.unwrap_or_else(Vec::new));
         // Without an answer the time of the trades ends.
         all.steps(50);
         let heard = all.desk.heard();
-        let said = [1, 2].map(|number| outcome(&heard, number).unwrap_or_default());
+        let said = [1, 2].map(|number| outcome(&heard, number).unwrap_or_else(String::new));
         let left = all.universe.held_trades().len();
         if is_saved {
             all.reload()?;
@@ -2674,7 +2675,7 @@ fn players_by_a_crate() -> Result<String, String> {
     game.steps(3);
     let sent = Snapshot::decode(&game.last.encode()).map_err(|why| why.to_string())?;
     let known = sent.standing.allegiances.as_ref();
-    let pairs = known.map(|own| own.players.clone()).unwrap_or_default();
+    let pairs = known.map_or_else(Vec::new, |own| own.players.clone());
     let of = |a: usize, b: usize| {
         (
             players[a].0.min(players[b].0),
@@ -2908,8 +2909,8 @@ fn time_of_events(limit: f64) -> Result<f64, String> {
     };
     let (mut without, mut with, mut rounds) = (f64::MAX, f64::MAX, 0);
     let took = fastest(limit, || {
-        without = without.min(time_of(0));
-        with = with.min(time_of(MODS * EACH));
+        without = fmin_f64(without, time_of(0));
+        with = fmin_f64(with, time_of(MODS * EACH));
         rounds += 1;
         with - without
     });
@@ -2980,7 +2981,7 @@ fn time_of_relation(limit: f64) -> Result<f64, String> {
                     asked += 1;
                 }
             }
-            best = best.min(begun.elapsed().as_secs_f64() * 1e9 / f64::from(asked));
+            best = fmin_f64(best, begun.elapsed().as_secs_f64() * 1e9 / f64::from(asked));
         }
         best
     });
@@ -3329,7 +3330,7 @@ impl SystemHook for Asks {
     fn run(&self, _: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
         let mut ask = |interface: &str, method| {
             let answer = self.0.ask((interface, method), &[1], cx);
-            answer.map(|bytes| i64::from_le_bytes(bytes.try_into().unwrap_or_default()))
+            answer.map(|bytes| i64::from_le_bytes(bytes.try_into().unwrap_or([0; 8])))
         };
         let shelf = format!("{SHELF}@1");
         let answers = [
