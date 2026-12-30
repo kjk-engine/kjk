@@ -58,6 +58,17 @@ def picture(path: Path, size: int, mode: str = "L") -> np.ndarray:
     return np.asarray(i).astype(np.float32) / 255
 
 
+def even(color: np.ndarray, amount: float) -> np.ndarray:
+    """Evens out blotches of about 1 to 15 mm. The grain of the skin stays, and so does everything near the lips, the lids and the nostrils."""
+    import cv2
+
+    size = color.shape[0]
+    soft = lambda a, share: cv2.GaussianBlur(a, (0, 0), size * share)  # noqa: E731
+    d = soft(color, 1 / 800) - soft(color, 1 / 45)
+    strong = soft(np.abs(d).max(-1), 1 / 90)
+    return color - d * (amount * np.exp(-((strong / 0.045) ** 4)))[..., None]
+
+
 def compose(face: Path, recipe: dict, size: int | None = None, masks: dict | None = None) -> dict:
     """Returns `color` (0 to 1), `rough` (0 to 1) and `normal` (0 to 1, +Y up) of the finished skin.
 
@@ -67,6 +78,8 @@ def compose(face: Path, recipe: dict, size: int | None = None, masks: dict | Non
     color = picture(face / "face_color.png", size, "RGB").copy()
     rough = picture(face / "face_rough.png", size).copy()
     normal = picture(face / "face_normal.png", size, "RGB").copy()
+    if recipe.get("even"):
+        color = even(color, recipe["even"])
     color *= np.asarray(recipe.get("tone", (1, 1, 1)), np.float32)
     if recipe.get("pores", 1) != 1:
         n = normal * 2 - 1

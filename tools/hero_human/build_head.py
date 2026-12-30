@@ -34,7 +34,7 @@ STEM = {"female": "p_bastilah", "male": "p_carthh"}
 class Head:
     """One head on one body: every point, bone and matrix that the game needs."""
 
-    # How much of the sideways pull of the brows in the game's clips reaches the face, see `drivers.calm_brows`.
+    # How much of the pull of the brows to the nose and down in the game's clips reaches the face, see `drivers.calm_brows` and `drivers.limits`.
     brow_pull = 1.0
 
     def __init__(self, gender: str, identity=None, placed=None, joints=None) -> None:
@@ -312,7 +312,7 @@ def write_face_file(h: Head, path: Path, names, at, world, lashes: dict | None =
     data = {
         "version": 1,
         "drivers": dr.DRIVERS,
-        "limits": dr.limits(),
+        "limits": dr.limits(h.brow_pull),
         "bones": names,
         "follow": short(follow),
         "controls": rig.names + lids_meet.NAMES,

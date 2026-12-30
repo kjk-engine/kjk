@@ -52,9 +52,9 @@ These are the parts of a character file:
 - `expression` is how much of the picture's own expression the person always wears, from 0 to 1.
 - `adjust` holds small corrections by hand, such as `{"brow_height": 0.3}`. The names and the range are those of the face sliders.
 - `sculpt` holds changes by hand in millimetres, for what no slider can reach, such as the rim of a nostril. `sculpt.py` describes the entries.
-- `brow_pull` is how much of the sideways pull of the brows in the game's clips the face shows, from 0 to 1. The clips of Bastila hold her brows together all the time, which looks like a frown on a new face. Her file has 0.
+- `brow_pull` is how much of the frown in the game's clips the face shows, from 0 to 1. The clips of Bastila hold her brows together and low all the time. With 0 they can still raise her brows. Her expressions do not change.
 - `look` names the eyes, the brows, the lashes and the hair, and gives them their colours.
-- `skin` holds a tone and layers such as `freckles`, `lipstick`, `stubble` and `wrinkles_eyes`. `skin_layers.py` lists all layers. The layers for make-up need their pictures first (`textures/makeup_look.py`).
+- `skin` holds a tone, how much to even out blotches (`even`, from 0 to 1) and layers such as `freckles`, `lipstick`, `stubble` and `wrinkles_eyes`. `skin_layers.py` lists all layers. The layers for make-up need their pictures first (`textures/makeup_look.py`).
 - `models` names the head and the body of the game that the character replaces.
 
 ## Make a face from a picture
