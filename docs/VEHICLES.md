@@ -2265,36 +2265,38 @@ distance, the speed and the engines that kjk makes.
 
 A record of the kind `mount` lets characters ride a creature. The creature stays an
 ordinary creature with its own model, health and scripts. While a player steers it,
-it goes where the player wants and does nothing by itself.
+it goes where the player wants and does nothing by itself. A mount needs `name`, `creatures`, `gaits`
+and `seats`.
 
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
-| `creatures` | The creatures that the record is for. Each is the name of a `.utc` file without the ending. A creature can be in one mount record only. |
-| `size_m` | How long, wide and high the creature is. |
-| `accel_m_s2`, `brake_m_s2` | How much faster and slower it gets each second. |
-| `turn_deg_s` | How far it turns in a second. |
-| `reverse_m_s` | How fast it goes backwards. |
-| `rest_s` | How long it takes to get its whole stamina back. |
-| `gaits` | The ways to go, each under its own name. |
-| `seats` | The seats, as in a vehicle. The places are in metres from the ground between the creature's feet. |
+| `creatures` | A list of the creatures that the record is for. Each is the name of a `.utc` file without the ending. A creature can be in one mount record only. |
+| `size_m` | How long, wide and high the creature is, in metres. It is `[2.5, 1.2, 2.0]` when it is missing. |
+| `accel_m_s2`, `brake_m_s2` | How much faster and slower it gets each second. They are 3 and 5 when they are missing. |
+| `turn_deg_s` | How many degrees it turns in a second. It is 90 when it is missing. |
+| `reverse_m_s` | How fast it goes backwards, in metres per second. It is 1 when it is missing. |
+| `rest_s` | How many seconds it takes to get its whole stamina back. It is 30 when it is missing. |
+| `gaits` | The ways to go, each under its own name. At least one gait has to be without `stamina_s`. |
+| `seats` | The seats, as in a vehicle. A mount needs at least one. The places are in metres from the ground between the creature's feet. |
 | `mass_kg` | How heavy the creature is, in kilograms. The usual value is 500. |
 | `max_mass_kg` | The mass that the creature can have with its parts. Without this number there is no limit. |
 | `hardpoints` | The places for a saddle, a barding, saddlebags and other parts, each under its own name. |
 | `loadout` | The part that the creature has in each hardpoint when the game sees it for the first time. |
 
-These are the fields of a gait.
+These are the fields of a gait. Only `speed_m_s` is required.
 
 | Field | Meaning |
 |---|---|
-| `speed_m_s` | How fast it is. |
+| `speed_m_s` | How fast it is, in metres per second. The rule `vehicles.limits.mount_m_s` is the highest speed that a gait can have. |
 | `stamina_s` | How many seconds the creature can go on like this. A gait without this number never tires it. |
 | `turn_deg_s` | How far the creature turns in a second in this gait, when that is another number than the creature's own. |
 | `legs` | `walk` or `run`, the animation of the legs. Without it the slowest gait walks and the others run. |
 
 The forward key asks for the fastest gait that does not tire the creature. The boost
 key asks for the fastest gait of all, and the brake key for the slowest one. A
-creature that is out of breath can charge again when it has 30% of its stamina back.
+creature that is out of breath can go fast again when it has a part of its stamina back. The rule
+`vehicles.mounts.recovered` says how much.
 
 A creature has parts in the same way as a vehicle. A saddle, a barding and a saddlebag are
 records of the kind `part`, and each says in `kind` where it fits. This example is for the bantha of
@@ -2345,7 +2347,7 @@ tuning_deltas = { top_speed_mul = 1.25 }
 An enemy does not let anybody ride it, and a creature that becomes an enemy throws its
 riders off. A creature cannot be mounted during a conversation. A member of the party
 cannot be a mount. Force powers that slow a creature down or make it faster do not
-change its pace while somebody rides it.
+change its speed while somebody rides it.
 
 A creature that somebody rides comes along when its riders go to another area. All riders who go
 sit in their seats there. A rider of another group, who stays, gets off first. The creature keeps
@@ -2516,14 +2518,14 @@ layout has a mistake, the log names it and the game shows its own lines.
 
 | Crate | What it has |
 |---|---|
-| `vehicle_api` | The typed records, the checked catalogue (`VehicleCatalog`), the paces of mounts (`mount`), paths (`path`) and the test drive (`trial`). It also has the traits that a crate or a mod can implement. These are `HandlingModel`, `PilotModel`, `ChoiceModel`, `TurretPolicy`, `MissileGuide`, `SensorRules`, `DetailPolicy` and `DamageRules`. |
+| `vehicle_api` | The typed records, the checked catalogue (`VehicleCatalog`), the gaits of mounts (`mount`), paths (`path`) and the test drive (`trial`). It also has the traits that a crate or a mod can implement. These are `HandlingModel`, `PilotModel`, `ChoiceModel`, `TurretPolicy`, `MissileGuide`, `SensorRules`, `DetailPolicy` and `DamageRules`. |
 | `vehicle_handling` | The models `hover`, `wheeled`, `walker`, `rail`, `atmosphere` and `space`. |
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `space objects`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on
@@ -2612,7 +2614,7 @@ hull points away.
 
 A player sees the other ships as they were some time ago. The host therefore looks up
 where everybody was at that time when it tests the shots of that player
-(`CraftShot::lag_ms`). It goes back by at most 400 ms (`sabers.lag.rewind_ms`). In the
+(`CraftShot::lag_ms`). The rule `sabers.lag.rewind_ms` says how far it goes back at most. In the
 check `two pilots with 250 ms of delay fight fairly` the pilots saw 269 hits, and the
 host counted the same 269.
 
@@ -2625,10 +2627,11 @@ The list of the ships that the sensors know is in `Snapshot::contacts`. It is a 
 that only the host has. The host saves it, but it does not send it.
 
 An object in space is an entity of the kind `Craft` too, with the component `SpaceObject` and without
-seats and engines. Only the host decides who uses it and when it disappears, and it looks in every
-fourth tick.
+seats and engines. Only the host decides who uses it and when it disappears. The rule
+`vehicles.orders.looks_ticks` says in how many ticks it looks once.
 
-An AI pilot decides in every tenth tick and only on the host. It moves the same
+An AI pilot decides only on the host, and not in every tick. The rule `vehicles.pilots.plan_ticks`
+says in how many ticks it decides once. It moves the same
 controls that a player has, so it cannot turn faster than the ship can. It knows
 the place, the speed and the change of speed of its target from its last look. A
 target that changes its turn often is thus harder to hit than one in a steady turn.
@@ -2733,24 +2736,25 @@ in the same cell as the camera.
 ### Many ships in one battle
 
 A battle can have more ships than the simulation can work out in full. In a cell with
-more than 300 vehicles, some of them therefore have simple detail. The vehicles of the
-players keep full detail. So do their targets, and all ships that attack them. After
-these the ships within 3 km of a player keep full detail, the nearest first, until 300
-vehicles have it.
+very many vehicles, some of them therefore have simple detail. The rule `vehicles.detail.crafts` says
+how many vehicles of a cell can have full detail. The vehicles of the
+players keep it. So do their targets, and all ships that attack them. After
+these the ships near a player keep full detail, the nearest first, until so many
+vehicles have it. The rule `vehicles.detail.near_m` says how near these ships are.
 
 A ship with simple detail differs from the others in three ways.
 
-- Its AI pilot and its gunners move the controls in every fifth tick only.
-- Its guns fire four shots as one, in four times the usual time. The damage stays the
-  same.
+- Its AI pilot and its gunners move the controls only once in several ticks. The rule
+  `vehicles.detail.steer_ticks` sets this number.
+- Its guns fire several shots as one, and they need as many times the usual time for it. The rule
+  `vehicles.detail.volley` sets this number. The damage stays the same.
 - A shot meets it as a stretched sphere instead of its boxes. Such a hit damages the
   shield and the hull, but no parts.
 
 The simulation chooses these ships anew in every tick, and no saved game contains the
-choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A project can raise
-the 64 in its own rules, for example to 300 for a game for one player.
-[`EXPERIMENTS.md`](EXPERIMENTS.md#e9-300-ships-on-a-small-server) has a command that measures how long
-a tick takes then. A Rust
+choice. A project can change these rules, for example to a lower `vehicles.detail.crafts` for a small
+server. [`EXPERIMENTS.md`](EXPERIMENTS.md#e9-300-ships-on-a-small-server) has a command that measures
+how long a tick takes with many ships. A Rust
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.
 
@@ -2812,12 +2816,15 @@ kjk play --stage fleet:grand_ammar@2 --headless --cmds "seat pilot; wait 1s; sea
 ### Many ships in one star system
 
 Ships in open space fly in cells that the universe makes by itself
-(`Universe::set_space_lives`). Two groups of ships that come within 10 km of each
-other get into one cell. A group that has been more than 20 km away from the others
-for 10 seconds gets a cell of its own. The origin of a cell moves along with its
+(`Universe::set_space_lives`). Two groups of ships that come close to each
+other get into one cell (`space.cells.merge_m`). A group that has been far away from the others
+(`space.cells.split_m`) for some time (`space.cells.split_after_ms`) gets a cell of its own. For a
+large ship or a station both distances are larger (`space.cells.big_merge_m` and
+`space.cells.big_split_m`), so that it does not appear too late. A ship counts as large by the rule
+`space.cells.big_m`. The origin of a cell moves along with its
 ships. A cell that no player needs is stored, and it comes back when a ship comes
-close. The numbers are in `data/rules/space.toml`. The host can keep the cell of a ship
-active with the order `HostOrder::KeepActive`.
+close. The section "Cells in Open Space" of [`RULEBOOK.md`](RULEBOOK.md) has the numbers. The host can
+keep the cell of a ship active with the order `HostOrder::KeepActive`.
 
 A host has to turn this on. The server does it for its universes, and the game does it for
 a campaign with flights (`game::campaign_host`). KOTOR and TSL without flights never do.
