@@ -184,11 +184,25 @@ fn port_in_reach() -> Result<String, String> {
 }
 
 /// The probe group `keys of vehicles nearby`.
+/// The keys that choose where a ship flies to are the comma and the full stop. The line shows their
+/// names, because the marks alone look like the punctuation of the line.
+fn journey_keys() -> Result<String, String> {
+    let mut world = World::new();
+    let names = world
+        .run_system_once(|prompts: Prompts| TRIP_KEYS.map(|key| key_name(&prompts, key, "?")))
+        .map_err(|error| error.to_string())?;
+    check(
+        names == ["Comma", "Period", "Tab"],
+        format!("the keys for a journey are {names:?}"),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("the key for a seat follows the rule", seat_in_reach()),
         ("the key for docking follows the rule", port_in_reach()),
         ("a boarder gets back into the pod", pod_at_the_port()),
         ("the key for a pod at an area", pod_at_an_area()),
+        ("the names of the keys for a journey", journey_keys()),
     ]
 }

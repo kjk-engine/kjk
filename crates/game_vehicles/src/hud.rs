@@ -327,7 +327,18 @@ pub fn key_name(prompts: &Prompts, action: KeyAction, other: &str) -> String {
     (prompts.bound_label(action))
         .map(|label| label.words.into_iter().map(char::from).collect())
         .filter(|key: &String| !key.is_empty())
-        .unwrap_or_else(|| other.to_string())
+        .map_or_else(|| other.to_string(), in_words)
+}
+
+/// The key `key` as a line of text names it. The comma and the full stop would look like the
+/// punctuation of the line, so they get their names.
+fn in_words(key: String) -> String {
+    for (mark, name) in [(',', "Comma"), ('.', "Period")] {
+        if let Some(held) = key.strip_suffix(mark) {
+            return format!("{held}{name}");
+        }
+    }
+    key
 }
 
 /// The name of the part that the player could repair, and how many percent of it are left.
