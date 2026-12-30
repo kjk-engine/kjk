@@ -1,4 +1,5 @@
-//! What only the player can do whose program hosts a campaign with flight (`campaign_host`).
+//! What only the player can do whose program hosts a campaign with flight (`campaign_host`), and
+//! what the host of a stage or a campaign tells the players ([`hear`]).
 //!
 //! This player joined the host like everybody else (`net_join`), so the game draws and predicts
 //! as it does for a joined player. Beside that, the player saves and loads the game, a menu
@@ -33,9 +34,15 @@ const NO_ANSWER: &str = "The host of the game does not answer.";
 
 /// What runs after the frame of the joined player (`net_join::advance`).
 pub(crate) fn systems() -> ScheduleConfigs<ScheduleSystem> {
-    (hear, load, save, autosave, tell, settle_choices, hold)
+    let campaign = (load, save, autosave, tell, settle_choices, hold)
         .chain()
-        .run_if(hosts)
+        .run_if(hosts);
+    (hear.run_if(has_host), campaign).chain()
+}
+
+/// Whether the host is in this program. It plays a campaign or a stage.
+fn has_host(joined: Option<Res<Joined>>) -> bool {
+    joined.is_some_and(|joined| joined.joining.own_host.is_some())
 }
 
 fn hosts(joined: Option<Res<Joined>>) -> bool {
@@ -82,7 +89,8 @@ pub(crate) fn finish_save(mut exits: MessageReader<AppExit>, mut writes: ResMut<
     }
 }
 
-/// Does what the host says to the player's own game.
+/// Does what the host says to the player's own game. The host of a stage tells the players in this
+/// way too why something does not work.
 fn hear(
     mut joined: ResMut<Joined>,
     mut ui: Option<ResMut<Ui>>,
@@ -91,7 +99,7 @@ fn hear(
     mut commands: Commands,
 ) {
     let own = joined.joining.seat;
-    let Some(host) = joined.campaign() else {
+    let Some(host) = joined.joining.own_host.as_mut() else {
         return;
     };
     let Some(mut asked) = asked else {
@@ -101,7 +109,7 @@ fn hear(
     let mut volumes = volumes;
     for word in host.words() {
         match word {
-            Word::Notice(_, Notice::AutoSave) => asked.autosave = true,
+            Word::Notice(_, Notice::AutoSave) => asked.autosave = host.about().is_some(),
             Word::Notice(_, Notice::MusicVolume(bits)) => {
                 if let Some(volumes) = volumes.as_deref_mut() {
                     volumes.0.insert(audio::Bus::Music, f32::from_bits(bits));

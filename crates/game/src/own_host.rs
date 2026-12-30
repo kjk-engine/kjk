@@ -228,7 +228,7 @@ struct Plays {
 }
 
 impl Plays {
-    /// A stage. The host keeps no count of its players for anybody.
+    /// A stage, which has no campaign.
     fn stage(universe: Universe, cells: Box<dyn Cells>) -> Self {
         Self {
             universe,
@@ -467,6 +467,29 @@ impl OwnHost {
         let (answers, answer) = channel();
         self.order(Order::Keys(answers));
         answer.recv_timeout(LOOK_WAIT).ok()
+    }
+
+    /// A host for checks. It has told `words`, and does nothing. What it is asked for comes out at
+    /// the other end.
+    #[cfg(feature = "probes")]
+    pub(crate) fn that_told(words: Vec<Word>) -> (Self, Receiver<Order>) {
+        let ((orders, asked), (tells, told)) = (channel(), channel());
+        for word in words {
+            let _ = tells.send(word);
+        }
+        let host = Self {
+            address: SocketAddr::from(([127, 0, 0, 1], 0)),
+            stops: Arc::default(),
+            orders,
+            words: Mutex::new(told),
+            players: Arc::default(),
+            answers: Arc::default(),
+            is_held: false,
+            campaign: None,
+            token: None,
+            thread: None,
+        };
+        (host, asked)
     }
 
     /// What the host has told since the last call.

@@ -29,7 +29,8 @@
 //! The host's game also keeps the simulation's cheat rule
 //! (`sim::cheats::Rule`) as the player chose it (`send_rule`). A game played
 //! alone with a command script, `KJK_CONSOLE=1`, or `Action::Console` bound
-//! plays under the rule Host only. Any other game played alone plays under
+//! plays under the rule Host only. That includes a stage or a campaign with
+//! flight, whose host is inside of the program (`own_host`). Any other game played alone plays under
 //! the rule Off. A hosted game plays under the lobby's Cheats row (the
 //! setting `game.cheats`, Host only until the host changes it).
 //!
@@ -240,11 +241,13 @@ fn warp_later(
 }
 
 /// What `send_rule` reads of the session: the snapshot shown, this
-/// player's seat, and whether the world runs here.
+/// player's seat, whether the world runs here, and the session of a player
+/// who joined a host. That host can be inside of this program.
 type Seated<'w> = (
     Option<Res<'w, PresentedSnapshot>>,
     Option<Res<'w, OwnSeat>>,
     Option<Res<'w, crate::sim_host::WorldHere>>,
+    Option<Res<'w, crate::net_join::Joined>>,
 );
 
 /// The first seat's game sends `CheatOrder::Policy` whenever the
@@ -256,20 +259,22 @@ fn send_rule(
     scripted: Res<Scripted>,
     settings: Option<Res<crate::settings::Settings>>,
     map: Option<Res<crate::settings::KeyMap>>,
-    (presented, own, here): Seated,
+    (presented, own, here, joined): Seated,
     mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
     mut mark: ResMut<WarpMark>,
     mut waiting: Local<u32>,
 ) {
-    let (Some(presented), Some(own), Some(outgoing), Some(here)) =
-        (presented, own, outgoing.as_mut(), here)
+    // The space stage has no campaign to save, so its world does not count as one that runs here.
+    let alone = (here.map(|here| here.alone)).or_else(|| joined?.hosts_alone());
+    let (Some(presented), Some(own), Some(outgoing), Some(alone)) =
+        (presented, own, outgoing.as_mut(), alone)
     else {
         return;
     };
     if own.0 != sim::Seat(0) {
         return;
     }
-    let wanted = wanted_rule(scripted.0, settings.as_deref(), map.as_deref(), here.alone);
+    let wanted = wanted_rule(scripted.0, settings.as_deref(), map.as_deref(), alone);
     if presented.0.current().cheats.rule == wanted {
         *waiting = 0;
         // The rule is in force, so the warp's mark is carried out.
