@@ -225,6 +225,16 @@ impl MotionState {
         self.view = view;
     }
 
+    /// The angles that the last command looks along (pitch, yaw and roll, in
+    /// degrees). This is `view` in Jedi Academy's movement. In `ground_nav` the
+    /// body turns apart from it.
+    #[inline]
+    pub fn heading(&self) -> Vec3 {
+        std::array::from_fn(|axis| {
+            math::short_to_degrees(self.command_angles[axis].wrapping_add(self.view_offset[axis]))
+        })
+    }
+
     /// Turns to face `yaw` degrees (as a short angle reads it), keeping the
     /// pitch and roll.
     #[inline]

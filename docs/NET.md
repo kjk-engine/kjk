@@ -905,6 +905,9 @@ the new one.
   the place of which.
 - The camera can still be in the cell that the character has left. The doorway is then seen
   from its other side.
+- With the Classic controls, the body turns separately from the heading of the player's keys. The
+  sim turns both at a crossing (`MotionState::heading`), so a character who runs towards the camera
+  goes on in the same direction.
 - The scene of a ship has its own lights, with the star as it was when the scene was made. Two docked
   ships do not look the same way. So `space_view` turns the star for the shown ship after the lights
   of a new scene are there and before the shader gets them.

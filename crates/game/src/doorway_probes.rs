@@ -29,7 +29,7 @@ use sim::snapshot::Spawned;
 use sim::target::{Look, Looker};
 use sim::{
     CellId, DetQuat, EntityState, InGalaxy, Instances, InternId, Kind, Level, ObjectState,
-    Presented, RigidXform, Seat, SimId, Snapshot, Universe, frame_xform,
+    Presented, Rebase, RigidXform, Seat, SimId, Snapshot, Universe, frame_xform,
 };
 use space_api::Spot;
 use vehicle_probes::docks::{ABOARD, FLOOR_M, GAP_M, INSIDE, Voyage, level_at};
@@ -665,6 +665,34 @@ fn classic_camera_goes_through() -> Result<String, String> {
     })
 }
 
+/// The Classic controls turn the body apart from the camera: the player who runs towards the camera
+/// looks the other way. The other cell is turned by a half circle and by a quarter circle. The body
+/// and the heading of the player's keys both turn by as much, so the next step goes on in the same
+/// direction.
+fn heading_after_a_step() -> Result<String, String> {
+    let apart = |from: f32, to: f32| ((to - from + 540.0).rem_euclid(360.0) - 180.0).abs();
+    let mut most = 0.0_f32;
+    for (z, w) in [(1.0, 0.0), (1.0, 1.0)] {
+        let way = RigidXform {
+            from: sim::DetQuat::about([0.0, 0.0, 1.0], z, w),
+            ..RigidXform::by_mm([6_000, 5_000, -300])
+        };
+        let turned = crate::cast::yaw_of(way);
+        for (camera, body) in [(-90.0, 90.0), (-90.0, -90.0), (20.0, 65.0)] {
+            let mut player = sim::motion::MotionState::standing([0.0; 3], 0.0);
+            player.set_view([0.0, camera, 0.0]);
+            player.view[1] = body;
+            player.rebase(way);
+            most = most.max(apart(camera + turned, player.heading()[1]));
+            most = most.max(apart(body + turned, player.view[1]));
+        }
+    }
+    check(
+        most < 0.02,
+        format!("the camera and the body are at most {most:.3} degrees off after the step"),
+    )
+}
+
 /// Whether the player who looks at the guard chooses them with the crosshair and with the target key.
 fn chosen(walk: &Walk) -> Result<(bool, bool), String> {
     let (level, drawn) = (&walk.swap.level, walk.drawn());
@@ -745,7 +773,10 @@ fn place_after_a_step() -> Result<String, String> {
     let at = place(&mut world, &walk.doors)?;
     let without = place(&mut world, &[])?;
     check(
-        told > 1.5 && at.abs() < TICK_M && (without - told).abs() < 0.001 && target == (true, true),
+        told > 5.0 * TICK_M
+            && at.abs() < TICK_M
+            && (without - told).abs() < 0.001
+            && target == (true, true),
         format!(
             "in the frame after the step the character is {told:.2} m inside of the ship in the snapshot of the host, and {at:.2} m for the views. Without a doorway it is {without:.2} m. The crosshair and the target key find the guard: {target:?}"
         ),
@@ -1163,6 +1194,10 @@ pub fn probes() -> Checks {
         (
             "the camera of the Classic controls goes through a doorway",
             classic_camera_goes_through(),
+        ),
+        (
+            "the keys of the Classic controls go on in the same direction after a step",
+            heading_after_a_step(),
         ),
         (
             "the player chooses a target through a doorway",
