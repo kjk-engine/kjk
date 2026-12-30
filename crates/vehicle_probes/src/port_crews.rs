@@ -18,7 +18,7 @@ use net::session::cells_client::PortNews;
 use net::session::cells_msg::CellNotice;
 use net::session::msg::Message;
 use sim::action::Action;
-use sim::interest::AddedInterest;
+use sim::interest::{AddedInterest, Doors};
 use sim::probe::{Checks, check};
 use sim::{
     Command, CraftAtPort, Level, PortEntry, Seat, Snapshot, TickInput, Universe, UniverseHead,
@@ -34,6 +34,7 @@ use vehicle_api::VehicleCatalog;
 use crate::boarding::stand_at;
 use crate::crew::{Crew, Doing, Goal, StandUp, Walk, craft_in, line, through, to};
 use crate::docks::{AIRLOCK, DOCK_FRONT, FLOOR_M, level_of, port_of};
+use crate::far_ships::{secrets, snapshots};
 use crate::pods::POD;
 use crate::ports::{COLLAR, HALL, SITE, STATION, TEXT, Waypoint, area};
 use crate::traffic::catalogs;
@@ -621,6 +622,39 @@ fn in_hall(pod: &str) -> Result<Trip, String> {
     }
 }
 
+/// A player in the hall who asks for a seat of the pod at the port is sent the space around the
+/// station. With the switch for the sensors, the pod is in it, and a ship that is too far away to
+/// be seen from the port is not.
+fn waits_without_sensors() -> Result<String, String> {
+    let mut trip = in_hall(BOARDING_POD)?;
+    let pod = trip.ship;
+    let body = trip.drive.universe.craft(pod).and_then(|craft| craft.body);
+    let mut at = body.ok_or("no pod")?.body.pos.metres_f32();
+    at[2] += 6_000.0;
+    let far = crate::guns::put_as(&mut trip.drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?;
+    trip.drive.universe.set_portals_wait(true);
+    let mut input = TickInput::default();
+    let vehicle = pod;
+    input.act(PILOT, Action::EnterSeat { vehicle, seat: 0 });
+    trip.tick(&input)?;
+    let universe = &mut trip.drive.universe;
+    let now = snapshots(universe);
+    let home = universe.entity_cell(pod).ok_or("the pod is gone")?;
+    let of = Doors::of(universe).interest(PILOT, &now, &AddedInterest::default());
+    let is_sent = of.cells.iter().any(|has| has.cell == home);
+    let is_near = universe.entity_cell(far) == Some(home);
+    let hides = [false, true].map(|by_sensors| {
+        let [hidden, _] = secrets(universe, &now, (PILOT, by_sensors));
+        [pod, far].map(|ship| hidden.contains(&ship))
+    });
+    check(
+        is_sent && is_near && hides == [[false; 2], [false, true]],
+        format!(
+            "the player on foot is sent the cell of the pod: {is_sent}. Whether the pod and the far ship are hidden, without the switch and with it: {hides:?}"
+        ),
+    )
+}
+
 /// The cell of the rooms inside of `craft`.
 fn rooms_of(universe: &Universe, craft: SimId) -> Option<CellId> {
     let is_in = |frame: &CellFrame| matches!(frame.motion, FrameMotion::Anchored { entity, .. } if entity == craft);
@@ -935,6 +969,10 @@ pub fn probes() -> Checks {
         (
             "a pod at a port seen from the rooms of the station",
             from_the_rooms(),
+        ),
+        (
+            "a player who waits for a seat knows only what is close",
+            waits_without_sensors(),
         ),
         ("the host tells of every port", nothing_is_left_out()),
         (

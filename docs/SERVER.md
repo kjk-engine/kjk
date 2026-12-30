@@ -78,10 +78,11 @@ A setting with a wrong name is an error.
 ### Ships that the sensors have not found
 
 A player can change the own game so that it shows more than it should. With `hide_unknown_ships`
-the server therefore does not send these things to a player who is in a ship in space:
+the server therefore does not send these things to a player who can see a space stage:
 
 - a ship that the sensors of the player's ship have not found, and the people in its seats
-- the goods of a ship that the sensors have not scanned
+- the goods of a ship that the sensors have not scanned, also when that ship is the target, is
+  docked at the player's ship, or is on its tow cable
 
 Some ships are sent all the same. These are ships so close that the player sees them without
 sensors, which is 200 times their radius. A courier is seen from about 2 km away. The others are
@@ -89,6 +90,15 @@ missiles, ships that are about to touch the player's ship, and ships with somebo
 group. The sensors keep a list of 64 ships at most. When this list is full, ships behind the
 farthest one in the list are sent too, because the server does not know whether the sensors have
 found them.
+
+The same rule applies to every part of space that the server sends to the player. When two parts of
+space come near each other, the server sends the player ships from both. It leaves out the unknown
+ships of the other part too. A player without a ship in that part of space has no sensors there. This
+is the case for a player who waits for a seat in a ship, who floats in space, or who stands in a
+port. Such a player is sent only the ships that are close, and never their goods.
+
+The server looks for hidden ships at regular intervals. When a new ship comes into a part of space
+that a player sees, it looks again before it sends that ship.
 
 A ship that is not sent is not on the screen either. A ship with a cloak disappears from the
 screen, and a player without sensors sees only what is close. A ship with heavy goods still speeds
