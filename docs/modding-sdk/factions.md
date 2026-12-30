@@ -204,7 +204,8 @@ The event `relation.agreement.ended` says why it ended. The reason is `time`, `d
 ### The players accept a duel or a war
 
 When both sides have players, all of these players have to accept a duel or a war before it
-starts. For a group this is every player of the group, and for a vehicle every player aboard.
+starts. For a group this is every player of the group. For a vehicle it is every player aboard, in
+a seat or on foot in the rooms of a ship.
 Whoever joins a faction accepts its wars with that, so nobody is asked for a faction. A duel with
 an NPC starts at once.
 
@@ -223,7 +224,8 @@ With `agreements = "free"` under `[session]` the game asks nobody.
 ### Giving up
 
 A player gives up with the console command `challenge giveup`. The side of that player loses the
-duel or the war. A group loses when all of its players gave up. A war between factions cannot be
+duel or the war. A group loses when all of its players gave up. A vehicle loses when all players
+aboard gave up, and a player in the rooms of a ship is one of them. A war between factions cannot be
 given up.
 
 ### Helpers

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use collision::BoxWorld;
 use sim::action::Action;
 use sim::combat::Relation;
+use sim::hooks::ModHooks;
 use sim::math::atan2_deg;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
@@ -29,6 +30,7 @@ use crate::{
     soles, vehicles,
 };
 
+mod consent;
 mod same_seat;
 
 const POD: &str = "kjk.vehicles:vehicle/boarding_pod";
@@ -77,8 +79,14 @@ impl Raid {
 
     /// The second player of the ship stands at `mate`.
     pub fn with_mate(mate: [f32; 2]) -> Result<Self, String> {
+        Self::with_mods(mate, None)
+    }
+
+    /// The same with the hooks of mods.
+    fn with_mods(mate: [f32; 2], mods: Option<Arc<dyn ModHooks>>) -> Result<Self, String> {
         let catalog = Arc::new(vehicles()?);
         let void = level_of("void", BoxWorld::new(), &catalog).with_module(empty_module()?);
+        let void = void.with_mods(mods);
         let mut drive = Drive::with_seats(void, true, 4)?;
         let ship = put_as(
             &mut drive,
@@ -771,5 +779,6 @@ pub fn probes() -> Checks {
         ("a raid that is saved, turned round and replayed", repeats()),
     ];
     all.extend(same_seat::probes());
+    all.extend(consent::probes());
     all
 }

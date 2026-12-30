@@ -19,7 +19,7 @@ use sim_core::events::topics;
 use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest};
 use sim_core::systems::{Cadence, Called, Cursor, System, SystemHook, Work};
 use sim_core::universe::CellFrame;
-use sim_core::{CellId, InternId};
+use sim_core::{CellId, InternId, SimId};
 use sim_world::travel::{Refusal, Travel};
 use vehicle_api::apart;
 
@@ -377,30 +377,46 @@ fn repeats() -> Result<String, String> {
     )
 }
 
-/// The mod of [`pilot_answers`]. It asks once for the agreement that the check wants.
+/// A mod that asks once for what the check wants.
 #[derive(Clone, Default)]
-struct Duels(Arc<Mutex<Option<Agreement>>>);
+pub(crate) struct Asks(Arc<Mutex<Option<Request>>>);
 
-const DUELS: &str = "probe.duels";
+const ASKS: &str = "probe.asks";
 
-impl SystemHook for Duels {
+impl Asks {
+    /// The mod asks for this in the next tick.
+    fn asks(&self, request: Request) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
+    }
+
+    /// The mod starts the duel with the number `number` between the two in the next tick.
+    pub(crate) fn starts(&self, number: u32, sides: [SimId; 2]) {
+        self.asks(Request::Faction(FactionRequest::Start(Agreement {
+            number,
+            kind: AgreementKind::Duel,
+            sides: sides.map(Owner::Holder),
+            ends: Ends::default(),
+        })));
+    }
+}
+
+impl SystemHook for Asks {
     fn run(&self, _: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
         let wanted = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let start = |own| cx.request(Request::Faction(FactionRequest::Start(own)));
         Called {
             fuel: 1_000,
-            more: wanted.map_or(Ok(()), start).map(|()| None),
+            more: (wanted.map_or(Ok(()), |request| cx.request(request))).map(|()| None),
         }
     }
 }
 
-impl ModHooks for Duels {
+impl ModHooks for Asks {
     fn hooks(&self) -> Hooks {
         let mut hooks = Hooks::default();
-        hooks.mod_ids.insert(0, DUELS.to_string());
+        hooks.mod_ids.insert(0, ASKS.to_string());
         hooks.systems.push(System {
             mod_index: 0,
-            mod_id: DUELS.to_string(),
+            mod_id: ASKS.to_string(),
             cadence: Cadence::EveryTick,
             run_in_dialogue: false,
             on_time_advance: false,
@@ -418,8 +434,8 @@ impl ModHooks for Duels {
 /// ship and the second player in its cabin. The pilot decides for the ship, although it is not in
 /// the area where the game began. The duel therefore waits, and the pilot refuses it.
 fn pilot_answers() -> Result<String, String> {
-    let duels = Duels::default();
-    let area = Trip::area("field", ground())?.with_mods(Some(Arc::new(duels.clone())));
+    let mod_asks = Asks::default();
+    let area = Trip::area("field", ground())?.with_mods(Some(Arc::new(mod_asks.clone())));
     let mut trip = Trip::in_level(area)?;
     trip.takes_off(|_| Ok(()))?;
     let runs = trip.drive.universe.active_cell_ids();
@@ -427,13 +443,7 @@ fn pilot_answers() -> Result<String, String> {
     let cabin = trip.drive.universe.cell_mut(ABOARD).ok_or("no inside")?;
     let guest = cabin.snapshot().body(GUEST).ok_or("no second player")?.id;
     trip.drive.universe.keep_mod_events(true);
-    let sides = [trip.ship, guest].map(Owner::Holder);
-    *duels.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Agreement {
-        number: 1,
-        kind: AgreementKind::Duel,
-        sides,
-        ends: Ends::default(),
-    });
+    mod_asks.starts(1, [trip.ship, guest]);
     trip.fly(Command::default(), 0.1)?;
     let mut input = TickInput::default();
     input.insert(PILOT, Command::default());
@@ -449,7 +459,7 @@ fn pilot_answers() -> Result<String, String> {
     let refused = heard.of(topics::AGREEMENT_REFUSED);
     let by: Vec<_> = refused.iter().map(|event| event.actors[0]).collect();
     let wanted = [
-        format!("{} {DUELS}", topics::AGREEMENT_ASKED),
+        format!("{} {ASKS}", topics::AGREEMENT_ASKED),
         format!("{} refused", topics::AGREEMENT_REFUSED),
     ];
     check(

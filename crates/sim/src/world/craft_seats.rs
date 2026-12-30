@@ -11,7 +11,7 @@
 //! it before the cells step (`universe_aboard`). It uses the second half of this
 //! file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::{Entity, Resource, With, World};
@@ -19,7 +19,7 @@ use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 use script_ncs::vm::ObjectId;
 use sim_core::craft::ActionSeat;
 use sim_core::math::{Vec3, add, dot, scale, sub};
-use sim_core::{InternId, Medium, SimId};
+use sim_core::{CellId, InternId, Medium, SimId};
 use sim_world::Id;
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, CraftBody, CraftSystems, MAX_SEATS, RigidState, SeatState,
@@ -56,20 +56,19 @@ const AT_SEAT_M: f32 = 0.1;
 #[derive(Debug, Clone, Default, Resource)]
 pub(crate) struct Insides {
     crafts: Option<Arc<BTreeSet<SimId>>>,
-    /// Those with a player inside who does not sit in a seat.
-    walked: Option<Arc<BTreeSet<SimId>>>,
+    /// The cells inside of crafts that a player walks about in, each with its craft.
+    walked: Option<Arc<BTreeMap<CellId, SimId>>>,
     /// The cell itself is inside of a craft.
     is_inside: bool,
 }
 
 impl Insides {
-    /// The `crafts` with an inside, and those that a player walks about in. A list without any
-    /// craft needs no memory, because every rewind of a client makes one.
-    pub fn new(crafts: BTreeSet<SimId>, walked: BTreeSet<SimId>) -> Self {
-        let kept = |crafts: BTreeSet<SimId>| (!crafts.is_empty()).then(|| Arc::new(crafts));
+    /// The `crafts` with an inside, and the cells of those that a player walks about in. A list
+    /// without any craft needs no memory, because every rewind of a client makes one.
+    pub fn new(crafts: BTreeSet<SimId>, walked: BTreeMap<CellId, SimId>) -> Self {
         Self {
-            crafts: kept(crafts),
-            walked: kept(walked),
+            crafts: (!crafts.is_empty()).then(|| Arc::new(crafts)),
+            walked: (!walked.is_empty()).then(|| Arc::new(walked)),
             is_inside: false,
         }
     }
@@ -88,7 +87,12 @@ impl Insides {
 
     /// Whether a player walks about inside of `craft`.
     pub fn is_walked(&self, craft: SimId) -> bool {
-        (self.walked.as_ref()).is_some_and(|crafts| crafts.contains(&craft))
+        (self.walked.as_ref()).is_some_and(|cells| cells.values().any(|own| *own == craft))
+    }
+
+    /// The craft that a player in the cell `cell` walks about in.
+    pub fn around(&self, cell: CellId) -> Option<SimId> {
+        self.walked.as_ref()?.get(&cell).copied()
     }
 
     pub fn crafts(&self) -> impl Iterator<Item = SimId> {

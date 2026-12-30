@@ -20,6 +20,7 @@ use sim_world::craft::Seats;
 use vehicle_api::Access;
 
 use super::craft_facts::CellPlace;
+use super::craft_seats::Insides;
 use super::mod_campaign::{Reader, SCRIPTS, cell_of, is_cell, tell};
 use super::scene::{Held, HeldExt as _};
 use super::scripts::Scripts;
@@ -503,8 +504,8 @@ fn players(world: &World) -> Vec<(Seat, SimId)> {
 }
 
 /// The players' characters who decide for a side of an agreement. For a craft these are the
-/// players aboard, and for a group all of its players. Whoever joins a faction agrees to its
-/// wars, so nobody decides for a faction.
+/// players in its seats and those who walk about inside of it, and for a group all of its players.
+/// Whoever joins a faction agrees to its wars, so nobody decides for a faction.
 fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
     let world = reader.worlds[0];
     let players = players(world).into_iter().map(|(_, who)| who);
@@ -512,7 +513,9 @@ fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
         Owner::Holder(who) => {
             let crew = reader.crew(who);
             players
-                .filter(|own| *own == who || crew.contains(own))
+                .filter(|own| {
+                    *own == who || crew.contains(own) || walks_in(world, *own) == Some(who)
+                })
                 .map(|who| who.0)
                 .collect()
         }
@@ -525,6 +528,13 @@ fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
         }
         Owner::Character(_) | Owner::Faction(_) | Owner::World => BTreeSet::new(),
     }
+}
+
+/// The craft that the player's character `who` walks about in. The character can be in another cell.
+fn walks_in(world: &World, who: SimId) -> Option<SimId> {
+    let view = world.get_resource::<sim_world::UniversePartyView>()?;
+    let cell = view.entities.get(&who)?.cell;
+    world.get_resource::<Insides>()?.around(cell)
 }
 
 /// The players' characters who have to accept an agreement before it starts. Nobody has to when

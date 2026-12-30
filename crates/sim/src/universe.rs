@@ -1828,7 +1828,7 @@ impl Universe {
             physics: (self.frames.values())
                 .map(|frame| (frame.id, CellPhysics::of(frame)))
                 .collect(),
-            insides: Insides::new(self.ships_with_insides(), self.ships_walked_in()),
+            insides: Insides::new(self.ships_with_insides(), self.decks_walked_in()),
             decks: self.decks().into_keys().collect(),
             repairs: FromInside::new(self.repairs_inside(input)),
             places: self.places_for_mods(),
@@ -2199,8 +2199,13 @@ impl Universe {
         for (seat, order) in orders {
             let home = match order {
                 Action::AnswerTrade { number, .. } => self.home_of_held(*number),
-                // Only the cell of the player knows who else is aboard the same craft.
-                Action::GiveUp => self.index.seats.get(seat).copied(),
+                // Only the cell of a craft knows who sits in it. The player can be in the room of a
+                // ship, which is another cell.
+                Action::GiveUp => self.seat_cell(*seat).map(|own| {
+                    let ship = self.decks().get(&own).copied();
+                    let home = ship.and_then(|ship| self.entity_cell(ship));
+                    home.unwrap_or(own)
+                }),
                 _ => None,
             };
             let home = home.filter(|cell| self.cells.contains_key(cell));
