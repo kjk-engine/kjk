@@ -94,12 +94,23 @@ The engine (`Host::with_cache`) is configured like this:
 - It does not have exactly one memory, exported as `memory`, that is not
   shared, is 32-bit, and declares a maximum of at most 256 pages (16 MiB).
 - It does not export `init_post_load: [] -> []`,
-  `io_buffer: [] -> [i32]`, and `kjk_abi_version: [] -> [i32]`. A module
-  without `kjk_abi_version`, or whose version does not match
-  `mod_abi::wasm::ABI_VERSION`, is refused with `"rebuild this mod with the
-  current kjk"`.
+  `io_buffer: [] -> [i32]`, and `kjk_abi_version: [] -> [i32]`.
+- Its `kjk_abi_version` returns a number that kjk does not know. kjk accepts
+  the versions 3 to 7. The newest one is `mod_abi::wasm::ABI_VERSION`. A
+  module without `kjk_abi_version` or with another number is refused with
+  `"rebuild this mod with the current kjk"`.
+- It has a function that is newer than its version. `kjk_move_tick` needs
+  version 5 or higher. `kjk_on_event`, `kjk_service_call` and
+  `kjk_on_save_upgrade` need version 6 or higher. `kjk_combat_tick`,
+  `kjk_on_mode_change` and every import from `kjk_sim` need version 7.
 - It exports a hook function with a type other than
-  `[i32, i32, i32, i32] -> [i32]`.
+  `[i32, i32, i32, i32] -> [i32]`. The hooks `kjk_combat_tick` and
+  `kjk_on_mode_change` have the type `[i32, i32] -> [i32]` instead.
+- It exports `kjk_service_call` without
+  `service_io_buffer: [] -> [i32]`, or it exports `service_io_buffer` with
+  another type.
+- It exports a function whose name begins with `kjk_` and is not a name of
+  this document.
 
 A Rust mod meets these rules with these link options for
 `wasm32-unknown-unknown`, which `crates/wasm_host/guests/.cargo/config.toml`
@@ -127,14 +138,19 @@ The names are constants in `mod_abi::wasm`.
 | `memory` | | The module's memory. |
 | `init_post_load` | `void init_post_load(void)` | Runs once after loading, with 100,000,000 units of fuel. The init numbers are in the I/O buffer while it runs (section "Init numbers"). The host saves the module's image after it. |
 | `io_buffer` | `uint8_t *io_buffer(void)` | Returns the address of the I/O buffer: 4,096 bytes (`IO_BYTES`), at an address that is a multiple of 8. `mod_abi::export_io_buffer!()` defines it. |
-| `kjk_abi_version` | `uint32_t kjk_abi_version(void)` | Returns `mod_abi::wasm::ABI_VERSION`. `mod_abi::export_io_buffer!()` defines it. |
+| `kjk_abi_version` | `uint32_t kjk_abi_version(void)` | Returns the version of the interface that the module was built with, from 3 to 7. `mod_abi::export_io_buffer!()` defines it, and it then returns `mod_abi::wasm::ABI_VERSION`. |
 | `kjk_on_damage` | `int32_t kjk_on_damage(const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t output_len)` | The input is a `DamageCtx` (32 bytes, including `spell`, `lasting_count`, `comp_count`) followed by `LastingView`s (32 bytes each) and packed `CompHeader` + aligned payload rows for attacker/target. The output is a `DamageMod` (16 bytes) followed by either a direct `NOTICE_TRAILER_MAGIC` notice block or a `u32` component write count (`0..=16`), packed `CompWriteHeader` + payload records, and an optional trailing notice block. |
 | `kjk_tick` | the same | The input is a `StatusStep` (16 bytes): the step's end `now_ms`, its length `dt_ms`, and the number of entries `count`. The output is `count` `StatusEntry`s (40 bytes each) followed by `count` `StatDelta`s (8 bytes each), at most 85 of each (`MOST_STATUS_ENTRIES`). |
 | `kjk_apply` | the same | The input is a `CastCtx` (96 bytes). The output is an `EffectCmds` (164 bytes). |
 | `kjk_score` | the same | The input is an `AiView` (1,048 bytes). The output is a `TacticBids` (68 bytes). |
 | `kjk_eval_move` | the same | The input is a `MoveActor` (16 bytes, including `inputs: u64` with the mod's own held bits shifted to bit 0) followed by packed `all_peers` component rows for the actor (`authority_only` rows are never passed because this hook runs in client prediction). The output is a `MoveMod` (12 bytes). |
-| `kjk_on_action` | the same | The input is an `ActionCtx` (32 bytes, including `inputs: u64`, `tag: u16`, `payload_len: u16`) followed by up to 64 payload bytes. For a key with a `channel`, an `ActionSeat` (16 bytes) follows them: the vehicle (`u32`), the place of the seat in the record (`u32`) and the number of the seat's name (`u64`). `payload_len` counts these 16 bytes too, and bit 10 of `reserved` (`ActionCtx::CALLER_IN_CRAFT`) is set. `ActionCall::seat()` reads them, and `ActionCall::payload()` leaves them out. The output is an `EffectCmds` (164 bytes). |
+| `kjk_on_action` | the same | The input is an `ActionCtx` (32 bytes, including `inputs: u64`, `tag: u16`, `payload_len: u16`) followed by up to 64 payload bytes. For a key with a `channel`, an `ActionSeat` (16 bytes) follows them: the vehicle (`u32`), the place of the seat in the record (`u32`) and the number of the seat's name (`u64`). `payload_len` counts these 16 bytes too, and bit 10 of `reserved` (`ActionCtx::CALLER_IN_CRAFT`) is set. `ActionCall::seat()` reads them, and `ActionCall::payload()` leaves them out. From version 5 on, the packed component rows of the actor and the target follow at the next multiple of 4 bytes. The output is an `EffectCmds` (164 bytes). From version 5 on, component writes can follow it as in `kjk_on_damage`. `mod_abi::action_call` reads and writes all of it. |
 | `kjk_component_tick` | the same | Host-only per-step hook over one component table. The input is a `ComponentStep` (24 bytes: `now_ms`, `dt_ms`, `comp_index`, `count`, `stride`). The output holds `count` `(ComponentRowHeader, [u8; stride])` rows (set `COMP_FLAG_REMOVE` to delete a row) followed by `count` `StatDelta`s (8 bytes each), chunked to fit `IO_BYTES` (4,096 bytes). |
+| `kjk_move_tick` | the same | The input is a `MotionCtx` (120 bytes) followed by packed `all_peers` component rows of the character. The output is a `MotionOut` (56 bytes), optionally followed by component writes and a notice block (section "The movement hook"). |
+| `kjk_on_save_upgrade` | the same | The input is a `SaveUpgradeCtx` (48 bytes). `from_schema` is the version of the mod's data in the save, and `to_schema` is the `schema_version` of the mod now. There is no output. The function changes the values, the tables and the component rows of the mod through `kjk.store@1`. When the call fails, the save is not loaded. |
+
+The sections "Values, events and services", "Tables, trades and the campaign",
+"Vehicles", "Decisions about space" and "Sim ABI v7" describe the other hooks.
 
 For each call, the host writes the input at the start of the I/O buffer and
 the output at the first multiple of 8 bytes after the input
@@ -171,6 +187,43 @@ back what a hook writes into `bearer`, `reserved` or the padding. Each
 `StatDelta` starts at 0, and the hook writes what it adds to the bearer
 of the entry with the same index. `mod_abi::wasm::status_call(input,
 output)` returns the step and the two slices for a Rust mod.
+
+### The movement hook
+
+The host calls `kjk_move_tick` once in each step for each character of a
+player, just before the character moves. It also calls it for every other
+character that has a row in one of the mod's `all_peers` component tables. A
+player's own game calls it too, to predict the player's movement. The
+function cannot see which of the two calls it. `motion_require_feat` and
+`motion_require_component` in `[wasm]` limit the calls to characters with a
+certain feat or a certain component of the mod.
+
+`MotionCtx` has the place, the speed and the view of the character, the keys
+that the player holds, the Force points and the state of the ground. Lengths
+are in units of 0.0254 m, so a speed of 100 is 2.54 m/s. The component rows
+begin at the byte `comp_offset`, and `comp_count` says how many there are.
+
+Each call starts with a `MotionOut` that changes nothing. When several mods
+have the hook, the host adds their accelerations and their impulses and
+multiplies their factors. An animation comes from the mod with the highest
+`claim_priority`.
+
+| Field of `MotionOut` | What it does | Limit |
+|---|---|---|
+| `accel` | Changes the speed in this direction, in units per second for each second. | 4,000 on each axis |
+| `impulse` | Changes the speed at once, in units per second. | 1,500 on each axis |
+| `gravity_permille` | Multiplies the gravity. 1,000 is the usual gravity. A negative number pulls the character up. | -2,000 to 2,000 |
+| `air_accel_permille` | Multiplies how fast the character speeds up in the air. | 0 to 10,000 |
+| `max_speed_permille` | Multiplies the running speed. | 250 to 3,000 |
+| `flags` | The bits of `mod_abi::motion_out_flags`. They lift the character off the ground, switch the Force jump, the footsteps or the effects of a hard landing off for this step, and say that `legs_anim` and `torso_anim` count. | |
+| `legs_anim`, `torso_anim` | The animations of the legs and of the upper body. | |
+
+Component writes begin at the byte `writes_offset`, and at most 16 of them
+count. They can change only `all_peers` tables. A notice block can follow
+them. The host sends its notices only when the host itself made the call.
+The speed is rounded to whole units after each step of 8 milliseconds, so an
+acceleration below 62 has no effect. `mod_abi::motion_call` reads and writes
+all of this for a Rust mod.
 
 ### Bounds the host applies
 
@@ -357,8 +410,9 @@ mod's section `[kv]` (`docs/modding-sdk/tier2-spec.md`).
 
 Only the host runs these functions. They work in `kjk_on_event`,
 `kjk_service_call`, `kjk_on_save_upgrade`, `kjk_system_tick`,
-`kjk_on_time_advance`, `kjk_price_quote`, `kjk_on_action`,
-`kjk_on_craft_damage`, `kjk_combat_tick` and `kjk_on_mode_change`. A function for prices can only
+`kjk_on_time_advance`, `kjk_actor_tick`, `kjk_price_quote`, `kjk_on_action`,
+`kjk_on_craft_damage`, `kjk_part_tick`, `kjk_pilot_plan`, `kjk_combat_tick`
+and `kjk_on_mode_change`. A function for prices can only
 read, like a service. In every other hook they answer
 `SIM_ERR_UNAVAILABLE`, because those hooks also run in the prediction of a
 player's own game or inside a hit.
@@ -449,7 +503,7 @@ what the functions do.
 | `regard(a, b)` | How one character stands to another one. | 800 |
 | `may_hurt(a, b)` | Whether an attack of one character does damage to another one. | 800 |
 | `of_character(who, rows)`, `agreements(owner, skip, rows)` | Read rows. | 800, and 50 for each row |
-| `add_reputation_of`, `pardon`, `set_relation`, `join`, `set_rank`, `leave`, `start`, `end`, `set_wanted`, `clear_wanted`, `set_group`, `set_safe_zone`, `set_protected`, `set_disguise`, `clear_disguise`, `create`, `remove` | Ask for a change. | 2,000 |
+| `add_reputation_of`, `add_fame`, `add_infamy`, `pardon`, `set_relation`, `join`, `set_rank`, `leave`, `start`, `end`, `set_wanted`, `clear_wanted`, `set_group`, `set_safe_zone`, `set_protected`, `set_disguise`, `clear_disguise`, `create`, `remove` | Ask for a change. | 2,000 |
 
 `kjk.interact@1` is the import module `kjk_interact_v1`. `docs/modding-sdk/interactions.md`
 explains what the functions do.
@@ -469,9 +523,9 @@ explains what the functions do.
 | `set_value`, `send_page` | Ask that a player gets a value or the rows of a table. | 2,000 |
 | `viewers(name, buffer)` | The players who have the screen open. | 800, and 50 for each player |
 
-These functions work in `kjk_on_event`, `kjk_on_action`, `kjk_actor_tick`, `kjk_system_tick` and
-`kjk_on_time_advance`. In `kjk_price_quote`, and in a service that one of these
-functions asks, only the functions that read work. In every other hook they
+These functions work in `kjk_on_event`, `kjk_on_action`, `kjk_actor_tick`, `kjk_system_tick`,
+`kjk_on_time_advance`, `kjk_part_tick` and `kjk_pilot_plan`. In `kjk_price_quote`, and in a service
+that one of these functions asks, only the functions that read work. In every other hook they
 answer `SIM_ERR_UNAVAILABLE`. The function of an event sees the area where the
 event happened, and the function of an action sees the area of the player. A
 system sees every area that is awake.
