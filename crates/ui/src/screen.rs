@@ -939,20 +939,23 @@ fn focusable(control: &Control) -> bool {
     )
 }
 
+/// `control` moved by `dx` and `dy`, with what is in it, its rows and its
+/// scroll bar.
+pub(crate) fn shift(control: &mut Control, dx: i32, dy: i32) {
+    control.extent.left += dx;
+    control.extent.top += dy;
+    for inner in control
+        .children
+        .iter_mut()
+        .chain(control.proto.as_deref_mut())
+        .chain(control.scrollbar.as_deref_mut())
+    {
+        shift(inner, dx, dy);
+    }
+}
+
 /// `under`'s controls put first among `gui`'s, placed from `gui`'s root.
 fn beneath(gui: &mut Gui, under: Gui) {
-    fn shift(control: &mut Control, dx: i32, dy: i32) {
-        control.extent.left += dx;
-        control.extent.top += dy;
-        for inner in control
-            .children
-            .iter_mut()
-            .chain(control.proto.as_deref_mut())
-            .chain(control.scrollbar.as_deref_mut())
-        {
-            shift(inner, dx, dy);
-        }
-    }
     let dx = under.extent.left - gui.extent.left;
     let dy = under.extent.top - gui.extent.top;
     // Its root's frame too, as a panel of its own.
@@ -3314,11 +3317,25 @@ impl Entry {
                         }
                         self.sound_click(gui, out);
                         let aside = mode != ListMode::Scroll
-                            && self.aside_at(gui, textures, vm, &tag, (row, at))
+                            && self.on_part(
+                                gui,
+                                textures,
+                                vm,
+                                &tag,
+                                (row, at),
+                                crate::paint::on_aside,
+                            )
                             && self.screen.aside(&tag, row, vm, out);
                         let value = mode != ListMode::Scroll
                             && !aside
-                            && self.value_at(gui, textures, vm, &tag, (row, at))
+                            && self.on_part(
+                                gui,
+                                textures,
+                                vm,
+                                &tag,
+                                (row, at),
+                                crate::paint::on_value,
+                            )
                             && self.screen.value(&tag, row, vm, out);
                         if mode != ListMode::Scroll && !aside && !value {
                             self.screen.row(&tag, row, vm, out);
@@ -4263,45 +4280,29 @@ impl Entry {
         self.place(&tag, &reach, to as usize);
     }
 
+    /// Whether `at` is on a part of row `row` of the list `tag`, as `on` tells
+    /// it by how far across `at` is: its words beside its boxes
+    /// (`paint::on_aside`), or its value's words (`paint::on_value`).
+    fn on_part(
+        &self,
+        gui: &Gui,
+        textures: &mut dyn Textures,
+        vm: &ViewModel,
+        tag: &str,
+        (row, at): (usize, [f32; 2]),
+        on: fn(&mut dyn Textures, Source, &Control, &crate::paint::Row, f32) -> bool,
+    ) -> bool {
+        let Some(proto) = gui.find(tag).and_then(|list| list.proto.as_deref()) else {
+            return false;
+        };
+        let view = self.view(gui, vm, tag).and_then(|(_, view)| view);
+        (view.as_ref().and_then(|view| view.rows.get(row)))
+            .is_some_and(|shown| on(textures, self.source, proto, shown, at[0]))
+    }
+
     /// Pure hit-test returning `(row, cell)` at layout coordinate `at` inside
     /// list `tag`, excluding section headers, the scrollbar, and empty space
     /// below existing or visible rows.
-    /// Whether `at` is on row `row`'s words beside its boxes in the list
-    /// `tag` (`paint::on_aside`).
-    fn aside_at(
-        &self,
-        gui: &Gui,
-        textures: &mut dyn Textures,
-        vm: &ViewModel,
-        tag: &str,
-        (row, at): (usize, [f32; 2]),
-    ) -> bool {
-        let Some(proto) = gui.find(tag).and_then(|list| list.proto.as_deref()) else {
-            return false;
-        };
-        let view = self.view(gui, vm, tag).and_then(|(_, view)| view);
-        (view.as_ref().and_then(|view| view.rows.get(row)))
-            .is_some_and(|shown| crate::paint::on_aside(textures, self.source, proto, shown, at[0]))
-    }
-
-    /// Whether `at` is on row `row`'s value words in the list `tag`
-    /// (`paint::on_value`).
-    fn value_at(
-        &self,
-        gui: &Gui,
-        textures: &mut dyn Textures,
-        vm: &ViewModel,
-        tag: &str,
-        (row, at): (usize, [f32; 2]),
-    ) -> bool {
-        let Some(proto) = gui.find(tag).and_then(|list| list.proto.as_deref()) else {
-            return false;
-        };
-        let view = self.view(gui, vm, tag).and_then(|(_, view)| view);
-        (view.as_ref().and_then(|view| view.rows.get(row)))
-            .is_some_and(|shown| crate::paint::on_value(textures, self.source, proto, shown, at[0]))
-    }
-
     fn row_at(
         &self,
         gui: &Gui,

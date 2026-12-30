@@ -3297,7 +3297,7 @@ impl Page {
                 // The controller menu notes the bindings it opens with, so
                 // that it knows whether they changed (`pad_unsaved`).
                 if screen == super::pad_menu::LAYOUT {
-                    out.push(super::pad_unsaved::snapshot());
+                    out.push(super::question::snapshot());
                 }
                 // The controller menu and Mouse and Keyboard open on the
                 // tab last open.

@@ -33,6 +33,7 @@ use bevy::prelude::*;
 
 use sim::combat::bar::{Bar, Content};
 use sim::combat::items::Shelf;
+use ui::components::pad_words;
 
 use crate::input_devices::{Echoes, Reading, Source};
 use crate::settings::{Action, BAR, Input, KeyMap, Mods};
@@ -1992,10 +1993,10 @@ impl PadKind {
             (_, East) => "B",
             (_, West) => "X",
             (_, North) => "Y",
-            (_, DPadUp) => "D-pad up",
-            (_, DPadDown) => "D-pad down",
-            (_, DPadLeft) => "D-pad left",
-            (_, DPadRight) => "D-pad right",
+            (_, DPadUp) => pad_words::DPAD_UP.words,
+            (_, DPadDown) => pad_words::DPAD_DOWN.words,
+            (_, DPadLeft) => pad_words::DPAD_LEFT.words,
+            (_, DPadRight) => pad_words::DPAD_RIGHT.words,
             (_, Mode) => "Guide",
             _ => "?",
         }

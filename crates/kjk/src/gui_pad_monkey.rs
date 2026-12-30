@@ -18,7 +18,7 @@ use kjk_game::story_stage::{Scene, Staged};
 use ui::input::{Key, UiInput};
 use ui::intent::Intent;
 use ui::screens::key_mapping::PAD_CUSTOM_MAX;
-use ui::screens::{pad_menu, pad_presets, pad_unsaved};
+use ui::screens::{pad_menu, pad_presets, question};
 use vfs::{Discovery, Game};
 
 /// The page the menus are opened from, and its buttons for them.
@@ -755,9 +755,7 @@ impl Run<'_> {
                     | ui::screens::bind_more::CHOOSE,
                 ] => [pad_menu::LAYOUT, pad_menu::BINDINGS].contains(tab),
                 [KEY_ENTRY, ui::screens::bind_more::ASK] => *tab == pad_menu::BINDINGS,
-                [pad_unsaved::REPLACE_YOURS] => {
-                    [pad_menu::LAYOUT, pad_menu::BINDINGS].contains(tab)
-                }
+                [question::REPLACE_YOURS] => [pad_menu::LAYOUT, pad_menu::BINDINGS].contains(tab),
                 _ => false,
             },
             _ => false,
@@ -767,7 +765,7 @@ impl Run<'_> {
         }
         // The question about Custom bindings kept aside opens only while
         // there are some.
-        if top == pad_unsaved::REPLACE_YOURS && self.staged.vm().pad_yours.is_none() {
+        if top == question::REPLACE_YOURS && self.staged.vm().pad_yours.is_none() {
             self.breaks
                 .push(format!("{when}: asked to replace no Custom bindings"));
         }

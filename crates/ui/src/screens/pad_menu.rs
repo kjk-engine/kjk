@@ -77,7 +77,7 @@ pub const ORIGINAL_BOX: &str = "pad_original";
 pub const ORIGINAL_ON_PAD: &str = "pad";
 /// Its words and its two buttons: Keep my old controls applies Old
 /// Controls at once; Use new controls, or Back, keeps the new ones.
-pub const ORIGINAL_WORDS: &str = "Controller default controls have been updated. Your old ones are saved as the custom preset: \"Old Controls\".\n\nUse the new controller bindings menu to compare. You can freely switch at any later time.";
+pub const ORIGINAL_WORDS: &str = "Your controller has new default buttons. Your old ones are saved as the preset Old Controls. You can switch at any time.";
 pub const KEEP_OLD: &str = "Keep my old controls";
 /// The setting Keep my old controls sends: Old Controls in use in every
 /// combat mode's controls. It is never kept.

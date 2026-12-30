@@ -125,11 +125,8 @@ const PRESS_PAD_MODIFIER: [&str; 4] = [
     "{menu} cancels.",
 ];
 /// The point in place of the one naming `{shift}` while the chord modifier
-/// is unbound: on the modifier's entry, and on any other.
-const MODIFIER_UNBOUND_POINTS: [&str; 2] = [
-    "Its waiting chords move onto it.",
-    "The chord modifier is unbound, so no chords.",
-];
+/// is unbound. The modifier's own entry has none.
+const MODIFIER_UNBOUND_POINT: &str = "The chord modifier is unbound, so no chords.";
 /// How the key mapping's rows name a chord on an unbound chord modifier
 /// (`none+South`): the button it waits with for a modifier to be chosen.
 pub const UNBOUND_MODIFIER_PREFIX: &str = "none+";
@@ -4131,7 +4128,7 @@ const AT_MARK: char = '@';
 const ADD_MARK: &str = "+";
 
 /// How a button another action is on is taken (the question,
-/// `bind_more::Ask`): swapped, so the other takes the box's old button, or
+/// `bind_more::ask`): swapped, so the other takes the box's old button, or
 /// replaced (Replace, in the Bindings list and the Layout tab's picker
 /// alike): the action has it in its box's place (or beside its others,
 /// adding one: `At::Add`) and the other has it no more, taking nothing in
@@ -4229,7 +4226,7 @@ impl Asking<'_> {
     /// for it, as one more (`At::Add`), an empty box, or a button that
     /// other may not share where it would go (`refused_at_current`).
     /// Unbinding an action always needs the hold, so Swap is not offered
-    /// then (`bind_more::Ask`).
+    /// then (`bind_more::ask`).
     pub fn swap_unbinds(&self, binding: &str, others: &[KeyRow]) -> bool {
         let old = match self.at {
             At::Box(at) => self.keys().get(at).cloned(),
@@ -4563,7 +4560,8 @@ pub(super) fn agreed(
 /// The actions of `rows` by name, as the clash message lists them: "Use",
 /// or "Block, Alt attack and Aim".
 fn names(rows: &[&KeyRow]) -> String {
-    listed(rows.iter().map(|row| row.label.clone()).collect())
+    let names: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    listed(&names)
 }
 
 /// The face buttons, as `name` names them: "A, B, X or Y".
@@ -4576,7 +4574,7 @@ fn faces_named(name: &dyn Fn(&str) -> String) -> String {
 }
 
 /// `names` joined as a sentence lists them: "a", "a and b", "a, b and c".
-fn listed(names: Vec<String>) -> String {
+pub(super) fn listed(names: &[&str]) -> String {
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
@@ -4620,12 +4618,14 @@ impl Screen for KeyEntry {
                 let how: Vec<String> = (points.iter())
                     // The "+ Add" box and the chord modifier unbind nothing (`unbinds`).
                     .filter(|point| self.unbinds() || !point.contains("{ls}"))
-                    .map(|point| {
-                        let point = match (point.contains("{shift}"), pad) {
-                            (true, true) if self.modifier.is_empty() => {
-                                MODIFIER_UNBOUND_POINTS[usize::from(self.action != PAD_MODIFIER)]
-                            }
-                            _ => point,
+                    .filter_map(|point| {
+                        let unbound = pad && self.modifier.is_empty();
+                        let point = if !(unbound && point.contains("{shift}")) {
+                            point
+                        } else if self.action == PAD_MODIFIER {
+                            return None;
+                        } else {
+                            MODIFIER_UNBOUND_POINT
                         };
                         let point = point
                             .replace("{shift}", &name(&self.modifier))
@@ -4633,7 +4633,7 @@ impl Screen for KeyEntry {
                             .replace("{ls}", &name(UNBIND_STICKS[0]))
                             .replace("{rs}", &name(UNBIND_STICKS[1]))
                             .replace("{faces}", &faces_named(&name));
-                        format!("{BULLET}{point}")
+                        Some(format!("{BULLET}{point}"))
                     })
                     .collect();
                 let waiting = self.pending.as_ref().filter(|_| pad);
@@ -4906,7 +4906,7 @@ impl Screen for KeyEntry {
         }
         // On a controller, a button another action is on (with a gun, in
         // the "Guns" view) asks whether to
-        // swap or to add it here too (`bind_more::Ask`); one free binds at
+        // swap or to add it here too (`bind_more::ask`); one free binds at
         // once. One the action is on already in another box changes
         // nothing.
         if self.device == Device::Pad {
@@ -4939,23 +4939,10 @@ impl Screen for KeyEntry {
     }
 }
 
-/// The key entry's box `by` wider about its middle: its list and the
-/// list's rows as much wider, and its other controls kept in the middle.
+/// The key entry's box `by` wider about its middle (`message::wider`).
 fn widen(gui: &mut fmt_odyssey::gui::Gui, by: i32) {
-    gui.extent.width += by;
-    gui.extent.left -= by / 2;
-    for control in &mut gui.controls {
-        if control.tag == "LB_MESSAGE" {
-            control.extent.width += by;
-            if let Some(proto) = control.proto.as_deref_mut() {
-                proto.extent.width += by;
-            }
-            if let Some(bar) = control.scrollbar.as_deref_mut() {
-                bar.extent.left += by;
-            }
-        } else {
-            control.extent.left += by / 2;
-        }
+    if let Some(list) = (gui.controls.iter()).position(|control| control.tag == "LB_MESSAGE") {
+        super::message::wider(gui, list, by);
     }
 }
 
@@ -5114,7 +5101,7 @@ fn foot_role(tag: &str) -> Option<&'static str> {
     }
 }
 
-/// What Default sets, once the player agrees (`pad_presets::Confirm`):
+/// What Default sets, once the player agrees (`pad_presets::confirm`):
 /// the Default preset, applied as a whole. Every binding of the game's own
 /// actions goes back to Default's: each action's every button, the
 /// "Guns" bindings and the chord modifier. A mod's binding is left as it

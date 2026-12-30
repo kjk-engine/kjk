@@ -158,6 +158,8 @@ pub fn all() -> Vec<Check> {
     checks.extend(pad_presets::screen());
     checks.extend(pad_presets::callouts());
     checks.extend(pad_presets::bar_setup_words());
+    checks.extend(pad_presets::drawing_words());
+    checks.extend(pad_presets::replace_box_slots());
     checks.extend(pad_presets::diagram_plan());
     checks.extend(pad_presets::set_callouts());
     checks.extend(pad_presets::slot_names_together());

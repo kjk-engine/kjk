@@ -530,7 +530,7 @@ pub(super) fn bound_apart_lit() -> Vec<Check> {
 }
 
 /// The question when a button pressed for an action is another's
-/// (`bind_more::Ask`) names only the actions an answer changes, and its
+/// (`bind_more::ask`) names only the actions an answer changes, and its
 /// result line under the answers says what the focused one does, from the
 /// settings it makes, in the Bindings list and in the Layout tab's picker
 /// alike (with Crouch alone on B): Swap "Jump moves to B. Crouch moves to
@@ -542,13 +542,13 @@ pub(super) fn bound_apart_lit() -> Vec<Check> {
 /// already has 3 buttons."). Both answers read "Swap" and "Replace".
 pub(super) fn ask_result_lines() -> Vec<Check> {
     use crate::screen::Screen;
-    use crate::screens::bind_more::{Ask, LIVE, REPLACE, ask_word_via};
+    use crate::screens::bind_more::{LIVE, REPLACE, ask, ask_word_via};
     use crate::screens::key_mapping::{Asking, At, Device};
     use crate::screens::pad_presets::{PickAnswer, pick_answer};
     let mut seen = Vec::new();
     let read =
         |word: &str, vm: &crate::vm::ViewModel| -> Option<(String, String, String, String)> {
-            let mut ask = Ask::new(word)?;
+            let mut ask = ask(word, vm)?;
             let question = word.lines().next()?.to_string();
             let first = ask.says().to_string();
             ask.focused("BTN_CANCEL", vm);
@@ -671,7 +671,7 @@ pub(super) fn ask_result_lines() -> Vec<Check> {
             .is_some_and(|(_, _, other, _)| other == "Jump already has 3 buttons.")
         // At the cap with no Swap the question has no settings after its
         // flags, and still opens.
-        && Ask::new("Crouch is already on B.\nJump already has 3 buttons.\n0N\n").is_some();
+        && ask("Crouch is already on B.\nJump already has 3 buttons.\n0N\n", &plain).is_some();
     vec![check("pad_ask_result_lines", verdict(ok, seen.join("; ")))]
 }
 

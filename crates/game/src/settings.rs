@@ -17,6 +17,7 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use sim::combat::saber::SaberRules;
+use ui::components::pad_words;
 use ui::intent::Intent;
 use ui::vm::KeyRow;
 
@@ -574,7 +575,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 81] = [
     (
         Action::SaberStyle,
         "saber_style",
-        "Saber style or pistol grip",
+        pad_words::SABER_STYLE.words,
         Some(Input::Key(KeyCode::KeyL)),
         false,
     ),
@@ -588,28 +589,28 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 81] = [
     (
         Action::Bar1,
         "bar_1",
-        "Action bar slot 1",
+        pad_words::BAR_SLOTS[0].words,
         Some(Input::Key(KeyCode::Digit1)),
         false,
     ),
     (
         Action::Bar2,
         "bar_2",
-        "Action bar slot 2",
+        pad_words::BAR_SLOTS[1].words,
         Some(Input::Key(KeyCode::Digit2)),
         false,
     ),
     (
         Action::Bar3,
         "bar_3",
-        "Action bar slot 3",
+        pad_words::BAR_SLOTS[2].words,
         Some(Input::Key(KeyCode::Digit3)),
         false,
     ),
     (
         Action::Bar4,
         "bar_4",
-        "Action bar slot 4",
+        pad_words::BAR_SLOTS[3].words,
         Some(Input::Key(KeyCode::Digit4)),
         false,
     ),
@@ -623,42 +624,42 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 81] = [
     (
         Action::Bar5,
         "bar_5",
-        "Action bar slot 5",
+        pad_words::BAR_SLOTS[4].words,
         Some(Input::Key(KeyCode::Digit5)),
         false,
     ),
     (
         Action::Bar6,
         "bar_6",
-        "Action bar slot 6",
+        pad_words::BAR_SLOTS[5].words,
         Some(Input::Key(KeyCode::Digit6)),
         false,
     ),
     (
         Action::Bar7,
         "bar_7",
-        "Action bar slot 7",
+        pad_words::BAR_SLOTS[6].words,
         Some(Input::Key(KeyCode::Digit7)),
         false,
     ),
     (
         Action::Bar8,
         "bar_8",
-        "Action bar slot 8",
+        pad_words::BAR_SLOTS[7].words,
         Some(Input::Key(KeyCode::Digit8)),
         false,
     ),
     (
         Action::Bar9,
         "bar_9",
-        "Action bar slot 9",
+        pad_words::BAR_SLOTS[8].words,
         Some(Input::Key(KeyCode::Digit9)),
         false,
     ),
     (
         Action::Bar10,
         "bar_10",
-        "Action bar slot 10",
+        pad_words::BAR_SLOTS[9].words,
         Some(Input::Key(KeyCode::Digit0)),
         false,
     ),
@@ -708,7 +709,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 81] = [
     (
         Action::PreviousItem,
         "previous_item",
-        "Previous item",
+        pad_words::PREVIOUS_ITEM,
         None,
         false,
     ),
@@ -716,7 +717,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 81] = [
     (
         Action::BarSetup,
         "bar_setup",
-        "Action bar setup",
+        pad_words::BAR_SETUP.words,
         None,
         false,
     ),
@@ -832,14 +833,14 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 81] = [
     (
         Action::QuickSave,
         "quick_save",
-        "Quick save",
+        pad_words::QUICK_SAVE.words,
         Some(Input::Key(KeyCode::F5)),
         false,
     ),
     (
         Action::QuickLoad,
         "quick_load",
-        "Quick load",
+        pad_words::QUICK_LOAD.words,
         Some(Input::Key(KeyCode::F9)),
         false,
     ),
@@ -3238,14 +3239,8 @@ impl Settings {
                 self.values.extend(self.set_keys());
             }
             ("reset", "pad") => {
-                self.values.remove(PAD_MODIFIER);
-                self.values.remove(PAD_MODIFIER_UNBOUND);
-                for (_, name, ..) in ACTIONS {
-                    self.values.remove(&format!("pad.{name}"));
-                    self.values.remove(&format!("{PAD_GUN_PREFIX}{name}"));
-                }
-                self.values.retain(|name, _| mod_pad_name(name).is_none());
-                self.values.extend(self.set_defaults());
+                let defaults = self.set_defaults();
+                self.set_pad_bindings(defaults);
             }
             (
                 "reset",
@@ -4098,7 +4093,7 @@ impl Settings {
     /// Every pad binding and the chord modifier put back to their
     /// defaults, and then `bindings` set, each by its setting
     /// (`pad_bindings`).
-    fn set_pad_bindings(&mut self, bindings: BTreeMap<String, String>) {
+    fn set_pad_bindings(&mut self, bindings: impl IntoIterator<Item = (String, String)>) {
         self.values.remove(PAD_MODIFIER);
         self.values.remove(PAD_MODIFIER_UNBOUND);
         for (_, name, ..) in ACTIONS {
@@ -5505,7 +5500,7 @@ const PAD_PRESET_DELETE: &str = ui::screens::key_mapping::PAD_PRESET_DELETE;
 const PAD_PAGE: &str = ui::screens::key_mapping::PAD_PAGE;
 use ui::vm::PadSaved;
 const PAD_PRESET_RENAME: &str = ui::screens::key_mapping::PAD_PRESET_RENAME;
-const PAD_SNAPSHOT: &str = ui::screens::pad_unsaved::PAD_SNAPSHOT;
+const PAD_SNAPSHOT: &str = ui::screens::question::PAD_SNAPSHOT;
 use ui::screens::key_mapping::PAD_CUSTOM_MAX;
 use ui::screens::pad_menu::ORIGINAL_NAME;
 /// The setting that keeps the controller preset the bindings come from

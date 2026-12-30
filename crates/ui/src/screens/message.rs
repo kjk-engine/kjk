@@ -547,13 +547,11 @@ pub(super) fn wider(gui: &mut Gui, list: usize, by: i32) {
 }
 
 impl Message {
-    /// The box widened about its middle before its words wrap to more than
-    /// `lines` lines, up to `widest` of the screen's width (the box is
-    /// centred, so the screen is as wide as twice its middle). The
-    /// controller menu's questions name a preset, whose name the player
-    /// may make long: in a small window they took four lines or five in a
-    /// box a third of the screen wide. Then the box grows as any message
-    /// box does (`fit`).
+    /// The box widened before its words wrap to more than `lines` lines
+    /// (`widen_first`). The controller menu's questions name a preset, whose
+    /// name the player may make long: in a small window they took four lines or
+    /// five in a box a third of the screen wide. Then the box grows as any
+    /// message box does (`fit`).
     pub fn widen_first(
         &self,
         gui: &mut Gui,
@@ -562,35 +560,41 @@ impl Message {
         lines: usize,
         widest: f32,
     ) {
-        let Words::Text(text) = &self.words else {
-            return;
-        };
-        let words = strings::bytes(text);
-        let Some(at) = gui
-            .controls
-            .iter()
-            .position(|control| control.tag == "LB_MESSAGE")
-        else {
-            return;
-        };
-        let Some(font) = (gui.controls[at].proto.as_ref())
-            .and_then(|proto| proto.text.as_ref())
-            .map(|text| text.font.clone())
-        else {
-            return;
-        };
-        let Some((_, font)) = textures.font(source, &font) else {
-            return;
-        };
-        let screen = 2 * gui.extent.left + gui.extent.width;
-        let widest = (screen as f32 * widest) as i32;
-        let step = (8.0 * textures.sizing().pixel).round().max(1.0) as i32;
-        let too_many = |gui: &Gui| {
-            let room = (gui.controls[at].proto.as_deref()).map_or(0, |proto| proto.extent.width);
-            wrap(&font, &words, room as f32).len() > lines
-        };
-        while too_many(gui) && gui.extent.width + step <= widest {
-            wider(gui, at, step);
+        if let Words::Text(text) = &self.words {
+            widen_first(
+                gui,
+                (textures, source),
+                &[strings::bytes(text)],
+                lines,
+                widest,
+            );
         }
     }
+}
+
+/// `confirm` widened about its middle while any of `words` wraps to more than
+/// `lines` lines, up to `widest` of the screen's width (the box is centred, so
+/// the screen is as wide as twice its middle), and the font it measured them
+/// in; none when the list or its font is not there to measure with.
+pub(super) fn widen_first(
+    gui: &mut Gui,
+    (textures, source): (&mut dyn Textures, Source),
+    words: &[Vec<u8>],
+    lines: usize,
+    widest: f32,
+) -> Option<std::sync::Arc<asset_odyssey::font::Font>> {
+    let at = (gui.controls.iter()).position(|control| control.tag == "LB_MESSAGE")?;
+    let font = gui.controls[at].proto.as_ref()?.text.as_ref()?.font.clone();
+    let (_, font) = textures.font(source, &font)?;
+    let screen = 2 * gui.extent.left + gui.extent.width;
+    let widest = (screen as f32 * widest) as i32;
+    let step = (8.0 * textures.sizing().pixel).round().max(1.0) as i32;
+    let too_many = |gui: &Gui| {
+        let room = (gui.controls[at].proto.as_deref()).map_or(0, |proto| proto.extent.width);
+        (words.iter()).any(|words| wrap(&font, words, room as f32).len() > lines)
+    };
+    while too_many(gui) && gui.extent.width + step <= widest {
+        wider(gui, at, step);
+    }
+    Some(font)
 }

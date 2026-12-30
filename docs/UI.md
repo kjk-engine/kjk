@@ -1292,10 +1292,10 @@ Running and checking:
     LT: Kata" (Default, `pad_presets::kata_line`).
     Probe `the chord under the block names what it makes`. RB's callout
     reads "Kick", "Hold: Power wheel" and "With LB, keep held: Action
-    bar 5-8" (LB with RB tapped kicks through the block) (Second set, `pad_presets::KEEP_HELD`),
+    bar 5-8" (LB with RB tapped kicks through the block) (Second set, `pad_words::with_kept`),
     and each face button's ends "With LB + RB: Action bar slot 5" (A) to 8
     (Y) (`pad_presets::set_lines`), which a drawing short of room says
-    "LB+RB: Slot 5" (`pad_diagram::shorthand`); none while Second set is
+    "LB+RB: Slot 5" (`pad_words::shorthand`); none while Second set is
     unbound. The Layout tab's picker offers Second set, named as in the
     Bindings list, on a slot held with the chord modifier ("With LB,
     hold", `pad_presets::set_slot`), and on no tap, plain hold, tap with
@@ -1331,10 +1331,10 @@ Running and checking:
     of the drawing says "In wheel" instead (`pad_diagram::IN_WHEEL_SHORT`,
     `pad_diagram::plan`), so the two never stand on one drawing: the
     shorter words show in a small window such as 800x600. The same goes
-    for the other shorter words (`pad_diagram::SHORTHANDS`), but that a
+    for the other shorter words (`pad_words::SHORTHANDS`), but that a
     drawing shortens as few as let its words stand at 100% where that is enough
-    (`pad_diagram::full_size`, "Action setup" beside "Quick save"; a long hold's line as "LB hold:", `HOLD_ALONE`): "Action setup" (and "Bar setup" where even that
-    runs into another callout, `pad_diagram::TIGHTEST`),
+    (`pad_diagram::full_size`, "Action setup" beside "Quick save"; a long hold's line as "LB hold:", `pad_words::hold_alone`): "Action setup" (and "Bar setup" where even that
+    runs into another callout, `pad_words::tightest`),
     "Save" and "Load" for Quick save and Quick load, and
     the D-pad's buttons by their short names ("LB+Down: Slot 5"; everywhere
     else, in the descriptions, prompts and the panel, a pad names them
@@ -1695,7 +1695,7 @@ Running and checking:
     callouts are ("Hold:" before a held one, "With LB:" and "With LB,
     hold:" before a chord's, with the button's picture after the words),
     the entry that asks for a button, the question (Swap or Replace,
-    `bind_more::Ask`) before it takes another action's.
+    `bind_more::ask`) before it takes another action's.
     A line over the list, which stays as the list scrolls, names the
     preset the bindings match in a dropdown of them all, which View opens:
     "Preset: LT Block". When they match none it says "Jedi Academy Custom
@@ -1869,7 +1869,7 @@ Running and checking:
     guns, LB: ..." and "Guns, LB hold: ...", each way of pressing on a
     line of its own and never shortened, a small window taking smaller
     words instead (`Callout::gun`, `pad_presets::gun_lines`,
-    `pad_diagram::GUN_PREFIX`; probe `pad_gun_callout_prefixes`). The chord
+    `pad_words::GUN_PREFIX`; probe `pad_gun_callout_prefixes`). The chord
     named Perfect block or Kata has its gun's line too, "Guns, LB:
     Ranged feat", though its action is the same with a gun. In
     the guns' colour (`pad_diagram::gun_colour`: KOTOR's coral,
@@ -1948,7 +1948,7 @@ Running and checking:
     Add a button" ("Add a gun button" in the "Guns" view), with no
     "Now:" line (`KeyEntry::add_heading`).
     A button pressed for an action that another action is on asks, in
-    the questions' box (`bind_more::Ask`): "Kick is already on RB."
+    the questions' box (`bind_more::ask`): "Kick is already on RB."
     [ Swap ] [ Replace ], and one line under the answers that says what
     the focused one does (or the one the mouse moved onto last, the
     greyed one too), made from the settings it makes (probe `pad_ask_result_lines`). The question names
@@ -1972,7 +1972,7 @@ Running and checking:
     will have no button. Hold A to replace anyway." (A as the controller
     type draws it; "Hold Enter" on the keyboard): a tap does nothing but
     flash that line, and A (Enter, or the mouse's button on it) held for
-    `bind_more::CONFIRM_HOLD_SECONDS` (1 s, half the menu's hold of Y,
+    `question::CONFIRM_HOLD_SECONDS` (1 s, half the menu's hold of Y,
     `pad_menu::HOLD_SECONDS`) fills the ring on A's hint as the menu's
     holds do, with their rumble rising (`Screen::held_button`), then
     replaces with the save's pulse (`HOLD_DONE`), leaving the other
@@ -2016,15 +2016,16 @@ Running and checking:
     its buttons. Save, Save as new preset, Restore, Default, "Preset
     active" and the colours of an edit and of
     a preset count every button.
-  - **Unsaved bindings** (`ui::screens::pad_unsaved`). The bindings are
+  - **Unsaved bindings** (`ui::screens::question`). The bindings are
     unsaved (`ViewModel::pad_unsaved`) while they match no preset and
     differ from what they were when the controller menu opened, or when
     a preset was last saved or applied (the game notes those:
     `pad.preset_snapshot`). Nothing asks about them on leaving: they stay
     in use as they are, and the Layout tab shows them as its modified
-    page. A question with two answers
-    (Yes and No: Replace, Delete, Restore, Default, Quit) stops at its
-    ends, so the lit answer is never in doubt. The preset the bindings come from is kept in the settings
+    page. Every question of the menu asks in one box
+    (`ui::screens::question::Question`): Yes and No, Swap and Replace with
+    the line that says what the lit one does, or a list of choices and
+    Cancel. Its answers stop at their ends, so the lit one is never in doubt. The preset the bindings come from is kept in the settings
     (`pad_base`, written only when it changes), so bindings changed from
     LT Block are still based on LT Block after a restart. A file from
     before it was kept shows them as based on Default. Switching tabs
@@ -2080,7 +2081,7 @@ Running and checking:
   `pad_presets_custom`, `pad_presets_edit`, `pad_unsaved`, `pad_save_box`,
   `pad_modified_page`, `pad_modified_save`, `pad_modified_revert`,
   `pad_modified_apply`, `pad_layout_shows_list`, `pad_picker_headings`,
-  `pad_diagram_plan`, `pad_save_box_round`, `pad_live_edits`,
+  `pad_diagram_plan`, `pad_drawing_words`, `pad_replace_box_slots`, `pad_save_box_round`, `pad_live_edits`,
   `pad_preset_colours`, `pad_picker_rows`, `question_box_bar`,
   `pad_settings_fit`, `pad_settings_moves`, `pad_settings_help_lines`,
   `pad_show_links`, `menu_tabs_remembered`,

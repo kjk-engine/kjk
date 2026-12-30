@@ -8,11 +8,12 @@ use super::menus::{keys, root};
 use super::paint::{Fake, button};
 use super::{Check, check, expect};
 use crate::components::pad_diagram::{self, Callout, Measure, Side};
+use crate::components::pad_words;
 use crate::input::{Key, UiInput};
 use crate::intent::Intent;
 use crate::screen::Stack;
 use crate::screens::key_mapping::{PAD_CUSTOM_MAX, PAD_PRESETS};
-use crate::screens::{pad_menu, pad_presets, pad_unsaved};
+use crate::screens::{pad_menu, pad_presets, question};
 use crate::vm::{KeyRow, ViewModel};
 
 /// The presets screen's layout file, each KOTOR part it copies a bare
@@ -879,6 +880,7 @@ pub(super) fn diagram_plan() -> Vec<Check> {
                 if callout.wheel.is_empty() {
                     callout.wheel = vec![pad_diagram::Segment {
                         shorter: Vec::new(),
+                        slot: Vec::new(),
                         words: wheel.as_bytes().to_vec(),
                         accent: false,
                         preset: false,
@@ -1102,15 +1104,11 @@ pub(super) fn diagram_plan() -> Vec<Check> {
                         })
                         .collect();
                     let has = |part: &str| words.iter().any(|line| line.contains(part));
-                    let mixed = pad_diagram::SHORTHANDS
+                    let mixed = pad_words::SHORTHANDS.iter().any(|name| has(name.words))
+                        && pad_words::SHORTHANDS.iter().any(|name| has(name.shorter));
+                    let both = pad_words::SHORTHANDS
                         .iter()
-                        .any(|(longer, _)| has(longer))
-                        && pad_diagram::SHORTHANDS
-                            .iter()
-                            .any(|(_, shorter)| has(shorter));
-                    let both = pad_diagram::SHORTHANDS
-                        .iter()
-                        .any(|(longer, shorter)| has(longer) && has(shorter));
+                        .any(|name| has(name.words) && has(name.shorter));
                     if both || (mixed && plan.size < 0.999) {
                         return Err(format!("{at}: longer and shorter words mixed: {words:?}"));
                     }
@@ -1163,6 +1161,7 @@ pub(super) fn diagram_plan() -> Vec<Check> {
             };
             let segment = pad_diagram::Segment {
                 shorter: Vec::new(),
+                slot: Vec::new(),
                 words: long.to_vec(),
                 accent: false,
                 preset: false,
@@ -1207,6 +1206,7 @@ pub(super) fn diagram_plan() -> Vec<Check> {
         {
             down.alone.push(pad_diagram::Segment {
                 shorter: Vec::new(),
+                slot: Vec::new(),
                 words: b"Hold: Saber style or pistol grip".to_vec(),
                 accent: false,
                 preset: false,
@@ -1224,15 +1224,16 @@ pub(super) fn diagram_plan() -> Vec<Check> {
                 // so every word that has one (`SHORTHANDS`, the D-pad's names
                 // aside, which the game's words keep) stands for them: each
                 // piece with them, whether in the shorter words.
-                let shorthands = &pad_diagram::SHORTHANDS[..pad_diagram::SHORTHANDS.len() - 4];
+                let shorthands =
+                    &pad_words::SHORTHANDS[..pad_words::SHORTHANDS.len() - pad_words::DPAD_NAMES];
                 let starts: Vec<bool> = (plan.labels.iter())
                     .flat_map(|label| &label.lines)
                     .flat_map(|(_, pieces)| pieces)
                     .filter_map(|piece| {
                         let words = String::from_utf8_lossy(&piece.words);
-                        if shorthands.iter().any(|(_, short)| words.contains(short)) {
+                        if shorthands.iter().any(|name| words.contains(name.shorter)) {
                             Some(true)
-                        } else if shorthands.iter().any(|(long, _)| words.contains(long)) {
+                        } else if shorthands.iter().any(|name| words.contains(name.words)) {
                             Some(false)
                         } else {
                             None
@@ -1630,7 +1631,7 @@ pub(super) fn controller_type() -> Vec<Check> {
 ///   button has Tap alone, and the Menu button the two rows with LB.
 /// - A row opens the picker: None first, then the sections' headings and
 ///   their actions, with the row's own action marked.
-/// - An action the row's own may not share with asks (`bind_more::Ask`),
+/// - An action the row's own may not share with asks (`bind_more::ask`),
 ///   and Swap sets the swap at once, the bindings in use being the page's
 ///   preset's. Once the game has it the page is the Custom bindings'.
 /// - None unbinds the row's action, on a saved preset's page in use as
@@ -1716,7 +1717,7 @@ pub(super) fn edit() -> Vec<Check> {
         .collect();
     let jump = picks.iter().position(|row| row.0 == "Jump").unwrap_or(0);
     let first = chosen(&mut stack, pad_presets::PICKS, jump, &vm, &mut assets);
-    // The question (`bind_more::Ask`) over the panel, and A swaps.
+    // The question (`bind_more::ask`) over the panel, and A swaps.
     let asked = (top(&stack), super::menus::ask_says(&stack, &vm));
     let second = set(&stack
         .step(&mut assets, &vm, &keys(&[Key::Activate]))
@@ -2128,7 +2129,7 @@ pub(super) fn panel() -> Vec<Check> {
     stack.step(&mut assets, &vm, &keys(&[]));
     stack.step(&mut assets, &vm, &keys(&[]));
     stack.step(&mut assets, &vm, &keys(&[]));
-    // The question (`bind_more::Ask`) opens over the panel, its box as
+    // The question (`bind_more::ask`) opens over the panel, its box as
     // tall as its lines.
     let lines = stack
         .state_of("LB_MESSAGE", &vm)
@@ -2234,7 +2235,7 @@ pub(super) fn panel() -> Vec<Check> {
 }
 
 /// A pad's button another action has, pressed for an action: the question
-/// (`bind_more::Ask`) is as wide as its longest line, so the line that
+/// (`bind_more::ask`) is as wide as its longest line, so the line that
 /// names the other action is not cut off, and as tall as its lines.
 pub(super) fn entry() -> Vec<Check> {
     let mut assets = Fake::new();
@@ -2303,7 +2304,7 @@ pub(super) fn entry() -> Vec<Check> {
 /// - A mod's action bound to a button the drawing shows is named on that
 ///   button's callout and in its panel, on every page.
 /// - An action picked for a binding a mod's action has asks
-///   (`bind_more::Ask`), and Swap swaps the two, the mod's action by its
+///   (`bind_more::ask`), and Swap swaps the two, the mod's action by its
 ///   own setting.
 /// - The drawing is told the kind of pad, whose marks its face buttons
 ///   have.
@@ -2387,7 +2388,7 @@ pub(super) fn mods() -> Vec<Check> {
     let picks = listed(&stack, pad_presets::PICKS);
     let jump = picks.iter().position(|row| row.0 == "Jump").unwrap_or(0);
     let first = chosen(&mut stack, pad_presets::PICKS, jump);
-    // The question (`bind_more::Ask`), and A swaps.
+    // The question (`bind_more::ask`), and A swaps.
     let asked = format!("{} {}", top(&stack), super::menus::ask_says(&stack, &vm));
     let second = set(&stack
         .step(&mut assets, &vm, &keys(&[Key::Activate]))
@@ -2434,7 +2435,7 @@ pub(super) fn mods() -> Vec<Check> {
 /// - An edit on their page, from a built-in preset or a saved one, changes
 ///   the bindings in use, as the Bindings list does. An edit on another
 ///   page applies that page's preset and makes the edit there. With Custom
-///   bindings kept aside, an edit asks first (`pad_unsaved::ReplaceYours`).
+///   bindings kept aside, an edit asks first (`question::replace_yours`).
 pub(super) fn modified() -> Vec<Check> {
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
@@ -2670,7 +2671,7 @@ pub(super) fn modified() -> Vec<Check> {
                             [vec![setting("pad.preset", "default")], wanted()].concat(),
                         )
                     && aside_first == "Default"
-                    && asked_aside.0 == pad_unsaved::REPLACE_YOURS,
+                    && asked_aside.0 == question::REPLACE_YOURS,
             )
             .map(|()| "an edit on the Custom bindings changes them in use, one elsewhere applies that preset first, and one over Custom bindings kept aside asks".into()),
         ),
@@ -2992,7 +2993,7 @@ pub(super) fn tabs_remembered() -> Vec<Check> {
     )]
 }
 
-/// The box about Custom bindings kept aside (`pad_unsaved::ReplaceYours`)
+/// The box about Custom bindings kept aside (`question::replace_yours`)
 /// and the questions with two answers, by the pad and the keys:
 /// - The box opens with the focus on Cancel, and the focus stops at its
 ///   ends, as a question's answers do: Up from Cancel to Replace, then to
@@ -3025,9 +3026,9 @@ pub(super) fn save_box_round() -> Vec<Check> {
         }
     };
     // Up three times from Cancel, then Down three times.
-    let word = pad_unsaved::replace_word(None, &[("pad.jump".into(), "none".into())]);
+    let word = question::replace_word(None, &[("pad.jump".into(), "none".into())]);
     let mut stack = open(
-        &format!("{}:{word}", pad_unsaved::REPLACE_YOURS),
+        &format!("{}:{word}", question::REPLACE_YOURS),
         &vm,
         &mut assets,
     );
@@ -3068,7 +3069,7 @@ pub(super) fn save_box_round() -> Vec<Check> {
     // The pad's X does nothing on the box and on the question.
     let mut x_set = Vec::new();
     let mut tops = Vec::new();
-    for name in [format!("{}:{word}", pad_unsaved::REPLACE_YOURS), delete] {
+    for name in [format!("{}:{word}", question::REPLACE_YOURS), delete] {
         let mut stack = open(&name, &vm, &mut assets);
         for key in [Key::Primary, Key::Up, Key::Primary] {
             x_set.extend(set(&stack.step(&mut assets, &vm, &keys(&[key])).intents));
@@ -3086,7 +3087,7 @@ pub(super) fn save_box_round() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("X sets {x_set:?}, leaving {tops:?}"),
-                x_set.is_empty() && tops == [pad_unsaved::REPLACE_YOURS, pad_presets::CONFIRM],
+                x_set.is_empty() && tops == [question::REPLACE_YOURS, pad_presets::CONFIRM],
             )
         })
         .map(|()| {
@@ -3146,9 +3147,9 @@ pub(super) fn questions_start_on_no() -> Vec<Check> {
     // The box about Custom bindings kept aside starts on Cancel too.
     let mut aside = some.clone();
     aside.pad_yours = Some(("lt_block".into(), some.pad_presets[1].1.clone()));
-    let word = pad_unsaved::replace_word(None, &[("pad.jump".into(), "none".into())]);
+    let word = question::replace_word(None, &[("pad.jump".into(), "none".into())]);
     let mut stack = Stack::new(crate::screens::open);
-    stack.open(&format!("{}:{word}", pad_unsaved::REPLACE_YOURS), &aside);
+    stack.open(&format!("{}:{word}", question::REPLACE_YOURS), &aside);
     look(
         "replace Custom bindings".into(),
         &mut stack,
@@ -3168,6 +3169,60 @@ pub(super) fn questions_start_on_no() -> Vec<Check> {
             yes.is_some() && seen.len() == 6 && wrong.is_empty(),
         )
         .map(|()| "every question with two answers starts on No".into()),
+    )]
+}
+
+/// The box about Custom bindings kept aside (`question::replace_yours`):
+/// - With every preset slot in use, Save as new preset is greyed, and
+///   choosing it sets nothing and leaves the box open.
+/// - With a slot empty, it saves them there, and then makes the edit.
+/// - Replace lets them go, and then makes the edit, either way.
+pub(super) fn replace_box_slots() -> Vec<Check> {
+    use crate::screens::key_mapping::{PAD_CUSTOM_MAX, PAD_YOURS_DROP, PAD_YOURS_SAVE};
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_replace_box_slots", Err(why))];
+    }
+    let word = question::replace_word(None, &[("pad.jump".into(), "none".into())]);
+    let mut chosen = |saved: usize, ups: usize| {
+        let mut vm = view("default");
+        vm.pad_yours = Some(("lt_block".into(), vm.pad_presets[1].1.clone()));
+        vm.pad_customs = vec![vm.pad_presets[1].1.clone(); saved];
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(&format!("{}:{word}", question::REPLACE_YOURS), &vm);
+        stack.step(&mut assets, &vm, &keys(&[]));
+        stack.step(&mut assets, &vm, &keys(&[]));
+        let greyed = (stack.state_of("LB_MESSAGE", &vm))
+            .and_then(|state| state.list?.rows.get(1).map(|row| row.look.greyed));
+        for _ in 0..ups {
+            stack.step(&mut assets, &vm, &keys(&[Key::Up]));
+        }
+        let sets = set(&stack
+            .step(&mut assets, &vm, &keys(&[Key::Activate]))
+            .intents);
+        (greyed, sets, stack.top().is_some())
+    };
+    let edit = |first: (&str, &str)| {
+        vec![
+            (first.0.to_string(), first.1.to_string()),
+            ("pad.jump".to_string(), "none".to_string()),
+        ]
+    };
+    let full_save = chosen(PAD_CUSTOM_MAX, 2);
+    let full_replace = chosen(PAD_CUSTOM_MAX, 1);
+    let save = chosen(1, 2);
+    let ok = full_save == (Some(true), Vec::new(), true)
+        && full_replace == (Some(true), edit((PAD_YOURS_DROP, "")), false)
+        && save == (Some(false), edit((PAD_YOURS_SAVE, "custom_2")), false);
+    vec![check(
+        "pad_replace_box_slots",
+        expect(
+            &format!(
+                "(greyed, set, open): full, Save {full_save:?}; full, Replace {full_replace:?}; one saved, Save {save:?}"
+            ),
+            ok,
+        )
+        .map(|()| "Save as new preset is greyed with every slot in use, and else saves first".into()),
     )]
 }
 
@@ -3380,7 +3435,7 @@ pub(super) fn rename() -> Vec<Check> {
 }
 
 /// The Layout tab's picker asks as the Bindings list does
-/// (`bind_more::Ask`): an action with no button picked for the only button
+/// (`bind_more::ask`): an action with no button picked for the only button
 /// another action has is offered no Swap, and A on Replace, which takes
 /// a hold there, does nothing; one with a button swaps.
 pub(super) fn picker_unbound_clash() -> Vec<Check> {
@@ -3413,7 +3468,7 @@ pub(super) fn picker_unbound_clash() -> Vec<Check> {
         stack.click_row(pad_presets::PICKS, at);
         stack.step(assets, &vm, &keys(&[]));
         stack.step(assets, &vm, &keys(&[]));
-        // The question (`bind_more::Ask`), and A swaps.
+        // The question (`bind_more::ask`), and A swaps.
         let said = super::menus::ask_says(&stack, &vm);
         let edit = set(&stack.step(assets, &vm, &keys(&[Key::Activate])).intents);
         (said, edit)
@@ -4148,7 +4203,7 @@ pub(super) fn wheel_steps() -> Vec<Check> {
         .map(|(key, value)| format!("{key}\t{value}"))
         .collect();
     // Previous power onto the wheel's Next interaction's row: asked
-    // (`bind_more::Ask`), then swapped.
+    // (`bind_more::ask`), then swapped.
     let mut stack = opened(&mut assets);
     panel(&mut stack, &mut assets, "DPadRight");
     chosen(&mut stack, &mut assets, pad_presets::SLOTS, 4);
@@ -4157,7 +4212,7 @@ pub(super) fn wheel_steps() -> Vec<Check> {
         .position(|row| row.0 == "Previous power")
         .unwrap_or(0);
     let first = chosen(&mut stack, &mut assets, pad_presets::PICKS, previous_at);
-    // The question (`bind_more::Ask`), and A swaps.
+    // The question (`bind_more::ask`), and A swaps.
     let asked = super::menus::ask_says(&stack, &vm);
     let second = set(&stack
         .step(&mut assets, &vm, &keys(&[Key::Activate]))
@@ -4851,6 +4906,7 @@ pub(super) fn delete_asks() -> Vec<Check> {
 pub(super) fn item_steps_faint() -> Vec<Check> {
     let segment = |words: &str| pad_diagram::Segment {
         shorter: Vec::new(),
+        slot: Vec::new(),
         words: words.as_bytes().to_vec(),
         accent: false,
         preset: false,
@@ -4924,15 +4980,85 @@ pub(super) fn item_steps_faint() -> Vec<Check> {
     )]
 }
 
+/// The drawing takes each name's shorter wording from beside the name
+/// (`pad_words`), and looks for no words of its own: every name in
+/// `SHORTHANDS`, on a line with the chord modifier, clicked and held, and
+/// every slot of the action bar, is shortened by it. A name with letters
+/// past ASCII keeps them, whether or not something else on its line is
+/// shortened.
+pub(super) fn drawing_words() -> Vec<Check> {
+    let mut wrong = Vec::new();
+    for name in pad_words::SHORTHANDS {
+        let clicked = pad_words::shorthand(&pad_words::with("LB", name.words));
+        let held = pad_words::shorthand(&pad_words::with_hold("LB", name.words));
+        if clicked != pad_words::with("LB", name.shorter)
+            || held != format!("LB hold: {}", name.shorter)
+        {
+            wrong.push(format!("{}: {clicked}, {held}", name.words));
+        }
+    }
+    for slot in pad_words::BAR_SLOTS {
+        let line = pad_words::with("LB + RB", slot.words);
+        let short = pad_words::shorthand(&line);
+        if short != format!("LB+RB: {}", slot.shorter)
+            || !pad_words::is_slot_line(&line)
+            || pad_words::compact(&line).as_ref() != Some(&short)
+        {
+            wrong.push(format!("{line}: {short}"));
+        }
+    }
+    // "für später", beside a button that is shortened.
+    let foreign = "f\u{fc}r sp\u{e4}ter";
+    let callout = Callout {
+        button: "DPadUp".into(),
+        alone: vec![pad_diagram::Segment {
+            words: crate::strings::bytes(foreign),
+            ..pad_diagram::Segment::default()
+        }],
+        chorded: vec![pad_diagram::Segment {
+            words: crate::strings::bytes(&pad_words::with("D-pad up", foreign)),
+            ..pad_diagram::Segment::default()
+        }],
+        ..Callout::default()
+    };
+    let short = pad_diagram::shortened(std::slice::from_ref(&callout));
+    let said = fmt_odyssey::code_page(&short[0].chorded[0].words);
+    if said != pad_words::with("Up", foreign) {
+        wrong.push(said);
+    }
+    let mut measure = Fixed {
+        letter: 4.0,
+        line: 8.0,
+    };
+    let rect = [92.0, 186.0, 1200.0, 500.0];
+    let plan = pad_diagram::plan(rect, std::slice::from_ref(&callout), &mut measure);
+    let drawn: Vec<String> = (plan.labels.iter())
+        .flat_map(|label| &label.lines)
+        .flat_map(|(_, pieces)| pieces)
+        .map(|piece| fmt_odyssey::code_page(&piece.words))
+        .collect();
+    if drawn.is_empty() || !drawn.iter().all(|words| words.ends_with(foreign)) {
+        wrong.push(format!("drawn {drawn:?}"));
+    }
+    vec![check(
+        "pad_drawing_words",
+        expect(&format!("wrong: {wrong:?}"), wrong.is_empty()).map(|()| {
+            "every name on the drawing shortens to its own shorter wording, and keeps its letters"
+                .into()
+        }),
+    )]
+}
+
 /// Action bar setup's callout words take three steps, the longest that
 /// fits: "Action bar setup", then "Action setup" with the drawing's
-/// shorter words (`pad_diagram::SHORTHANDS`), then "Bar setup" where even
-/// those run into another callout (`pad_diagram::TIGHTEST`).
+/// shorter words (`pad_words::SHORTHANDS`), then "Bar setup" where even
+/// those run into another callout (`pad_words::tightest`).
 pub(super) fn bar_setup_words() -> Vec<Check> {
     let callout = Callout {
         button: "Select".into(),
         chorded: vec![pad_diagram::Segment {
             shorter: Vec::new(),
+            slot: Vec::new(),
             words: b"With LB, hold: Action bar setup".to_vec(),
             accent: false,
             preset: false,
@@ -6284,6 +6410,7 @@ pub(super) fn slot_names_together() -> Vec<Check> {
             };
             let segment = |words: String| pad_diagram::Segment {
                 shorter: Vec::new(),
+                slot: if whole { name.into() } else { Vec::new() },
                 words: words.into_bytes(),
                 accent: false,
                 preset: false,

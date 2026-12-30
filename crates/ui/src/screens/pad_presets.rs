@@ -27,7 +27,7 @@
 //! (`ViewModel::pad_yours`): their page stays first with Apply, Save as
 //! new preset and Discard. There is only ever one set, so an edit that
 //! would make new ones while some are kept aside asks first
-//! (`pad_unsaved::ReplaceYours`).
+//! (`question::replace_yours`).
 //!
 //! After the built-in presets come the presets the player saved, Preset #1
 //! and on, each keeping its number, then the first empty slot while fewer
@@ -74,6 +74,7 @@ use crate::components::pad_diagram::{
     Callout, IN_WHEEL, IN_WHEEL_SHORT, LIT_REACH, Segment, Shown, Side, WHEEL_COLOUR, plan_of,
     written,
 };
+use crate::components::pad_words;
 use crate::draw::Textures;
 use crate::edit::EditBox;
 use crate::input::Key;
@@ -333,7 +334,7 @@ fn chord_named_with(chord: &str, vm: &ViewModel, with: &str) -> String {
             button_name(vm, part)
         })
         .collect::<Vec<_>>()
-        .join(" + ")
+        .join(pad_words::AND)
 }
 
 /// The Default description as every page shows it, as it ships, whatever
@@ -348,24 +349,27 @@ pub fn described_for_probe(vm: &ViewModel) -> String {
 const SHORT: [(&str, &str); 37] = [
     ("alt_attack", "Alt attack"),
     ("lock_on", "Lock on"),
-    ("previous_interaction", "Previous interaction"),
+    (
+        "previous_interaction",
+        pad_words::PREVIOUS_INTERACTION.words,
+    ),
     ("next_interaction", "Next interaction"),
     ("next_feat", "Next feat"),
-    ("bar_1", "Slot 1"),
-    ("bar_2", "Slot 2"),
-    ("bar_3", "Slot 3"),
-    ("bar_4", "Slot 4"),
-    ("bar_5", "Slot 5"),
-    ("bar_6", "Slot 6"),
-    ("bar_7", "Slot 7"),
-    ("bar_8", "Slot 8"),
-    ("bar_9", "Slot 9"),
-    ("bar_10", "Slot 10"),
+    ("bar_1", pad_words::BAR_SLOTS[0].shorter),
+    ("bar_2", pad_words::BAR_SLOTS[1].shorter),
+    ("bar_3", pad_words::BAR_SLOTS[2].shorter),
+    ("bar_4", pad_words::BAR_SLOTS[3].shorter),
+    ("bar_5", pad_words::BAR_SLOTS[4].shorter),
+    ("bar_6", pad_words::BAR_SLOTS[5].shorter),
+    ("bar_7", pad_words::BAR_SLOTS[6].shorter),
+    ("bar_8", pad_words::BAR_SLOTS[7].shorter),
+    ("bar_9", pad_words::BAR_SLOTS[8].shorter),
+    ("bar_10", pad_words::BAR_SLOTS[9].shorter),
     (SECOND_SET, SET_NAME),
     ("stealth", "Stealth"),
     ("block", "Block"),
-    ("duel_alt_attack", "Throw, kata or feat"),
-    ("holster", "Low ready or holster"),
+    ("duel_alt_attack", pad_words::DUEL_ALT_ATTACK.words),
+    ("holster", pad_words::HOLSTER.words),
     ("next_form", "Next Form"),
     ("previous_form", "Previous Form"),
     ("leader", "Switch leader"),
@@ -381,7 +385,10 @@ const SHORT: [(&str, &str); 37] = [
     ("leave_talk", "Leave conversation"),
     ("previous_power", "Previous power"),
     ("next_power", "Next power"),
-    ("wheel_previous_interaction", "Previous interaction"),
+    (
+        "wheel_previous_interaction",
+        pad_words::PREVIOUS_INTERACTION.words,
+    ),
     ("wheel_next_interaction", "Next interaction"),
     ("wheel_next_character", "Switch leader"),
     ("wheel_cancel", "Cancel"),
@@ -408,15 +415,8 @@ const MENU: &str = "Menu";
 /// other callouts' "LB: ..." lines name it: what those mean, plain.
 const MODIFIER: &str = "Chord modifier";
 
-/// What the callouts name Second set (`key_mapping::SECOND_SET`), and how
-/// they say its hold on the chord modifier: "With LB, keep held: Action
-/// bar 5-8", as the second set's slots are used while it is held.
-const SET_NAME: &str = "Action bar 5-8";
-const KEEP_HELD: &str = "With {with}, keep held: {action}";
-/// A face button's line for its slot of the second set: "With LB + RB:
-/// Action bar slot 5", which the drawing may shorten ("LB+RB: Slot 5",
-/// `pad_diagram::shorthand`).
-const SET_LINE: &str = "With {set}: {action}";
+/// What the callouts name Second set (`key_mapping::SECOND_SET`).
+const SET_NAME: &str = pad_words::SET_NAME.words;
 /// Between Second set's chords in a face button's line, where it has more
 /// than one.
 const SET_CHORDS_OR: &str = " or ";
@@ -953,7 +953,7 @@ fn words(rows: &[KeyRow], button: &str, vm: &ViewModel) -> [Option<String>; 8] {
         // The chord's hold says its chord too, so that it never reads as
         // a hold of the button alone.
         (Some(click), hold) => (
-            Some(format!("With {with}: {click}")),
+            Some(pad_words::with(&with, &click)),
             hold.map(|action| chord_held(&with, &action)),
         ),
         (None, Some(hold)) => (None, Some(chord_held(&with, &hold))),
@@ -990,14 +990,12 @@ fn words(rows: &[KeyRow], button: &str, vm: &ViewModel) -> [Option<String>; 8] {
 
 /// A held chord's words on the chord modifier `with`: "With LB, hold:
 /// Quick load", but Second set's "With LB, keep held: Action bar 5-8"
-/// (`KEEP_HELD`).
+/// (`pad_words::with_kept`), as its slots are used while it is held.
 fn chord_held(with: &str, action: &str) -> String {
     if action == SET_NAME {
-        KEEP_HELD
-            .replace("{with}", with)
-            .replace("{action}", action)
+        pad_words::with_kept(with, action)
     } else {
-        format!("With {with}, hold: {action}")
+        pad_words::with_hold(with, action)
     }
 }
 
@@ -1014,11 +1012,7 @@ fn set_lines(rows: &[KeyRow], button: &str, vm: &ViewModel) -> Vec<String> {
     let key = format!("{SECOND_SET_NAME}+{button}");
     (rows.iter())
         .filter(|row| !row.action.is_empty() && row.key == key)
-        .map(|row| {
-            SET_LINE
-                .replace("{set}", &named)
-                .replace("{action}", &row.label)
-        })
+        .map(|row| pad_words::with(&named, &row.label))
         .collect()
 }
 
@@ -1030,7 +1024,7 @@ fn set_lines(rows: &[KeyRow], button: &str, vm: &ViewModel) -> Vec<String> {
 /// Block's button, which blocks with a blade.
 fn kata_line(rows: &[KeyRow], button: &str, vm: &ViewModel) -> Option<String> {
     let (_, other) = kata_buttons(rows, Some(button))?;
-    Some(format!("With {}: {KATA_NAME}", button_name(vm, other)))
+    Some(pad_words::with(&button_name(vm, other), KATA_NAME))
 }
 
 /// The attack's button (`on`, or its first) and the alternate attack's,
@@ -1073,6 +1067,14 @@ pub fn changed_callouts(
     // Each table as with any weapon and with a gun, made once for all the
     // buttons (`gun_lines`).
     let tables = [rows, saved, default].map(GunTables::of);
+    // A mode's slots, by what the lines end with, and their names alone.
+    let slots: Vec<(Vec<u8>, Vec<u8>)> = (rows.iter())
+        .filter(|row| slot_does(row).is_some())
+        .filter_map(|row| {
+            let (slot, _) = row.label.split_once(" (")?;
+            Some((strings::bytes(&row.label), strings::bytes(slot)))
+        })
+        .collect();
     crate::components::pad_diagram::SPOTS
         .iter()
         .map(|spot| {
@@ -1084,6 +1086,7 @@ pub fn changed_callouts(
                     let accent = Some(words) != own.as_ref();
                     Segment {
                         shorter: Vec::new(),
+                        slot: Vec::new(),
                         words: strings::bytes(words),
                         accent,
                         preset: !accent && Some(words) != usual.as_ref(),
@@ -1100,6 +1103,7 @@ pub fn changed_callouts(
                 let preset = !accent && words != kata_line(default, spot.button, vm);
                 let line = words.map(|words| Segment {
                     shorter: Vec::new(),
+                    slot: Vec::new(),
                     words: strings::bytes(&words),
                     accent,
                     preset,
@@ -1115,6 +1119,7 @@ pub fn changed_callouts(
                 let accent = !own_lines.contains(&words);
                 wheel.push(Segment {
                     shorter: Vec::new(),
+                    slot: Vec::new(),
                     preset: !accent && !usual_lines.contains(&words),
                     words: strings::bytes(&words),
                     accent,
@@ -1127,6 +1132,7 @@ pub fn changed_callouts(
                 let accent = !own_set.contains(&words);
                 chorded.push(Segment {
                     shorter: Vec::new(),
+                    slot: Vec::new(),
                     preset: !accent && !usual_set.contains(&words),
                     words: strings::bytes(&words),
                     accent,
@@ -1137,6 +1143,7 @@ pub fn changed_callouts(
             let [own_notes, chord_notes] = super::control_sets::notes(vm, rows, spot.button, &with);
             let plain = |words: String| Segment {
                 shorter: Vec::new(),
+                slot: Vec::new(),
                 words: strings::bytes(&words),
                 accent: false,
                 preset: false,
@@ -1156,6 +1163,7 @@ pub fn changed_callouts(
                 };
                 line.push(Segment {
                     shorter: Vec::new(),
+                    slot: Vec::new(),
                     words: strings::bytes(&words),
                     accent,
                     preset: !accent && modifier(default) != Some(spot.button),
@@ -1165,6 +1173,7 @@ pub fn changed_callouts(
                 let accent = own.iter().any(Option::is_some);
                 chorded.push(Segment {
                     shorter: Vec::new(),
+                    slot: Vec::new(),
                     words: strings::bytes(NONE),
                     accent,
                     preset: !accent && usual.iter().any(Option::is_some),
@@ -1178,6 +1187,9 @@ pub fn changed_callouts(
                 .chain(&mut gun)
             {
                 segment.shorter = super::control_sets::row_forms(names, &segment.words);
+                segment.slot = (slots.iter())
+                    .find(|(label, _)| segment.words.ends_with(label))
+                    .map_or_else(Vec::new, |(_, slot)| slot.clone());
             }
             Callout {
                 button: spot.button.to_string(),
@@ -1277,6 +1289,7 @@ fn gun_lines(button: &str, tables: &[GunTables; 3], vm: &ViewModel) -> Vec<Segme
             let accent = Some(words) != own.as_ref();
             Some(Segment {
                 shorter: Vec::new(),
+                slot: Vec::new(),
                 words: strings::bytes(words),
                 accent,
                 preset: !accent && Some(words) != usual.as_ref(),
@@ -1320,13 +1333,7 @@ fn gun_line(guns: &str, at: usize, words: &str) -> String {
         },
         // "With LB: Aim" as "Guns, LB: Aim", and "With LB, hold: Aim"
         // as "Guns, LB hold: Aim".
-        _ => {
-            let words = words.strip_prefix("With ").unwrap_or(words);
-            let words = words
-                .replacen(", hold (long):", " long hold:", 1)
-                .replacen(", hold:", " hold:", 1);
-            format!("{guns}, {words}")
-        }
+        _ => pad_words::gun_with(guns, words),
     }
 }
 
@@ -1470,12 +1477,12 @@ pub(super) fn yours_base(vm: &ViewModel) -> &str {
 }
 
 /// The question before an edit makes new Custom bindings while others are
-/// kept aside (`pad_unsaved::ReplaceYours`), for the edit `changes` on the
+/// kept aside (`question::replace_yours`), for the edit `changes` on the
 /// page of the preset `page` where that is not the one in use.
 pub(super) fn ask_replace_yours(page: Option<&str>, changes: &[(String, String)]) -> Intent {
     Intent::OpenFor(
-        super::pad_unsaved::REPLACE_YOURS,
-        super::pad_unsaved::replace_word(page, changes),
+        super::question::REPLACE_YOURS,
+        super::question::replace_word(page, changes),
     )
 }
 
@@ -2788,7 +2795,7 @@ impl PadPresets {
                     let keys = super::key_mapping::row_keys(row);
                     let full = keys.len() >= super::key_mapping::row_cap(row, Device::Pad);
                     // At its cap, which of its buttons gives way asks first
-                    // (`bind_more::Choose`, replacing); with guns a button
+                    // (`bind_more::choose`, replacing); with guns a button
                     // is added as ever. An action that takes one button
                     // alone (the chord modifier) has none to choose: its
                     // one gives way, as its box on the Bindings list does.
@@ -3386,16 +3393,16 @@ fn long_name(vm: &ViewModel, button: &str) -> String {
         "RightTrigger" => "Right bumper",
         "LeftThumb" => "Left stick click",
         "RightThumb" => "Right stick click",
-        "DPadUp" => "D-pad up",
-        "DPadDown" => "D-pad down",
-        "DPadLeft" => "D-pad left",
-        "DPadRight" => "D-pad right",
+        "DPadUp" => pad_words::DPAD_UP.words,
+        "DPadDown" => pad_words::DPAD_DOWN.words,
+        "DPadLeft" => pad_words::DPAD_LEFT.words,
+        "DPadRight" => pad_words::DPAD_RIGHT.words,
         _ => return format!("{} button", button_name(vm, button)),
     };
     named.to_string()
 }
 
-fn words_state(words: &str) -> ControlState {
+pub(super) fn words_state(words: &str) -> ControlState {
     ControlState {
         text: Some(strings::bytes(words)),
         ..ControlState::default()
@@ -3410,7 +3417,7 @@ fn one_line(mut state: ControlState) -> ControlState {
     state
 }
 
-fn hidden() -> ControlState {
+pub(super) fn hidden() -> ControlState {
     ControlState {
         hidden: true,
         ..ControlState::default()
@@ -3420,20 +3427,8 @@ fn hidden() -> ControlState {
 /// `control` moved so that its top left corner is at `left`, `top`, with
 /// its rows and its scroll bar.
 fn move_to(control: &mut Control, left: i32, top: i32) {
-    fn shift(control: &mut Control, dx: i32, dy: i32) {
-        control.extent.left += dx;
-        control.extent.top += dy;
-        for inner in control
-            .children
-            .iter_mut()
-            .chain(control.proto.as_deref_mut())
-            .chain(control.scrollbar.as_deref_mut())
-        {
-            shift(inner, dx, dy);
-        }
-    }
     let (dx, dy) = (left - control.extent.left, top - control.extent.top);
-    shift(control, dx, dy);
+    crate::screen::shift(control, dx, dy);
 }
 
 /// `control` and its rows `by` wider, at their right.
@@ -5332,19 +5327,6 @@ impl Saving {
     }
 }
 
-/// What a question asks about.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Asked {
-    Delete,
-    /// The modified page's Save, into the preset it came from.
-    Into,
-    Revert,
-    /// The Custom bindings kept aside, discarded.
-    Discard,
-    /// Default, on either tab: the Default preset applied.
-    Default,
-}
-
 /// A question before the presets change something that is not undone:
 /// - Delete, of a saved preset. Yes empties its slot, and the presets
 ///   screen stays open on it.
@@ -5352,64 +5334,43 @@ enum Asked {
 ///   over the preset they came from; the page stays open.
 /// - Revert, of the modified page. Yes applies the page's own preset.
 /// - Default. Yes applies the Default preset.
-/// - Match, of an action onto a button or key in use. Yes swaps the two, or
-///   takes it.
+/// - Discard, of the Custom bindings kept aside. Yes lets them go.
 ///
-/// No, or Back, closes the question alone.
-pub struct Confirm {
-    asked: Asked,
-    preset: String,
-    message: super::message::Message,
-}
-
-impl Confirm {
-    /// For what `word` says: `delete:custom_2`,
-    /// `into:custom_2`,
-    /// `revert:default`, `default:`.
-    pub fn new(word: &str, vm: &ViewModel) -> Option<Confirm> {
-        if word.starts_with(DEFAULT_WORD) {
-            return Some(Confirm {
-                asked: Asked::Default,
-                preset: String::new(),
-                message: super::message::Message::new(if yours_live(vm) {
-                    ASK_DEFAULT_YOURS
-                } else {
-                    ASK_DEFAULT
-                }),
-            });
-        }
-        if word.starts_with(DISCARD_WORD) {
-            return Some(Confirm {
-                asked: Asked::Discard,
-                preset: String::new(),
-                message: super::message::Message::new(ASK_DISCARD),
-            });
-        }
-        if let Some(preset) = word.strip_prefix(INTO_WORD) {
-            custom_number(preset)?;
-            let title = preset_title(vm, preset)?;
-            return Some(Confirm {
-                asked: Asked::Into,
-                preset: preset.to_string(),
-                message: super::message::Message::new(&ASK_OVERWRITE.replace("{preset}", &title)),
-            });
-        }
-        if let Some(preset) = word.strip_prefix(DELETE_WORD) {
-            let number = custom_number(preset)?;
-            return Some(Confirm {
-                asked: Asked::Delete,
-                preset: preset.to_string(),
-                message: super::message::Message::new(&ask_delete(vm, number)),
-            });
-        }
+/// No, or Back, closes the question alone. `word` says which: `delete:custom_2`,
+/// `into:custom_2`, `revert:default`, `default:`.
+pub fn confirm(word: &str, vm: &ViewModel) -> Option<super::question::Question> {
+    let drop = || Intent::Setting(PAD_YOURS_DROP.into(), String::new());
+    let (words, makes) = if word.starts_with(DEFAULT_WORD) {
+        let words = if yours_live(vm) {
+            ASK_DEFAULT_YOURS
+        } else {
+            ASK_DEFAULT
+        };
+        (words.to_string(), super::key_mapping::defaults())
+    } else if word.starts_with(DISCARD_WORD) {
+        // The Custom bindings kept aside, let go.
+        (ASK_DISCARD.to_string(), vec![drop()])
+    } else if let Some(preset) = word.strip_prefix(INTO_WORD) {
+        custom_number(preset)?;
+        (
+            ASK_OVERWRITE.replace("{preset}", &preset_title(vm, preset)?),
+            vec![Intent::Setting(PAD_PRESET_SAVE.into(), preset.into())],
+        )
+    } else if let Some(preset) = word.strip_prefix(DELETE_WORD) {
+        (
+            ask_delete(vm, custom_number(preset)?),
+            vec![Intent::Setting(PAD_PRESET_DELETE.into(), preset.into())],
+        )
+    } else {
+        // The stored preset applied puts its bindings back, and
+        // the Custom bindings are let go, not kept aside.
         let preset = word.strip_prefix(REVERT_WORD)?;
-        let title = preset_title(vm, preset)?;
-        Some(Confirm {
-            asked: Asked::Revert,
-            preset: preset.to_string(),
-            message: super::message::Message::new(&ASK_RESTORE.replace("{preset}", &title)),
-        })
-    }
+        (
+            ASK_RESTORE.replace("{preset}", &preset_title(vm, preset)?),
+            vec![Intent::Setting(PAD_PRESET.into(), preset.into()), drop()],
+        )
+    };
+    Some(super::question::Question::yes_no(CONFIRM, &words, makes))
 }
 
 /// The question before the saved preset `number` is deleted, by the name
@@ -5417,88 +5378,6 @@ impl Confirm {
 /// player gave it.
 pub fn ask_delete(vm: &ViewModel, number: usize) -> String {
     ASK_DELETE.replace("{preset}", &custom_title(vm, number))
-}
-
-impl Screen for Confirm {
-    fn still(&self) -> bool {
-        true
-    }
-
-    fn id(&self) -> ScreenId {
-        ScreenId(CONFIRM)
-    }
-
-    fn layout(&self) -> &str {
-        "confirm"
-    }
-
-    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
-        match (control.tag.as_str(), &self.asked) {
-            ("BTN_OK", _) => words_state(strings::YES),
-            ("BTN_CANCEL", _) => words_state(strings::NO),
-            _ => self.message.state(control, vm),
-        }
-    }
-
-    fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
-        match tag {
-            "BTN_OK" => {
-                out.push(Intent::Close);
-                match &self.asked {
-                    Asked::Delete => {
-                        out.push(Intent::Setting(
-                            PAD_PRESET_DELETE.into(),
-                            self.preset.clone(),
-                        ));
-                    }
-                    Asked::Into => {
-                        out.push(Intent::Setting(PAD_PRESET_SAVE.into(), self.preset.clone()));
-                    }
-                    // The stored preset applied puts its bindings back, and
-                    // the Custom bindings are let go, not kept aside.
-                    Asked::Revert => {
-                        out.push(Intent::Setting(PAD_PRESET.into(), self.preset.clone()));
-                        out.push(Intent::Setting(PAD_YOURS_DROP.into(), String::new()));
-                    }
-                    Asked::Discard => {
-                        out.push(Intent::Setting(PAD_YOURS_DROP.into(), String::new()));
-                    }
-                    Asked::Default => out.extend(super::key_mapping::defaults()),
-                }
-            }
-            "BTN_CANCEL" => out.push(Intent::Close),
-            _ => {}
-        }
-    }
-
-    /// The pad's X does nothing here. The hint bar names A alone, and a
-    /// stray X must not save, replace or discard anything.
-    fn key(&mut self, key: crate::input::Key, _: &ViewModel, _: &mut Vec<Intent>) -> bool {
-        key == crate::input::Key::Primary
-    }
-
-    /// No is focused first, so that a stray press changes nothing.
-    fn first_focus(&self) -> Option<&str> {
-        Some("BTN_CANCEL")
-    }
-
-    fn fit_drawn(
-        &mut self,
-        gui: &mut fmt_odyssey::gui::Gui,
-        textures: &mut dyn crate::draw::Textures,
-        source: crate::skin::Source,
-    ) {
-        // Wider before its words wrap, as the boxes about edits not yet
-        // saved are (`pad_unsaved`).
-        self.message.widen_first(
-            gui,
-            textures,
-            source,
-            super::pad_unsaved::MOST_LINES,
-            super::pad_unsaved::WIDEST,
-        );
-        self.message.fit_drawn(gui, textures, source);
-    }
 }
 
 /// The box that renames a saved custom preset (`RENAME`), in KOTOR's box
@@ -6575,7 +6454,7 @@ fn same_as_all(rows: &[KeyRow], binding: &str, slot: Slot) -> Vec<(String, Strin
 }
 
 /// What picking an action for a button does (`pick_answer`): its settings
-/// made at once, or the question asked first (`bind_more::Ask`'s words).
+/// made at once, or the question asked first (`bind_more::ask`'s words).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickAnswer {
     Made(Vec<(String, String)>),

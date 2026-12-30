@@ -2881,7 +2881,7 @@ fn custom_presets() -> Result<String, String> {
 ///   back to from then on.
 fn preset_edits() -> Result<String, String> {
     use ui::screens::key_mapping::PAD_PRESET_SAVE;
-    use ui::screens::pad_unsaved::PAD_SNAPSHOT;
+    use ui::screens::question::PAD_SNAPSHOT;
     let folder = std::env::temp_dir().join(format!("kjk-pad-edits-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
@@ -4100,7 +4100,7 @@ fn not_numbers() -> Result<String, String> {
 /// change (the Default button), leave the bindings matching Default, with
 /// nothing saved nowhere.
 fn live_edits_back() -> Result<String, String> {
-    use ui::screens::pad_unsaved::PAD_SNAPSHOT;
+    use ui::screens::question::PAD_SNAPSHOT;
     let folder = std::env::temp_dir().join(format!("kjk-pad-back-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
@@ -4171,7 +4171,7 @@ fn default_restores_all() -> Result<String, String> {
 /// - The settings file read again has the presets and the bindings saved.
 fn save_flow() -> Result<String, String> {
     use ui::screens::key_mapping::{PAD_PRESET_DELETE, PAD_PRESET_SAVE};
-    use ui::screens::pad_unsaved::PAD_SNAPSHOT;
+    use ui::screens::question::PAD_SNAPSHOT;
     use ui::vm::PadSaved;
     let folder = std::env::temp_dir().join(format!("kjk-pad-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);

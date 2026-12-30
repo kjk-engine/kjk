@@ -8951,7 +8951,7 @@ pub(super) fn key_holds() -> Vec<Check> {
     );
     open(&mut page, &mut assets);
     let (.., first) = hold(&mut page, &mut assets, "West");
-    // The button Use has asks (`bind_more::Ask`), and A swaps.
+    // The button Use has asks (`bind_more::ask`), and A swaps.
     let named = ask_says(&page, &vm);
     let swapped = page.step(&mut assets, &vm, &keys(&[Key::Activate])).intents;
     // The keyboard's tab: Use's entry, on the row the list keeps.
@@ -9180,7 +9180,7 @@ pub(super) fn key_modifier_moved() -> Vec<Check> {
 /// - Its row shows a dash, and a chord waiting on it shows
 ///   "(chord modifier unbound) +" left of its button.
 /// - Another action's entry says no chords can be made, and the modifier's
-///   says its waiting chords move onto the button chosen.
+///   names no modifier to trade bindings with.
 pub(super) fn key_modifier_unbound() -> Vec<Check> {
     use crate::screens::key_mapping::{
         HELD_RAW, HOLD_WORDS, PAD_BINDINGS_FROM, PAD_RAW, RELEASED_RAW, UNBOUND_MODIFIER_WORDS,
@@ -9326,7 +9326,7 @@ pub(super) fn key_modifier_unbound() -> Vec<Check> {
                         .any(|line| line == "Now: (chord modifier unbound) + [south] (hold)")
                     && modifier_told
                         .iter()
-                        .any(|line| line == "- Its waiting chords move onto it.")
+                        .all(|line| !line.contains("trades bindings"))
                     && modifier_told.iter().any(|line| line == "Now: -"),
             )
         })
@@ -9546,7 +9546,7 @@ pub(super) fn key_rows_stay() -> Vec<Check> {
 /// On the controller, an action moved off a button it shares goes back onto
 /// it beside the action that stayed: Alt attack moved to X, then bound to LT
 /// again, binds LT with no clash to confirm, and Aim keeps LT. An action that
-/// shares nothing with LT's (Use) is asked (`bind_more::Ask`); B there
+/// shares nothing with LT's (Use) is asked (`bind_more::ask`); B there
 /// changes nothing, and a free button then binds at once.
 pub(super) fn key_shared_pad() -> Vec<Check> {
     use crate::screens::key_mapping::{PAD_BINDINGS_FROM, PAD_RAW, RELEASED_RAW};
@@ -9729,7 +9729,7 @@ fn entry_lines(page: &Stack, vm: &ViewModel) -> Vec<String> {
 
 /// What a pad's key entry says after its title and its five points.
 /// What the question a button another action has asks says
-/// (`bind_more::Ask`): its lines joined with spaces.
+/// (`bind_more::ask`): its lines joined with spaces.
 pub(super) fn ask_says(page: &Stack, vm: &ViewModel) -> String {
     let said = |tag: &str| {
         let Some(state) = page.state_of(tag, vm) else {
@@ -9745,7 +9745,7 @@ pub(super) fn ask_says(page: &Stack, vm: &ViewModel) -> String {
         }
     };
     // The question, then the result line under the answers.
-    [said("LB_MESSAGE"), said(crate::screens::bind_more::RESULT)]
+    [said("LB_MESSAGE"), said(crate::screens::question::RESULT)]
         .iter()
         .filter(|words| !words.is_empty())
         .cloned()
@@ -10631,7 +10631,7 @@ pub(super) fn unbound_clash() -> Vec<Check> {
             intents
         };
         click(&mut page);
-        // The button another action has asks (`bind_more::Ask`), and the
+        // The button another action has asks (`bind_more::ask`), and the
         // second click's A swaps; where a swap would leave the other with
         // no button there is no Swap, and a click of the dimmed answer
         // sets nothing (unbinding needs the hold).

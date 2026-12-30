@@ -259,7 +259,7 @@ pub(super) fn rows_and_question() -> Vec<Check> {
     seen.push(format!("entry for + on RB: top {}", top(&entry)));
     if asked {
         let cancel = entry.state_of("BTN_CANCEL", &vm);
-        // Dimmed for a hold (`bind_more::Ask::holds`), not greyed out.
+        // Dimmed for a hold (`question::Question::holds`), not greyed out.
         let greyed = cancel
             .as_ref()
             .is_some_and(|state| state.look.greyed && !state.disabled);
@@ -743,7 +743,7 @@ pub(super) fn gun_note_click() -> Vec<Check> {
 ///   (`bind_more::replacing_word`), each button an answer; replacing one
 ///   with a free button puts it in that one's place.
 pub(super) fn picker_adds() -> Vec<Check> {
-    use crate::screens::bind_more::{Ask, Choose, LIVE, pick_word, replacing_word};
+    use crate::screens::bind_more::{LIVE, ask, choose, pick_word, replacing_word};
     use crate::screens::key_mapping::{At, keys_value};
     use crate::screens::pad_presets::{PickAnswer, pick_answer};
     let mut seen = Vec::new();
@@ -770,7 +770,7 @@ pub(super) fn picker_adds() -> Vec<Check> {
     seen.push(format!("free: {added:?}"));
     let asked = |answer: Option<PickAnswer>| match answer {
         Some(PickAnswer::Ask(word)) => {
-            Ask::new(&word).map(|ask| (ask.swaps(), ask.adds(), ask.holds()))
+            ask(&word, &vm).map(|ask| (ask.swaps(), ask.adds(), ask.holds()))
         }
         _ => None,
     };
@@ -831,7 +831,7 @@ pub(super) fn picker_adds() -> Vec<Check> {
         })
         .collect();
     let word = replacing_word(("Jump", "East"), LIVE, &choices);
-    let rows = Choose::new(&word, &full).map(|choose| choose.rows(&full).len());
+    let rows = choose(&word, &full).map(|choose| choose.choices());
     ok &= rows == Some(3)
         && choices
             .iter()
@@ -844,25 +844,26 @@ pub(super) fn picker_adds() -> Vec<Check> {
 }
 
 /// The question's dimmed answer where the button is the other action's
-/// last (`bind_more::Ask`, `CONFIRM_HOLD_SECONDS`): a tap does nothing but
+/// last (`bind_more::ask`, `CONFIRM_HOLD_SECONDS`): a tap does nothing but
 /// flash its reason; A held its time unbinds the other action; let go
 /// sooner, nothing; at the action's cap it stays greyed, with no hold.
 pub(super) fn ask_hold() -> Vec<Check> {
     use crate::screen::Screen;
-    use crate::screens::bind_more::{Ask, CONFIRM_HOLD_SECONDS, LIVE, ask_word_via};
+    use crate::screens::bind_more::{LIVE, ask, ask_word_via};
     use crate::screens::key_mapping::{Asking, At, Device};
     use crate::screens::pad_presets::{PickAnswer, pick_answer};
+    use crate::screens::question::CONFIRM_HOLD_SECONDS;
     let mut seen = Vec::new();
     let vm = view("default");
     let rows = &vm.pad_keys;
     let Some(jump) = rows.iter().find(|row| row.action == "jump") else {
         return vec![check("pad_ask_hold", Err("no Jump".into()))];
     };
-    let ask = || match pick_answer(rows, jump, "East", (false, At::Add), &vm, LIVE) {
-        PickAnswer::Ask(word) => Ask::new(&word),
+    let asked = || match pick_answer(rows, jump, "East", (false, At::Add), &vm, LIVE) {
+        PickAnswer::Ask(word) => ask(&word, &vm),
         PickAnswer::Made(_) => None,
     };
-    let (Some(mut tapped), Some(mut held), Some(mut early)) = (ask(), ask(), ask()) else {
+    let (Some(mut tapped), Some(mut held), Some(mut early)) = (asked(), asked(), asked()) else {
         return vec![check("pad_ask_hold", Err("no question".into()))];
     };
     let mut out = Vec::new();
@@ -919,7 +920,10 @@ pub(super) fn ask_hold() -> Vec<Check> {
         .filter(|row| row.action == "crouch")
         .cloned()
         .collect();
-    let mut greyed = Ask::new(&ask_word_via(&asking, "Jump", "East", &others, &full, LIVE));
+    let mut greyed = ask(
+        &ask_word_via(&asking, "Jump", "East", &others, &full, LIVE),
+        &full,
+    );
     let cap = greyed.as_mut().map(|ask| {
         let mut out = Vec::new();
         ask.raw("Pad:South", &full, &mut out);
@@ -950,7 +954,7 @@ pub(super) fn ask_hold() -> Vec<Check> {
         ..asking
     };
     let word = ask_word_via(&asking, "Jump", "East", &last, &bare, LIVE);
-    let alone = Ask::new(&word).map(|mut ask| {
+    let alone = ask(&word, &bare).map(|mut ask| {
         let mut out = Vec::new();
         ask.focused("BTN_CANCEL", &bare);
         ask.press("BTN_CANCEL", &bare, &mut out);

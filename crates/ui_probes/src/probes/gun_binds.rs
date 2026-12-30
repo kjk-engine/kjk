@@ -920,7 +920,7 @@ pub(super) fn callout_gun_prefixes() -> Vec<Check> {
             .all(|segment| {
                 segment
                     .words
-                    .starts_with(crate::components::pad_diagram::GUN_PREFIX.as_bytes())
+                    .starts_with(crate::components::pad_words::GUN_PREFIX.as_bytes())
             });
     vec![check(
         "pad_gun_callout_prefixes",
@@ -932,7 +932,7 @@ pub(super) fn callout_gun_prefixes() -> Vec<Check> {
 /// 800x600 or 1920x1080, for every built-in preset and pad, with the lines
 /// the game's own gun bindings make: the right stick's "Guns: Pistol
 /// grip" and "Guns, LB: Swap shoulder". A gun's line keeps its whole
-/// prefix and its action's whole name (`pad_diagram::GUN_PREFIX`), and the
+/// prefix and its action's whole name (`pad_words::GUN_PREFIX`), and the
 /// drawing takes smaller words for it instead: at 1920x1080 it read "With
 /// guns, LB: Swap...".
 pub(super) fn gun_callouts_whole() -> Vec<Check> {
@@ -969,7 +969,7 @@ pub(super) fn gun_callouts_whole() -> Vec<Check> {
             .filter(|segment| {
                 segment
                     .words
-                    .starts_with(pad_diagram::GUN_PREFIX.as_bytes())
+                    .starts_with(crate::components::pad_words::GUN_PREFIX.as_bytes())
             })
             .count();
         for (width, height) in [(617.0, 242.0), (1480.0, 525.0)] {
@@ -986,7 +986,9 @@ pub(super) fn gun_callouts_whole() -> Vec<Check> {
                             .flat_map(|piece| piece.words.iter().copied())
                             .collect();
                         let words = fmt_odyssey::code_page(&words);
-                        if words.contains("...") && words.starts_with(pad_diagram::GUN_PREFIX) {
+                        if words.contains("...")
+                            && words.starts_with(crate::components::pad_words::GUN_PREFIX)
+                        {
                             cut.push(format!("{} {name} {width}x{height}: {words}", kind.key()));
                         }
                     }

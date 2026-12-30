@@ -3980,7 +3980,7 @@ pub fn leftward(proto: &Control) -> Control {
 }
 
 /// A fitted list's row `row` as tall as it is drawn: as its words (`row_height`),
-/// and a heading underlined whose words wrap (a question's, `pad_unsaved`)
+/// and a heading underlined whose words wrap (a question's, `question`)
 /// `UNDERLINE_GAP` of a line taller above and below them, so that its
 /// underline lies that far under its last line and as far over the next
 /// row.
@@ -4215,16 +4215,14 @@ pub fn aside_fits(
     forms.iter().find(|words| measure(words) <= room)
 }
 
-/// How far left of a row's right end the middle of `mark` stands, where
-/// `mark` ends the words beside its value (`Row::aside`) and the row is as
-/// wide as `aside_row_wide` makes it: the gun switch's divider ("Any
-/// weapon |"), which the controller list's line puts in its middle.
-pub fn aside_mark_from_right(
+/// The font of the rows of `proto`, and the room the image `badge` takes at a
+/// row's right end with the gap by it.
+fn aside_measures(
     textures: &mut dyn Textures,
     source: Source,
     proto: &Control,
-    (mark, value, badge): (&[u8], &[u8], Option<&str>),
-) -> Option<f32> {
+    badge: Option<&str>,
+) -> Option<(Arc<Font>, f32)> {
     let font = proto.text.as_ref().map(|words| words.font.clone())?;
     let size = proto.own.text_size.unwrap_or(1.0);
     let (_, font) = font_at(textures, source, &font, size)?;
@@ -4235,6 +4233,20 @@ pub fn aside_mark_from_right(
             let (width, height) = textures.size(id);
             tall * width as f32 / height.max(1) as f32 + ROW_END
         });
+    Some((font, badged))
+}
+
+/// How far left of a row's right end the middle of `mark` stands, where
+/// `mark` ends the words beside its value (`Row::aside`) and the row is as
+/// wide as `aside_row_wide` makes it: the gun switch's divider ("Any
+/// weapon |"), which the controller list's line puts in its middle.
+pub fn aside_mark_from_right(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+    (mark, value, badge): (&[u8], &[u8], Option<&str>),
+) -> Option<f32> {
+    let (font, badged) = aside_measures(textures, source, proto, badge)?;
     Some(ROW_END + badged + font.measure(value) + ASIDE_GAP + font.measure(mark) / 2.0)
 }
 
@@ -4248,16 +4260,7 @@ pub fn aside_row_wide(
     proto: &Control,
     (aside, value, badge): (&[u8], &[u8], Option<&str>),
 ) -> Option<f32> {
-    let font = proto.text.as_ref().map(|words| words.font.clone())?;
-    let size = proto.own.text_size.unwrap_or(1.0);
-    let (_, font) = font_at(textures, source, &font, size)?;
-    let tall = proto.extent.height as f32 * BADGE;
-    let badged = badge
-        .and_then(|name| textures.texture(Source::Campaign, name))
-        .map_or(0.0, |id| {
-            let (width, height) = textures.size(id);
-            tall * width as f32 / height.max(1) as f32 + ROW_END
-        });
+    let (font, badged) = aside_measures(textures, source, proto, badge)?;
     let asided = if aside.is_empty() {
         0.0
     } else {

@@ -98,8 +98,8 @@ a new control goes"). The components are these.
   whether each differs from the default preset. Those lines start "In
   power wheel" (`pad_diagram::IN_WHEEL`). Where the callouts' longer
   words would make the drawing's words smaller than their shorter ones
-  (`pad_diagram::SHORTHANDS`: "In wheel", "Prev. interaction",
-  "Throw/kata/feat", "Alt attack/Aim", "Draw/holster", and "LB hold:" for
+  (`pad_words::SHORTHANDS`, each beside its name: "Prev. interaction",
+  "Throw/kata/feat", "Lower/holster", and "LB hold:" for
   "With LB, hold:") would, `pad_diagram::plan_kind` gives every callout of
   the drawing the shorter words, so the two never mix on one drawing. The
   button's panel always has the longer. A mod's action name longer than

@@ -40,11 +40,11 @@ pub mod options;
 pub mod options_in_game;
 pub mod pad_menu;
 pub mod pad_presets;
-pub mod pad_unsaved;
 pub mod pages;
 pub mod party;
 pub mod pazaak;
 pub mod photo;
+pub mod question;
 pub mod report;
 pub mod save_groups;
 pub mod save_load;
@@ -195,9 +195,9 @@ pub const SCREENS: &[Registered] = &[
     worded("key_entry", |then, vm| {
         boxed(key_mapping::KeyEntry::new(then?, vm))
     }),
-    worded(bind_more::ASK, |then, _| boxed(bind_more::Ask::new(then?)?)),
+    worded(bind_more::ASK, |then, vm| boxed(bind_more::ask(then?, vm)?)),
     worded(bind_more::CHOOSE, |then, vm| {
-        boxed(bind_more::Choose::new(then?, vm)?)
+        boxed(bind_more::choose(then?, vm)?)
     }),
     screen(combat_options::NAME, |_| {
         boxed(combat_options::CombatOptions::default())
@@ -217,7 +217,7 @@ pub const SCREENS: &[Registered] = &[
         boxed(pad_presets::PadPresets::showing(vm, then))
     }),
     worded(pad_presets::CONFIRM, |then, vm| {
-        boxed(pad_presets::Confirm::new(then?, vm)?)
+        boxed(pad_presets::confirm(then?, vm)?)
     }),
     // The box Save as new preset opens while every slot is full.
     screen(pad_presets::FULL_BOX, |_| {
@@ -226,8 +226,8 @@ pub const SCREENS: &[Registered] = &[
     worded(pad_presets::RENAME, |then, vm| {
         boxed(pad_presets::Rename::new(then?, vm)?)
     }),
-    worded(pad_unsaved::REPLACE_YOURS, |then, _| {
-        boxed(pad_unsaved::ReplaceYours::new(then.unwrap_or("")))
+    worded(question::REPLACE_YOURS, |then, vm| {
+        boxed(question::replace_yours(then.unwrap_or(""), vm))
     }),
     screen(graphics::GRAPHICS, |vm| boxed(graphics::Graphics::new(vm)))
         .stands_in(graphics::stand_in),

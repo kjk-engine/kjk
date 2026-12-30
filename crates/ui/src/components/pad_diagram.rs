@@ -27,6 +27,7 @@ use crate::paint::{ControlState, Painter, rect_of, rgba};
 use crate::skin::Source;
 
 use super::pad_shapes;
+use super::pad_words::{self, Name, SHORTHANDS};
 
 pub struct PadDiagram;
 
@@ -531,6 +532,11 @@ pub struct Segment {
     /// first (`control_sets::forms`): the drawing takes them before it makes
     /// its words smaller than their full size (`plan_kind`).
     pub shorter: Vec<Vec<u8>>,
+    /// The name of the slot of a mode it ends with, before what the slot is
+    /// for in brackets ("Bar slot 2" of "LB: Bar slot 2 (Medpac)"), which the
+    /// drawing leaves out where it is short of room (`slot_short`). Empty for
+    /// any other line.
+    pub slot: Vec<u8>,
     /// Drawn in the accent colour: the player changed it, and it is not
     /// saved yet.
     pub accent: bool,
@@ -633,7 +639,8 @@ const PANEL_LINE: &str = "*panel";
 /// the letter is `a` for the button alone, `b` for the button with the
 /// chord modifier and `c` for the button in the power wheel, and a capital
 /// letter is the accent colour, and a `+` before the letter the presets'
-/// colour; its shorter wordings follow its words, each after `SHORTER_MARK`.
+/// colour; its shorter wordings follow its words, each after `SHORTER_MARK`,
+/// and then its slot's name after `SLOT_MARK`.
 /// Before the callouts come a line for the lit button and a line for a dimmed
 /// drawing, where there is one.
 pub fn written(shown: &Shown) -> Vec<u8> {
@@ -674,6 +681,10 @@ pub fn written(shown: &Shown) -> Vec<u8> {
                 for words in &segment.shorter {
                     bytes.push(SHORTER_MARK);
                     bytes.extend(words);
+                }
+                if !segment.slot.is_empty() {
+                    bytes.push(SLOT_MARK);
+                    bytes.extend(&segment.slot);
                 }
             }
         }
@@ -727,12 +738,16 @@ pub fn read(bytes: &[u8]) -> Shown {
             let Some((letter, words)) = field.split_first() else {
                 continue;
             };
+            let mut parts = words.splitn(2, |byte| *byte == SLOT_MARK);
+            let words = parts.next().unwrap_or(&[]);
+            let slot = parts.next().unwrap_or(&[]).to_vec();
             let mut wordings = words
                 .split(|byte| *byte == SHORTER_MARK)
                 .map(<[u8]>::to_vec);
             let segment = Segment {
                 words: wordings.next().unwrap_or_else(Vec::new),
                 shorter: wordings.collect(),
+                slot,
                 accent: letter.is_ascii_uppercase(),
                 preset,
             };
@@ -755,6 +770,8 @@ pub fn read(bytes: &[u8]) -> Shown {
 const PRESET_MARK: u8 = b'+';
 /// What stands before each of a segment's shorter wordings, which no name has.
 const SHORTER_MARK: u8 = b'\r';
+/// What stands before a segment's slot's name (`Segment::slot`).
+const SLOT_MARK: u8 = 0x0b;
 
 /// The sizes the callouts' words are tried at, of their font's own size,
 /// largest first: steps of 2.5%, so that any room the drawing leaves
@@ -1115,9 +1132,10 @@ fn cut(words: &[u8], room: f32, size: f32, measure: &mut dyn Measure) -> (Vec<u8
     if wide <= room {
         return (words.to_vec(), wide);
     }
-    // The game's own words that have a compact form (`compact`) take it
+    // The game's own words that have a compact form (`pad_words::compact`) take it
     // before they are cut.
-    if let Some(compact) = compact(words) {
+    if let Some(compact) = pad_words::compact(&fmt_odyssey::code_page(words)) {
+        let compact = fmt_odyssey::code_page_bytes(&compact);
         let wide = measure.width(size, &compact);
         if wide <= room {
             return (compact, wide);
@@ -1153,32 +1171,6 @@ fn cut(words: &[u8], room: f32, size: f32, measure: &mut dyn Measure) -> (Vec<u8
     (kept, wide)
 }
 
-/// The compact form of one of the action bar's second set's lines, for a
-/// column too narrow for it (`cut`): a face button's "With LB + RB: Action
-/// bar slot 5" as "LB+RB: Slot 5" (one button's, Second set moved there,
-/// "With Down: Action bar slot 5" as "Down: Slot 5"), and RB's "With LB, keep held: Action bar
-/// 5-8" as "LB, keep held: Bar 5-8". None for any other words.
-fn compact(words: &[u8]) -> Option<Vec<u8>> {
-    let text = fmt_odyssey::code_page(words);
-    let rest = text.strip_prefix(WITH)?;
-    if let Some((buttons, slot)) = rest.split_once(SET_SLOT) {
-        return Some(fmt_odyssey::code_page_bytes(&format!(
-            "{}{SET_SLOT_SHORT}{slot}",
-            buttons.replace(" + ", "+")
-        )));
-    }
-    let (button, set) = rest.split_once(KEEP_HELD)?;
-    let set = set.strip_prefix("Action ")?;
-    let set = format!("{}{}", set[..1].to_uppercase(), &set[1..]);
-    Some(fmt_odyssey::code_page_bytes(&format!(
-        "{button}{KEEP_HELD}{set}"
-    )))
-}
-
-/// How RB's line for the second set's chord goes on after its modifier
-/// (`pad_presets::KEEP_HELD`).
-const KEEP_HELD: &str = ", keep held: ";
-
 /// What stands after words cut short (`cut`).
 const CUT: &[u8] = b"...";
 
@@ -1187,14 +1179,9 @@ const CUT: &[u8] = b"...";
 /// widest of these), so
 /// that a mod's long action name is cut rather than narrowing the
 /// controller until nothing fits.
-const WRAP_AT: &[&[u8]] = &[
-    b"Power wheel: Previous interaction",
-    b"With LB: Saber style or pistol grip",
-    b"With LB, hold (long): Quick load",
-    // The item step on the chord modifier, the button named:
-    // "LB + face button: Previous item" (`PICKING`).
-    b"LB + face button: Previous item",
-];
+static WRAP_AT: std::sync::LazyLock<[Vec<u8>; 4]> = std::sync::LazyLock::new(|| {
+    pad_words::longest().map(|line| fmt_odyssey::code_page_bytes(&line))
+});
 
 /// A callout's lines no wider than `room`, and whether any had to wrap.
 fn laid(callout: &Callout, room: f32, size: f32, measure: &mut dyn Measure) -> (Vec<Laid>, bool) {
@@ -1287,8 +1274,7 @@ fn widest_segment<'a>(
     let gun_names: Vec<Option<f32>> = (segments.iter())
         .map(|(segment, gun)| {
             let words = segment.words.as_slice();
-            let has = |part: &str| (words.windows(part.len())).any(|at| at == part.as_bytes());
-            let named = *gun || has(SET_SLOT) || has(SET_SLOT_SHORT);
+            let named = *gun || pad_words::is_slot_line(&fmt_odyssey::code_page(words));
             let after = named.then(|| {
                 (words.windows(2))
                     .position(|pair| pair == b": ")
@@ -1301,14 +1287,9 @@ fn widest_segment<'a>(
     // to the column's other words, so they never widen it: the longest in
     // the longer words (`SHORTHANDS`) where the drawing has them, else in
     // the shorter.
-    let long = (segments.iter()).any(|segment| {
-        SHORTHANDS.iter().any(|(longer, _)| {
-            segment
-                .0
-                .words
-                .windows(longer.len())
-                .any(|at| at == longer.as_bytes())
-        })
+    let long = (segments.iter()).any(|(segment, _)| {
+        let words = fmt_odyssey::code_page(&segment.words);
+        SHORTHANDS.iter().any(|name| words.contains(name.words))
     });
     let most = if long {
         (WRAP_AT.iter())
@@ -1316,7 +1297,7 @@ fn widest_segment<'a>(
             .fold(0.0, f32::max)
     } else {
         (WRAP_AT.iter())
-            .map(|words| measure.width(size, &shorthand(words)))
+            .map(|words| measure.width(size, &said(words, pad_words::shorthand)))
             .fold(0.0, f32::max)
     };
     let widest = (widths.iter().zip(&gun_names))
@@ -1505,7 +1486,9 @@ pub fn plan_kind(
         .max()
         .unwrap_or(0);
     let mut made = |step: usize| {
-        let words = worded(&unwithed(&stepped(callouts, step)));
+        let words = reworded(&stepped(callouts, step), |line| {
+            pad_words::drawn(&pad_words::unwith(line).unwrap_or_else(|| line.to_string()))
+        });
         plan_named(rect, &words, kind, measure)
     };
     let mut plan = made(0);
@@ -1598,7 +1581,8 @@ pub fn take_plans() -> Vec<Plan> {
 /// other line is there in the same words, and the controller stands as near the
 /// middle and keeps `LONG_KEEPS` of its width.
 fn plan_named(rect: [f32; 4], callouts: &[Callout], kind: Kind, measure: &mut dyn Measure) -> Plan {
-    let shorter = reworded(callouts, slot_short);
+    let slots = slots(callouts);
+    let shorter = reworded(callouts, |line| slot_short(line, &slots));
     let short = plan_made(rect, &shorter, kind, measure);
     if shorter == callouts {
         return short;
@@ -1609,7 +1593,7 @@ fn plan_named(rect: [f32; 4], callouts: &[Callout], kind: Kind, measure: &mut dy
         (plan.labels.iter())
             .flat_map(|label| &label.lines)
             .flat_map(|(_, pieces)| pieces)
-            .map(|piece| slot_short(&piece.words))
+            .map(|piece| said(&piece.words, |line| slot_short(line, &slots)))
             .collect()
     };
     let as_good = whole.size >= short.size - 0.001
@@ -1627,8 +1611,8 @@ const FULL_KEEPS: f32 = 0.6;
 
 /// `callouts` with every line at `FULL`, in place of `plan`, whose words are
 /// smaller: with their own words, else with as few of them shorter as lets
-/// them (one of `SHORTHANDS`, then `HOLD_ALONE`, then the first ones together,
-/// each of those with `HOLD_ALONE` last), then the
+/// them (one of `SHORTHANDS`, then a long hold as any hold's,
+/// `pad_words::hold_alone`, then the first ones together, then those with it), then the
 /// callouts as far apart as they stand, the controller in the middle and as wide as that
 /// leaves it. None where no way does, as in a small window.
 fn full_size(
@@ -1639,26 +1623,22 @@ fn full_size(
     plan: &Plan,
 ) -> Option<Plan> {
     let drawing = Drawing::of(kind);
-    let with = |taken: &[(&str, &str)]| {
-        reworded(callouts, |words| {
-            let text = (taken.iter()).fold(fmt_odyssey::code_page(words), |text, (long, short)| {
-                text.replace(long, short)
-            });
-            fmt_odyssey::code_page_bytes(&text)
+    let with = |taken: &[Name], alone: bool| {
+        reworded(callouts, |line| {
+            let line = pad_words::with_shorter(line, taken);
+            if alone {
+                pad_words::hold_alone(&line)
+            } else {
+                line
+            }
         })
     };
     let short = shortened(callouts);
-    let tries = (0..SHORTHANDS.len())
-        .map(|at| at..at + 1)
-        .map(|taken| with(&SHORTHANDS[taken]))
-        .chain([with(&HOLD_ALONE)])
-        .chain((2..SHORTHANDS.len()).map(|count| with(&SHORTHANDS[..count])))
-        .chain((1..SHORTHANDS.len()).map(|count| {
-            let taken: Vec<_> = (SHORTHANDS[..count].iter().chain(&HOLD_ALONE))
-                .copied()
-                .collect();
-            with(&taken)
-        }))
+    let tries = (SHORTHANDS.iter())
+        .map(|name| with(std::slice::from_ref(name), false))
+        .chain([with(&[], true)])
+        .chain((2..SHORTHANDS.len()).map(|count| with(&SHORTHANDS[..count], false)))
+        .chain((1..SHORTHANDS.len()).map(|count| with(&SHORTHANDS[..count], true)))
         .filter(|words| words.as_slice() != callouts);
     let tries = std::iter::once(callouts.to_vec())
         .chain(tries)
@@ -1681,29 +1661,45 @@ fn full_size(
     None
 }
 
-/// `words` with a mode's slot by what it is for alone: "LB: Bar slot 2
-/// (Medpac)" as "LB: Medpac". Any other words as they are.
-fn slot_short(words: &[u8]) -> Vec<u8> {
-    let text = fmt_odyssey::code_page(words);
+/// The modes' slots `callouts` name (`Segment::slot`).
+fn slots(callouts: &[Callout]) -> Vec<String> {
+    (callouts.iter().flat_map(Callout::segments))
+        .filter(|segment| !segment.slot.is_empty())
+        .map(|segment| fmt_odyssey::code_page(&segment.slot))
+        .collect()
+}
+
+/// `line` with a mode's slot (`slots`) by what it is for alone: "LB: Bar slot
+/// 2 (Medpac)" as "LB: Medpac". Any other as it is.
+fn slot_short(line: &str, slots: &[String]) -> String {
     let short = || {
-        let (named, does) = text.strip_suffix(')')?.rsplit_once(" (")?;
-        let at = named.rfind(": ").map_or(0, |colon| colon + 2);
-        let slot = &named[at..];
-        (slot.ends_with(" target action") || slot.starts_with("Bar slot "))
-            .then(|| format!("{}{does}", &named[..at]))
+        let (named, does) = line.strip_suffix(')')?.rsplit_once(" (")?;
+        let before = slots
+            .iter()
+            .find_map(|slot| named.strip_suffix(slot.as_str()))?;
+        (before.is_empty() || before.ends_with(": ")).then(|| format!("{before}{does}"))
     };
-    short().map_or_else(
-        || words.to_vec(),
-        |short| fmt_odyssey::code_page_bytes(&short),
-    )
+    short().unwrap_or_else(|| line.to_string())
+}
+
+/// `words` as `word` says them, in the game's code page, so that a letter past
+/// ASCII stays as it is.
+fn said(words: &[u8], word: impl Fn(&str) -> String) -> Vec<u8> {
+    let line = fmt_odyssey::code_page(words);
+    let new = word(&line);
+    if new == line {
+        words.to_vec()
+    } else {
+        fmt_odyssey::code_page_bytes(&new)
+    }
 }
 
 /// `callouts` with each segment's words as `word` has them.
-fn reworded(callouts: &[Callout], word: impl Fn(&[u8]) -> Vec<u8>) -> Vec<Callout> {
+fn reworded(callouts: &[Callout], word: impl Fn(&str) -> String) -> Vec<Callout> {
     let each = |segments: &[Segment]| {
         (segments.iter())
             .map(|segment| Segment {
-                words: word(&segment.words),
+                words: said(&segment.words, &word),
                 ..segment.clone()
             })
             .collect()
@@ -1766,7 +1762,7 @@ fn plan_clear(
     // Words that run into another callout's, or a leader through them (the
     // top callouts', many lines long, in a small window): the shorter words
     // at smaller sizes, the largest first that leaves every callout clear.
-    // The shortest words (`TIGHTEST`) are tried at the plan's own size
+    // The shortest words (`tightened`) are tried at the plan's own size
     // first, and after the shorter ones at each smaller size.
     let drawing = Drawing::of(kind);
     let short = shortened(callouts);
@@ -1789,25 +1785,12 @@ fn plan_clear(
     None
 }
 
-/// The callouts' shortest words, in place of their shorter ones
-/// (`SHORTHANDS`) only where those still run into another callout's
-/// (`plan_kind`): "Action bar setup" is "Action setup" where the drawing
-/// shortens its words, and "Bar setup" where even that does not fit.
-pub const TIGHTEST: [(&str, &str); 1] = [("Action setup", "Bar setup")];
-
-/// `callouts`, with their shorter words, with their shortest
-/// (`TIGHTEST`).
+/// `callouts`, with their shorter words (`shortened`), with their shortest
+/// (`pad_words::tightest`), only where even those still run into another
+/// callout's (`plan_kind`): "Action bar setup" is "Action setup" where the
+/// drawing shortens its words, and "Bar setup" where that does not fit.
 pub fn tightened(callouts: &[Callout]) -> Vec<Callout> {
-    reworded(callouts, |words| replaced(words, &TIGHTEST))
-}
-
-/// `words` with the first of each of `pairs` as its second.
-fn replaced(words: &[u8], pairs: &[(&str, &str)]) -> Vec<u8> {
-    let mut text = String::from_utf8_lossy(words).into_owned();
-    for (long, short) in pairs {
-        text = text.replace(long, short);
-    }
-    text.into_bytes()
+    reworded(callouts, pad_words::tightest)
 }
 
 /// Sizes smaller than any of `SIZES`, tried only for the tap and hold
@@ -1917,128 +1900,10 @@ const LONG_KEEPS: f32 = 0.7;
 /// with the longer ones (`plan_kind`).
 const LONG_SMALLER: f32 = 0.8;
 
-/// The callouts' shorter words, each in place of its longer words wherever
-/// a callout has them, all at once on a drawing (`plan_kind`). The
-/// button's panel always has the longer.
-pub const SHORTHANDS: [(&str, &str); 12] = [
-    // The top callouts (Select's, Menu's), whose lines run into the
-    // bumpers' in a small window (800x600) at their whole length.
-    ("Action bar setup", "Action setup"),
-    ("Quick save", "Save"),
-    ("Quick load", "Load"),
-    ("Previous interaction", "Prev. interaction"),
-    ("Throw, kata or feat", "Throw/kata/feat"),
-    ("Alt attack or Aim", "Alt attack/Aim"),
-    ("Low ready or holster", "Lower/holster"),
-    ("Saber style/pistol grip", "Style/grip"),
-    // The D-pad's buttons, as its panel and the game's sentences name them
-    // ("With LB + D-pad down: Action bar slot 5" as "LB+Down: Slot 5").
-    ("D-pad up", "Up"),
-    ("D-pad down", "Down"),
-    ("D-pad left", "Left"),
-    ("D-pad right", "Right"),
-];
-
-/// A face button's slot of the action bar's second set, "With LB + RB:
-/// Action bar slot 5" (`pad_presets::set_lines`), which shortens to
-/// "LB+RB: Slot 5".
-const SET_SLOT: &str = ": Action bar slot ";
-const SET_SLOT_SHORT: &str = ": Slot ";
-/// A chord's hold, "With LB, hold: ...", which shortens to "LB hold: ...".
-const WITH: &str = "With ";
-const COMMA_HOLD: &str = ", hold: ";
-const SHORT_HOLD: &str = " hold: ";
-/// A chord's long hold (`key_mapping::LONG_HOLD`), "With LB, hold (long):
-/// ...", which shortens to "LB long hold: ...".
-const COMMA_LONG_HOLD: &str = ", hold (long): ";
-const SHORT_LONG_HOLD: &str = " long hold: ";
-
-/// A long hold's line as any hold's, only where that lets every line stand at
-/// `FULL` (`full_size`): the button's panel and the Bindings list still say it
-/// is long, as its ring on the screen does.
-const HOLD_ALONE: [(&str, &str); 1] = [(SHORT_LONG_HOLD, SHORT_HOLD)];
-
-/// How a callout's line for a gun's binding starts ("Guns:", "Guns,
-/// LB hold:", `pad_presets::gun_line`). Such a line keeps its whole
-/// prefix wherever it is drawn: a small window takes smaller words
-/// (`CLEAR_SIZES`) rather than a shorter prefix.
-pub const GUN_PREFIX: &str = crate::screens::key_mapping::WITH_GUNS;
-
-/// `words` with their shorter words (`SHORTHANDS`, and a chord's hold).
-fn shorthand(words: &[u8]) -> Vec<u8> {
-    // In the game's code page, so that a letter past ASCII stays as it is.
-    let mut text = fmt_odyssey::code_page(words);
-    for (long, short) in SHORTHANDS {
-        text = text.replace(long, short);
-    }
-    // A slot of the second set: "With LB + RB: Action bar slot 5" as
-    // "LB+RB: Slot 5", and on one button ("With Down: Action bar slot 5",
-    // Second set moved there) as "Down: Slot 5".
-    if let Some((buttons, slot)) = text
-        .strip_prefix(WITH)
-        .unwrap_or(&text)
-        .split_once(SET_SLOT)
-    {
-        text = format!("{}{SET_SLOT_SHORT}{slot}", buttons.replace(" + ", "+"));
-    }
-    if !text.starts_with(GUN_PREFIX)
-        && let Some(rest) = text.strip_prefix(WITH)
-        && let Some((button, action)) = rest.split_once(COMMA_HOLD)
-        && !button.contains(' ')
-    {
-        text = format!("{button}{SHORT_HOLD}{action}");
-    } else if !text.starts_with(GUN_PREFIX)
-        && let Some(rest) = text.strip_prefix(WITH)
-        && let Some((button, action)) = rest.split_once(COMMA_LONG_HOLD)
-        && !button.contains(' ')
-    {
-        text = format!("{button}{SHORT_LONG_HOLD}{action}");
-    }
-    let shorter = fmt_odyssey::code_page_bytes(&text);
-    if shorter == words {
-        words.to_vec()
-    } else {
-        shorter
-    }
-}
-
-/// A chord's line without its "With": "With LB: First person" as "LB:
-/// First person", "With LB, hold: Free look" as "LB hold: Free look" and
-/// "With LB + RB: Action bar slot 5" as "LB + RB: Action bar slot 5". A
-/// gun's line keeps its prefix ("Guns, LB: Ranged feat"): a gun is
-/// no button.
-fn unwith(words: &[u8]) -> Vec<u8> {
-    let text = fmt_odyssey::code_page(words);
-    if text.starts_with(GUN_PREFIX) {
-        return words.to_vec();
-    }
-    let Some(rest) = text.strip_prefix(WITH) else {
-        return words.to_vec();
-    };
-    let rest = rest
-        .replacen(COMMA_LONG_HOLD, SHORT_LONG_HOLD, 1)
-        .replacen(COMMA_HOLD, SHORT_HOLD, 1)
-        .replacen(", keep held: ", " keep held: ", 1);
-    fmt_odyssey::code_page_bytes(&rest)
-}
-
-/// The drawing's own wording of some actions (`WORDING`), shorter than
-/// the panels' and the bindings'.
-fn worded(callouts: &[Callout]) -> Vec<Callout> {
-    reworded(callouts, |words| replaced(words, &WORDING))
-}
-
-/// The drawing's wording of some actions, in place of their names (`worded`).
-const WORDING: [(&str, &str); 1] = [("Saber style or pistol grip", "Saber style/pistol grip")];
-
-/// `callouts` with every chord's line without its "With" (`unwith`).
-fn unwithed(callouts: &[Callout]) -> Vec<Callout> {
-    reworded(callouts, unwith)
-}
-
-/// `callouts` with their shorter words (`SHORTHANDS`).
+/// `callouts` with their shorter words (`SHORTHANDS`, and a chord's hold), all
+/// at once on a drawing (`plan_kind`).
 pub fn shortened(callouts: &[Callout]) -> Vec<Callout> {
-    reworded(callouts, shorthand)
+    reworded(callouts, pad_words::shorthand)
 }
 
 /// `plan` with the words as they are, and whether they fit.
