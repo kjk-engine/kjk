@@ -6,6 +6,7 @@ use std::sync::Arc;
 use collision::{BoxWorld, Solid, UNIT};
 use record::{ContentRecords, parse_record_toml};
 use sim::combat::FriendlyFire;
+use sim::hooks::ModeCaps;
 use sim::math::scale;
 use sim::probe::{Checks, check};
 use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons};
@@ -584,10 +585,57 @@ fn origin_moves() -> Result<String, String> {
     )
 }
 
+/// What a player does with a ship: the shots of one second and how far the ship rises in two
+/// seconds, in metres. `kotor` turns on KOTOR's fights and KOTOR's way to walk. The last number
+/// is how often the player's own character obeyed the attack key before it was on board.
+fn at_the_controls(kotor: bool) -> Result<(usize, f32, usize), String> {
+    let mut level = crate::level_on(BoxWorld::new(), vehicles()?)?;
+    if kotor {
+        level = crate::run_over::as_in_kotor(level, ModeCaps::COMBAT_ACTION);
+    }
+    let mut drive = Drive::in_level(level, true)?;
+    let mut on_foot = 0;
+    for _ in 0..10 {
+        drive.step(firing(), None);
+        let cell = drive.snapshot()?;
+        let body = cell.entities.iter().find(|body| body.id == drive.player);
+        let fighter = (body.and_then(|body| body.fighter)).ok_or("the player is gone")?;
+        on_foot += usize::from(fighter.last_command.buttons & buttons::ATTACK != 0);
+    }
+    let mut fight = Fight::with(drive, WHOLE)?;
+    let shots = fight.fire(TICKS_A_SECOND)?.len();
+    let from = fight.middle()?;
+    let up = Command {
+        up: i8::MAX,
+        ..Command::default()
+    };
+    fight.drive.run(up, 2.0);
+    let rose = fight.middle()?[2] - from[2];
+    Ok((shots, rose, on_foot))
+}
+
+/// KOTOR's rules for fights take the attack keys and the way up and down from a character on
+/// foot. The pilot of a ship keeps them.
+fn in_every_mode() -> Result<String, String> {
+    let [games, kotors] = [at_the_controls(false)?, at_the_controls(true)?];
+    let (shots, rose, on_foot) = games;
+    check(
+        shots > 0 && rose > 1.0 && on_foot > 0,
+        format!("in the fights of kjk: {games:?}"),
+    )?;
+    check(
+        kotors == (shots, rose, 0),
+        format!(
+            "{shots} shots in 1 s and {rose:.1} m up in 2 s in the fights of kjk, and {kotors:?} in KOTOR's"
+        ),
+    )
+}
+
 /// The probe group `vehicle guns`.
 pub fn probes() -> Checks {
     vec![
         ("a gun fires as fast with long ticks", rate()),
+        ("a pilot fires and rises in KOTOR's fights", in_every_mode()),
         ("shots hit a station that comes at 3,000 m/s", head_on()),
         ("shots hit only what is in their way", crossing()),
         ("hits break guns and then the ship", wears_down()),

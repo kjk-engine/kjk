@@ -67,16 +67,22 @@ fn level(walks: bool, person: Option<([f32; 3], u8)>) -> Result<Level, String> {
     .with_module(module)
     .with_scripts(library)
     .with_vehicles(Arc::new(vehicles()?));
-    if !walks {
-        return Ok(level);
-    }
+    Ok(match walks {
+        true => as_in_kotor(level, ModeCaps::NONE),
+        false => level,
+    })
+}
+
+/// `level` with the setting `KOTOR` for how characters walk. A mode replaces the rules of the
+/// game that `caps` names.
+pub(crate) fn as_in_kotor(level: Level, caps: ModeCaps) -> Level {
     let mode = SimModeSpec {
         mod_index: 0,
-        caps: ModeCaps::NONE,
+        caps,
         ground_nav: true,
         switchable: false,
     };
-    Ok(level.with_mods(Some(Arc::new(Walks([mode])))))
+    level.with_mods(Some(Arc::new(Walks([mode]))))
 }
 
 /// The player on a bike, and somebody on foot.

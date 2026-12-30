@@ -256,11 +256,14 @@ pub(super) fn vehicle_controls(
         Res<CellPhysics>,
         Option<Res<ModComponentTables>>,
     ),
-    (mut inputs, mut seat_inputs, mut last, late, insides): (
+    (mut inputs, mut seat_inputs, mut last, (late, pressed), insides): (
         ResMut<Inputs>,
         ResMut<sim_world::SeatInputs>,
         ResMut<LastPressed>,
-        Res<super::craft_seats::Late>,
+        (
+            Res<super::craft_seats::Late>,
+            Res<super::craft_seats::Pressed>,
+        ),
         Res<super::craft_seats::Insides>,
     ),
     mut crafts: Query<Manned>,
@@ -307,6 +310,10 @@ pub(super) fn vehicle_controls(
             true => craft_minds::with_pistol(at_rest(command), command),
             false => at_rest(command),
         });
+        // The pistol above obeys the mode of the fights on foot. The vehicle does not.
+        if let Some(pressed) = pressed.0.get(&seat) {
+            command = Some(*pressed);
+        }
         if let Some(command) = &mut command {
             command.extra &= !(fighting.0.last_command.extra & ONCE);
         }

@@ -11,7 +11,7 @@
 //! it before the cells step (`universe_aboard`). It uses the second half of this
 //! file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::{Entity, Resource, With, World};
@@ -36,7 +36,7 @@ use super::{
 use crate::action::{Action, CraftOrder};
 use crate::combat::Relation;
 use crate::combat::Sheath;
-use crate::input::{Seat, buttons};
+use crate::input::{Command, Seat, buttons};
 use crate::module::Side;
 use crate::motion::{self, Anim};
 use crate::notice::{Notice, Notices};
@@ -106,6 +106,14 @@ impl Insides {
 /// the ship.
 #[derive(Resource, Debug, Clone, Default)]
 pub(crate) struct Late(pub BTreeSet<Seat>);
+
+/// What the players in seats of vehicles pressed in this tick, for the vehicle. It has an entry
+/// only when the mode of the fights on foot took a key out of the command
+/// (`movement::restrict_seats`). The mode speaks of a character on foot. A vehicle has its guns
+/// and its way up and down in every mode. No snapshot has it, because it is written and read in
+/// the same tick.
+#[derive(Resource, Debug, Clone, Default)]
+pub(crate) struct Pressed(pub BTreeMap<Seat, Command>);
 
 /// A character that sits in a seat or wants to.
 #[derive(Clone, Copy)]

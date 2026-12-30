@@ -148,13 +148,30 @@ pub(super) fn restrict_seats(
         Res<scene::Held>,
         Res<remote::Remotes>,
     ),
-    (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
+    (mut inputs, mut seat_inputs, mut pressed): (
+        ResMut<Inputs>,
+        ResMut<sim_world::SeatInputs>,
+        ResMut<super::craft_seats::Pressed>,
+    ),
     avatars: Query<&Avatar>,
+    seated: Query<(&Id, Option<&Avatar>, &Attached)>,
 ) {
+    if !pressed.0.is_empty() {
+        pressed.0.clear();
+    }
+    let lent = super::lent(&scripts.state.party);
+    let is_seated = |seat: Seat| {
+        (seated.iter())
+            .filter(|(_, _, on)| on.slot.seat().is_some())
+            .any(|(id, avatar, _)| {
+                keyed_by(avatar.map(|avatar| avatar.0), id.0, lent) == Some(seat)
+            })
+    };
     // Strip buttons, holds, Force choice, roll and vertical axis replaced by
     // any active sim mode or ground-nav locomotion once at the top of the
     // step. A seat flying a remote droid steers the droid instead, so its
-    // commands pass untouched.
+    // commands pass untouched. A vehicle reads what its player pressed
+    // (`craft_stages::vehicle_controls`).
     let strip_seats: Vec<Seat> = inputs
         .0
         .iter()
@@ -168,6 +185,9 @@ pub(super) fn restrict_seats(
             if command != before {
                 inputs.0.insert(seat, command);
                 seat_inputs.insert(seat, command);
+                if is_seated(seat) {
+                    pressed.0.insert(seat, before);
+                }
             }
         }
     }
@@ -179,15 +199,25 @@ pub(super) fn restrict_seats(
         let Some(command) = inputs.0.get(avatar.0).copied() else {
             continue;
         };
-        let mut restricted = Command {
-            buttons: command.buttons & !RESTRICTED_BUTTONS,
-            up: 0,
-            ..command
-        };
-        restricted.drop_attacks();
+        let restricted = restrict(&command);
         inputs.0.insert(avatar.0, restricted);
         seat_inputs.insert(avatar.0, restricted);
+        if let Some(command) = pressed.0.get_mut(&avatar.0) {
+            *command = restrict(command);
+        }
     }
+}
+
+/// What is left of a command while a script has the controls, or while the
+/// screen is black.
+fn restrict(command: &Command) -> Command {
+    let mut restricted = Command {
+        buttons: command.buttons & !RESTRICTED_BUTTONS,
+        up: 0,
+        ..*command
+    };
+    restricted.drop_attacks();
+    restricted
 }
 
 /// The buttons whose press uses something other than a readied grenade: the
