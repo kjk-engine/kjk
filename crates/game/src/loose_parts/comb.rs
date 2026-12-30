@@ -85,8 +85,10 @@ type Skinned<'w, 's> = Query<
     ),
 >;
 
-/// The numbers of the joints and their weights at each vertex of `mesh`.
-fn weights(mesh: &Mesh) -> Option<(Vec<[u16; 4]>, Vec<[f32; 4]>)> {
+/// The numbers of the joints at each vertex, and their weights.
+type Shares = (Vec<[u16; 4]>, Vec<[f32; 4]>);
+
+fn weights(mesh: &Mesh) -> Option<Shares> {
     let joints = match mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)? {
         VertexAttributeValues::Uint16x4(joints) => joints.clone(),
         _ => return None,
