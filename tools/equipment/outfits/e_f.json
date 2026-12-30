@@ -34,7 +34,7 @@
     "latch": {"like": "steel", "metal": "iron", "tone": 0.28},
     "clip_own": {"like": "plate", "colour": [0.33, 0.15, 0.28]},
     "shaft": {"like": "leather", "colour": [0.15, 0.165, 0.165], "rough": 0.62, "folds": 0.3}},
-   "shine_painted_over": true, "flush": {"k1_04": {"back": ["back_clip"]}, "k1_07": {"back": ["back_clip"]}},
+   "shine_painted_over": true, "flush": {"k1_04": {"back": ["back_clip"]}, "k1_07": {"back": ["back_clip"]}}, "take_original": {"k1_04": ["back_clip"]},
    "others": {"suit": {"weave": "fine", "least_light": 0.8, "darkest": 0.0005}, "upper_suit": {"weave": "fine", "least_light": 0.8, "darkest": 0.0005}, "hip_suit": {"weave": "fine", "least_light": 0.8, "darkest": 0.0005}},
    "unpainted": ["glove", "yoke", "hip_suit"], "unpainted_in": {"k1_02": ["belt", "apron/yellow", "apron_panel/yellow"], "k1_03": ["side_band"], "k1_04": ["back_low/teal"], "k1_06": ["back_clip"], "k1_07": ["clip_own"], "tsl_10": ["back_clip", "shaft"]}, "colour_of": {"suit/hip_suit": "suit/suit", "apron/yellow": "belt/yellow", "apron_panel/yellow": "belt/yellow", "apron_panel/keeper": "belt/keeper"},
    "by_hand": {"k1_02": {"suit/yoke": [0.502, 0.386, 0.124], "boot_flap/flap": [0.63, 0.47, 0.13]}, "k1_03": {"suit/yoke": [0.184, 0.228, 0.195], "side_band/teal": [0.565, 0.62, 0.615]}, "k1_04": {"suit/yoke": [0.472, 0.348, 0.438], "back_low/teal": [0.3, 0.17, 0.3]},
