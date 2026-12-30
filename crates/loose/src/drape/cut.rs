@@ -329,6 +329,8 @@ pub struct Cut {
     /// For each prime point that the bones carry in part, the seam points next
     /// to it as places in `seams`, and how much each of them counts.
     pub(super) seam: Vec<([u16; 3], [f32; 3])>,
+    /// The same for each sample, with the seam points of its own mesh.
+    pub(super) sample_seam: Vec<([u16; 3], [f32; 3])>,
     /// For each fine mesh, the points that the cloth moves.
     pub(super) drawn: Vec<Vec<Drawn>>,
     /// The coats that lie over a skirt.
@@ -338,6 +340,10 @@ pub struct Cut {
 /// How close two points of a fine mesh lie, in metres, so that one of them
 /// follows the other.
 const TWIN: f32 = 0.0026;
+
+/// Two points closer than this at rest, with the same place on the guide, are copies of one point
+/// of the cloth, in metres. The game draws them at the same place.
+const COPY: f32 = 0.0001;
 
 /// The inner side of thick cloth lies farther away. It follows the outer side when the two
 /// points are not farther from each other than this many times half of the thickness.
@@ -630,6 +636,10 @@ impl Cut {
         let count = self.of.len();
         let cell = |p: Vec3, size: f32| (p / size).floor().as_ivec3().to_array();
         let mut seams = Vec::new();
+        // A coat can have several meshes, and a point at the border of two meshes comes once in
+        // each of them. `copies` has the drawn points of all meshes, each with its mesh, its
+        // number and its prime point.
+        let mut copies: HashMap<[i32; 3], Vec<(usize, usize, u32)>> = HashMap::new();
         for (number, fine) in dress.fine.iter().enumerate() {
             let n = fine.mesh.points.len();
             let sizes = [
@@ -698,6 +708,22 @@ impl Cut {
                     boxes.entry(at).or_default().push(new);
                     new
                 });
+                // The copies of one point follow the same prime point, so the cloth does not tear
+                // between two meshes. The other prime points stay, because the samples come
+                // from them.
+                let at = cell(p, TWIN);
+                let prime = cube(at)
+                    .filter_map(|key| copies.get(&key))
+                    .flatten()
+                    .find(|&&(mesh, j, _)| {
+                        let other = &dress.fine[mesh];
+                        other.mesh.points[j].distance_squared(p) < COPY * COPY
+                            && other.links[j] == fine.links[i]
+                            && other.carry[j] == fine.carry[i]
+                            && (other.share[j] - fine.share[i]).abs() < 0.001
+                    })
+                    .map_or(prime, |&(_, _, prime)| prime);
+                copies.entry(at).or_default().push((number, i, prime));
                 drawn.push(Drawn {
                     point: i as u32,
                     prime,
@@ -762,7 +788,7 @@ impl Cut {
     fn find_faces(&mut self, dress: &Dress) {
         let mut known = HashSet::new();
         self.wide = vec![0.0; self.prime.len()];
-        for (fine, drawn) in dress.fine.iter().zip(&self.drawn) {
+        for (number, (fine, drawn)) in dress.fine.iter().zip(&self.drawn).enumerate() {
             let mut of = vec![NONE_AT_ALL; fine.mesh.points.len()];
             for own in drawn {
                 of[own.point as usize] = own.prime as usize;
@@ -782,8 +808,11 @@ impl Cut {
                 let [p, q, r] = t.map(|i| fine.mesh.points[i as usize]);
                 let turned = (q - p).cross(r - p).dot(own_side.iter().sum()) < 0.0;
                 let side: [f32; 3] = std::array::from_fn(|k| {
-                    let at = self.prime[own[k]].point as usize;
-                    let same = at == t[k] as usize || fine.mesh.normals[at].dot(own_side[k]) > 0.0;
+                    let prime = &self.prime[own[k]];
+                    let mesh = usize::from(prime.mesh);
+                    let normal = dress.fine[mesh].mesh.normals[prime.point as usize];
+                    let itself = (mesh, prime.point) == (number, t[k]);
+                    let same = itself || normal.dot(own_side[k]) > 0.0;
                     if same != turned { 1.0 } else { -1.0 }
                 });
                 self.faces.push((own.map(|k| k as u32), side));
@@ -892,7 +921,8 @@ impl Cut {
     }
 
     /// Finds the seam points next to each prime point between a seam and the
-    /// free cloth.
+    /// free cloth. The drawn cloth goes along with the seam points of all its meshes. A sample
+    /// goes along with those of its own mesh.
     fn join(&mut self, dress: &Dress) {
         let share = |k: &Prime| dress.fine[usize::from(k.mesh)].share[k.point as usize];
         let place = |k: &Prime| dress.fine[usize::from(k.mesh)].mesh.points[k.point as usize];
@@ -903,37 +933,48 @@ impl Cut {
             .filter(|&k| share(&self.prime[k as usize]) <= 0.0)
             .collect();
         self.seam = vec![([NONE; 3], [0.0; 3]); self.prime.len()];
+        self.sample_seam = vec![([NONE; 3], [0.0; 3]); self.samples.len()];
         let mut slot: HashMap<u32, u16> = HashMap::new();
-        let mut sampled = vec![false; self.prime.len()];
-        self.samples
-            .iter()
-            .for_each(|s| sampled[s.prime as usize] = true);
-        for wanted in [true, false] {
-            for (k, prime) in self.prime.iter().enumerate() {
+        let samples: Vec<usize> = self.samples.iter().map(|s| s.prime as usize).collect();
+        let primes: Vec<usize> = (0..self.prime.len()).collect();
+        for (wanted, own) in [(true, samples), (false, primes)] {
+            for (at, k) in own.into_iter().enumerate() {
+                let prime = &self.prime[k];
                 let own = share(prime);
-                if sampled[k] != wanted || own <= 0.0 || own >= 1.0 {
+                if own <= 0.0 || own >= 1.0 {
                     continue;
                 }
                 let mut near: Vec<(f32, u32)> = (all.iter())
                     .map(|&s| (&self.prime[s as usize], s))
-                    .filter(|(seam, _)| seam.mesh == prime.mesh && guide(seam) == guide(prime))
+                    .filter(|(seam, _)| !wanted || seam.mesh == prime.mesh)
+                    .filter(|(seam, _)| guide(seam) == guide(prime))
                     .map(|(seam, s)| (place(seam).distance(place(prime)), s))
                     .collect();
                 near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                // A seam point at the border of two meshes comes once in each of them.
+                near.dedup_by(|b, a| {
+                    let [a, b] = [a.1, b.1].map(|s| place(&self.prime[s as usize]));
+                    a.distance_squared(b) < COPY * COPY
+                });
                 // The weights go to 0 at the distance of the next one, so they
                 // change smoothly along the seam.
                 let end = near.get(3).map_or(f32::MAX, |x| x.0) + 1e-4;
                 let (mut links, mut weights) = ([NONE; 3], [0.0; 3]);
-                for (at, &(far, s)) in near.iter().take(3).enumerate() {
+                for (n, &(far, s)) in near.iter().take(3).enumerate() {
                     let next = self.seams.len() as u16;
-                    links[at] = *slot.entry(s).or_insert_with(|| {
+                    links[n] = *slot.entry(s).or_insert_with(|| {
                         self.seams.push(s);
                         next
                     });
-                    weights[at] = 1.0 - far / end;
+                    weights[n] = 1.0 - far / end;
                 }
                 let sum: f32 = weights.iter().sum::<f32>().max(1e-9);
-                self.seam[k] = (links, weights.map(|w| w / sum));
+                let seam = if wanted {
+                    &mut self.sample_seam[at]
+                } else {
+                    &mut self.seam[k]
+                };
+                *seam = (links, weights.map(|w| w / sum));
             }
             if wanted {
                 self.sample_seams = self.seams.len();

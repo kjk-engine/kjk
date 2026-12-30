@@ -1463,7 +1463,7 @@ fn place_prime(
     if own.bone != u32::MAX {
         let load = pattern.prime_load.matrix(own.bone as usize, bones);
         place = if own.share > 0.0 {
-            place + held_on(pattern, prime, own, seams)
+            place + held_on(own, &pattern.cut.seam[prime], seams)
         } else {
             load.transform_point3a(pattern.prime[prime].place)
         };
