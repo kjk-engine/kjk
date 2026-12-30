@@ -32,6 +32,8 @@ body in it, such as `motion/mod16`, with its parts beside it in `motion/mod16_tm
 The command then makes the files again that all garments and masks share (`new_body.py`). It stops before it changes anything when the
 sliders belong to another body, or when the character mod has files that `mod_remade` does not know. `--add` takes these files as well.
 With `--show`, the command only tells which files are new.
+
+The poses of the test clips are made again by themselves when `posedump.exe` is a new one (`fresh_poses`). It lies in the three folders of `POSERS`.
 """
 from __future__ import annotations
 
@@ -84,6 +86,8 @@ NEW_BODY = ("mhr_v122/lod1.npz", "mhr_body_killtest/v2/*.npz", "mhr_body_killtes
             "hero/build/p_bastilah/packed/*", "hero/build/p_carthh/packed/*")
 # These files hold numbers that were worked out from one body, so they go when that body changes. The files `wrap_*.npz` beside them have a number of the body in their names, so they can stay.
 CACHES = {"female": ("fitting/cache/**/motion_female.npz", "build/glove_f_*.npz"), "male": ("fitting/cache/**/motion_male.npz", "build/glove_m_*.npz")}
+# The programs that make the stored poses: for the test, for the shape of a garment and for the fitter. `engine.json` names the poses of the test.
+POSERS = EQ / "pose_play/bin/posedump.exe", EQ / "pose_play/engine.json", EQ / "pose_kit/bin/posedump.exe", WORK / "agent_kit/bin/posedump.exe"
 
 
 def weapons() -> dict[str, tuple[str, str]]:
@@ -307,6 +311,8 @@ class Watch:
 
     def __init__(self) -> None:
         self.start, self.read, self.wrote, self.before = time.time(), set(), set(), set()
+        # The poses are loaded once for all steps. When another run renews them meanwhile, their numbers from before make the steps due again.
+        self.poses = {place(str(p)): number(str(p)) for q in CACHES.values() for p in EQ.glob(q[0])}
         sys.addaudithook(self.note)
 
     def pictures(self) -> None:
@@ -359,11 +365,13 @@ class Watch:
 
     def write(self, stamp: Path, read: set, made: set, given: dict) -> None:
         roots = tuple(os.path.normcase(str(p)) + os.sep for p in {REPO.resolve(), WORK.resolve(), EQ.resolve()})
+        # The poses count, and not the program that made them (`fresh_poses`).
+        read = {p for p in read | self.before if not p.lower().endswith((".program", "posedump.exe"))}
         # The outfit files are counted by their contents below, and this program changes no result.
         skip = tuple(os.path.normcase(str(p)) + os.sep for p in (EQ / "venv", EQ / "tmp", STAMPS, EQ / "lib", HERE / "outfits")) + (os.path.normcase(str(HERE / "rebuild.py")), os.path.normcase(str(MOD / TABLE)))
         files, weapon = {}, stamp.parent.name in weapons()
         shared = {os.path.normcase(p.resolve()): n for n, p in SHARED.items()} if weapon else {}
-        for p in read | self.before:
+        for p in read:
             p = os.path.abspath(p)
             if p.endswith(".pyc"):
                 p = os.path.join(os.path.dirname(os.path.dirname(p)), os.path.basename(p).split(".")[0] + ".py")
@@ -375,7 +383,7 @@ class Watch:
                 continue
             if low.startswith(roots) and not low.startswith(skip) and low not in made and ".new" not in os.path.basename(p) and os.path.isfile(p):
                 # A program that somebody changed after it was loaded did not run in its new form.
-                files[place(p)] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else number(p)
+                files[place(p)] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else self.poses.get(place(p)) or number(p)
         if (HERE / "outfits" / f"{stamp.parent.name}.json").is_file():
             name = stamp.parent.name
             for p in [f"written:{name}", *([f"found:{name[:-1]}m"] if name[-1] == "f" else [])] if stamp.stem == "looks" else [f"{'painted' if stamp.stem == 'paint' else 'outfit' if stamp.stem in PAINT else 'form'}:{name}", *([f"arms:{name}"] if stamp.stem in POSED else []), *([f"cut:{name}"] if stamp.stem in SEWN else [])]:
@@ -573,6 +581,24 @@ def fresh_body(show: bool) -> None:
         path.write_text(json.dumps(now, indent=1), encoding="utf-8")
 
 
+def fresh_poses(names: list, show: bool) -> None:
+    """Makes the stored poses again when a program that makes them is a new one. This comes before all steps, because their stamps hold the poses and
+    not the program. A garment only becomes due when its poses are different afterwards."""
+    now, path = [number(str(p)) for p in POSERS], STAMPS / "poses.json"
+    was = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    old = [side for side in "fm" if was.get(side) != now and any(n.endswith(f"_{side}") for n in names if n in garments())]
+    if not old:
+        return
+    print(f"The program for the poses of the {' and the '.join({'f': 'woman', 'm': 'man'}[side] for side in old)} is a new one, or it was not known yet", flush=True)
+    if show:
+        return
+    queue = [] if "GPUQ_HELD" in os.environ else [str(QUEUE), "--gb", "0", "--ram", "3", "--"]
+    runs = [subprocess.Popen([*queue, sys.executable, str(HERE / "new_body.py"), "poses", side], env=os.environ | {"PYTHONUTF8": "1"}) for side in old]
+    if any([r.wait() for r in runs]):
+        raise SystemExit("The poses were not made. The next run makes them again")
+    path.write_text(json.dumps(was | {side: now for side in old}, indent=1), encoding="utf-8")
+
+
 _print, _watch = threading.Lock(), None
 
 
@@ -758,6 +784,7 @@ def main() -> int:
     if a.body:
         take_body(a.body, a.mod, a.add, a.show)
     fresh_body(a.show)
+    fresh_poses(names, a.show)
     with ThreadPoolExecutor(a.jobs) as pool:
         wrong = [n for n, bad in zip(names, pool.map(lambda n: queued(n, a.show, a.all), names)) if bad]
         # A woman's garment takes colours from the man's one. When both ran at the same time, she may have read his old ones.

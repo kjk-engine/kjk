@@ -697,7 +697,7 @@ class Side:
             for name in names:
                 found |= {p for p in self.listed(stamps / name) if self.rel(p) and not self.owner(self.rel(p))}
         # These files are read by kjk.exe and posedump.exe, or only their time is looked at. So no stamp lists them.
-        for q in (f"{W}/mannequin_build_tmp/**/*", f"{W}/h4_body/mod2/override/p_bastilaba.md?", f"{W}/h4_body/mod2/override/p_carthba.md?", f"{E}/bin/*", f"{E}/list.json", f"{E}/pose_kit/**/*", f"{E}/pose_play/engine.json", f"{E}/fitting/cache/play_*/*", f"{E}/pose/*", f"{E}/originals/tsl/s_male02/model.glb",
+        for q in (f"{W}/mannequin_build_tmp/**/*", f"{W}/h4_body/mod2/override/p_bastilaba.md?", f"{W}/h4_body/mod2/override/p_carthba.md?", f"{E}/bin/*", f"{E}/list.json", f"{E}/pose_kit/**/*", f"{E}/pose_play/engine.json", f"{E}/fitting/cache/play_*/*", f"{E}/fitting/cache/**/*.program", f"{E}/pose/*", f"{E}/originals/tsl/s_male02/model.glb",
                   f"{E}/originals/tsl/s_female03/model.glb"):
             found |= set(r.REPO.glob(q))
         skip = self.rel(r.MOD / "mpfb_gear/equipment.json")
