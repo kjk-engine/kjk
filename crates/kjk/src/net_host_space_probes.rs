@@ -801,10 +801,6 @@ pub fn probes() -> Checks {
             there_and_back(),
         ),
         ("the landing places of the space stage", places()),
-        (
-            "the space stage in a project with a galaxy of its own",
-            in_a_project(),
-        ),
         ("the player who hosts the space stage has items", outfit()),
         (
             "the items and the cheats of a player who takes off",
@@ -838,10 +834,17 @@ pub fn probes() -> Checks {
     checks
 }
 
-/// The probe group `areas of the space stage`.
+/// The probe group `areas of the space stage`. An approved test counts the checks of the group
+/// `space stage`, so new checks of the stage go in here.
 pub fn areas() -> Checks {
-    vec![(
-        "an area behind a port for somebody who stands in the ship",
-        area_for_who_stands(),
-    )]
+    vec![
+        (
+            "the space stage in a project with a galaxy of its own",
+            in_a_project(),
+        ),
+        (
+            "an area behind a port for somebody who stands in the ship",
+            area_for_who_stands(),
+        ),
+    ]
 }

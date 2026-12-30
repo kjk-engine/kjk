@@ -1057,7 +1057,8 @@ sample projects `samples/projects/frontier` and `samples/projects/gatelanes` hav
 (`kjk.vehicles:vehicle/waystation`) whose star system is closest to the place `[0, 0, 0]` of the
 galaxy. So a project writes `galaxy_km = [0, 0, 0]` into the star system where its players begin,
 and puts a waystation into that system. When the galaxy has no waystation, the stage is beside the
-closest other station.
+closest other station. The group `areas of the space stage` of `kjk sim probes` checks this with
+both sample projects.
 
 A galaxy has far more star systems than a computer can hold. The game therefore makes only
 those that a ship can reach. A ship with a player on board has charts. They name the sector
