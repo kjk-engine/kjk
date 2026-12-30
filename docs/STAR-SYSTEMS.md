@@ -1157,13 +1157,12 @@ group `space stage` compares the places of the bodies with a sky that is painted
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as
   soon as the charge begins (a berth). The clients of the players on board have the time of
-  the charge to load it. The ship then waits for them for at most 30 seconds
-  (`cells.journey_wait_ms` in `data/rules/space.toml`). The same wait is at the end of a
-  journey. When it is over in open space and a player's computer still does not have the place,
+  the charge to load it. The ship then waits for them. The rule `space.cells.journey_wait_ms` of
+  `data/rules/space.toml` says how long at most. The same wait is at the end of a journey. When it is over in open space and a player's computer still does not have the place,
   the ship goes on without this player. Until the computer is ready, the ship does what it does
   for a player who lost the connection (`on_disconnect` in the record of the ship). With `ai` its
-  own pilot flies it. Ships that only fly close to each other wait for at most 4 seconds,
-  because they would otherwise not see each other in the meantime (`cells.client_wait_ms`).
+  own pilot flies it. Ships that only fly close to each other wait for a shorter time
+  (`space.cells.client_wait_ms`), because they do not see each other in the meantime.
 - `crates/sim/src/universe_landing.rs` moves ships between space and an area. A ship that
   lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
   the host which areas are needed), the clients have it, and a landing place is free. Then
@@ -1194,7 +1193,7 @@ players in the area, and message 35 tells them ([`NET.md`](NET.md), "Crafts at p
 the crafts with a player for the cell that they are in, each with the way through its port
 (`CraftAtPort::hatch`). `crates/game/src/hatches.rs` makes a doorway of it. A player who
 takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
-of the craft, for at most `cells.area_wait_ms`. The checks are the group `ports into areas` of `kjk
+of the craft, for at most `space.cells.area_wait_ms`. The checks are the group `ports into areas` of `kjk
 sim probes`.
 
 `crates/sim/src/universe_story_ships.rs` has the ships of the story. A docked one rests in a cell of
