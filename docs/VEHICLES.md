@@ -311,40 +311,42 @@ seats, hull boxes, hardpoints and the boxes of its room can be moved with the mo
 All distances are in metres from the middle of the vehicle. The first number is
 forward, the second is to the left and the third is up.
 
+Every vehicle needs `name` and `mass_kg`. All other fields can be missing.
+
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
 | `model` | The model from the game's files. A vehicle without a model is drawn from the shapes in `outside`, or as the boxes of its hull when it has none. |
 | `outside` | The shapes of a vehicle without a model ("The outside of a ship without a model" below). |
 | `model_at`, `model_turn_deg` | Where the model is, seen from the middle of the vehicle, and how it is turned. Use them when the model's own origin or front is somewhere else. |
-| `mass_kg` | The mass without any parts. Heavy parts make the vehicle speed up more slowly. |
-| `max_mass_kg` | The most that the vehicle and its parts can weigh together. Heavier parts are refused. Without this field there is no limit. |
-| `hull` | A list of boxes. `at` is the middle of a box, `half` is half its length, width and height, and `turn_deg` turns it. Shots and other vehicles meet these boxes. |
-| `collision` | The baked shape of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
+| `mass_kg` | The mass without any parts, in kilograms. It is more than 0. Heavy parts make the vehicle speed up more slowly. |
+| `max_mass_kg` | The most that the vehicle and its parts can weigh together, in kilograms. Heavier parts are refused. Without this field there is no limit. |
+| `hull` | A list of boxes. `at` is the middle of a box and `half` is half its length, width and height. A box needs both. `turn_deg` turns it: yaw, pitch and roll in degrees. Shots and other vehicles meet these boxes. |
+| `collision` | A list with the baked shapes of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
 | `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. The area around it says which medium there is ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md#landing-and-taking-off)). |
-| `hull_points` | How much damage the hull takes. |
+| `hull_points` | How much damage the hull takes. It is 0 when the record does not say, and then nothing can damage the hull. |
 | `armour` | How strong the hull is: `light`, `medium`, `heavy` or `capital`. Each kind of damage says how much it does to each of them. The default is `medium`. |
-| `shield_sides` | `front_rear` gives the vehicle a shield at the front and one at the rear. `quadrants` gives it four, with one at the left and one at the right as well. |
-| `disabled_by` | What puts the vehicle out of action. With `hull` it is a hull without points. With `parts` it is the loss of every part in a hardpoint that has `required = true`. |
-| `sensors_m` | How far the sensors reach, in metres. A vehicle with 0 has none, and it cannot lock a missile on anything. |
-| `signature` | How easy it is to find the vehicle. The sensors of others find it from `sensors_m` times this number on. |
+| `shield_sides` | With `front_rear` the vehicle has a shield at the front and one at the rear. With `quadrants` it has four, with one at the left and one at the right as well. The default is `front_rear`. |
+| `disabled_by` | What puts the vehicle out of action. With `hull` it is a hull without points. With `parts` it is the loss of every part in a hardpoint that has `required = true`. Each of these hardpoints then needs the field `half`. The default is `hull`. |
+| `sensors_m` | How far the sensors reach, in metres. A vehicle with 0 has none, and it cannot lock a missile on anything. The default is 0. |
+| `signature` | How easy it is to find the vehicle. The sensors of others find it from `sensors_m` times this number on. The default is 1. |
 | `seats` | The seats, each under its own name. |
 | `wheels` | The wheels, each under its own name. Only vehicles with the handling model `wheeled` have them. |
 | `path` | The ID of the path that the vehicle follows. Only vehicles with the handling model `rail` have one. |
 | `hardpoints` | The places for parts, each under its own name. |
 | `loadout` | The part that a new vehicle has in each hardpoint. |
-| `autopilot`, `on_disconnect`, `disconnect_by` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
+| `autopilot`, `on_disconnect`, `despawn_after_s`, `disconnect_by` | The AI pilot of the vehicle, and what happens when the pilot loses the connection. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `inside` | The inside of a ship. It has rooms with windows and furniture, or it is an area of the game. See "The room inside of a ship" and "An area as the inside of a ship". |
-| `repairs_docked` | Whether the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. |
-| `workshop_m` | How far a workshop on the ground reaches, in metres. It repairs the vehicles and the ships that stand there, and players can buy and sell parts. The hull of a vehicle has to be so close to the middle of the workshop. Any vehicle can have such a workshop, so it can also be a truck. Without this field there is none. |
+| `repairs_docked` | With `true` the vehicle has a workshop. A workshop repairs the ships that are docked there. Players can also buy and sell parts there. The default is `false`. |
+| `workshop_m` | How far a workshop on the ground reaches, in metres. The number is more than 0 and at most 200. The workshop repairs the vehicles and the ships that stand there, and players can buy and sell parts. The hull of a vehicle has to be so close to the middle of the workshop. Any vehicle can have such a workshop, so it can also be a truck. Without this field there is none. |
 | `adrift` | The object in which somebody drifts who leaves the vehicle in space without an escape pod. Without this field it is `kjk.vehicles:object/person_adrift`. See "People who drift in space". |
 | `engine_sound` | The sound of the engine. It is the name of a sound file of the game, or `ion`, `repulsor` or `motor`. See "The sounds of vehicles". |
 | `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
 | `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
-| `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
-| `spared` | Whether AI pilots and AI gunners leave the vehicle alone. |
-| `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
+| `breaks_up_empty` | With `true` the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. The default is `false`. |
+| `spared` | With `true` AI pilots and AI gunners leave the vehicle alone. The default is `false`. |
+| `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. The name of a script has 1 to 16 letters, digits and underscores, without the ending `.ncs`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
 
 ### The outside of a ship without a model
 
@@ -359,17 +361,19 @@ outside = [
 ]
 ```
 
+Every shape needs `at` and `half`.
+
 | Field | Meaning |
 |---|---|
 | `at` | The middle of the shape in metres from the middle of the vehicle. X is the front, Y is the left side and Z is up. |
 | `half` | Half of its length, its width and its height in metres. |
 | `kind` | `box`, `cylinder` or `ring`. It is `box` when it is missing. |
 | `along` | The direction of a cylinder or a ring from one end to the other: `x`, `y` or `z`. It is `x` when it is missing. |
-| `front` | How wide and how high the front is, as a share of the rear. `[1.0, 0.0]` makes a wedge from a box. |
+| `front` | How wide and how high the front is, as a share of the rear. Each number is from 0 to 4. `[1.0, 0.0]` makes a wedge from a box. It is `[1.0, 1.0]` when it is missing. |
 | `turn_deg` | How the shape is turned: yaw, pitch and roll in degrees. |
-| `color` | Red, green and blue, each from 0 to 1. |
-| `glows` | With `true` the shape glows in its colour, such as a row of windows or an engine. |
-| `both_sides` | With `true` the ship has the same shape on its other side too. |
+| `color` | Red, green and blue, each from 0 to 1. It is `[0.45, 0.48, 0.53]` when it is missing, which is a grey. |
+| `glows` | With `true` the shape glows in its colour, such as a row of windows or an engine. It is `false` when it is missing. |
+| `both_sides` | With `true` the ship has the same shape on its other side too. It is `false` when it is missing. |
 
 A shape that does not glow has plates of slightly different brightness. All shapes of one colour are drawn
 together, so a ship with few colours takes less time. A vehicle can have 512 shapes. Do not let the
@@ -460,23 +464,27 @@ furniture = [
 ]
 ```
 
+An inside needs at least one of `rooms`, `walls` and `area`. A room and every box need `from` and
+`to`. Stairs need `up_deg` as well. A piece of furniture needs `kind` and `at`.
+
 | Field | Meaning |
 |---|---|
 | `rooms` | The rooms, each with a name. The game puts a floor, a ceiling and four walls around each room. |
 | `rooms.<name>.from`, `to` | The corner of the room with the smallest numbers, and the corner with the largest numbers. |
-| `rooms.<name>.wall_m` | How thick the walls, the floor and the ceiling are. It is 0.15 m without this field. |
-| `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. |
+| `rooms.<name>.wall_m` | How thick the walls, the floor and the ceiling are, from 0.05 to 2 m. It is 0.15 m without this field. |
+| `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. The walls are light grey without this field. The floor and the ceiling have the colour of the walls when they have none of their own. |
 | `doorways` | Boxes that are cut out of the walls, the floors and the ceilings. Each doorway gets a frame. The walls of the two rooms have to touch each other there. Otherwise there is a gap in the floor between them, and nobody finds a way through the doorway. |
-| `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. |
+| `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. `color` is the colour of the steps, which are grey without it. |
 | `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
 | `walls` | More boxes, such as a wall inside of a room. A box can have a `color`. A record without `rooms` can also make its whole room from such boxes. |
-| `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270. `size` and `color` change the piece. |
+| `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270, and it is 0 when it is missing. `size` and `color` change the piece. |
 | `gravity` | How strong the gravity inside is, from 0.1 to 3. 1 is the gravity of the KOTOR games, and the field has this value when it is missing. |
 | `wheel_m` | The room is a wheel that turns about the X axis of the ship. `gravity` is the strength at this distance from the axis, in metres. It can be from 1 to 500. |
 | `feels_flight` | With `true` the people inside feel how the ship flies. The field is `false` when it is missing. |
 
-The rooms, the stairs and the furniture can have 2,048 boxes together. A ship can have 128 rooms, and
-512 doorways and windows together. Let the floor go on for about 1.3 m behind a dock port and behind
+The walls, the windows, the stairs and the solid boxes of the furniture can be 2,048 boxes together.
+The furniture can have 8,192 shapes. A ship can have 128 rooms, and 512 doorways and windows
+together. No box can be more than 500 m away from the middle of the ship. Let the floor go on for about 1.3 m behind a dock port and behind
 the door to a ramp, and put a wall there. A character then has room to walk through the doorway while
 the ship is docked, and it cannot fall out of the ship at other times.
 
@@ -515,13 +523,15 @@ A piece of furniture is a record of the kind `furniture`. X is where the piece l
 side and Z is up. The middle of its foot is at `[0, 0, 0]`. A piece for a wall has the wall behind it
 at x = 0.
 
+Every piece needs `size`, `color` and `shapes`. Every shape needs `from` and `to`.
+
 | Field | Meaning |
 |---|---|
 | `size` | How long, wide and high the piece is, in metres. |
-| `color` | The main colour of the piece. |
-| `light` | How bright the glowing shapes of the piece light the room. A lamp under a ceiling has 1. |
-| `solids` | The boxes that nobody gets through. Without them the piece stops nobody. |
-| `shapes` | What is drawn. Each shape has a box from `from` to `to`. `kind` is `box`, `cylinder` or `ring`, and `along` is the direction of a cylinder. `pitch_deg` leans the shape to the front. `color` gives it an own colour, and with `glows = true` it glows. |
+| `color` | The main colour of the piece: red, green and blue, each from 0 to 1. |
+| `light` | How bright the glowing shapes of the piece light the room. A lamp under a ceiling has 1. It is 0 when it is missing. |
+| `solids` | The boxes that nobody gets through, each with `from` and `to`. Without them the piece stops nobody. |
+| `shapes` | What is drawn. Each shape has a box from `from` to `to`. `kind` is `box`, `cylinder` or `ring`, and it is `box` when it is missing. `along` is the direction of a cylinder or a ring: `x`, `y` or `z`. It is `z` when it is missing. `pitch_deg` leans the shape to the front by so many degrees. `color` is the colour of the shape, and without it the shape has the colour of the piece. With `glows = true` the shape glows. |
 
 kjk has these pieces, all under `kjk.vehicles:furniture/`: `chair`, `console`, `screen`, `bunk`,
 `holotable`, `table`, `bench`, `locker`, `crate`, `barrel`, `shelf`, `column`, `pipes`, `machine`,
@@ -546,16 +556,17 @@ the way. A seat needs one good exit. The
 template `ship` of `kjk mod new` has a shuttle with a small room to start from.
 
 The room exists while a player is aboard and the ship is in open space, and it stays after
-the ship has landed. All of these rooms together can use half of the cells that a game runs
-at once. The rule `space.insides.most_share` sets this share. A room that nobody is in gives up
-its place when an area or a group of ships in space needs it, and it comes back later. A player
+the ship has landed. All of these rooms together can use only a share of the cells that a game runs
+at once. The rule `space.insides.most_share` sets this share. When an area or a group of ships in
+space needs a cell, the game stores a room that nobody is in. The room comes back later. A player
 whose ship has no room at the moment stays in the seat.
 
-In such a room and in open space, only 48 characters act in every tick of the game. These are
-the characters of the players and those nearest to them. The others act in every fifth tick, and
-then they do as much as in five ticks. The rules are `space.cells.most_lively` and
-`space.cells.slow_every`. The limit counts for each room and each part of space alone, because
-each of them is stepped on a thread of its own. An area on the ground has no such limit.
+In such a room and in open space, only a limited number of characters act in every tick of the game.
+The rule `space.cells.most_lively` sets this number. These are the characters of the players and
+those nearest to them. The others act only once in several ticks, and then they do as much as in all
+of these ticks. The rule `space.cells.slow_every` says how many ticks these are. The limit counts for
+each room and each part of space alone, because each of them is stepped on a thread of its own. An
+area on the ground has no such limit.
 
 #### Gravity inside of a ship
 
@@ -566,8 +577,7 @@ Then three things pull at them:
 - When the ship turns, they are pushed away from the axis about which it turns.
 - When they walk or jump while the ship turns, they are pushed to the side (the Coriolis force).
 
-All three together push with at most 25 m/s². The rule `space.insides.most_push_m_s2` sets this
-number. A character that stands on the floor holds on against a push of up to about 15 m/s² along
+The rule `space.insides.most_push_m_s2` says how hard all three together can push at most. A character that stands on the floor holds on against a push of up to about 15 m/s² along
 the floor. A stronger push moves the character. A character that jumps is moved by every push. A
 push upwards that is stronger than the gravity lifts a character off the floor.
 
@@ -610,12 +620,14 @@ facing_deg = 90.0
 ramp = { at = [67.0, 47.9, 1.95], facing_deg = -90.0 }
 ```
 
+Only `module` is required.
+
 | Field | Meaning |
 |---|---|
-| `module` | The area. |
-| `more` | The other areas of the same ship. The doors of the game lead there. |
-| `at` | Where the middle of the ship is in the area `module`, in metres. |
-| `facing_deg` | Where the front of the ship points in the area. 0 is along the X axis of the area, and 90 is along its Y axis. |
+| `module` | The area, by the name of its module. |
+| `more` | A list with the other areas of the same ship. The doors of the game lead there. |
+| `at` | Where the middle of the ship is in the area `module`, in metres. It is `[0, 0, 0]` when it is missing. |
+| `facing_deg` | Where the front of the ship points in the area. 0 is along the X axis of the area, and 90 is along its Y axis. It is 0 when it is missing. |
 | `doors` | Where people come in, for each hardpoint of the kinds `dock`, `breach` and `ramp`. The name of an entry is the name of the hardpoint. |
 
 A door has these fields. It needs either `tag` or `at`. A hardpoint without an entry leads to the
