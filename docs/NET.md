@@ -863,6 +863,11 @@ are close to the character.
   renderer draws such a thing only where the camera sees it through the opening. The mark
   follows the place of the thing, so a shot loses it when it comes through the doorway. A
   mesh with `OnBothSides` has things of both cells and is drawn without a cut.
+- The hull of a ship ends in the plane of its port, and a part of it can stand out there. `Hulls` is
+  on the entity above all hulls. The renderer can leave them out in the whole opening, so that the
+  hull of a docked ship is no wall in the doorway.
+- The ship that is not drawn is the one that the camera is in. After a step the camera can be in
+  the ship before for a moment. The ships outside of the windows keep their models at a step.
 - Targets: the player can choose somebody behind an open doorway as a target. The line to them
   goes through the opening, and only the walls of the cell in which that part of the line
   is can block it. The people in the seats of a ship are still no targets from its rooms.

@@ -42,8 +42,9 @@ use vehicle_api::{Inside, VehicleCatalog};
 
 use crate::doorway_walls::WallsBehind;
 use crate::exterior_sun::{Rooms, SunShines, SunlitRooms};
+use crate::lifecycle_view::SceneCamera;
 use crate::net_join::Joined;
-use crate::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
+use crate::scene::{ControlledAt, RenderOrigin, game_to_bevy, to_bevy_exact, to_game_world};
 use crate::ship_rooms;
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 use crate::space_view;
@@ -134,13 +135,23 @@ fn classes(level: &Level) -> Vec<InternId> {
 /// The cell in which the ship around `level` is, and the ship. There is none when `level` is
 /// no inside of a ship, or when the client does not have that cell.
 fn own_ship<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a CellPicture, SimId)> {
+    ship_around(own, level, RigidXform::IDENTITY)
+}
+
+/// The same for a cell with the level `level` that is drawn beside the shown one. `way` leads from
+/// its places to those of the shown cell.
+fn ship_around<'a>(
+    own: &'a OwnView,
+    level: &Level,
+    way: RigidXform,
+) -> Option<(&'a CellPicture, SimId)> {
     if own.others.is_empty() {
         return None;
     }
     let classes = classes(level);
     let catalog = level.vehicles();
     let vehicle = catalog.vehicle(*classes.first()?)?;
-    let middle = DVec3::from_array(vehicle.seen_inside().pos.metres());
+    let middle = moved(way, DVec3::from_array(vehicle.seen_inside().pos.metres()))?;
     let is_it = |craft: &CraftState| craft.body.is_some_and(|body| classes.contains(&body.class));
     let near = own.others.iter().flat_map(|picture| {
         let crafts = picture.shown.current().crafts.iter();
@@ -519,17 +530,41 @@ impl Crew {
     }
 }
 
+/// The middle of a character is so far above the feet, in metres.
+const MIDDLE_M: f32 = 1.0;
+
 /// Adds what is outside of the ship, and the crafts and the shots in the cells behind the
 /// doorways, to those that are drawn.
+///
+/// The camera follows the character through a doorway, and is still in the cell before for a
+/// moment. The ship that is left out is the one that the camera is in. So the hulls stay as they
+/// are when the character steps through, and they change when the camera follows.
 pub(crate) fn look_out(
     (own, swap): (Res<OwnView>, Res<SceneSwap>),
     joined: Option<Res<Joined>>,
     behind: Option<Res<WallsBehind>>,
+    (character, origin): (Option<Res<ControlledAt>>, Option<Res<RenderOrigin>>),
+    cameras: Query<&Transform, SceneCamera>,
     mut crafts: ResMut<DrawnCrafts>,
     mut shots: ResMut<DrawnShots>,
 ) {
     let level = &swap.level;
     let around = own_ship(&own, level);
+    let camera_in = || {
+        let feet = character.as_ref()?.0?;
+        let camera = to_game_world(cameras.iter().next()?.translation, origin.as_deref());
+        let mut all = behind.as_ref()?.iter();
+        all.find(|behind| {
+            let way_back = behind.doorway().crossing(feet + Vec3::Z * MIDDLE_M, camera);
+            way_back.is_some()
+        })
+    };
+    let camera_in = camera_in();
+    let without = match camera_in {
+        Some(behind) => ship_around(&own, behind.walls().0, behind.doorway().way),
+        None => around,
+    };
+    let without = without.map(|(_, ship)| ship);
     let mut to = (&mut *crafts, &mut *shots);
     // An area of the game has no shutters. What stands beside the ship on the ground is not
     // where the windows of the area are.
@@ -537,19 +572,22 @@ pub(crate) fn look_out(
     let outside = around.filter(|(outside, _)| {
         sim::is_inside(level.name()) || in_space(outside.cell) == Some(true)
     });
-    if let Some((outside, ship)) = outside {
-        add_crafts(&outside.shown, (level, outside.way), Some(ship), &mut to);
+    if let Some((outside, _)) = outside {
+        add_crafts(&outside.shown, (level, outside.way), without, &mut to);
     }
     let mut added = Vec::from_iter(outside.map(|(outside, _)| outside.cell));
     for behind in behind.iter().flat_map(|behind| behind.iter()) {
         let doorway = behind.doorway();
         let picture = own.others.iter().find(|own| own.cell == doorway.cell);
         if let Some(picture) = picture.filter(|_| !added.contains(&doorway.cell)) {
-            let ship = around.map(|(_, ship)| ship);
             let there = (behind.walls().0, doorway.way);
-            add_crafts(&picture.shown, there, ship, &mut to);
+            add_crafts(&picture.shown, there, without, &mut to);
             added.push(doorway.cell);
         }
+    }
+    // A character who has left a landed ship is in the cell in which the ship stands.
+    if let Some(ship) = without.filter(|_| camera_in.is_some()) {
+        crafts.0.remove(&ship);
     }
 }
 

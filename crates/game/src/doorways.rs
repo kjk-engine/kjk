@@ -225,6 +225,12 @@ impl Twins {
 #[derive(Component, Clone, Copy, Debug)]
 pub struct OnBothSides;
 
+/// This entity and all below it are the hulls of ships. The port of a ship is in its hull, so the
+/// hull ends in the plane of an opening, and a part of it can stand out there. The renderer leaves
+/// it out in the whole opening, and not only behind it.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Hulls;
+
 /// This entity belongs to that one without being below it, as a blade belongs to its hilt. It is
 /// behind a doorway when that one is.
 #[derive(Component, Clone, Copy, Debug)]

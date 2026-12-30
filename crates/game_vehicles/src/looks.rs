@@ -26,6 +26,7 @@ use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use kjk_game::doorways::Hulls;
 use kjk_game::exterior_sun::{Rooms, SunlitRooms};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
@@ -325,9 +326,13 @@ pub fn load<H: RenderHub>(
     }
     let mut gone = Vec::new();
     if swap.generation != looks.generation {
+        // Somebody who steps through a doorway sees the same ships through the windows as before.
+        let goes_on = swap.step_since(looks.generation).is_some();
         looks.generation = swap.generation;
-        looks.classes.clear();
-        gone.extend(std::mem::take(&mut looks.crafts).into_values());
+        if !goes_on {
+            looks.classes.clear();
+            gone.extend(std::mem::take(&mut looks.crafts).into_values());
+        }
     }
     let catalog = swap.level.vehicles();
     // A ship that is seen from the room inside of another one is in another cell.
@@ -362,7 +367,7 @@ pub fn load<H: RenderHub>(
     };
     let root = *looks.space.get_or_insert_with(|| {
         let axes = Transform::from_rotation(game_to_bevy());
-        commands.spawn((axes, Visibility::default())).id()
+        commands.spawn((Hulls, axes, Visibility::default())).id()
     });
     // The star shines into the rooms of a ship through the windows alone. A ship is in the light
     // of the star itself, also when somebody sees it from the room of another one.
