@@ -31,7 +31,8 @@ use crate::mods::{Modules, Profile, opened, plugins, read};
 use crate::{CELL, COURIER, Drive, TICKS_A_SECOND};
 
 const MODS: usize = 50;
-/// The ships of the battle. With more than 64 of them the providers for detail have work too.
+/// The ships of the battle. Only 64 of them have full detail, so that the providers for detail have
+/// work too.
 const SHIPS: usize = 72;
 /// How long the battle is, in seconds. The two sides meet after about 12.
 const SECONDS: u64 = 20;
@@ -352,6 +353,7 @@ fn fought_with(
 ) -> Result<Fought, String> {
     let level = level_of("void", BoxWorld::new(), &Arc::new(catalog)).with_mods(mods);
     let mut fight = Fight::with(Drive::in_level(level, true)?, WHOLE)?;
+    crate::detail::fewer(&mut fight)?;
     line_up(&mut fight, SHIPS - 1, 0.0)?;
     let costs = |fight: &mut Fight| {
         let cell = fight.drive.universe.cell_mut(CELL).ok_or("no cell")?;

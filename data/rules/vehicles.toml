@@ -696,7 +696,7 @@ A shot meets such a craft as a stretched sphere, so it damages the shield and th
 
 [detail.crafts]
 name = "Crafts at Full Detail"
-value = 64
+value = 300
 range = [0, 4096]
 summary = "At most {vehicles.detail.crafts} crafts of a cell have full detail."
 source = "ours"

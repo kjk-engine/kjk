@@ -87,18 +87,21 @@ fn measure(seconds: u32, report: &mut Report) -> Result<(), String> {
         "MB",
     );
 
-    // All ships of the second battle have full detail. In the others the rule says how many do.
-    for (ships, full, most) in [
+    // The player's own ship is in the battle too, so all ships of the second one have full detail.
+    // In the first and in the last one the rule says how many do.
+    for (ships, detailed, most) in [
         (64, None, 0.3),
         (300, Some(301), 1.5),
-        (300, None, 1.5),
+        (300, Some(64), 1.5),
         (500, None, 2.4),
     ] {
-        let fought = battle::run(ships, seconds, full)?;
+        let fought = battle::run(ships, seconds, detailed)?;
         let mean = |times: &[f64]| battle::spread(times)[0];
         // A tick also makes a snapshot and its hash, which are no stages of vehicles.
         let stages = mean(&fought.ticks) - mean(&fought.snapshots) - mean(&fought.hashes);
-        let detail = full.map_or("", |_| " at full detail");
+        let detail = detailed.map_or(String::new(), |most: i32| {
+            format!(" with {} at full detail", most.min(ships as i32))
+        });
         let what = format!("a tick of a battle of {ships} ships{detail}");
         report.line(&what, (stages, most), "ms");
     }

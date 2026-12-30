@@ -2533,9 +2533,9 @@ in the same cell as the camera.
 ### Many ships in one battle
 
 A battle can have more ships than the simulation can work out in full. In a cell with
-more than 64 vehicles, some of them therefore have simple detail. The vehicles of the
+more than 300 vehicles, some of them therefore have simple detail. The vehicles of the
 players keep full detail. So do their targets, and all ships that attack them. After
-these the ships within 3 km of a player keep full detail, the nearest first, until 64
+these the ships within 3 km of a player keep full detail, the nearest first, until 300
 vehicles have it.
 
 A ship with simple detail differs from the others in three ways.

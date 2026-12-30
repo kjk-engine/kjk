@@ -165,11 +165,16 @@ taskset -c 0 cargo run --release -p vehicle_probes --example battle -- 300 60 ru
 - Pass rule: a tick takes less than 4 ms on average, and the slowest 1% take less than 7 ms.
 - It needs a server with an ARM processor and Linux. `taskset -c 0` gives the program one core.
   Without the word `rule` the command only prints the times.
-- On a Ryzen 5 3600 with other programs running it took 5.08 ms on average and 6.98 ms for the
-  slowest 1%.
-- 64 of the ships have full detail, as the rule `vehicles.detail.crafts` says. With the word `full` in
-  front of `rule` all 300 have it. The design wants this for a game for one player and for a server. The
-  rule stays at 64 until this command keeps to the pass rule with `full` too.
+- On a Ryzen 5 3600 with other programs running and 64 ships at full detail it took 5.08 ms on
+  average and 6.98 ms for the slowest 1%.
+- 300 ships have full detail, as the rule `vehicles.detail.crafts` says. With the word `few` in front
+  of `rule` only 64 have it.
+- On one core of an Intel Core i5-6500 with nothing else running, a tick took 3.93 ms on average and
+  4.93 ms for the slowest 1% with 300 ships at full detail. With 64 at full detail it took 3.73 ms and
+  4.64 ms.
+- The design planned 64 for co-op. The rule is 300 there too, because simple ships save the host's
+  computer only 0.2 ms in a tick. They also save its connection little. In [E1](#e1-bandwidth) all
+  300 ships fire single shots, and these are 8 of the 79 KB that a player gets in a second.
 
 ## E10 Snapshot time
 
@@ -407,7 +412,7 @@ cargo run --release -p vehicle_probes --example targets -- 10
 | A tick of a battle of 64 ships, without its snapshot | 0.3 ms |
 | A tick of a battle of 300 ships at full detail, without its snapshot | 1.5 ms |
 | A tick of a battle of 300 ships with 64 at full detail, without its snapshot | 1.5 ms |
-| A tick of a battle of 500 ships, without its snapshot | 2.4 ms |
+| A tick of a battle of 500 ships with 300 at full detail, without its snapshot | 2.4 ms |
 
 A battle has the AI pilots, the sensors, the guns and everything else that a tick does. The design
 planned 16 bytes for a fitted part. A part has a permanent number, and this number alone takes 8

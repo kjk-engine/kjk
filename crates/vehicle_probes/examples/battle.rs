@@ -2,8 +2,8 @@
 //! `cargo run --release -p vehicle_probes --example battle -- 300 60`
 //!
 //! The first number is how many ships fight, and the second one is for how many seconds. With the
-//! word `full` after them all ships have full detail, and not only as many as the rules allow. With
-//! the word `rule` the program fails when a tick takes 4 ms or more on average, or when the
+//! word `few` after them only 64 of the ships have full detail, and not as many as the rules allow.
+//! With the word `rule` the program fails when a tick takes 4 ms or more on average, or when the
 //! slowest 1% of the ticks take 7 ms or more. That is the rule for 300 ships on one core of an ARM
 //! server.
 
@@ -14,6 +14,8 @@ use vehicle_probes::battle::{run, spread};
 /// The ticks have to be faster than this with the word `rule`, in milliseconds.
 const MOST_MEAN_MS: f64 = 4.0;
 const MOST_SLOW_MS: f64 = 7.0;
+/// So many ships have full detail with the word `few`.
+const FEW: i32 = 64;
 
 fn main() -> ExitCode {
     let number = |nth: usize, default: u32| {
@@ -21,14 +23,13 @@ fn main() -> ExitCode {
         given.map_or(Some(default), |text| text.parse().ok())
     };
     let (Some(ships), Some(seconds)) = (number(1, 300), number(2, 60)) else {
-        eprintln!("usage: battle [SHIPS] [SECONDS] [full] [rule]");
+        eprintln!("usage: battle [SHIPS] [SECONDS] [few] [rule]");
         return ExitCode::FAILURE;
     };
     let has_word = |wanted: &str| std::env::args().skip(3).any(|word| word == wanted);
     let is_judged = has_word("rule");
-    // The player's own ship is in the battle too.
-    let full = i32::try_from(ships).ok().filter(|_| has_word("full"));
-    let battle = match run(ships as usize, seconds, full.map(|ships| ships + 1)) {
+    let most = has_word("few").then_some(FEW);
+    let battle = match run(ships as usize, seconds, most) {
         Ok(battle) => battle,
         Err(error) => {
             eprintln!("{error}");

@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `bf73411aa9b2efa7`.
+Edition `594b40689c974860`.
 
 ## Contents
 
@@ -14241,17 +14241,17 @@ A fleeing AI pilot flies away from its enemies, toward a place that is 20000 m a
 
 ### <a id="vehicles-detail"></a>Large Battles
 
-In a cell with more than 64 crafts, some of them are simulated in a
+In a cell with more than 300 crafts, some of them are simulated in a
 simpler way. The crafts of the players, their targets and their attackers keep full detail.
 So do other crafts within 3000 m of a player, the nearest first, until
-64 crafts have it. The AI pilots and gunners of all other crafts move
+300 crafts have it. The AI pilots and gunners of all other crafts move
 the controls in one of 5 ticks. Their guns fire
 4 shots as one, in 4 times the usual time.
 A shot meets such a craft as a stretched sphere, so it damages the shield and the hull and no part.
 
-<a id="vehicles-detail-crafts"></a>**Crafts at Full Detail** = **64** · `vehicles.detail.crafts`
+<a id="vehicles-detail-crafts"></a>**Crafts at Full Detail** = **300** · `vehicles.detail.crafts`
 
-At most 64 crafts of a cell have full detail.
+At most 300 crafts of a cell have full detail.
 
 <sub>Source: ours. Code: `sim::world::craft_detail::Onlookers::look`.</sub>
 

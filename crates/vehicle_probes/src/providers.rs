@@ -31,7 +31,7 @@ use vehicle_api::{
 };
 
 use crate::battle::line_up;
-use crate::detail::{FAR_M, VOLLEY, skirmish, watch};
+use crate::detail::{FAR_M, VOLLEY, fewer, skirmish, watch};
 use crate::guns::Fight;
 use crate::sensors::known_of;
 use crate::traffic::{HALVANE, TRADE, attacks, id};
@@ -407,6 +407,7 @@ pub(crate) fn sees(own: &Rules, how: How) -> Said {
 /// player do not.
 pub(crate) fn details(own: &Rules) -> Said {
     let mut fight = Fight::among_vehicles(own.vehicles.clone())?;
+    fewer(&mut fight)?;
     line_up(&mut fight, 80, FAR_M)?;
     skirmish(&mut fight)?;
     let shots = watch(&mut fight, 25)?;

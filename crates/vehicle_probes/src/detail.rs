@@ -24,8 +24,17 @@ pub(crate) const FAR_M: f32 = 9_000.0;
 /// `data/rules/vehicles.toml`).
 const NEAR_M: f32 = 3_000.0;
 
+/// So many ships have full detail in the battles of these checks. The rule says 300, and a battle
+/// with more ships than that would take long.
+const DETAILED: i32 = 64;
+
 /// How many shots of a simple ship fly as one (`volley` in the same file).
 pub(crate) const VOLLEY: u8 = 4;
+
+/// Lets only [`DETAILED`] ships have full detail, and returns the rules.
+pub(crate) fn fewer(fight: &mut Fight) -> Result<Arc<rules::RuleBook>, String> {
+    (fight.drive).change_rules(|rules| rules.vehicles.detail.crafts = DETAILED)
+}
 
 /// The shots of a battle.
 #[derive(Debug, Default)]
@@ -102,6 +111,7 @@ fn far_ships_are_simple() -> Result<String, String> {
     let mut found = Vec::new();
     for ships in [80, 40] {
         let mut fight = Fight::new()?;
+        fewer(&mut fight)?;
         line_up(&mut fight, ships, FAR_M)?;
         skirmish(&mut fight)?;
         found.push(watch(&mut fight, 25)?);
@@ -137,6 +147,7 @@ fn another_policy() -> Result<String, String> {
     let catalog = vehicle_builtin::catalog(&vehicle_builtin::records()?, &models)
         .map_err(|problems| record::list_problems(&problems))?;
     let mut fight = Fight::among_vehicles(catalog)?;
+    fewer(&mut fight)?;
     line_up(&mut fight, 80, FAR_M)?;
     skirmish(&mut fight)?;
     let shots = watch(&mut fight, 25)?;
@@ -149,12 +160,14 @@ fn another_policy() -> Result<String, String> {
 /// A large battle goes on in the same way after it was saved.
 fn goes_on() -> Result<String, String> {
     let mut fight = Fight::new()?;
+    let rules = fewer(&mut fight)?;
     line_up(&mut fight, 80, FAR_M)?;
     let before = watch(&mut fight, 16)?;
     let head = fight.drive.universe.to_head().encode();
     let level = fight.drive.level.clone();
     let head = UniverseHead::decode(&head).map_err(|error| error.to_string())?;
-    let mut saved = Universe::from_head(&head, |_| level.clone(), UniverseLoadPolicy::default())
+    let policy = UniverseLoadPolicy::default();
+    let mut saved = Universe::from_head_with_rules(&head, |_| level.clone(), policy, rules)
         .map_err(|error| error.to_string())?
         .universe;
     let mut input = TickInput::default();

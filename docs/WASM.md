@@ -755,7 +755,7 @@ the ways `replace`, `claim` and `modify`.
 | Export | Input | Answer | When the host asks |
 |---|---|---|---|
 | `kjk_space_sensors` | `RowsCtx` (8 bytes), up to 51 `LookRow`s (72 bytes each) | A `Reading` (8 bytes) for each row | About ten times a second for each vehicle with sensors and everything within its reach |
-| `kjk_space_detail` | `RowsCtx`, up to 146 `DetailRow`s (24 bytes each) | A rank (`f32`) for each row | In each tick of a cell that has more than 64 vehicles |
+| `kjk_space_detail` | `RowsCtx`, up to 146 `DetailRow`s (24 bytes each) | A rank (`f32`) for each row | In each tick of a cell that has more than 300 vehicles |
 | `kjk_space_travel` | A `TravelRow` (128 bytes) | A `Way` (32 bytes) | Twice in each tick for a ship on a fast flight, once for each other question, and 100 to 300 times for a trip that the traffic plans |
 | `kjk_space_prices` | `RowsCtx`, up to 68 `GoodRow`s (56 bytes each) | A price (`u32`) for each row | Once an hour of the galaxy for each market that somebody trades with |
 | `kjk_space_trade` | `TraderCtx` (88 bytes), `PlaceRow`s and `ShelfRow`s (24 bytes each) | A `Deal` (24 bytes) | Each time a trader leaves a place |
