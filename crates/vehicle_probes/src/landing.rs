@@ -27,6 +27,7 @@ use vehicle_api::apart;
 
 use crate::docks::{ABOARD, level_of};
 use crate::news::Heard;
+use crate::pods::fill;
 use crate::travel::{
     DANTOOINE, DANTOOINE_KM, FIELD, GUEST, PILOT, START_KM, Trip, catalogs_with, id, level_for,
 };
@@ -388,6 +389,33 @@ fn broken_area() -> Result<String, String> {
     )
 }
 
+/// So many creatures are in the area that nobody else can come in. The ship waits above it with
+/// everybody on board, and the crew is told.
+fn full_area() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    trip.open_field()?;
+    let site = id(SITE);
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(15.0, TravelStep::Descending(site))?;
+    // The creatures come shortly before the descent ends, because so many of them need much time.
+    trip.fly(Command::default(), 1.3)?;
+    let above = trip.cell()?;
+    fill(&mut trip.drive, FIELD)?;
+    trip.fly(Command::default(), 0.5)?;
+    let waits = matches!(trip.travel()?, Some(Travel::Descent(_)));
+    let is_told = (trip.told.iter()).any(|(_, what)| *what == TravelStep::Landed(site));
+    let stays = trip.cell()? == above;
+    let told = reasons(&trip);
+    let no_room = Refusal::NoRoom;
+    check(
+        waits && !is_told && stays && told == [(0, no_room), (1, no_room)],
+        format!(
+            "the ship waits in its own cell: {}. It was reported as landed: {is_told}. The players were told {told:?}",
+            waits && stays
+        ),
+    )
+}
+
 /// Every way in which a ship cannot land or take off.
 fn refuses() -> Result<String, String> {
     let mut wrong = Vec::new();
@@ -699,6 +727,7 @@ pub fn probes() -> Checks {
             "a ship turns back from an area that is broken",
             broken_area(),
         ),
+        ("a ship waits above an area that is full", full_area()),
         (
             "a landing that is saved, turned round and replayed",
             repeats(),

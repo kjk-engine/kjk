@@ -1275,7 +1275,7 @@ impl Universe {
     }
 
     /// Moves the origin of `cell` as close to `at` as whole steps allow.
-    fn move_middle(&mut self, cell: CellId, at: Place) {
+    pub(crate) fn move_middle(&mut self, cell: CellId, at: Place) {
         let steps = self.frames().get(&cell).map(|frame| steps_to(frame, at));
         if let Some(steps) = steps.filter(|steps| *steps != [0; 3]) {
             // The cell stays as it is when its origin cannot move.

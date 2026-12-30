@@ -175,6 +175,10 @@ impl Universe {
             let Some(new) = new else {
                 return false;
             };
+            if !self.can_go_with_riders(id, cell, new) {
+                self.end_cell(new);
+                return false;
+            }
             went.extend(self.send(&[id], cell, new));
             home = new;
         }

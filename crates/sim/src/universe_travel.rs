@@ -1010,6 +1010,27 @@ impl Universe {
         Some(new)
     }
 
+    /// Whether the ship `lead` can go from `cell` into `home`, the empty cell that waits for it and
+    /// for the others in `group`. That cell comes closer first when one of them has flown out of
+    /// its reach since the order.
+    pub(crate) fn reaches_berth(
+        &mut self,
+        (cell, lead): (CellId, SimId),
+        group: &[SimId],
+        home: CellId,
+    ) -> bool {
+        let all_reach = (group.iter()).all(|id| self.can_go_with_riders(*id, cell, home));
+        if !all_reach && self.loose(home).is_empty() {
+            let ship = self.ship(cell, lead);
+            let frame = self.frames().get(&cell);
+            let at = ship.zip(frame).map(|(ship, frame)| place(frame, ship.at));
+            if let Some(at) = at {
+                self.move_middle(home, at);
+            }
+        }
+        all_reach || self.can_go_with_riders(lead, cell, home)
+    }
+
     /// The active cell that waits for the ship `id`.
     pub(crate) fn known_berth(&self, id: SimId) -> Option<CellId> {
         let known = self.space.journeys.berths.get(&id)?.cell;
@@ -1183,6 +1204,9 @@ impl Universe {
             home = self.berth(cell, id, &group).ok_or(Refusal::NotNow)?;
             if !self.crew_has_berth(id, until_ms) {
                 return Ok(());
+            }
+            if !self.reaches_berth((cell, id), &group, home) {
+                return Err(Refusal::NotNow);
             }
             went.extend(self.send(&group, cell, home));
         }

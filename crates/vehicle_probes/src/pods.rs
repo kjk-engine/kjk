@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use collision::BoxWorld;
 use sim::probe::{Checks, check};
+use sim::visitors::MAX_VISITORS;
 use sim::{Command, LevelCraft, TickInput, UniverseRecording, WorldConfig, buttons};
 use sim_core::math::sub;
-use sim_core::{InternId, SimId};
+use sim_core::{CellId, InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{Contact, CraftPilot, CraftState, vehicle_buttons};
 use sim_world::notice::Notice;
@@ -199,6 +200,21 @@ fn from_inside() -> Result<String, String> {
             -far_from[0], far_from[1]
         ),
     )
+}
+
+/// Puts so many creatures into `cell` that nobody else can come into it.
+pub(crate) fn fill(drive: &mut Drive, cell: CellId) -> Result<(), String> {
+    const IN_A_ROW: usize = 64;
+    // A little less than 4 m are between them.
+    const APART: f32 = 150.0;
+    for nth in 0..=MAX_VISITORS {
+        let [x, y] = [nth % IN_A_ROW, nth / IN_A_ROW].map(|own| own as f32 * APART + 4_000.0);
+        let new = (drive.universe).spawn_npc_in_cell(cell, "GUEST", "guest", [x, y, 0.0], 8, 5);
+        if new.is_none() {
+            return Ok(());
+        }
+    }
+    Err("the cell never got full".to_string())
 }
 
 /// A pod docks at a station, and its passenger gets out there.

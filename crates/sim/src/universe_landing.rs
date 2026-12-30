@@ -218,6 +218,9 @@ impl Universe {
         if !self.crew_has_berth(id, until_ms) {
             return Ok(());
         }
+        if !self.reaches_berth((cell, id), &[id], home) {
+            return Err(Refusal::NotNow);
+        }
         went.extend(self.send(&[id], cell, home));
         let descent = Descent {
             site: site.id,
@@ -326,6 +329,12 @@ impl Universe {
             rot,
             ..own
         });
+        if !self.can_go_with_riders(id, cell, area) {
+            // The area cannot take everybody on board. The ship looks again in a second.
+            self.set_frame(own);
+            self.tell_waiting((cell, id), Refusal::NoRoom);
+            return Vec::new();
+        }
         let went = self.send(&[id], cell, area);
         if let Some(area) = self.cell_mut(area) {
             let world = &mut area.sim_mut().world;

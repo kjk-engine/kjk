@@ -1022,7 +1022,9 @@ group `space stage` compares the places of the bodies with a sky that is painted
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as
   soon as the charge begins (a berth). The clients of the players on board have the time of
-  the charge to load it. The ship then waits for them for at most 30 seconds
+  the charge to load it. The ship flies on during the charge. When it gets more than 131 km away
+  from the new cell, this cell is moved to the ship before the ship goes into it. The ship then
+  waits for the clients for at most 30 seconds
   (`cells.journey_wait_ms` in `data/rules/space.toml`). The same wait is at the end of a
   journey. When it is over in open space and a player's computer still does not have the place,
   the ship goes on without this player. Until the computer is ready, the ship does what it does
@@ -1033,7 +1035,8 @@ group `space stage` compares the places of the bodies with a sky that is painted
   lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
   the host which areas are needed), the clients have it, and a landing place is free. Then
   the ship's cell is moved over that place, and the ship crosses into the area with
-  everybody on board. A ship that takes off gets a cell of open space with the vehicles and
+  everybody on board. The ship also waits while the area has too many visitors to take everybody
+  on board (`sim::visitors::MAX_VISITORS`). A ship that takes off gets a cell of open space with the vehicles and
   the star systems of the area.
 - Only the host asks the travel rules. The random numbers of a jump come from the seed of
   the universe, the number of the ship and the time. A replay gets the same ones.

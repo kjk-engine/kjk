@@ -1224,6 +1224,42 @@ fn beside_others() -> Result<String, String> {
     )
 }
 
+/// A ship flies very far while its drive charges, and it still leaves on its journey.
+fn far_while_it_charges() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let ship = trip.ship;
+    let from = trip.drive.universe.entity_cell(ship);
+    trip.goes(Goal::Cruise(None))?;
+    // It gets 200 km away from the place where it began. No cell reaches that far.
+    for _ in 0..2 {
+        let universe = &mut trip.drive.universe;
+        let cell = universe.entity_cell(ship).ok_or("no ship")?;
+        let cell = universe.cell_mut(cell).ok_or("no cell")?;
+        cell.sim_mut().change_craft(ship, |craft| {
+            if let Some(body) = &mut craft.body {
+                let at = body.body.pos.metres();
+                body.body.pos = CraftPos::from_metres([at[0] + 100_000.0, at[1], at[2]])
+                    .unwrap_or(body.body.pos);
+            }
+        });
+        trip.fly(Command::default(), 1.2)?;
+    }
+    let charges = matches!(trip.travel()?, Some(Travel::Charging { .. }));
+    trip.until_told(10.0, TravelStep::Started(None))?;
+    trip.fly(Command::default(), 2.0)?;
+    let flies = matches!(trip.travel()?, Some(Travel::Cruise(_)));
+    let starts = (trip.told.iter())
+        .filter(|(_, what)| *what == TravelStep::Started(None))
+        .count();
+    let home = trip.drive.universe.entity_cell(ship);
+    check(
+        charges && flies && starts == 1 && home != from,
+        format!(
+            "the ship was 200 km away from its start while it charged: {charges}. It began its flight {starts} times, and it was in a fast flight after that: {flies}"
+        ),
+    )
+}
+
 /// A mod ends a charge, a fast flight and a jump. The jump ends between the stars, and the
 /// ship can go on from there.
 fn interrupted() -> Result<String, String> {
@@ -1359,6 +1395,10 @@ pub fn probes() -> Checks {
             changed_room(),
         ),
         ("a ship arrives beside 65 others", beside_others()),
+        (
+            "a ship flies far while its drive charges",
+            far_while_it_charges(),
+        ),
         ("a mod ends the journey of a ship", interrupted()),
         ("a ship flies to the sun", to_the_sun()),
         ("a ship finds its way again", finds_its_way()),
