@@ -39,7 +39,9 @@ pub type Levels<'a> = &'a mut dyn FnMut(CellId, &str) -> Level;
 /// Where a server keeps what is on the way. Nothing in it may be lost when the server or the
 /// computer stops.
 pub trait Store {
-    /// Writes `bytes` under `name`. When it fails, the store still has what it had there.
+    /// Writes `bytes` under `name`. When it fails, the store has nothing under this name or
+    /// still what it had there. Without the old bytes a handoff counts as not answered or not
+    /// saved, and no other universe has relied on them.
     fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), String>;
 
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String>;
