@@ -1238,7 +1238,7 @@ const FLICK: f32 = 0.6;
 /// What a pad keeps while the screens have it: their hotkeys (Select
 /// closes the inventory it opened), and Leave, which a watched pazaak
 /// table's screen takes (`pazaak_view::watch`).
-const SCREEN_ACTIONS: [Action; 10] = [
+const SCREEN_ACTIONS: [Action; 11] = [
     Action::Inventory,
     Action::Equipment,
     Action::Character,
@@ -1249,6 +1249,7 @@ const SCREEN_ACTIONS: [Action; 10] = [
     Action::Abilities,
     Action::BarSetup,
     Action::LeaveTalk,
+    crate::vehicle_screen::SCREEN_KEY,
 ];
 
 /// What the keys keep while the screens have them, beside the screens'
