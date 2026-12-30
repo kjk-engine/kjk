@@ -399,6 +399,10 @@ const GROUPS: &[Group] = &[
         "saves with flights",
         kjk_game::campaign_host::probes::probes,
     ),
+    (
+        "autosaves in flights",
+        kjk_game::flight_autosave::probes::probes,
+    ),
     ("bulks", ::sim_probes::bulk_probes::probes),
     ("instances", ::sim_probes::instance_probes::probes),
     ("tucked", ::sim_probes::tucked_probes::probes),

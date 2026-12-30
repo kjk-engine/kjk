@@ -597,7 +597,21 @@ pub struct Copy {
     /// The cell with the character of the player.
     pub save: Save,
     pub level: Level,
+    /// Where the player is in the galaxy.
+    pub at: Option<InGalaxy>,
     pub rest: Rest,
+}
+
+impl Copy {
+    /// What the screens call the place of the save: the name of the area, or in space the one of
+    /// [`title_in_space`].
+    pub fn title(&self, resolver: Option<&vfs::resolver::Resolver>) -> String {
+        match self.level.module() {
+            Some(module) => module.area_title.clone(),
+            None => title_in_space(&self.level, self.at.as_ref(), resolver)
+                .unwrap_or_else(|| self.level.name().to_string()),
+        }
+    }
 }
 
 /// What a save has beside its world.
@@ -676,6 +690,7 @@ pub fn copy(universe: &mut Universe, seat: Seat) -> Result<Copy, String> {
     }
     let home = universe.seat_cell(seat);
     let home = home.ok_or("You cannot save while you have no character.")?;
+    let at = crate::flight_autosave::place(universe, seat);
     let head = universe.checkpoint().finish();
     let cell = universe
         .cell_mut(home)
@@ -698,6 +713,7 @@ pub fn copy(universe: &mut Universe, seat: Seat) -> Result<Copy, String> {
             mods: world.saved_mods(),
         },
         level,
+        at,
         rest: Rest { home, head },
     })
 }

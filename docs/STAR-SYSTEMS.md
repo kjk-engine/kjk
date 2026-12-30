@@ -305,6 +305,12 @@ area at a time. A mod turns this on in its `mod.toml`.
 flight = true
 ```
 
+The repository has two finished mods with this line, because a mod belongs to one game.
+`samples/mods/free-flight-k1` is for KOTOR, and `samples/mods/free-flight-tsl` is for KOTOR 2. To
+play with flights, open **Mods** in the kjk launcher, click **Add** and choose the folder for your
+game. The command `kjk mod add samples/mods/free-flight-k1` does the same. The mod works with a new
+game and with saves from before.
+
 Without this line in any mod, both games play as they always did. Two session rules also give
 a campaign several areas at a time, but no flights. They are `guests = "character"` and a
 `new_module` that does not move everybody (`docs/modding-sdk/campaign.md`).
@@ -337,8 +343,26 @@ the ships and open space. If the game cannot use this file, it goes on from the 
 says so. This happens when the file is damaged, or when the save was made with other records.
 
 The player can also save while the ship is in space, or from inside of the ship. The list of
-saves then shows the name of the planet nearby, such as "Dantooine - Space". The game makes
-autosaves only while the player is in an area.
+saves then shows the name of the planet nearby, such as "Dantooine - Space". Far away from every
+planet it shows the name of the star system.
+
+The game also makes autosaves in a flight. It makes one at each of these moments.
+
+- The ship has taken off and is in space.
+- The ship has arrived in another star system.
+- The ship has arrived at another planet or station after a fast flight.
+- The ship has docked at a station or at another ship.
+- The ship has landed, and the player is still in the same area as before the flight or in a ship.
+  A player who comes into another area gets the autosave of that area, as always.
+
+No autosave is made during a jump, while the ship takes off or lands, or in a fight. A fight means
+here that another ship attacks the player's ship or a ship that fights for the party, or that one
+of these ships attacks somebody. The autosave is then made as soon as this is over. The player can
+still save by hand. The session rule `save_every_min` works in space too. A player who turns the
+option "Autosave" off gets no autosave in a flight either.
+
+When the player loads an autosave, the ship is at the same place with the same speed, and everybody
+in it is where they were.
 
 A save that was made in space needs the mod that turns flights on. Without such a mod the game does
 not load it. The message says that the save was made in space and that the mod has to be turned on
@@ -1247,6 +1271,12 @@ flights` of `kjk sim probes`, and the group `sessions with cells` of `kjk net pr
 The thread that writes saves (`crates/game/src/save_thread.rs`) also writes `universe.kjku`. It writes
 the save first, then this file with the hash of the save. The campaign's list of saves gets
 the new save only after both are on the disk (`campaign_view::tell`).
+
+`crates/game/src/flight_autosave.rs` has the rules for the autosaves in a flight. The player's own
+game asks its host once a second where the ship of the player is (`flight_autosave::look`), and
+`Flight::observe` compares this with the answers before. `flight_autosave::refusal` says when an
+autosave waits. `campaign_view::autosave` makes the save in the same way as one that the player asks
+for. The checks are the group `autosaves in flights` of `kjk sim probes`.
 
 ### Star systems of a generator in the simulation
 
