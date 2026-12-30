@@ -903,17 +903,20 @@ faction = 5
 ```
 
 Two raiders attack a trader there, and a second trader is out of action already. The fight
-begins at the moment when a player comes within 9 km of one of the ships. It begins farther
-away when the player's sensors reach farther, as for ships that fly on their own.
+begins at the moment when a player comes within `space.traffic.near_m` of one of the ships. It
+begins farther away when the player's sensors reach farther, as for ships that fly on their own.
+
+A `poi` needs the fields `name` and `parent`.
 
 | Field of a `poi` | Meaning |
 |---|---|
+| `name` | The name that the player reads. |
 | `parent`, `orbit`, `at_km` | Where the place is, as for a station. |
 | `radius_km` | A ship within this distance is at the place and moves along with it. It is 50 without this field. |
 | `what` | A word for what the place is. A crate that decides who comes to the place can look for it (`space_api::EncounterProvider`). |
 | `encounter` | The ships: a record of the kind `encounter` without `ship` and without `replaces`. [`VEHICLES.md`](VEHICLES.md) has all of its fields. |
 | `objects` | The objects, in groups that each have a name of their own. The next table has the fields of a group. |
-| `again_h` | After so many hours without a player at the place, everything is there again as at first. Without this field it happens only once. |
+| `again_h` | After so many hours without a player at the place, everything is there again as at first. The number has to be above 0. Without this field it happens only once. |
 
 This place has five cargo capsules that are scattered over 600 m.
 
@@ -925,16 +928,18 @@ at_m = [200, 0, 0]
 spread_m = 300
 ```
 
+A group of objects needs only the field `object`.
+
 | Field of a group of objects | Meaning |
 |---|---|
 | `object` | A record of the kind `object` ([`VEHICLES.md`](VEHICLES.md), section "Objects in space"). |
 | `count` | How many there are, from 1 to 128. All groups of a place together can have 128. It is 1 without this field. |
-| `at_m` | Where they are, in metres from the middle of the place. |
-| `spread_m` | How far they are scattered around that point along each axis, in metres. More than one object needs this number. |
+| `at_m` | Where they are, in metres from the middle of the place. Each of the three numbers is from -100,000 to 100,000. It is the middle without this field. |
+| `spread_m` | How far they are scattered around that point along each axis, from 0 to 100,000 metres. More than one object needs a number above 0 here. |
 | `turn_deg` | How they are turned, as yaw, pitch and roll in degrees. |
 
-When all players are more than 12 km away, the ships and objects are taken away. This distance
-grows with the reach of the players' sensors too. The game keeps where
+When all players are farther than `space.traffic.far_m` away, the ships and objects are taken away.
+This distance grows with the reach of the players' sensors too. The game keeps where
 each of them was and how much of its hull was left. Nothing moves there until a player
 comes back. Ships that are enemies still fight. The engine works out such a fight without real
 ships, as it does for the traffic. It takes as long as it would take with a player near. A player
@@ -958,6 +963,19 @@ person wrote and records of a generator can be mixed.
 The galaxy of kjk is `kjk.space:galaxy/frontier`. Halvane is in it. About 170 generated
 star systems are close to Halvane. The planets of KOTOR and TSL are in no such galaxy, so
 nothing was added around them.
+
+Only the field `name` of a `galaxy` is required.
+
+| Field of a `galaxy` | Meaning |
+|---|---|
+| `name` | The name that the player reads. |
+| `generator` | The generator that fills the galaxy. A galaxy without this field has only the systems that a person wrote. |
+| `generator_version` | The version of the generator. It is 1 without this field. |
+| `seed` | The number from which the generator starts, from 0 to 4,294,967,295. Another number makes other systems. It is 0 without this field. |
+| `travel` | The record of the kind `travel` for the ships of the galaxy. It is `kjk.space:travel/hyperdrive` without this field. |
+| `economy` | The record of the kind `economy` for its markets. It is `kjk.space:economy/market` without this field. |
+| `settled` | What people have in the generated systems. See below. |
+| `replaces_others` | With `true` the game leaves out every star system that is in no galaxy with this field. See below. |
 
 A star system that a person wrote belongs to a galaxy when its field `galaxy` names one.
 This is how a mod makes a galaxy of its own.
@@ -1009,8 +1027,8 @@ generated systems. It can have areas for landings, markets, and ships that fly o
 works with every generator, and it changes nothing in the systems that a person wrote.
 
 In kjk's galaxy every generated station has a market. A quarter of the planets have one too, and
-so do 15% of the moons. Six traders, a patrol of two ships and two raiders fly in every sector that has two
-or more markets. The galaxy has no landing areas, because kjk brings no area of its own. A mod can
+so do 15% of the moons. Six traders and a patrol of two ships fly in every sector that has two or more
+markets. Two raiders fly in every sector that has at least one market. The galaxy has no landing areas, because kjk brings no area of its own. A mod can
 add them. This record puts the area `my_mine` on half of the planets and moons.
 
 ```toml
@@ -1031,17 +1049,17 @@ names add their entries to those that are there. These are the kinds of entries.
 |---|---|
 | `areas` | `site` has the fields of a record of the kind `site`. Every place gets the area for itself, so `copy` cannot be used here. |
 | `markets` | `goods` is the same table as in a record of the kind `market`. |
-| `traffic` | The fields of a record of the kind `traffic` without `places` and `always`. The ships fly between all markets of one sector. |
+| `traffic` | The fields of a record of the kind `traffic` without `places` and `always`. The ships fly between all markets of one sector. A sector with fewer than two markets has no ships that trade or patrol, and a sector without a market has no raiders. |
 
-Two more fields say which places get an area or a market.
+`site`, `goods` and the required fields of a `traffic` record are required here too. Two more fields say which places get an area or a market.
 
 | Field | Meaning |
 |---|---|
 | `on` | A list with one or more of `planet`, `moon` and `station`. Without this field, areas are on planets and moons, and markets are at stations. |
 | `share` | How many of these places get one, from 0 to 1. Without this field it is 0.2 for areas and 1 for markets. |
 
-A place can have several areas but only one market. When several entries would give it a market, it gets
-the one whose name comes first in the alphabet. The same place always gets the same things,
+A place can have several areas but only one market. When several entries choose the same place for a
+market, the place has the one whose name comes first in the alphabet. The same place always gets the same things,
 and a new entry does not change which places the other entries of areas have.
 
 The ships of a sector begin to fly when a player comes into one of its generated systems for the
@@ -1068,7 +1086,7 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 | `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and of the Ebon Hawk and three large ships. It also has their registration with `EngineBuilder`. Each game gets its own ones. |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of star systems that is made from them. |
 
-None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
+None of the five depends on `sim`. `Level::with_universe` gives a level its catalogue.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the stars, and the whole sky of a port. In open space
