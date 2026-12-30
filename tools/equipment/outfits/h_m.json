@@ -140,7 +140,14 @@
    {"in": "bracer_front", "do": "step", "looks": ["k1_02"], "height": 0, "material": "inner_black", "outline": [[-112, 18], [-34, 18], [-34, 98], [-112, 98]]},
    {"in": "bracer_front", "do": "step", "looks": ["k1_03"], "height": 0, "material": "inner_navy", "outline": [[-112, 18], [-34, 18], [-34, 98], [-112, 98]]},
    {"in": "chest", "do": "step", "looks": ["k1_03"], "height": 0, "material": "inner_navy", "outline": [[100, 93], [80, 93], [66, 92], [58, 86], [52, 79], [48, 66], [100, 64]]},
-   {"in": "belly", "do": "step", "looks": ["k1_03"], "height": 0, "material": "inner_navy", "outline": [[37, 84], [36, 60], [34, 38], [72, 36], [72, 84]]}], "fine": {"fine_coat": 0.35, "fine_scratches": 1.2, "fine_weave_mm": 1.1}, "painted": 0.38, "unpainted_in": {"k1_02": ["bracer_front/inner_black"], "k1_03": ["bracer_front/inner_navy", "chest/inner_navy", "belly/inner_navy"]}, "unpainted": ["glove", "scarf", "belt_back", "elbow", "elbow_sleeve"], "always": ["elbow"],
+   {"in": "belly", "do": "step", "looks": ["k1_03"], "height": 0, "material": "inner_navy", "outline": [[37, 84], [36, 60], [34, 38], [72, 36], [72, 84]]}], "fine": {"fine_coat": 0.35, "fine_scratches": 1.2, "fine_weave_mm": 1.1}, "painted": 0.38, "shine_painted_over": true, "flush": {
+    "k1_02": {"back": ["back_panel", "back_wing", "back_vent", "back_lug"]},
+    "k1_03": {"back": ["back_panel", "back_wing", "back_vent", "back_lug"]},
+    "k1_04": {"back": ["back_panel", "back_wing", "back_vent", "back_lug"]},
+    "k1_05": {"back": ["back_panel", "back_wing", "back_vent", "back_lug"]},
+    "k1_06": {"back": ["back_panel", "back_wing", "back_vent", "back_lug"]},
+    "tsl_07": {"back": ["back_panel", "back_wing", "back_vent", "back_lug"]},
+    "tsl_08": {"back": ["back_panel", "back_wing", "back_vent", "back_lug"]}}, "unpainted_in": {"k1_02": ["bracer_front/inner_black"], "k1_03": ["bracer_front/inner_navy", "chest/inner_navy", "belly/inner_navy"]}, "unpainted": ["glove", "scarf", "belt_back", "elbow", "elbow_sleeve"], "always": ["elbow"],
    "others": {"plate": {"dirt": 1.0}, "panel": {"dirt": 1.0}, "paint": {"dirt": 1.0}}, "by_hand": {
     "k1_02": {"bracer_front/inner_black": [0.115, 0.105, 0.11], "belt_back/panel": [0.38, 0.45, 0.41], "bracer_front/plate": [0.62, 0.4, 0.4], "suit/suit": [0.187, 0.304, 0.253], "arm_strap/leather": [0.07, 0.143, 0.127], "scarf/scarf": [0.07, 0.16, 0.155], "glove/glove": [0.178, 0.273, 0.21], "suit/ribbed": [0.525, 0.653, 0.586], "suit/rubber": [0.17, 0.096, 0.111], "suit/strip": [0.549, 0.377, 0.377], "belt/webbing": [0.079, 0.133, 0.142], "sole/rubber": [0.079, 0.123, 0.118], "arm_buckle/webbing": [0.168, 0.195, 0.18], "belt_buckle/webbing": [0.401, 0.209, 0.185], "belt_clip/webbing": [0.15, 0.114, 0.106]},
     "k1_03": {"bracer_front/inner_navy": [0.15, 0.155, 0.3], "chest/inner_navy": [0.15, 0.155, 0.3], "belly/inner_navy": [0.15, 0.155, 0.3], "belt_back/panel": [0.37, 0.43, 0.46]},

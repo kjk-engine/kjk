@@ -73,6 +73,13 @@
     "quilt_1/quilt": "quilt_3/quilt", "quilt_2/quilt": "quilt_3/quilt", "quilt_4/quilt": "quilt_3/quilt"},
    "by_hand": {"k1_02": {"thigh_strap/yellow": [0.25, 0.165, 0.085]}, "k1_03": {"thigh_strap/yellow": [0.15, 0.11, 0.095]},
     "k1_06": {"thigh_strap/yellow": [0.25, 0.19, 0.142]}, "k1_07": {"thigh_strap/yellow": [0.172, 0.15, 0.135]}, "tsl_08": {"thigh_strap/yellow": [0.15, 0.2, 0.13]}},
+   "shine_painted_over": true, "flush": {
+    "k1_03": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
+    "k1_04": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
+    "k1_05": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
+    "k1_06": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
+    "k1_07": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]},
+    "tsl_08": {"quilt_1": ["quilt_2", "quilt_3", "quilt_4"]}},
    "always": ["ribs", "placket", "clasp_1", "clasp_2", "clasp_4", "pocket", "pocket_flap", "trousers", "belt", "buckle_core", "holster", "holster_flap",
     "strap_patch", "strap_patch_back", "strap_buckle", "strap_buckle_back", "strap_slide", "strap_slide_back", "back_end", "d_ring"],
    "others": {"quilt": {"like": "plate", "rough": 0.45, "wear": 0.2, "weave": null, "stains": null}},
