@@ -117,7 +117,7 @@ fn moved(way: RigidXform, at: DVec3) -> Option<DVec3> {
     Some(DVec3::from_array(there.metres()))
 }
 
-fn quat(rot: DetQuat) -> Quat {
+pub(crate) fn quat(rot: DetQuat) -> Quat {
     Quat::from_array(rot.unit().map(|part| part as f32)).normalize()
 }
 
@@ -176,6 +176,13 @@ pub(crate) fn world_around<'a>(own: &'a OwnView, level: &Level) -> Option<(&'a S
     let (picture, _) = own_ship(own, level)?;
     let turn = quat(picture.way.rotation());
     Some((picture.shown.current(), turn))
+}
+
+/// The turn from the world around the ship that has the room `level` to the shown cell. `way` leads
+/// from the places of the room to those of the shown cell.
+pub(crate) fn turn_around(own: &OwnView, level: &Level, way: RigidXform) -> Option<Quat> {
+    let (picture, _) = ship_around(own, level, way)?;
+    Some(quat(picture.way.rotation()))
 }
 
 /// The ship around `level`, as somebody in there sees it: it does not turn, and its middle is

@@ -86,7 +86,9 @@ probes, the fitted lights, the windows with the star, and the shores of the wate
 lists count from the middle of that cell and along its axes. The shader turns the point, the normal and
 the way to the camera into them once, with the three rows at the end of the buffer `doorway`.
 
-No other material has the two switches, so a scene without a doorway has the same pipelines, the same
+The grass (`game_grass`) and the planets, suns and far ships (`game_space`) have materials of their own
+with the switch `DOORWAY`. In the sky it is on only while the sky ends at a doorway. No other
+material has the two switches, so a scene without a doorway has the same pipelines, the same
 bindings and the same picture as before. The two switches are not soft switches. `DOORWAY` guards a
 `discard` and a binding, and `DOORWAY_OWN` changes which lists are bound.
 
