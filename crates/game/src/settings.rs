@@ -3923,6 +3923,7 @@ impl Settings {
 }
 
 /// The screens' setting changes, applied, saved and shown back.
+#[allow(clippy::type_complexity)]
 pub(crate) fn apply(
     (mut intents, primary): (ResMut<UiIntents>, crate::scene::PrimaryScene),
     (mut settings, mut camera, mut visual, area_visual): (

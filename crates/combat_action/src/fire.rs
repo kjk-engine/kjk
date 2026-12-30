@@ -70,7 +70,7 @@ pub fn raise_to_aim(
 fn along(direction: [f32; 3], speed: f32, carried: [f32; 3]) -> f32 {
     let with = math::dot(direction, carried);
     let left = with * with - math::dot(carried, carried) + speed * speed;
-    let over = with + left.max(0.0).sqrt();
+    let over = with + math::fmax(left, 0.0).sqrt();
     if left >= 0.0 && over > 0.0 {
         over
     } else {

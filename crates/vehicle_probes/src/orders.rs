@@ -276,7 +276,12 @@ fn in_space(mods: &Mods) -> Result<Drive, String> {
 /// The same with the vehicles of `catalog`.
 pub(crate) fn in_space_with(mods: &Mods, catalog: VehicleCatalog) -> Result<Drive, String> {
     let level = level_of("void", BoxWorld::new(), &Arc::new(catalog));
-    let mut drive = Drive::in_level(level.with_mods(Some(mods.hooks())), true)?;
+    in_courier(level.with_mods(Some(mods.hooks())))
+}
+
+/// The same in `level`, which is open space.
+pub(crate) fn in_courier(level: Level) -> Result<Drive, String> {
+    let mut drive = Drive::in_level(level, true)?;
     let from = soles(&drive.character()?);
     let at = [from[0] + 0.6, from[1] - 6.5, from[2] + 1.0];
     drive.craft = put_as(&mut drive, COURIER, at, (90.0, [0.0; 3]), |_| {})?;

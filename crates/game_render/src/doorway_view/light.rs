@@ -186,7 +186,7 @@ fn lists(
         lights: buffers.add(buffer_of(list)),
         shadows: buffers.add(buffer_of(&ShadowList::default())),
         boxes: buffers.add(buffer_of(&BoxList::default())),
-        probes: buffers.add(buffer_of(&*probes.unwrap_or_default())),
+        probes: buffers.add(buffer_of(&*probes.unwrap_or_else(Default::default))),
         fitted: buffers.add(ShaderBuffer::new(fitted, default())),
         exterior_sun: buffers.add(buffer_of(&shining(scene, star))),
         water_sdf: images.add(image),

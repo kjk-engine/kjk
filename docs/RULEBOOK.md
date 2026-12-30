@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `594b40689c974860`.
+Edition `f6078a6b91a23d0c`.
 
 ## Contents
 
@@ -14373,8 +14373,9 @@ A workshop takes an old part for ×0.5 of its price.
 
 The console's vehicle command puts a vehicle in front of the player's
 character. When something is in the way there, the vehicle appears on another
-side of the character. When there is no room on any side, no vehicle appears and
-the console says so.
+side of the character. When the character sits in a ship and there is no room on
+any side of the character, the vehicle appears beside that ship. When there is no
+room there either, no vehicle appears and the console says so.
 
 <a id="vehicles-console-gap-m"></a>**Distance of a New Vehicle** = **0.8 m** · `vehicles.console.gap_m`
 

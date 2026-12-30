@@ -795,7 +795,7 @@ fn choice<T: Copy + Default>(
     let words: Vec<&str> = values.iter().map(|(word, _)| *word).collect();
     let said = word(of, "session", key, &words)?;
     let found = values.iter().find(|(word, _)| Some(*word) == said);
-    Ok(found.map(|(_, value)| *value).unwrap_or_default())
+    Ok(found.map_or_else(T::default, |(_, value)| *value))
 }
 
 fn newcomers(item: &Item) -> Result<NewcomerSection, String> {

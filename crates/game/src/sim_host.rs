@@ -3609,7 +3609,7 @@ fn failed_save(dir: &std::path::Path) -> Result<String, String> {
     let mut app = saving_app(dir, file)?;
     ask_for_save(&mut app, "lost");
     let lost = hear_of_save(&mut app)?;
-    let why = lost.result.err().unwrap_or_default();
+    let why = lost.result.err().unwrap_or_else(String::new);
     app.world_mut().resource_mut::<Authority>().saves = Some(dir.join("saves"));
     ask_for_save(&mut app, "next");
     let next = hear_of_save(&mut app)?.result;

@@ -517,6 +517,11 @@ pub mod probes {
         pub met: usize,
     }
 
+    /// The place `at` in metres. Every place of the cases is inside of a cell.
+    fn place_of(at: [f64; 3]) -> CraftPos {
+        CraftPos::from_metres(at).unwrap_or_else(CraftPos::default)
+    }
+
     fn place(dice: &mut SimRng, spread: u32) -> [f64; 3] {
         std::array::from_fn(|_| f64::from(dice.below(spread * 8)) / 8.0 - f64::from(spread) / 2.0)
     }
@@ -555,7 +560,7 @@ pub mod probes {
                     let from = place(&mut dice, spread);
                     let by = place(&mut dice, FAST_M);
                     let to = std::array::from_fn(|axis| from[axis] + by[axis]);
-                    let ends = [from, to].map(|at| CraftPos::from_metres(at).unwrap_or_default());
+                    let ends = [from, to].map(place_of);
                     let way = Way::whole(ends);
                     let radius = dice.below(8) as f32 / 4.0;
                     let meets = |craft: &Craft<'_>| {

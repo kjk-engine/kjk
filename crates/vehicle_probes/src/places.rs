@@ -15,7 +15,7 @@ use space_api::{EncounterEngine, EncounterProvider, HOUR_MS, Visit};
 use vehicle_api::records::EncounterGroup;
 
 use crate::traffic::{PORTS, away, catalogs, catalogs_with, id, place_of, put_at};
-use crate::travel::{Trip, level_for};
+use crate::travel::{self, Trip, level_for};
 use crate::{COURIER, ahead, holding};
 
 const BATTLE: &str = "probe.trade:poi/old_battle";
@@ -578,6 +578,76 @@ fn flies_there() -> Result<String, String> {
     )
 }
 
+/// The star system, the patrol and the pirates of the sample mod `customs`.
+const CUSTOMS: [(&str, &str); 2] = [
+    (
+        "patrol.rec.toml",
+        include_str!("../../../samples/mods/customs/records/patrol.rec.toml"),
+    ),
+    (
+        "varn.rec.toml",
+        include_str!("../../../samples/mods/customs/records/varn.rec.toml"),
+    ),
+];
+
+/// A ship jumps from Halvane to the star system of the mod, flies fast to the checkpoint and goes on
+/// ahead, as in the trial `customs`. Its nose points to the checkpoint when the flight ends, and
+/// the two ships of the patrol are there when it comes near.
+fn meets_patrol() -> Result<String, String> {
+    const CHECKPOINT: &str = "customs:poi/checkpoint";
+    let (varn, checkpoint) = (id("customs:body/varn"), id(CHECKPOINT));
+    // These checks do not run the module of the mod, which the scanner of the patrol names.
+    let texts = CUSTOMS.map(|(file, text)| (file, text.replace("hook = \"customs:scanner\"", "")));
+    let files = texts.each_ref().map(|(file, text)| (*file, text.as_str()));
+    let catalogs = travel::catalogs_with("customs", &files)?;
+    let mut trip = Trip::in_traffic(
+        catalogs,
+        "kjk.space:body/halvane_prime",
+        [200_000_000.0, 0.0, 0.0],
+    )?;
+    let mut pulled_out = 0;
+    loop {
+        trip.goes(Goal::Jump(id("customs:system/corsin")))?;
+        let before = trip.told.len();
+        trip.until(Command::default(), 600.0, |trip| {
+            let new = &trip.told[before..];
+            Ok((new.iter()).any(|(_, step)| {
+                matches!(step, TravelStep::Exited(_) | TravelStep::Interdicted(_))
+            }))
+        })?;
+        if (trip.told[before..].iter()).any(|(_, step)| *step == TravelStep::Exited(varn)) {
+            break;
+        }
+        // The pirates wait on this way.
+        pulled_out += 1;
+        trip.fly(Command::default(), 1.0)?;
+    }
+    trip.fly(Command::default(), 2.0)?;
+    trip.goes(Goal::Cruise(Some(checkpoint)))?;
+    trip.until_told(300.0, TravelStep::Ended(Some(checkpoint)))?;
+    let far_km = |trip: &mut Trip| -> Result<f64, String> {
+        let at = trip.seen_from(CHECKPOINT)?;
+        Ok(at.iter().map(|part| part * part).sum::<f64>().sqrt())
+    };
+    let out_km = far_km(&mut trip)?;
+    let (nose, at) = (trip.nose()?, trip.seen_from(CHECKPOINT)?);
+    let to_place = (0..3).map(|axis| -at[axis] * f64::from(nose[axis]));
+    let off_deg = (to_place.sum::<f64>() / out_km).clamp(-1.0, 1.0).acos();
+    let off_deg = off_deg.to_degrees();
+    let mut nearest_km = out_km;
+    let met = trip.until(ahead(1.0), 120.0, |trip| {
+        nearest_km = nearest_km.min(far_km(trip)?);
+        Ok(trip.drive.universe.encounter_crafts().count() == 2)
+    });
+    check(
+        met.is_ok() && off_deg < 30.0,
+        format!(
+            "pirates stopped the ship {pulled_out} times. It came out {out_km:.1} km from the checkpoint with its nose {off_deg:.0} degrees beside it, and was {nearest_km:.1} km away at the closest. {} ships of the patrol are there",
+            trip.drive.universe.encounter_crafts().count(),
+        ),
+    )
+}
+
 /// The same is the same after loads, with the cells in the other order, and in a recording.
 fn repeats() -> Result<String, String> {
     let run = |saves: bool, backwards: bool, records: bool| -> Result<Trip, String> {
@@ -629,6 +699,7 @@ pub fn probes() -> Checks {
         ("everything is there again", again()),
         ("a provider of another crate", provided()),
         ("a flight to the place and back", flies_there()),
+        ("a patrol waits at the end of a flight", meets_patrol()),
         (
             "a fight that is saved, turned round and replayed",
             repeats(),

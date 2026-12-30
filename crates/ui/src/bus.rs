@@ -82,7 +82,7 @@ pub enum BusValue {
 
 /// What a player in the seat of a vehicle can read about it
 /// ([`UiDataBus::populate_vehicle`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct VehicleValues<'a> {
     /// The name of the vehicle.
     pub name: &'a str,

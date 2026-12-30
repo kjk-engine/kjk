@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::World;
 use bevy_ecs::query::Allow;
+use sim_core::math::{dot, sub};
 use sim_core::universe::{CrossingEntry, ModuleTransition, TimeRule, TransitionRule};
 use sim_core::{CellId, SimId};
 use sim_world::universe_views::ActiveEntityEntry;
@@ -257,11 +258,8 @@ impl Universe {
             .collect();
         let away = |id: &SimId| {
             let (one, other) = (places.get(&via)?, places.get(id)?);
-            Some(
-                (0..3)
-                    .map(|axis| (one[axis] - other[axis]).powi(2))
-                    .sum::<f32>(),
-            )
+            let apart = sub(*one, *other);
+            Some(dot(apart, apart))
         };
         let nearest = (players.iter())
             .filter_map(|(seat, id)| Some((away(id)?, *seat)))
@@ -323,7 +321,7 @@ impl Universe {
         {
             exit.seat = caller;
         }
-        self.grouped(&players).remove(&caller).unwrap_or_default()
+        (self.grouped(&players).remove(&caller)).unwrap_or_else(BTreeSet::new)
     }
 
     /// Notes who leaves through a door or a trigger that leads to another module. A cell alone
