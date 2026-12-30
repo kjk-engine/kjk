@@ -527,7 +527,7 @@ fn place(from: &Path, to: &Path) -> std::io::Result<()> {
 /// A path beside `path` (this process's own) to make it in first, its
 /// folder made.
 fn partial(path: &Path) -> std::io::Result<PathBuf> {
-    if let Some(folder) = path.parent() {
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(folder)?;
     }
     let mut name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();

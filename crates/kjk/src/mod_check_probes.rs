@@ -328,11 +328,55 @@ fn short_paths() -> Result<String, String> {
     Ok("The mods beside a mod and the module in its folder are found".to_string())
 }
 
+/// `kjk bake collision` and `room_export` write to a bare file name in the current folder as well
+/// as to a file inside a new subfolder.
+fn bare_output_files() -> Result<String, String> {
+    let scratch = scratch("bake-bare");
+    let folder = scratch.path();
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let mesh = kjk_game::model_glb::GlbMesh {
+        name: "hull".to_string(),
+        positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 1.0]],
+        indices: vec![0, 1, 2],
+        ..kjk_game::model_glb::GlbMesh::default()
+    };
+    let glb = kjk_game::model_glb::write_glb(&[mesh], serde_json::json!({}));
+    std::fs::write(folder.join("ship.glb"), glb).map_err(|error| error.to_string())?;
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    for out in ["ship.kjkcol", "shapes/ship.kjkcol"] {
+        let done = std::process::Command::new(&program)
+            .args(["bake", "collision", "ship.glb", "--out", out])
+            .current_dir(folder)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !done.status.success() {
+            let text = [done.stdout, done.stderr].concat();
+            return Err(format!(
+                "`kjk bake collision --out {out}` failed: {}",
+                String::from_utf8_lossy(&text)
+            ));
+        }
+        let bytes = std::fs::read(folder.join(out)).map_err(|error| error.to_string())?;
+        let tree = collision::BoxTree::read(&bytes)?;
+        if tree.is_empty() {
+            return Err(format!("{out} has no boxes"));
+        }
+    }
+    crate::room_export::ensure_parent(Path::new("room.glb"))?;
+    let nested = folder.join("exported/room.glb");
+    crate::room_export::ensure_parent(&nested)?;
+    if !folder.join("exported").is_dir() {
+        return Err("ensure_parent did not create the subfolder".to_string());
+    }
+    Ok("`kjk bake collision` and `room_export` write bare file names and subfolders".to_string())
+}
+
 pub fn probes() -> Checks {
     vec![
         ("seats of mounts", seats_of_mounts()),
         ("animations of the game", animations_of_the_game()),
         ("notices of scripts", notices_of_scripts()),
         ("short paths", short_paths()),
+        ("bare output files", bare_output_files()),
     ]
 }
