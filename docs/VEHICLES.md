@@ -1134,22 +1134,23 @@ the vehicle, and one with `add` adds to it.
 | `spread_mul` | How far the shots of the guns stray. |
 
 A vehicle with parts of the kind `engine` needs them. When one of two engines is broken,
-the vehicle speeds up half as fast. It also turns more slowly, because the engines feed the
-thrusters that turn it. A vehicle whose engines are all broken has lost half of its turn rate,
-and one with one broken engine of two has lost a quarter. A vehicle without such parts has its
-engines built in.
+the vehicle speeds up half as fast. It also turns more slowly. The rule `vehicles.power.turn_lost`
+says how much of its turn rate a vehicle has lost when all of its engines are broken. With one broken
+engine of two it has lost half of that. A vehicle without such parts has its engines built in.
 
 A ship whose engines push only on one side turns towards the other side by itself. `at` of the
-hardpoints says where each engine is. At full thrust the ship turns with a quarter of its turn
-rate, and with less thrust it turns more slowly. The pilot can steer against it, and an AI pilot
+hardpoints says where each engine is. The rule `vehicles.power.lopsided_pull` says how fast the ship
+turns at full thrust. With less thrust it turns more slowly. The pilot can steer against it, and an AI pilot
 always does. The handling models `space`, `atmosphere` and `hover` do this. Wheels, tracks, legs
 and rails keep a vehicle on its course. A handling model of a mod decides about this by itself.
 
 `rolled` is for crafted parts. Every part of such a kind changes some numbers of the vehicle by
 chance, and it keeps them for good. A part gets four of the numbers in the list, or all of them
-when the list is shorter. Each entry has the smallest and the largest change in thousandths. The
-names are those of `change_craft_stat`, such as `accel`, `yaw`, `top_speed`, `shield` and
-`signature`. This engine gives a ship 5% to 20% more thrust and may make it easier to find:
+when the list is shorter. Each entry has the smallest and the largest change in thousandths, from
+-1,000 to 9,000. The names are those of `change_craft_stat`: `mass`, `accel`, `brake`, `left_accel`,
+`right_accel`, `up_accel`, `down_accel`, `pitch`, `yaw`, `roll`, `top_speed`, `boost_speed`, `shield`,
+`shield_recharge`, `sensors`, `signature`, `jump_time`, `thrust`, `turn` and `spread`. With this engine
+a ship speeds up 5% to 20% faster, and it may be easier to find:
 
 ```toml
 [fields.rolled]
@@ -1168,7 +1169,8 @@ The host works out what a vehicle can do in this order.
 2. The parts with their `tuning_deltas`, in the order of the hardpoints. A worn part does only a
    share of them.
 3. The skill of the pilot. Each point of Dexterity modifier and Awareness makes the vehicle turn
-   1% faster, up to 15%.
+   faster. The rules `vehicles.crew.turn_per_point` and `vehicles.crew.turn_most` set how much one
+   point and all points together add.
 4. The changes of mods (`change_craft_stat`) and of crafted parts. All of them add up.
 5. The mass of the cargo. A script sets it with `set_craft_cargo` or `SetVehicleCargo` and reads it
    with `read_craft_cargo` or `GetVehicleCargo`. A WASM mod does the same with `set_cargo` and
@@ -1182,13 +1184,16 @@ The players get only the result (`CraftStats`).
 
 #### Parts with a key
 
+An `active` needs `effect`, `slot`, `duration_ms` and `cooldown_ms`. A part with a `gun` cannot have
+an `active`.
+
 | Field of `active` | Meaning |
 |---|---|
 | `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `ecm` jams the missiles of the enemies in reach. See "Jammers". `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". `tow_line` takes a wreck, an empty ship or an object in tow. See "Tow lines". `hook` leaves the effect to the function of a mod, which the part names with `hook`. It needs a `cooldown_ms` of at least 100. |
 | `slot` | The key: `special`, `countermeasures`, `boost` or `jump`. All parts with the same key start together. |
-| `duration_ms`, `cooldown_ms` | How long the effect lasts, and how long the part rests after that. |
-| `heat_cost` | How hot one use makes the part, in percent. |
-| `power_draw` | How much more power the part needs while the effect lasts. |
+| `duration_ms`, `cooldown_ms` | How long the effect lasts, and how long the part rests after that, in milliseconds. `duration_ms` is more than 0, and both together are at most 65,535. |
+| `heat_cost` | How hot one use makes the part, in percent, from 0 to 100. It is 0 when it is missing. |
+| `power_draw` | How much more power the part needs while the effect lasts. It is 0 when it is missing. |
 | `reach_m` | Only for `tractor_beam`, `tow_line` and `ecm`, which need it. How far it reaches. A beam counts from the dock port, a line from the hull, and a jammer from the middle of the vehicle. |
 | `pull_m_s` | Only for `tractor_beam` and `tow_line`, which need it. How fast it pulls. |
 | `length_m` | Only for `tow_line`, which needs it. How many metres of room the line leaves between the two ships. |
@@ -1217,26 +1222,39 @@ a missile that follows the ship is close.
 
 #### Power and heat
 
-A vehicle with a reactor shares its power by 16 points between the engines, the shields,
-the weapons and the systems. At first each of the four has 4 points. A key gives one of
-them 7 points and each of the others 3. The same key brings the balance back. More points
+A vehicle with a reactor divides its power by 16 points between the engines, the shields,
+the weapons and the systems. At first each of the four has 4 points. A key moves points to one of
+them. This one then has as many points as the rule `vehicles.power.favoured_pips` says, and the
+other three divide the rest. The same key brings the balance back. More points
 also make the engines faster and let the vehicle turn faster, charge the shields faster, let the
 guns fire more often and let the sensors reach further.
 
+The kind of a part says which of the four its power comes from.
+
+| Kind of the part | Where its power comes from |
+|---|---|
+| `engine`, `booster`, `repulsor` | The engines |
+| `shield` | The shields |
+| `weapon` | The weapons |
+| Every other kind | The systems |
+
 What one of the four does not need goes to the others. When the power is still not enough,
-parts stop. The part with the smallest `priority` stops first. Of two parts with the same
+parts stop. Each of the four stops its own parts, and the part with the smallest `priority` stops
+first. Of two parts with the same
 priority the one whose hardpoint comes later stops first. `kjk mod check` warns when the usual
 parts of a vehicle need more power than its reactor makes. The page **Parts** of the vehicle screen
 warns the player too, for the parts that the vehicle has and for a part that a workshop offers. It
 names the parts that stay without power when each of the four has 4 points. The player can still buy
 such a part. A vehicle without a reactor has all the power that it needs.
 
-A part with 100% heat stops. It works again when it has cooled down to 50%.
+A part with 100% heat stops. It works again when it has cooled down. The rule
+`vehicles.heat.cooled_at` says how much heat it can still have then.
 
 #### Sets of parts
 
 The field `loadout` of a vehicle names its usual parts. A record of the kind `loadout` is
-another set of parts for the same vehicle.
+another set of parts for the same vehicle. It needs `name` and `vehicle`. A hardpoint that is not in
+`parts` stays empty.
 
 ```toml
 schema = 1
@@ -1265,18 +1283,20 @@ inside.
 
 ### Shields
 
-A shield generator is a part with the field `shield`.
+A shield generator is a part of the kind `shield` with the field `shield`. It needs `points` and
+`recharge_per_s`.
 
-| Field | Meaning |
+| Field of `shield` | Meaning |
 |---|---|
-| `points` | How much damage the shield takes on each side of the vehicle. A vehicle with several generators has the sum of their points. |
+| `points` | How much damage the shield takes on each side of the vehicle. It is more than 0. A vehicle with several generators has the sum of their points. |
 | `recharge_per_s` | How many points each side gets back in a second. |
-| `recharge_after_ms` | How long a side has to be without a hit until it gets points back. |
-| `color` | The light of the shield where a shot hits it. |
+| `recharge_after_ms` | How long a side has to be without a hit until it gets points back, in milliseconds. It is 4,000 when it is missing. |
+| `color` | The light of the shield where a shot hits it: red, green and blue, each from 0 to 1. It is `[0.3, 0.6, 1.0]` when it is missing, which is a blue. |
 
 The shield of the side that is hit takes the damage first. The rest of a shot that is
-too strong for it goes on to the hull. A generator with less than half of its points
-charges the shield more slowly, and a broken one makes no shield.
+too strong for it goes on to the hull. A worn generator charges the shield more slowly, and a broken
+one makes no shield. The rule `vehicles.guns.worn_at` says from which loss of points on a part is
+worn.
 
 ### Sensors
 
@@ -1287,8 +1307,8 @@ between two ships hides them from each other. The sensors know a ship in three w
 | Level | From where on | What the pilot reads |
 |---|---|---|
 | Detected | The whole range | "Unknown ship" and the distance |
-| Identified | 60% of the range | The name and the distance |
-| Scanned | 15% of the range, after 5 seconds | The name, the distance and how much of the hull is left |
+| Identified | A part of the range (`vehicles.sensors.identify_share`) | The name and the distance |
+| Scanned | A smaller part of the range (`vehicles.sensors.scan_share`), after some seconds (`vehicles.sensors.scan_ms`) | The name, the distance and how much of the hull is left |
 
 The numbers are in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md). A
 native plugin can replace the rule with `VehicleEngine::sensor_rules`. A mod with a WASM module can
@@ -1305,22 +1325,24 @@ game draws them. A server can hold them back (the setting `hide_unknown_ships` i
 A missile is a shot whose record names a `guidance` record. The gun that fires it is a
 launcher, and it works like any other gun.
 
-| Field of a `guidance` record | Meaning |
-|---|---|
-| `pursuit` | How the missile turns. `pure` always points at the target. `lead` points at the place where the two will meet. `proportional` turns faster than the direction to the target turns, and it needs the smallest turns. |
-| `gain` | How many times as fast as that direction the missile turns. Only `proportional` uses it. |
-| `turn_deg_s` | How fast the missile turns at most. |
-| `seeker_deg` | How far from its nose the missile sees the target. When the target is further to the side, the missile loses it for good and flies straight on. |
-| `straight_ms` | How long the missile flies straight on after it left the launcher. |
-| `lock_ms` | How long a target has to be in front of the launcher until the lock is complete. |
-| `lock_deg`, `lock_m` | How far to the side and how far away the target can be for that. |
-| `decoyed_thousandths` | How likely it is that chaff leads the missile astray, in thousandths. |
-| `jammed_thousandths` | How likely it is that a jammer leads the missile astray when it starts, in thousandths. It is 400 when the record does not have it. |
-| `guide` | The function of a mod that says where the missile turns, for example `my_mod:climb`. Then `pursuit` and `gain` count only when that function fails. |
+Only `turn_deg_s` is required.
+
+| Field of a `guidance` record | Meaning | Without the field |
+|---|---|---|
+| `pursuit` | How the missile turns. `pure` always points at the target. `lead` points at the place where the two will meet. `proportional` turns faster than the direction to the target turns, and it needs the smallest turns. | `proportional` |
+| `gain` | How many times as fast as that direction the missile turns. Only `proportional` uses it. | 4 |
+| `turn_deg_s` | How many degrees the missile turns in a second at most. | |
+| `seeker_deg` | How far from its nose the missile sees the target, in degrees. When the target is further to the side, the missile loses it for good and flies straight on. | 60 |
+| `straight_ms` | How long the missile flies straight on after it left the launcher, in milliseconds. | 250 |
+| `lock_ms` | How long a target has to be in front of the launcher until the lock is complete, in milliseconds. | 1,500 |
+| `lock_deg`, `lock_m` | How many degrees to the side and how many metres away the target can be for that. | 12 and 3,000 |
+| `decoyed_thousandths` | How likely it is that chaff leads the missile astray, in thousandths. | 700 |
+| `jammed_thousandths` | How likely it is that a jammer leads the missile astray when it starts, in thousandths. | 400 |
+| `guide` | The function of a mod that says where the missile turns, for example `my_mod:climb`. Then `pursuit` and `gain` count only when that function fails. | No function |
 
 The seat of a launcher locks on an enemy before anybody else, and then on the ship that
 is closest to the direction of the launcher. The key "Aim" locks on the ship that is closest to that
-direction, also when it is no enemy. The key "Lock On" picks the next one. A
+direction, also when it is no enemy. The key "Lock-On" picks the next one. A
 missile that is fired before the lock is complete flies straight on. An AI pilot locks
 only on the ship that it attacks, and it waits for the lock.
 
