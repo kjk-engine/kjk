@@ -186,6 +186,23 @@ pub fn in_space() -> Result<(Universe, CellId), String> {
     Ok((trip.drive.universe, home))
 }
 
+/// The ship of the player lands on the field, takes off again and flies to another star system.
+/// Pirates pull it out of its jump on the way. `look` sees the universe once in each second.
+pub fn on_a_journey(mut look: impl FnMut(&mut Universe) + 'static) -> Result<(), String> {
+    let mut trip = Trip::new(true)?;
+    let mut ticks = 0;
+    trip.after = Some(Box::new(move |universe, _| {
+        ticks += 1;
+        if ticks % TICKS_A_SECOND == 0 {
+            look(universe);
+        }
+        Ok(())
+    }));
+    trip.lands(|_| Ok(()))?;
+    trip.takes_off(|_| Ok(()))?;
+    trip.flies_to_tatooine()
+}
+
 struct Landing {
     /// Whether the ship waited for the area, and the host knew about it.
     waits: bool,
