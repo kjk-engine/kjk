@@ -1378,14 +1378,15 @@ lock_ms = 2500
 A dock port is a hardpoint with the kind `dock`. It looks out of the vehicle along
 its own first axis. A ship docks when its pilot presses the key and one of its free
 ports is close to a free port of another vehicle, faces it and is slow enough. The
-limits are in the chapter "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
+limits are in the section "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
 not fit a port that is smaller than itself. The other vehicle then draws the ship to
 its port. An enemy ship does not open its ports until it is out of action.
 
-The hulls of the two ships must let their ports come within 3 m of each other. A port on the side of
+The hulls of the two ships must let their ports come close to each other. The rule
+`vehicles.dock.reach_m` says how close. A port on the side of
 a ship should therefore be one of the outermost places of that side. The wings of the courier reach
-1.6 m past its airlock. A ship whose wings reach 3 m or more past its port cannot dock at another
-ship with a flat side. The check "every ship docks at every other one" in the group `docks` flies
+1.6 m past its airlock. A ship whose wings reach farther past its port than this rule says cannot
+dock at another ship with a flat side. The check "every ship docks at every other one" in the group `docks` flies
 every pair of kjk's ships together, and the hulls have to let the ports come within 2 m.
 
 A port of a station can also lead straight into an area of the game. [`STAR-SYSTEMS.md`](STAR-SYSTEMS.md),
@@ -1433,8 +1434,8 @@ docked at it.
   formation.
 - The fighters wait in their ports while no enemy is within the range of the carrier's sensors
   (`sensors_m`).
-- When an enemy comes, the carrier lets one fighter go every 3 seconds. The fighter in the first port
-  goes first. The rule `vehicles.dock.launch_every_ms` has this time.
+- When an enemy comes, the carrier lets one fighter go after another. The fighter in the first port
+  goes first. The rule `vehicles.dock.launch_every_ms` sets the time between two of them.
 - A fighter with the order to attack somebody leaves its port at any distance. A fighter with the
   order to follow or to hold its position stays docked until the order changes.
 - A ship with a player in the pilot's seat leaves only when the player presses the key.
@@ -1529,7 +1530,8 @@ something that is towed cannot tow anything itself.
 
 The line also lets go by itself in these cases.
 
-- The two are 1.25 times as far apart as the line reaches. Then it tears.
+- The two are much farther apart than the line reaches. Then it tears. The rule
+  `vehicles.tow.tears_share` says at how many times its reach this happens.
 - The part or the ship with the line does not work any more.
 - One of the two docks, lands, or sets out on a way through the star system or on a jump.
 - Somebody flies the other ship again.
@@ -1552,8 +1554,8 @@ kjk play --stage space --headless --cmds "seat pilot; wait 1s; refit courier_sal
 An escape pod is a part of the kind `pod`. Its field `pod` names a vehicle with at least one
 seat. When somebody leaves the ship in it, the game makes a new vehicle with this record at the
 place of the hardpoint. The character sits in its first seat. The pod flies away along the
-first axis of the hardpoint, with 20 m/s on top of the speed of the ship. The number is
-`speed_m_s` in the section `vehicles.pods` of the rules.
+first axis of the hardpoint. The rule `vehicles.pods.speed_m_s` sets how much faster than the ship
+it is then.
 
 A player in a seat leaves in the first pod that has a free way. A player who walks around
 inside of the ship has to stand near `enter_at` of a pod. The part is gone after that. A crew
@@ -1602,8 +1604,8 @@ Somebody without an escape pod can leave a ship too. This happens in two cases.
 - A ship breaks up, and somebody is still in one of its seats.
 - A player in a seat of a ship that is out of action holds the key for the pods, and no pod is left.
 
-The character then drifts away from the ship with 1.5 m/s. The number is `adrift_m_s` in the section
-`vehicles.pods` of the rules. The pilot of another ship who is within 40 m takes the character on
+The character then drifts away from the ship. The rule `vehicles.pods.adrift_m_s` sets how fast. The
+pilot of another ship who is within 40 m takes the character on
 board with the key for objects, and the character sits in a free seat of this ship. A seat from which
 nobody steers is taken first. A seat that is locked, has a check or is only for members of a faction
 stays free. Without a free seat the pilot is told that it does not work. Nobody attacks the character
@@ -1614,14 +1616,15 @@ The character sits in an object with a seat. It is the record
 another object for its crew.
 
 The crew of a ship leaves it too when the ship is out of action and no player is aboard. That is
-the AI pilot, the crew of the guns, and every character in a seat who has no player. One of them
-leaves every 1.5 seconds until everybody is out or the ship has no more pods. Each pod flies 2,000
-metres away from the wreck and waits there. Nobody attacks it. An AI pilot or gunner has no body
-in the game, so its pod is gone after 60 seconds, as if somebody had picked it up. A pod with a
+the AI pilot, the crew of the guns, and every character in a seat who has no player. They leave one
+after another until everybody is out or the ship has no more pods. The rule
+`vehicles.pods.crew_every_ms` sets the time between two pods. Each pod flies away from the wreck and
+waits there. The rule `vehicles.pods.away_m` sets how far it flies. Nobody attacks it. An AI pilot or
+gunner has no body in the game, so its pod disappears after some time, as if somebody had picked it
+up. The rule `vehicles.pods.crew_adrift_ms` sets this time. A pod with a
 character in it stays. The crew stays in the ship while another ship holds it, while its inside
-is in use, and while a player is aboard. The numbers `crew_every_ms`, `away_m` and
-`crew_adrift_ms` are in the section `vehicles.pods` of the rules. The record of a pod needs the
-field `autopilot`, which names the pilot who flies it, or else the pilot of the ship flies it.
+is in use, and while a player is aboard. The field `autopilot` in the record of a pod
+names the pilot who flies it. Without this field the pilot of the ship flies it.
 
 ### Objects in space
 
@@ -1648,6 +1651,8 @@ at = [0.0, 0.0, 0.0]
 half = [0.82, 0.82, 1.89]
 ```
 
+Only `name` is required.
+
 | Field | Meaning |
 |---|---|
 | `name` | The name that the player reads. |
@@ -1656,16 +1661,17 @@ half = [0.82, 0.82, 1.89]
 | `collision` | The exact shape of a large object, as for a ship (section "The shape of a large ship"). |
 | `solid` | Whether ships run into the object. With `false` they fly through it, but shots still hit it. It is `true` without this field. |
 | `hull_points` | How much damage the object takes before it is destroyed. Without this field it cannot be damaged. |
-| `armour`, `destroyed_sound` | As for a vehicle. |
-| `signature` | How easy it is for sensors to find the object. With 0.5 a ship has to be twice as close, and with 0 no sensor finds it. |
-| `blocks_sensors` | With `true` the sensors of ships cannot look through the object. |
-| `use_m` | How close the hull of a ship has to be to the middle of the object to use it, in metres. Without this field nobody can use it. |
+| `armour` | How strong the object is, as for a vehicle. It is `light` without this field. |
+| `destroyed_sound` | The sound of the object when it is destroyed. It is the name of a sound file of the game. |
+| `signature` | How easy it is for sensors to find the object. With 0.5 a ship has to be twice as close, and with 0 no sensor finds it. It is 1 without this field. |
+| `blocks_sensors` | With `true` the sensors of ships cannot look through the object. It is `false` without this field. |
+| `use_m` | How close the hull of a ship has to be to the middle of the object to use it, in metres. It is 10,000 at most. Without this field nobody can use the object. |
 | `used_by` | `key` when a pilot has to press the key for it. `near` when every ship that comes close enough uses it, as with a mine. It is `key` without this field. |
-| `use_text` | What the pilot reads who can use the object with the key. |
-| `used_up` | With `true` the object is gone after a ship used it once. |
-| `stays_s` | How long the object stays, in seconds. Without this field it stays for good. |
+| `use_text` | What the pilot reads who can use the object with the key. It needs `use_m`, and an object with `used_by = "near"` cannot have it. |
+| `used_up` | With `true` the object is gone after a ship used it once. It needs `use_m`. It is `false` without this field. |
+| `stays_s` | How long the object stays, from 1 to 2,592,000 seconds, which are 30 days. Without this field it stays for good. |
 | `seats` | Seats for people who drift in space, each under its own name. They have the fields of the seats of a vehicle, but they control nothing. A ship that uses the object takes the people in it into its own free seats. An object with seats needs `use_m`, and it cannot have `hull_points` or `stays_s`. Without a `model` only the people are drawn. |
-| `ports` | Dock ports, each under its own name. A tractor beam needs one to hold the object. |
+| `ports` | Places for ships to dock, each under its own name. They are hardpoints of the kind `dock` or `breach`. A tractor beam can only take an object that has one. |
 | `towable` | Whether a ship can take the object in tow with a tow line. It is `true` without this field. |
 | `mass_kg` | How heavy the object is for a ship that tows it, in kilograms. It is 1,000 without this field. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) for the events `used`, `damaged`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
