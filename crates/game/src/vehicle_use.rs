@@ -580,20 +580,12 @@ pub struct VehicleUsePlugin;
 
 impl Plugin for VehicleUsePlugin {
     fn build(&self, app: &mut App) {
+        add_take_keys(app);
         app.init_resource::<VehicleUse>()
             .init_resource::<DrawnCrafts>()
             .init_resource::<DrawnShots>()
             .init_resource::<DrawnPieces>()
             .init_resource::<Cockpit>()
-            .add_systems(
-                PreUpdate,
-                take_keys
-                    .in_set(crate::pad::Sampled)
-                    .after(crate::photo_mode::take_keys)
-                    .run_if(resource_exists::<PresentedSnapshot>)
-                    .run_if(resource_exists::<OwnSeat>)
-                    .run_if(resource_exists::<SceneSwap>),
-            )
             .add_systems(
                 PreUpdate,
                 hatches::look
@@ -944,10 +936,24 @@ fn turned_on_way(had: &Seated, now: &Seated) -> Option<Vec2> {
     (is_on_way && turned.length() < MOST_TURN_DEG).then_some(turned)
 }
 
+/// The keys of a vehicle are taken after those of the photo mode, as soon as there is a player in
+/// a scene.
+pub(crate) fn add_take_keys(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        take_keys
+            .in_set(crate::pad::Sampled)
+            .after(crate::photo_mode::take_keys)
+            .run_if(resource_exists::<PresentedSnapshot>)
+            .run_if(resource_exists::<OwnSeat>)
+            .run_if(resource_exists::<SceneSwap>),
+    );
+}
+
 /// Finds the seat of the player's character, takes the keys away that do
 /// nothing in it, and turns the view with the keys that turn a ground vehicle.
 #[allow(clippy::too_many_arguments)]
-fn take_keys(
+pub(crate) fn take_keys(
     mut used: ResMut<VehicleUse>,
     mut actions: ResMut<Actions>,
     mut outgoing: Option<ResMut<Outgoing>>,

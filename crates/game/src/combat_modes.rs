@@ -728,6 +728,7 @@ pub struct CombatModesPlugin;
 
 impl Plugin for CombatModesPlugin {
     fn build(&self, app: &mut App) {
+        add_classic_controls(app);
         app.init_resource::<CombatModeIds>()
             .init_resource::<ActiveCombatModes>()
             .init_resource::<ActiveModeCapabilities>()
@@ -751,9 +752,6 @@ impl Plugin for CombatModesPlugin {
             .add_systems(
                 PreUpdate,
                 (
-                    classic_controls
-                        .in_set(crate::pad::Sampled)
-                        .after(crate::photo_mode::take_keys),
                     dispatch_mod_actions.in_set(crate::hud_api::ModActionsDispatched),
                     remote_droid_stim
                         .in_set(crate::hud_api::BarUsed)
@@ -1378,6 +1376,19 @@ fn send_hud_actions(
     }
 }
 
+/// KOTOR's controls come after the keys of the vehicle, which finds out there whether the player
+/// sits. So the press of E that got the player into the seat stays held for the vehicle, and does
+/// not get the player out again.
+fn add_classic_controls(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        classic_controls
+            .in_set(crate::pad::Sampled)
+            .after(crate::photo_mode::take_keys)
+            .after(vehicle_use::take_keys),
+    );
+}
+
 /// Applies the Classic KOTOR controls preset while a combat mode is on and no
 /// screen or dialogue is open (`session::view_rig::resolve_controls`):
 /// - `W`/`S`: move forward / backward
@@ -1512,9 +1523,10 @@ fn classic_controls(
     let keymap = keymap
         .as_deref()
         .unwrap_or_else(|| crate::settings::KeyMap::defaults());
-    // E boards the vehicle that the screen offers. It picks no target then.
+    // E boards the vehicle that the screen offers. It picks no target then. The key still belongs
+    // to the vehicle while the player sits in it, because this mode ends one frame later.
     let boards = keymap.key(crate::settings::Action::Use) == Some(KeyCode::KeyE)
-        && vehicle.is_some_and(|vehicle| vehicle.offers);
+        && (vehicle_use::sits(vehicle.as_deref()) || vehicle.is_some_and(|vehicle| vehicle.offers));
 
     let out = session::view_rig::resolve_controls(session::view_rig::ClassicControlsInput {
         mode_active: true,

@@ -12,10 +12,13 @@ use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
 use bevy::input::{ButtonState, InputPlugin};
 use session::mod_hooks::{ResolvedModInput, ResolvedModInputKind};
 use sim::probe::{Checks, check};
+use sim::{Command, Seat, buttons};
+use vehicle_probes::Drive;
 
 use super::*;
 use crate::pad::{Actions, ModActions, PadPresses, SticksPlugin};
 use crate::settings::{Action, ActiveModInputs, KeyMap, ModKeyMap, ModPadMap, mod_pad_chord};
+use crate::sim_host::{Look, OwnSeat, SceneSwap};
 use crate::view_mods::{HudEvents, ModCursor};
 
 const MODE: &str = "test.classic";
@@ -99,14 +102,17 @@ impl Desk {
             .init_resource::<Time<Real>>()
             .add_systems(
                 PreUpdate,
-                (crate::pad::sample, classic_controls)
+                (crate::pad::sample, crate::photo_mode::take_keys)
                     .chain()
+                    .in_set(crate::pad::Sampled)
                     .after(crate::pad::Settled),
             )
             .add_systems(
                 Update,
                 (publish_modes, reset_mode_client_state, read_rig_input).chain(),
             );
+        vehicle_use::add_take_keys(&mut app);
+        add_classic_controls(&mut app);
         let pad = app.world_mut().spawn_empty().id();
         let connection = GamepadConnection::Connected {
             name: "test pad".into(),
@@ -138,6 +144,42 @@ impl Desk {
             VehicleUse::default()
         });
         self.frames();
+    }
+
+    /// The player sees the world of `drive`, in the scene of its level.
+    fn show(&mut self, drive: &mut Drive) -> Result<(), String> {
+        let mut snapshot = drive.snapshot()?;
+        snapshot.active_sim_modes = vec![0];
+        let shown = PresentedSnapshot(sim::Presented::shared(Arc::new(snapshot)), Vec::new());
+        self.app.insert_resource(shown);
+        self.app.insert_resource(OwnSeat(Seat(0)));
+        self.app.insert_resource(SceneSwap {
+            generation: 1,
+            session_generation: 1,
+            cell_rev: 0,
+            body: None,
+            level: drive.level().clone(),
+            scene: true,
+            resolver: None,
+            step: None,
+        });
+        Ok(())
+    }
+
+    fn offers(&mut self, offers: bool) {
+        self.app.world_mut().resource_mut::<VehicleUse>().offers = offers;
+    }
+
+    /// Whether the host hears of the use key from a player in a seat.
+    fn leaves(&self) -> bool {
+        let used = self.app.world().resource::<VehicleUse>();
+        let look = Look {
+            pitch: 0.0,
+            yaw: 0.0,
+        };
+        let look = (look, [0.0; 2]);
+        let command = vehicle_use::steer(Some(used), &self.actions(), look, Command::default());
+        used.seated.is_some() && command.buttons & buttons::USE != 0
     }
 
     /// Whether `action` is held while its key is down.
@@ -198,7 +240,7 @@ impl Desk {
     /// Presses the key E. The answer is whether it is the use key then, and which target it
     /// picks.
     fn use_key(&mut self, offers: bool) -> (bool, i8) {
-        self.app.world_mut().resource_mut::<VehicleUse>().offers = offers;
+        self.offers(offers);
         self.keyboard(KeyCode::KeyE, ButtonState::Pressed);
         let is_use = self.actions().pressed(Action::Use);
         let target = self.app.world().resource::<ClassicTarget>().pending_cycle;
@@ -252,6 +294,34 @@ fn boards() -> Result<String, String> {
     )
 }
 
+/// The player still holds E when the character sits already. The screen offers no seat from the
+/// frame on that shows the character in it, and the mode ends a frame after that. Only the next
+/// press gets the character out again.
+fn stays() -> Result<String, String> {
+    let mut desk = Desk::new();
+    desk.show(&mut Drive::bike()?)?;
+    desk.offers(true);
+    desk.keyboard(KeyCode::KeyE, ButtonState::Pressed);
+    let boards = desk.actions().pressed(Action::Use);
+    desk.show(&mut Drive::riding()?)?;
+    desk.offers(false);
+    let first = [(); 5].map(|()| {
+        desk.app.update();
+        desk.leaves()
+    });
+    let sits = vehicle_use::sits(desk.app.world().get_resource());
+    desk.keyboard(KeyCode::KeyE, ButtonState::Released);
+    let up = desk.leaves();
+    desk.keyboard(KeyCode::KeyE, ButtonState::Pressed);
+    let next = desk.leaves();
+    check(
+        boards && sits && first == [false; 5] && !up && next,
+        format!(
+            "E is the use key beside the bike: {boards}. The player sits: {sits}. The held key gets the player out in the next 5 frames: {first:?}, the released one: {up}, the next press: {next}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         (
@@ -265,6 +335,10 @@ pub fn probes() -> Checks {
         (
             "in KOTOR's combat mode E boards the ship that the screen offers",
             boards(),
+        ),
+        (
+            "in KOTOR's combat mode the press of E that got the player into a seat does not get them out",
+            stays(),
         ),
     ]
 }
