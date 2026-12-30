@@ -7,8 +7,8 @@ It writes these pictures into `layers` of the skin folder, and `skin_layers.py` 
     lid_shade    colour on the upper lid up to the fold, stronger at the outer corner, and a thin smudge under the eye
     lid_deep     the darkest part of it, close to the lashes and in the outer corner
     wing         a line at the roots of the upper lashes that leaves the outer corner upward
-    lip_color    the whole red of the lips with a clean border, from corner to corner
-    lip_edge     a narrow darker line inside that border and in the corners
+    lip_color    the whole red of the lips from corner to corner. Its border is soft and a little uneven, as on bare lips
+    lip_shade    soft shade where the lips meet and in the corners of the mouth
     contour      soft shade under the cheekbones, at the temples, beside the nose and under the jaw
     glow         soft light on the cheekbones, the bridge of the nose, the bow of the lips and the chin
     cheek_color  blush from the cheek up to the cheekbone
@@ -94,6 +94,16 @@ def to_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray,
     return np.linalg.norm(p - a - s[:, None] * (b - a), axis=1), s
 
 
+def _grain(x: np.ndarray, y: np.ndarray, wide: float, high: float, seed: int) -> np.ndarray:
+    """Smooth random numbers from -1 to 1 whose grains are `wide` times `high` millimetres."""
+    r = np.random.default_rng(seed).uniform(-1, 1, (256, 256)).astype(np.float32)
+    a, b = x / wide % 256, y / high % 256
+    i, j = np.floor(a).astype(int), np.floor(b).astype(int)
+    s, t = step(0, 1, a - i), step(0, 1, b - j)
+    at = lambda m, n: r[(j + n) % 256, (i + m) % 256]  # noqa: E731
+    return (at(0, 0) * (1 - s) + at(1, 0) * s) * (1 - t) + (at(0, 1) * (1 - s) + at(1, 1) * s) * t
+
+
 def masks(v: np.ndarray) -> dict[str, np.ndarray]:
     """The layers for the head points `v` in the space of the head model, in millimetres."""
     g = c.gnm()
@@ -129,10 +139,15 @@ def masks(v: np.ndarray) -> dict[str, np.ndarray]:
     reach = 5.6 + 3.4 * step(0.0, 0.70, s_up)
     side = step(-0.25, 0.45, s_up)
     shade = np.exp(-((near / reach) ** 1.9)) * above * (0.62 + 0.38 * side) * (1 - step(5.0, 12.0, beyond))
-    under = np.exp(-((d_low / (1.4 + 1.6 * s_low)) ** 2)) * (0.55 + 0.45 * step(0.10, 0.85, s_low)) * (1 - above) * (1 - step(1.0, 5.0, beyond))
+    # The lower lashes grow about 2 mm away from the eyeball. The smudge starts there. The wet rim gets only some of it, and more at
+    # the outer corner, where the smudge meets the wing.
+    root = np.maximum(d_low - 1.9, 0)
+    wet = 0.25 + 0.65 * step(0.55, 1.0, s_low)
+    dry = wet + (1 - wet) * step(0.8, 1.9, d_low)
+    under = np.exp(-((root / (1.3 + 1.7 * s_low)) ** 1.7)) * dry * (0.45 + 0.50 * step(0.10, 0.75, s_low)) * (1 - above) * (1 - step(1.0, 5.0, beyond))
     out["lid_shade"] = np.maximum(shade, under) * outer
     deep = np.exp(-((near / (2.4 + 4.0 * step(0.20, 0.95, s_up))) ** 1.8)) * above * (0.50 + 0.50 * step(0.10, 0.75, s_up)) * (1 - step(3.0, 8.5, beyond))
-    out["lid_deep"] = np.maximum(deep, 0.85 * np.exp(-((d_low / 0.9) ** 2)) * (0.35 + 0.65 * step(0.15, 0.80, s_low)) * (1 - step(0.3, 2.0, beyond))) * outer
+    out["lid_deep"] = np.maximum(deep, 0.60 * np.exp(-((root / 0.8) ** 2)) * dry * (1 - above) * (0.30 + 0.70 * step(0.15, 0.70, s_low)) * (1 - step(0.3, 2.0, beyond))) * outer
     # The liner is a band at the roots of the lashes. Its tail leaves the corner and gets thinner.
     tail = corner + np.linspace(0, 1, 40)[:, None] * [6.0, 2.9, 0] + np.linspace(0, 1, 40)[:, None] ** 2 * [0, 0.5, 0]
     flat = p[:, :2]
@@ -154,8 +169,15 @@ def masks(v: np.ndarray) -> dict[str, np.ndarray]:
     front = step(place["l54"][2] - 12, place["l54"][2] - 5, z)
     lips = step(-0.55, 0.95, room) * front
     inside_mouth = step(0.2, 0.7, sock)
-    out["lip_color"] = lips * (1 - inside_mouth)
-    out["lip_edge"] = lips * (1 - inside_mouth) * np.maximum(1 - step(0.4, 1.9, room), 0.8 * step(end[0] - 8, end[0] - 1, x))
+    # The colour ends within about 1.5 mm, along the fine creases of the lips and not on a line.
+    across = p[:, 0] * np.sign(v[tri[:, 0], 0] + 1e-9)
+    uneven = 0.22 * _grain(across, y, 0.55, 2.4, 1) + 0.18 * _grain(across, y, 1.7, 2.8, 2)
+    soft_room = room + uneven
+    out["lip_color"] = step(-0.7, 1.15, soft_room) * front * (1 - inside_mouth)
+    meet = np.array([0.5 * (place["l62"] + place["l66"]) * [0, 1, 1], 0.5 * (both(63, 61) + both(65, 67)), both(64, 60), [end[0], end[1], 0]])
+    seam = np.interp(x, meet[:, 0], meet[:, 1])
+    corner_shade = np.exp(-(np.linalg.norm((p[:, :2] - [end[0] - 0.4, end[1]]) / [2.6, 1.0], axis=1) ** 2))
+    out["lip_shade"] = np.maximum(np.exp(-(((y - seam) / 1.4) ** 2)) * step(-0.5, 1.0, room), 0.6 * corner_shade) * front
 
     # Shade and light that follow the bones.
     def spot(a, b, wide_a, wide_b, low=0.0):

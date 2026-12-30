@@ -5,6 +5,8 @@ A recipe is a dictionary, and the same recipe works in the build scripts and in 
 Colours are picture values from 0 to 1. `tone` multiplies the skin. A layer's colour goes over the skin and keeps its pores.
 The wrinkles have no colour. Their pictures are normal maps, and `height` says how much of their relief the skin gets.
 `pores` says how deep the pores and fine lines are. 1 is the painted skin as it is, and 0 is smooth skin.
+A layer with `stain` tints the skin instead of covering it, so the fine light and dark places of the skin below stay. 1 keeps them as they are, and more
+than 1 makes them stronger. Lips need this. A covering colour makes them look like plastic.
 """
 from __future__ import annotations
 
@@ -34,8 +36,8 @@ DEFAULTS = {
     "lid_shade": {"color": (0.30, 0.17, 0.20), "amount": 0.7},
     "lid_deep": {"color": (0.13, 0.07, 0.09), "amount": 0.7},
     "wing": {"color": (0.05, 0.035, 0.035), "amount": 0.95},
-    "lip_color": {"color": (0.68, 0.38, 0.33), "amount": 0.7, "rough": -0.1},
-    "lip_edge": {"color": (0.46, 0.22, 0.20), "amount": 0.4},
+    "lip_color": {"color": (0.70, 0.38, 0.33), "amount": 0.7, "rough": 0.13, "stain": 1.3},
+    "lip_shade": {"color": (0.36, 0.15, 0.13), "amount": 0.4},
     "eye_socket_dark": {"color": (0.50, 0.32, 0.30), "amount": 0.25},
     "freckles": {"color": (0.60, 0.35, 0.19), "amount": 0.4},
     "moles": {"color": (0.24, 0.13, 0.10), "amount": 0.8},
@@ -110,7 +112,17 @@ def compose(face: Path, recipe: dict, size: int | None = None, masks: dict | Non
         paint = np.asarray(o["color"], np.float32)
         if name in ON_TONE:
             paint = paint * np.asarray(recipe.get("tone", (1, 1, 1)), np.float32)
-        color = color * (1 - m) + paint * detail * m
+        if "stain" in o:
+            # Little of the broad differences stays, or the colour would fade where the lips of the picture end.
+            import cv2
+
+            broad = cv2.GaussianBlur(color, (0, 0), size / 300)
+            usual = (color * mask[..., None] ** 2).sum((0, 1)) / max(float((mask**2).sum()), 1e-6)
+            fine = np.clip(color / np.maximum(broad, 0.02), 0.4, 1.8) ** o["stain"]
+            paint = paint * fine * np.clip(broad / np.maximum(usual, 0.02), 0.3, 1.5) ** 0.25
+        else:
+            paint = paint * detail
+        color = color * (1 - m) + paint * m
         rough += mask * o["amount"] * o.get("rough", 0.0)
     if slopes.any():
         n = normal * 2 - 1
