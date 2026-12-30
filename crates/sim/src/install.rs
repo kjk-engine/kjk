@@ -1214,6 +1214,7 @@ pub(crate) fn assemble(
             &mut ids,
             (&players, &followers),
         ));
+        crafts.sort_unstable_by_key(|(id, _)| *id);
     }
     entities.sort_by_key(|entity| entity.id);
     pulled_all.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);

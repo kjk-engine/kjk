@@ -66,6 +66,9 @@ pub const MOST_CELL_BYTES: usize = 128;
 pub const MOST_ICON_BYTES: usize = 16;
 /// The most rows of a table.
 pub const MOST_TABLE_ROWS: u32 = 100_000;
+/// The most rows of a table that a view module fills. The game keeps every row of such a table, and
+/// it cannot ask for one again.
+pub const MOST_VIEW_TABLE_ROWS: u32 = 4_096;
 
 /// The most changes of its tables that a view module makes in one frame. A page of 20 rows with 12
 /// cells and a key each has 260 changes.
@@ -542,19 +545,23 @@ pub mod view_screens {
         Ok(name.ok().filter(|name| !name.is_empty()))
     }
 
-    /// Says how many rows a table of the mod has. The rows that are there keep their cells.
+    /// Says how many rows a table of the mod has. The rows that are there keep their cells. More
+    /// than [`MOST_VIEW_TABLE_ROWS`](super::MOST_VIEW_TABLE_ROWS) rows are an error.
     pub fn set_len(table: &str, rows: u32) -> Result<(), i32> {
         // SAFETY: the host defines the import with this signature and reads the name.
         done(unsafe { bus_set_table_len(table.as_ptr(), table.len() as u32, rows) })
     }
 
-    /// Gives a row the number that comes back with a click on it.
+    /// Gives a row the number that comes back with a click on it. [`set_len`] comes first, because
+    /// a row past the end of the table is left out without an error. A row that no table of a view
+    /// module can have ([`MOST_VIEW_TABLE_ROWS`](super::MOST_VIEW_TABLE_ROWS)) is an error.
     pub fn set_key(table: &str, row: u32, key: i64) -> Result<(), i32> {
         // SAFETY: the host defines the import with this signature and reads the name.
         done(unsafe { bus_set_row_key(table.as_ptr(), table.len() as u32, row, key) })
     }
 
-    /// Fills a cell of a table of the mod. A view module cannot use [`Cell::Line`].
+    /// Fills a cell of a table of the mod. The same rules as in [`set_key`] count for the row. A
+    /// view module cannot use [`Cell::Line`].
     pub fn set_cell(table: &str, (row, column): (u32, u32), cell: Cell<'_>) -> Result<(), i32> {
         let (name, len) = (table.as_ptr(), table.len() as u32);
         // SAFETY: the host defines the imports with these signatures. It reads the names and the

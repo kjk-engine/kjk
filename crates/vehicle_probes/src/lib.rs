@@ -20,6 +20,7 @@ pub mod detail;
 mod display;
 mod dock_pairs;
 pub mod docks;
+pub mod duels;
 pub mod dunes;
 pub mod editor;
 pub mod emplacements;

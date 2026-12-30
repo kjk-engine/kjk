@@ -23,6 +23,7 @@ mod mod_factions;
 mod mod_interactions;
 mod mod_screens;
 mod modes;
+mod module_moves;
 mod origins;
 mod places;
 mod pr1387_fixes;

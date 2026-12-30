@@ -64,7 +64,7 @@ These documents describe the parts:
 - [`STAR-SYSTEMS.md`](../../STAR-SYSTEMS.md) describes star systems, travel, trade and traffic.
 - [`SERVER.md`](../../SERVER.md) describes the server program and its limits, and [`NET.md`](../../NET.md) describes the network.
 - [`EXPERIMENTS.md`](../../EXPERIMENTS.md) has a command, a pass rule and the state of each experiment.
-- [`modding-sdk/`](../../modding-sdk/README.md) is for people who make mods. `campaign.md`, `factions.md`, `interactions.md`, `screens.md`, `animations.md`, `event-log.md`, `tier2-spec.md` and `vehicle-scripts.md` are new.
+- [`modding-sdk/`](../../modding-sdk/README.md) is for people who make mods. `campaign.md`, `factions.md`, `interactions.md`, `screens.md`, `animations.md`, `event-log.md`, `tier2-spec.md`, `vehicle-scripts.md` and `native/README.md` are new.
 - [`samples/projects/README.md`](../../../samples/projects/README.md) and [`samples/trials/README.md`](../../../samples/trials/README.md) say how to play the sample projects and how to try the sample mods in the game.
 
 ## What a player can try
@@ -77,7 +77,7 @@ kjk play --stage ship:citadel_station   # a station of KOTOR 2 from outside
 kjk play --stage fleet:grand_ammar  # many ships at a planet
 ```
 
-In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls a vehicle. A project that turns flights on (`[session]` in `mod.toml`) lets the party fly from planet to planet with the Ebon Hawk.
+In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls a vehicle. A project that turns flights on (`flight = true` under `[space]` in `mod.toml`) lets the party fly from planet to planet with the Ebon Hawk.
 
 ## Where the code differs from the design
 
@@ -101,7 +101,7 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | 4.7 | 2,000 full fights are compared with quick fights in every test. | The results of the full fights are a table in `matchups.rs`, because the full fights take too long. The program `matchups` makes the table again. |
 | 4.8, 4.10 | The private data of a player is the third section of the part of a cell. | The contacts of a player are a message of their own. The third section is reserved and empty. |
 | 4.8, 8 | A ship that a player only sees is guessed for at most 100 ms. | It is guessed for up to 1.5 s, because far ships are in every twelfth packet. |
-| 4.8, 8 | A correction is at most 25 cm on a poor connection. | This holds when single packets are lost. It does not hold on some rides when two packets in a row are lost at 150 to 250 ms. A bike was over the limit on 11 of 96 rides, and the courier on 3 and 5 of 16. |
+| 4.8, 8 | A correction is at most 25 cm on a poor connection. | This is so when single packets are lost. On some rides a correction is larger when two packets in a row are lost at 150 to 250 ms. A bike was over the limit on 11 of 96 rides, and the courier on 3 and 5 of 16. |
 | 4.8, 27.2 | Ships that the sensors have not found are never sent. | This is the setting `hide_unknown_ships` of the server, and it is off by default. Such a ship is still sent when it is very near, is a missile, is about to touch the player's ship, belongs to the player's group, or when the list of 64 contacts is full. Otherwise players would hit invisible ships. |
 | 4.8 | Every ship can move to another server. | A ship with an area of a game inside stays on its server. The other server does not have the state of that area. |
 | 8 | The final hash of the ship's run is pinned. | `sim-determinism` compares four computers with each other instead. A pinned hash would change with every change of the flight. |
@@ -210,7 +210,7 @@ The approved test `mod_manager_m5_models::files_that_ask_for_too_much_are_refuse
 - An escape pod at a port that leads into an area breaks up 10 seconds after the player left it, as in open space. A player who comes back later finds no pod there. A boarding pod stays.
 - The port of the Star Forge leads nowhere until the story has the Ebon Hawk there, and no message tells the player why. Each of the four stations has one port.
 - Peragus stays in space after the story has destroyed it. The landing places of its hangar did so before.
-- A handling model in WASM costs 0.9 to 2.6 µs more for each vehicle and tick than a built-in one.
+- A handling model in WASM needs 0.9 to 2.6 µs more for each vehicle and tick than a built-in one.
 - The messages between the processes of a server are not encrypted.
 - `docs/VEHICLES.md`, "What vehicles do not do", and `docs/SERVER.md`, "Limits", have the rest.
 

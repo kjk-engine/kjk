@@ -14,9 +14,9 @@ a project makes a server program of its own, and how that program approves the t
 - **The ferry** has ten seats and a room inside. It jumps from one star system to the other, and all
   who are aboard come along.
 - **The datapad** opens with Shift+P. It shows the credits and has buttons for the speeder, an engine
-  and the tax of the town. A settler gets 1,000 credits when they open it for the first time. The town
-  knows this settler from then on, which is one point of fame. The fame travels along to the other
-  universe, so nobody gets the credits a second time there.
+  and the tax of the town, which is 50 credits. A settler gets 1,000 credits when they open it for
+  the first time. The town knows this settler from then on, which is one point of fame. The fame
+  travels along to the other universe, so nobody gets the credits a second time there.
 - **The speeder** comes when its settler calls it, and it goes away again with another button. Nobody
   can send it away while somebody sits in it. An item can call it too (see "The remote control").
   There is also a bantha, which is an animal that
@@ -39,7 +39,7 @@ copy as `settlers_remote.uti` in the folder `override` of the mod. The spell nee
 
 ## The program
 
-`host/src/lib.rs` gives the server of kjk the mod of the project. `host/src/ledger.rs` is the
+`host/src/lib.rs` starts the server of kjk with the mod of the project. `host/src/ledger.rs` is the
 approver of the trades. It writes each trade into a file, the ledger, before the game does it. A
 project with a real database would ask it there. The script gives nothing away before the answer has
 come.
@@ -47,7 +47,8 @@ come.
 `host/src/journal.rs` hears of every tick. It writes everything that happens in a universe into the
 file `saves/journals/journal-<number>.txt`. Each line has the tick, the cell, the name of the event,
 the permanent numbers of the characters and vehicles, and the facts of the event. So somebody who
-runs the server can look up who did what.
+runs the server can look up who did what. The line `started` stands before the first event after each
+start of the server.
 
 ```sh
 cargo build --release -p settlers_host

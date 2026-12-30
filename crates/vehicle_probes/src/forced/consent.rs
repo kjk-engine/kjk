@@ -11,7 +11,7 @@ use sim::probe::{Checks, check};
 use sim::{Seat, TickInput};
 
 use super::{BOARDER, MATE, MATE_AT, OWNER, RAIDER, Raid};
-use crate::landing::Asks;
+use crate::landing::Duels;
 use crate::news::Heard;
 
 /// A player accepts the duel that waits for the player's answer.
@@ -23,15 +23,15 @@ const ACCEPTS: Action = Action::AnswerAgreement {
 /// The duel between the ship and the pod.
 struct Quarrel {
     raid: Raid,
-    asks: Asks,
+    duels: Duels,
 }
 
 impl Quarrel {
     fn new() -> Result<Self, String> {
-        let asks = Asks::default();
-        let mut raid = Raid::with_mods(MATE_AT, Some(Arc::new(asks.clone())))?;
+        let duels = Duels::default();
+        let mut raid = Raid::with_mods(MATE_AT, Some(Arc::new(duels.clone())))?;
         raid.drive.universe.keep_mod_events(true);
-        Ok(Self { raid, asks })
+        Ok(Self { raid, duels })
     }
 
     /// What the mods hear about the duel after `actions`. It is empty when nothing changed.
@@ -49,9 +49,9 @@ impl Quarrel {
             .collect()
     }
 
-    /// The mod starts the duel with the number `number`, and `who` accept it.
-    fn agree(&mut self, number: u32, who: &[Seat]) -> Vec<String> {
-        self.asks.starts(number, [self.raid.ship, self.raid.pod]);
+    /// The mod starts the duel, and `who` accept it.
+    fn agree(&mut self, who: &[Seat]) -> Vec<String> {
+        self.duels.ask([self.raid.ship, self.raid.pod]);
         let mut told = self.hears(&[]);
         let answers: Vec<_> = who.iter().map(|seat| (*seat, ACCEPTS)).collect();
         told.extend(self.hears(&answers));
@@ -62,7 +62,7 @@ impl Quarrel {
 /// The duel waits until the mate in the room of the ship has accepted it too.
 fn asked_in_the_room() -> Result<String, String> {
     let mut quarrel = Quarrel::new()?;
-    let without = quarrel.agree(1, &[RAIDER, BOARDER, OWNER]);
+    let without = quarrel.agree(&[RAIDER, BOARDER, OWNER]);
     let with = quarrel.hears(&[(MATE, ACCEPTS)]);
     let is_asked = without.len() == 1 && without[0].starts_with("asked");
     check(
@@ -75,11 +75,11 @@ fn asked_in_the_room() -> Result<String, String> {
 
 /// The ship loses the duel when both players aboard gave up, in either order.
 fn gives_up_in_the_room() -> Result<String, String> {
-    let mut quarrel = Quarrel::new()?;
     let mut said = Vec::new();
     let mut is_right = true;
-    for (number, order) in [(1, [MATE, OWNER]), (2, [OWNER, MATE])] {
-        let begun = quarrel.agree(number, &[RAIDER, BOARDER, OWNER, MATE]);
+    for order in [[MATE, OWNER], [OWNER, MATE]] {
+        let mut quarrel = Quarrel::new()?;
+        let begun = quarrel.agree(&[RAIDER, BOARDER, OWNER, MATE]);
         let [first, second] = order.map(|seat| quarrel.hears(&[(seat, Action::GiveUp)]));
         is_right &= begun.last().is_some_and(|told| told.starts_with("started"))
             && first.is_empty()

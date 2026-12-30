@@ -57,8 +57,9 @@ pub fn read_base_profile(file: &Path) -> Result<Profile, String> {
     let named = |why: String| format!("{}: {why}", file.display());
     let text = std::fs::read_to_string(file).map_err(|why| named(why.to_string()))?;
     let mut profile = Profile::from_toml(&text).map_err(named)?;
-    let folder = std::path::absolute(file.parent().unwrap_or(Path::new(".")))
-        .map_err(|why| named(why.to_string()))?;
+    // A name alone has no folder in it.
+    let whole = std::path::absolute(file).map_err(|why| named(why.to_string()))?;
+    let folder = whole.parent().unwrap_or(&whole);
     let paths = (profile.layers.iter_mut())
         .filter_map(|layer| layer.path.as_mut())
         .chain(&mut profile.rules_override);
