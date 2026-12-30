@@ -142,7 +142,18 @@ impl Opening {
             half: self.half + HULL_GAP_M,
             ..*self
         };
-        wider.shows_from(HULL_M, eye, middle, half_axes)
+        wider.shows_from(HULL_M, eye, middle, half_axes) || wider.reaches_into(middle, half_axes)
+    }
+
+    /// Whether a part of the box is in the doorway, at most [`HULL_M`] before or behind the
+    /// opening. The answer can be yes for a box that is just beside it.
+    fn reaches_into(&self, middle: Vec3, half_axes: [Vec3; 3]) -> bool {
+        let middle = self.from_world.transform_point3(middle).abs();
+        let reach: Vec3 = (half_axes.iter())
+            .map(|axis| self.from_world.transform_vector3(*axis).abs())
+            .sum();
+        let half = Vec3::new(HULL_M, self.half.x, self.half.y);
+        (middle - reach).cmple(half).all()
     }
 
     /// Whether a part of the box is seen through the opening and is at most `before` metres before
@@ -301,7 +312,7 @@ pub struct CutOpening {
     /// Half of its width and half of its height. Then how far before and behind the opening a point
     /// is always drawn, and how much wider than the opening that is. When the third number is less
     /// than 0, a point so far before the opening counts as behind it, and nothing is drawn where the
-    /// opening is so much wider (`Cut::for_hulls`).
+    /// opening is so much wider (`Cut::for_hulls`). Nothing is drawn in the doorway itself either.
     half: Vec4,
 }
 
@@ -377,7 +388,8 @@ impl Cut {
         self
     }
 
-    /// The same for the hulls of ships. What stands out of the opening is left out with the rest.
+    /// The same for the hulls of ships. What stands out of the opening is left out with the rest,
+    /// also for a camera that sees it from the side, past the edge of the opening.
     pub fn for_hulls(mut self) -> Self {
         for opening in &mut self.openings {
             opening.half.z = -HULL_M;
@@ -420,7 +432,10 @@ impl Cut {
                 is_drawn |= behind > stands_out && through_at.cmple(half).all();
             } else {
                 let gap = if stands_out > 0.0 { wider } else { 0.0 };
-                is_drawn &= !(behind > -stands_out && through_at.cmple(half + gap).all());
+                let is_in_doorway =
+                    at.x.abs() < stands_out && at.yz().abs().cmple(half + gap).all();
+                is_drawn &=
+                    !is_in_doorway && !(behind > -stands_out && through_at.cmple(half + gap).all());
             }
         }
         is_drawn

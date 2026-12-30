@@ -941,7 +941,8 @@ are close to the character.
   mesh with `OnBothSides` has things of both cells and is drawn without a cut.
 - The hull of a ship ends in the plane of its port, and a part of it can stand out there. `Hulls` is
   on the entity above all hulls. The renderer can leave them out in the whole opening, so that the
-  hull of a docked ship is no wall in the doorway.
+  hull of a docked ship is no wall in the doorway. It also leaves out what stands out there when a
+  camera close to the doorway sees it past the edge of the opening.
 - The ship that is not drawn is the one that the camera is in. After a step the camera can be in
   the ship before for a moment. The ships outside of the windows keep their models at a step. They
   belong to the cell that is shown now (`left_scenes::join`), so the opening does not cut them as things
