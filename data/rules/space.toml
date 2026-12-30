@@ -309,7 +309,7 @@ summary = """
 A ship on a fast flight through a star system steers around planets, moons and stars
 that lie across its course, keeping at least {space.travel.clears_radii} radii clear of
 each body's centre. A ship waits before it comes out of a jump or rises from an area while
-{space.travel.most_ships} other ships are at that place.
+{space.travel.most_ships} or more are already at that place.
 """
 
 [travel.clears_radii]
@@ -329,7 +329,7 @@ unit = "ships"
 range = [1, 4096]
 summary = """
 A ship waits before it comes out of a jump or rises from an area while {space.travel.most_ships}
-other ships are within {space.cells.split_m} of that place. It asks again every second."""
+or more are already within {space.cells.split_m} of that place. It asks again every second."""
 source = "ours"
 see = "space_api::TravelRules::waits"
 
