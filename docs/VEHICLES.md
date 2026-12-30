@@ -532,7 +532,8 @@ on the walls and the furniture, and they throw shadows.
 
 Whoever walks about in the room sees the people who sit in the seats of the ship, with the
 animations of their seats. These people can only be looked at. They cannot be spoken to or
-attacked until they stand up. The people in the seats do not see who walks about in the room.
+attacked until they stand up. The people in the seats see who walks about in the room with the
+camera `cockpit`, but not with the other cameras.
 
 `kjk mod check` and the vehicle editor of kjk Studio warn about a place that is not in the
 rooms. They look at the exits of each seat, at the doorways of dock ports, ramps and places for
@@ -828,10 +829,12 @@ Three numbers can follow `orbit`. With `seat camera orbit 90 10 1` the camera is
 left of the nose and 10 degrees above the vehicle, at the usual distance.
 
 This command flies the courier into space, puts a soldier into its cabin and saves a picture of the
-soldier from the seat of the pilot.
+soldier from the seat of the pilot. The game pauses when the soldier comes into sight. The pilot can
+only sit down after that pause, so the command ends it with the space bar. The order `helm course`
+lets the pilot look to the side while the ship keeps its course.
 
 ```
-kjk play --stage space --headless --cmds "wait world; seat pilot; wait 1s; voyage launch; wait 20s; seat leave; wait 3s; spawn g_sithtroop01; wait 1s; seat pilot; wait 2s; seat camera cockpit; wait 1s; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
+kjk play --stage space --headless --cmds "wait world; seat pilot; wait 1s; voyage launch; wait 20s; seat leave; wait 3s; god; spawn g_sithtroop01; await /rtwp/paused == true 20s; ui keys tap Space; await /rtwp/paused == false 20s; seat pilot; wait 2s; seat camera cockpit; wait 1s; helm course; wait 500ms; ui look to 180 0; wait 1s; screenshot people_in_the_room; quit"
 ```
 
 ### Fields of a wheel

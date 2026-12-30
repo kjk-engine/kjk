@@ -8,6 +8,7 @@ use std::sync::Arc;
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffValue};
 use fmt_odyssey::twoda::TwoDa;
+use kjk_game::made;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::space_arena;
 use kjk_game::stage::SessionAssets;
@@ -48,6 +49,7 @@ pub fn stages() -> Checks {
     let mut checks: Checks = (games.into_iter())
         .map(|(name, game)| (name, stage_in_space(game)))
         .collect();
+    checks.push(("a soldier called on the stage in space is drawn", called()));
     checks.push(("the list of a mod in the seat of a ship", scanner_list()));
     checks
 }
@@ -109,6 +111,25 @@ fn scanner_list() -> Result<String, String> {
             "in a seat the main screen shows {} and the list {}. With the interface hidden they show {} and {}, and on foot {} and {}",
             seat.0, seat.1, hidden.0, hidden.1, foot.0, foot.1
         ),
+    )
+}
+
+/// The console can call an enemy on the pad, in open space and in the room of a ship. None of these
+/// places is an area of the game with files of its own.
+fn called() -> Result<String, String> {
+    const SOLDIER: &str = "g_sithtroop01";
+    let (discovery, game) = (kjk_game::discover(), Game::Kotor1);
+    if discovery.get(game).is_none() {
+        return Ok("the game is not installed: skipped".into());
+    }
+    let installer = crate::scenes::installer(&discovery, game.key())?;
+    let modes = crate::builtin_combat_modes();
+    let assets = SessionAssets::new(&discovery, None, false)?;
+    let stage = assets.stage(&discovery, space_arena::NAME, None, (1, 1), &modes)?;
+    let models = made::models_of(&installer, &stage.level, SOLDIER);
+    check(
+        models.as_ref().is_ok_and(|models| *models > 0),
+        format!("the models of a soldier there: {models:?}"),
     )
 }
 
