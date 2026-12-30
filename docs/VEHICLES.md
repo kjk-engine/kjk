@@ -2001,7 +2001,8 @@ The field `model` of a handling record names the handling model. kjk has six.
 
 - `hover` moves vehicles that float over the ground. It needs `hover_height_m`,
   `top_speed_m_s`, `accel_m_s2` and `turn_deg_s`.
-- `space` moves ships in a vacuum. Its field `assist` says what the flight
+- `space` moves ships in a vacuum. It needs `top_speed_m_s`, `accel_m_s2`, `brake_m_s2`,
+  `pitch_deg_s`, `yaw_deg_s` and `roll_deg_s`. Its field `assist` says what the flight
   computer does. With `velocity` the ship keeps the speed of the throttle and stops every
   drift. With `cruise` it flies where its nose points, as in an arcade game. With `rate` it
   only stops turning, and with `off` it does nothing, so the ship flies as Newton says. With
@@ -2025,16 +2026,68 @@ The field `model` of a handling record names the handling model. kjk has six.
 - `walker` moves machines on two or more legs. It needs `height_m`, `stride_m`,
   `top_speed_m_s`, `accel_m_s2` and `turn_deg_s`. The machine goes in whole steps and
   stops with its feet on the ground. It does not climb a slope that is steeper than
-  `climb_deg`. When the record names a model, the model's own walking animation runs
-  at the pace of the steps.
+  `climb_deg`. When the record names a model, the model's own walking animation takes each step at
+  the same time as the machine does.
 - `rail` moves trains and racers along a path. It needs `top_speed_m_s` and
   `accel_m_s2`. With `driver = "itself"` it goes at its top speed without a pilot. `half_width_m` says how far a
   pilot can steer to each side of the path.
 
-Each model has more numbers with sensible values. `kjk mod check` lists every
-name that a model knows when a record has an unknown one. A top speed over the
-limits in the chapter "Vehicles and Ships" of [`RULEBOOK.md`](RULEBOOK.md) is
-refused.
+These numbers are in the records of more than one model. The table has the value that the model takes
+when the record does not name the number. An empty cell means that the model does not have the number.
+
+| Number | Meaning | `hover` | `space` | `atmosphere` | `wheeled` | `walker` | `rail` |
+|---|---|---|---|---|---|---|---|
+| `top_speed_m_s` | The speed at full throttle. | required | required | required | required | required | required |
+| `boost_speed_m_s` | The speed while the boost key is held. A vehicle with 0 has no boost. | 0 | 0 | 0 | 0 | 0 | 0 |
+| `reverse_speed_m_s` | The speed backwards. | 6 | 0 | 0 | 6 | 2 | 0 |
+| `strafe_speed_m_s` | The speed to the sides. A ship in space also moves up and down with it. | 0 | 0 | 0 | | | |
+| `accel_m_s2` | How much faster the vehicle gets each second. | required | required | required | required | required | required |
+| `brake_m_s2` | How much slower the vehicle gets each second when the pilot brakes. | 25 | required | required | 12 | 8 | 15 |
+| `coast_m_s2` | How much slower the vehicle gets each second when the pilot lets go of the throttle. | 6 | | 8 | 2 | | 2 |
+| `boost_accel_mul` | How many times faster the vehicle speeds up while the boost key is held. | 1.5 | 2 | 2 | 1.5 | 1.5 | 1.5 |
+| `turn_deg_s` | How many degrees the vehicle turns in a second at most. | required | | | required | required | |
+| `pitch_deg_s`, `yaw_deg_s`, `roll_deg_s` | How many degrees the ship pitches, yaws and rolls in a second at most. | | required | required | | | |
+| `turn_response_hz` | How quickly the vehicle begins and ends a turn. A heavy vehicle has a small number. | 8 | 4 | 4 | 8 | 4 | |
+| `strafe_accel_m_s2` | How strong the thrusters to the sides, up and down are. | | 10 | 0 | | | |
+| `hover_height_m` | How high the middle of the vehicle floats over the ground. A ship floats only while its landing gear is out, and a ship with 0 has no landing gear. | required | 0 | | | | |
+| `height_m` | How high the middle of the vehicle is over the ground or over the path. | | | | | required | 0 |
+| `spring_hz` | How stiff the springs or the legs are. | 4 | | | 1.8 | 1.5 | |
+| `damping` | How fast the vehicle stops swinging up and down. With 1 it does not swing at all. | 0.7 | | | 0.5 | | |
+
+These numbers are in the records of one model.
+
+| Model | Number | Meaning | Without the number |
+|---|---|---|---|
+| `hover` | `grip_hz` | How quickly the vehicle stops sliding to the side. With a small number it drifts through turns. | 3 |
+| `hover` | `tilt_response_hz` | How quickly the vehicle leans the way the ground does. | 6 |
+| `hover` | `air_control` | How much of the throttle and of the grip is left when there is no ground below, from 0 to 1. | 0.25 |
+| `hover` | `jump_speed_m_s` | The speed upwards of a jump. A vehicle with 0 cannot jump. | 0 |
+| `space` | `assist` | What the flight computer does: `velocity`, `cruise`, `rate`, `off` or `hover`. | `velocity` |
+| `space` | `assist_off` | What is left of the flight computer while the pilot holds the key that switches it off: `rate` or `off`. | `rate` |
+| `atmosphere` | `stall_speed_m_s` | The speed from which on the wings carry the ship. | required |
+| `atmosphere` | `climb_speed_m_s` | The speed straight up and down with the repulsors. | 0 |
+| `atmosphere` | `repulsor_m_s2` | How hard the repulsors push the ship up. A ship with 0 has none. | 0 |
+| `atmosphere` | `most_lift_g` | How many times the weight of the ship its wings carry at most. With a small number the turns are wide at a high speed. | 4 |
+| `atmosphere` | `level_hz` | How quickly the wings become level again when the pilot does not roll. A ship with 0 stays as it is. | 1 |
+| `wheeled` | `steering` | `wheels` or `tracks`. | `wheels` |
+| `wheeled` | `turn_radius_m` | How wide the tightest turn of a vehicle with wheels is, from the middle of the circle to the vehicle. | 5 |
+| `wheeled` | `grip_m_s2` | How well the wheels keep the vehicle from sliding to the side. With a small number the turns are wide at a high speed. | 9 |
+| `wheeled` | `travel_m` | How far a wheel can move up from its place, and how far down. | 0.25 |
+| `wheeled` | `body_roll` | How much the body leans in turns, from 0 to 1. With 1 a high and narrow vehicle can fall over. | 0.3 |
+| `walker` | `stride_m` | How far the machine comes with two steps, one of each foot. | required |
+| `walker` | `sway` | How much slower the body is while a foot comes down, from 0 to 0.6. | 0.25 |
+| `walker` | `turn_stride_deg` | How many degrees the machine turns with two steps on the spot. | 60 |
+| `walker` | `follow_ground` | How much the body leans the way the ground does, from 0 to 1. | 0.2 |
+| `walker` | `climb_deg` | The steepest slope that the machine walks up, in degrees. | 40 |
+| `rail` | `driver` | Who sets the speed: `pilot` or `itself`. | `pilot` |
+| `rail` | `half_width_m` | How far the vehicle can go to each side of the path. | 0 |
+| `rail` | `side_speed_m_s` | How fast the vehicle goes to the side. | 0 |
+| `rail` | `side_response_hz` | How quickly the vehicle begins and ends its way to the side. | 6 |
+| `rail` | `bank` | How much the vehicle leans into the curves of the path, from 0 to 1. | 0 |
+
+`kjk mod check` lists every name that a model knows when a record has an unknown one, and it says
+which values a number can have. No speed can be higher than the rule for the model in the section
+"Speed Limits" of [`RULEBOOK.md`](RULEBOOK.md).
 
 A mod can add handling models of its own. A native crate implements the trait
 `HandlingModel` and registers it with `EngineBuilder`.
@@ -2047,9 +2100,10 @@ accelerations. A record then says `model = "<mod id>:<name>"`. The sample
 
 ### Paths
 
-A record of the kind `path` is a way through an area. Its places are in metres of
-the area, and the path is a smooth curve from one place to the next. With
-`closed = true` it goes back from the last place to the first one. A new vehicle on a
+A record of the kind `path` is a way through an area. Its field `points` is required. It is a list of
+places in metres of the area, and the path is a smooth curve from one place to the next. A path needs
+at least 2 places. With `closed = true` it goes back from the last place to the first one, and it
+needs at least 3 places. A new vehicle on a
 path begins at the place of the path that is nearest to it.
 
 When several areas are open at a time, a path can lead through a doorway into the next area. The
@@ -2068,11 +2122,12 @@ points = [[60.0, 0.0, 1.0], [0.0, 60.0, 1.0], [-60.0, 0.0, 1.0], [0.0, -60.0, 1.
 
 ### Running people over
 
-A vehicle that drives into a character at 5 metres per second or more hurts the character. The
-damage is 4 points for every metre per second above that speed. At 30 metres per second that is
-100 points. The damage is bludgeoning damage, so resistances to it help. The character is also knocked
-down for 1 second and thrown away from the vehicle. The same driver cannot hurt the character
-again within 1 second.
+A vehicle that drives into a character fast enough hurts the character. The rule
+`vehicles.run_over.least_m_s` is the lowest speed at which this happens. For every metre per second
+above it the damage grows by the rule `vehicles.run_over.damage_per_m_s`. The damage is bludgeoning
+damage, so resistances to it help. The character is also thrown away from the vehicle and knocked
+down for the time in the rule `vehicles.run_over.knockdown_ms`. The same driver cannot hurt the
+character again within the time in the rule `vehicles.run_over.again_ms`.
 
 A slower vehicle only pushes the character aside. So does a ship that lands on somebody. A
 vehicle passes over a character that already lies on the ground. A creature that is ridden does
@@ -2103,15 +2158,15 @@ part in the rounds.
 Characters that nobody plays watch the vehicles near them. These rules are in the section
 `vehicles.minds` of the rules.
 
-1. **They jump aside.** A character looks at each vehicle that will run into it within 1.1 seconds.
-   In 60% of the cases it runs out of the way, to the nearer side. The rest do not notice the vehicle
-   in time. A character decides again after 4 seconds.
-2. **They run away.** A character flees from an enemy vehicle with guns that comes closer than 25 m
+1. **They jump aside.** A character looks at each vehicle that will run into it soon (`dodge_ms`).
+   Some of the characters run out of the way, to the nearer side (`dodge_share`). The rest do not
+   notice the vehicle in time. A character decides again after some seconds (`dodge_dice_ms`).
+2. **They run away.** A character flees from an enemy vehicle with guns that comes close (`flee_m`)
    when the character's weapon does nothing to that vehicle. Companions stay with the party.
 3. **They shoot.** A character with a blaster shoots at an enemy vehicle that its bolts can hurt, when
    no other enemy is closer. It aims ahead of a vehicle that moves.
-4. **They get in.** When an enemy vehicle is within 150 m, a character gets into a free seat with guns
-   within 15 m. It also gets into a free pilot's seat when the record of the vehicle has the field
+4. **They get in.** When an enemy vehicle is near (`alarm_m`), a character gets into a free seat with
+   guns that is close to the character (`board_m`). It also gets into a free pilot's seat when the record of the vehicle has the field
    `autopilot`, and then this AI pilot flies the vehicle. Companions wait for an order from the player.
 
 A character does none of this during a scene or a conversation, or while a script tells it to use a
@@ -2127,9 +2182,9 @@ character cannot hurt. A mod changes the numbers with records of the same names.
 
 ### Touching down
 
-A ship has touched down when its belly is on the ground, the ground is no steeper than 18
-degrees, and the ship does not sink faster than 4 m/s. The numbers are in the section
-`vehicles.landing` of the rules. Rays under the four corners of the hull look for the ground.
+A ship has touched down when its belly is on the ground, the ground is not too steep, and the ship
+does not sink too fast. The rules `vehicles.landing.slope_deg` and `vehicles.landing.sink_m_s` set
+these limits. Rays under the four corners of the hull look for the ground.
 
 In air every ship can do this. In space a ship needs landing gear, which is the field
 `hover_height_m` of its handling record. The courier, the freighter and the boarding pod have it.
@@ -2164,7 +2219,7 @@ of the three engines that kjk makes itself.
 | `motor` | A motor that knocks. | all other handling models |
 
 **Parts.** The field `audio` of a part has a sound for each of these moments. `engine` replaces the
-sound of the vehicle's engine. `active` plays when the effect of the part begins. `breaks` plays
+sound of the vehicle's engine, and `engine_loop` is another name for it. `active` plays when the effect of the part begins. `breaks` plays
 when the part breaks.
 
 ```toml
