@@ -544,13 +544,32 @@ pub(super) fn hulls<'l>(world: &mut World, level: &'l Level) -> Vec<Hull<'l>> {
         .collect()
 }
 
-/// Where the vehicle has room.
+/// How far the hull of a vehicle reaches from its middle to the sides, in metres.
+fn half_width(vehicle: &VehicleDef) -> f32 {
+    let (low, high) = vehicle.bounds;
+    let reach = |axis: usize| sim_core::math::fmax(-low[axis], high[axis]);
+    (reach(0) * reach(0) + reach(1) * reach(1)).sqrt()
+}
+
+/// The middle of the vehicle that the player's character sits in, at the height of the character,
+/// and the half width of this vehicle.
+fn own_vehicle(world: &mut World, level: &Level, called: &Called) -> Option<(Vec3, f32)> {
+    let own = ship_of(world, called.who)?;
+    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let craft = crafts.iter(world).find(|(id, _)| id.0 == own)?.1;
+    let [x, y, _] = craft.body.pos.metres_f32();
+    let def = level.vehicles().vehicle(craft.class)?;
+    Some(([x, y, called.at[2]], half_width(def)))
+}
+
+/// Where the vehicle has room. It is looked for around the character first. A small vehicle or
+/// object there can be inside of the hull of the ship that the character sits in, so the places
+/// around this ship come next.
 fn place(world: &mut World, called: &Called, vehicle: &VehicleDef) -> Option<RigidState> {
     let level = world.resource::<Static>().0.clone();
     let gap = world.resource::<RuleBookRes>().0.vehicles.console.gap_m;
-    let (low, high) = vehicle.bounds;
-    let reach = |axis: usize| sim_core::math::fmax(-low[axis], high[axis]);
-    let away = (reach(0) * reach(0) + reach(1) * reach(1)).sqrt() + gap;
+    let own = own_vehicle(world, &level, called);
+    let from = std::iter::once((called.at, 0.0)).chain(own);
     let hulls = hulls(world, &level);
     let people = on_foot(world);
     let mut objects = world.query::<&Object>();
@@ -558,9 +577,11 @@ fn place(world: &mut World, called: &Called, vehicle: &VehicleDef) -> Option<Rig
     let rot = turned([called.yaw, 0.0, 0.0]);
     let above = height(vehicle);
     level.with(states.as_deref(), |collision| {
-        TURNS_DEG.into_iter().find_map(|turn| {
+        let mut ways = from.flat_map(|from| TURNS_DEG.map(|turn| (from, turn)));
+        ways.find_map(|((at, wide), turn)| {
+            let away = wide + half_width(vehicle) + gap;
             let (sin, cos) = sin_cos_deg(called.yaw + turn);
-            let beside = add(called.at, [cos * away, sin * away, 0.0]);
+            let beside = add(at, [cos * away, sin * away, 0.0]);
             let ground = ground_at(collision, beside);
             let try_at = |height: f32| {
                 let middle = [beside[0], beside[1], height];

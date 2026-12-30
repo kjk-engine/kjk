@@ -17,10 +17,11 @@ beside the pad, and a waystation is about 600 m away. Press the use key near the
 ship to sit down in the pilot's seat. The view then turns to where the ship points.
 In any other area the console command `vehicle speeder_bike` puts a speeder bike in
 front of the character. The display for a character on foot, with the action bar and
-the portraits, is hidden while the character sits in a vehicle. The console refuses a
-vehicle that cannot move in the area. A character can get into a vehicle from any side
-of its hull. Ground vehicles need ground. A ship flies in space, and also in air when it has a
-handling record for air, as the courier does.
+the portraits, is hidden while the character sits in a vehicle. When the character sits in
+a ship, a small vehicle or object from the console appears outside of the hull of this
+ship. The console refuses a vehicle that cannot move in the area. A character can get into
+a vehicle from any side of its hull. Ground vehicles need ground. A ship flies in space,
+and also in air when it has a handling record for air, as the courier does.
 
 | Key | Ground vehicle | Ship |
 |---|---|---|
