@@ -22,7 +22,7 @@ use super::key_mapping::{
     HOLD_SUFFIX, PAD_PRESET, PAD_YOURS_DROP, PAD_YOURS_SAVE, button_words, custom_free,
     custom_name, pad_shown,
 };
-use super::message::{Message, taller, widen_first, wider};
+use super::message::{Message, evenly, taller, widen_first, wider};
 use super::pad_presets::{hidden, words_state};
 use crate::draw::Textures;
 use crate::input::Key;
@@ -55,8 +55,8 @@ pub const RESULT: &str = "LB_RESULT";
 
 /// The most a box widens, of the screen's width, before its words take more
 /// than `MOST_LINES` lines.
-const WIDEST: f32 = 0.8;
-const MOST_LINES: usize = 2;
+pub(super) const WIDEST: f32 = 0.8;
+pub(super) const MOST_LINES: usize = 2;
 /// How far a list's box widens at a time, and grows for each choice (layout
 /// pixels).
 const WIDEN_STEP: i32 = 8;
@@ -211,7 +211,7 @@ impl Question {
     pub(super) fn yes_no(id: &'static str, words: &str, makes: Vec<Intent>) -> Question {
         Question {
             id,
-            form: Form::Buttons(Message::new(words), None),
+            form: Form::Buttons(Message::question(words), None),
             answers: vec![
                 Some(Answer::new(strings::YES, makes)),
                 Some(Answer::new(strings::NO, Vec::new())),
@@ -230,7 +230,7 @@ impl Question {
     ) -> Question {
         Question {
             id,
-            form: Form::Buttons(Message::new(words), Some(ResultLine::default())),
+            form: Form::Buttons(Message::question(words), Some(ResultLine::default())),
             answers: vec![first, Some(other)],
             first: First::Answer,
             placed: false,
@@ -571,6 +571,7 @@ impl Screen for Question {
     }
 
     fn shape(&self, gui: &mut Gui) {
+        centre_words(gui);
         if self.rows() {
             shape_rows(gui, self.answers.len());
         } else if self.result().is_some()
@@ -607,6 +608,19 @@ impl Screen for Question {
                 }
             }
         }
+    }
+}
+
+/// The list's rows with as much room on their right as on their left, so that
+/// the words stand in the middle of the box, over its buttons. `confirm` keeps
+/// room there for a scroll bar, which a question never needs, as its box grows
+/// to its words.
+pub(super) fn centre_words(gui: &mut Gui) {
+    if let Some(list) = (gui.controls.iter_mut()).find(|control| control.tag == LIST)
+        && let Some(proto) = list.proto.as_deref_mut()
+    {
+        let aside = (proto.extent.left - list.extent.left).max(0);
+        proto.extent.width = (list.extent.width - 2 * aside).max(proto.extent.width);
     }
 }
 
@@ -774,8 +788,7 @@ impl ResultLine {
         while !fits(width / scale) && scale - RESULT_STEP >= RESULT_SMALLEST - f32::EPSILON {
             scale -= RESULT_STEP;
         }
-        let wrapped =
-            (says.each_ref()).map(|words| crate::paint::wrap(&font, words, width / scale));
+        let wrapped = (says.each_ref()).map(|words| evenly(&font, words, width / scale));
         let Some(mut list) = gui.controls.get(at).cloned() else {
             return;
         };

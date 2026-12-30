@@ -34,6 +34,8 @@ pub struct Message {
     /// The box is KOTOR 2's datapad box (`datapad_box`), not its message
     /// box.
     datapad: bool,
+    /// Its lines are as even as they can be (`evenly`).
+    even: bool,
 }
 
 impl Message {
@@ -42,11 +44,20 @@ impl Message {
             words,
             lines: None,
             datapad: false,
+            even: false,
         }
     }
 
     pub fn new(text: &str) -> Message {
         Message::of(Words::Text(text.to_string()))
+    }
+
+    /// A question's words, on lines as even as they can be (`evenly`).
+    pub fn question(text: &str) -> Message {
+        Message {
+            even: true,
+            ..Message::new(text)
+        }
     }
 
     /// `words` in the game's code page.
@@ -258,7 +269,7 @@ impl Screen for Message {
         if self.datapad {
             datapad_box(gui, textures);
         }
-        self.lines = fit(gui, textures, source, &words);
+        self.lines = fit(gui, textures, source, (&words, self.even));
     }
 }
 
@@ -489,7 +500,7 @@ fn fit(
     gui: &mut Gui,
     textures: &mut dyn Textures,
     source: Source,
-    words: &[u8],
+    (words, even): (&[u8], bool),
 ) -> Option<Vec<Vec<u8>>> {
     let growth = Growth::of(textures);
     let at = gui
@@ -523,7 +534,40 @@ fn fit(
             taller(gui, pitch);
         }
     }
+    if even {
+        let width = (gui.controls[at].proto.as_ref()).map_or(0, |proto| proto.extent.width);
+        return Some(evenly(&font, words, width as f32));
+    }
     Some(lines(gui).0)
+}
+
+/// `words` wrapped to `width` on as few lines as `wrap` takes, but each
+/// paragraph's as even as they can be, so that none ends on a line of one word,
+/// and with no line broken at the "+" of a chord ("LB + RB") where that can be
+/// helped.
+pub(super) fn evenly(font: &asset_odyssey::font::Font, words: &[u8], width: f32) -> Vec<Vec<u8>> {
+    const STEP: f32 = 4.0;
+    let breaks_chord = |lines: &[Vec<u8>]| {
+        (lines.windows(2)).any(|pair| pair[0].ends_with(b"+") || pair[1].starts_with(b"+"))
+    };
+    (words.split(|&byte| byte == b'\n'))
+        .flat_map(|paragraph| {
+            let mut best = wrap(font, paragraph, width);
+            let count = best.len();
+            let mut narrower = width - STEP;
+            while count > 1 && narrower > 0.0 {
+                let lines = wrap(font, paragraph, narrower);
+                if lines.len() > count || lines.iter().any(|line| font.measure(line) > narrower) {
+                    break;
+                }
+                if !breaks_chord(&lines) || breaks_chord(&best) {
+                    best = lines;
+                }
+                narrower -= STEP;
+            }
+            best
+        })
+        .collect()
 }
 
 /// `confirm` `by` wider about its middle, the list and its rows as much
@@ -588,7 +632,9 @@ pub(super) fn widen_first(
     let (_, font) = textures.font(source, &font)?;
     let screen = 2 * gui.extent.left + gui.extent.width;
     let widest = (screen as f32 * widest) as i32;
-    let step = (8.0 * textures.sizing().pixel).round().max(1.0) as i32;
+    // An even step, as half of it goes on each side (`wider`): an odd one would
+    // lose half a pixel each time, and move the box off the middle.
+    let step = 2 * (4.0 * textures.sizing().pixel).round().max(1.0) as i32;
     let too_many = |gui: &Gui| {
         let room = (gui.controls[at].proto.as_deref()).map_or(0, |proto| proto.extent.width);
         (words.iter()).any(|words| wrap(&font, words, room as f32).len() > lines)

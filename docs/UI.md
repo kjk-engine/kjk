@@ -2081,7 +2081,7 @@ Running and checking:
   `pad_presets_custom`, `pad_presets_edit`, `pad_unsaved`, `pad_save_box`,
   `pad_modified_page`, `pad_modified_save`, `pad_modified_revert`,
   `pad_modified_apply`, `pad_layout_shows_list`, `pad_picker_headings`,
-  `pad_diagram_plan`, `pad_drawing_words`, `pad_replace_box_slots`, `pad_save_box_round`, `pad_live_edits`,
+  `pad_diagram_plan`, `pad_drawing_words`, `pad_replace_box_slots`, `pad_question_centred`, `pad_save_box_round`, `pad_live_edits`,
   `pad_preset_colours`, `pad_picker_rows`, `question_box_bar`,
   `pad_settings_fit`, `pad_settings_moves`, `pad_settings_help_lines`,
   `pad_show_links`, `menu_tabs_remembered`,

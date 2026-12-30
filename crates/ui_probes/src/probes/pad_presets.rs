@@ -2300,6 +2300,57 @@ pub(super) fn entry() -> Vec<Check> {
     )]
 }
 
+/// A question with long words widens about the middle of the screen, its words
+/// and its buttons still in the middle of it, whatever the size of the window
+/// makes of each step it widens by.
+pub(super) fn question_centred() -> Vec<Check> {
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_question_centred", Err(why))];
+    }
+    let vm = view("default");
+    let name = "Crouch under every beam a mod's new area has ".repeat(90);
+    let word = format!(
+        "{}:{name} is already on B.\n{name} loses B.\n1\nlive\nW\t\tJump moves to B.",
+        crate::screens::bind_more::ASK
+    );
+    let mut seen = Vec::new();
+    for size in [
+        (800.0, 600.0),
+        (1280.0, 720.0),
+        (1440.0, 1080.0),
+        (1920.0, 1080.0),
+    ] {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(&word, &vm);
+        for _ in 0..2 {
+            stack.step(
+                &mut assets,
+                &vm,
+                &crate::input::UiInput {
+                    window: size,
+                    ..keys(&[])
+                },
+            );
+        }
+        let middle = |tag: &str| {
+            (stack.extent_of(tag)).map_or(0, |control| 2 * control.left + control.width)
+        };
+        let wide = stack.extent_of("LB_MESSAGE").map_or(0, |list| list.width);
+        // Twice how far the words' middle is from the button's.
+        seen.push((size, wide, (middle("LB_MESSAGE") - middle("BTN_OK")).abs()));
+    }
+    let ok = seen.iter().all(|(_, wide, off)| *wide > 0 && *off <= 6);
+    vec![check(
+        "pad_question_centred",
+        expect(
+            &format!("(window, width, off the middle twice): {seen:?}"),
+            ok,
+        )
+        .map(|()| format!("a long question keeps its middle: {seen:?}")),
+    )]
+}
+
 /// Mods' actions on the drawing, and the pad's kind:
 /// - A mod's action bound to a button the drawing shows is named on that
 ///   button's callout and in its panel, on every page.

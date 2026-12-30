@@ -131,7 +131,7 @@ impl QuickLoad {
     pub fn new(save: &str) -> QuickLoad {
         QuickLoad {
             save: save.to_string(),
-            asked: Message::new(REALLY_LOAD),
+            asked: Message::question(REALLY_LOAD),
         }
     }
 }
@@ -180,6 +180,10 @@ impl Screen for QuickLoad {
 
     fn first_focus(&self) -> Option<&str> {
         Some("BTN_CANCEL")
+    }
+
+    fn shape(&self, gui: &mut Gui) {
+        super::question::centre_words(gui);
     }
 
     fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {

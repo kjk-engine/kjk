@@ -91,7 +91,7 @@ pub struct Original(super::message::Message);
 
 impl Default for Original {
     fn default() -> Original {
-        Original(super::message::Message::new(ORIGINAL_WORDS))
+        Original(super::message::Message::question(ORIGINAL_WORDS))
     }
 }
 
@@ -153,6 +153,9 @@ impl crate::screen::Screen for Original {
         textures: &mut dyn crate::draw::Textures,
         source: crate::skin::Source,
     ) {
+        // Wider before its words take a fourth line, for a box less tall.
+        self.0
+            .widen_first(gui, textures, source, 3, super::question::WIDEST);
         self.0.fit_drawn(gui, textures, source);
         // Both buttons as wide as the longer of their words, with a
         // fifth more and two buttons' heights of room about them, and no wider than the words
