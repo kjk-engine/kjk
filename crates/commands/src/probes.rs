@@ -55,6 +55,11 @@ fn story() -> Facts {
             "kjk.space:body/tatooine".into(),
             "kjk.space:site/dantooine_courtyard".into(),
         ]),
+        systems: Some(vec![
+            "kjk.space:system/tatoo".into(),
+            // This one has the name of its planet.
+            "modder.stars:system/dantooine".into(),
+        ]),
         scripts: Some(vec!["k_test".into(), "k_mod_heal".into()]),
         target: Some(SimId(12)),
         xp: Some(1000),
@@ -736,6 +741,24 @@ fn cheat_orders() -> Result<String, String> {
                 "voyage jump tatooine",
                 travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
                     "kjk.space:body/tatooine",
+                )))),
+            ),
+            (
+                "voyage jump Tatoo",
+                travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
+                    "kjk.space:system/tatoo",
+                )))),
+            ),
+            (
+                "voyage jump dantooine",
+                travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
+                    "kjk.space:body/dantooine",
+                )))),
+            ),
+            (
+                "voyage jump modder.stars:system/dantooine",
+                travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
+                    "modder.stars:system/dantooine",
                 )))),
             ),
             (

@@ -125,7 +125,8 @@ pub enum ArgKind {
     Vehicle,
     /// An AI pilot of vehicles, by the id of its record in the same way.
     Pilot,
-    /// A star, a planet, a moon or a station, by the id of its record in the same way.
+    /// A star, a planet, a moon or a station, by the id of its record in the same way. When none has
+    /// the name, it is the name of a star system.
     SpacePlace,
     /// One of these words.
     OneOf(&'static [&'static str]),
@@ -326,6 +327,8 @@ pub struct Facts {
     pub pilots: Option<Vec<String>>,
     /// The ids of the records of all stars, planets, moons and stations.
     pub places: Option<Vec<String>>,
+    /// The ids of the records of all star systems to which a ship can jump.
+    pub systems: Option<Vec<String>>,
     /// The commands that mods add (`kjkconsole.2da`).
     pub mods: Arc<mods::Table>,
     /// What the player's crosshair is on.
@@ -598,7 +601,13 @@ fn value(
         }
         ArgKind::Pilot => record_known(&lower, facts.pilots.as_ref(), "pilot").map(Value::Word),
         ArgKind::SpacePlace => {
-            record_known(&lower, facts.places.as_ref(), "place").map(Value::Word)
+            let [places, systems] = [&facts.places, &facts.systems].map(Option::as_ref);
+            // A planet can have the same name as its star system.
+            let known = match !names_any(&lower, places) && names_any(&lower, systems) {
+                true => record_known(&lower, systems, "star system"),
+                false => record_known(&lower, places, "place"),
+            };
+            known.map(Value::Word)
         }
         ArgKind::Who => match lower.as_str() {
             "me" => Ok(Value::Who(Who::Me)),
@@ -653,6 +662,11 @@ fn value(
 /// kind.
 pub(crate) fn short_name(id: &str) -> &str {
     id.rsplit_once('/').map_or(id, |(_, short)| short)
+}
+
+/// Whether `word` names at least one record of `known`.
+fn names_any(word: &str, known: Option<&Vec<String>>) -> bool {
+    (known.into_iter().flatten()).any(|id| id == word || short_name(id) == word)
 }
 
 /// The id of the record that `word` names. `what` is what the player calls such

@@ -11,7 +11,7 @@ use kjk_game::host_cells::{LoadedCell, LoadsCells};
 use kjk_game::own_host::{self, Joins, OwnHost, PAD, Spec, begin};
 use kjk_game::stage_cells::{self, StageCells};
 use kjk_game::stream_loader::CellKey;
-use kjk_game::{arena, installs, solo, space_arena, space_bodies};
+use kjk_game::{arena, console_view, installs, solo, space_arena, space_bodies};
 use net::io::Udp;
 use net::netem::Conditions;
 use net::session::cells_msg::CellPlace;
@@ -523,10 +523,16 @@ pub fn probes() -> Checks {
         ("a player alone lands in an area of a game", courtyard),
     ];
     match ports() {
-        Ok(ports) => checks.extend(space_bodies::probes::probes(
-            ports.stars(),
-            space_arena::beside(),
-        )),
+        Ok(ports) => {
+            checks.extend(space_bodies::probes::probes(
+                ports.stars(),
+                space_arena::beside(),
+            ));
+            checks.push((
+                "the console knows every place that a ship can fly to",
+                console_view::probes::knows_the_places(ports.stars()),
+            ));
+        }
         Err(why) => checks.push(("the records of the sky", Err(why))),
     }
     checks

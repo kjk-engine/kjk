@@ -97,6 +97,31 @@ fn text(words: &str) -> Press {
     Press::Text(words.into())
 }
 
+/// The console's facts name every star system to which a ship can jump, every planet and station that
+/// it can fly to, and every landing place.
+pub fn knows_the_places(universe: &space_api::UniverseCatalog) -> Result<String, String> {
+    let [places, systems] = super::places_in(universe);
+    let can_jump = |name: &String| universe.arrival_at(sim::InternId::of(name)).is_some();
+    let missing: Vec<_> = (universe.systems())
+        .filter(|system| universe.arrival_at(system.id).is_some())
+        .filter(|system| !systems.contains(&system.name))
+        .map(|system| &system.name)
+        .collect();
+    let landings = universe.landable().count();
+    sim::probe::check(
+        missing.is_empty()
+            && systems.len() > 1
+            && systems.iter().all(can_jump)
+            && landings > 0
+            && places.len() > landings,
+        format!(
+            "{} star systems and {} places, of which {landings} are for landing. Missing: {missing:?}",
+            systems.len(),
+            places.len()
+        ),
+    )
+}
+
 pub fn probes() -> sim::probe::Checks {
     use sim::probe::check;
     vec![

@@ -1496,13 +1496,8 @@ fn facts(
     facts.vehicles = Some(vehicles.chain(loadouts).collect());
     let pilots = swap.level.vehicles().pilots();
     facts.pilots = Some(pilots.map(|pilot| pilot.name.clone()).collect());
-    let universe = swap.level.universe();
-    let places = universe
-        .places()
-        .filter(|place| universe.arrival_at(place.id).is_some());
-    let sites = universe.landable().map(|site| site.name.clone());
-    let places = places.map(|place| place.name.clone());
-    facts.places = Some(places.chain(sites).collect());
+    let [places, systems] = places_in(swap.level.universe());
+    (facts.places, facts.systems) = (Some(places), Some(systems));
     facts.scripts = library.map(|library| library.names().map(str::to_ascii_lowercase).collect());
     if let Some(assets) = assets {
         let classes = (0..assets.rows("classes"))
@@ -1538,6 +1533,20 @@ fn facts(
             .collect();
     }
     facts
+}
+
+/// The ids of everything that a ship can fly to and of every landing place, and the ids of the star
+/// systems to which a ship can jump.
+fn places_in(universe: &space_api::UniverseCatalog) -> [Vec<String>; 2] {
+    let places = universe
+        .places()
+        .filter(|place| universe.arrival_at(place.id).is_some());
+    let sites = universe.landable().map(|site| site.name.clone());
+    let places = places.map(|place| place.name.clone());
+    let systems = (universe.systems())
+        .filter(|system| universe.arrival_at(system.id).is_some())
+        .map(|system| system.name.clone());
+    [places.chain(sites).collect(), systems.collect()]
 }
 
 /// The console's part of a bug report: whether the game shown was changed
