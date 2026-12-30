@@ -698,10 +698,19 @@ impl Universe {
             .filter(|frame| frame.parent.is_none())
             .filter_map(|frame| Some(zone_of(frame.origin_mm)?.0))
             .collect();
-        let known: BTreeSet<CellId> = self.frames().keys().copied().collect();
+        // A ship on its way can be removed or destroyed. Its cell is one like all others then, so
+        // that the ships that went along can meet others and leave.
+        let on_way: BTreeSet<CellId> = (self.space.journeys.on_way.iter())
+            .filter(|(cell, lead)| {
+                let is_stored = self.cell(**cell).is_none();
+                let is_known = self.frames().contains_key(*cell);
+                is_known && (is_stored || self.entity_cell(**lead) == Some(**cell))
+            })
+            .map(|(cell, _)| *cell)
+            .collect();
         let own = &mut self.space.journeys;
         own.zones.retain(|nth, _| *nth == 0 || used.contains(nth));
-        own.on_way.retain(|cell, _| known.contains(cell));
+        own.on_way.retain(|cell, _| on_way.contains(cell));
     }
 
     pub(crate) fn sky(&self, cell: CellId) -> Option<Sky> {
