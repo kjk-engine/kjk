@@ -662,6 +662,53 @@ fn changed_fight() -> Result<String, String> {
     )
 }
 
+/// A ship that surrenders throws its part of the cargo away. The other ship of the group keeps
+/// its own part.
+fn keeps_other_part() -> Result<String, String> {
+    let pairs = at_war().replacen("fleets = 200\n", "fleets = 200\ncount = 2\n", 1);
+    let mut galaxy = Galaxy::of(&pairs)?;
+    let cargo = |galaxy: &Galaxy| -> BTreeMap<UniverseId, u32> {
+        let fleets = galaxy.traffic.fleets();
+        let loads = fleets.filter_map(|(id, fleet)| Some((id, fleet.cargo?.1)));
+        loads.collect()
+    };
+    let (mut cases, mut wrong) = (0, Vec::new());
+    for second in 1..=12 * 3_600_u64 {
+        let before = cargo(&galaxy);
+        galaxy.told.clear();
+        galaxy.to(second * 1_000);
+        let mut of: BTreeMap<UniverseId, Vec<TrafficStep>> = BTreeMap::new();
+        for event in &galaxy.told {
+            of.entry(event.fleet).or_default().push(event.what);
+        }
+        for (fleet, steps) in of {
+            // One ship surrendered, and nothing else happened to the group in this second.
+            let [
+                TrafficStep::Dropped { units, .. },
+                TrafficStep::Surrendered,
+                TrafficStep::Lost(1),
+            ] = steps[..]
+            else {
+                continue;
+            };
+            let had = before.get(&fleet).copied().unwrap_or(0);
+            let has = cargo(&galaxy).get(&fleet).copied().unwrap_or(0);
+            cases += 1;
+            if has + units != had {
+                wrong.push(format!("{has} of {had} units after {units} were gone"));
+            }
+        }
+    }
+    check(
+        cases > 0 && wrong.is_empty(),
+        format!(
+            "in 12 hours one of two ships surrendered {cases} times. The other ship lost some of its own cargo {} times: {}",
+            wrong.len(),
+            wrong.first().map_or("never", String::as_str)
+        ),
+    )
+}
+
 /// What happened in the fights of a galaxy.
 #[derive(Debug, Default)]
 struct War {
@@ -1441,6 +1488,10 @@ pub fn probes() -> Checks {
         (
             "a fight goes on after a load with other records",
             changed_fight(),
+        ),
+        (
+            "a ship that surrenders loses only its own cargo",
+            keeps_other_part(),
         ),
         ("the ships of a trip are where they can be", flies()),
         ("a game that was away for 30 days", long_gap()),

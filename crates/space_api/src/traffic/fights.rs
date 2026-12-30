@@ -613,7 +613,7 @@ impl Traffic {
                     tell(TrafficStep::Surrendered);
                 }
                 if matches!(end.fate, Fate::Down | Fate::Surrendered)
-                    && let Some(event) = self.lose_at(skies, id, nth, at_ms)
+                    && let Some(event) = self.lose_at(skies, id, (nth, gives), at_ms)
                 {
                     tell(event.what);
                 }
