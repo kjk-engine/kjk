@@ -756,8 +756,8 @@ impl Page for ActionBar {
             return Vec::new();
         };
         let mut out = DrawList::default();
-        // A controller's two sets under their tags (`SetupGroups`).
-        let heads = if SETUP_GROUPS == SetupGroups::Labelled && vm.pad_playing {
+        // A controller's two sets under their tags (`group_heads`).
+        let heads = if vm.pad_playing {
             group_heads(view)
         } else {
             [None, None]
@@ -1091,23 +1091,6 @@ fn moved(control: &mut Control, up: i32, grow: i32) {
 }
 
 /// The room the page lays its slots and its grid out in, and their sizes,
-/// How a controller's slots stand on the setup page. Only the one
-/// `SETUP_GROUPS` names is made.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SetupGroups {
-    /// Two crosses of the same size side by side (`setup_sets`), each
-    /// slot with its whole chord's buttons.
-    Plain,
-    /// The same, each cross under a tag of the pad's own buttons for its
-    /// chord, as the HUD's (`hud::HudBadges::SetTag`): "LB" and "LB +
-    /// RB" (`group_heads`), and each slot with its face button alone.
-    Labelled,
-}
-
-/// The look chosen: `Plain` leaves the tags out.
-const SETUP_GROUPS: SetupGroups = SetupGroups::Labelled;
-
 /// How many slot gaps apart the two sets stand.
 const GROUPS_APART: i32 = 2;
 
@@ -1148,7 +1131,7 @@ pub(crate) fn heads_of(slots: &[crate::vm::BarSlot]) -> [Option<String>; 2] {
     })
 }
 
-/// Draws set `group`'s tag over its slots (`SetupGroups::Labelled`): the
+/// Draws set `group`'s tag over its slots: the
 /// pad's buttons `head` alone, as the HUD's (`hud::set_tags`), as tall as
 /// the room the layout left above them and centred over the set.
 fn group_head(gui: &Gui, (group, head): (usize, &str), painter: &mut Painter, out: &mut DrawList) {
@@ -1327,12 +1310,8 @@ impl Grid {
             if shape.reached & ((1 << SETUP_SLOTS) - 1) == 0 {
                 return self.grid_under(Vec::new(), -self.gap, shape);
             }
-            // Room above the sets for their tags (`SetupGroups`).
-            let head = if SETUP_GROUPS == SetupGroups::Labelled {
-                self.label + self.gap
-            } else {
-                0
-            };
+            // Room above the sets for their tags (`group_heads`).
+            let head = self.label + self.gap;
             let places = (rects.iter().enumerate())
                 .filter(|(at, _)| shape.reached & 1 << at != 0)
                 .map(|(at, place)| (at, *place))

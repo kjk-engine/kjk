@@ -245,13 +245,7 @@ pub(super) fn bindings_foot() -> Vec<Check> {
     .iter()
     .map(|tag| format!("{tag} {:?}", stack.extent_of(tag)))
     .collect();
-    // One width with the row's equal widths; with its natural ones Save
-    // as new wider than Default.
-    let widths_right = match pad_presets::FOOT_WIDTHS {
-        pad_presets::FootWidths::Equal => (save.width - default.width).abs() <= 1,
-        pad_presets::FootWidths::Natural => save.width > default.width,
-        pad_presets::FootWidths::Weighted => weighted(&[default.width, save.width], 1),
-    };
+    let widths_right = weighted(&[default.width, save.width], 1);
     let no_restore = stack.hidden("BTN_Discard", &modified);
     let ok = widths_right
         && no_restore
@@ -814,13 +808,11 @@ fn foot_of(
 /// pixel), its buttons one width and its gaps even (each within a
 /// pixel), and the margins.
 fn even(row: &Row5) -> (bool, i32, i32) {
-    even_with(row, |row| match pad_presets::FOOT_WIDTHS {
-        pad_presets::FootWidths::Equal => equal_widths(row),
-        pad_presets::FootWidths::Natural => true,
-        pad_presets::FootWidths::Weighted => weighted(
+    even_with(row, |row| {
+        weighted(
             &row.iter().map(|button| button.3).collect::<Vec<_>>(),
             saves_in(row),
-        ),
+        )
     })
 }
 
@@ -1121,132 +1113,79 @@ fn drawn_grey(screen: &str, tag: &str, vm: &ViewModel) -> Option<bool> {
     Some(grey_in(tag)? > 0 && grey_in(back)? == 0)
 }
 
-/// The row placed every way (`pad_presets::FootWidths`), whichever the
-/// game uses, so that the other does not rot: at the three sizes, with
-/// three, four and five buttons of the widths their words want, both keep
-/// inside the frame with even margins and even gaps; `Equal` makes them
-/// one width, and `Natural` gives each the width it wants where there is
-/// room, else shrinks the wider ones first, never below the others.
-pub(super) fn foot_both_ways() -> Vec<Check> {
-    use pad_presets::FootWidths;
+/// The row of buttons placed (`pad_presets::place_foot`) at the three sizes,
+/// with one, two, three and four buttons after Back: inside the frame with
+/// even margins and even gaps, each save button `MAIN_WEIGHT` as wide.
+pub(super) fn foot_placed() -> Vec<Check> {
+    use pad_presets::{MAIN_WEIGHT, PLAIN_WEIGHT};
     let mut seen = Vec::new();
-    let mut ok = true;
     for (size, [left, width, back, _]) in SIZES {
         let gap = pad_presets::foot_gap(back);
-        let wide = |tenths: i32| back * tenths / 10;
-        let rows: [(&str, Vec<(&'static str, i32)>); 4] = [
+        let rows: [(&str, &[(&'static str, i32)]); 4] = [
+            ("empty slot", &[("APPLY", MAIN_WEIGHT)]),
             (
                 "preset active",
-                vec![("APPLY", wide(15)), ("DEFAULT", wide(10))],
+                &[("APPLY", MAIN_WEIGHT), ("DEFAULT", PLAIN_WEIGHT)],
             ),
             (
                 "modified",
-                vec![
-                    ("APPLY", wide(21)),
-                    ("DEFAULT", wide(10)),
-                    ("UNDO", wide(18)),
+                &[
+                    ("APPLY", MAIN_WEIGHT),
+                    ("DEFAULT", PLAIN_WEIGHT),
+                    ("UNDO", PLAIN_WEIGHT),
                 ],
             ),
             (
                 "custom with edits",
-                vec![
-                    ("APPLY", wide(10)),
-                    ("NEW", wide(14)),
-                    ("DEFAULT", wide(10)),
-                    ("UNDO", wide(18)),
+                &[
+                    ("APPLY", MAIN_WEIGHT),
+                    ("NEW", MAIN_WEIGHT),
+                    ("DEFAULT", PLAIN_WEIGHT),
+                    ("UNDO", PLAIN_WEIGHT),
                 ],
             ),
-            ("empty slot", vec![("APPLY", wide(30) + 2 * gap)]),
         ];
         for (state, wanted) in rows {
-            // The first after Back the main action, and Save as new beside
-            // it as much.
-            let wanted: Vec<(&'static str, i32, i32)> = (wanted.iter().enumerate())
-                .map(|(at, &(tag, width))| {
-                    let weight = if at == 0 || tag == "NEW" {
-                        pad_presets::MAIN_WEIGHT
-                    } else {
-                        pad_presets::PLAIN_WEIGHT
-                    };
-                    (tag, width, weight)
-                })
+            let placed = pad_presets::place_foot([left, left + width], "BACK", wanted, gap);
+            let (Some(first), Some(last)) = (placed.first(), placed.last()) else {
+                seen.push(format!("{size} {state}: nothing placed"));
+                continue;
+            };
+            let margins = (first.1 - left, left + width - (last.1 + last.2));
+            let gaps: Vec<i32> = placed
+                .windows(2)
+                .map(|pair| pair[1].1 - (pair[0].1 + pair[0].2))
                 .collect();
-            for widths in [FootWidths::Equal, FootWidths::Natural, FootWidths::Weighted] {
-                let placed = pad_presets::place_foot_as(
-                    widths,
-                    [left, left + width],
-                    ("BACK", back),
-                    &wanted,
-                    gap,
-                );
-                let (Some(first), Some(last)) = (placed.first(), placed.last()) else {
-                    ok = false;
-                    continue;
-                };
-                let margins = (first.1 - left, left + width - (last.1 + last.2));
-                let gaps: Vec<i32> = placed
-                    .windows(2)
-                    .map(|pair| pair[1].1 - (pair[0].1 + pair[0].2))
-                    .collect();
-                let spread = |values: &[i32]| {
-                    values
-                        .iter()
-                        .max()
-                        .zip(values.iter().min())
-                        .is_none_or(|(a, b)| a - b <= 1)
-                };
-                let sizes: Vec<i32> = placed.iter().map(|button| button.2).collect();
-                let shaped = match widths {
-                    FootWidths::Equal => spread(&sizes),
-                    FootWidths::Weighted => weighted(
-                        &sizes,
-                        wanted
-                            .iter()
-                            .filter(|(_, _, weight)| *weight == pad_presets::MAIN_WEIGHT)
-                            .count(),
-                    ),
-                    FootWidths::Natural => {
-                        let wants: Vec<i32> = std::iter::once(back)
-                            .chain(wanted.iter().map(|(_, w, _)| *w))
-                            .collect();
-                        let fits =
-                            wants.iter().sum::<i32>() + gap * (wants.len() as i32 + 1) <= width;
-                        if fits {
-                            sizes == wants
-                        } else {
-                            // Shrunk, the wider never below the plain ones.
-                            sizes.iter().zip(&wants).all(|(size, want)| size <= want)
-                                && sizes.iter().all(|size| *size >= sizes[0].min(back) - 1)
-                        }
-                    }
-                };
-                let good = margins.0 >= 0
-                    && margins.1 >= 0
-                    && (margins.0 - margins.1).abs() <= 1
-                    && spread(&gaps)
-                    && gaps.iter().all(|gap| *gap > 0)
-                    && shaped;
-                ok &= good;
-                if !good {
-                    seen.push(format!("{size} {state} {widths:?}: {placed:?}"));
-                }
+            let even_gaps = (gaps.iter().max())
+                .zip(gaps.iter().min())
+                .is_none_or(|(most, least)| most - least <= 1);
+            let sizes: Vec<i32> = placed.iter().map(|button| button.2).collect();
+            let mains = (wanted.iter())
+                .filter(|(_, weight)| *weight == MAIN_WEIGHT)
+                .count();
+            let good = margins.0 >= 0
+                && margins.1 >= 0
+                && (margins.0 - margins.1).abs() <= 1
+                && even_gaps
+                && gaps.iter().all(|gap| *gap > 0)
+                && weighted(&sizes, mains);
+            if !good {
+                seen.push(format!("{size} {state}: {placed:?}"));
             }
         }
     }
-    let shown = if seen.is_empty() {
-        format!(
-            "both ways placed well; the game uses {:?}",
-            pad_presets::FOOT_WIDTHS
-        )
+    let ok = seen.is_empty();
+    let shown = if ok {
+        "every row placed well".to_string()
     } else {
         seen.join("; ")
     };
-    vec![check("pad_foot_both_ways", verdict(ok, shown))]
+    vec![check("pad_foot_placed", verdict(ok, shown))]
 }
 
 /// Whether a row's widths (Back's first, then its `mains` save buttons:
 /// Apply or Save, and Save as new beside Save) are as
-/// `FootWidths::Weighted` makes them: each save button `MAIN_WEIGHT` times
+/// `place_foot` makes them: each save button `MAIN_WEIGHT` times
 /// as wide as the others within a pixel, the save buttons one width and
 /// the others one width, each within a pixel.
 fn weighted(sizes: &[i32], mains: usize) -> bool {

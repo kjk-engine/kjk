@@ -1138,8 +1138,8 @@ Running and checking:
     (`Screen::takes_focus`). `options_mouse` opens the screen on this tab.
   - Its bottom row is the controller tabs' row without presets or a save:
     Back, Default and Discard changes, made and placed by the same code
-    as the controller tabs' row (`pad_presets::place_foot`, the
-    `FOOT_WIDTHS` switch) inside the list's frame with even margins, the
+    as the controller tabs' row (`pad_presets::place_foot`)
+    inside the list's frame with even margins, the
     same on both tabs. Every edit is kept as it is made, in the settings
     at once; nothing waits for a save. Both tabs are one model: Discard
     changes puts back the bindings and the mouse's settings alike.
@@ -1185,7 +1185,7 @@ Running and checking:
   the setting is emptied as it opens, so it never shows again. The
   probes `pad_unbound_notice` and "an update that unbinds a controller
   action says so once" check it.
-  The Layout and Bindings tabs link to each other (`pad_menu::SHOW_LINKS`),
+  The Layout and Bindings tabs link to each other (`pad_menu::SHOW_BUTTON`),
   the same bindings by button and by action. The left stick's click on the
   Layout tab's button panel or picker, or on the page with a callout focused
   (its button's first action), hints "Show in Bindings" and opens the
@@ -1350,8 +1350,7 @@ Running and checking:
     modifier is named by its button wherever it is ("With LT:" with the
     modifier moved to LT, "With L1:" on a PlayStation pad). Each click, hold and chord that
     differs from the Default preset is in the presets' colour
-    (`pad_diagram::preset_colour`: mint in KOTOR, sky blue in KOTOR 2, one
-    line to change each, `K1_PRESET_COLOUR` and `TSL_PRESET`), a saved
+    (`pad_diagram::preset_colour`: mint in KOTOR, sky blue in KOTOR 2), a saved
     custom preset's as a built-in one's, so the player sees what a preset
     changes. The accent colour (`paint::accent`, KOTOR 2's gold) marks
     only a change the player made and has not saved, over the presets'
@@ -1560,10 +1559,9 @@ Running and checking:
     Back leaves at once on both. Both rows
     come from one model and placement (`pad_presets::Foot`,
     `place_foot`): inside the panel's frame with equal margins and even
-    gaps, the same words and short forms on both tabs at every size. How
-    wide the buttons are is one switch, `pad_presets::FOOT_WIDTHS`:
-    `FootWidths::Weighted` (in use) fills the frame whatever the count of
-    buttons, sharing the room by weight, the row's main action (Apply,
+    gaps, the same words and short forms on both tabs at every size. The
+    buttons fill the frame whatever their count,
+    sharing the room by weight, the row's main action (Apply,
     Preset active, Save, or Save as new where it is the one save) one and
     a half times as wide as each other button (`MAIN_WEIGHT`; where Save
     and Save as new both show, both are, as equal choices). Only where
@@ -1579,11 +1577,8 @@ Running and checking:
     "Save as new" at 800x600 and "Save as new preset" at 1024x768 and
     1080p. Restore's
     shortest words are "Restore" (after "Restore preset"). Shorter
-    words show where the long ones do not fit; `FootWidths::Equal` makes every
-    button one width, filling the frame the same way; `FootWidths::Natural` gives each the width its words want
-    (Save as new preset and Restore wider, an empty slot's Save over
-    three places). The probe `pad_foot_both_ways` places the row every
-    way, so any of the three can be switched to. The
+    words show where the long ones do not fit. The probe `pad_foot_placed`
+    places the row at every size. The
     tab opens on the modified page, which a switch of tabs keeps. A
     mod's binding changes in use at once, as on the Bindings list.
     Leaving the menu by any way (Back, Menu, the Back button, on any tab)
@@ -1812,9 +1807,7 @@ Running and checking:
     gun keeps its layer while held, so a weapon switch to a blaster in
     the middle of one aims only from the next press. A saved custom
     preset, or bindings, with Aim on LT keep it. Mouse and
-    Keyboard keeps one set of bindings: the settings read
-    `key_gun.<action>` too, so a keyboard layer later needs no new
-    format, but nothing shows or sets it.
+    Keyboard keeps one set of bindings, whatever is in hand.
     A "Guns" binding takes its button from what the other actions
     have on it with any weapon (`pad::gun_displaces`), except an action
     of the power wheel or one only for a moment (Leave), which keep
@@ -1880,8 +1873,7 @@ Running and checking:
     named Perfect block or Kata has its gun's line too, "Guns, LB:
     Ranged feat", though its action is the same with a gun. In
     the guns' colour (`pad_diagram::gun_colour`: KOTOR's coral,
-    `K1_GUN`, KOTOR 2's rose, `TSL_GUN`, each one line to switch among
-    its candidates; neither gold, the wheel's lavender, the presets'
+    KOTOR 2's rose; neither gold, the wheel's lavender, the presets'
     mint or sky, the leaders' white nor a warning's red). In the
     "Guns" view the Bindings list's frame and the picker's panel
     are washed with the guns' colour, 12% over their own fill and under
@@ -2091,7 +2083,7 @@ Running and checking:
   `pad_diagram_plan`, `pad_save_box_round`, `pad_live_edits`,
   `pad_preset_colours`, `pad_picker_rows`, `question_box_bar`,
   `pad_settings_fit`, `pad_settings_moves`, `pad_settings_help_lines`,
-  `pad_settings_device_row`, `pad_show_links`, `menu_tabs_remembered`,
+  `pad_show_links`, `menu_tabs_remembered`,
   the
   `pad_sections_*` probes (the section filter, its pager and its lit
   heading, the dropdown opening lit on its section with no bar, and the
@@ -2563,9 +2555,7 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   the main set's do. Each slot of the two sets shows its face button alone. The buttons a set shares (LB
   for slots 1 to 4, LB + RB for 5 to 8, as bound, `action_bar::heads_of`)
   are over it on the action bar setup page alone. A slot's key that fires what it holds (a
-  medpac's, a mine's) is drawn as ever. This is the look chosen; one switch,
-  `hud::HUD_BADGES`, keeps the other: `PerSlot` draws each slot's whole
-  chord instead. At rest each set's face buttons are drawn
+  medpac's, a mine's) is drawn as ever. At rest each set's face buttons are drawn
   a little faint (`LIT_REST`, 70%); while the chord modifier is held the
   main set's rise to full and a little larger (`LIT_SCALE`, 1.08,
   centred), and while Second set is held the second set's instead
@@ -2577,9 +2567,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   item's fire button. Each set's
   fade out as it shrinks and in as it grows, with the swap's progress
   (`HudView::set_swap`), so a swap turned back turns them back too
-  (`hud::SMALL_SET_GLYPHS`, false; true shows them on both). The small
+  (`hud::glyphs_shown`). The small
   set's slot frames are dimmer too, at 45% of the large set's opacity
-  (`hud::SMALL_SET_RIM`, 1.0 turns it off, `Look::opacity`), their pictures
+  (`hud::SMALL_SET_RIM`, `Look::opacity`), their pictures
   as bright as ever; through the swap each set's frames follow its
   progress, the growing set's brightening and the shrinking set's
   dimming, and turn back with it. Slots 9 and 10, always small and never
@@ -2605,8 +2595,7 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   `hud_bound_apart_lit`. "On the modifier" is wherever the chord
   modifier is bound (`hud::modifier_name`): moved to LT, LT held lights
   the main set ("LT + A"), and a chord on LB no longer does (probe
-  `pad_hud_lit_moved_modifier`). A
-  trial behind one switch, `hud::HUD_CHORD_LIT`.
+  `pad_hud_lit_moved_modifier`).
   Second set's chord
   (LB with RB held by default, `Action::SecondSet`, `pad::SECOND_SET`)
   held, A, B, X and Y use slots 5 to 8 at once, on their press. LB with
@@ -2927,12 +2916,10 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   shows the slots it reaches, as the HUD does, but slots 5 to 8 as large
   as slots 1 to 4 (`setup_sets`): two crosses side by side (the HUD's
   smaller second set, and its swap, are the HUD's alone). Each cross
-  stands under a tag of the pad's own buttons for its chord, as the HUD's
-  (`hud::HudBadges::SetTag`): "[LB]" and "[LB][RB]" as bound, with no
+  stands under a tag of the pad's own buttons for its chord: "[LB]" and "[LB][RB]" as bound, with no
   words, centred over it (`group_heads`), and each slot shows its face
   button alone; a set the pad does not reach is left out with its tag.
-  One switch, `action_bar::SETUP_GROUPS`, keeps the other look: `Plain`
-  leaves the tags out and draws each slot's whole chord. The keyboard shows all ten. On this page grey means only
+  The keyboard shows all ten. On this page grey means only
   that a power is hidden from the wheel. A party member another player
   controls gets no edits from this page. `ui down X Y`, `ui drag X Y` and
   `ui up X Y` drive a drag headless.

@@ -218,25 +218,21 @@ pub(super) fn rebind_matrix() -> Result<String, String> {
 
 /// A settings file with a keyboard "Guns" binding (`key_gun.attack`,
 /// left by an earlier build or made by hand) changes nothing: the keyboard
-/// and mouse have no "Guns" layer, so the key map with a gun is the
-/// key map, and no key mapping row has a gun binding to show.
+/// and mouse have no "Guns" layer, so the key map is the defaults', and no key
+/// mapping row has a gun binding to show.
 pub(super) fn keys_no_gun_layer() -> Result<String, String> {
     let mut settings = crate::settings::Settings::defaults();
     settings.apply("key_gun.attack", "KeyQ");
     settings.apply("key_gun.jump", "Mouse4");
-    let keys = settings.keys();
-    let same = keys.gunned() == keys;
-    let attack = keys
-        .gun_binding(Action::Attack)
-        .map(|binding| binding.name());
+    let same = settings.keys() == *crate::settings::KeyMap::defaults();
     let rows = settings.rows();
     let shown: Vec<&str> = (rows.iter())
         .filter(|row| row.gun.is_some() || row.gun_key.is_some())
         .map(|row| row.action.as_str())
         .collect();
     check(
-        same && attack.is_none() && shown.is_empty(),
-        format!("with a gun the same {same}; Attack's gun key {attack:?}; rows with one {shown:?}"),
+        same && shown.is_empty(),
+        format!("the keys the defaults' {same}; rows with a gun binding {shown:?}"),
     )
 }
 

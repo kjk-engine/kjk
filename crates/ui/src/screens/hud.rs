@@ -2831,8 +2831,8 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
         out,
     );
     // On a controller each of a set's slots its face button alone, without the
-    // set's chord, which the action bar setup page says (`HudBadges::SetTag`).
-    let heads = if HUD_BADGES == HudBadges::SetTag && vm.pad_playing {
+    // set's chord, which the action bar setup page says.
+    let heads = if vm.pad_playing {
         crate::screens::action_bar::heads_of(&hud.bar)
     } else {
         [None, None]
@@ -2866,18 +2866,15 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
             over_slot(at, vm.pad_playing).then(|| (badge, rect_of(button)))
         })
         .collect();
-    // The set whose buttons fire slots now, lit (`HUD_CHORD_LIT`): a soft
+    // The set whose buttons fire slots now, lit (`HudView::set_lit`): a soft
     // glow behind each of its face buttons, drawn before them.
-    let lit = if HUD_CHORD_LIT && HUD_BADGES == HudBadges::SetTag && vm.pad_playing {
-        Some(hud.set_lit)
-    } else {
-        None
-    };
+    let lit = vm.pad_playing.then_some(hud.set_lit);
     // Each slot's face button as its set is lit (`lit_look`); the rest of
     // the slot as ever.
-    // The small set's slots show no buttons (`SMALL_SET_GLYPHS`): each
-    // set's fade out as it shrinks and in as it grows, with the swap.
-    let fading = !SMALL_SET_GLYPHS && HUD_BADGES == HudBadges::SetTag && vm.pad_playing;
+    // The small set's slots show no buttons: each set's
+    // fade out as it shrinks and in as it grows, with the swap
+    // (`glyphs_shown`).
+    let fading = vm.pad_playing;
     let modifier = modifier_name(vm);
     let swap = hud.set_swap.clamp(0.0, 1.0);
     let looked = marked.iter().map(|(at, slot, rect)| {
@@ -2907,23 +2904,6 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
     action_label(gui, vm, painter, out);
 }
 
-/// How the HUD's action slots name their buttons on a controller.
-/// Only the one `HUD_BADGES` names is made.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HudBadges {
-    /// Each slot its whole chord ("LB + Y").
-    PerSlot,
-    /// Each slot its face button alone. The buttons a set's slots share, LB
-    /// by slots 1 to 4 and LB + RB by 5 to 8 as bound, are over it on the
-    /// action bar setup page alone.
-    SetTag,
-}
-
-/// The look chosen: `SetTag`. `PerSlot`, the HUD as it was, is kept to
-/// switch back to.
-pub(crate) const HUD_BADGES: HudBadges = HudBadges::SetTag;
-
 /// How tall slots 9 and 10's chords are over them (`extra_tags`), and the
 /// room under each (layout pixels).
 const SET_TAG_LEAST: f32 = 14.0;
@@ -2933,7 +2913,7 @@ const SET_TAG_GAP: f32 = 2.0;
 /// than in it (`extra_tags`): slots 9 and 10 on a controller, which belong
 /// to no set.
 fn over_slot(at: Option<usize>, pad: bool) -> bool {
-    HUD_BADGES == HudBadges::SetTag && pad && at.is_some_and(|at| at >= 2 * CROSS_SLOTS)
+    pad && at.is_some_and(|at| at >= 2 * CROSS_SLOTS)
 }
 
 /// Draws each of slots 9 and 10's chords (`over_slot`) over its slot, as
@@ -3059,9 +3039,10 @@ pub fn slot_lit(at: usize, badge: Option<&str>, lit: [f32; 2], modifier: &str) -
 }
 
 /// How much of slot `at`'s buttons (from 0) the HUD shows on a controller
-/// (`SMALL_SET_GLYPHS`, `fading`), the sets `swap` through their swap and
+/// (`fading`), the sets `swap` through their swap and
 /// `heads` their tags: a set's fade as it shrinks and grow back as it
-/// grows, only where the set has its tag; one whose slots are bound apart
+/// grows, as the small set's want the chord held first, only where the set
+/// has its tag; one whose slots are bound apart
 /// has none and keeps its slots' whole chords, small or not.
 pub fn glyphs_shown(at: usize, heads: &[Option<String>; 2], swap: f32, fading: bool) -> f32 {
     match at / CROSS_SLOTS {
@@ -3075,31 +3056,12 @@ pub fn glyphs_shown(at: usize, heads: &[Option<String>; 2], swap: f32, fading: b
 /// (`extra_tags`) before one moves aside instead.
 const EXTRA_ROWS: usize = 2;
 
-/// A trial: the HUD marks the set whose buttons fire slots now, the main
-/// set while the chord modifier is held and the second set while Second
-/// set is (`HudView::set_lit`). At rest each set's face buttons
-/// are drawn a little faint (`LIT_REST`); the set held rises to full and
-/// a little larger (`LIT_SCALE`), centred where they stand, and the slots'
-/// own pictures and frames with them (`slot_opacity`). False draws them all as
-/// ever.
-pub(crate) const HUD_CHORD_LIT: bool = true;
-
 /// How long the lit set takes to light up or go out (ms,
 /// `HudView::set_lit`).
 pub const SET_LIT_MS: f32 = 80.0;
 
-/// Whether the HUD's small set (slots 5 to 8 at rest, 1 to 4 swapped)
-/// shows its slots' buttons on a controller. False: only its chord tag
-/// tells how to reach it, and its slots show neither their face buttons
-/// nor the buttons that fire an item (a medpac's, a mine's), which want
-/// the chord too. Each set's fade with the swap's progress
-/// (`HudView::set_swap`), so a swap turned back part way turns them back.
-/// True shows them on both sets, as before.
-pub(crate) const SMALL_SET_GLYPHS: bool = false;
-
 /// The opacity of the frames of the HUD's small set of action slots on a
-/// controller, of the large set's (1.0: as bright as the large set's,
-/// which turns this off). Only the frames: the slots' pictures keep their
+/// controller, of the large set's. Only the frames: the slots' pictures keep their
 /// own. Through the swap each set's frames go from one to the other with
 /// its progress (`HudView::set_swap`), so a swap turned back part way
 /// turns them back. Slots 9 and 10, always small and never swapped,
@@ -3108,8 +3070,7 @@ pub const SMALL_SET_RIM: f32 = 0.45;
 
 /// The opacity `SMALL_SET_RIM` gives the frame of action slot `slot`
 /// (from 0) on a controller, the sets `swap` of the way through their
-/// swap; `None` where it keeps its own (the keys, or `SMALL_SET_RIM` at
-/// 1.0).
+/// swap; `None` where it keeps its own (the keys).
 pub(crate) fn small_set_rim(slot: usize, swap: f32, pad: bool) -> Option<f32> {
     let swap = swap.clamp(0.0, 1.0);
     let small = match slot / CROSS_SLOTS {
@@ -3122,7 +3083,11 @@ pub(crate) fn small_set_rim(slot: usize, swap: f32, pad: bool) -> Option<f32> {
     (pad && rim < 1.0).then_some(rim)
 }
 
-/// A set's tag and face buttons at rest: their opacity (`HUD_CHORD_LIT`).
+/// A set's tag and face buttons at rest: their opacity.
+/// The set whose buttons fire slots now rises to full and a little larger
+/// (`LIT_SCALE`): the main set while the chord modifier is held, the second
+/// set while Second set is (`HudView::set_lit`), the slots' own pictures and
+/// frames with them (`slot_opacity`).
 pub(crate) const LIT_REST: f32 = 0.7;
 /// How much larger a lit set's tag and face buttons are drawn, fully lit.
 pub(crate) const LIT_SCALE: f32 = 1.08;
@@ -3136,10 +3101,7 @@ pub(crate) const LIT_SCALE: f32 = 1.08;
 pub fn slot_opacity(at: usize, hud: &HudView, vm: &ViewModel) -> [Option<f32>; 2] {
     let pad = vm.pad_playing && !hud.row;
     let rim = small_set_rim(at, hud.set_swap, pad);
-    let slot = hud
-        .bar
-        .get(at)
-        .filter(|slot| pad && HUD_CHORD_LIT && !slot.lit);
+    let slot = hud.bar.get(at).filter(|slot| pad && !slot.lit);
     let rest = slot
         .and_then(|slot| {
             slot_lit(
@@ -3586,8 +3548,8 @@ pub(crate) fn slot_marks<'a>(
 }
 
 /// `slot_marks`, each slot's pad buttons at the top with its `look`
-/// (`badge_looked`, `HUD_CHORD_LIT`), and its buttons, at the top and the
-/// one that fires an item, `shown` that much (`SMALL_SET_GLYPHS`; none
+/// (`badge_looked`), and its buttons, at the top and the
+/// one that fires an item, `shown` that much (`glyphs_shown`; none
 /// at 0, and their words only past half); the rest as ever.
 fn slot_marks_looked<'a>(
     slots: impl IntoIterator<Item = (&'a BarSlot, [f32; 4], [f32; 2], f32)>,

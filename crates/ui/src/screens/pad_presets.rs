@@ -2124,9 +2124,9 @@ pub struct PadPresets {
     /// Whether Save as new shows (`save_new`), as of this frame's view: the
     /// buttons stand otherwise then (`fit_drawn`).
     save_new_shown: bool,
-    /// The buttons of the row after Back and their widths, as last placed
+    /// The buttons of the row after Back and their weights, as last placed
     /// (`Foot::wanted`).
-    foot: Vec<FootWidth>,
+    foot: Vec<(&'static str, i32)>,
     /// The same buttons with their weights and shortest words, as the row
     /// is fitted at the size it is drawn (`fit_foot`).
     foot_fit: Vec<FootFit>,
@@ -2291,11 +2291,11 @@ impl PadPresets {
     /// list's row's (`bindings_target`), or on the page the focused
     /// callout's button's first slot's. None where there is none.
     /// The action the left stick's click shows on the Bindings tab now
-    /// (`pad_menu::SHOW_LINKS`): the open panel's or picker's row's, or on
+    /// (`pad_menu::SHOW_BUTTON`): the open panel's or picker's row's, or on
     /// the page the focused callout's button's first action's; none while a
     /// dropdown is open.
     fn shows_in_bindings(&self, vm: &ViewModel) -> Option<String> {
-        (super::pad_menu::SHOW_LINKS && !self.filter.drop.open && !self.presets_drop.open)
+        (!self.filter.drop.open && !self.presets_drop.open)
             .then(|| self.carry_target(vm))
             .flatten()
     }
@@ -3748,7 +3748,7 @@ impl Screen for PadPresets {
     }
 
     /// A right click on a row of the panel or the picker shows its action
-    /// on the Bindings tab (`pad_menu::SHOW_LINKS`), as RB does.
+    /// on the Bindings tab, as the left stick's click does.
     fn other_click(
         &mut self,
         list: &str,
@@ -3757,8 +3757,7 @@ impl Screen for PadPresets {
         vm: &ViewModel,
         out: &mut Vec<Intent>,
     ) -> bool {
-        super::pad_menu::SHOW_LINKS
-            && click == crate::screen::RowClick::Right
+        click == crate::screen::RowClick::Right
             && self.open_list() == Some(list)
             && self.show_in_bindings(index, vm, out)
     }
@@ -3766,7 +3765,7 @@ impl Screen for PadPresets {
     /// Without a pad, the hint bar says what a right click on the panel's
     /// or the picker's row does.
     fn mouse_hints(&self, _: &ViewModel) -> Option<Vec<(&'static str, Vec<u8>)>> {
-        (super::pad_menu::SHOW_LINKS && self.edit != Edit::Browse).then(|| {
+        (self.edit != Edit::Browse).then(|| {
             vec![(
                 crate::icons::RIGHT_CLICK,
                 strings::bytes(super::pad_menu::SHOW_IN_BINDINGS),
@@ -4267,6 +4266,15 @@ impl Screen for PadPresets {
     /// what it has at its right, with the focused row a plain bar, as the
     /// Bindings list has its rows.
     fn shape(&self, gui: &mut Gui) {
+        // Each callout's button named after the one it is for.
+        for (at, spot) in crate::components::pad_diagram::SPOTS.iter().enumerate() {
+            let numbered = format!("{CALLOUT}{at}");
+            for control in &mut gui.controls {
+                if control.tag == numbered {
+                    control.tag = format!("{CALLOUT}{}", spot.button);
+                }
+            }
+        }
         // The list's frame, for the section filter's box.
         let framed = gui.find(PICKS).and_then(|list| list.border.clone());
         for control in &mut gui.controls {
@@ -4481,13 +4489,10 @@ impl Screen for PadPresets {
         let extent = |tag: &str| gui.find(tag).map(|control| control.extent);
         if let (Some(back), Some(frame)) = (extent("BTN_BACK"), extent("LBL_BOX")) {
             let gap = foot_gap(back.width);
-            let wanted: Vec<(&'static str, i32, i32)> = (self.foot.iter())
-                .map(|want| (want.role, want.width(back.width, gap), want.weight))
-                .collect();
             let placed = place_foot(
                 [frame.left, frame.left + frame.width],
-                ("BTN_BACK", back.width),
-                &wanted,
+                "BTN_BACK",
+                &self.foot,
                 gap,
             );
             for control in &mut gui.controls {
@@ -6268,49 +6273,24 @@ impl<'a> Foot<'a> {
         }
     }
 
-    /// The buttons after Back that show, in order, each with the width it
-    /// wants in Backs (`plain`) and the layout's gap (`gap`): an empty
-    /// slot's Save over three places, the modified page's two buttons
-    /// wider, Preset active on one line in a 4:3 window.
-    pub fn wanted(&self) -> Vec<FootWidth> {
-        let save_new_shown = self.save_new().is_some();
-        let modified = self.edited();
-        let apply = if self.empty() {
-            (30, 2)
-        } else if save_new_shown {
-            (10, 0)
-        } else if modified {
-            (21, 0)
-        } else if self.active() {
-            (15, 0)
-        } else {
-            (10, 0)
-        };
-        let undo = if modified { (18, 0) } else { (10, 0) };
+    /// The buttons after Back that show, in order, each with its weight in
+    /// tenths (`place_foot`).
+    pub fn wanted(&self) -> Vec<(&'static str, i32)> {
         let saved = matches!(self.page, Page::Saved(_));
+        // Apply, Active, Update, or Save as new as the one save: always the
+        // first button after Back. Save as new beside Update weighs as much,
+        // so the two read as equal choices.
         [
-            ("BTN_APPLY", apply, true),
-            (SAVE_NEW_BUTTON, (14, 0), save_new_shown),
-            (DEFAULT_BUTTON, (10, 0), self.has_default()),
-            ("BTN_DELETE", undo, saved || self.undo().is_some()),
-            ("BTN_RENAME", (10, 0), saved),
-            (FOOT_SHARE, (10, 0), saved),
+            ("BTN_APPLY", MAIN_WEIGHT, true),
+            (SAVE_NEW_BUTTON, MAIN_WEIGHT, self.save_new().is_some()),
+            (DEFAULT_BUTTON, PLAIN_WEIGHT, self.has_default()),
+            ("BTN_DELETE", PLAIN_WEIGHT, saved || self.undo().is_some()),
+            ("BTN_RENAME", PLAIN_WEIGHT, saved),
+            (FOOT_SHARE, PLAIN_WEIGHT, saved),
         ]
         .into_iter()
         .filter(|&(_, _, shows)| shows)
-        .map(|(role, (tenths, gaps), _)| FootWidth {
-            role,
-            tenths,
-            gaps,
-            // Apply, Preset active, Save, or Save as new as the one save:
-            // always the first button after Back. Save as new beside Save
-            // weighs as much, so the two read as equal choices.
-            weight: if role == "BTN_APPLY" || role == SAVE_NEW_BUTTON {
-                MAIN_WEIGHT
-            } else {
-                PLAIN_WEIGHT
-            },
-        })
+        .map(|(role, weight, _)| (role, weight))
         .collect()
     }
 }
@@ -6360,112 +6340,46 @@ pub(super) fn opening_page(vm: &ViewModel) -> Page {
     find(own, false).unwrap_or(pages[0])
 }
 
-/// How wide the buttons of the tabs' row are (`place_foot`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FootWidths {
-    /// All one width, filling the frame between its margins whatever the
-    /// count of buttons; a button whose words do not fit shows their
-    /// shorter forms.
-    Equal,
-    /// Each as wide as its words want (`Foot::wanted`): an empty slot's
-    /// Save over three places, the modified page's two buttons wider,
-    /// Preset active on one line in a 4:3 window; the gaps spread evenly.
-    Natural,
-    /// The row filled as `Equal` fills it, the room shared by weight: the
-    /// row's main action (Apply, Preset active, Save, or Save as new where
-    /// it is the one save) `MAIN_WEIGHT` times as wide as each other
-    /// button, so that it draws the eye. Where Save and Save as new both
-    /// show, both weigh `MAIN_WEIGHT`, as equal choices.
-    Weighted,
-}
-/// The tabs' row's button widths.
-pub const FOOT_WIDTHS: FootWidths = FootWidths::Weighted;
-/// How wide the row's main action is under `FootWidths::Weighted`, of the
-/// others, in tenths.
+/// How wide the row's main action (Apply, Active, Update, or Save as new
+/// preset where it is the one save) is, of the others, in tenths, so that it
+/// draws the eye. Where two save buttons show, both weigh as much, as equal
+/// choices.
 pub const MAIN_WEIGHT: i32 = 15;
 /// Every other button's weight, in tenths.
 pub const PLAIN_WEIGHT: i32 = 10;
 
-/// The tabs' row of buttons placed in their frame, `[left, right]`, as
-/// `FOOT_WIDTHS` says (`place_foot_as`).
-pub(super) fn place_foot(
-    frame: [i32; 2],
-    back: (&'static str, i32),
-    wanted: &[(&'static str, i32, i32)],
-    gap: i32,
-) -> Vec<(&'static str, i32, i32)> {
-    place_foot_as(FOOT_WIDTHS, frame, back, wanted, gap)
-}
-
-/// The tabs' row of buttons placed in their frame, `[left, right]`:
-/// Back (`back`, its width the plain one) and the buttons after it
-/// (`wanted`, each with the width it wants and its weight, in tenths),
-/// with even margins to the
-/// frame either side, as wide as the layout's gap (`gap`), and the gaps
-/// between them spread evenly. `FootWidths::Equal` makes them all one
-/// width; `FootWidths::Weighted` shares the room by weight (the main
-/// action wider). `FootWidths::Natural` gives each the width it wants; where the
-/// row wants more room than that leaves, the wider buttons give up what
-/// they have over Back's width first, then all alike (their shorter words
-/// then). Each `(tag, left, width)`, Back's first.
-pub fn place_foot_as(
-    widths: FootWidths,
+/// The tabs' row of buttons placed in their frame, `[left, right]`: Back
+/// (`back`) and the buttons after it (`wanted`, each with its weight, in
+/// tenths), with even margins to the frame either side, as wide as the
+/// layout's gap (`gap`), the room shared by weight and the gaps between them
+/// spread evenly. Each `(tag, left, width)`, Back's first.
+pub fn place_foot(
     [left, right]: [i32; 2],
-    back: (&'static str, i32),
-    wanted: &[(&'static str, i32, i32)],
+    back: &'static str,
+    wanted: &[(&'static str, i32)],
     gap: i32,
 ) -> Vec<(&'static str, i32, i32)> {
-    let plain = back.1;
-    let row: Vec<(&'static str, i32)> = std::iter::once(back)
-        .chain(wanted.iter().map(|&(tag, width, _)| (tag, width)))
-        .collect();
-    let weights: Vec<i32> = std::iter::once(PLAIN_WEIGHT)
-        .chain(wanted.iter().map(|&(_, _, weight)| weight.max(1)))
+    let row: Vec<(&'static str, i32)> = std::iter::once((back, PLAIN_WEIGHT))
+        .chain(wanted.iter().map(|&(tag, weight)| (tag, weight.max(1))))
         .collect();
     let count = row.len() as i32;
     let room = (right - left - 2 * gap).max(0);
-    let least_gaps = gap * (count - 1);
-    let wanted_sum: i32 = row.iter().map(|(_, width)| width).sum();
-    let extra: i32 = row.iter().map(|(_, width)| (width - plain).max(0)).sum();
-    let equal = ((room - least_gaps) / count).max(1);
-    // A plain button's share of the room by weight, and each one's.
-    let weight_sum: i32 = weights.iter().sum();
-    let share = ((room - least_gaps) * PLAIN_WEIGHT / weight_sum.max(1)).max(1);
-    let kind = widths;
-    let natural = widths == FootWidths::Natural;
-    let over = (wanted_sum + least_gaps - room).max(0);
-    let widths: Vec<i32> = row
-        .iter()
-        .zip(&weights)
-        .map(|(&(_, width), &weight)| {
-            if kind == FootWidths::Weighted {
-                share * weight / PLAIN_WEIGHT
-            } else if !natural {
-                equal
-            } else if over == 0 {
-                width
-            } else if over <= extra {
-                let more = (width - plain).max(0);
-                width - (more * over + extra - 1) / extra.max(1)
-            } else {
-                (room - least_gaps) / count
-            }
-        })
+    // A plain button's share of the room, and each one's by its weight.
+    let weights: i32 = row.iter().map(|(_, weight)| weight).sum();
+    let share = ((room - gap * (count - 1)) * PLAIN_WEIGHT / weights.max(1)).max(1);
+    let widths: Vec<i32> = (row.iter())
+        .map(|(_, weight)| share * weight / PLAIN_WEIGHT)
         .collect();
-    let used: i32 = widths.iter().sum();
     // The gaps spread evenly, the last button's right edge on the margin.
-    let spare = (room - used).max(0);
+    let spare = (room - widths.iter().sum::<i32>()).max(0);
     let gaps = (count - 1).max(1);
     let mut at = left + gap;
     let mut placed = Vec::new();
     for (index, (&(tag, _), width)) in row.iter().zip(widths).enumerate() {
         placed.push((tag, at, width));
         let index = index as i32;
-        let before = spare * index / gaps;
-        let after = spare * (index + 1) / gaps;
-        at += width + (after - before);
+        at += width + spare * (index + 1) / gaps - spare * index / gaps;
     }
-    // One button alone stands at the left margin.
     placed
 }
 
@@ -6473,7 +6387,7 @@ pub fn place_foot_as(
 /// (`MAIN_WEIGHT` for a save button) and its shortest words.
 pub(super) type FootFit = (&'static str, i32, Vec<u8>);
 
-/// The tabs' row at the size it is drawn, under `FootWidths::Weighted`:
+/// The tabs' row at the size it is drawn:
 /// the save buttons keep `MAIN_WEIGHT` where every other button's words,
 /// its shortest, fit its width; where one would not, they give up weight,
 /// both alike, just enough for each to fit, and never below
@@ -6490,9 +6404,6 @@ pub(super) fn fit_foot(
     back: (&'static str, &[u8]),
     row: &[FootFit],
 ) -> i32 {
-    if FOOT_WIDTHS != FootWidths::Weighted {
-        return MAIN_WEIGHT;
-    }
     let mains = row
         .iter()
         .filter(|(_, weight, _)| *weight > PLAIN_WEIGHT)
@@ -6526,7 +6437,7 @@ pub(super) fn fit_foot(
     let count = row.len() as i32 + 1;
     let plains = count - mains;
     let free = (frame.extent.width - 2 * gap - gap * (count - 1)).max(0);
-    // A plain button's width at a weight, as `place_foot_as` shares it.
+    // A plain button's width at a weight, as `place_foot` shares it.
     let plain_at = |weight: i32| free * PLAIN_WEIGHT / (plains * PLAIN_WEIGHT + mains * weight);
     let weight = (PLAIN_WEIGHT..=MAIN_WEIGHT)
         .rev()
@@ -6535,11 +6446,10 @@ pub(super) fn fit_foot(
     if weight == MAIN_WEIGHT {
         return weight;
     }
-    let wanted: Vec<(&'static str, i32, i32)> = (row.iter())
+    let wanted: Vec<(&'static str, i32)> = (row.iter())
         .map(|(tag, main, _)| {
             (
                 *tag,
-                0,
                 if *main > PLAIN_WEIGHT {
                     weight
                 } else {
@@ -6548,10 +6458,9 @@ pub(super) fn fit_foot(
             )
         })
         .collect();
-    let placed = place_foot_as(
-        FootWidths::Weighted,
+    let placed = place_foot(
         [frame.extent.left, frame.extent.left + frame.extent.width],
-        (back.0, back_control.extent.width),
+        back.0,
         &wanted,
         gap,
     );
@@ -6564,32 +6473,12 @@ pub(super) fn fit_foot(
     weight
 }
 
-/// How wide a button of the tabs' row wants to be (`Foot::wanted`):
-/// `tenths` of Back's width and `gaps` of the layout's gaps (an empty
-/// slot's Save over three places).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FootWidth {
-    pub role: &'static str,
-    pub tenths: i32,
-    pub gaps: i32,
-    /// Its weight under `FootWidths::Weighted`, in tenths (`MAIN_WEIGHT`
-    /// for the row's main action).
-    pub weight: i32,
-}
-
-impl FootWidth {
-    /// Its width for Back's `plain` width and the layout's `gap`.
-    pub fn width(self, plain: i32, gap: i32) -> i32 {
-        plain * self.tenths / 10 + gap * self.gaps
-    }
-}
-
 impl Foot<'_> {
     /// The buttons after Back that show, each by its role, with its weight
     /// and its shortest words, for `fit_foot`.
     pub fn fits(&self) -> Vec<FootFit> {
         (self.wanted().into_iter())
-            .map(|want| (want.role, want.weight, shortest(&self.state(want.role))))
+            .map(|(role, weight)| (role, weight, shortest(&self.state(role))))
             .collect()
     }
 }

@@ -891,107 +891,14 @@ const INPUT_DEVICE_CHOICES: &[(&str, &str)] = &[
     ("keys", strings::INPUT_DEVICES_KEYS),
 ];
 
-/// The shortest name of each controller type, by its kind's key, for the
-/// paired row at its narrowest (`pad_type_paired`). A type not here keeps
-/// its shorter name (`PAD_TYPE_SHORT`).
+/// The shortest name of each controller type, by its kind's key, for the row
+/// at its narrowest. A type not here keeps its shorter name
+/// (`PAD_TYPE_SHORT`).
 const PAD_TYPE_TINY: [(&str, &str); 3] = [
     ("deck", "Deck"),
     ("steam", "Steam Controller"),
     ("nintendo", "Switch Pro"),
 ];
-
-/// The controller type in the words of the Settings tab's paired row
-/// (`DEVICE_ROW_PAIRED`), half a row wide: "Controller: Xbox (automatic)"
-/// or "Controller: PlayStation 5", then shorter forms, longest first
-/// (`ControlState::shorter`), down to the type in a word or two ("Auto:
-/// Xbox", `PAD_TYPE_TINY`).
-fn pad_type_paired(vm: &ViewModel) -> (Vec<u8>, Vec<Vec<u8>>) {
-    let at = pad_type_at(vm);
-    let key = match at {
-        0 => vm.pad_detected.as_str(),
-        at => PAD_TYPES[at].1,
-    };
-    let name = pad_type_name(key);
-    let short = (PAD_TYPE_SHORT.iter())
-        .find(|(kind, _)| *kind == key)
-        .map_or(name, |(_, short)| *short);
-    let (long, auto) = if at == 0 {
-        (" (automatic)", " (auto)")
-    } else {
-        ("", "")
-    };
-    let full = format!("Controller: {name}{long}");
-    let mut forms = vec![
-        format!("Controller: {name}{auto}"),
-        format!("Controller: {short}{auto}"),
-        format!("{short}{long}"),
-        format!("{short}{auto}"),
-    ];
-    let tiny = (PAD_TYPE_TINY.iter())
-        .find(|(kind, _)| *kind == key)
-        .map_or(short, |(_, tiny)| *tiny);
-    forms.push(if at == 0 {
-        format!("Auto: {tiny}")
-    } else {
-        tiny.to_string()
-    });
-    forms.dedup();
-    forms.retain(|form| *form != full);
-    (
-        strings::bytes(&full),
-        forms.iter().map(|form| strings::bytes(form)).collect(),
-    )
-}
-
-/// A row of the Settings tab's paired row (`DEVICE_ROW_PAIRED`): its words
-/// and their shorter forms, on one line, as two would touch its frame.
-fn paired((text, shorter): (Vec<u8>, Vec<Vec<u8>>)) -> ControlState {
-    let mut state = ControlState {
-        text: Some(text),
-        shorter,
-        ..ControlState::default()
-    };
-    state.look.one_line = true;
-    state
-}
-
-/// The input devices in the words of the Settings tab's paired row
-/// (`DEVICE_ROW_PAIRED`), by the setting's value: the row's words, then
-/// shorter forms, longest first (`ControlState::shorter`).
-const INPUT_DEVICES_PAIRED: &[(&str, &[&str])] = &[
-    ("auto", &["Input: Automatic", "Input: Auto", "Automatic"]),
-    (
-        "pad",
-        &[
-            "Input: Controller only",
-            "Input: Controller",
-            "Controller only",
-            "Controller only",
-        ],
-    ),
-    (
-        "keys",
-        &[
-            "Input: Keyboard and mouse only",
-            "Input: Keyboard and mouse",
-            "Input: Keys and mouse",
-            "Keyboard and mouse",
-            "Keys and mouse",
-            "Keys/mouse",
-        ],
-    ),
-];
-
-/// The input devices' words on the paired row: the chosen value's, and
-/// its shorter forms (`INPUT_DEVICES_PAIRED`).
-fn input_paired(vm: &ViewModel) -> (Vec<u8>, Vec<Vec<u8>>) {
-    let value = INPUT_DEVICE_CHOICES[chosen(vm, INPUT_DEVICES, INPUT_DEVICE_CHOICES)].0;
-    let forms = (INPUT_DEVICES_PAIRED.iter())
-        .find(|(key, _)| *key == value)
-        .map_or(&[][..], |(_, forms)| *forms);
-    let mut forms = forms.iter().map(|form| strings::bytes(form));
-    (forms.next().unwrap_or(Vec::new()), forms.collect())
-}
 
 /// The stick dead zones offered (a share of the stick's travel round its
 /// middle), 0% to 100% in steps of 1% (at 100% the stick does not move). 13%, the default, is Battlefield
@@ -1446,7 +1353,7 @@ const RESHAPED: [(&str, Reshape); 40] = [
     ),
     (
         "options_controller",
-        Reshape::Foot(CONTROLLER_FOOT, ("LBL_BAR4", "LBL_GAMMA")),
+        Reshape::Foot(CONTROLLER_ROWS, ("LBL_BAR4", "LBL_GAMMA")),
     ),
     (
         "options_controller",
@@ -1477,84 +1384,13 @@ const CONTROLLER_BOXES: &[&str] = &["CB_SHADOWS", "CB_GRASS", "CB_FORCESPEED"];
 /// The controller page's own check box, "Toggle crouch", a copy of the
 /// layout's under Aim Assist.
 const CONTROLLER_CROUCH: &[&str] = &["CB_CROUCH"];
-/// The controller type and the input devices side by side on one row of the
-/// Settings tab, half the row each (`pair_device_row`), rather than a row
-/// each. Off puts them back on a row each, the type with its arrows.
-pub const DEVICE_ROW_PAIRED: bool = false;
 /// The controller page's last rows: Hold Time, the controller type, then
 /// the input devices.
 const CONTROLLER_ROWS: &[&str] = &["BTN_HOLD", PAD_TYPE_BUTTON, "BTN_INPUT"];
-/// The rows at the controller page's box's foot: all of `CONTROLLER_ROWS`,
-/// or with the input devices paired beside the type, its two rows.
-const CONTROLLER_FOOT: &[&str] = if DEVICE_ROW_PAIRED {
-    &["BTN_HOLD", PAD_TYPE_BUTTON]
-} else {
-    CONTROLLER_ROWS
-};
 /// The controller page's check boxes two to a row, left and right: Toggle
 /// crouch and Invert look, then Vibration and Aim assist.
 pub const CONTROLLER_PAIRS: &[(&str, &str)] =
     &[("CB_CROUCH", "CB_SHADOWS"), ("CB_GRASS", "CB_FORCESPEED")];
-
-/// The input devices set beside the controller type, on its row
-/// (`DEVICE_ROW_PAIRED`): the type the row's left half, the devices its
-/// right, `RESHAPE_GAP` apart, as the check boxes' two columns are. Up
-/// and Down go from either to Hold Time over them and to Aim Assist
-/// Tuning under the box, Left and Right between them; Hold Time's Down
-/// and Aim Assist Tuning's Up go to the type, and the last check boxes' Down to
-/// Hold Time. Nothing without them.
-fn pair_device_row(gui: &mut fmt_odyssey::gui::Gui) {
-    let Some(row) = gui.find(PAD_TYPE_BUTTON).map(|control| control.extent) else {
-        return;
-    };
-    let id = |gui: &fmt_odyssey::gui::Gui, tag: &str| gui.find(tag).map(|control| control.id);
-    let (Some(kind), Some(input), Some(hold), Some(below)) = (
-        id(gui, PAD_TYPE_BUTTON),
-        id(gui, "BTN_INPUT"),
-        id(gui, "BTN_HOLD"),
-        id(gui, "BTN_ADVANCED"),
-    ) else {
-        return;
-    };
-    let half = (row.width - RESHAPE_GAP) / 2;
-    let link = |up, down, left, right| {
-        Some(fmt_odyssey::gui::MoveTo {
-            up,
-            down,
-            left,
-            right,
-        })
-    };
-    for control in &mut gui.controls {
-        match control.tag.as_str() {
-            PAD_TYPE_BUTTON => {
-                control.extent.width = half;
-                control.moveto = link(hold, below, -1, input);
-            }
-            "BTN_INPUT" => {
-                control.extent = row;
-                control.extent.left = row.left + half + RESHAPE_GAP;
-                control.extent.width = row.width - half - RESHAPE_GAP;
-                control.moveto = link(hold, below, kind, -1);
-            }
-            "BTN_HOLD" => {
-                let up = control.moveto.as_ref().map_or(-1, |to| to.up);
-                control.moveto = link(up, kind, -1, -1);
-            }
-            "BTN_ADVANCED" => control.moveto = link(kind, -1, -1, -1),
-            // The last check boxes' Down goes to Hold Time, which the
-            // half-row type under it would otherwise be nearer than.
-            tag if (CONTROLLER_PAIRS.last())
-                .is_some_and(|(left, right)| [*left, *right].contains(&tag)) =>
-            {
-                if let Some(to) = control.moveto.as_mut() {
-                    to.down = hold;
-                }
-            }
-            _ => {}
-        }
-    }
-}
 
 /// The controller page's check boxes linked across their rows: Left and
 /// Right go between the two of a row, which the nearest control that way
@@ -3379,15 +3215,10 @@ impl Page {
                 text: Some(strings::bytes(label)),
                 ..ControlState::default()
             },
-            // Beside the controller type, in shorter words (`DEVICE_ROW_PAIRED`).
-            Some(Cycle(INPUT_DEVICES, _)) if DEVICE_ROW_PAIRED => paired(input_paired(vm)),
             Some(Cycle(key, choices)) => ControlState {
                 text: Some(strings::bytes(choices[chosen(vm, key, choices)].1)),
                 ..ControlState::default()
             },
-            // Beside the input devices, in shorter words and without arrows:
-            // Left and Right go between the two (`pair_device_row`).
-            Some(Dial(PAD_TYPE, ..)) if DEVICE_ROW_PAIRED => paired(pad_type_paired(vm)),
             // Automatic names the pad in use.
             Some(Dial(PAD_TYPE, ..)) => ControlState {
                 text: Some(strings::bytes(&pad_type_words(vm))),
@@ -3578,9 +3409,6 @@ impl Screen for Page {
         if self.spec.name == super::pad_menu::SETTINGS {
             help_note(gui);
             link_pairs(gui, ("BTN_RESOLUTION", "BTN_HOLD"));
-            if DEVICE_ROW_PAIRED {
-                pair_device_row(gui);
-            }
             super::pad_menu::link(gui);
         }
     }
@@ -3696,14 +3524,9 @@ impl Screen for Page {
             Key::Right => false,
             _ => return false,
         };
-        // A focused `Dial` steps down or up, stopping at its ends; but the
-        // controller type paired with the input devices, which Left and
-        // Right go between (`pair_device_row`).
+        // A focused `Dial` steps down or up, stopping at its ends.
         if let Some(tag) = self.focus.clone()
             && matches!(self.role(&tag), Some(Dial(..)))
-            && !(DEVICE_ROW_PAIRED
-                && tag == PAD_TYPE_BUTTON
-                && self.spec.name == super::pad_menu::SETTINGS)
         {
             self.dial(&tag, back, vm, out);
             return true;

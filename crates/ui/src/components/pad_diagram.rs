@@ -798,44 +798,15 @@ const UNDER_TOP: f32 = 8.0;
 /// A leader's thickness and its dot's radius (layout pixels).
 const LEADER: f32 = 1.2;
 const DOT: f32 = 2.4;
-/// How opaque the plain leaders and the words of a button with the chord
-/// modifier are, so that what the button does alone stands out.
-const LEADER_ALPHA: f32 = 0.7;
-/// How a plain leader (neither lit nor in the accent colour) is coloured:
-/// its line, its elbows and the dot at its button.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Leaders {
-    /// In the controller's colour, a little faint, the dot solid.
-    Original,
-    /// All in a cool, pale white.
-    SoftWhite,
-    /// All in the game's words colour, mixed most of the way to white.
-    TintedWhite,
-    /// All in a mid blue-grey.
-    Steel,
-}
-/// The plain leaders' colouring.
-pub const LEADERS: Leaders = Leaders::TintedWhite;
-/// `Leaders::SoftWhite`'s colour and opacity.
-const SOFT_WHITE: ([f32; 3], f32) = ([0.78, 0.84, 0.88], 0.55);
-/// `Leaders::TintedWhite`: how far the words colour is mixed toward white,
-/// and the opacity.
-const TINTED_WHITE: (f32, f32) = (0.7, 0.55);
-/// `Leaders::Steel`'s colour and opacity.
-const STEEL: ([f32; 3], f32) = ([0.55, 0.64, 0.72], 0.68);
+/// How a plain leader (neither lit nor in the accent colour) is coloured, its
+/// line, its elbows and the dot at its button: how far the game's words
+/// colour is mixed toward white, and the opacity.
+const LEADER_TINT: (f32, f32) = (0.7, 0.55);
 
-/// A plain leader's colour and opacity under `LEADERS`, all of it (line,
-/// elbows and dot) the one colour; `None` for `Leaders::Original`.
-fn plain_leader(words: [f32; 3]) -> Option<([f32; 3], f32)> {
-    match LEADERS {
-        Leaders::Original => None,
-        Leaders::SoftWhite => Some(SOFT_WHITE),
-        Leaders::TintedWhite => {
-            let (mix, alpha) = TINTED_WHITE;
-            Some((words.map(|c| c + (1.0 - c) * mix), alpha))
-        }
-        Leaders::Steel => Some(STEEL),
-    }
+/// A plain leader's colour and opacity (`LEADER_TINT`), by the words' colour.
+fn plain_leader(words: [f32; 3]) -> ([f32; 3], f32) {
+    let (mix, alpha) = LEADER_TINT;
+    (words.map(|c| c + (1.0 - c) * mix), alpha)
 }
 /// How opaque the wash inside the controller's body is.
 const FILL_ALPHA: f32 = 0.07;
@@ -866,47 +837,28 @@ pub const WHEEL_COLOUR: [f32; 3] = [0.56, 0.49, 0.73];
 /// neighbour of its words colour that is neither gold (the accent, a
 /// change not yet saved), the power wheel's lavender nor the leaders'
 /// tinted white. KOTOR's blue words shifted toward green (mint), and
-/// KOTOR 2's green words shifted toward blue (`TSL_PRESET`, one line to
-/// switch among its candidates).
+/// KOTOR 2's green words shifted toward blue (sky).
 pub const K1_PRESET_COLOUR: [f32; 3] = [0.48, 0.82, 0.70];
-/// KOTOR 2's candidates for its presets' colour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TslPreset {
-    Sky,
-    Aqua,
-    Ice,
-}
-/// KOTOR 2's presets' colour.
-pub const TSL_PRESET: TslPreset = TslPreset::Sky;
+pub const TSL_PRESET_COLOUR: [f32; 3] = [0.52, 0.76, 0.92];
 
-impl TslPreset {
-    pub const fn colour(self) -> [f32; 3] {
-        match self {
-            TslPreset::Sky => [0.52, 0.76, 0.92],
-            TslPreset::Aqua => [0.45, 0.82, 0.86],
-            TslPreset::Ice => [0.62, 0.80, 0.95],
-        }
-    }
-}
-
-/// The presets' colour beside the words colour `words`: KOTOR 2's where the
-/// words are nearer KOTOR 2's colour than KOTOR's, else KOTOR's.
-pub fn preset_colour(words: [f32; 3]) -> [f32; 3] {
-    preset_colour_with(words, TSL_PRESET)
-}
-
-/// `preset_colour`, with `tsl` as KOTOR 2's.
-pub fn preset_colour_with(words: [f32; 3], tsl: TslPreset) -> [f32; 3] {
+/// `tsl` where the words colour `words` is nearer KOTOR 2's than KOTOR's,
+/// else `k1`.
+fn by_game(words: [f32; 3], k1: [f32; 3], tsl: [f32; 3]) -> [f32; 3] {
     let away = |from: [f32; 3]| {
         (words.iter().zip(from))
             .map(|(a, b)| (a - b) * (a - b))
             .sum::<f32>()
     };
     if away(crate::paint::Palette::tsl().base) < away(crate::paint::Palette::k1().base) {
-        tsl.colour()
+        tsl
     } else {
-        K1_PRESET_COLOUR
+        k1
     }
+}
+
+/// The presets' colour beside the words colour `words`.
+pub fn preset_colour(words: [f32; 3]) -> [f32; 3] {
+    by_game(words, K1_PRESET_COLOUR, TSL_PRESET_COLOUR)
 }
 
 /// The colour of what a button does otherwise with a gun ("Guns:
@@ -914,66 +866,14 @@ pub fn preset_colour_with(words: [f32; 3], tsl: TslPreset) -> [f32; 3] {
 /// rows with a gun binding apart: each game's own red, warm against its
 /// words (K1's blue, KOTOR 2's green), and neither gold (a change not yet
 /// saved), the power wheel's lavender, the presets' mint or sky, the
-/// leaders' white nor the deep red of a warning or of health running out.
-/// One line each switches among the candidates (`K1_GUN`, `TSL_GUN`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum K1Gun {
-    /// A warm coral.
-    Coral,
-    /// Pinker and paler.
-    Salmon,
-    /// Deeper toward orange.
-    Ember,
-}
-/// KOTOR's guns' colour.
-pub const K1_GUN: K1Gun = K1Gun::Coral;
+/// leaders' white nor the deep red of a warning or of health running out:
+/// a coral in KOTOR, a rose in KOTOR 2.
+const K1_GUN_COLOUR: [f32; 3] = [0.93, 0.52, 0.47];
+const TSL_GUN_COLOUR: [f32; 3] = [0.91, 0.47, 0.55];
 
-impl K1Gun {
-    pub const fn colour(self) -> [f32; 3] {
-        match self {
-            K1Gun::Coral => [0.93, 0.52, 0.47],
-            K1Gun::Salmon => [0.95, 0.60, 0.56],
-            K1Gun::Ember => [0.92, 0.47, 0.36],
-        }
-    }
-}
-
-/// KOTOR 2's candidates for its guns' colour (`gun_colour`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TslGun {
-    /// A rose, against KOTOR 2's green.
-    Rose,
-    /// Toward magenta.
-    Raspberry,
-    /// Toward coral.
-    Blush,
-}
-/// KOTOR 2's guns' colour.
-pub const TSL_GUN: TslGun = TslGun::Rose;
-
-impl TslGun {
-    pub const fn colour(self) -> [f32; 3] {
-        match self {
-            TslGun::Rose => [0.91, 0.47, 0.55],
-            TslGun::Raspberry => [0.88, 0.44, 0.62],
-            TslGun::Blush => [0.94, 0.55, 0.55],
-        }
-    }
-}
-
-/// The guns' colour beside the words colour `words`: KOTOR 2's where the
-/// words are nearer KOTOR 2's colour than KOTOR's, else KOTOR's.
+/// The guns' colour beside the words colour `words`.
 pub fn gun_colour(words: [f32; 3]) -> [f32; 3] {
-    let away = |from: [f32; 3]| {
-        (words.iter().zip(from))
-            .map(|(a, b)| (a - b) * (a - b))
-            .sum::<f32>()
-    };
-    if away(crate::paint::Palette::tsl().base) < away(crate::paint::Palette::k1().base) {
-        TSL_GUN.colour()
-    } else {
-        K1_GUN.colour()
-    }
+    by_game(words, K1_GUN_COLOUR, TSL_GUN_COLOUR)
 }
 /// What a callout's line of the power wheel starts with ("Power wheel:
 /// Next power"), and the panel's slot of it. Short enough that it has no
@@ -1067,12 +967,11 @@ pub fn inks(label: &Label, lit: bool, dimmed: bool, tones: Tones) -> Inks {
         rgba(accent, seen)
     } else if label.preset {
         rgba(preset, seen)
-    } else if let Some((rgb, alpha)) = plain_leader(tones.words) {
-        rgba(rgb, alpha * seen)
     } else {
-        rgba(tones.line, LEADER_ALPHA * seen)
+        let (rgb, alpha) = plain_leader(tones.words);
+        rgba(rgb, alpha * seen)
     };
-    let one_colour = !lit && !label.accent && !label.preset && LEADERS != Leaders::Original;
+    let one_colour = !lit && !label.accent && !label.preset;
     let dot = if one_colour {
         leader
     } else {
@@ -3780,11 +3679,7 @@ pub(crate) fn probe() -> Result<String, String> {
     if marks[0] == marks[1] || marks[0] == marks[2] || marks[1] == marks[2] {
         return Err("two kinds of pad have the same mark on the top face button".into());
     }
-    let other = pad_shapes::deck_other();
-    let arts = Kind::ALL
-        .into_iter()
-        .map(|kind| (kind.key(), spots(kind)))
-        .chain([("the other deck", other.spots())]);
+    let arts = Kind::ALL.into_iter().map(|kind| (kind.key(), spots(kind)));
     for (name, drawn) in arts {
         if drawn.len() != SPOTS.len()
             || SPOTS

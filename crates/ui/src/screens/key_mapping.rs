@@ -328,11 +328,11 @@ pub struct KeyMapping {
     /// A save's note and the light of Save, as the Layout tab has them
     /// (`pad_presets::SavedNote`).
     saved_note: super::pad_presets::SavedNote,
-    /// The buttons of the row after Back and their widths, as the Layout
+    /// The buttons of the row after Back and their weights, as the Layout
     /// tab has them for its page (`pad_presets::Foot::wanted`), as of this
     /// frame and as the row was last placed for them.
-    foot: Vec<super::pad_presets::FootWidth>,
-    foot_placed: Vec<super::pad_presets::FootWidth>,
+    foot: Vec<(&'static str, i32)>,
+    foot_placed: Vec<(&'static str, i32)>,
     /// The row's buttons with their weights and shortest words, as it is
     /// fitted at the size it is drawn (`pad_presets::fit_foot`), as of this
     /// frame and as last fitted.
@@ -1502,11 +1502,10 @@ pub const PAD_BINDINGS_FROM: usize = 1;
 /// The setting a controller preset is chosen by.
 pub const PAD_PRESET: &str = "pad.preset";
 /// What the settings of the "Guns" overrides start with, before the
-/// action's name (`pad_gun.aim`, `key_gun.aim`): the binding while the body
+/// action's name (`pad_gun.aim`): the binding while the body
 /// the player moves has a gun equipped, `none` to leave it unbound then, or
 /// `GUN_SAME` to keep its own.
 pub const PAD_GUN_PREFIX: &str = "pad_gun.";
-pub const KEY_GUN_PREFIX: &str = "key_gun.";
 pub const GUN_SAME: &str = "same";
 /// The setting the bindings screens' switch sets (`true` shows the
 /// "Guns" bindings, `ViewModel::gun_view`). The game keeps it while it runs.
@@ -1900,7 +1899,7 @@ impl Screen for KeyMapping {
     }
 
     /// A right click on a row of the controller's list shows its action on
-    /// the Layout tab (`pad_menu::SHOW_LINKS`). LB only steps the tabs, as
+    /// the Layout tab. LB only steps the tabs, as
     /// everywhere in the menu.
     fn other_click(
         &mut self,
@@ -1910,8 +1909,7 @@ impl Screen for KeyMapping {
         vm: &ViewModel,
         out: &mut Vec<Intent>,
     ) -> bool {
-        super::pad_menu::SHOW_LINKS
-            && self.of_pad()
+        self.of_pad()
             && list == "LST_EventList"
             && click == crate::screen::RowClick::Right
             && self.show_on_layout(index, vm, out)
@@ -1919,7 +1917,7 @@ impl Screen for KeyMapping {
 
     /// Without a pad, the hint bar says what a right click on a row does.
     fn mouse_hints(&self, _: &ViewModel) -> Option<Vec<(&'static str, Vec<u8>)>> {
-        (self.of_pad() && super::pad_menu::SHOW_LINKS).then(|| {
+        self.of_pad().then(|| {
             vec![(
                 crate::icons::RIGHT_CLICK,
                 strings::bytes(super::pad_menu::SHOW_ON_LAYOUT),
@@ -2390,7 +2388,7 @@ impl Screen for KeyMapping {
         } else {
             (kbm_foot().into_iter())
                 .zip([KBM_DEFAULT, super::pad_presets::DISCARD_SHORT])
-                .map(|((tag, _, weight), words)| (tag, weight, strings::bytes(words)))
+                .map(|((tag, weight), words)| (tag, weight, strings::bytes(words)))
                 .collect()
         };
         if self.of_pad() {
@@ -2942,7 +2940,7 @@ impl Screen for KeyMapping {
     /// go: Y went down on this tab, so a release left over from a box over
     /// it (`covered`) does nothing. The left stick's click on a binding's
     /// row shows it on the Layout tab, its button's callout lit, as a
-    /// right click on the row does (`pad_menu::SHOW_LINKS`).
+    /// right click on the row does (`pad_menu::SHOW_BUTTON`).
     fn raw(&mut self, key: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
         self.pushed.note(key);
         // The right stick's click works the switch of sets of controls.
@@ -2964,7 +2962,6 @@ impl Screen for KeyMapping {
             }
         }
         if key == super::pad_menu::SHOW_DOWN
-            && super::pad_menu::SHOW_LINKS
             && !self.filter.drop.open
             && self.focus.as_deref() == Some("LST_EventList")
             && let Some(index) = self.cursor_row(vm)
@@ -3061,8 +3058,7 @@ impl Screen for KeyMapping {
         }
         // The left stick's click shows the row's binding on the Layout tab (`raw`), where
         // the row has one.
-        if super::pad_menu::SHOW_LINKS
-            && self.focus.as_deref() == Some("LST_EventList")
+        if self.focus.as_deref() == Some("LST_EventList")
             && (self.cursor_row(vm)).is_some_and(|index| self.layout_target(index, vm).is_some())
         {
             hints.push((SHOW, strings::bytes(super::pad_menu::SHOW_ON_LAYOUT)));
@@ -3774,7 +3770,7 @@ impl KeyEntry {
     }
 
     /// For a binding's setting (`key.jump`, `pad.jump`, `modkey.<mod>.<input>`, `modpad.<mod>.<input>`),
-    /// or its "Guns" one (`pad_gun.jump`, `key_gun.jump`).
+    /// or its "Guns" one (`pad_gun.jump`).
     /// A setting may end with the box it binds (`At::word`: `pad.jump@1`,
     /// `pad.jump@+` for one more); without, the action's own binding.
     pub fn new(setting: &str, vm: &ViewModel) -> KeyEntry {
@@ -3835,20 +3831,10 @@ impl KeyEntry {
 
     /// `new` for the action's own binding.
     fn unboxed(setting: &str, vm: &ViewModel) -> KeyEntry {
-        let gun = [PAD_GUN_PREFIX, KEY_GUN_PREFIX]
-            .iter()
-            .find_map(|prefix| Some((prefix, setting.strip_prefix(prefix)?)));
-        if let Some((prefix, action)) = gun {
-            let device = if *prefix == PAD_GUN_PREFIX {
-                Device::Pad
-            } else {
-                Device::Keys
-            };
-            let mut entry = KeyEntry::unboxed(&format!("{}.{action}", device.prefix()), vm);
-            let mut rows = gun_rows(device.rows(vm));
-            if device == Device::Pad {
-                rows.retain(|row| super::control_sets::shows(vm, row));
-            }
+        if let Some(action) = setting.strip_prefix(PAD_GUN_PREFIX) {
+            let mut entry = KeyEntry::unboxed(&format!("{}.{action}", Device::Pad.prefix()), vm);
+            let mut rows = gun_rows(Device::Pad.rows(vm));
+            rows.retain(|row| super::control_sets::shows(vm, row));
             if let Some(row) = rows.iter().find(|row| row.action == action) {
                 entry.current = bound_key(row).to_string();
             }
@@ -4390,10 +4376,7 @@ impl Asking<'_> {
         if !self.gun {
             return settings.to_vec();
         }
-        let prefix = match self.device {
-            Device::Keys => KEY_GUN_PREFIX,
-            Device::Pad => PAD_GUN_PREFIX,
-        };
+        let prefix = PAD_GUN_PREFIX;
         let over = |row: &KeyRow| -> Vec<String> {
             let made = format!("{prefix}{}", row.action);
             match settings.iter().find(|(key, _)| *key == made) {
@@ -4443,10 +4426,7 @@ impl Asking<'_> {
     /// each other's there without it; `binding` empty clears them, or the
     /// box's alone.
     fn gun_settings(&self, binding: &str) -> Vec<(String, String)> {
-        let prefix = match self.device {
-            Device::Keys => KEY_GUN_PREFIX,
-            Device::Pad => PAD_GUN_PREFIX,
-        };
+        let prefix = PAD_GUN_PREFIX;
         let value = |list: Vec<&str>| {
             if list.is_empty() {
                 GUN_SAME.to_string()
@@ -5092,14 +5072,13 @@ fn foot_button(words: &str, shorter: &[&str], greyed: bool) -> ControlState {
     }
 }
 
-/// Mouse and Keyboard's row after Back, in order, each with the width it
-/// wants in tenths of Back's (`pad_presets::FootWidths::Natural`) and its
-/// weight (`FootWidths::Weighted`): Default and Discard changes.
-fn kbm_foot() -> [(&'static str, i32, i32); 2] {
+/// Mouse and Keyboard's row after Back, in order, each with its weight
+/// (`pad_presets::place_foot`): Default and Discard changes.
+fn kbm_foot() -> [(&'static str, i32); 2] {
     use super::pad_presets::PLAIN_WEIGHT;
     [
-        ("BTN_Default", 10, PLAIN_WEIGHT),
-        (DISCARD_BUTTON, 18, PLAIN_WEIGHT),
+        ("BTN_Default", PLAIN_WEIGHT),
+        (DISCARD_BUTTON, PLAIN_WEIGHT),
     ]
 }
 
@@ -5174,32 +5153,16 @@ impl KeyMapping {
             gui.controls.push(button);
         }
         let gap = super::pad_presets::foot_gap(back.width);
-        // Mouse and Keyboard's row: Save, Default and Discard changes.
-        if !self.of_pad() {
-            let wanted: Vec<(&'static str, i32, i32)> = (kbm_foot().into_iter())
-                .map(|(tag, tenths, weight)| (tag, back.width * tenths / 10, weight))
-                .collect();
-            let placed = super::pad_presets::place_foot(
-                [frame.left, frame.left + frame.width],
-                ("BTN_Cancel", back.width),
-                &wanted,
-                gap,
-            );
-            place(gui, &placed);
-            return;
-        }
-        let wanted: Vec<(&'static str, i32, i32)> = (self.foot.iter())
-            .filter_map(|want| {
-                Some((
-                    foot_tag(want.role)?,
-                    want.width(back.width, gap),
-                    want.weight,
-                ))
-            })
-            .collect();
+        let wanted: Vec<(&'static str, i32)> = if self.of_pad() {
+            (self.foot.iter())
+                .filter_map(|(role, weight)| Some((foot_tag(role)?, *weight)))
+                .collect()
+        } else {
+            kbm_foot().to_vec()
+        };
         let placed = super::pad_presets::place_foot(
             [frame.left, frame.left + frame.width],
-            ("BTN_Cancel", back.width),
+            "BTN_Cancel",
             &wanted,
             gap,
         );
@@ -5581,20 +5544,15 @@ pub(super) fn shown_vm(vm: &ViewModel) -> std::borrow::Cow<'_, ViewModel> {
 }
 
 /// A binding's setting (`setting`), its "Guns" one where `gun`
-/// (`PAD_GUN_PREFIX`, `KEY_GUN_PREFIX`): a mod's key has none, and
-/// keeps its own.
+/// (`PAD_GUN_PREFIX`): a key has none, and keeps its own.
 pub fn layer_setting(device: Device, gun: bool, action: &str, key: &str) -> (String, String) {
-    if !gun || action.starts_with("modkey.") || action == PAD_MODIFIER {
+    if !gun || device == Device::Keys || action.starts_with("modkey.") || action == PAD_MODIFIER {
         return setting(device, action, key);
     }
     // Unbound with a gun is as with any weapon: no "Guns" binding
     // is ever none.
     let value = if key.is_empty() { GUN_SAME } else { key };
-    let prefix = match device {
-        Device::Keys => KEY_GUN_PREFIX,
-        Device::Pad => PAD_GUN_PREFIX,
-    };
-    (format!("{prefix}{action}"), value.to_string())
+    (format!("{PAD_GUN_PREFIX}{action}"), value.to_string())
 }
 
 /// The "Guns" override `row` has as its setting's value: its binding,

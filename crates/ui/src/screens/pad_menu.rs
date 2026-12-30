@@ -254,14 +254,6 @@ pub fn open_with_notice(screen: &'static str, vm: &crate::vm::ViewModel) -> Vec<
     out
 }
 
-/// A trial: the Layout and Bindings tabs link to each other, the same
-/// bindings by button and by action, by one button on both (the left
-/// stick's click, `SHOW_BUTTON`), and by a right click: on the Layout
-/// tab's panel, picker or focused callout it opens the Bindings list with
-/// its cursor on the action's row, and on a bound row of the Bindings list
-/// it opens the Layout tab with the action's button's callout lit
-/// (`show`). The bumpers only step the tabs. Off, nothing links them.
-pub const SHOW_LINKS: bool = true;
 /// The hint of the left stick's click that shows the action on the other
 /// tab (`SHOW_BUTTON`), on the Layout tab and on the Bindings tab.
 pub const SHOW_IN_BINDINGS: &str = "Show in Bindings";

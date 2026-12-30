@@ -1269,10 +1269,8 @@ impl Binding {
 
 /// Which key or mouse button does what. An action with no key or mouse
 /// button bound has no entry.
-/// Its "Guns" overrides (`pad::GunMode`) beside: each action's binding
-/// while the body the player moves has a gun equipped (`KeyMap::gunned`).
 #[derive(Resource, Debug, Clone, PartialEq)]
-pub struct KeyMap(BTreeMap<Action, Binding>, BTreeMap<Action, Binding>);
+pub struct KeyMap(BTreeMap<Action, Binding>);
 
 impl Default for KeyMap {
     fn default() -> KeyMap {
@@ -1281,104 +1279,11 @@ impl Default for KeyMap {
                 .iter()
                 .filter_map(|(action, _, _, key, _)| Some((*action, Binding::from((*key)?))))
                 .collect(),
-            KEY_GUN
-                .iter()
-                .map(|(action, input)| (*action, Binding::from(*input)))
-                .collect(),
         )
     }
 }
 
-/// The keyboard's "Guns" overrides by default (`KeyMap::gun`): none.
-/// The keyboard and mouse keep one set of bindings for now; the settings
-/// read `key_gun.<action>` (`gun_value`) so that a later layer needs no
-/// new format, but no screen shows or sets them.
-pub(crate) const KEY_GUN: [(Action, Input); 0] = [];
-
 impl KeyMap {
-    /// `action`'s "Guns" override: its binding, or `None` where it
-    /// keeps its own.
-    pub fn gun_binding(&self, action: Action) -> Option<Binding> {
-        self.1.get(&action).copied()
-    }
-
-    /// The map as it acts with a gun (`pad::GunMode`), as
-    /// `pad::PadMap::gunned` makes the controller's: each override on its
-    /// binding, and every other action on a binding an override takes
-    /// left unbound (`pad::gun_displaces`).
-    pub fn gunned(&self) -> KeyMap {
-        let mut map = KeyMap(self.0.clone(), BTreeMap::new());
-        let claimed: Vec<(Action, Binding)> = (self.1.iter())
-            .map(|(action, binding)| (*action, *binding))
-            .collect();
-        map.0.retain(|action, binding| {
-            self.1.contains_key(action)
-                || !claimed.iter().any(|(over, taken)| {
-                    taken == binding && crate::pad::gun_displaces(*over, *action)
-                })
-        });
-        for (action, binding) in &self.1 {
-            map.0.insert(*action, *binding);
-        }
-        map
-    }
-
-    /// `read_with_extra`, each binding by the map of the mode its key or
-    /// button went down in (`kept`, by input): with a gun (`gunned`) or
-    /// not. A key not held acts by the mode now (`gun`).
-    pub fn read_layered(
-        &self,
-        keys: Option<&ButtonInput<KeyCode>>,
-        mouse: Option<&ButtonInput<MouseButton>>,
-        extra: &[Binding],
-        gun: bool,
-        kept: &mut Vec<(Input, bool)>,
-    ) -> Vec<(Action, bool, bool)> {
-        if self.1.is_empty() && kept.is_empty() {
-            return self.read_with_extra(keys, mouse, extra);
-        }
-        // Nothing down, nor let go: nothing reads, with a gun or not.
-        fn quiet<T: Copy + Eq + std::hash::Hash + Send + Sync + 'static>(
-            input: Option<&ButtonInput<T>>,
-        ) -> bool {
-            input.is_none_or(|input| {
-                input.get_pressed().next().is_none()
-                    && input.get_just_pressed().next().is_none()
-                    && input.get_just_released().next().is_none()
-            })
-        }
-        if quiet(keys) && quiet(mouse) {
-            kept.clear();
-            return Vec::new();
-        }
-        let gunned = self.gunned();
-        kept.retain(|(input, _)| input.state(keys, mouse).0);
-        for binding in self.0.values().chain(gunned.0.values()) {
-            let went = binding.input.state(keys, mouse).1;
-            if went && !kept.iter().any(|(input, _)| *input == binding.input) {
-                kept.push((binding.input, gun));
-            }
-        }
-        let mode = |input: Input| {
-            (kept.iter())
-                .find(|(kept, _)| *kept == input)
-                .map_or(gun, |(_, gun)| *gun)
-        };
-        let base = self.read_with_extra(keys, mouse, extra);
-        let with_gun = gunned.read_with_extra(keys, mouse, extra);
-        let mut read: BTreeMap<Action, (bool, bool)> = BTreeMap::new();
-        for (map, gunned, results) in [(self, false, base), (&gunned, true, with_gun)] {
-            for (action, on, went) in results {
-                let acts = map.input(action).is_some_and(|input| mode(input) == gunned);
-                let entry = read.entry(action).or_default();
-                entry.0 |= on && acts;
-                entry.1 |= went && acts;
-            }
-        }
-        read.into_iter()
-            .map(|(action, (on, went))| (action, on, went))
-            .collect()
-    }
     /// The defaults, made once: for a system that reads a key with no
     /// settings in place (a headless or scripted run).
     pub fn defaults() -> &'static KeyMap {
@@ -3328,7 +3233,7 @@ impl Settings {
                 self.values.retain(|name, _| {
                     let own = name.starts_with(MODKEY_PREFIX)
                         && !others.iter().any(|other| name.starts_with(other));
-                    !own && !name.starts_with(KEY_GUN_PREFIX)
+                    !own
                 });
                 self.values.extend(self.set_keys());
             }
@@ -3450,17 +3355,15 @@ impl Settings {
             }
             // "Same as all weapons", which unbinding with a gun is too (no
             // "Guns" binding is ever none): kept as `same` only where a
-            // preset's default gives the action an override (`pad::GUN`,
-            // `KEY_GUN`), which it then does not keep; elsewhere no setting
-            // says it.
+            // preset's default gives the action an override (`pad::GUN`), which
+            // it then does not keep; elsewhere no setting says it.
             (name, value)
                 if (value == GUN_SAME || value == UNBOUND || value.is_empty())
-                    && (pad_gun_action(name).is_some() || key_gun_action(name).is_some()) =>
+                    && pad_gun_action(name).is_some() =>
             {
                 let defaulted = pad_gun_action(name).is_some_and(|action| {
                     !crate::pad::PadMap::defaults().gun_chords(action).is_empty()
-                }) || key_gun_action(name)
-                    .is_some_and(|action| KeyMap::defaults().gun_binding(action).is_some());
+                });
                 if defaulted {
                     self.values.insert(name.to_string(), GUN_SAME.to_string());
                 } else {
@@ -3471,10 +3374,6 @@ impl Settings {
                 if pad_gun_action(name).is_some() && gun_chords_named(value).is_none() =>
             {
                 warn!("{value}: not a chord a binding may use");
-                return;
-            }
-            (name, value) if key_gun_action(name).is_some() && Binding::named(value).is_none() => {
-                warn!("{value}: not a key a binding may use");
                 return;
             }
             (name, value) => {
@@ -3519,7 +3418,6 @@ impl Settings {
                     Some((*action, binding?))
                 })
                 .collect(),
-            self.key_guns(),
         )
     }
 
@@ -3547,7 +3445,6 @@ impl Settings {
         if let Some(set) = self.live_set().filter(|set| !set.stops.is_empty()) {
             let stopped = stopped(set);
             keys.0.retain(|action, _| !stopped.contains(action));
-            keys.1.retain(|action, _| !stopped.contains(action));
         }
         keys
     }
@@ -3562,19 +3459,6 @@ impl Settings {
         let mut pads = pads.only(|action| !stopped.contains(&action));
         pads.still = set.still;
         pads
-    }
-
-    /// The keyboard's "Guns" overrides (`KeyMap::gun_binding`): the
-    /// defaults (`KEY_GUN`, none) alone. The keyboard and mouse have one
-    /// binding an action and no "Guns" layer, so a file's
-    /// `key_gun.<action>` (left by an earlier build, or made by hand) is
-    /// not read: it would change what a key does with a gun where no
-    /// screen shows it or can undo it.
-    fn key_guns(&self) -> BTreeMap<Action, Binding> {
-        KEY_GUN
-            .iter()
-            .map(|(action, input)| (*action, Binding::from(*input)))
-            .collect()
     }
 
     pub fn mouse(&self) -> MouseFeel {
@@ -5104,7 +4988,6 @@ impl Settings {
     /// (`KEY_UNSHOWN`) have none.
     pub fn rows(&self) -> Vec<KeyRow> {
         let map = self.keys();
-        let gunned = map.gunned();
         let rows = ACTIONS
             .iter()
             .filter(|(action, ..)| !KEY_UNSHOWN.contains(action))
@@ -5114,13 +4997,8 @@ impl Settings {
                 key: map.binding(*action).map_or_else(String::new, Binding::name),
                 movement: *movement,
                 shares: shares(*action),
-                gun: map.gun_binding(*action).map(Binding::name),
-                gun_key: Some(
-                    gunned
-                        .binding(*action)
-                        .map_or_else(String::new, Binding::name),
-                )
-                .filter(|gun| *gun != map.binding(*action).map_or_else(String::new, Binding::name)),
+                gun: None,
+                gun_key: None,
                 more: Vec::new(),
                 also: false,
                 renamed: false,
@@ -5822,15 +5700,6 @@ fn pad_gun_action(setting: &str) -> Option<Action> {
     let name = setting.strip_prefix(PAD_GUN_PREFIX)?;
     (ACTIONS.iter())
         .find(|(action, named, ..)| *named == name && !PAD_UNSHOWN.contains(action))
-        .map(|(action, ..)| *action)
-}
-
-/// The action a keyboard "Guns" override's setting (`key_gun.<name>`)
-/// names, if it names one the keys bind.
-fn key_gun_action(setting: &str) -> Option<Action> {
-    let name = setting.strip_prefix(KEY_GUN_PREFIX)?;
-    (ACTIONS.iter())
-        .find(|(action, named, ..)| *named == name && !KEY_UNSHOWN.contains(action))
         .map(|(action, ..)| *action)
 }
 
@@ -7472,10 +7341,9 @@ fn lighting_choice_probe() -> Result<String, String> {
 pub(crate) mod probes;
 
 /// What the settings of the "Guns" overrides start with, before the
-/// action's name: `pad_gun.aim` is Aim's chord with a gun, `key_gun.aim`
-/// its key or mouse button (`pad::GunMode`).
+/// action's name: `pad_gun.aim` is Aim's chord with a gun
+/// (`pad::GunMode`). The keyboard and mouse have no such layer.
 pub(crate) const PAD_GUN_PREFIX: &str = ui::screens::key_mapping::PAD_GUN_PREFIX;
-pub(crate) const KEY_GUN_PREFIX: &str = ui::screens::key_mapping::KEY_GUN_PREFIX;
 /// A "Guns" override's value that keeps the action's own binding
 /// with a gun, where a preset's default would override it.
 pub(crate) const GUN_SAME: &str = ui::screens::key_mapping::GUN_SAME;
@@ -7800,7 +7668,7 @@ fn pad_set_kept(set: &str) -> String {
 
 /// Whether the setting `name` is one of a set of controls' own
 /// (`Settings::switch_pad_set`): an action's controller binding and its
-/// "Guns" binding, its key and its key with a gun, the chord modifier, the preset the bindings come from,
+/// "Guns" binding, its key, the chord modifier, the preset the bindings come from,
 /// the saved presets and the Custom bindings kept aside. Not the mods'
 /// bindings, nor the controller's own settings (its kind, its feel).
 fn pad_set_setting(name: &str) -> bool {
@@ -7808,7 +7676,7 @@ fn pad_set_setting(name: &str) -> bool {
     [PAD_MODIFIER, PAD_MODIFIER_UNBOUND, PAD_BASE, PAD_YOURS_BASE].contains(&name)
         || name.starts_with(PAD_CUSTOM_PREFIX)
         || name.starts_with(PAD_YOURS_PREFIX)
-        || [PAD_GUN_PREFIX, "pad.", KEY_GUN_PREFIX, "key."]
+        || [PAD_GUN_PREFIX, "pad.", "key."]
             .iter()
             .any(|kind| name.strip_prefix(kind).is_some_and(action))
 }

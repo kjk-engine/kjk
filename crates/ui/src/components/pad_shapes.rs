@@ -23,11 +23,8 @@
 use super::pad_diagram::{REACH, Side, Spot};
 use crate::icons::{Kind, STROKES, length, to_round_rect, to_segment};
 
-/// Which drawing the Steam Deck has: false for the whole Deck (a), true for
 /// the Deck with the middle of its screen cut out (b), which leaves the
 /// Flip it to compare the two.
-pub const DECK_CUT: bool = true;
-
 /// A rounded box: its middle, its half size and its corners' radius.
 #[derive(Clone, Copy)]
 pub(crate) struct Rounded {
@@ -1441,17 +1438,7 @@ pub(crate) fn art(kind: Kind) -> Art {
         Kind::Ps4 => Art::Whole(&PS4),
         Kind::Steam => Art::Whole(&STEAM),
         Kind::Nintendo => Art::Whole(&PRO),
-        Kind::Deck if DECK_CUT => Art::Cut(&DECK),
-        Kind::Deck => Art::Whole(&DECK),
-    }
-}
-
-/// Whether the Deck is drawn cut (`DECK_CUT`), for the probes, and the
-/// Deck drawn the other way, to compare.
-pub(crate) fn deck_other() -> Art {
-    if DECK_CUT {
-        Art::Whole(&DECK)
-    } else {
-        Art::Cut(&DECK)
+        // The middle of its screen cut out, which leaves its callouts room.
+        Kind::Deck => Art::Cut(&DECK),
     }
 }

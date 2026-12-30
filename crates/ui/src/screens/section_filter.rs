@@ -695,8 +695,8 @@ pub fn arrow_state(sections: &[Section]) -> ControlState {
 }
 
 /// The box's words for each of `sections`, as the box in `gui` holds
-/// them beside the arrow and the pad's button: the name ("Section:
-/// Combat" where `PREFIXED` and every name fits so), in a mod's `shorter`
+/// them beside the arrow and the pad's button: the name ("Combat"),
+/// in a mod's `shorter`
 /// wording where it does not fit, and cut where even that does not ("Power
 /// wheel and act.").
 pub fn labels(
@@ -717,9 +717,6 @@ pub fn labels(
     let mut fits = |words: &[u8]| {
         crate::paint::row_wide(textures, source, proto, words, &[]).is_none_or(|wide| wide <= room)
     };
-    if PREFIXED && full.iter().all(|words| fits(words)) {
-        return full;
-    }
     sections
         .iter()
         .map(|name| {
@@ -979,10 +976,6 @@ fn triangle(
         .collect()
 }
 
-/// Whether the box's words start "Section: ". They do not: the arrow and
-/// the box's place say what it is, and the box is shorter so.
-pub const PREFIXED: bool = false;
-
 /// Sizes the box to its longest words, the arrow and the pad's button,
 /// keeping its right edge, never past `leftmost`; the dropdown and its
 /// fill start as wide, and `widen` widens them where a name needs more.
@@ -1042,12 +1035,8 @@ pub fn fit_box_from(
     let extra = proto.extent.width as f32 - crate::paint::row_room(textures, proto, false);
     let widest = (sections.iter())
         .map(|name| {
-            let words = if PREFIXED {
-                strings::bytes(&format!("{SECTION}{name}"))
-            } else {
-                strings::bytes(name)
-            };
-            crate::paint::row_wide(textures, source, proto, &words, &[]).unwrap_or(0.0)
+            crate::paint::row_wide(textures, source, proto, &strings::bytes(name), &[])
+                .unwrap_or(0.0)
         })
         .fold(0.0, f32::max);
     let inner = (widest + extra + proto.extent.height as f32 * BADGE_ROOM).ceil() as i32;

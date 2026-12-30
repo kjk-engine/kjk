@@ -13,8 +13,7 @@ use crate::input::{Key, UiInput};
 use crate::intent::Intent;
 use crate::screen::Stack;
 use crate::screens::options::{
-    CONTROLLER_PAIRS, CROUCH_TOGGLE, DEVICE_ROW_PAIRED, HELP_NOTE, INPUT_DEVICES, PAD_TYPE,
-    PAD_TYPE_BUTTON,
+    CONTROLLER_PAIRS, CROUCH_TOGGLE, HELP_NOTE, PAD_TYPE, PAD_TYPE_BUTTON,
 };
 use crate::screens::pad_menu;
 use crate::vm::ViewModel;
@@ -320,7 +319,6 @@ pub(super) fn settings_tab() -> Vec<Check> {
         check("pad_settings_moves", moves(&vm)),
         check("pad_settings_off_grid", off_grid()),
         check("pad_settings_help_lines", help_lines(&vm)),
-        check("pad_settings_device_row", device_row()),
         check("pad_unbound_notice", unbound_notice()),
     ]
 }
@@ -360,21 +358,11 @@ fn moves(vm: &ViewModel) -> Result<String, String> {
         ("BTN_INPUT", 1, "BTN_ADVANCED"),
         ("SLI_GAMMA", 1, "BTN_ADS"),
     ];
-    // The input devices beside the type (`DEVICE_ROW_PAIRED`), or under it.
-    let device: &[(&str, usize, &str)] = if DEVICE_ROW_PAIRED {
-        &[
-            (PAD_TYPE_BUTTON, 3, "BTN_INPUT"),
-            ("BTN_INPUT", 2, PAD_TYPE_BUTTON),
-            ("BTN_INPUT", 0, "BTN_HOLD"),
-            (PAD_TYPE_BUTTON, 1, "BTN_ADVANCED"),
-            ("BTN_ADVANCED", 0, PAD_TYPE_BUTTON),
-        ]
-    } else {
-        &[
-            (PAD_TYPE_BUTTON, 1, "BTN_INPUT"),
-            ("BTN_INPUT", 0, PAD_TYPE_BUTTON),
-        ]
-    };
+    // The input devices under the type.
+    let device: &[(&str, usize, &str)] = &[
+        (PAD_TYPE_BUTTON, 1, "BTN_INPUT"),
+        ("BTN_INPUT", 0, PAD_TYPE_BUTTON),
+    ];
     let found: Vec<_> = (common.iter().chain(device))
         .map(|&(from, key, want)| (from, to(from, key), want))
         .collect();
@@ -416,23 +404,13 @@ fn moves(vm: &ViewModel) -> Result<String, String> {
         };
         set(&stack.step(assets, vm, &pressed).intents)
     };
-    // Right and Left step the type, or beside the input devices go to them
-    // and back, and A steps the type on.
+    // Right and Left step the type.
     let right = step(&mut stack, &mut assets, Key::Right);
     let beside = stack.focused().map(str::to_string);
     let left = step(&mut stack, &mut assets, Key::Left);
     let back = stack.focused().map(str::to_string);
-    let pressed = if DEVICE_ROW_PAIRED {
-        stack.press(PAD_TYPE_BUTTON);
-        set(&stack.step(&mut assets, vm, &input(window)).intents)
-    } else {
-        right.clone()
-    };
-    let (want_beside, want_right) = if DEVICE_ROW_PAIRED {
-        ("BTN_INPUT", Vec::new())
-    } else {
-        (PAD_TYPE_BUTTON, pair(PAD_TYPE, "xbox"))
-    };
+    let pressed = right.clone();
+    let (want_beside, want_right) = (PAD_TYPE_BUTTON, pair(PAD_TYPE, "xbox"));
     stack.press("CB_CROUCH");
     let crouch = set(&stack.step(&mut assets, vm, &input(window)).intents);
     stack.press("BTN_DEFAULT");
@@ -475,9 +453,8 @@ fn help_lines(vm: &ViewModel) -> Result<String, String> {
         let (mut stack, mut assets, layer) = opened(window, font(scale), vm);
         let mut layer = layer;
         let mut long = 0;
-        // Down to the controller type, Right to the input devices beside it
-        // (`DEVICE_ROW_PAIRED`; on a row each, Right steps the type), and
-        // Down on under the box.
+        // Down to the controller type, Right to step it, and Down on under
+        // the box.
         let walk = [[Key::Down; 7].as_slice(), &[Key::Right], &[Key::Down; 4]].concat();
         for &key in &walk {
             let Some(drawn) = layer.as_ref() else { break };
@@ -531,96 +508,6 @@ fn help_lines(vm: &ViewModel) -> Result<String, String> {
         faults.is_empty() && long,
     )
     .map(|()| format!("whole lines ({})", seen.join(", ")))
-}
-
-/// The controller type and the input devices on one row, half of it each
-/// (`DEVICE_ROW_PAIRED`), at every size: inside the box, side by side on
-/// the type's row, the gap of the check boxes' columns apart, and every
-/// value of both shown whole on one line in one of its forms (its words
-/// or a shorter form, none cut). Reports each value's words at 800 × 600.
-fn device_row() -> Result<String, String> {
-    if !DEVICE_ROW_PAIRED {
-        return Ok("on a row each".into());
-    }
-    let mut faults = Vec::new();
-    let mut small = Vec::new();
-    let types = ["auto", "xbox", "ps5", "ps4", "deck", "steam", "nintendo"];
-    let inputs = ["auto", "pad", "keys"];
-    let values = (types
-        .iter()
-        .map(|value| (PAD_TYPE, PAD_TYPE_BUTTON, *value)))
-    .chain(
-        inputs
-            .iter()
-            .map(|value| (INPUT_DEVICES, "BTN_INPUT", *value)),
-    );
-    let values: Vec<_> = values.collect();
-    for window in SIZES {
-        let size = format!("{}x{}", window.0, window.1);
-        let (_, _, first) = opened(window, font(1.0), &ViewModel::default());
-        let Some(first) = first else {
-            faults.push(format!("{size}: nothing drawn"));
-            continue;
-        };
-        let scale = window.1 / first.size.1.max(1.0);
-        for &(key, tag, value) in &values {
-            let mut vm = ViewModel::default();
-            vm.settings.insert(key.into(), value.into());
-            let (stack, _, layer) = opened(window, font(scale), &vm);
-            let Some(layer) = layer else {
-                faults.push(format!("{size}: nothing drawn"));
-                continue;
-            };
-            let mark = |tag: &str| layer.marks.iter().find(|mark| mark.tag == tag);
-            let (Some(kind), Some(input), Some(boxed), Some(hold)) = (
-                mark(PAD_TYPE_BUTTON),
-                mark("BTN_INPUT"),
-                mark("LBL_BAR4"),
-                mark("BTN_HOLD"),
-            ) else {
-                faults.push(format!("{size}: a row missing"));
-                continue;
-            };
-            let (k, i, b) = (kind.rect, input.rect, boxed.rect);
-            let gap = i[0] - (k[0] + k[2]);
-            let row = (k[1] - i[1]).abs() <= 0.5
-                && k[1] >= hold.rect[1] + hold.rect[3]
-                && k[0] >= b[0]
-                && i[0] + i[2] <= b[0] + b[2] + 0.5
-                && (k[2] - i[2]).abs() <= 2.5
-                && gap > 0.0
-                && k[1] + k[3] <= b[1] + b[3] + 0.5;
-            if !row {
-                faults.push(format!(
-                    "{size}: the type {k:?} and the devices {i:?} in {b:?}"
-                ));
-            }
-            let at = mark(tag).unwrap_or(kind);
-            // Its words, if on one line in its box.
-            let shown = (at.words.first())
-                .filter(|words| words.font.measure(&words.bytes) <= words.rect[2] + 0.5)
-                .map(|words| words.bytes.clone());
-            let forms = stack.state_of(tag, &vm).map(|state| {
-                let mut forms = state.shorter.clone();
-                forms.extend(state.text);
-                forms
-            });
-            let whole = shown.as_ref().zip(forms.as_ref());
-            match whole {
-                Some((shown, forms)) if forms.contains(shown) => {
-                    if window == (800.0, 600.0) {
-                        small.push(String::from_utf8_lossy(shown).into_owned());
-                    }
-                }
-                _ => faults.push(format!(
-                    "{size}: {tag} at {value} shows {:?}",
-                    shown.map(|shown| String::from_utf8_lossy(&shown).into_owned())
-                )),
-            }
-        }
-    }
-    expect(&faults.join("; "), faults.is_empty())
-        .map(|()| format!("side by side, whole; at 800x600 {small:?}"))
 }
 
 /// The controller menu opened from the options after an update left

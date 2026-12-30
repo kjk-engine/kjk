@@ -502,7 +502,7 @@ pub(crate) struct Asked {
 
 /// Whether the body the player moves has a gun equipped in its right hand,
 /// drawn or put away (`sim_host::note_gun_mode`): the "Guns"
-/// bindings then act (`PadMap::gunned`, `KeyMap::gunned`). What the
+/// bindings then act (`PadMap::gunned`). What the
 /// hands hold for a moment (a medpac, a stim, an energy shield, a Force
 /// power) does not change it: only the equipped weapon does. When in
 /// doubt (no body, unarmed, a blade), not a gun.
@@ -3220,14 +3220,9 @@ impl Pressed {
 /// conversation, a movie). Photo mode has the whole pad, the sticks too, in
 /// a conversation as well. As it ends, what is still held reads as up until
 /// it is let go, as when a screen closes.
-/// Whether the body has a gun (`GunMode`), and the mode each key or button
-/// of the keyboard's went down in (`KeyMap::read_layered`), and
-/// the pad's bindings as they act (`PlayedMaps`).
-type Guns<'w, 's> = (
-    Option<Res<'w, GunMode>>,
-    Local<'s, Vec<(crate::settings::Input, bool)>>,
-    Local<'s, PlayedMaps>,
-);
+/// Whether the body has a gun (`GunMode`), and the pad's bindings as they
+/// act (`PlayedMaps`).
+type Guns<'w, 's> = (Option<Res<'w, GunMode>>, Local<'s, PlayedMaps>);
 
 /// A long hold under way on a pad (`LONG_HOLD`), as `sample` read it this
 /// frame: how far it has gone (0 to 1, from the Hold Time to
@@ -3273,11 +3268,7 @@ pub(crate) fn sample(
         Local<f32>,
     ),
     aim: Option<Res<crate::play_view::Aim>>,
-    (asked, steam, (gun_mode, mut key_guns, mut played_maps)): (
-        Option<Res<Asked>>,
-        Option<Res<SteamPads>>,
-        Guns,
-    ),
+    (asked, steam, (gun_mode, mut played_maps)): (Option<Res<Asked>>, Option<Res<SteamPads>>, Guns),
     (mut long_hold, targeted, watching): Context,
     (reading, mut echoes): (Option<Res<Reading>>, Local<Echoes<Press>>),
 ) {
@@ -3370,13 +3361,8 @@ pub(crate) fn sample(
             m.entries.iter().filter_map(|(_, b)| *b).collect()
         });
     let (mut held, mut down) = (0, 0);
-    for (action, on, pressed) in key_map.read_layered(
-        desk.keys.as_deref(),
-        mouse,
-        &mod_bindings,
-        gun_now,
-        &mut key_guns,
-    ) {
+    for (action, on, pressed) in key_map.read_with_extra(desk.keys.as_deref(), mouse, &mod_bindings)
+    {
         held |= Bits::from(on) * bit(action);
         down |= Bits::from(pressed) * bit(action);
     }
@@ -5085,6 +5071,20 @@ fn heard(
     }
 }
 
+impl Rumble {
+    /// The request that shakes `gamepad` so.
+    fn on(self, gamepad: Entity) -> GamepadRumbleRequest {
+        GamepadRumbleRequest::Add {
+            gamepad,
+            duration: std::time::Duration::from_secs_f32(self.seconds),
+            intensity: GamepadRumbleIntensity {
+                strong_motor: self.strong.clamp(0.0, 1.0),
+                weak_motor: self.weak.clamp(0.0, 1.0),
+            },
+        }
+    }
+}
+
 fn rumble(
     (mut asked, mut own): (MessageReader<Rumble>, MessageReader<OwnRumble>),
     feel: Option<Res<PadFeel>>,
@@ -5101,14 +5101,7 @@ fn rumble(
         .collect::<Vec<_>>();
     for (shake, pads) in shakes {
         for &gamepad in pads {
-            requests.write(GamepadRumbleRequest::Add {
-                gamepad,
-                duration: std::time::Duration::from_secs_f32(shake.seconds),
-                intensity: GamepadRumbleIntensity {
-                    strong_motor: shake.strong.clamp(0.0, 1.0),
-                    weak_motor: shake.weak.clamp(0.0, 1.0),
-                },
-            });
+            requests.write(shake.on(gamepad));
         }
     }
 }
@@ -5160,16 +5153,6 @@ fn hold_rumble_menu(
     let warned = ui.as_ref().is_some_and(|ui| {
         ui.stack.top().map(|screen| screen.0) == Some(ui::screens::pad_presets::CONFIRM)
     });
-    let send = |requests: &mut MessageWriter<GamepadRumbleRequest>, gamepad, shake: Rumble| {
-        requests.write(GamepadRumbleRequest::Add {
-            gamepad,
-            duration: std::time::Duration::from_secs_f32(shake.seconds),
-            intensity: GamepadRumbleIntensity {
-                strong_motor: shake.strong.clamp(0.0, 1.0),
-                weak_motor: shake.weak.clamp(0.0, 1.0),
-            },
-        });
-    };
     match held {
         Some(progress) if on => {
             let (strong, weak) = hold_rumble(progress);
@@ -5180,7 +5163,7 @@ fn hold_rumble_menu(
                         weak,
                         seconds: HOLD_STEP,
                     };
-                    send(&mut requests, gamepad, shake);
+                    requests.write(shake.on(gamepad));
                 }
             }
         }
@@ -5193,7 +5176,7 @@ fn hold_rumble_menu(
             for (gamepad, pad) in &gamepads {
                 requests.write(GamepadRumbleRequest::Stop { gamepad });
                 if on && hold_pulses(*was, ran) && pad.pressed(last) {
-                    send(&mut requests, gamepad, HOLD_DONE);
+                    requests.write(HOLD_DONE.on(gamepad));
                 }
             }
         }
@@ -5296,14 +5279,7 @@ fn wheel_opened_rumble(
     let every: Vec<Entity> = gamepads.iter().collect();
     let pads = felt_by(last.and_then(|last| last.0), &every);
     for gamepad in pads {
-        requests.write(GamepadRumbleRequest::Add {
-            gamepad,
-            duration: std::time::Duration::from_secs_f32(shake.seconds),
-            intensity: GamepadRumbleIntensity {
-                strong_motor: shake.strong,
-                weak_motor: shake.weak,
-            },
-        });
+        requests.write(shake.on(gamepad));
     }
 }
 
@@ -5319,25 +5295,17 @@ fn long_hold_rumble(
 ) {
     let now = long.as_deref().copied().unwrap_or_else(LongHold::default);
     let on = feel.is_none_or(|feel| feel.rumble);
-    let send = |requests: &mut MessageWriter<GamepadRumbleRequest>, gamepad, shake: Rumble| {
-        requests.write(GamepadRumbleRequest::Add {
-            gamepad,
-            duration: std::time::Duration::from_secs_f32(shake.seconds),
-            intensity: GamepadRumbleIntensity {
-                strong_motor: shake.strong.clamp(0.0, 1.0),
-                weak_motor: shake.weak.clamp(0.0, 1.0),
-            },
-        });
-    };
     let pad = now.pad.or(was.1);
     match (long_hold_shake(&now, was.0, on), pad) {
-        (LongShake::Rise(shake), Some(gamepad)) => send(&mut requests, gamepad, shake),
+        (LongShake::Rise(shake), Some(gamepad)) => {
+            requests.write(shake.on(gamepad));
+        }
         (LongShake::Stop, Some(gamepad)) => {
             requests.write(GamepadRumbleRequest::Stop { gamepad });
         }
         (LongShake::Pulse, Some(gamepad)) => {
             requests.write(GamepadRumbleRequest::Stop { gamepad });
-            send(&mut requests, gamepad, HOLD_DONE);
+            requests.write(HOLD_DONE.on(gamepad));
         }
         _ => {}
     }
@@ -5417,14 +5385,7 @@ fn save_rumble_menu(
     let on = feel.is_none_or(|feel| feel.rumble);
     for (gamepad, _) in &gamepads {
         if save_pulses(since.get(&gamepad).copied(), on) {
-            requests.write(GamepadRumbleRequest::Add {
-                gamepad,
-                duration: std::time::Duration::from_secs_f32(SAVE_PULSE.seconds),
-                intensity: GamepadRumbleIntensity {
-                    strong_motor: SAVE_PULSE.strong,
-                    weak_motor: SAVE_PULSE.weak,
-                },
-            });
+            requests.write(SAVE_PULSE.on(gamepad));
             since.remove(&gamepad);
         }
     }

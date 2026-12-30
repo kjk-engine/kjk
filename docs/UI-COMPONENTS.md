@@ -77,8 +77,7 @@ a new control goes"). The components are these.
   Steam Controller (Steam button, square trackpads, •••) and Nintendo's
   Pro Controller (minus, plus, Home, Capture). The Deck is drawn with the
   middle of its screen cut out behind two engineering break lines, which
-  leaves its callouts more room; `pad_shapes::DECK_CUT` set to false
-  draws it whole. Parts no binding uses have no callout. On those
+  leaves its callouts more room. Parts no binding uses have no callout. On those
   drawings View and Menu (Create, Options, minus, plus) have their
   callouts in the side columns. The face
   buttons have the marks of the pad in use (`pad_diagram::Shown::kind`):

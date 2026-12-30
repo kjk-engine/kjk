@@ -1012,7 +1012,7 @@ pub struct HudView {
     /// to 4) whole; 1 swapped, the second set (5 to 8) whole.
     pub set_swap: f32,
     /// How lit each of a controller's two sets of slots is (0 to 1), easing
-    /// (`screens::hud::HUD_CHORD_LIT`): the main set while the chord
+    /// (`screens::hud::LIT_REST`): the main set while the chord
     /// modifier is held, the second set while Second set is.
     pub set_lit: [f32; 2],
     /// The words over a bar slot, fading. They name the item that the slot

@@ -249,7 +249,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(pad_hunt5::rows_alike());
     checks.extend(pad_hunt5::rows_even());
     checks.extend(pad_hunt5::question_wide());
-    checks.extend(pad_hunt5::foot_both_ways());
+    checks.extend(pad_hunt5::foot_placed());
     checks.extend(pad_hunt5::foot_fits());
     checks.extend(pad_hunt5::save_new_words());
     checks.extend(pad_hunt5::kbm_buttons());

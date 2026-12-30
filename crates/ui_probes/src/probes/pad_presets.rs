@@ -5082,7 +5082,7 @@ pub(super) fn set_callouts() -> Vec<Check> {
 }
 
 /// The Layout and Bindings tabs link to each other
-/// (`pad_menu::SHOW_LINKS`): RB (or a right click on the row) on the
+/// (`pad_menu::SHOW_BUTTON`): RB (or a right click on the row) on the
 /// Layout tab's panel, picker or focused callout opens the Bindings tab
 /// with its cursor on that action's row, its hint saying so. On the
 /// Bindings list LB only steps to the Layout tab, as it changes tabs
@@ -5090,9 +5090,6 @@ pub(super) fn set_callouts() -> Vec<Check> {
 /// Layout tab on the callout of the action's button.
 pub(super) fn show_links() -> Vec<Check> {
     const NAME: &str = "pad_show_links";
-    if !pad_menu::SHOW_LINKS {
-        return vec![check(NAME, Ok("links off".into()))];
-    }
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
         return vec![check(NAME, Err(why))];
