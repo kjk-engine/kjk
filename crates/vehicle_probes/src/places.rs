@@ -297,7 +297,10 @@ fn changed_fight() -> Result<String, String> {
     put_at(&mut trip, FAR)?;
     trip.fly(Command::default(), 2.1)?;
     let gone = real(&trip).len();
-    let (vehicles, universe) = catalogs(&[PLACE, CONVOY].concat())?;
+    // The catalog refuses an encounter that names a missing pilot. So the encounter names another
+    // one now, but the freighter in the save still has the old one.
+    let other = CONVOY.replacen("probe.trade:pilot/captain", "kjk.vehicles:pilot/regular", 1);
+    let (vehicles, universe) = catalogs(&[PLACE, other.as_str()].concat())?;
     let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
     trip.catalog = Arc::clone(&universe);
     let level = trip.drive.level.clone();
