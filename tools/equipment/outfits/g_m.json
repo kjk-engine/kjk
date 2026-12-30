@@ -63,9 +63,10 @@
  "looks": [
   {"name": "k1_01", "label": "White", "items": [["k1", 1], ["tsl", 1]], "texture": "pmbg01",
    "shine_painted_over": true, "flush": {"k1_03": {"back": ["back_panel"]}, "k1_05": {"back": ["back_panel"]}, "k1_06": {"back": ["back_panel"]}, "tsl_07": {"back": ["back_panel"]}},
-   "unpainted_in": {"k1_03": ["side_patch"], "k1_04": ["back_panel"], "k1_05": ["pocket", "pocket_flap"], "k1_06": ["pocket", "pocket_flap", "side_patch"], "tsl_07": ["pocket", "pocket_flap"]},
-   "by_hand": {"k1_03": {"side_patch/vest": [0.275, 0.25, 0.2]}, "k1_04": {"back_panel/trim": [0.58, 0.545, 0.53], "back_panel/plate": [0.15, 0.165, 0.23]}, "k1_06": {"side_patch/vest": [0.13, 0.1, 0.12]}},
+   "unpainted_in": {"k1_03": ["side_patch"], "k1_04": ["back_panel", "pocket", "pocket_flap"], "k1_05": ["pocket", "pocket_flap"], "k1_06": ["pocket", "pocket_flap", "side_patch", "dusk"], "tsl_07": ["pocket", "pocket_flap"]},
+   "by_hand": {"k1_03": {"side_patch/vest": [0.275, 0.25, 0.2]}, "k1_04": {"back_panel/trim": [0.58, 0.545, 0.53], "back_panel/plate": [0.15, 0.165, 0.23], "pocket/buckled": [0.31, 0.155, 0.105], "pocket_flap/buckled": [0.31, 0.175, 0.135]}, "k1_06": {"side_patch/vest": [0.13, 0.1, 0.12], "pocket/buckled": [0.315, 0.175, 0.155], "pocket_flap/buckled": [0.32, 0.18, 0.18]}, "tsl_07": {"pocket/buckled": [0.53, 0.46, 0.365], "pocket_flap/buckled": [0.545, 0.48, 0.39]}},
    "materials": {
+    "dusk": {"like": "plate", "colour": [0.34, 0.1, 0.28], "wear": 0, "stained": 0.3}, 
     "plate": {"colour": [0.83, 0.835, 0.845], "rough": 0.4, "wear": 0.3, "stained": 0.8}, 
     "ivory": {"like": "plate", "colour": [0.76, 0.73, 0.69], "rough": 0.42, "wear": 0.35, "stained": 0.8}, 
     "trim": {"like": "plate", "colour": [0.7, 0.725, 0.745], "rough": 0.42, "wear": 0.25, "stained": 0.8}, 
@@ -204,6 +205,7 @@
     {"in": "suit", "do": "stitch", "on": "trunk", "line": [[180, 36], [180, 4]], "pitch": 5},
     {"in": "side_patch", "do": "step", "outline": [[80, 80], [96, 80], [96, 48], [80, 48]], "height": 0, "corner": 0, "material": "vest", "looks": ["k1_03", "k1_06"]},
     {"in": "back_panel", "do": "step", "outline": [[190, 90.5], [130, 90.5], [130, 104], [190, 104]], "height": 0, "corner": 0, "material": "plate", "looks": ["k1_04"]},
-    {"in": "back_panel", "do": "groove", "line": [[190, 90.5], [130, 90.5]], "width": 2.4, "depth": 1.0, "looks": ["k1_04"]}]}
+    {"in": "back_panel", "do": "groove", "line": [[190, 90.5], [130, 90.5]], "width": 2.4, "depth": 1.0, "looks": ["k1_04"]},
+    {"in": "back", "do": "step", "outline": [[190, 92.9], [172, 92.4], [166.3, 92.0], [156.6, 93.2], [146, 94.8], [140.1, 93.0], [134.9, 90.9], [130.4, 92.9], [110, 90], [110, 85.6], [124, 85.2], [129.3, 85.2], [133, 84.6], [137.7, 83.6], [146.6, 85.8], [161.5, 84.0], [178, 82.1], [190, 82.1]], "height": 0, "corner": 0, "material": "dusk", "looks": ["k1_06"]}]}
  ]
 }
