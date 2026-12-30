@@ -229,10 +229,12 @@ impl Cells for GameCells {
         for action in self.policy.evaluate_tick(tick, &samples) {
             match action {
                 StreamPolicyAction::BeginPrepare { cell_id, key } => {
+                    bevy::log::debug!(target: "net", cell = cell_id.0, "the host loads a cell");
                     self.loader.begin(cell_id, &key);
                 }
                 StreamPolicyAction::CancelPrepare { cell_id } => self.loader.cancel(cell_id),
                 StreamPolicyAction::ActivateCell { cell_id, .. } => {
+                    bevy::log::debug!(target: "net", cell = cell_id.0, "the host starts a cell");
                     let loaded = self.loaded.remove(&cell_id).expect("the cell is loaded");
                     changes.push(CellChange::Activate(Box::new(NewCell {
                         cell: cell_id,
@@ -243,6 +245,7 @@ impl Cells for GameCells {
                     })));
                 }
                 StreamPolicyAction::DemoteCell { cell_id } => {
+                    bevy::log::debug!(target: "net", cell = cell_id.0, "the host stores a cell");
                     changes.push(CellChange::Store(cell_id));
                 }
                 // There are no scenes here, and the portals wait by themselves.
