@@ -189,9 +189,10 @@ impl OverPlay {
         Some(list)
     }
 
-    /// A mod's layout in the place of the lines about the vehicle, while the player sits in
-    /// one. There is none without such a mod, or when its layout cannot be read. The game
-    /// then shows its own lines.
+    /// A mod's layout for the display of the vehicle, while the player sits in one. The game
+    /// draws it together with its own lines about the vehicle, or in their place when the mod
+    /// says so (`replaces_vehicle_hud`). There is none without such a mod, or when its layout
+    /// cannot be read.
     fn vehicle_layout(
         &mut self,
         assets: &GuiAssets,
@@ -201,7 +202,6 @@ impl OverPlay {
         if !seated.is_some_and(crate::bus::BusValue::as_bool) {
             return None;
         }
-        assets.replaces(Surface::VehicleHud).then_some(())?;
         self.custom_surface(assets, Surface::VehicleHud)
     }
 
@@ -765,7 +765,8 @@ impl OverPlay {
         let covered = state.talking || state.minigame || state.faded;
         let shows = Shows {
             hud: hud.is_some() && !covered,
-            hidden: state.hidden || state.photo.is_some(),
+            hidden: state.hidden || state.seated || state.photo.is_some(),
+            display: !state.hidden && state.photo.is_none(),
             in_play: state.photo.is_none(),
             talking: state.talking,
             covered,
@@ -818,8 +819,12 @@ struct Shows {
     /// KOTOR's HUD was drawn, and no conversation, minigame or fade covers
     /// it.
     hud: bool,
-    /// The Hide interface key or photo mode hides the interface.
+    /// The Hide interface key, the seat of a vehicle or photo mode hides the
+    /// interface.
     hidden: bool,
+    /// The display of the vehicle that the player sits in shows. Only the Hide
+    /// interface key and photo mode hide it.
+    display: bool,
     /// Photo mode is off.
     in_play: bool,
     /// The main character is in a cinematic conversation.
@@ -868,7 +873,7 @@ const UNDER: &[Layer] = &[
         role: LayerRole::Under,
         screen: HUD_LAYER,
         layout: "vehicle_hud",
-        shows: |shows| shows.hud && !shows.hidden,
+        shows: |shows| shows.hud && shows.display,
         draw: |drawing| {
             let (assets, vm) = (&*drawing.frame.assets, drawing.frame.vm);
             let gui = drawing.over.vehicle_layout(assets, vm)?;
@@ -1014,6 +1019,9 @@ pub struct PlayState<'a> {
     pub faded: bool,
     /// The Hide interface key hid the interface.
     pub hidden: bool,
+    /// The player sits in a vehicle. The HUD hides then, because nothing on
+    /// it can be used. The vehicle has a display of its own.
+    pub seated: bool,
     /// Photo mode's corner lines, while photo mode is on.
     pub photo: Option<&'a photo::Lines>,
     /// The status summaries stand in the window's corner

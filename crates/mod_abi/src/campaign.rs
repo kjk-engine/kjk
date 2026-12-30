@@ -718,7 +718,8 @@ pub mod economy {
     }
 
     /// Reads what an owner has into `rows`, sorted by the names of the items, without the first
-    /// `skip` kinds. Gives how many rows it wrote.
+    /// `skip` kinds. Gives how many rows it wrote. Each call uses fuel for all kinds that the owner
+    /// has ([`super::FUEL_ROW`]), so a call with many rows uses less than many calls with a few.
     pub fn items(owner: Owner, skip: u32, rows: &mut [ItemRow]) -> Result<usize, i32> {
         let (kind, which) = owner.numbers();
         // SAFETY: the host defines the import with this signature and writes at most

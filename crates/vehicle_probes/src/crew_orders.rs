@@ -248,11 +248,12 @@ fn fitted(drive: &mut Drive, place: &str) -> Result<Option<(InternId, u16)>, Str
 /// A docked ship gets another gun for the price of the new one less half of the price of the old
 /// one. An old part that is broken is worth nothing. Without a workshop, without enough credits,
 /// and for a part that does not fit, nothing changes. The player always sees the credits that are
-/// left. `is_open` is for open space as most games have it, which is without scripts.
+/// left. `is_open` is for open space in a game without scripts, as on a server without the files of
+/// a game.
 fn workshop_changes_parts(is_open: bool) -> Result<String, String> {
     let level = level(BoxWorld::new(), vehicles()?, &[], Vec::new())?;
     let level = if is_open {
-        level.as_open_space()
+        level.without_scripts().as_open_space()
     } else {
         level
     };

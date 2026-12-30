@@ -64,7 +64,7 @@ struct View<'a> {
 impl<'a> View<'a> {
     fn parse(text: &'a str) -> Result<Self, String> {
         let mut words = text.split('@');
-        let body = words.next().unwrap_or_default();
+        let body = words.next().unwrap_or("");
         let mut number = |usual: f64| match words.next() {
             Some(word) => (word.parse::<f64>()).map_err(|_| format!("`{word}` is no number")),
             None => Ok(usual),

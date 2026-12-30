@@ -173,7 +173,15 @@ fn by_kind(kind: ArgKind, facts: &Facts, typing: &str) -> Vec<String> {
         // only when the player begins with one.
         ArgKind::Vehicle => records(facts.vehicles.as_ref(), typing),
         ArgKind::Pilot => records(facts.pilots.as_ref(), typing),
-        ArgKind::SpacePlace => records(facts.places.as_ref(), typing),
+        ArgKind::SpacePlace => {
+            let mut found = records(facts.places.as_ref(), typing);
+            let systems = records(facts.systems.as_ref(), typing);
+            let more: Vec<String> = (systems.into_iter())
+                .filter(|system| !found.contains(system))
+                .collect();
+            found.extend(more);
+            found
+        }
         ArgKind::OneOf(words) => matching(words.iter().copied(), typing),
         ArgKind::Ability => matching(ABILITIES.iter().copied(), typing),
         ArgKind::Skill => matching(SKILLS.iter().map(|(name, _)| *name), typing),

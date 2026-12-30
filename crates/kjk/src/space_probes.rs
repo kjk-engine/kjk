@@ -9,13 +9,21 @@ use collision::{Contents, Extents};
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffValue};
 use fmt_odyssey::twoda::TwoDa;
+use kjk_game::made;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::space_arena;
 use kjk_game::stage::SessionAssets;
+use kjk_game::ui_view::Ui;
 use sim::probe::{Checks, check};
 use sim::{LandingRoom, Level};
 use space_api::records::{LandingRecord, SiteRecord};
 use space_api::{ShownText, UniverseCatalog};
+use ui::assets::GuiAssets;
+use ui::bus::{BusValue, VehicleValues};
+use ui::hud_layer::Frame;
+use ui::over_play::{OverPlay, PlayState, Shown};
+use ui::screen::Stack;
+use ui::vm::{HudView, ViewModel};
 use vfs::Game;
 use vfs::profile::Profile;
 
@@ -39,9 +47,91 @@ pub fn stages() -> Checks {
         ("the stage in space with KOTOR", Game::Kotor1),
         ("the stage in space with KOTOR 2", Game::Kotor2),
     ];
-    (games.into_iter())
+    let mut checks: Checks = (games.into_iter())
         .map(|(name, game)| (name, stage_in_space(game)))
-        .collect()
+        .collect();
+    checks.push(("a soldier called on the stage in space is drawn", called()));
+    checks.push(("the list of a mod in the seat of a ship", scanner_list()));
+    checks
+}
+
+/// The sample mod `customs` lists the ships around while the player sits in a ship. The main screen
+/// of KOTOR is hidden there. The key that hides the interface hides the list too.
+fn scanner_list() -> Result<String, String> {
+    const TITLE: &str = "LBL_CUSTOMS_TITLE";
+    let (discovery, game) = (kjk_game::discover(), Game::Kotor2);
+    if discovery.get(game).is_none() {
+        return Ok("the game is not installed: skipped".into());
+    }
+    let mods = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods");
+    let text = format!(
+        "name = \"list\"\ngame = \"{}\"\n[[layers]]\nname = \"game\"\nkind = \"install\"\n[[layers]]\nname = \"customs\"\nkind = \"mod_folder\"\npath = \"customs\"",
+        game.key()
+    );
+    let profile = Profile::from_toml(&text)?;
+    let profile = LoadedProfile::from_profile(profile, Some(mods.as_ref()))?;
+    let vm = ViewModel {
+        hud: Some(HudView::default()),
+        ..ViewModel::default()
+    };
+    let assets = GuiAssets::open(&discovery, game)?;
+    let mut ui = Ui::new(Stack::new(ui::screens::open), Some(assets), vm, true);
+    kjk_game::screens::set_campaign_with_profile(&mut ui, game, Some(&profile));
+    let assets = ui.assets.as_mut().ok_or("no screens")?;
+    let mut over = OverPlay::default();
+    let mut drawn = |seated: bool, hidden: bool| {
+        let vehicle = VehicleValues {
+            name: "Courier",
+            seat: "pilot",
+            ..VehicleValues::default()
+        };
+        ui.vm.bus.populate_vehicle(seated.then_some(&vehicle));
+        (ui.vm.bus).set_mod("customs", "is_on", BusValue::Bool(seated));
+        (ui.vm.bus).set_mod("customs", "title", BusValue::Text("Scanner".into()));
+        let brush = ui::paint::Brush::new(assets.tokens().tsl, 1.0, true);
+        let mut frame = Frame {
+            assets: &mut *assets,
+            vm: &ui.vm,
+            brush,
+            scale_factor: 1.0,
+            settings: 0,
+        };
+        let state = PlayState {
+            seated,
+            hidden,
+            ..PlayState::default()
+        };
+        let composed = over.compose(&mut frame, (800.0, 600.0), state, Vec::new());
+        let has = |layer: &Shown| layer.list.marks.iter().any(|own| own.tag == TITLE);
+        (composed.hud_shown, composed.layers.iter().any(has))
+    };
+    let (seat, hidden, foot) = (drawn(true, false), drawn(true, true), drawn(false, false));
+    check(
+        seat == (false, true) && hidden == (false, false) && foot == (true, false),
+        format!(
+            "in a seat the main screen shows {} and the list {}. With the interface hidden they show {} and {}, and on foot {} and {}",
+            seat.0, seat.1, hidden.0, hidden.1, foot.0, foot.1
+        ),
+    )
+}
+
+/// The console can call an enemy on the pad, in open space and in the room of a ship. None of these
+/// places is an area of the game with files of its own.
+fn called() -> Result<String, String> {
+    const SOLDIER: &str = "g_sithtroop01";
+    let (discovery, game) = (kjk_game::discover(), Game::Kotor1);
+    if discovery.get(game).is_none() {
+        return Ok("the game is not installed: skipped".into());
+    }
+    let installer = crate::scenes::installer(&discovery, game.key())?;
+    let modes = crate::builtin_combat_modes();
+    let assets = SessionAssets::new(&discovery, None, false)?;
+    let stage = assets.stage(&discovery, space_arena::NAME, None, (1, 1), &modes)?;
+    let models = made::models_of(&installer, &stage.level, SOLDIER);
+    check(
+        models.as_ref().is_ok_and(|models| *models > 0),
+        format!("the models of a soldier there: {models:?}"),
+    )
 }
 
 fn stage_in_space(game: Game) -> Result<String, String> {
@@ -621,7 +711,7 @@ fn other_spots(game: Game) -> Result<String, String> {
         Game::Kotor1 => Game::Kotor2,
         _ => Game::Kotor1,
     };
-    let others = ship_spots(other)?.unwrap_or_default();
+    let others = ship_spots(other)?.unwrap_or_else(Vec::new);
     let mut lines = Vec::new();
     for (spot, level) in &spots {
         if !no_room(level, spot.at, spot.frame.facing_deg()).is_empty() {
