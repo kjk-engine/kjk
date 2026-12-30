@@ -1,7 +1,8 @@
-//! The doorways through which the player looks out of the shown cell (`Frame::doorways`).
+//! The doorways through which the player looks out of the shown cell (`Frame::doorways`), and those
+//! that are shut (`Frame::shut_doorways`).
 //!
 //! The host tells the portals of each cell of the player's set (`Stay::portals`). The client works
-//! out from them where each open doorway is in the picture, and how the other cell lies behind it
+//! out from them where each doorway is in the picture, and how the other cell lies behind it
 //! (`sim::opening`). It uses the same frames at the same time as the pictures of the cells, so the
 //! people in the other cell, its rooms and the doorway itself fit together.
 
@@ -13,15 +14,23 @@ use super::super::spots::Spot;
 use super::cells::Record;
 use super::pictures::Known;
 
-/// The open doorways out of the cell of `view` at `us`, by rising number of their portals.
-pub(super) fn openings(records: &[Record], known: &Known<'_>, us: i64, view: Spot) -> Vec<Opening> {
+/// The doorways out of a cell, each list by rising number of their portals.
+#[derive(Default)]
+pub(super) struct Openings {
+    pub open: Vec<Opening>,
+    /// The other cell is still there, but nobody looks into it.
+    pub shut: Vec<Opening>,
+}
+
+/// The doorways out of the cell of `view` at `us`.
+pub(super) fn openings(records: &[Record], known: &Known<'_>, us: i64, view: Spot) -> Openings {
     let mut records = records.iter();
     let here = records.find(|record| view.cell == Some(record.cell));
     let Some((cell, stay)) = here.and_then(|record| Some((record.cell, record.stay.as_ref()?)))
     else {
-        return Vec::new();
+        return Openings::default();
     };
-    let seen = |portal: &Portal| {
+    let placed = |portal: &Portal| {
         let other = portal.other_side(cell)?;
         let is_told = portal.joint == Joint::Opening;
         let frames = frames(known, (cell, view), other, us).or_else(|| {
@@ -29,10 +38,20 @@ pub(super) fn openings(records: &[Record], known: &Known<'_>, us: i64, view: Spo
             let roots = [cell, other].map(|cell| (cell, CellFrame::root(cell)));
             is_told.then(|| roots.into())
         })?;
-        sim::opening(&portal.placed(&frames)?, &frames, cell)
+        Some((portal.placed(&frames)?, frames))
     };
-    let mut seen: Vec<Opening> = stay.portals.iter().filter_map(seen).collect();
-    seen.sort_unstable_by_key(|opening| opening.portal);
+    let mut seen = Openings::default();
+    for portal in &stay.portals {
+        let Some((portal, frames)) = placed(portal) else {
+            continue;
+        };
+        (seen.open).extend(sim::opening(&portal, &frames, cell));
+        let shut = sim::shut_opening(&portal, &frames, cell);
+        (seen.shut).extend(shut.filter(|opening| known.spot(opening.cell, us).is_some()));
+    }
+    for all in [&mut seen.open, &mut seen.shut] {
+        all.sort_unstable_by_key(|opening| opening.portal);
+    }
     seen
 }
 

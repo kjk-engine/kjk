@@ -57,18 +57,29 @@ impl From<&Opening> for SeenDoorway {
     }
 }
 
-impl SeenDoorways {
-    /// Shows these doorways from now on. They are those of the session in this frame.
-    pub(crate) fn show(&mut self, openings: &[Opening]) {
-        self.0.clear();
-        self.0.extend(openings.iter().map(SeenDoorway::from));
+/// Puts the doorways of the session in this frame into the two lists.
+pub(crate) fn show(
+    (seen, open): (&mut SeenDoorways, &[Opening]),
+    (closed, shut): (&mut ShutDoorways, &[Opening]),
+) {
+    for (all, openings) in [(&mut seen.0, open), (&mut closed.0, shut)] {
+        all.clear();
+        all.extend(openings.iter().map(SeenDoorway::from));
     }
+}
 
+impl SeenDoorways {
     /// The doorway with the number `portal`.
     pub fn get(&self, portal: u32) -> Option<&SeenDoorway> {
         self.0.iter().find(|doorway| doorway.portal == portal)
     }
 }
+
+/// The doorways of the shown cell whose door is shut while the cell behind it is there. The player
+/// sees nothing of that cell and hears it through the door. The session fills this list in the same
+/// way as [`SeenDoorways`], and no doorway is in both of them.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct ShutDoorways(pub Vec<SeenDoorway>);
 
 /// This entity and all below it are drawn only where the camera sees them through the doorway
 /// with this number. They are not drawn at all when there is no such doorway any more.

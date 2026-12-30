@@ -50,7 +50,7 @@ use super::super::drawn::{self, Tracks};
 use super::super::msg::{CommandRun, Commands, Message, Payload};
 use super::super::parts::{Assembly, CellPart, MAX_PARTS, PART};
 use super::super::spots::{Framed, FramesAhead, Joints, Spot, moved};
-use super::openings::openings;
+use super::openings::{Openings, openings};
 use super::pictures::{CellPicture, Known, Pictures};
 use super::{
     Client, ClientEvent, ClientStats, Failure, Kept, Memory, REBUILDS, RebaseOn, Session, State,
@@ -455,7 +455,7 @@ pub(super) struct CellSet {
     changed: bool,
     pub(super) pictures: Pictures,
     /// The doorways out of the cell that is shown, at the time of `pictures`.
-    openings: Vec<Opening>,
+    openings: Openings,
     /// The picture that the caller got last (`Kept::rebuilt`), if it is in the
     /// frame that is shown now.
     given: Option<[Arc<Snapshot>; 2]>,
@@ -923,9 +923,10 @@ impl Session {
         self.cells().map_or(&[], |set| &set.pictures.others)
     }
 
-    /// The doorways out of the cell that is shown.
-    pub(super) fn openings(&self) -> &[Opening] {
-        self.cells().map_or(&[], |set| &set.openings)
+    /// The doorways out of the cell that is shown: those that are open, and those that are shut.
+    pub(super) fn openings(&self) -> [&[Opening]; 2] {
+        self.cells()
+            .map_or([&[]; 2], |set| [&set.openings.open, &set.openings.shut])
     }
 
     /// Rises with everything that the client can confirm to the host. In the

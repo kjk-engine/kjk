@@ -56,8 +56,22 @@ pub fn opening(
     frames: &BTreeMap<CellId, CellFrame>,
     from: CellId,
 ) -> Option<Opening> {
+    doorway(portal, frames, from).filter(|_| portal.spec.open)
+}
+
+/// The same for a portal that is shut. Nobody looks through it, but sounds can be heard through its
+/// door.
+pub fn shut_opening(
+    portal: &Portal,
+    frames: &BTreeMap<CellId, CellFrame>,
+    from: CellId,
+) -> Option<Opening> {
+    doorway(portal, frames, from).filter(|_| !portal.spec.open)
+}
+
+fn doorway(portal: &Portal, frames: &BTreeMap<CellId, CellFrame>, from: CellId) -> Option<Opening> {
     let spec = &portal.spec;
-    let cell = portal.other_side(from).filter(|_| spec.open)?;
+    let cell = portal.other_side(from)?;
     let axes = portal.axes(from)?;
     let is_ramp = is_ramp(spec.id);
     if !is_ramp && !is_doorway(portal) {
