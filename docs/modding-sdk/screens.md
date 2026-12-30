@@ -164,7 +164,8 @@ set_screen_value(who, "said", "You have too few credits.");
 
 In a module the function is `set_value(who, key, value)`. A value is a text, a whole number, a
 decimal number, or true or false. The game forgets the values when the screen closes. The mod
-therefore sends them when it hears `screen.opened`.
+therefore sends them when it hears `screen.opened`. Until the value comes, the label is empty. With
+the field `text` in the file it shows that text until then.
 
 ## Tables
 

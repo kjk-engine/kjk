@@ -15,7 +15,7 @@ script, so nothing has to be built.
 
 | Part | What it does | Price |
 |---|---|---|
-| Racing engine | The ship speeds up 10% faster, and its top speed is 8% higher. Each of the two engines does this by itself. | 2,600 |
+| Racing engine | The ship speeds up 10% faster, and its top speed is 8% higher. Each of the two engines does this by itself. | 4,800 |
 | Strong shield generator | The shield has 450 points on each side. The usual one has 300. | 3,500 |
 | Quick laser cannon | It fires every 150 ms and gets hot sooner. The usual one fires every 200 ms. | 2,400 |
 | Street booster | A speeder bike speeds up 15% faster, and its top speed is 6 m/s higher. | 1,200 |
