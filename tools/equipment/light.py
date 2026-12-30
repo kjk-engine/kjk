@@ -482,7 +482,15 @@ def make(name: str) -> dict:
         out["turn"] = np.concatenate([out["turn"], turns(v, f, split[2], z_move, split[1], split[3])], 1)
         out["move"] = np.concatenate([out["move"], z_move[:, split[1]]], 1)
         keep, way = np.r_[keep, split[1]], np.r_[way, split[2]]
-    out.update({"v": placed[keep].astype(np.float32), "n": way.astype(np.float32), "weight": weight[keep].astype(np.float32), "point_part": point_part(m)[keep]})
+    place, own = placed[keep], skirt_inside(name, m, names, placed, n, weight, bones, (out["of1"], out["f1"], None))
+    if own is not None:
+        # The middle mesh gets its own copies of the points that go inward, after all other points. The other two meshes stay as they are.
+        row = np.nonzero((own != placed)[out["of1"]].any(1))[0]
+        ids, back = np.unique(out["k1"][row], return_inverse=True)
+        out["k1"][row] = len(keep) + back.reshape(-1)
+        out.update({k: np.concatenate([out[k], out[k][:, ids]], 1) for k in ("move", "turn")})
+        keep, way, place = np.r_[keep, keep[ids]], np.r_[way, way[ids]], np.r_[place, own[keep[ids]]]
+    out.update({"v": place.astype(np.float32), "n": way.astype(np.float32), "weight": weight[keep].astype(np.float32), "point_part": point_part(m)[keep]})
     out.update({k: m[k][keep] for k in ("zone", "deep_by", "deep", "source")})
     out.update({k: m[k] for k in ("names", "material")})
     save(BUILD / name / "light.npz", **out)
@@ -941,6 +949,29 @@ def all_inside(name: str, m, names, v, n, weight, bones: list, levels) -> np.nda
         return stay_inside(name[-1], m, v, n, weight, bones, levels[1])
     finally:
         nb.set_num_threads(before)
+
+
+def skirt_inside(name: str, m, names, v, n, weight, bones: list, level):
+    """The points `v` with the inner side of a skirt of plates below its outer side in the middle mesh, in the base pose and in the clips.
+    None for every garment without such a skirt.
+
+    The skirt of armor M has steps and gaps on its outer side alone. So its two sides cannot have the same triangles (`budget.Pairs`), and they
+    lie only a few millimetres apart. In the middle mesh the triangles are up to 6 cm long. Where the skirt bends over the hip, the inner side came out
+    through the outer one and looked like a hole. Of `m_f` this was 0.144 % in a roll, and 0.015 % after this step.
+
+    The corners go inward, first with `tuck` and then with `stay_inside`, which follows them through the clips."""
+    own = [k for k, x in enumerate(names) if x.startswith("skirt")]
+    low = (m["face"] == 2) & np.isin(m["part"], own)
+    if "pair" in m or "worth" in m or not low.any():
+        return None
+    of, f, _ = level
+    f = f[np.isin(point_part(m)[of[f[:, 0]]], own)]
+    out, _ = tuck(m, v, [(of, f)])
+    # For `stay_inside` the inner side is a part of its own that lies below the skirt, and its directions lead to the outer side.
+    k = len(names)
+    apart = {**m, "part": np.where(low, k, m["part"]), "face": np.where(low, 0, m["face"]), "names": np.append(names, "the inner side of the skirt")}
+    inner = point_part(apart) == k
+    return stay_inside(name[-1], apart, out, np.where(inner[:, None], -n, n), weight, bones, (of, f, None), k, clear=0.001, most=0.008)
 
 
 def soft_layers(name: str, m, names, v, n) -> list:
