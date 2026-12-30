@@ -253,13 +253,14 @@ pub(super) fn is_by_hand(control: &ControlFrame) -> bool {
 /// steers by hand.
 #[allow(clippy::type_complexity)]
 pub(super) fn vehicle_controls(
-    (level, scripts, clock, rulebook, physics, components): (
+    (level, scripts, clock, rulebook, physics, components, (modes, held)): (
         Res<Static>,
         Res<Scripts>,
         Res<Clock>,
         Res<RuleBookRes>,
         Res<CellPhysics>,
         Option<Res<ModComponentTables>>,
+        (Res<super::modes::ActiveSimModes>, Res<super::scene::Held>),
     ),
     (mut inputs, mut seat_inputs, mut last, late, insides): (
         ResMut<Inputs>,
@@ -308,9 +309,15 @@ pub(super) fn vehicle_controls(
             });
         let shoots = has_free_hands
             && craft_minds::has_pistol(&sheet_of(sheet, object), &fighting.0, &rulebook.0);
-        let rest = command.as_ref().map(|command| match shoots {
-            true => craft_minds::with_pistol(at_rest(command), command),
-            false => at_rest(command),
+        let rest = command.as_ref().map(|command| {
+            let mut rest = match shoots {
+                true => craft_minds::with_pistol(at_rest(command), command),
+                false => at_rest(command),
+            };
+            // The keys of the vehicle work in every combat mode. The character has only
+            // those that the mode leaves to it, as on foot (`movement::restrict_seats`).
+            super::modes::strip_command(&mut rest, &modes, held.world);
+            rest
         });
         if let Some(command) = &mut command {
             command.extra &= !(fighting.0.last_command.extra & ONCE);

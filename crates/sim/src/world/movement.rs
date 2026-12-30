@@ -150,14 +150,24 @@ pub(super) fn restrict_seats(
     ),
     (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
     avatars: Query<&Avatar>,
+    riders: Query<(&Id, Option<&Avatar>, &Attached)>,
 ) {
+    let lent = lent(&scripts.state.party);
+    let in_vehicles: Vec<Seat> = (riders.iter())
+        .filter(|(.., on)| on.slot.seat().is_some())
+        .filter_map(|(id, avatar, _)| keyed_by(avatar.map(|avatar| avatar.0), id.0, lent))
+        .collect();
     // Strip buttons, holds, Force choice, roll and vertical axis replaced by
     // any active sim mode or ground-nav locomotion once at the top of the
     // step. A seat flying a remote droid steers the droid instead, so its
-    // commands pass untouched.
-    let strip_seats: Vec<Seat> = inputs
-        .0
-        .iter()
+    // commands pass untouched. The commands of a player in a vehicle steer the
+    // vehicle and fire its guns, and `craft_stages::vehicle_controls` strips what
+    // is left for the character. A player who presses the use key can be on foot
+    // later in this tick, so that command is stripped here.
+    let strip_seats: Vec<Seat> = (inputs.0.iter())
+        .filter(|(seat, command)| {
+            command.buttons & buttons::USE != 0 || !in_vehicles.contains(seat)
+        })
         .map(|(seat, _)| seat)
         .filter(|seat| !remotes.0.iter().any(|remote| remote.seat == *seat))
         .collect();
