@@ -1620,8 +1620,10 @@ There are two ways to connect the ramp to the inside.
 - The inside of the ship has the ramp in it. People then walk down on the ramp and step onto
   the ground without a jump. They also see and fight through the doorway.
 - The inside has a door at another place. The field `door_at` is then the middle of this
-  door. Whoever walks through the door comes out at the foot of the ramp and looks the same
-  way as before. Nobody sees or shoots through such a door.
+  door. People see the ground at the foot of the ramp through the door, and they see the inside
+  of the ship from the foot of the ramp. Whoever walks through the door comes out at the foot of
+  the ramp. They walk and look on in the direction in which they saw the ground through the
+  door. Shots and blows do not go through such a door.
 
 ```toml
 [fields.hardpoints.ramp]
@@ -1633,7 +1635,8 @@ door_at = [3.0, 3.0, 0.25]
 ```
 
 When the inside is an area of the game, the record names the door in `inside.area.doors`, and
-`door_at` is not used.
+`door_at` is not used. Such a door can look into another direction than the ramp. The door of the
+Ebon Hawk is turned by 90 degrees against its ramp, for example.
 
 When something stands at the foot of the ramp, a character comes out beside it. A character
 for whom there is no room stays where it is.
