@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
+use bevy::camera::{CameraProjection, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
+use kjk_game::hud_api::{DrawnCraft, PlayViewDrawn};
 use kjk_game::ship_inside::{view_from_room, view_in_area};
 use sim::probe::{Checks, check};
 use sim::{Command, CraftAtPort, Presented, RuleBook, Seat, notice::Notice};
@@ -12,6 +14,7 @@ use vehicle_probes::docks::{GAP_M, Voyage};
 use vehicle_probes::{forced, port_crews};
 
 use super::*;
+use crate::VehicleHudPlugin;
 
 fn scene(level: Level) -> SceneSwap {
     SceneSwap {
@@ -184,8 +187,111 @@ fn port_in_reach() -> Result<String, String> {
 }
 
 /// The probe group `keys of vehicles nearby`.
+/// How far the camera turns in each frame of [`marks_in_the_picture`], in degrees.
+const TURN_DEG: f32 = 4.0;
+
+/// How often the camera of [`marks_in_the_picture`] has turned, and where it is.
+#[derive(Resource)]
+struct Turning {
+    frames: u16,
+    at: DVec3,
+    ahead: Vec3,
+}
+
+/// Turns the camera at the moment when the game does it.
+fn turn(
+    mut turning: ResMut<Turning>,
+    origin: Res<RenderOrigin>,
+    mut camera: Single<&mut Transform, SceneCamera>,
+) {
+    turning.frames += 1;
+    let way = Quat::from_rotation_y((TURN_DEG * f32::from(turning.frames)).to_radians());
+    let at = to_bevy_exact(turning.at, Some(&origin));
+    **camera = Transform::from_translation(at).looking_to(way * turning.ahead, Vec3::Y);
+}
+
+/// The crosshair of a pilot while the camera turns. In every frame it is where the guns point in
+/// the picture of that frame. The same is true in the frame in which the picture gets another
+/// origin.
+fn marks_in_the_picture() -> Result<String, String> {
+    let mut drive = Drive::flying()?;
+    let now = Arc::new(drive.snapshot()?);
+    let used = VehicleUse::of(&now, drive.catalog(), drive.player());
+    let seated = used.seated.ok_or("the player sits in no ship")?;
+    let ship = DrawnCraft::around(&drive.body()?);
+    let along = ship.rot * Vec3::X;
+    let target = ship.exact + (along * AIM_M).as_dvec3();
+
+    let size = UVec2::new(1280, 720);
+    let lens = PerspectiveProjection {
+        aspect_ratio: size.x as f32 / size.y as f32,
+        ..default()
+    };
+    let mut camera = Camera::default();
+    camera.computed.clip_from_view = lens.get_clip_from_view();
+    camera.computed.target_info = Some(RenderTargetInfo {
+        physical_size: size,
+        scale_factor: 1.0,
+    });
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin, VehicleHudPlugin))
+        .insert_resource(PresentedSnapshot(Presented::shared(now), Vec::new()))
+        .insert_resource(scene(drive.level().clone()))
+        .insert_resource(used)
+        .insert_resource(RenderOrigin::default())
+        .insert_resource(Turning {
+            frames: 0,
+            at: ship.exact - (along * 40.0).as_dvec3() + DVec3::Z * 10.0,
+            ahead: game_to_bevy() * along,
+        })
+        .insert_resource(DrawnCrafts([(seated.vehicle, ship)].into()))
+        .add_systems(
+            PostUpdate,
+            turn.in_set(PlayViewDrawn)
+                .before(TransformSystems::Propagate),
+        );
+    app.world_mut().spawn((Camera3d::default(), camera));
+    // The first frames make the screen and the marks.
+    app.update();
+    app.update();
+    let (mut worst, mut moved) = (0.0f32, 0.0f32);
+    let mut last: Option<Vec2> = None;
+    for frame in 0..5 {
+        if frame == 3 {
+            let mut origin = app.world_mut().resource_mut::<RenderOrigin>();
+            origin.rebase_by_mm([72_000, -72_000, 24_000]);
+        }
+        app.update();
+        let world = app.world_mut();
+        let origin = *world.resource::<RenderOrigin>();
+        let mut cameras = world.query_filtered::<(&GlobalTransform, &Camera), SceneCamera>();
+        let (place, camera) = cameras.single(world).map_err(|error| error.to_string())?;
+        let at = to_bevy_exact(target, Some(&origin));
+        let wanted = (camera.world_to_viewport(place, at)).map_err(|error| error.to_string())?;
+        let mut marks = world.query::<(&Mark, &Node, &Visibility)>();
+        let mark = (marks.iter(world)).find(|(mark, ..)| mark.0 == 0);
+        let (_, node, _) = mark
+            .filter(|(.., shown)| **shown != Visibility::Hidden)
+            .ok_or_else(|| format!("there is no crosshair in frame {frame}"))?;
+        let (Val::Percent(left), Val::Percent(top)) = (node.left, node.top) else {
+            return Err("the place of the crosshair is no share of the screen".into());
+        };
+        let drawn = Vec2::new(left, top) / 100.0 * size.as_vec2();
+        worst = worst.max(drawn.distance(wanted));
+        moved = moved.max(last.map_or(0.0, |last| last.distance(wanted)));
+        last = Some(wanted);
+    }
+    check(
+        worst < 0.5 && moved > 20.0,
+        format!(
+            "the aim moves by up to {moved:.0} pixels in a frame, and the crosshair is up to {worst:.2} pixels from it"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        ("the crosshair fits to its picture", marks_in_the_picture()),
         ("the key for a seat follows the rule", seat_in_reach()),
         ("the key for docking follows the rule", port_in_reach()),
         ("a boarder gets back into the pod", pod_at_the_port()),

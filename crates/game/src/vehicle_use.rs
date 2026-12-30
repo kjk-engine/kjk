@@ -507,6 +507,14 @@ impl VehicleUse {
 
 #[cfg(feature = "probes")]
 impl VehicleUse {
+    /// The seat that the character `who` has in `snapshot`, for the checks of the screen.
+    pub fn of(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Self {
+        Self {
+            seated: seated(snapshot, catalog, who),
+            ..Self::default()
+        }
+    }
+
     /// The seat of a pilot, for the checks of the devices.
     pub(crate) fn piloting() -> Self {
         Self {
