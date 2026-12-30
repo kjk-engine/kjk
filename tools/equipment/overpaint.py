@@ -887,7 +887,9 @@ def lay_whole(c: Canvas, look: dict) -> None:
         # A place without paint takes neither the painting nor its change of colour.
         bare = bare_of_paint(c, n)
         if n in look.get("unpainted_in", {}).get(look["name"], []) and not bool(bare.any()):
-            raise SystemExit(f"{c.name}, {look['name']}: `unpainted_in` names {n}, but no part and no material has this name")
+            bare = zone_of_suit(c, n)
+            if not bool(bare.any()):
+                raise SystemExit(f"{c.name}, {look['name']}: `unpainted_in` names {n}, but no part, no material and no zone has this name")
         a[bare, 3] = 0
         a[bare, 10:13] = 0
     d, sure, more, old, hue, lent = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:7], a[:, 7:10], a[:, 10:13], a[:, 13:]
@@ -998,13 +1000,25 @@ def bare_of_paint(c: Canvas, name: str) -> torch.Tensor:
     """The dots of a part or of a material that keep their plain colour. The first look of an outfit file names them with
     `"unpainted": ["glove", "scarf"]`, and without this field it is only the gloves. A painter never meets the edge between a plate and the thin
     cloth below it exactly, so the colour of the plate would lie on the cloth in patches. `"unpainted_in": {"k1_02": ["suit"]}` adds more names
-    for one look, for example when the painter gave the suit another colour in one of the pictures. `vest/piping` is one material on one part."""
+    for one look, for example when the painter gave the suit another colour in one of the pictures. `vest/piping` is one material on one part.
+    In that field a name can also be a zone of the suit, such as the sewn stripe of a leg."""
     if "/" in name:
         part, kind = name.split("/")
         return bare_of_paint(c, part) & (c.kind == c.kinds.index(kind)) if kind in c.kinds else torch.zeros(c.n, dtype=torch.bool, device=DEV)
     parts = [k for k, n in enumerate(c.names) if name in (n, n[:-2] if n[-2:] in ("_l", "_r") else n)]
     mine = torch.isin(c.part.long(), T(parts, torch.long))
     return mine | (c.kind == c.kinds.index(name)) if name in c.kinds else mine
+
+
+def zone_of_suit(c: Canvas, name: str) -> torch.Tensor:
+    """The dots of a zone of the suit that show its own material. They have no number of a part, so the zone itself says where it lies."""
+    mine = torch.zeros(c.n, dtype=torch.bool, device=DEV)
+    for k, n in enumerate(c.names):
+        if n in c.zones and name in (n, n[:-2] if n[-2:] in ("_l", "_r") else n):
+            i, d = c.zones[n]
+            i = i[d > 0]
+            mine[i[c.kind[i] == c.kinds.index(c.material[k])]] = True
+    return mine
 
 
 def patterned(c: Canvas, fine: torch.Tensor, sure: torch.Tensor, hard: torch.Tensor) -> torch.Tensor:
