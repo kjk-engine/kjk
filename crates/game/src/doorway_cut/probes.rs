@@ -312,8 +312,55 @@ fn people_are_whole() -> Result<String, String> {
     Ok("a person in the doorway is whole".into())
 }
 
+/// The side of a docked ship lies in the opening, and a stripe on it stands out there. Neither is
+/// in front of the other cell. What is well behind the opening stays there for a camera that looks
+/// back.
+fn hulls_are_left_out() -> Result<String, String> {
+    let opening = Opening {
+        from_world: Affine3A::IDENTITY,
+        half: Vec2::new(0.8, 1.25),
+    };
+    let (ahead, back) = (Vec3::new(-3.0, 0.5, 0.4), Vec3::new(3.0, 0.5, 0.4));
+    let stands_out = HULL_M - 0.05;
+    let is_wrong = [
+        // From the shown cell.
+        (ahead, Vec3::new(0.0, 0.2, 0.0), false),
+        (ahead, Vec3::new(-stands_out, 0.2, 0.0), false),
+        (ahead, Vec3::new(2.0, 0.1, 0.0), false),
+        (ahead, Vec3::new(0.0, 1.6, 0.0), true),
+        (ahead, Vec3::new(-stands_out, 1.6, 0.0), true),
+        // From the other cell, while the character is still in the shown one.
+        (back, Vec3::new(0.0, 0.2, 0.0), false),
+        (back, Vec3::new(-stands_out, 0.2, 0.0), false),
+        (back, Vec3::new(-6.0, 0.1, 0.0), true),
+    ];
+    for (eye, at, is_drawn) in is_wrong {
+        let cut = match eye == ahead {
+            true => Cut::new(&[], &[opening]),
+            false => Cut::new(&[opening], &[]),
+        };
+        if cut.for_hulls().draws(eye, at) != is_drawn {
+            return Err(format!("{at} seen from {eye} is drawn wrongly"));
+        }
+    }
+    // A stripe is a thin plate that only touches the opening from the side of the camera.
+    let plate = [Vec3::X * 0.02, Vec3::Y * 3.0, Vec3::Z * 0.1];
+    for (out, is_left_out) in [(0.02, true), (0.05, true), (HULL_M + 0.05, false)] {
+        for (eye, side) in [(ahead, -1.0), (back, 1.0)] {
+            if opening.shows_hull(eye, Vec3::X * side * out, plate) != is_left_out {
+                return Err(format!("the plate {out} m before the opening is missed"));
+            }
+        }
+    }
+    Ok(format!("{} places on hulls", is_wrong.len()))
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "the hull of a docked ship is not in the doorway",
+            hulls_are_left_out(),
+        ),
         ("each point is drawn in one cell", one_cell_draws_a_point()),
         ("the camera goes through a doorway", camera_goes_through()),
         ("boxes beside a doorway are left out", boxes_are_left_out()),

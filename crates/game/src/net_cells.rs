@@ -6,9 +6,10 @@
 //! **What is drawn.** The render world lights one area at a time, so the game
 //! draws the cell with the player's own character. The cell behind a doorway is
 //! drawn with it while the camera sees through the doorway
-//! (`game_render::doorway_view`). A crossing puts another scene in and starts
-//! every view over, as a module change does. It needs no loading screen when
-//! the scene is already spawned.
+//! (`game_render::doorway_view`). A crossing puts another scene in. The views
+//! go on when the player saw the cell through the doorway (`behind`), and they
+//! start over otherwise, as after a module change. A crossing needs no loading
+//! screen when the scene is already spawned.
 //!
 //! **The scene that was left** stays, hidden, with the creatures and the clothes
 //! that the views put into it (`left_scenes`). A player who turns round, or whom
@@ -19,6 +20,7 @@
 //! **A cell behind a doorway** near the character can be seen before anybody goes
 //! into it (`doorways`). It gets its entities before the other cells for which
 //! nobody waits, and it takes the place of their scenes ([`NetCells::look_into`]).
+//! The nearest one may also be one scene more than there are otherwise.
 //!
 //! **When video memory is short**, no hidden scene is spawned, and those that are
 //! there are turned away (`ActiveScenes::turn_away`). A scene that was turned away
@@ -71,6 +73,9 @@ pub const PATIENCE: Duration = Duration::from_secs(4);
 /// The scene of the cell behind a doorway comes before others when the character
 /// is no further away from the doorway than this, in metres.
 pub const NEAR_M: f32 = 30.0;
+
+/// More scenes than this never have entities at the same time (`ActiveScenes::can_admit_hidden`).
+const MOST_SCENES: usize = 1 + crate::preload::MAX_STANDBY_CELLS;
 
 /// How often the scene of a cell whose level is here may fail to load.
 pub const TRIES: u32 = 3;
@@ -819,7 +824,8 @@ impl NetCells {
         let mut waiting: Vec<(Rank, CellId)> = self.cells.keys().filter_map(waits).collect();
         waiting.sort();
         for (rank, cell) in waiting {
-            let has_room = scenes.can_admit_hidden(self.most_scenes).unwrap_or(false);
+            let most = self.most_with(rank);
+            let has_room = scenes.can_admit_hidden(most).unwrap_or(false);
             if !has_room && !self.make_room(scenes, rank) {
                 return;
             }
@@ -828,6 +834,17 @@ impl NetCells {
             {
                 had.scene = Scene::Spawned(spawn(scenes, cell, scene));
             }
+        }
+    }
+
+    /// The most scenes that have entities at the same time when one of the rank `rank` is among
+    /// them. The scene behind the nearest doorway comes on top of the others. Open space around the
+    /// own ship keeps its scene then, because the player needs it when the character sits down at
+    /// the controls. A computer that draws one scene alone has no scene behind a doorway.
+    fn most_with(&self, rank: Rank) -> usize {
+        match rank {
+            Rank::Near(0) if self.most_scenes > 1 => (self.most_scenes + 1).min(MOST_SCENES),
+            _ => self.most_scenes,
         }
     }
 
@@ -937,8 +954,14 @@ impl NetCells {
         (home, left): (CellId, Option<CellId>),
         scenes: &mut ActiveScenes,
     ) {
+        // The cell that the character left through a doorway is still seen through it.
+        let is_near = |cell: &CellId| self.near.contains(cell);
+        let most = match is_near(&home) || left.as_ref().is_some_and(is_near) {
+            true => self.most_with(Rank::Near(0)),
+            false => self.most_scenes,
+        };
         // The new scene is counted already.
-        let has_room = |scenes: &ActiveScenes| scenes.resident_count() <= self.most_scenes;
+        let has_room = |scenes: &ActiveScenes| scenes.resident_count() <= most;
         let left = left.filter(|left| !self.cells[left].has_left);
         let stays = left.is_some() && (has_room(scenes) || self.make_room(scenes, Rank::Near(0)));
         let old = scenes.promote_primary(render, Some(home), stays, false);

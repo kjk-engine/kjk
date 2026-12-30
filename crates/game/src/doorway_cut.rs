@@ -44,6 +44,10 @@ pub const THRESHOLD_M: f32 = 1.5;
 /// A person in the doorway is wider than the way they walk, in metres.
 const PERSON_M: f32 = 0.4;
 
+/// The hull of a ship can stand so far out of an opening in it, in metres. The hull of a docked ship
+/// is then in the doorway of the other one.
+const HULL_M: f32 = 0.3;
+
 /// An opening counts as being in the picture up to this many times the width and the height of the
 /// picture. A change of the field of view can come one frame later than the picture.
 const AROUND_PICTURE: f32 = 1.15;
@@ -124,10 +128,25 @@ impl Opening {
     /// middle and its half axes in the drawn world. The answer can be yes for a box that is just
     /// beside the edge.
     pub fn shows_box(&self, eye: Vec3, middle: Vec3, half_axes: [Vec3; 3]) -> bool {
+        self.shows_from(0.0, eye, middle, half_axes)
+    }
+
+    /// The same for a box around a part of a ship's hull. A part that stands out of the opening
+    /// towards the camera counts as well, because it is left out with the rest (`Cut::for_hulls`).
+    pub fn shows_hull(&self, eye: Vec3, middle: Vec3, half_axes: [Vec3; 3]) -> bool {
+        self.shows_from(HULL_M, eye, middle, half_axes)
+    }
+
+    /// Whether a part of the box is seen through the opening and is at most `before` metres before
+    /// it.
+    fn shows_from(&self, before: f32, eye: Vec3, middle: Vec3, half_axes: [Vec3; 3]) -> bool {
         let eye = self.from_world.transform_point3(eye);
         let middle = self.from_world.transform_point3(middle);
         let axes = half_axes.map(|axis| self.from_world.transform_vector3(axis));
-        !self.sides(eye).into_iter().any(|(normal, on)| {
+        let mut sides = self.sides(eye);
+        // The first one is the plane of the opening.
+        sides[0].1 -= sides[0].0 * before;
+        !sides.into_iter().any(|(normal, on)| {
             let reach: f32 = axes.iter().map(|axis| normal.dot(*axis).abs()).sum();
             normal.dot(middle - on) < -reach
         })
@@ -272,7 +291,8 @@ pub struct CutOpening {
     to_y: Vec4,
     to_z: Vec4,
     /// Half of its width and half of its height. Then how far before and behind the opening a point
-    /// is always drawn, and how much wider than the opening that is.
+    /// is always drawn, and how much wider than the opening that is. When the third number is less
+    /// than 0, a point so far before the opening counts as behind it (`Cut::for_hulls`).
     half: Vec4,
 }
 
@@ -348,6 +368,14 @@ impl Cut {
         self
     }
 
+    /// The same for the hulls of ships. What stands out of the opening is left out with the rest.
+    pub fn for_hulls(mut self) -> Self {
+        for opening in &mut self.openings {
+            opening.half.z = -HULL_M;
+        }
+        self
+    }
+
     /// The same for a cell with places of its own. `own_from_world` leads from the drawn world to
     /// them.
     pub fn in_cell(mut self, own_from_world: &Affine3A) -> Self {
@@ -374,14 +402,16 @@ impl Cut {
             if at.x.abs() < opening.half.z && at.yz().abs().cmple(half + wider).all() {
                 return true;
             }
-            let is_crossed = eye.x * at.x < 0.0
-                && (eye.yz().lerp(at.yz(), eye.x / (eye.x - at.x)).abs())
-                    .cmple(half)
-                    .all();
+            let is_in_opening = (eye.yz().lerp(at.yz(), eye.x / (eye.x - at.x)).abs())
+                .cmple(half)
+                .all();
+            // How far the point is behind the opening, as the camera sees it.
+            let behind = if eye.x < 0.0 { at.x } else { -at.x };
+            let stands_out = (-opening.half.z).max(0.0);
             if nth < through {
-                is_drawn |= is_crossed;
+                is_drawn |= behind > stands_out && is_in_opening;
             } else {
-                is_drawn &= !is_crossed;
+                is_drawn &= !(behind > -stands_out && is_in_opening);
             }
         }
         is_drawn

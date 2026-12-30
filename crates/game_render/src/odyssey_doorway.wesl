@@ -43,11 +43,15 @@ fn hidden_by_doorway(position: vec3<f32>) -> bool {
             return false;
         }
         let through = mix(eye.yz, at.yz, eye.x / (eye.x - at.x));
-        let is_crossed = eye.x * at.x < 0.0 && all(abs(through) <= o.half.xy);
+        let is_in_opening = all(abs(through) <= o.half.xy);
+        // How far the point is behind the opening, as the camera sees it.
+        let behind = select(-at.x, at.x, eye.x < 0.0);
+        // The hull of a ship can stand out of the opening.
+        let stands_out = max(-o.half.z, 0.0);
         if i < doorway.counts.x {
-            is_drawn = is_drawn || is_crossed;
+            is_drawn = is_drawn || (behind > stands_out && is_in_opening);
         } else {
-            is_drawn = is_drawn && !is_crossed;
+            is_drawn = is_drawn && !(behind > -stands_out && is_in_opening);
         }
     }
     return !is_drawn;

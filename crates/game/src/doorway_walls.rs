@@ -21,11 +21,8 @@ use sim::{Level, Snapshot};
 
 use crate::active_scenes::{ActiveScenes, CellRenderState, CellSceneEntry, RenderCell};
 use crate::behind::People;
+use crate::doorway_cut::THRESHOLD_M;
 use crate::doorways::SeenDoorway;
-
-/// The character's drawn place can be this far through a doorway, in metres, while the cell on the
-/// other side is the one that is shown. The character is drawn between two ticks.
-const THROUGH_M: f32 = 1.5;
 
 /// No object has this number. A line to somebody in another cell ends at nothing of that cell.
 const NOTHING: u32 = u32::MAX;
@@ -80,7 +77,7 @@ impl BehindDoorway {
     /// Whether the line from `here` in the shown cell to `there` in the other one (metres) goes
     /// through the opening and past everything solid. `walls` are those of the shown cell.
     fn is_seen(&self, walls: (&Level, Option<&[u8]>), here: Vec3, there: Vec3) -> bool {
-        if self.doorway.has_passed(here, THROUGH_M) {
+        if self.doorway.has_passed(here, THRESHOLD_M) {
             return self.is_clear(here, there);
         }
         let Some(along) = self.doorway.crossing(here, there) else {
@@ -236,7 +233,7 @@ impl WallsBehind {
         self.iter().find(|behind| {
             let doorway = &behind.doorway;
             doorway.crossing(head, eye).is_some()
-                || (doorway.has_passed(head, THROUGH_M) && doorway.is_beyond(eye))
+                || (doorway.has_passed(head, THRESHOLD_M) && doorway.is_beyond(eye))
         })
     }
 
@@ -284,7 +281,7 @@ impl WallsBehind {
         };
         let lines = self.iter().filter_map(|behind| {
             let doorway = &behind.doorway;
-            let begins_there = doorway.has_passed(from, THROUGH_M);
+            let begins_there = doorway.has_passed(from, THRESHOLD_M);
             let along = if begins_there {
                 doorway.crossing(to, from).map_or(1.0, |back| 1.0 - back)
             } else {

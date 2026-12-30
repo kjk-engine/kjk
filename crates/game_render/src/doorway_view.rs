@@ -51,7 +51,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::transform::TransformSystems;
 
 use kjk_game::doorway_cut::{Cut, Opening, Walls, box_of, root_through};
-use kjk_game::doorways::{Behind, OnBothSides, SeenDoorway, SeenDoorways};
+use kjk_game::doorways::{Behind, Hulls, OnBothSides, SeenDoorway, SeenDoorways};
 use kjk_game::first_person::{NEAR_CUT_TAG, NearCutMesh};
 use kjk_game::scene::{
     ActiveFrameResolver, ActiveScenes, CellMember, CellRootXform, CellSceneRoot, ControlledAt,
@@ -343,6 +343,8 @@ enum Look {
     Shown,
     /// It is a person of the shown cell, or something on one.
     ShownPerson,
+    /// It is the hull of a ship in the shown cell (`Hulls`).
+    ShownHull,
     /// It belongs to this cell behind a doorway.
     Behind(RenderCell),
     /// It is a person of that cell, or something else that lives there
@@ -434,12 +436,29 @@ impl Looks {
         self.swapped.get(&mesh).map(|swapped| &swapped.original)
     }
 
-    /// Puts the openings of `view` into the buffers.
-    fn write_cuts(&mut self, view: &View, buffers: &mut Assets<ShaderBuffer>) {
+    /// Puts the openings of `view` into the buffers. The shown cell `shown`
+    /// is behind the doorway after a step, and gets its buffers for that
+    /// before.
+    fn write_cuts(&mut self, view: &View, shown: RenderCell, buffers: &mut Assets<ShaderBuffer>) {
+        let after = [Look::Behind(shown), Look::BehindPerson(shown)];
+        let after = after.into_iter().filter(|_| !view.is_empty());
+        for look in after
+            .filter(|look| !self.cuts.contains_key(look))
+            .collect::<Vec<_>>()
+        {
+            let cut = Cut::new(&[], &[]);
+            let buffer = buffers.add(kjk_game::shader_data::buffer_of(&cut));
+            self.cuts.insert(look, (buffer, cut));
+        }
         let shown = Cut::new(&view.shown.through, &view.shown.not_through);
+        // Those that are drawn are the ones that somebody in the cell of the camera sees
+        // (`ship_inside::look_out`). So they are never seen through an opening.
+        let all = [&view.shown.through[..], &view.shown.not_through[..]].concat();
+        let hulls = Cut::new(&[], &all).for_hulls();
         let mut now = vec![
             (Look::Shown, shown),
             (Look::ShownPerson, shown.for_people()),
+            (Look::ShownHull, hulls),
         ];
         for (cell, other) in &view.others {
             let openings = &other.openings;
@@ -510,7 +529,7 @@ impl Looks {
         air: Option<&CellAir>,
     ) -> Option<OdysseyMaterial> {
         let own = match look {
-            Look::Shown | Look::ShownPerson => None,
+            Look::Shown | Look::ShownPerson | Look::ShownHull => None,
             Look::Behind(cell) | Look::BehindPerson(cell) => {
                 Some(self.lit.get(&cell)?.light.clone())
             }
@@ -562,7 +581,7 @@ impl Looks {
         }
         self.structure = scenes.structure_rev();
         let is_there = |look: &Look| match look {
-            Look::Shown | Look::ShownPerson => true,
+            Look::Shown | Look::ShownPerson | Look::ShownHull => true,
             Look::Behind(cell) | Look::BehindPerson(cell) => scenes.contains(*cell),
         };
         self.copies.retain(|(original, look), copied| {
@@ -634,6 +653,7 @@ type NoCopies = (
 struct Livers<'w, 's> {
     roots: Query<'w, 's, (Entity, &'static Behind)>,
     leaves: Query<'w, 's, Entity, With<doors::Leaf>>,
+    hulls: Query<'w, 's, Entity, With<Hulls>>,
     children: Query<'w, 's, &'static Children>,
     parents: Query<'w, 's, &'static ChildOf>,
     scenes: Query<'w, 's, &'static CellSceneRoot>,
@@ -663,10 +683,19 @@ impl Livers<'_, '_> {
     /// also what hangs on the camera and covers the whole picture, such as
     /// the smear of Force Speed.
     fn never_cut(&self) -> HashSet<Entity> {
-        let below = |leaf| self.children.iter_descendants(leaf);
-        let doors = self.leaves.iter().flat_map(below);
-        doors
-            .chain(self.cameras.iter().flatten().copied())
+        let mut all = self.below(self.leaves.iter());
+        all.extend(self.cameras.iter().flatten().copied());
+        all
+    }
+
+    /// The meshes of the hulls of ships.
+    fn hulls(&self) -> HashSet<Entity> {
+        self.below(self.hulls.iter())
+    }
+
+    fn below(&self, roots: impl Iterator<Item = Entity>) -> HashSet<Entity> {
+        roots
+            .flat_map(|root| self.children.iter_descendants(root))
             .collect()
     }
 }
@@ -743,6 +772,17 @@ fn cut(
         let lit = surroundings.light(lit, (entry, area), at, (&mut buffers, &mut images));
         looks.lit.insert(cell, lit);
     }
+    // A material with new buffers is drawn one frame later. So the shown cell
+    // gets its own light before the character steps through the doorway.
+    if !view.is_empty()
+        && !looks.lit.contains_key(&shown)
+        && let Some(entry) = scenes.entry(shown)
+        && let Some(area) = &entry.area_data
+    {
+        let at = (Affine3A::IDENTITY, view.eye);
+        let lit = surroundings.light(None, (entry, area), at, (&mut buffers, &mut images));
+        looks.lit.insert(shown, lit);
+    }
     // The walls of the shown cell that are cut at each opening. The camera
     // sees little of that cell when it is in the other one, and all of that
     // is cut.
@@ -753,12 +793,13 @@ fn cut(
         let all = view.in_picture.iter();
         walls_cut = (all.map(|seen| (!view.is_across).then(|| cut(seen)))).collect();
     }
-    looks.write_cuts(&view, &mut buffers);
+    looks.write_cuts(&view, shown, &mut buffers);
     cuts.set_if_neq(looks.buffers(&view, shown));
     looks.follow_originals(&mut events, &airs, &mut materials);
     let keeps_sky = has_own_sky.values().any(|has_own| !has_own);
 
     let behind = livers.all();
+    let hulls = livers.hulls();
     let never_cut = livers.never_cut();
     // The meshes of the menus and the fade are for cameras of their own.
     let scene_layers = RenderLayers::default();
@@ -827,13 +868,19 @@ fn cut(
                 scenes.primary()?.rooms.get(room)?.model
             };
             let wall = model.or_else(of_room);
+            let is_hull = hulls.contains(&entity);
             let is_cut = view.in_picture.iter().zip(&walls_cut).any(|(seen, walls)| {
                 let is_seen = wall.zip(walls.as_ref());
                 let is_seen = is_seen.and_then(|(wall, walls)| walls.get(&wall));
+                let opening = &seen.opening;
                 is_seen.copied().unwrap_or(true)
-                    && shows(std::slice::from_ref(&seen.opening), eye, bounds)
+                    && bounds.is_none_or(|(middle, axes)| match is_hull {
+                        true => opening.shows_hull(eye, middle, axes),
+                        false => opening.shows_box(eye, middle, axes),
+                    })
             });
             let look = match kind {
+                _ if is_hull => Look::ShownHull,
                 Kind::Person => Look::ShownPerson,
                 _ => Look::Shown,
             };
@@ -841,6 +888,7 @@ fn cut(
                 Kind::Sky if keeps_sky => Drawn::Whole,
                 _ if is_near_cut => Drawn::Whole,
                 _ if is_cut => Drawn::As(look),
+                _ if is_hull => Drawn::Whole,
                 _ if view.is_across => Drawn::Not,
                 _ => Drawn::Whole,
             };
