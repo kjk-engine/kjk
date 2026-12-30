@@ -1092,6 +1092,11 @@ A server that starts again calls `Handoffs::recover` first. Then it keeps the se
 players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
 the players whose ship came after the save.
 
+The last save can have less room than the universe had when a ship came. For example, a port
+closed after the save, or another ship left. The ship is then on its way again, and its players
+are still on the server that they came from. The host lets the ship in or turns it down, as it
+does with every ship that comes.
+
 The save also lists the players who left with a ship and may not know it yet (`Gone` in
 `universe_host::storage`). Such a player connects to the old server again when it stopped
 before it could send them away. `UniverseHost::remember_gone` sends them to the other server.

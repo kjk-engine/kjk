@@ -351,10 +351,9 @@ impl std::fmt::Display for Failed {
 
 impl std::error::Error for Failed {}
 
-/// A handoff that a loaded universe has to carry out again and cannot. The universe must not
-/// go on without it. The host can make room for it, or let it arrive elsewhere
-/// ([`Handoffs::receive`], [`Handoffs::take_back`]), and then call [`Handoffs::recover`]
-/// again.
+/// A handoff that a loaded universe has to carry out again and cannot, because the disk does
+/// not work or something on it is damaged. The universe must not go on without it. A ship that
+/// only has no room is not stuck ([`Handoffs::recover`]).
 #[derive(Debug)]
 pub struct Stuck {
     pub id: Option<HandoffId>,
@@ -580,7 +579,7 @@ impl<S: Store> Handoffs<S> {
         let handoff = self.read(id)?;
         if self.answer(id)? != Some(Answer::Declined) {
             // The universe can have had the ship before it was loaded from an older save.
-            if new.is_done(id) || self.went_on(&handoff)? {
+            if new.is_done(id) || self.went_on(&handoff, id.to)? {
                 return Err(Failed::Answered(id));
             }
             self.store_declined(id)?;
@@ -648,11 +647,11 @@ impl<S: Store> Handoffs<S> {
         Ok(came?)
     }
 
-    /// Whether somebody of `handoff` left the universe that it goes to again. This universe
-    /// had it then, also when its save does not know it.
-    fn went_on(&self, handoff: &Handoff) -> Result<bool, Failed> {
+    /// Whether somebody of `handoff` left the universe `own` after it. This universe had it
+    /// then, also when its save does not know it.
+    fn went_on(&self, handoff: &Handoff, own: u16) -> Result<bool, Failed> {
         let who: BTreeSet<SimId> = handoff.everybody.iter().copied().collect();
-        for id in self.pick(|id| Ok(id.from == handoff.id.to))? {
+        for id in self.pick(|id| Ok(id.from == own))? {
             let later = self.read(id)?;
             if later.tick > handoff.tick && later.everybody.iter().any(|one| who.contains(one)) {
                 return Ok(true);
@@ -706,6 +705,10 @@ impl<S: Store> Handoffs<S> {
     /// that is older. It has to be its newest save, and the clock goes on from the last
     /// handoff at least. The answer is the players who are aboard a ship in the save and did
     /// not go with it. The host has to find a place for them.
+    ///
+    /// The save can have less room than the universe had when a ship came. For example, a port
+    /// has closed since, or another ship has left. Such a ship is on its way again, and the
+    /// host lets it come when there is room ([`Self::waiting`], [`Self::declined`]).
     pub fn recover(
         &mut self,
         universe: &mut Universe,
@@ -758,7 +761,8 @@ impl<S: Store> Handoffs<S> {
         if id.to == universe.share().nth {
             match answer {
                 Some(Answer::Taken(arrival)) => {
-                    self.receive(universe, id, &arrival, levels)?;
+                    let came = self.receive(universe, id, &arrival, levels);
+                    self.came_or_waits(handoff, id.to, came)?;
                 }
                 Some(Answer::Declined) => universe.turn_down(id),
                 None => {}
@@ -773,9 +777,32 @@ impl<S: Store> Handoffs<S> {
         let stranded = stranded.map_err(|why| Failed::Refused(HandoffRefused::Damaged(why)))?;
         if let Some(back) = self.get(id, File::Back)? {
             let back = Arrival::from_bytes(&back).map_err(|why| Failed::Store(why.to_string()))?;
-            self.take_back(universe, id, Some(&back), levels)?;
+            let came = self.take_back(universe, id, Some(&back), levels);
+            self.came_or_waits(handoff, id.from, came)?;
         }
         Ok(stranded)
+    }
+
+    /// `came` says whether the ship of `handoff` came into the loaded universe `own` again. When
+    /// there is no room for it, it can wait. No save knows that it came, so the other universe
+    /// has not relied on that ([`Self::is_taken_for_good`]). It cannot wait when somebody aboard
+    /// has gone on from here, because they would be there twice.
+    fn came_or_waits(
+        &self,
+        handoff: &Handoff,
+        own: u16,
+        came: Result<bool, Failed>,
+    ) -> Result<(), Failed> {
+        use HandoffRefused::{NoRoom, NotActive, Seat};
+        match came {
+            Err(Failed::Refused(NoRoom | NotActive(_) | Seat(_)))
+                if self.is_taken_for_good(handoff.id)? != Some(true)
+                    && !self.went_on(handoff, own)? =>
+            {
+                Ok(())
+            }
+            came => came.map(|_| ()),
+        }
     }
 
     /// Removes what is left of handoffs that are gone. The ship is the first file of a
