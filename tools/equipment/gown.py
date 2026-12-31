@@ -21,7 +21,10 @@ The field `gown` has these keys. Heights are in centimetres above the floor, ang
                end, flap, the degrees that one panel goes on below the other, and under, how far below) and guide (columns, rows, first,
                ease, seat, slip, soft, mean, and the keys test_gap, fold,
                arm, crease, hilt, spread and lap of `guides.py`. apart is the thickness of the simulated cloth. Without it,
-               that is half of `thick`. With more, the deep pleats keep more room above the legs)
+               that is half of `thick`. With more, the deep pleats keep more room above the legs. hold
+               is a list with one number for each row below the belt, and 0 for the rows after its end: how firmly the bones pull it to its place, from 0 to 1. It is
+               `held` in `docs/EQUIPMENT-BUILD.md`. Below 0.5 the pull is weak and gives way to the legs. It keeps a long skirt from
+               turning over the body in a fall)
     links      oval rings that hold the skirt: at (angles for the left side), size (width and height), rod (the diameter), strap (the width)
     cowl       edge (the lower edge as angle and height), top (the upper edge in the same way), hood (half of its width, its depth and the
                height of its middle), round (the form of its tip), folds in front and behind, room, thick
@@ -740,6 +743,8 @@ def guide(name: str) -> dict:
     ring = coat.Loop({"guide": g, "middle": p.get("middle", -15), "radius": 220, "left": flat_hem, "right": flat_hem}, top)
     if "slit" in p:
         opened(ring, p["slit"]["high"] / 100)
+    for row, much in enumerate(g.get("hold", []), 1):
+        ring.held[ring.id[:, row]] = much
     if len(ring.flat) > guides.MOST:
         raise SystemExit(f"The guide has {len(ring.flat)} points, and the game allows {guides.MOST}.")
     mine = kind("skirt")
