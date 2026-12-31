@@ -153,6 +153,9 @@ const HAWK_RAMP: [f32; 2] = [3.0, 1.5];
 const HAWK_ABOVE: [f32; 2] = [3.0, 10.0];
 /// How often a player goes up the ramp until the server has loaded the area.
 const HAWK_TRIES: u32 = 4;
+/// A place in the area on the way to the helm. The straight way from the upper end of the ramp to
+/// the helm leads back to the ramp.
+const HAWK_HALL: [f32; 2] = [60.0, 43.0];
 /// A place beside the seat of the pilot in the area.
 const HAWK_HELM: [f32; 2] = [51.6, 78.0];
 
@@ -852,6 +855,7 @@ impl GamePlayer {
         if !self.is_in_hawk() {
             return Err(format!("the ramp led nowhere, at {:?}", self.stands_at()));
         }
+        self.goes_to(clock, HAWK_HALL)?;
         self.goes_to(clock, HAWK_HELM)?;
         let sits = |own: &mut Self, now| own.ask(now, Action::EnterSeat { vehicle, seat: 0 });
         self.until(("at the helm in the port", 20), clock, sits, |own| {
