@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `4fe8aa5dbf4c1fe8`.
+Edition `954b6e1e94d0beea`.
 
 ## Contents
 
@@ -349,8 +349,10 @@ Edition `4fe8aa5dbf4c1fe8`.
   - [Rooms Inside of Ships](#space-insides)
   - [Ships on Their Own](#space-traffic)
   - [Fights Between Ships on Their Own](#space-fights)
+  - [Fights That No Player Sees](#space-skirmish)
   - [Flights Between Places](#space-travel)
   - [Campaign Clock](#space-campaign)
+  - [Ports That the Story Keeps Shut](#space-shut-ports)
 - [Advanced Combat Rules](#duel)
   - [Stamina](#duel-meters)
   - [Perfect Block Slow Motion](#duel-slow-motion)
@@ -14513,6 +14515,12 @@ An AI pilot whose target is behind the ship flies at 0.5 times the speed that it
 
 <sub>Source: ours. Code: `vehicle_ai::Fighter::steer`.</sub>
 
+<a id="vehicles-pilots-bow-deg"></a>**Aim of the Guns in the Bow** = **3°** · `vehicles.pilots.bow_deg`
+
+The captain of a large ship fires the guns in the bow when the target is at most 3° away from the direction of these guns.
+
+<sub>Source: ours. Code: `vehicle_ai::captain`.</sub>
+
 ### <a id="vehicles-run-over"></a>Running People Over
 
 A vehicle that drives into a character at 5 metres per second or more
@@ -14881,6 +14889,333 @@ When a player comes near a fight, its ships appear with 0.7 times their top spee
 
 <sub>Source: ours. Code: `sim::universe_traffic`.</sub>
 
+### <a id="space-skirmish"></a>Fights That No Player Sees
+
+The game does not fly the ships of a fight that no player sees. It works the fight out in steps
+of one second. The two groups fly at each other, pass each other after
+8 s, turn around, and attack each other until one side has lost its ships
+or has fled. A ship that is attacked turns on its attacker or flees. Its hits take points from
+the shields and from the hull of the enemy, as in a fight that a player sees.
+
+The numbers in this section were measured in fights that the game played in full, with ships that
+flew and fired. They make a fight that no player sees end as often with the same winner, after
+about the same time and with about as many ships lost. Many of them are chances. A chance is a
+number from 0 to 1, where 0 means never and 1 means always.
+
+<a id="space-skirmish-apart-m"></a>**Distance at the Start** = **3000 m** · `space.skirmish.apart_m`
+
+The leaders of the two groups are 3000 m apart when a fight begins.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-pass-s"></a>**Time Until the Groups Pass** = **8 s** · `space.skirmish.pass_s`
+
+The two groups pass each other 8 s after the start of the fight.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-back-s"></a>**End of the First Pass** = **14 s** · `space.skirmish.back_s`
+
+A hit in the first 14 s of a fight belongs to the first pass. A ship that hits later has turned around and has come back.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-turn-s"></a>**Time to Turn on an Attacker** = **15 s** · `space.skirmish.turn_s`
+
+Two ships that attack each other fly in circles around each other 15 s after one of them has turned on the other.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-run-ms"></a>**Pause Between Two Attack Runs** = **5 seconds** (`5000 ms`) · `space.skirmish.run_ms`
+
+Two hits that are more than 5 seconds apart belong to two attack runs. An attack run is the time in which a ship has its enemy in front of its guns.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-gone-m"></a>**Distance to Get Away** = **10000 m** · `space.skirmish.gone_m`
+
+A ship that flees has got away when every enemy is more than 10000 m away from it.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-near-m"></a>**Distance in a Fight** = **1000 m** · `space.skirmish.near_m`
+
+The enemies of a ship are 1000 m away from it in the middle of a fight.
+
+A ship that begins to flee starts at this distance.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-attackers"></a>**Attackers of One Enemy** = **2** · `space.skirmish.attackers`
+
+At most 2 ships attack the same enemy while there are other enemies.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-lame"></a>**Chance of Broken Engines** = **0.15** · `space.skirmish.lame`
+
+The engines of a ship break with a chance of 0.15 when it has lost most of its hull. A ship with broken engines cannot get away.
+
+Less than 0.25 of the hull has to be left, where 1 is the whole hull.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-lame-hull"></a>**Hull With Broken Engines** = **0.25** · `space.skirmish.lame_hull`
+
+The engines of a ship can break when less than 0.25 of its hull is left, where 1 is the whole hull.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-fresh"></a>**Damage of a Whole Ship** = **×1.1** · `space.skirmish.fresh`
+
+A ship that has lost none of its hull does ×1.1 times the damage that was measured.
+
+The damage was measured with whole ships and with damaged ships together, so a whole ship does more than that.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-breaks"></a>**Chance of Broken Guns** = **0.5** · `space.skirmish.breaks`
+
+Hits break the guns of a ship with a chance of 0.5.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-worn"></a>**Damage Lost With Broken Guns** = **0.7** · `space.skirmish.worn`
+
+A ship whose guns break has lost 0.7 of its damage when none of its hull is left, where 1 is all of its damage.
+
+It has lost half as much when half of its hull is left.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-hides"></a>**Chance to Stay Hidden** = **0.04** · `space.skirmish.hides`
+
+The last ship of a side is never found again with a chance of 0.04 when most of its hull is gone. Such a fight ends without a winner.
+
+Only a ship whose pilot would flee does this.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-steps"></a>**Steps for the Functions of Mods** = **64** · `space.skirmish.steps`
+
+A function of a mod that chooses for the pilots gets the hull, the odds and the speed in 64 steps between 0 and 1.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-shakes-off"></a>**Chance to Shake Off an Attacker** = **0.3** · `space.skirmish.shakes_off`
+
+An attack run on a ship that flees ends with a chance of 0.3 in each second.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-head-on"></a>**Attacks Against Each Other** = **×25** · `space.skirmish.head_on`
+
+A ship begins an attack run ×25 times as often while its enemy is on an attack run against it.
+
+Two ships that attack each other fly at each other, so both of them hit at the same time.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-waits"></a>**Chance of a Waiting Ship to Hit** = **0.1** · `space.skirmish.waits`
+
+A ship with turrets waits until its enemies come close. It hits an enemy that does not attack it with a chance of 0.1 in each second.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-loses-until-s"></a>**Lengths of an Attack** = **10 s / 20 s / 30 s / 150 s** (`10 / 20 / 30 / 150 s`) · `space.skirmish.loses_until_s`
+
+A ship loses sight of its enemy more often or less often, depending on how long it has attacked it. The attack has gone on for less than 10 s, 20 s, 30 s or 150 s, or for longer.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-loses"></a>**Losing Sight of an Enemy** = **×0.2 / ×1.4 / ×1 / ×1.1 / ×1.1** (`×0.2 / 1.4 / 1 / 1.1 / 1.1`) · `space.skirmish.loses`
+
+shortest attack **×0.2** · second length **×1.4** · third length **×1** · fourth length **×1.1** · longer **×1.1**
+
+While there are several enemies, a ship loses sight of the one that it attacks ×0.2 times as often as usual at first, and ×1.4 times as often a little later.
+
+Each number belongs to one of the lengths of an attack in the rule before.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-loses-last"></a>**Losing Sight of the Last Enemy** = **×0.05 / ×1.9 / ×0.8 / ×0.2 / ×0.03** (`×0.05 / 1.9 / 0.8 / 0.2 / 0.03`) · `space.skirmish.loses_last`
+
+shortest attack **×0.05** · second length **×1.9** · third length **×0.8** · fourth length **×0.2** · longer **×0.03**
+
+A ship loses sight of the last enemy ×0.03 times as often as usual when it has attacked it for more than 150 s.
+
+Each number belongs to one of the lengths of an attack.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-together"></a>**Chance to Lose Sight Together** = **0.6** · `space.skirmish.together`
+
+With a chance of 0.6, all ships that attack the same enemy lose sight of it at the same moment. Then they attack another enemy.
+
+Otherwise only the last one of them loses sight of it, because the enemy is too far away from the leader of its squad.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-both"></a>**Chance That Both Lose Sight** = **0.35** · `space.skirmish.both`
+
+When a ship loses sight of its enemy, the enemy loses sight of its own target too with a chance of 0.35.
+
+The enemies are as far away from the ships as the ships are from them. The other enemies that attack the same ship lose sight of it as well.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-follows-s"></a>**Time Behind the Leader** = **8 s** · `space.skirmish.follows_s`
+
+A ship that alone lost sight of its enemy follows its leader for 8 s and attacks nobody.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-front"></a>**Hits From the Front** = **0.5 / 0.92 / 0.9 / 0.95 / 0.3 / 0.65 / 0.65** · `space.skirmish.front`
+
+open attack **0.5** · the enemy has just turned around **0.92** · the ship has just turned around **0.9** · duel **0.95** · chase **0.3** · turrets fire at another enemy **0.65** · the enemy fights somebody else **0.65**
+
+An attack run hits the front of the enemy with a chance of 0.95 in a duel, and with a chance of 0.3 in a chase.
+
+The rule has a chance for each kind of attack.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-across"></a>**Hits From the Side** = **0.3** · `space.skirmish.across`
+
+An attack run hits the left or the right side of a ship that has four shields with a chance of 0.3.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-runs"></a>**Damage of Attack Runs** = **×0.3 / ×0.6 / ×0.9 / ×1.25 / ×1.95** (`×0.3 / 0.6 / 0.9 / 1.25 / 1.95`) · `space.skirmish.runs`
+
+smallest **×0.3** · small **×0.6** · middle **×0.9** · large **×1.25** · largest **×1.95**
+
+One attack run does between ×0.3 and ×1.95 times the average damage. Each of the five numbers comes up equally often.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-guns"></a>**Hits With Guns** = **0.08 / 0.60 / 0.80 / 0.01 / 0.01 / 0 / 0.15** · `space.skirmish.guns`
+
+open attack **0.08** · the enemy has just turned around **0.60** · the ship has just turned around **0.80** · duel **0.01** · chase **0.01** · turrets fire at another enemy **0** · the enemy fights somebody else **0.15**
+
+In an open attack, guns that look forward hit with 0.08 of their damage on average, where 1 is all of it. In a duel they hit with 0.01 of it.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The second and the third number are not parts of the damage. They say for how many seconds the guns hit.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-turrets"></a>**More Hits With Turrets** = **0.06 / 0.80 / 1.30 / 0.05 / 0 / 0.12 / 0.02** · `space.skirmish.turrets`
+
+open attack **0.06** · the enemy has just turned around **0.80** · the ship has just turned around **1.30** · duel **0.05** · chase **0** · turrets fire at another enemy **0.12** · the enemy fights somebody else **0.02**
+
+A ship whose guns are all in turrets hits more often. In a duel, 0.05 is added to the number for guns that look forward.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-fire-s"></a>**Time of an Attack Run** = **4 s / 1.9 s / 2 s / 1.5 s / 1 s / 2.5 s / 3 s** (`4 / 1.9 / 2 / 1.5 / 1 / 2.5 / 3 s`) · `space.skirmish.fire_s`
+
+open attack **4 s** · the enemy has just turned around **1.9 s** · the ship has just turned around **2 s** · duel **1.5 s** · chase **1 s** · turrets fire at another enemy **2.5 s** · the enemy fights somebody else **3 s**
+
+The guns hit for 4 s in one attack run of an open attack, and for 1 s in one attack run of a chase.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-guns-of-pass"></a>**Hits With Guns in the First Pass** = **0.50 / 0.90 / 1.1** · `space.skirmish.guns_of_pass`
+
+guns that look forward **0.50** · added for turrets **0.90** · time of the attack run in seconds **1.1**
+
+In the first pass, guns that look forward hit for 0.50 seconds on average. Turrets hit for 0.90 seconds more.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-missiles"></a>**Hits With Missiles** = **0.05 / 0.75 / 0.6 / 0.2 / 0.1 / 0 / 0.1** · `space.skirmish.missiles`
+
+open attack **0.05** · the enemy has just turned around **0.75** · the ship has just turned around **0.6** · duel **0.2** · chase **0.1** · turrets fire at another enemy **0** · the enemy fights somebody else **0.1**
+
+In a duel, 0.2 of the missiles that a ship could fire hit, where 1 is all of them. In a chase, 0.1 of them hit.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The second and the third number are parts of one salvo. A salvo is what all launchers of the ship fire at once.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-missiles-of-pass"></a>**Hits With Missiles in the First Pass** = **0.85** · `space.skirmish.missiles_of_pass`
+
+In the first pass, 0.85 of one salvo of missiles hits, where 1 is the whole salvo.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-reach"></a>**Usual Distance of a Shot** = **0.35** · `space.skirmish.reach`
+
+A gun fires from 0.35 of the distance that its shots reach, where 1 is the whole distance.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The number decides how many shots miss a small enemy.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-comes-back-s"></a>**Time to Come Back After the Pass** = **30 s** · `space.skirmish.comes_back_s`
+
+A ship needs 30 s from the start of the fight until its first attack run after the first pass.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-meets-s"></a>**Time Until Two Ships Meet** = **6 s** · `space.skirmish.meets_s`
+
+Two ships meet 6 s after one of them has turned on the other.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-keeps-s"></a>**Time in Sight** = **100 s** · `space.skirmish.keeps_s`
+
+A ship keeps its enemy in sight for 100 s on average.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-lasts-s"></a>**Length of an Attack Run** = **2 s** · `space.skirmish.lasts_s`
+
+An attack run of average size goes on for 2 s. A run that does more damage goes on for longer.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-start-m-s"></a>**Speed at the Start** = **100 m/s** · `space.skirmish.start_m_s`
+
+Both groups fly at 100 m/s when a measured fight begins.
+
+Only the measurement of fights uses this number. The players never see such a fight.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `sim::fight_groups`.</sub>
+
+<a id="space-skirmish-unseen-s"></a>**Time Out of Sight to Get Away** = **10 s** · `space.skirmish.unseen_s`
+
+In a measured fight, a ship that flees has also got away when it and its enemies have not seen each other for 10 s.
+
+Only the measurement of fights uses this number.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `sim::fight_groups`.</sub>
+
+<a id="space-skirmish-look-ticks"></a>**Ticks Between Two Looks** = **31 ticks** · `space.skirmish.look_ticks`
+
+The measurement of a fight looks at the ships once in 31 ticks.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `sim::fight_groups`.</sub>
+
 ### <a id="space-travel"></a>Flights Between Places
 
 A ship on a fast flight through a star system steers around planets, moons and stars
@@ -14918,6 +15253,24 @@ One request can advance the campaign clock by at most 2592000 s.
 A player who asks to skip time waits up to 60 seconds for players in other areas to agree.
 
 <sub>Source: ours. Code: `sim::world::mod_campaign::wait`.</sub>
+
+### <a id="space-shut-ports"></a>Ports That the Story Keeps Shut
+
+A ship can dock at a port that the story keeps shut, but the port does not open. A player who walks
+to it inside of the ship is told so within 1.5 m of it. A player who goes more
+than 3 m away and comes back is told again.
+
+<a id="space-shut-ports-near-m"></a>**Distance of the Message** = **1.5 m** · `space.shut_ports.near_m`
+
+A player inside of a ship is told that a port stays shut within 1.5 m of the port.
+
+<sub>Source: ours. Code: `sim::universe_shut_ports`.</sub>
+
+<a id="space-shut-ports-away-m"></a>**Distance to Hear It Again** = **3 m** · `space.shut_ports.away_m`
+
+A player who was more than 3 m away from the shut port is told again when they come back.
+
+<sub>Source: ours. Code: `sim::universe_shut_ports`.</sub>
 
 ## <a id="duel"></a>Advanced Combat Rules
 
