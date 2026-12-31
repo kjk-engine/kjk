@@ -149,7 +149,7 @@ while nobody sits there. A large ship does not need a character for each of its 
 |---|---|
 | `SetVehiclePilot(oVehicle, sPilot, nFaction)` | Gives the vehicle an AI pilot. With `""` it has none. |
 | `SetPilotOrder(oVehicle, nOrder, oTarget)` | Gives the AI pilot an order. |
-| `SetPilotOrderAtLocation(oVehicle, nOrder, lWhere)` | Sends the AI pilot to a place, with `PILOT_ORDER_GO` or `PILOT_ORDER_HOLD`. |
+| `SetPilotOrderAtLocation(oVehicle, nOrder, lWhere)` | Sends the AI pilot to a place, with `PILOT_ORDER_GO`, `PILOT_ORDER_HOLD` or `PILOT_ORDER_THEN`. |
 
 | Order | What the AI pilot does |
 |---|---|
@@ -158,13 +158,25 @@ while nobody sits there. A large ship does not need a character for each of its 
 | `PILOT_ORDER_ATTACK` | It attacks the target and nobody else. |
 | `PILOT_ORDER_HOLD` | It stays at its place and attacks nobody. |
 | `PILOT_ORDER_GO` | It goes to a place, and attacks the enemies that it finds on its way. |
+| `PILOT_ORDER_THEN` | It goes to a place after the places that it was sent to before. |
+
+A vehicle can fly to several places, one after the other. Send it to the first place with
+`PILOT_ORDER_GO` or `PILOT_ORDER_HOLD`. Then call `SetPilotOrderAtLocation` once with
+`PILOT_ORDER_THEN` for each other place. After `PILOT_ORDER_HOLD` it attacks nobody on its way. At
+most 32 places can wait. Any other order ends the route.
+
+```c
+SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_GO, GetLocation(GetWaypointByTag("patrol_1")));
+SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_THEN, GetLocation(GetWaypointByTag("patrol_2")));
+SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_THEN, GetLocation(GetWaypointByTag("patrol_3")));
+```
 
 ### Seats and docking
 
 | Function | What it does |
 |---|---|
 | `EnterVehicleSeat(oVehicle, sSeat, oCharacter)` | Puts a character into a seat at once. Without a name it is the first free seat. A locked seat stays empty. The check of a seat is not asked. |
-| `LeaveVehicle(oCharacter)` | Lets a character out of its seat at once. |
+| `LeaveVehicle(oCharacter)` | Lets a character out of its seat at once. In a ship with rooms the character stands beside its seat in the next tick. |
 | `ActionEnterSeat(oVehicle, sSeat, bRun)` | An action. The character walks to the vehicle and sits down. When the seat has a check, its script is asked first (`docs/VEHICLES.md`, section "Locked seats and checks"). |
 | `ActionLeaveVehicle()` | An action. The character gets out of its seat. |
 | `RequestDock(oVehicle)`, `RequestUndock(oVehicle)` | The vehicle docks at the port within its reach, or leaves its port. |

@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `954b6e1e94d0beea`.
+Edition `46df29e7feccd13b`.
 
 ## Contents
 
@@ -14028,6 +14028,24 @@ A shot damages a part that is up to 1 m behind the place where the shot hits the
 
 <sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
 
+<a id="vehicles-guns-sight-deg"></a>**Width of the Sight of a Gun** = **12°** · `vehicles.guns.sight_deg`
+
+A player in a seat with guns and without a missile launcher gets a ship as the target when it is at most 12° away from the direction of the first gun. The player can then aim at a part of it.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
+
+<a id="vehicles-guns-sight-m"></a>**Range of the Sight of a Gun** = **3000 m** · `vehicles.guns.sight_m`
+
+Such a target is at most 3000 m away.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
+
+<a id="vehicles-guns-sight-ms"></a>**Memory of the Sight of a Gun** = **3 seconds** (`3000 ms`) · `vehicles.guns.sight_ms`
+
+While the target is in front of the guns, a time runs up to 3 seconds. While it is not, the time runs down 2 times as fast. The seat keeps the target until the time is over.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
+
 <a id="vehicles-guns-worn-at"></a>**Worn Part** = **50%** (`500 ‰`) · `vehicles.guns.worn_at`
 
 A part works normally until it has fewer than 50% of its points left. A part without points does not work at all.
@@ -14469,6 +14487,14 @@ A mod can send the AI pilot of a vehicle to a place. The mod hears that the
 vehicle has arrived when it is within 100 m of the place.
 
 <sub>Source: ours. Code: `world::craft_news::looks`.</sub>
+
+<a id="vehicles-orders-route-places"></a>**Most Places on the Route of a Vehicle** = **32 places** · `vehicles.orders.route_places`
+
+A mod can send the AI pilot of a vehicle to several places, one after the other.
+At most 32 places can wait after the one that the
+vehicle flies to now.
+
+<sub>Source: ours. Code: `world::craft_facts::command`.</sub>
 
 <a id="vehicles-orders-crafts"></a>**Most Vehicles in a Cell for New Ones** = **300 vehicles** · `vehicles.orders.crafts`
 

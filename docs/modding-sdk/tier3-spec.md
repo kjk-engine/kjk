@@ -64,6 +64,8 @@ to check before.
 | `module` | string | The module's file. It must end in `.wasm` and lie inside the mod's folder: no `..`, no absolute path. |
 | `rules` | list of strings | Names of the mod's own rule numbers, `mods.<mod id>.<name>` in the rule book. The module gets each number when it loads. Optional. |
 | `rows` | list of strings | Rows of the merged tables, each written as the table's name and the row's label, as `spells.SITH_BLEED`. The module gets each row's number when it loads. Optional. |
+| `motion_require_feat` | string | The label of a row of `feat.2da`. The host calls `kjk_move_tick` only for characters with this feat. A label that `feat.2da` does not have is an error. Optional. |
+| `motion_require_component` | string | The name of one of the mod's `all_peers` components. The host calls `kjk_move_tick` only for characters that have it. Optional. |
 | `[wasm.hooks]` | table | Each hook function the module offers, with its priority as an integer. It must list at least one function. |
 
 The hook functions are these:

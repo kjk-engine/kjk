@@ -194,6 +194,7 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 /// Nobody leaves a craft with an inside here, except in an escape pod.
 pub(super) fn vehicle_seats(world: &mut World) {
     super::craft_news::look(world);
+    super::craft_squads::fly_on(world);
     super::craft_mounts::saddle(world);
     fit_the_seats(world);
     super::craft_pods::from_seats(world);
@@ -997,14 +998,21 @@ pub(super) fn board(
     }
 }
 
-/// Lets the character `who` out of its seat beside the craft, because a mod wants that.
+/// Lets the character `who` out of its seat, because a mod wants that. It comes out beside the
+/// craft. In a craft with an inside of its own it stands up there in the next tick, or it stays in
+/// the seat when there is no room for it (`Universe::stand_up`).
 pub(super) fn alight(world: &mut World, who: SimId) -> Result<(), Refusal> {
     let mut people = people(world);
     let mut vehicles = vehicles(world);
     let at = (people.iter().position(|person| person.id == who)).ok_or(refusals::ACTOR)?;
-    let craft = people[at].on.map(|on| on.parent).ok_or(refusals::SEAT)?;
-    if world.resource::<Insides>().has(craft) {
-        return Err(refusals::NOT_NOW);
+    let on = people[at].on.ok_or(refusals::SEAT)?;
+    if let AttachSlot::Seat(nth) = on.slot
+        && world.resource::<Insides>().has(on.parent)
+    {
+        let vehicle = vehicles.iter_mut().find(|vehicle| vehicle.id == on.parent);
+        let vehicle = vehicle.filter(|vehicle| usize::from(nth) < vehicle.seats.0.len());
+        begin_to_leave(world, vehicle.ok_or(refusals::VEHICLE)?, nth, (0, 0));
+        return Ok(());
     }
     leave(world, &mut people, at, &mut vehicles, false);
     match people[at].on {

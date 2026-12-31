@@ -4,6 +4,7 @@
 use kjk_game::hud_api::{BAR, PART_KEYS, POWER_KEYS, Prompts, text_of};
 use sim::craft::{CraftSystems, FittedPart};
 use ui::bus::VehiclePart;
+use ui::vehicle_lines::Part;
 use vehicle_api::{Channel, PartDef, PartRules, VehicleCatalog, VehicleDef};
 use vfs::resolver::Resolver;
 
@@ -52,7 +53,7 @@ pub fn lines(
     rules: &PartRules,
     prompts: &Prompts,
     resolver: Option<&Resolver>,
-) -> Vec<String> {
+) -> Vec<(Part, String)> {
     let mut lines = Vec::new();
     if catalog.supply(systems, rules).output.is_some() {
         let first = BAR.len() - POWER_KEYS.len();
@@ -72,7 +73,7 @@ pub fn lines(
                 }
             })
             .collect();
-        lines.push(format!("Power   {}", shares.join("   ")));
+        lines.push((Part::Power, format!("Power   {}", shares.join("   "))));
     }
     let mut ready = Vec::new();
     for (action, button) in PART_KEYS {
@@ -97,7 +98,7 @@ pub fn lines(
         }
     }
     if !ready.is_empty() {
-        lines.push(ready.join("   "));
+        lines.push((Part::Keys, ready.join("   ")));
     }
     let troubles = parts(catalog, systems, rules).filter_map(|(own, part, works)| {
         let says = trouble(own, part.pod.is_some(), works)?;
@@ -108,7 +109,8 @@ pub fn lines(
         let place = place.map_or(String::new(), |at| {
             format!(" ({})", at.name.replace(['_', '/'], " "))
         });
-        Some(format!("{}{place} {says}", name_of(part, resolver)))
+        let says = format!("{}{place} {says}", name_of(part, resolver));
+        Some((Part::Faults, says))
     });
     lines.extend(troubles);
     lines

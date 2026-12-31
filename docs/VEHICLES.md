@@ -36,7 +36,7 @@ The first column has the names of the keys in the options of the game.
 | Attack, Alt attack | Fire the guns | Fire the guns. On the courier, Attack fires the lasers and Alt attack fires a missile. |
 | Aim | Aim a pistol in an open seat | Lock the missiles on the ship that is closest to the crosshair |
 | Lock-On | | Pick another target for the missiles |
-| Swap camera shoulder | | Let the missiles fly to the next part of the target. After the last part they fly to the whole ship again. |
+| Swap camera shoulder | | Aim at the next part of the target, with guns and with missiles. After the last part comes the whole ship again. |
 | Stealth mode | | Switch the flight assist off while the key is held |
 | Low ready or holster weapon | Take the pistol out or put it away, in an open seat | Dock, and leave the dock port again |
 | Block (Advanced rules) | | Put the landing gear out while the key is held, in space |
@@ -1419,8 +1419,14 @@ A player can aim at a part of the target, such as an engine or a turret. The key
 picks one part after another. The console command `seat part engine_left` picks the part in the hardpoint
 of this name, and `seat part` picks the whole ship again. These rules apply.
 
-- The missiles of the seat need a lock on the ship, and the sensors need to know what kind of ship it is
-  (the level "Identified").
+- The seat needs the ship as its target, and the sensors need to know what kind of ship it is
+  (the level "Identified"). A vehicle without sensors needs only the target.
+- In a seat with a missile launcher that works, the target is the ship that the missiles are locked on.
+  The lock does not need to be complete.
+- In every other seat with guns, the target is an enemy in front of the first gun, at most 12 degrees to
+  the side and 3,000 m away. The keys "Aim" and "Lock-On" change it in the same way as a missile lock.
+  Jammers and chaff do not disturb this target. The rules are `vehicles.guns.sight_deg`,
+  `vehicles.guns.sight_m` and `vehicles.guns.sight_ms`.
 - Only a part whose hardpoint has the field `half` can be picked, because a shot has to be able to hit
   it. A destroyed part cannot be picked.
 - The missiles that the seat fires from then on fly to that part. The hull still stops a missile that
@@ -1429,8 +1435,11 @@ of this name, and `seat part` picks the whole ship again. These rules apply.
 - The choice ends when the part is destroyed or when the seat locks on another ship.
 
 The words above the target name the part, and `[ ]` marks its place. When the sensors have scanned the
-ship, the words also say how much of the part is left. A seat without a missile launcher has no lock, so
-its player cannot pick a part and aims by hand.
+ship, the words also say how much of the part is left.
+
+The help for aiming is the mark `( )`. A shot hits the chosen part when `+`, the direction of the guns, is
+on `( )`. The mark is ahead of a target that moves. Without a chosen part it stands for the middle of the
+ship. It is missing while the target is out of range of the guns.
 
 ```toml
 schema = 1
@@ -2464,8 +2473,12 @@ tuning_deltas = { top_speed_mul = 1.25 }
 
 An enemy does not let anybody ride it, and a creature that becomes an enemy throws its
 riders off. A creature cannot be mounted during a conversation. A member of the party
-cannot be a mount. Force powers that slow a creature down or make it faster do not
-change its speed while somebody rides it.
+cannot be a mount.
+
+Force powers and other effects change the speed of a creature while somebody rides it, in the same way as
+when nobody does. Affliction and Plague make every gait slower, and Force Speed makes every gait faster. A
+creature that is stunned, gripped, held in stasis or knocked down stops at once, and it does not turn. The
+rider stays in the saddle and can ride on when the effect ends.
 
 A creature that somebody rides comes along when its riders go to another area. All riders who go
 sit in their seats there. A rider of another group, who stays, gets off first. The creature keeps
@@ -2570,7 +2583,7 @@ The game writes these values for layouts and view mods. On foot only
 | `core.vehicle.stamina` | What is left of a mount's stamina, from 0 to 1. A vehicle has none. |
 | `core.vehicle.lock` | How much of the lock of the seat's missiles is done, from 0 to 1. It is there only with a target. |
 | `core.vehicle.target`, `core.vehicle.target_m` | The name of that target and how far away it is in metres. |
-| `core.vehicle.target_part` | The part of the target that the missiles fly to. It is missing when they fly to the whole ship. |
+| `core.vehicle.target_part` | The part of the target that the seat aims at. It is missing when it aims at the whole ship. |
 | `core.vehicle.jammed` | Whether the jammer of an enemy keeps the missiles of the seat from getting locked. |
 | `core.vehicle.missiles` | How many missiles follow the vehicle. |
 | `core.vehicle.missile_m` | How far away the nearest of these missiles is, in metres. |
@@ -2583,6 +2596,68 @@ The game writes these values for layouts and view mods. On foot only
 | `core.vehicle.part.0.works` | Whether the part does its work now. A part that is broken, too hot, switched off or without power does not. |
 | `core.vehicle.part.0.on` | Whether the part is switched on. |
 | `core.vehicle.part.0.hull`, `core.vehicle.part.0.heat` | How whole the part is and how hot it is, from 0 to 1. A part stops at a heat of 1. |
+
+### Changing one part of the display
+
+The game's own display of a vehicle has parts, and each part is a control of the layout
+`data/ui/layouts/vehicle_lines.toml`. A mod can take a part out, move it or put its own control in
+its place. The other parts stay as they are. The mod needs only the file `ui/vehicle_lines.toml`.
+
+```toml
+# ui/vehicle_lines.toml
+override = "vehicle_lines"
+
+# The line about the power is at the left side, and it is red and larger.
+[[control]]
+tag = "LBL_POWER"
+left = 40
+top = 300
+text_size = 1.5
+text_color = "#ff4030"
+
+# The mod shows the hull in its own way.
+[[control]]
+tag = "LBL_HULL"
+remove = true
+
+[[control]]
+tag = "LBL_MY_HULL"
+kind = "label"
+left = 40
+top = 330
+width = 200
+height = 20
+bind_text = "core.vehicle.hull"
+```
+
+| Control | What it shows |
+|---|---|
+| `LBL_SPEED` | The speed of the vehicle. |
+| `LBL_JOURNEY` | The journey of a ship. While the ship is on its way, this line is there in the place of the speed. |
+| `LBL_TRIP` | The journey that the pilot can choose, with its keys. |
+| `LBL_SHIELDS` | What is left of the shields. The line is there when one of them is not full. |
+| `LBL_HULL` | What is left of the hull. The line is there when the hull is damaged. |
+| `LBL_POWER` | How the power is divided, with the keys for it. |
+| `LBL_KEYS` | The parts that the player uses with a key, and when they are ready. |
+| `LBL_FAULTS` | The parts that do not work or that are nearly too hot, and why. Each of them has a line. |
+| `LBL_SQUAD` | What the squad does, with the keys for orders. |
+| `LBL_HELM` | What the helmsman does, with the keys for orders. |
+| `LBL_MISSILES` | The missiles that follow the vehicle. |
+| `LBL_JAMMED` | The line that says that an enemy jams the missile locks of the seat. |
+| `LBL_STAMINA` | The stamina of a creature that the player rides. |
+| `LBL_DOCK` | The lines above the speed. They are about ports, workshops, tow lines, objects nearby and escape pods. |
+| `LBL_SEAT` | The line about the free seat or the damaged part in front of a character on foot. |
+| `LBL_MARKS` | The marks over the picture. They show where the guns point and the names of the ships around. A mod can take them out, but it cannot move them. |
+
+The game writes its lines one below the other in the middle of the screen. A line with nothing to
+say takes no room. A part with another `left` or `top` than in the game's file leaves this column.
+Its words then begin at this place, in a frame of 800 to 600 in the middle of the screen. `text_size`
+and `text_color` work only for a part that has been moved. A size of 1 is the usual size.
+
+A control that the game's file does not have is drawn as in the next section, while the player sits
+in a vehicle. When several mods change the same field of a part, the last mod in the load order
+decides, and the log names both mods. When a file has a mistake, the log names it and the game leaves
+out the changes of this file.
 
 ### A vehicle HUD of a mod
 

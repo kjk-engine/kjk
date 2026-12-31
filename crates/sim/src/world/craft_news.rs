@@ -18,8 +18,8 @@ use sim_core::math::dot;
 use sim_core::{CraftPos, InternId, SimId};
 use sim_world::contacts::{ContactLevel, SensorContact};
 use sim_world::craft::{
-    AttachSlot, Attached, Cargo, Contact, CraftBody, CraftHit, CraftPilot, CraftSystems, Order,
-    Presence, Seats,
+    AttachSlot, Attached, Cargo, Contact, CraftBody, CraftHit, CraftPilot, CraftSystems, Presence,
+    Seats,
 };
 use sim_world::{Clock, Id};
 use vehicle_api::{VehicleCatalog, VehicleDef, scripts};
@@ -205,10 +205,7 @@ fn looks(world: &mut World, only: Option<SimId>) -> BTreeMap<SimId, Look> {
         if only.is_some_and(|only| only != id.0) {
             continue;
         }
-        let sent = pilot.and_then(|pilot| match pilot.order {
-            Order::Hold(place) | Order::Go(place) => Some(place),
-            _ => None,
-        });
+        let sent = pilot.and_then(|pilot| pilot.order.place());
         let vehicle = level.vehicles().vehicle(craft.class);
         let seats = seats.into_iter().flat_map(|seats| &seats.0);
         let parts = systems.into_iter().flat_map(|systems| &systems.parts);

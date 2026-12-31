@@ -68,6 +68,9 @@ pub struct Hooks {
     /// Stable `sim_mod_index -> mod_id` mapping for deterministic per-mod RNG
     /// namespaces and runtime setting lookups (PR 5.2).
     pub mod_ids: std::collections::BTreeMap<u32, String>,
+    /// The mods that may remove vehicles and objects in space that they did not create
+    /// (`remove_vehicles` under `[capabilities]`), by their `mod_index`.
+    pub vehicle_removers: std::collections::BTreeSet<u32>,
     /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
     pub mod_settings: Vec<ModSettingDefault>,
     /// Component descriptors registered by the profile's mods (Phase 2B.3).

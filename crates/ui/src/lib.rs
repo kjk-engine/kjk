@@ -34,5 +34,6 @@ pub mod sweep;
 pub mod tables;
 pub mod token_types;
 pub mod tokens;
+pub mod vehicle_lines;
 pub mod virtual_screen;
 pub mod vm;

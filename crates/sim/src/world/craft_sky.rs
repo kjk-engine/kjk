@@ -25,7 +25,7 @@ use vehicle_api::{
 
 use super::craft_docks::said_of;
 use super::craft_fittings::{Barrel, Fitting, Fittings};
-use super::craft_missiles::Mark;
+use super::craft_missiles::{Aims, Mark};
 use super::craft_systems::part_rules;
 use super::scripts::Scripts;
 use super::{Avatar, Level, Object, PlayerSheet, RuleBookRes, Static};
@@ -373,31 +373,41 @@ impl<'c> Flight<'c> {
     pub fn marks(
         &self,
         contacts: &Contacts,
-        (own, only): (SimId, Option<SimId>),
+        (own, aims): (SimId, Aims),
         fresh_ms: u64,
     ) -> Vec<Mark> {
-        let Some(own) = self.find(own).filter(|own| !self.is_jammed(own)) else {
+        let is_gun = aims == Aims::Guns;
+        let Some(own) = (self.find(own)).filter(|own| is_gun || !self.is_jammed(own)) else {
             return Vec::new();
         };
+        let mark = |other: &Flown<'_>| Mark {
+            id: other.seen.id,
+            body: other.seen.body,
+            is_foe: self.attacks(own, other),
+        };
+        let is_target = |other: &&Flown<'_>| {
+            let is_held = other.holder == Some(own.seen.id) || own.holder == Some(other.seen.id);
+            let is_hidden = other.fitting.has_chaff && !is_gun;
+            !other.seen.is_disabled && !is_hidden && !is_held && !self.is_with(own, other)
+        };
+        // Whoever has no sensors sees everybody, but only guns can be aimed like that.
+        if is_gun && matches!(Known::by(contacts, own), Known::All) {
+            let others = self
+                .list
+                .iter()
+                .filter(|other| other.seen.id != own.seen.id);
+            return others.filter(is_target).map(mark).collect();
+        }
         let mut known = contacts.of(own.seen.id);
-        if let Some(only) = only {
+        if let Aims::Missiles(Some(only)) = aims {
             let at = known.binary_search_by_key(&only, |contact| contact.craft);
             known = at.map_or(&[], |at| &known[at..=at]);
         }
         (known.iter())
             .filter(|contact| contact.seen_ms >= fresh_ms)
             .filter_map(|contact| self.find(contact.craft))
-            .filter(|other| {
-                let is_held =
-                    other.holder == Some(own.seen.id) || own.holder == Some(other.seen.id);
-                let is_friend = self.is_with(own, other);
-                !other.seen.is_disabled && !other.fitting.has_chaff && !is_held && !is_friend
-            })
-            .map(|other| Mark {
-                id: other.seen.id,
-                body: other.seen.body,
-                is_foe: self.attacks(own, other),
-            })
+            .filter(is_target)
+            .map(mark)
             .collect()
     }
 

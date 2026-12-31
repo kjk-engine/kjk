@@ -117,13 +117,11 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | 4.11, 5.8 | Rules of mods answer a request to dock or to scan. | Both are events, and a mod answers with a component or an order. |
 | 5.1, 5.9 | TSL's remote droid gets an operator seat. | A new droid has one. TSL's own remote stays as it is, so that TSL plays as before. |
 | 6, 7 | A game for one player and a server simulate 300 crafts of a cell at full detail, and co-op 64. | The rule `vehicles.detail.crafts` is 300 in every session. In a battle of 300 ships, simple detail for the others saves the host 0.2 ms in a tick and at most 8 KB a second for each player. |
-| 6 | A player picks a part of the target in every seat. | The seat needs a missile launcher, because only a launcher has a lock. The missiles of that seat and the AI gunners of the same ship use the choice. |
 | 5.6, 7 | A fitted part has at most 16 bytes. | It has about 32, because its permanent number alone has 8. |
 | 5.7 | Interiors are detached when the frame test fails. | They are attached, as decision 7 says. |
 | 5.8 | Shots and sensors use grids. | Ships are in a list that is sorted along one axis. |
 | 5.8 | An AI pilot's delay reads an older place of the target from the `History` ring. | The pilot keeps what it saw at its last look. The delay is the same. |
 | 5.8 | A mod adds data to each level of a contact. | A mod puts a component with `sync = "all_peers"` on the ship that was found. |
-| 5.9 | kjk's own vehicle HUD is a layout file. | kjk draws it in code. A mod can replace all of it with a layout file. |
 | 5.11 | The mount record has `creature = "<id>"`. | It has `creatures`, a list of `.utc` names, because the games' creatures have no record. |
 | 12, decision 31 | Lag compensation goes back up to 1,000 ms. | The rule `sabers.lag.rewind_ms` starts at 400 and can be set up to 1,000. |
 
@@ -132,7 +130,6 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | Section | The design | The code, and why |
 |---|---|---|
 | 9, Tier 1 | Orders are data records. | An order is one of five fixed words with a target or a place. A record would only repeat the word. |
-| 9, Tier 2 | A script gives a list of waypoints. | A script gives one place, and the next one when it hears `vehicle.arrived`. |
 | 18.1 | All mods together have 1,000,000 units of fuel in a tick. | They have 520,000, because experiment E11 measured 0.36 ms for that. |
 | 18.4, 19.3 | The names `read_actor_lock`, `read_life_state`, `read_stealth_state` and `combat.killed`. | They are `read_actor_hold`, `read_actor_state` and `character.died`. |
 | 22 | The times of the event bus, of `relation()` and of a screen. | The limits in the checks are four times those of the design, because the computers of CI are slow. |

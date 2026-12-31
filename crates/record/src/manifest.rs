@@ -105,6 +105,9 @@ pub struct ModCapabilities {
     /// The mod uses files of the player's Jedi Academy install: cuts in
     /// `ja/`, or a Jedi Academy prop, effect, room or sky (`engine_api` 0.4).
     pub ja_assets: bool,
+    /// The scripts and modules of the mod may remove vehicles and objects in space that another
+    /// mod, the game or a player brought. Without it they can remove only their own.
+    pub remove_vehicles: bool,
 }
 
 impl ModCapabilities {
@@ -379,6 +382,7 @@ pub fn classify_mod_sim_impact_in(
         || caps.kv
         || caps.scripts
         || caps.sim_replace
+        || caps.remove_vehicles
         || manifest.sim.is_some()
         || manifest.wasm.is_some()
         || !manifest.components.is_empty()
@@ -1907,6 +1911,7 @@ impl ModManifest {
                         "lighting" => caps.lighting = b,
                         "maps" => caps.maps = b,
                         "ja_assets" => caps.ja_assets = b,
+                        "remove_vehicles" => caps.remove_vehicles = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }

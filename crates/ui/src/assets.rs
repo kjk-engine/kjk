@@ -37,6 +37,9 @@ pub enum Surface {
     /// The lines about the vehicle that the player sits in (`replaces = ["ui.vehicle_hud"]`,
     /// layout `ui/vehicle_hud.toml`).
     VehicleHud,
+    /// What mods add to the display of a vehicle (`crate::vehicle_lines`). No mod can replace it,
+    /// so it is not in [`Self::ALL`].
+    VehicleLines,
 }
 
 impl Surface {
@@ -55,6 +58,7 @@ impl Surface {
             Surface::Hud => "ui.hud",
             Surface::Dialog => "ui.dialog",
             Surface::VehicleHud => "ui.vehicle_hud",
+            Surface::VehicleLines => "ui.vehicle_lines",
         }
     }
 
@@ -64,6 +68,7 @@ impl Surface {
             Surface::Hud => "hud",
             Surface::Dialog => "dialog",
             Surface::VehicleHud => "vehicle_hud",
+            Surface::VehicleLines => crate::vehicle_lines::LAYOUT,
         }
     }
 
@@ -1569,18 +1574,23 @@ impl GuiAssets {
                 }
             }
         }
-        // Enabled mod `ui/<name>.toml` override layers apply unconditionally,
-        // regardless of `ui.layout_overrides`, with per-layer error isolation
-        // and field-level conflict diagnostics. Standalone surface replacements
-        // (`layout = "..."`) are skipped cleanly by the shared resolver.
-        let (_standalone, overrides, _last_error) = self.resolve_mod_layout_layers(name, &tokens);
+        self.apply_mod_overrides(name, gui, &tokens);
+        Ok(())
+    }
+
+    /// Applies the override layers `ui/<name>.toml` of the enabled mods to `gui`. They apply
+    /// regardless of `ui.layout_overrides`, with per-layer error isolation and field-level
+    /// conflict diagnostics. Standalone surface replacements (`layout = "..."`) are skipped
+    /// cleanly by the shared resolver.
+    fn apply_mod_overrides(&self, name: &str, gui: &mut Gui, tokens: &layout_files::Tokens) {
+        let (_standalone, overrides, _last_error) = self.resolve_mod_layout_layers(name, tokens);
         if !overrides.is_empty() {
             let refs: Vec<(&str, &str, &layout_files::File)> = overrides
                 .iter()
                 .map(|(id, label, file)| (id.as_str(), label.as_str(), file))
                 .collect();
             let (conflicts, errors) =
-                layout_files::apply_parsed_mod_layers(gui, name, &refs, &tokens, &mut |part| {
+                layout_files::apply_parsed_mod_layers(gui, name, &refs, tokens, &mut |part| {
                     self.skin_layout(part)
                 });
             for conflict in conflicts {
@@ -1590,7 +1600,19 @@ impl GuiAssets {
                 self.record_layout_error(error);
             }
         }
-        Ok(())
+    }
+
+    /// The parts of the game's display of a vehicle, as the mods have changed them.
+    pub fn vehicle_lines(&self) -> Result<crate::vehicle_lines::VehicleLines, String> {
+        use crate::vehicle_lines::{LAYOUT, TEXT, VehicleLines};
+        let tokens = self.tokens.as_layout_tokens();
+        let file = layout_files::parse(LAYOUT, TEXT, &tokens)?;
+        let own = layout_files::standalone_gui(LAYOUT, &file, &tokens, &mut |part| {
+            self.skin_layout(part)
+        })?;
+        let mut gui = own.clone();
+        self.apply_mod_overrides(LAYOUT, &mut gui, &tokens);
+        Ok(VehicleLines::of(&own, gui))
     }
 
     /// Every font that the design tokens and `gui`'s controls name draws

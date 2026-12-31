@@ -228,6 +228,10 @@ fn register_vehicles(engine: &mut Engine) {
             })
         },
     );
+    engine.register_fn(
+        "send_craft",
+        |craft: i64, name: &str, places: rhai::Array| send_craft(craft, name, &places),
+    );
     engine.register_fn("order_craft", |craft: i64, name: &str| {
         order_craft(craft, name, None, None)
     });
@@ -820,6 +824,32 @@ fn camp(faction: &Dynamic) -> Answer<Camp> {
         .ok_or_else(|| {
             rhai_err("the faction is \"party\" or the number of a row of repute.2da, from 0 to 255")
         })
+}
+
+/// The craft flies to each of `places`, which are lists of three numbers.
+fn send_craft(craft: i64, name: &str, places: &rhai::Array) -> Answer<()> {
+    if !["go", "hold"].contains(&name) {
+        return Err(rhai_err(format!(
+            "send_craft needs the order \"go\" or \"hold\" and not {name:?}"
+        )));
+    }
+    if places.is_empty() {
+        return Err(rhai_err("send_craft needs at least one place"));
+    }
+    let mut ways = Vec::new();
+    for place in places {
+        let parts = place.read_lock::<rhai::Array>();
+        let parts = parts.filter(|parts| parts.len() == 3);
+        let parts = parts.ok_or_else(|| rhai_err("a place is a list of three numbers"))?;
+        let at = [&parts[0], &parts[1], &parts[2]];
+        let [x, y, z] = at.map(|part| number(part, "a part of a place"));
+        ways.push([x?, y?, z?]);
+    }
+    for (nth, at) in ways.into_iter().enumerate() {
+        let name = if nth == 0 { name } else { "then" };
+        order_craft(craft, name, None, Some(at))?;
+    }
+    Ok(())
 }
 
 fn order_craft(craft: i64, name: &str, target: Option<SimId>, at: Option<[f32; 3]>) -> Answer<()> {

@@ -1,0 +1,151 @@
+# The game's own display of the vehicle that the player is in. Each control is one part of it.
+# The display writes its lines one below the other in the middle of the screen, and a part that has
+# nothing to say takes no room. A part with the place of this file is one of these lines. A mod
+# changes parts with the file ui/vehicle_lines.toml. docs/VEHICLES.md, "Changing one part of the
+# display", describes it, and docs/UI-LAYOUTS.md describes the format.
+layout = "vehicle_lines"
+frame = [800, 600]
+
+# The speed.
+[[control]]
+tag = "LBL_SPEED"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The journey of a ship. It takes the place of the speed while the ship is on its way.
+[[control]]
+tag = "LBL_JOURNEY"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The journey that the pilot can choose, and its keys.
+[[control]]
+tag = "LBL_TRIP"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The shields, once one of them was hit.
+[[control]]
+tag = "LBL_SHIELDS"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The hull, once it was hit.
+[[control]]
+tag = "LBL_HULL"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# How the power is shared.
+[[control]]
+tag = "LBL_POWER"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The parts that have a key, and when they are ready.
+[[control]]
+tag = "LBL_KEYS"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The parts that do not work.
+[[control]]
+tag = "LBL_FAULTS"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# What the squad does.
+[[control]]
+tag = "LBL_SQUAD"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# What the helmsman does.
+[[control]]
+tag = "LBL_HELM"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The missiles that follow the vehicle.
+[[control]]
+tag = "LBL_MISSILES"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# An enemy jams the missiles of the seat.
+[[control]]
+tag = "LBL_JAMMED"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The stamina of a mount.
+[[control]]
+tag = "LBL_STAMINA"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The lines over the speed: ports, tow lines, objects nearby and escape pods.
+[[control]]
+tag = "LBL_DOCK"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The free seat or the damaged part in front of a character on foot.
+[[control]]
+tag = "LBL_SEAT"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
+# The marks over the picture: where the guns point, and the names of ships.
+[[control]]
+tag = "LBL_MARKS"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20

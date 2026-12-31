@@ -397,6 +397,8 @@ pub enum PilotOrder {
     Hold(Option<CraftPos>),
     /// It goes to this place, and it attacks the enemies that it finds on its way.
     Go(CraftPos),
+    /// It goes to this place after the places that it was sent to before.
+    Then(CraftPos),
 }
 
 impl PilotOrder {
@@ -414,6 +416,7 @@ impl PilotOrder {
             abi::order::ATTACK => Self::Attack(target.ok_or_else(|| needs("a vehicle"))?),
             abi::order::HOLD => Self::Hold(at.map(place).transpose()?),
             abi::order::GO => Self::Go(place(at.ok_or_else(|| needs("a place"))?)?),
+            abi::order::THEN => Self::Then(place(at.ok_or_else(|| needs("a place"))?)?),
             other => return Err(format!("there is no order {other}")),
         })
     }

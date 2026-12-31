@@ -12,6 +12,7 @@ use record::{ModManifest, ModSource, RecordPatch, SolvedMod, parse_record_toml};
 use session::interop_probes::{SAMPLES, Scratch};
 use session::mod_hooks::ProfileMods;
 use session::mod_plugins::Plugins;
+use sim::hooks::ModHooks;
 use sim::probe::{Checks, check};
 use sim::{Command, Snapshot};
 use sim_core::events::{fact, topics};
@@ -950,6 +951,7 @@ fn wrong(own) {
     try { create_craft(#{ vehicle: SHIP, near: own, x: 30000.0 }); } catch { failed += 1; }
     try { order_craft(own, "dance"); } catch { failed += 1; }
     try { order_craft(own, "go"); } catch { failed += 1; }
+    try { send_craft(own, "go", [[1, 2]]); } catch { failed += 1; }
     try { set_craft_part(own, "engine_left", 2000); } catch { failed += 1; }
     try { set_craft_pilot(own, PILOT, "pirates"); } catch { failed += 1; }
     try { set_crew_skill(own, "pilot", 256); } catch { failed += 1; }
@@ -993,7 +995,7 @@ fn on_event(ctx) {
             let ship = read_craft(own);
             order_craft(own, "free");
             order_craft(own, "follow", ctx.actors[1]);
-            order_craft(own, "go", ship.x + 400, ship.y, ship.z);
+            send_craft(own, "go", [[ship.x + 400, ship.y, ship.z]]);
         }
         "space.object.created" => {
             let thing = read_craft(own);
@@ -1021,6 +1023,15 @@ pilot=${ship.is_steered}`);
 fn escorts(scratch: &Scratch, _: &Modules) -> Result<(bool, String), String> {
     let script: [(&str, &[u8]); 1] = [("main.rhai", ESCORT_SCRIPT.as_bytes())];
     let profile = Profile::of(&[scratch.with("escort", ESCORT, &script)?])?;
+    let may = ESCORT.replace("kv = true", "kv = true\nremove_vehicles = true");
+    let may = Profile::of(&[scratch.with("escort_may", &may, &script)?])?;
+    let removers =
+        [&profile, &may].map(|own| ModHooks::hooks(own.hooks.as_ref()).vehicle_removers.len());
+    if removers != [0, 1] {
+        return Err(format!(
+            "{removers:?} mods may remove the vehicles of others"
+        ));
+    }
     let level = level_of("void", BoxWorld::new(), &Arc::new(profile.catalog));
     let level = level.with_mods(Some(profile.hooks));
     // The script hears of the player's ship in the tick in which the player gets in.
@@ -1089,7 +1100,7 @@ fn escorts(scratch: &Scratch, _: &Modules) -> Result<(bool, String), String> {
     Ok((
         is_right
             && said == wanted
-            && wrong == ["escort.wrong 14"]
+            && wrong == ["escort.wrong 15"]
             && capsule == ["escort.capsule cargo_capsule 6 true 2.5"]
             && left == 0
             && there == [format!("escort.there 1700 {parts} true")]

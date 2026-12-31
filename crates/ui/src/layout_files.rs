@@ -51,7 +51,7 @@ pub fn standalone_path(name: &str) -> Option<PathBuf> {
 /// The standalone layouts that the game's own screens draw, as they were
 /// when this was built. A build that runs away from its checkout has no
 /// folder of layout files, and reads these copies instead.
-const BUILT_IN: [(&str, &str); 3] = [
+const BUILT_IN: [(&str, &str); 4] = [
     (
         "graphics_datapad",
         include_str!("../../../data/ui/layouts/graphics_datapad.toml"),
@@ -63,6 +63,10 @@ const BUILT_IN: [(&str, &str); 3] = [
     (
         "layout_test",
         include_str!("../../../data/ui/layouts/layout_test.toml"),
+    ),
+    (
+        "vehicle",
+        include_str!("../../../data/ui/layouts/vehicle.toml"),
     ),
 ];
 

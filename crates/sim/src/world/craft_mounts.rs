@@ -289,12 +289,37 @@ pub(super) fn saddle(world: &mut World) {
     }
 }
 
+/// What Force powers and other effects do to the pace of a creature now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Pace {
+    /// How many times as fast as usual it goes.
+    times: f32,
+    /// It cannot move at all.
+    is_held: bool,
+}
+
+impl Pace {
+    /// The pace of the creature `fighter` that stands as `ps`. A stun, a grip, a knockdown and a
+    /// move with another character hold it.
+    pub fn of(ps: &MotionState, fighter: &Fighter, now_ms: u64, book: &rules::RuleBook) -> Self {
+        let is_held = fighter.force.stunned(now_ms)
+            || fighter.force.gripped_by.is_some()
+            || fighter.is_held()
+            || super::slide::helpless(ps, fighter);
+        Self {
+            times: super::ground_nav::kotor_speed_multiplier(fighter, ps, now_ms, book),
+            is_held,
+        }
+    }
+}
+
 /// The next `msec` milliseconds of the creature with the body `craft`. A player
-/// steers it when `steered`. `stats` are its numbers with its parts, when it can have some.
+/// steers it when `steered`. `stats` are its numbers with its parts, when it can have some, and
+/// `pace` is what Force powers do to it.
 pub(super) fn ride(
     craft: &mut CraftBody,
     (mount, stats): (&MountDef, Option<&CraftStats>),
-    steered: bool,
+    (steered, pace): (bool, Pace),
     book: &rules::RuleBook,
     msec: u32,
 ) {
@@ -302,11 +327,18 @@ pub(super) fn ride(
     let ahead = craft.body.rot.turn_f32([1.0, 0.0, 0.0]);
     let [x, y, _] = craft.body.vel;
     let speed = x * ahead[0] + y * ahead[1];
-    let control = steered.then_some(&craft.control);
+    let idle = ControlFrame::default();
+    let control = steered.then_some(if pace.is_held { &idle } else { &craft.control });
     let recovered = book.vehicles.mounts.recovered;
     let going = (heading_of(craft.body.rot), speed);
-    let gear = mount.gear(stats);
-    let now = mount.ride(before, going, control, (&gear, recovered), msec);
+    let mut gear = mount.gear(stats);
+    gear.speed *= pace.times;
+    gear.charge *= pace.times;
+    let mut now = mount.ride(before, going, control, (&gear, recovered), msec);
+    if steered && pace.is_held {
+        // It stops at once, and it does not turn around while it stands.
+        (now.heading, now.speed) = (going.0, 0.0);
+    }
     if !steered {
         craft.control = ControlFrame::default();
     }

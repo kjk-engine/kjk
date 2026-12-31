@@ -25,6 +25,7 @@ use crate::docks::{DOCK_FRONT, GAP_M, Voyage, level_of};
 use crate::guns::{Fight, WHOLE, put_as};
 use crate::sensors::moved;
 use crate::tows::{line_part, ruin};
+use crate::turrets::{TOP, aboard};
 use crate::{
     CELL, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, holding, length, vehicles,
 };
@@ -821,6 +822,128 @@ fn aims_at_a_part() -> Result<String, String> {
     check(left[0] == 1_000 && left[1] < 20, said.join(". "))
 }
 
+/// A courier without sensors.
+const BLIND: &str = r#"
+schema = 1
+
+[[records]]
+record = "kjk.vehicles:vehicle/courier"
+[records.fields]
+sensors_m = 0.0
+"#;
+
+/// The player orders the seat to aim at the part in `hardpoint`. The answer is whether the order
+/// was taken.
+fn takes_aim(fight: &mut Fight, hardpoint: &str) -> bool {
+    fight.drive.notices();
+    let hardpoint = Some(InternId::of(hardpoint));
+    let order = Action::OrderCraft(CraftOrder::Aim { hardpoint });
+    fight.drive.step(Command::default(), Some(order));
+    !fight.drive.notices().contains(&Notice::CannotUse)
+}
+
+/// How whole the jammer of a frigate that flies past is after the player fired at it for three
+/// seconds. The player has only guns and chose the jammer. With `leads` the ship always points to
+/// where the help for aiming is, and otherwise straight at the jammer. The frigate
+/// keeps its speed, although nobody flies it.
+fn guns_at_the_jammer(leads: bool) -> Result<u16, String> {
+    const SPEED: [f32; 3] = [0.0, 40.0, 0.0];
+    let mut fight = Fight::new()?;
+    let ship = fight.target(FRIGATE, [600.0, -60.0, -100.0], 90.0, SPEED)?;
+    fight.wait(1.0);
+    let own = fight.drive.craft;
+    if !takes_aim(&mut fight, "jammer") {
+        return Err(format!(
+            "the order was refused, and the seat is {:?}",
+            seat(&mut fight)?
+        ));
+    }
+    let catalog = fight.drive.level.vehicles().clone();
+    let courier = (catalog.vehicle(InternId::of(COURIER))).ok_or("no courier")?;
+    let frigate = (catalog.vehicle(InternId::of(FRIGATE))).ok_or("no frigate")?;
+    let rules = sim::part_rules(&rules::DEFAULTS);
+    for _ in 0..3 * TICKS_A_SECOND {
+        let chosen = seat(&mut fight)?;
+        let state = (fight.drive.universe.craft(own)).ok_or("no ship")?;
+        let there = fight
+            .drive
+            .universe
+            .craft(ship)
+            .and_then(|craft| craft.body);
+        let Some((there, part)) = there.zip(chosen.part) else {
+            break;
+        };
+        let (body, systems) = (state.body.zip(state.systems)).ok_or("no body")?;
+        let supply = catalog.supply(&systems, &rules);
+        let gun = catalog.seat_gun(courier, (&systems, &supply), (0, chosen.aim));
+        let gun = gun.ok_or("the seat has no gun")?;
+        let target = frigate.aimed_at(&there.body, Some(part));
+        let from = CraftPos::from_metres(body.body.point(gun.at)).ok_or("too far away")?;
+        let (to, away) = (
+            target.pos.minus(from),
+            sim_core::math::sub(target.vel, body.body.vel),
+        );
+        let way = match leads {
+            true => vehicle_api::lead(to, away, gun.shot).ok_or("out of range")?,
+            false => to,
+        };
+        let cell = (fight.drive.universe.cell_mut(CELL)).ok_or("no cell")?;
+        cell.sim_mut().change_craft(ship, |craft| {
+            if let Some(craft) = &mut craft.body {
+                craft.body.vel = SPEED;
+            }
+        });
+        cell.sim_mut().change_craft(own, |craft| {
+            if let Some(craft) = &mut craft.body {
+                craft.body.rot = vehicle_api::along(way);
+                craft.body.spin = [0.0; 3];
+            }
+        });
+        fight.drive.step(crate::guns::firing(), None);
+    }
+    Ok(part_of(&mut fight, ship, "jammer")?.0)
+}
+
+/// A pilot without a launcher, a gunner and a pilot without sensors can choose a part of the
+/// target. Guns that point to the help for aiming hit the part, also when the target moves.
+fn guns_aim_at_a_part() -> Result<String, String> {
+    let mut chosen = Vec::new();
+    for (who, mut fight) in [
+        ("a gunner", aboard(TOP, 0.0)?),
+        (
+            "a pilot without sensors",
+            Fight::among_vehicles(crate::with_a_mod("probe.blind", BLIND)?)?,
+        ),
+    ] {
+        let nth = if who == "a gunner" {
+            usize::from(TOP)
+        } else {
+            0
+        };
+        // Both see the ship in front of them.
+        fight.target(FRIGATE, [600.0, 0.0, 0.0], 90.0, [0.0; 3])?;
+        fight.wait(1.0);
+        let taken = takes_aim(&mut fight, "jammer");
+        let seats = fight.drive.state()?.seats.ok_or("no seats")?;
+        let part = seats.0.get(nth).and_then(|seat| seat.part);
+        if !taken || part != Some(InternId::of("jammer")) {
+            return Err(format!(
+                "the order of {who} was taken: {taken}, and the seats are {seats:?}"
+            ));
+        }
+        chosen.push(who);
+    }
+    let [straight, led] = [guns_at_the_jammer(false)?, guns_at_the_jammer(true)?];
+    check(
+        // The engineer of the frigate starts to repair the part at once.
+        led < 20 && straight == 1_000,
+        format!(
+            "{} chose the jammer of a frigate. Shots to the help for aiming left {led} of 1000 of the jammer of a frigate that flies past, and shots straight at it {straight}",
+            chosen.join(" and ")
+        ),
+    )
+}
+
 /// While a jammer works, the enemies in its reach lose their locks and get no new ones.
 fn jams_locks() -> Result<String, String> {
     let mut fight = fight(Some(JAMMING))?;
@@ -1055,6 +1178,10 @@ pub fn probes() -> Checks {
         (
             "a missile flies to the part that the player chose",
             aims_at_a_part(),
+        ),
+        (
+            "guns are aimed at the part that the player chose",
+            guns_aim_at_a_part(),
         ),
         (
             "a jammer ends the locks of the enemies in reach",

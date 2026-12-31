@@ -804,8 +804,8 @@ pub enum CraftOrder {
         hardpoint: sim_core::InternId,
         part: Option<sim_core::InternId>,
     },
-    /// The missiles of the player's seat fly to the part in this hardpoint of the craft that they
-    /// are locked on. Without a hardpoint they fly to the whole craft.
+    /// The player's seat aims at the part in this hardpoint of its target, and its missiles fly
+    /// there. Without a hardpoint it aims at the whole craft.
     Aim {
         hardpoint: Option<sim_core::InternId>,
     },

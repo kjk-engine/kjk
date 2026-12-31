@@ -21,7 +21,7 @@ use sim_world::craft::{
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, Id};
 use vehicle_api::{
-    Guided, GuidedMissile, Launcher, MissileGuide, ShotDef, Supply, VehicleCatalog, VehicleDef,
+    Guided, GuidedMissile, MissileGuide, ShotDef, Sight, Supply, VehicleCatalog, VehicleDef,
 };
 
 use super::craft_range::{Crafts, Struck, Way};
@@ -234,11 +234,23 @@ pub(super) struct Gunner {
     pub lag_ms: u64,
     /// An AI pilot or gunner locks its missiles only on the craft that it attacks.
     pub only: Option<SimId>,
+    /// A player also has a target in a seat that has only guns, to aim at a part of it.
+    pub is_player: bool,
+}
+
+/// What a lock can be on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Aims {
+    /// With missiles. An AI pilot or gunner has only one craft to choose from.
+    Missiles(Option<SimId>),
+    /// With guns, which no jammer and no chaff disturbs.
+    Guns,
 }
 
 /// The seats of all crafts lock their launchers on what is in front of these.
 /// `supply` says which parts of a craft work, `gunner` who is in a seat, and `marks` what the
-/// sensors of a craft have found. With a second craft it says only whether that one is among it.
+/// sensors of a craft have found. A player in a seat with guns and without a launcher gets a
+/// target in the same way, with the numbers of `guns`.
 ///
 /// A lock holds for as long as the target stays in front of the launcher. Then it
 /// gets weaker, `loss` times as fast as it got stronger. Without a target the seat takes an
@@ -249,11 +261,12 @@ pub(super) struct Gunner {
 /// where it was then.
 pub(super) fn lock<'f>(
     (clock, catalog, past): (&Clock, &VehicleCatalog, &CraftHistory),
-    (supply, loss): (impl Fn(SimId) -> Option<&'f Supply>, u16),
+    (supply, book): (impl Fn(SimId) -> Option<&'f Supply>, &rules::RuleBook),
     mut crafts: Locking<'_, '_>,
     gunner: impl Fn(SimId, &VehicleDef, (usize, &SeatState)) -> Option<Gunner>,
-    marks: impl Fn(SimId, Option<SimId>) -> Vec<Mark>,
+    marks: impl Fn(SimId, Aims) -> Vec<Mark>,
 ) {
+    let loss = book.vehicles.missiles.lock_loss;
     for (id, craft, mut seats, systems) in &mut crafts {
         let (Some(vehicle), Some(supply)) = (catalog.vehicle(craft.class), supply(id.0)) else {
             continue;
@@ -262,9 +275,29 @@ pub(super) fn lock<'f>(
         let steering = vehicle.steering(&seats);
         for nth in 0..seats.0.len() {
             let seat = seats.0[nth];
-            let launcher = catalog.launcher(vehicle, (systems, supply), (nth, seat.aim));
-            let taken = launcher.filter(|_| !is_disabled).and_then(|launcher| {
+            let (own, place) = ((systems, supply), (nth, seat.aim));
+            let launcher = catalog.launcher(vehicle, own, place);
+            let can_aim = !is_disabled && (launcher.is_some() || seat.occupant.is_some());
+            let taken = can_aim.then_some(()).and_then(|()| {
                 let gunner = gunner(id.0, vehicle, (nth, &seat))?;
+                let sight = match launcher {
+                    Some(launcher) => launcher.sight(),
+                    None => {
+                        let gun = catalog.seat_gun(vehicle, own, place);
+                        let gun = gun.filter(|_| gunner.is_player)?;
+                        Sight {
+                            at: gun.at,
+                            along: gun.along,
+                            deg: book.vehicles.guns.sight_deg,
+                            far_m: book.vehicles.guns.sight_m,
+                            lock_ms: book.vehicles.guns.sight_ms,
+                        }
+                    }
+                };
+                let aims = match launcher {
+                    Some(_) => Aims::Missiles(gunner.only),
+                    None => Aims::Guns,
+                };
                 let then_ms = clock.time_ms.saturating_sub(gunner.lag_ms);
                 // The pilot sees the own ship where it is now.
                 let late = |id: SimId| (gunner.lag_ms > 0).then(|| past.craft(id, then_ms));
@@ -274,13 +307,13 @@ pub(super) fn lock<'f>(
                 };
                 let seen = |mark: &Mark| {
                     let there = late(mark.id).unwrap_or(Some(mark.body))?;
-                    let from = CraftPos::from_metres(own.point(launcher.at))?;
-                    launcher.sees(own.rot, there.pos.minus(from))
+                    let from = CraftPos::from_metres(own.point(sight.at))?;
+                    sight.sees(own.rot, there.pos.minus(from))
                 };
-                let marks = (marks(id.0, gunner.only).into_iter())
+                let marks = (marks(id.0, aims).into_iter())
                     .filter_map(|mark| Some((mark, seen(&mark)?)))
                     .collect();
-                Some(next_lock(&launcher, &seat, marks, (clock.msec, loss)))
+                Some(next_lock(sight.lock_ms, &seat, marks, (clock.msec, loss)))
             });
             let (lock, lock_ms) = taken.unwrap_or((None, 0));
             if (lock, lock_ms) != (seat.lock, seat.lock_ms) {
@@ -293,10 +326,10 @@ pub(super) fn lock<'f>(
     }
 }
 
-/// The lock of `seat` after a tick. `marks` are the crafts in front of the launcher,
-/// each with how far it is from the launcher's direction.
+/// The lock of `seat` after a tick. It is complete after `most` milliseconds. `marks` are the
+/// crafts in front of the launcher or the gun, each with how far it is from its direction.
 fn next_lock(
-    launcher: &Launcher<'_>,
+    most: u16,
     seat: &SeatState,
     mut marks: Vec<(Mark, f32)>,
     (msec, loss): (u32, u16),
@@ -315,7 +348,6 @@ fn next_lock(
     let is_seen = |id: SimId| marks.iter().any(|(mark, _)| mark.id == id);
     if let Some(id) = seat.lock.filter(|_| !wants_next) {
         if is_seen(id) {
-            let most = launcher.guidance.lock_ms;
             return (Some(id), seat.lock_ms.saturating_add(msec).min(most));
         }
         let left = seat.lock_ms.saturating_sub(msec.saturating_mul(loss));

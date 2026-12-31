@@ -1892,6 +1892,7 @@ impl ModHooks for ProfileMods {
             motion_require_component: self.motion_require_component.clone(),
             table_specs: self.interop.campaign.tables.clone(),
             encounters: self.interop.campaign.encounters.clone(),
+            vehicle_removers: self.interop.vehicle_removers.clone(),
             session: self.session(),
             ..Default::default()
         };

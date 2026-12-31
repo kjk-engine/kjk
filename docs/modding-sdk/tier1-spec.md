@@ -68,6 +68,7 @@ areas = false                # Required for `areas/` (engine_api 0.4)
 lighting = false             # Required for `lighting/` and `bakes/` (engine_api 0.4)
 maps = false                 # Required for `maps/` (engine_api 0.4)
 ja_assets = false            # Required for `ja/` and any Jedi Academy asset (engine_api 0.4)
+remove_vehicles = false      # Required to remove vehicles that the mod did not create
 ```
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
@@ -107,6 +108,8 @@ A `[sim]` section, a `[presentation]` section or a `pause_policy` in a mod that 
 `[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. It warns about `styles = true` and `styles/*.toml` files in the same way. It also warns when `assets = false` and the mod has an `override/` folder, because the game reads that folder's files whatever the flag says. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
 
 The four level capabilities are not informational. A mod must declare each one that its level files need, or `kjk mod check` and the game refuse the mod. Section 12 says which files need which capability.
+
+The capability `remove_vehicles` is a permission. The scripts and the modules of a mod can always remove the vehicles and the objects in space that this mod created. A mod with `remove_vehicles = true` can also remove those of other mods, of the game and of the players. Nobody can remove a vehicle while somebody is in it, or a ship that has rooms. The capability works in a mod of every `engine_api`. A kjk build older than this capability refuses a `mod.toml` that has it.
 
 ### Dependency Solver & Tie-Breaking
 

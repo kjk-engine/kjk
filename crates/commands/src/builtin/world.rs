@@ -239,15 +239,15 @@ fn travel(parsed: &Parsed, _: &Facts) -> Ran {
     let (asked, said) = match (word, to, place) {
         ("cruise", None, _) => (
             TravelOrder::Go(Goal::Cruise(None)),
-            "Your ship prepares for a fast flight.".to_string(),
+            "You give the order for a fast flight.".to_string(),
         ),
         ("cruise", to, Some(name)) => (
             TravelOrder::Go(Goal::Cruise(to)),
-            format!("Your ship prepares for a fast flight to {name}."),
+            format!("You give the order for a fast flight to {name}."),
         ),
         ("jump", Some(to), Some(name)) => (
             TravelOrder::Go(Goal::Jump(to)),
-            format!("Your ship prepares for a jump to {name}."),
+            format!("You give the order for a jump to {name}."),
         ),
         ("jump", ..) => {
             return Err(Refusal::new(
@@ -256,7 +256,7 @@ fn travel(parsed: &Parsed, _: &Facts) -> Ran {
         }
         ("land", Some(to), Some(name)) => (
             TravelOrder::Go(Goal::Land(to)),
-            format!("Your ship prepares to land at {name}."),
+            format!("You give the order to land at {name}."),
         ),
         ("land", ..) => {
             return Err(Refusal::new(
@@ -265,9 +265,12 @@ fn travel(parsed: &Parsed, _: &Facts) -> Ran {
         }
         ("launch", ..) => (
             TravelOrder::Go(Goal::Launch),
-            "Your ship prepares to take off.".to_string(),
+            "You give the order to take off.".to_string(),
         ),
-        _ => (TravelOrder::Stop, "Your ship stops its flight.".to_string()),
+        _ => (
+            TravelOrder::Stop,
+            "You give the order to stop the flight.".to_string(),
+        ),
     };
     order(Action::OrderTravel(asked), said)
 }

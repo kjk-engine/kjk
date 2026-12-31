@@ -19,7 +19,7 @@ use sim_world::combat::sheet::factions;
 use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::{
     Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftStats, CraftSystems, Order,
-    Presence, Seats, SpaceObject, StatEffect, Wing,
+    Presence, Route, Seats, SpaceObject, StatEffect, Wing,
 };
 use sim_world::object::Side;
 use sim_world::travel::{Goal, Travel};
@@ -39,6 +39,7 @@ use super::{
     craft_spawn, mod_campaign,
 };
 use crate::events::Told;
+use crate::hooks::Hooks;
 use crate::notice::Notice;
 use crate::script::mods::{Refusal, refusals};
 use crate::script::vehicles::{Vehicles, WayIn};
@@ -961,7 +962,7 @@ pub(super) fn change(
         CraftRequest::CreateObject(new) => {
             return create_object(world, (mod_index, mod_id), &new);
         }
-        CraftRequest::Remove { craft } => return remove(world, mod_id, craft),
+        CraftRequest::Remove { craft } => return remove(world, (mod_index, mod_id), craft),
         // The universe does it. A world alone has no other places.
         CraftRequest::Travel { .. } => return Err(refusals::NOT_NOW),
         CraftRequest::Unseat { who } => craft_of(world, who).ok_or(refusals::SEAT)?,
@@ -1075,11 +1076,18 @@ fn kept(
     Ok(id)
 }
 
-/// Takes a craft away that this mod created. Nobody may be in it or at one of its ports.
-fn remove(world: &mut World, mod_id: &str, craft: SimId) -> Result<(), Refusal> {
+/// Takes a craft away. A mod can do this to a craft that it created. With the permission for it
+/// (`Hooks::vehicle_removers`) it can do this to every craft. Nobody may be in the craft or at one
+/// of its ports, and the craft may not have an inside.
+fn remove(
+    world: &mut World,
+    (mod_index, mod_id): (u32, &str),
+    craft: SimId,
+) -> Result<(), Refusal> {
     let made = &world.resource::<Scripts>().state.mods.made;
     let is_own = made.get(&craft.0).is_some_and(|of| of == mod_id);
-    if !is_own || !is_craft(world, craft) {
+    let may = is_own || (world.resource::<Hooks>().vehicle_removers).contains(&mod_index);
+    if !may || !is_craft(world, craft) {
         return Err(refusals::VEHICLE);
     }
     let mut others = world.query::<&Attached>();
@@ -1242,10 +1250,24 @@ fn command(world: &mut World, craft: SimId, order: PilotOrder) -> Result<(), Ref
         }
         _ => None,
     };
-    let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftPilot)>();
-    let (_, body, mut pilot) = (crafts.iter_mut(world))
-        .find(|(id, ..)| id.0 == craft)
+    let most = (world.resource::<RuleBookRes>().0.vehicles.orders).route_places;
+    let mut crafts = world.query::<(Entity, &Id, &CraftBody, &mut CraftPilot, Option<&Route>)>();
+    let (entity, _, body, mut pilot, route) = (crafts.iter_mut(world))
+        .find(|(_, id, ..)| id.0 == craft)
         .ok_or(refusals::NOT_NOW)?;
+    if let PilotOrder::Then(place) = order
+        && pilot.order.place().is_some()
+    {
+        let route = route.filter(|route| route.order == pilot.order);
+        let mut places = route.map_or_else(Vec::new, |route| route.places.clone());
+        if !usize::try_from(most).is_ok_and(|most| places.len() < most) {
+            return Err(refusals::FULL);
+        }
+        places.push(place);
+        let order = pilot.order;
+        world.entity_mut(entity).insert(Route { order, places });
+        return Ok(());
+    }
     if let Some((leader, slot)) = leader
         && pilot.wing.is_none_or(|wing| wing.leader != leader)
     {
@@ -1261,10 +1283,11 @@ fn command(world: &mut World, craft: SimId, order: PilotOrder) -> Result<(), Ref
         PilotOrder::Follow(_) => Order::Follow,
         PilotOrder::Attack(target) => Order::Attack(target),
         PilotOrder::Hold(place) => Order::Hold(place.unwrap_or(body.body.pos)),
-        PilotOrder::Go(place) => Order::Go(place),
+        PilotOrder::Go(place) | PilotOrder::Then(place) => Order::Go(place),
     };
     // The pilot thinks again at once.
     pilot.until_ms = 0;
+    world.entity_mut(entity).remove::<Route>();
     Ok(())
 }
 

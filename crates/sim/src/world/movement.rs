@@ -931,9 +931,20 @@ pub(super) fn move_actors(
                 .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
                 .map(|persona| persona.appearance)
         });
+        // The effects are in the speed of a ridden creature already, and the step applies them
+        // again.
+        let ridden_rate = ridden.map(|ridden| {
+            let times = super::ground_nav::kotor_speed_multiplier(
+                &fighting.0,
+                &player.0,
+                clock.time_ms,
+                rulebook,
+            );
+            ridden.speed.abs() / math::fmax(times, f32::MIN_POSITIVE)
+        });
         let rates = || {
-            if let Some(ridden) = ridden {
-                return Some((ridden.speed.abs(), ridden.speed.abs()));
+            if let Some(rate) = ridden_rate {
+                return Some((rate, rate));
             }
             if disguise.is_some() {
                 return disguise;

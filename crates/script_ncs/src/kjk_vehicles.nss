@@ -33,6 +33,8 @@ int PILOT_ORDER_ATTACK = 2;
 int PILOT_ORDER_HOLD = 3;
 // It goes to a place, and it attacks the enemies that it finds on its way.
 int PILOT_ORDER_GO = 4;
+// It goes to a place after the places that it was sent to before.
+int PILOT_ORDER_THEN = 5;
 
 // What the sensors of a vehicle know of another one.
 int VEHICLE_CONTACT_NONE = 0;
@@ -179,7 +181,9 @@ void SetVehiclePilot(object oVehicle, string sPilot, int nFaction = -1);
 // it is.
 void SetPilotOrder(object oVehicle, int nOrder, object oTarget = OBJECT_INVALID);
 
-// Sends the AI pilot of oVehicle to a place. nOrder is PILOT_ORDER_GO or PILOT_ORDER_HOLD.
+// Sends the AI pilot of oVehicle to a place. nOrder is PILOT_ORDER_GO, PILOT_ORDER_HOLD or
+// PILOT_ORDER_THEN. Call it once with PILOT_ORDER_GO or PILOT_ORDER_HOLD and then once with
+// PILOT_ORDER_THEN for each other place, and the vehicle flies to all of them in this order.
 void SetPilotOrderAtLocation(object oVehicle, int nOrder, location lWhere);
 
 // Puts oCharacter into a seat of oVehicle at once, wherever oCharacter is. Without a name it
