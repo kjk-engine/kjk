@@ -129,6 +129,26 @@ fn why_not() -> Result<String, String> {
     )
 }
 
+/// A character steers a droid from where it stands, so the line does not say that it enters it.
+fn steers_from_afar() -> Result<String, String> {
+    let mut drive = vehicle_probes::emplacements::beside(5.0)?;
+    let now = Arc::new(drive.snapshot()?);
+    let mut world = World::new();
+    world.insert_resource(PresentedSnapshot(Presented::shared(now), Vec::new()));
+    world.insert_resource(OwnSeat(Seat(0)));
+    world.insert_resource(scene(drive.level().clone()));
+    world.spawn(Screen);
+    let done = world.run_system_once(enter);
+    done.map_err(|error| error.to_string())?;
+    let mut lines = world.query_filtered::<&Text, With<EnterLine>>();
+    let line = lines.iter(&world).next().map(|text| text.0.clone());
+    check(
+        line.as_ref()
+            .is_some_and(|line| line.contains(": Steer the ")),
+        format!("the line at the droid is {line:?}"),
+    )
+}
+
 /// A pilot searches a wreck, and it disappears. The pilot reads what was in it, or that it was empty.
 /// When the host sent words of its own, the pilot reads only those.
 fn wreck_is_searched() -> Result<String, String> {
@@ -713,6 +733,7 @@ pub fn probes() -> Checks {
         ("the crosshair fits to its picture", marks_in_the_picture()),
         ("the key for a seat follows the rule", seat_in_reach()),
         ("the player reads why no seat is free", why_not()),
+        ("the key for a droid steers it", steers_from_afar()),
         ("the pilot reads what was in a wreck", wreck_is_searched()),
         ("the key for a seat beside a target", seat_beside_a_target()),
         (

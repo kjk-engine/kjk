@@ -35,7 +35,9 @@ use sim::{Instances, InternId, Level, SimId, Snapshot};
 use ui::bus::VehicleValues;
 use ui::vehicle_lines::{Part, Place, VehicleLines};
 use vehicle_api::records::UsedBy;
-use vehicle_api::{HardpointDef, MOST_SIDES, PartRules, Riding, VehicleCatalog, VehicleDef};
+use vehicle_api::{
+    HardpointDef, MOST_SIDES, PartRules, Riding, SeatDef, VehicleCatalog, VehicleDef,
+};
 use vfs::resolver::Resolver;
 
 use crate::hud_parts;
@@ -677,15 +679,18 @@ pub fn enter(
             seat: *seat,
         });
     }
-    let words = found.map(|(id, _, vehicle)| {
+    let words = found.map(|(id, nth, vehicle)| {
         let name = name_of(vehicle, resolver);
         let key = key_name(&prompts, KeyAction::Use, "Use");
         let is_creature = swap.level.vehicles().mount(vehicle.id).is_some();
         let is_around = around.as_ref().is_some_and(|(ship, _)| *ship == id);
-        let does = match (is_creature, is_around) {
-            (true, _) => "Ride",
-            (false, true) => "Sit down in",
-            (false, false) => "Enter",
+        // The character stays where it is and steers from there.
+        let is_remote = (vehicle.seats.get(usize::from(nth))).is_some_and(SeatDef::is_remote);
+        let does = match (is_creature, is_remote, is_around) {
+            (true, ..) => "Ride",
+            (false, true, _) => "Steer",
+            (false, false, true) => "Sit down in",
+            (false, false, false) => "Enter",
         };
         (Part::Seat, format!("{key}: {does} the {name}"))
     });
