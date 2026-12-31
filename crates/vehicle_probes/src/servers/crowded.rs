@@ -1,7 +1,8 @@
 //! Checks of ships that another server cannot take at once. Its seats have the characters of
 //! players who are gone, it does not know the ship, or somebody on board does not let the ship
-//! leave.
+//! leave. The seats of the crew are for nobody else meanwhile.
 
+use net::wire::frame;
 use sim::{NewCharacter, Seat};
 use universe_host::probes::rig::change_world;
 
@@ -149,6 +150,60 @@ fn an_old_player_in_the_save() -> Result<String, String> {
     )
 }
 
+/// The passenger of a ship leaves the game on purpose, before the jump or while the ship is on its
+/// way. The second server turns the ship down. Meanwhile nobody else gets the seat, so the ship can
+/// come back.
+fn a_passenger_who_leaves(is_away: bool) -> Result<String, String> {
+    let mut servers = Servers::begin(false)?;
+    let before = servers.characters(0);
+    let guest = usize::from(GUEST.0);
+    if !is_away {
+        servers.rigs[0].leave(guest);
+        servers.rigs[0].let_go(guest);
+    }
+    servers.jump();
+    servers.until("the other server can see the ship", 30.0, |servers| {
+        servers.has_file(".ship")
+    })?;
+    let first = &mut servers.rigs[0];
+    if is_away {
+        // The host has no turn between this packet and the next one.
+        let mut leaves = first.let_go(guest);
+        leaves.client.send_frame(frame::DISCONNECT, &[]);
+        while let Some(bytes) = leaves.client.poll_transmit(first.now) {
+            first.server.receive(first.now, leaves.line.peer, &bytes);
+        }
+    }
+    let is_gone = first.connection(GUEST.0).is_none();
+    let open = first.server.open_seats();
+    let new = first.join();
+    for rig in &mut servers.rigs {
+        rig.run(2.0);
+    }
+    let got = servers.rigs[0].guests[new].client.seat;
+    if let Some(seat) = got {
+        add_character(&mut servers.rigs[0], seat)?;
+    }
+    let back_s = servers.until("the ship is back", 60.0, |servers| {
+        servers.passages(0).contains(&Passage::Returned)
+    })?;
+    servers.rigs[0].let_go(new);
+    servers.until("the pilot sees the ship again", 10.0, |servers| {
+        servers.players(0) == 1
+    })?;
+    let after = servers.characters(0);
+    let has_own = after
+        .iter()
+        .all(|(token, own)| before.get(token) == Some(own));
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && is_gone && open.is_empty() && got.is_none() && has_own && after.len() == 1,
+        format!(
+            "the passenger was gone: {is_gone}, and the seats {open:?} were free. A new player got the seat {got:?}. The ship was back {back_s:.1} s later, and the pilot had the own character: {has_own}. {detail}"
+        ),
+    )
+}
+
 /// The guest attacks without an end while the ship jumps. After a while the ship comes out of the
 /// jump on its own server.
 fn a_passenger_who_fights() -> Result<String, String> {
@@ -211,6 +266,14 @@ pub(super) fn probes() -> Checks {
         (
             "two servers and an old player in the save",
             an_old_player_in_the_save(),
+        ),
+        (
+            "two servers and a passenger who left before the jump",
+            a_passenger_who_leaves(false),
+        ),
+        (
+            "two servers and a passenger who leaves during the jump",
+            a_passenger_who_leaves(true),
         ),
         (
             "two servers and a passenger who fights",

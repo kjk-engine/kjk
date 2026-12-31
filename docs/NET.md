@@ -1131,6 +1131,12 @@ not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and
 ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
 
+Nobody else gets the seat of somebody aboard while the ship can still come back. This is also so
+for a passenger whose player left the game before the ship left, and for a player who leaves on
+purpose in the meantime. The host makes up a key for the seat of such a passenger, so the other
+server keeps a seat for the character too. A seat is free again 60 seconds after the ship arrived
+or came back, unless its player is there.
+
 A seat whose player is gone still has the character of this player. The crew of a ship gets the
 seats without a character first. When these are not enough, a player of the crew gets a seat with
 such a character. `Universe::take_in` then stores this character in a cell of its own, with

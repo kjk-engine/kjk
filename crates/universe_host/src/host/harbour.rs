@@ -152,7 +152,8 @@ impl Harbour {
     }
 
     /// Sends the players who belong to another server there, as soon as its address is known.
-    /// Those whose ship can still come back keep their seats, also when they are not here.
+    /// Those whose ship can still come back keep their seats, also when they are not here and when
+    /// they leave now. Otherwise somebody else could have the seat when the character comes back.
     fn tell_away(&mut self, now: NetTime, server: &mut Server) {
         (self.away)
             .retain(|_, away| !matches!(away.knows, Knows::Everything(until) if until < now));
@@ -171,6 +172,9 @@ impl Harbour {
                 away.knows = Knows::Everything(now.plus(SENT_AWAY_US));
             }
         }
+        let waiting = self.away.values();
+        let waiting = waiting.filter(|away| matches!(away.knows, Knows::Nothing));
+        server.keep_for_good(waiting.map(|away| away.seat).collect());
     }
 }
 
@@ -314,6 +318,11 @@ impl UniverseHost {
 
     /// Takes what the worker and the ferry did, and lets the next ship come.
     pub(super) fn meet_ships(&mut self, now: NetTime, server: &mut Server) {
+        // The seat of somebody who left since the last turn is not kept for longer than those of
+        // the others, also when the ship is back now.
+        if let Some(harbour) = &mut self.harbour {
+            harbour.tell_away(now, server);
+        }
         for sailed in self.stepper.take_sailed() {
             self.hear_worker(now, server, sailed);
         }
@@ -334,9 +343,12 @@ impl UniverseHost {
         match (sailed, before) {
             (Sailed::Left(handoff), _) => {
                 let seats: Vec<Seat> = handoff.seats().collect();
-                let crew: Crew = (server.seat_keys().into_iter())
-                    .filter(|(seat, _)| seats.contains(seat))
-                    .collect();
+                let keys: BTreeMap<Seat, SeatKey> = server.seat_keys().into_iter().collect();
+                let key = |seat: Seat| {
+                    let nobody = || key_of_nobody(handoff.id, seat);
+                    keys.get(&seat).copied().unwrap_or_else(nobody)
+                };
+                let crew: Crew = seats.iter().map(|seat| (*seat, key(*seat))).collect();
                 let (ship, to) = (handoff.lead, handoff.id.to);
                 for inside in &handoff.left.insides {
                     self.cells.ship_left(*inside);
@@ -587,6 +599,17 @@ impl UniverseHost {
             harbour.unsettled = Some(Unsettled::Coming(Box::new(coming), None));
         }
     }
+}
+
+/// A key for the seat `seat` of the ship `id`, whose player is gone. No token has this key. The
+/// seat is kept with it as those of the other players are, so the character has a seat when the
+/// ship comes back.
+fn key_of_nobody(id: HandoffId, seat: Seat) -> SeatKey {
+    let text = format!("{id} {}", seat.0);
+    let hash = blake3::derive_key("kjk seat without a player", text.as_bytes());
+    let mut key = [0; size_of::<SeatKey>()];
+    key.copy_from_slice(&hash[..size_of::<SeatKey>()]);
+    SeatKey(key)
 }
 
 /// Chooses a seat for each player of the ship, and keeps it for those with a key. They keep
