@@ -517,7 +517,7 @@ impl Body {
             let Some(body) = catalog.body(*id) else {
                 continue;
             };
-            let look = look_of(catalog, body.record.look.as_deref());
+            let look = look_of_body(catalog, &body.record);
             let color = Vec3::from_array(look.color);
             // The radius in millimetres.
             let radius = body.record.radius_km * 1e6;
@@ -681,6 +681,25 @@ impl Look {
 /// The look with the id `name`, or the plain one.
 fn look_of(catalog: &UniverseCatalog, name: Option<&str>) -> LookRecord {
     (catalog.look(name)).map_or_else(LookRecord::default, |look| look.record.clone())
+}
+
+/// The colours of a planet or a moon whose record names no look. It is grey rock with darker
+/// plains, about as bright as the moons that everybody knows. White ground in the full light of a
+/// star is too bright for a picture.
+const ROCK: [f32; 3] = [0.46, 0.43, 0.40];
+const PLAINS: [f32; 3] = [0.30, 0.29, 0.29];
+
+/// The look of the body with the record `body`.
+pub(crate) fn look_of_body(catalog: &UniverseCatalog, body: &BodyRecord) -> LookRecord {
+    let look = look_of(catalog, body.look.as_deref());
+    match body.kind {
+        BodyKind::Planet | BodyKind::Moon if body.look.is_none() => LookRecord {
+            color: ROCK,
+            second_color: PLAINS,
+            ..look
+        },
+        _ => look,
+    }
 }
 
 /// How wide the belt or the ring `rocks` is, as a share of its radius.

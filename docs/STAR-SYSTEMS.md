@@ -210,7 +210,8 @@ look = "my.mod:look/orsk_ring"
 ### How a body looks from space
 
 A record of the kind `look` describes a body or the sky of a system. None of its fields is required.
-Each colour is a list of red, green and blue, from 0 to 1.
+Each colour is a list of red, green and blue, from 0 to 1. A planet or a moon without a `look` is
+grey rock.
 
 | Field of a `look` | Without the field | Meaning |
 |---|---|---|
