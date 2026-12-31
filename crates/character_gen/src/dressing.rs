@@ -647,6 +647,47 @@ pub fn to_mat4(m: &Matrix) -> Mat4 {
     Mat4::from_cols_array_2d(m).transpose()
 }
 
+/// Lets every skinned mesh of `ir` follow the nodes `bones`, also where none of
+/// its points has a weight on them. `like` has skins of the same body, which
+/// tell where a bone rests. A bone without a skin there is left out.
+///
+/// A cut can leave a slice of a boot on the side where the leg is gone. The slice
+/// then follows the nearest bone that its mesh has. A mesh of boots and gloves
+/// would only offer the hands.
+pub fn offer_bones(ir: &mut ModelIr, like: &[MeshIr], bones: &[usize]) {
+    let ModelIr { nodes, meshes, .. } = ir;
+    let binds: Vec<(usize, Mat4)> = (bones.iter())
+        .filter_map(|&bone| {
+            like.iter().find_map(|mesh| {
+                let skin = mesh.skin.as_ref()?;
+                let slot = skin.joints.iter().position(|joint| *joint == bone)?;
+                let host = to_mat4(&nodes[mesh.node].world);
+                Some((
+                    bone,
+                    to_mat4(skin.inverse_binds.get(slot)?) * host.inverse(),
+                ))
+            })
+        })
+        .collect();
+    for mesh in meshes {
+        let Some(skin) = &mut mesh.skin else {
+            continue;
+        };
+        let host = to_mat4(&nodes[mesh.node].world);
+        for &(bone, bind) in &binds {
+            if skin.joints.contains(&bone) {
+                continue;
+            }
+            let bind = (bind * host).transpose().to_cols_array_2d();
+            if skin.rest_inverse_binds.len() == skin.joints.len() {
+                skin.rest_inverse_binds.push(bind);
+            }
+            skin.joints.push(bone);
+            skin.inverse_binds.push(bind);
+        }
+    }
+}
+
 /// For each bone that a model's skins use, the matrix that takes a point of
 /// the meshes at rest into the space of the bone.
 pub fn binds_of(ir: &ModelIr) -> BTreeMap<usize, Mat4> {

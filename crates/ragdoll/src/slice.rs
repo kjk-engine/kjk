@@ -8,9 +8,11 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 
 use glam::{Mat3, Mat4, Vec2, Vec3};
 
+use crate::Group;
 use crate::outline::Outline;
 
 /// A quick hash for the small whole numbers that the tables of a cut have as
@@ -184,6 +186,10 @@ pub struct SliceArgs<'a> {
     /// Optional Game Z-up world position of each bone slot (for nearest-bone
     /// fallback when a vertex's original weights all lie on the opposite side).
     pub slot_positions: &'a [Vec3],
+    /// How the bones belong together. A vertex whose own bones are all on the
+    /// other side binds to the nearest of its kin, and the place only decides
+    /// between equal ones. With `Kin::NONE` the place alone decides.
+    pub kin: &'a Kin,
     /// Optional physics island ID per bone slot on the `-` side (`0` if the bone
     /// has no `-`-side body, `1..` for each disconnected `-`-side island). When
     /// multiple `-` islands exist, each connected mesh component of `out.neg`,
@@ -317,6 +323,20 @@ pub fn node_drivers(
         .collect()
 }
 
+/// The island that moves the node `node` on `side`. A node that no body poses
+/// there hangs on the node above it. 0 when no node above it has a body either.
+pub fn moved_by(drivers: &[NodeDriver], parents: &[Option<usize>], node: usize, side: Side) -> u8 {
+    let mut at = Some(node);
+    for _ in 0..=parents.len() {
+        let Some(node) = at else { break };
+        match drivers.get(node).map_or(0, |driver| driver.island(side)) {
+            0 => at = parents.get(node).copied().flatten(),
+            island => return island,
+        }
+    }
+    0
+}
+
 /// The island number of a `-` body from `SliceResult::body_islands`: 1 for
 /// the main piece and 2 or more for each piece cut loose on `-`.
 #[inline]
@@ -391,6 +411,353 @@ pub fn skin_slots(drivers: &[NodeDriver], slots: &[SlotNode], hook: Option<usize
     }
     out.fallback = (neg_fallback.unwrap_or(0), pos_fallback.unwrap_or(0));
     out
+}
+
+/// The connected pieces that a cut through the whole body leaves of its skin,
+/// and the loose piece of the ragdoll that each one follows.
+///
+/// The ragdoll falls apart by its parts, and a cut can leave skin on a side
+/// where none of its bones has a body. Everything that still hangs together has
+/// to move as one, so the skin decides and not the nearest bone. Clothes and
+/// closed ends follow the skin below them.
+#[derive(Debug, Default)]
+pub struct SkinPieces([Vec<BoneSkin>; 2]);
+
+/// The skin of one node on one side: its points and the island of each.
+#[derive(Clone, Debug, Default)]
+struct BoneSkin {
+    points: Vec<(Vec3, u8)>,
+    /// Whether the points have more than one island.
+    is_mixed: bool,
+}
+
+impl BoneSkin {
+    /// How far the nearest point is from `at`, squared, and its island.
+    fn nearest(&self, at: Vec3) -> Option<(f32, u8)> {
+        (self.points.iter())
+            .map(|(point, island)| (point.distance_squared(at), *island))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    fn island(&self, at: Vec3) -> Option<u8> {
+        match self.is_mixed {
+            true => self.nearest(at).map(|(_, island)| island),
+            false => self.points.first().map(|(_, island)| *island),
+        }
+    }
+}
+
+/// The pieces of the whole skin `skin` of a body after a cut along `plane`, and
+/// `drivers` for the skin and the clothes. `nodes` has the node that moves each
+/// bone slot of the skin, and `bones` has the matrix and the place of each slot
+/// and how they belong together.
+///
+/// A cut through the shoulder can take the upper arm away and leave the forearm
+/// as a loose piece of the ragdoll, while the skin of the arm still hangs on the
+/// trunk below the armpit. Such a loose piece stays with the larger one that it
+/// hangs on: no skin follows its own bodies any more.
+pub fn skin_pieces(
+    skin: &MeshData,
+    bones: (&[Mat4], &[Vec3], &Kin),
+    plane: SlicePlane,
+    nodes: &[usize],
+    drivers: &[NodeDriver],
+) -> (Vec<NodeDriver>, SkinPieces) {
+    let (matrices, places, kin) = bones;
+    let mut out = drivers.to_vec();
+    let mut held = SkinPieces::default();
+    let mut posed: Vec<(Vec3, f32)> = Vec::new();
+    for side in [Side::Neg, Side::Pos] {
+        let mut islands: Vec<u8> = (nodes.iter())
+            .map(|&node| drivers.get(node).map_or(0, |driver| driver.island(side)))
+            .collect();
+        let mut present = islands.iter().filter(|&&island| island > 0);
+        let first = present.next();
+        if present.all(|island| Some(island) == first) {
+            continue;
+        }
+        if posed.is_empty() {
+            posed = (0..skin.positions.len())
+                .map(|at| {
+                    let rest = Vec3::from_array(skin.positions[at]);
+                    let at = blend_skin_pos(matrices, skin.joints[at], skin.weights[at], rest);
+                    let away = plane.signed_distance(at);
+                    (at, away)
+                })
+                .collect();
+        }
+        let is_there = |at: u32| (posed[at as usize].1 > 0.0) == (side == Side::Pos);
+        let mut pieces = Pieces::new(&islands);
+        let mut there: Vec<(u32, u32, f32)> = Vec::new();
+        for corners in skin.indices.as_chunks::<3>().0 {
+            let [a, b, c] = corners.map(|at| posed[at as usize].0);
+            let area = (b - a).cross(c - a).length() / 6.0;
+            let mut last = None;
+            let mut join = |pieces: &mut Pieces, point: u32| {
+                if let Some(last) = last.replace(point) {
+                    pieces.join([last, point, point]);
+                }
+            };
+            for n in 0..3 {
+                let (from, to) = (corners[n], corners[(n + 1) % 3]);
+                if is_there(from) {
+                    let point = pieces.point(posed[from as usize].0);
+                    there.push((from, point, area));
+                    join(&mut pieces, point);
+                }
+                // A thin strip hangs together only by the points of the cut.
+                if is_there(from) != is_there(to) {
+                    let [(from, before), (to, after)] = [from, to].map(|at| posed[at as usize]);
+                    let point = pieces.point(from.lerp(to, before / (before - after)));
+                    join(&mut pieces, point);
+                }
+            }
+        }
+        let bone = |at: u32| main_bone(skin.joints[at as usize], skin.weights[at as usize]);
+        for &(at, point, area) in &there {
+            let piece = pieces.piece(point);
+            pieces.middle[piece].0 += posed[at as usize].0;
+            pieces.middle[piece].1 += 1;
+            let Some(bone) = bone(at) else { continue };
+            match islands.get(usize::from(bone)) {
+                Some(&island) if island > 0 => pieces.weigh(piece, island, area),
+                _ => pieces.miss(piece, bone, area),
+            }
+        }
+        // The piece of skin that has most of each island decides.
+        let sizes: Vec<&[f32]> = pieces.scores.chunks(pieces.islands).collect();
+        let hangs = |island: u8| {
+            let own = usize::from(island);
+            (sizes.iter())
+                .max_by(|a, b| a[own].total_cmp(&b[own]))
+                .is_some_and(|piece| piece.iter().any(|&size| size > piece[own]))
+        };
+        let hanging: Vec<u8> = (1..pieces.islands as u8).filter(|&at| hangs(at)).collect();
+        for driver in &mut out {
+            let island = match side {
+                Side::Neg => &mut driver.neg,
+                Side::Pos => &mut driver.pos,
+            };
+            if hanging.contains(island) {
+                *island = 0;
+            }
+        }
+        for island in islands.iter_mut().filter(|own| hanging.contains(own)) {
+            *island = 0;
+        }
+        let settled: Vec<u8> = (pieces.scores.chunks(pieces.islands).enumerate())
+            .map(|(piece, sizes)| {
+                let own = (sizes.iter().enumerate())
+                    .filter(|(island, size)| **size > 0.0 && !hanging.contains(&(*island as u8)))
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .map(|(island, _)| island as u8);
+                let (sum, count) = pieces.middle[piece];
+                let middle = sum / count.max(1) as f32;
+                let lost = pieces.missed(piece);
+                own.or_else(|| {
+                    let is_there = |slot: u16| islands[usize::from(slot)] > 0;
+                    let bone = kin.nearest(lost, middle, places, &is_there)?;
+                    Some(islands[usize::from(bone)])
+                })
+                .unwrap_or(0)
+            })
+            .collect();
+        let bones = &mut held.0[usize::from(side == Side::Pos)];
+        bones.resize(drivers.len(), BoneSkin::default());
+        let mut known = vec![false; skin.positions.len()];
+        for &(at, point, _) in &there {
+            let node = bone(at).and_then(|bone| nodes.get(usize::from(bone)));
+            let Some(bone) = node.and_then(|&node| bones.get_mut(node)) else {
+                continue;
+            };
+            let island = settled[pieces.piece(point)];
+            if island > 0 && !std::mem::replace(&mut known[at as usize], true) {
+                bone.is_mixed |= bone.points.first().is_some_and(|(_, own)| *own != island);
+                bone.points.push((posed[at as usize].0, island));
+            }
+        }
+    }
+    (out, held)
+}
+
+/// How the bones of a skin belong together.
+///
+/// A slice of a thigh can lie on a side where the ragdoll has no thigh. The
+/// hand often hangs nearer to it than the joint of the hip does, but the slice
+/// belongs to the hip.
+#[derive(Clone, Debug, Default)]
+pub struct Kin {
+    /// How many steps along the skeleton lie between each two bones, row by row.
+    /// Bones that have nothing in common, such as the joints of a head model,
+    /// are 255 steps apart.
+    steps: Vec<u8>,
+    /// The arm or the leg that each bone moves with. The head counts as trunk.
+    limbs: Vec<Group>,
+    /// Whether each bone lies beyond the elbow or the knee.
+    is_outer: Vec<bool>,
+    /// The node of the body that moves each bone.
+    nodes: Vec<Option<usize>>,
+    /// The skin of the body, after a cut through all of it.
+    skin: Option<Arc<SkinPieces>>,
+}
+
+impl Kin {
+    /// Nothing is known about the bones.
+    pub const NONE: Self = Self {
+        steps: Vec::new(),
+        limbs: Vec::new(),
+        is_outer: Vec::new(),
+        nodes: Vec::new(),
+        skin: None,
+    };
+
+    /// `parents[i]` is the parent of node `i` of the body that `template` is the
+    /// ragdoll of.
+    pub fn of(slots: &[SlotNode], parents: &[Option<usize>], template: &crate::Template) -> Self {
+        let way_up = |slot: &SlotNode| -> Vec<usize> {
+            let mut way = Vec::new();
+            let mut at = match *slot {
+                SlotNode::Body(node) => Some(node),
+                SlotNode::Child => None,
+            };
+            while let Some(node) = at.filter(|_| way.len() < usize::from(u8::MAX) / 2) {
+                way.push(node);
+                at = parents.get(node).copied().flatten();
+            }
+            way
+        };
+        let ways: Vec<Vec<usize>> = slots.iter().map(way_up).collect();
+        let mut steps = Vec::with_capacity(slots.len() * slots.len());
+        for from in &ways {
+            for to in &ways {
+                let shared = (from.iter().rev().zip(to.iter().rev()))
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                steps.push(match shared {
+                    0 => u8::MAX,
+                    _ => (from.len() + to.len() - 2 * shared) as u8,
+                });
+            }
+        }
+        // The parts of the ragdoll on the way from each bone to the root.
+        let parts: Vec<Vec<Group>> = (ways.iter())
+            .map(|way| {
+                let part = |node: &usize| template.parts.iter().find(|part| part.node == *node);
+                way.iter().filter_map(part).map(|part| part.group).collect()
+            })
+            .collect();
+        let limb = |groups: &Vec<Group>| match groups.first() {
+            None | Some(Group::Head) => Group::Core,
+            Some(&group) => group,
+        };
+        let is_outer =
+            |groups: &Vec<Group>| limb(groups) != Group::Core && groups.get(1) == groups.first();
+        Self {
+            limbs: parts.iter().map(limb).collect(),
+            is_outer: parts.iter().map(is_outer).collect(),
+            nodes: (slots.iter())
+                .map(|slot| match *slot {
+                    SlotNode::Body(node) => Some(node),
+                    SlotNode::Child => None,
+                })
+                .collect(),
+            skin: None,
+            steps,
+        }
+    }
+
+    /// The same bones on a body whose skin a cut left in the pieces `skin`.
+    pub fn with_skin(self, skin: Option<&Arc<SkinPieces>>) -> Self {
+        Self {
+            skin: skin.cloned(),
+            ..self
+        }
+    }
+
+    /// How many steps along the skeleton lie between the bones `from` and `to`.
+    fn steps(&self, from: Option<u16>, to: usize) -> u8 {
+        let row = |from: u16| usize::from(from) * self.nodes.len();
+        (from
+            .and_then(|from| self.steps.get(row(from) + to))
+            .copied())
+        .unwrap_or(0)
+    }
+
+    /// The slot that `valid` accepts and that is the fewest bones away from the
+    /// bone `own`. Of equal ones it is the one nearest to `at`. `places` has the
+    /// place of each slot.
+    fn nearest(
+        &self,
+        own: Option<u16>,
+        at: Vec3,
+        places: &[Vec3],
+        valid: &dyn Fn(u16) -> bool,
+    ) -> Option<u16> {
+        (places.iter().enumerate())
+            .filter(|(slot, _)| valid(*slot as u16))
+            .map(|(slot, place)| {
+                let steps = self.steps(own, slot);
+                (steps, place.distance_squared(at), slot as u16)
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+            .map(|(_, _, slot)| slot)
+    }
+
+    /// The island of the skin on `side` that is nearest to `at`, on the bone
+    /// `own` or on the nearest bones that have skin there. None when the pieces
+    /// of the skin are not known or do not matter.
+    pub fn skin_island(&self, side: Side, own: Option<u16>, at: Vec3) -> Option<u8> {
+        let bones = &self.skin.as_ref()?.0[usize::from(side == Side::Pos)];
+        let skin = |slot: usize| {
+            let bone = bones.get((*self.nodes.get(slot)?)?)?;
+            (!bone.points.is_empty()).then_some(bone)
+        };
+        let own = own.filter(|own| {
+            self.nodes
+                .get(usize::from(*own))
+                .is_some_and(Option::is_some)
+        })?;
+        if let Some(bone) = skin(usize::from(own)) {
+            return bone.island(at);
+        }
+        let near: Vec<(u8, &BoneSkin)> = (0..self.nodes.len())
+            .filter_map(|slot| Some((self.steps(Some(own), slot), skin(slot)?)))
+            .collect();
+        let fewest = near.iter().map(|(steps, _)| *steps).min()?;
+        (near.iter().filter(|(steps, _)| *steps == fewest))
+            .filter_map(|(_, bone)| bone.nearest(at))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, island)| island)
+    }
+
+    /// The arm or the leg that the bone `slot` moves with, or the trunk.
+    pub fn limb(&self, slot: u16) -> Group {
+        (self.limbs.get(usize::from(slot)).copied()).unwrap_or(Group::Core)
+    }
+
+    /// Whether a surface can reach from the bone `a` to the bone `b` without a
+    /// long stretch: both are on one arm or leg, or none of them lies beyond the
+    /// elbow or the knee.
+    pub fn is_beside(&self, a: u16, b: u16) -> bool {
+        self.limb(a) == self.limb(b) || self.outer_limb(a) == self.outer_limb(b)
+    }
+
+    /// The arm or the leg of a bone beyond the elbow or the knee. The skin of the
+    /// upper arm and the thigh runs on into the trunk, so they count as trunk.
+    fn outer_limb(&self, slot: u16) -> Group {
+        match self.is_outer.get(usize::from(slot)) {
+            Some(true) => self.limb(slot),
+            _ => Group::Core,
+        }
+    }
+}
+
+/// The bone with the most weight.
+pub fn main_bone(joints: [u16; 4], weights: [f32; 4]) -> Option<u16> {
+    (joints.into_iter().zip(weights))
+        .filter(|(_, weight)| *weight > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(joint, _)| joint)
 }
 
 /// What a cut does to a rigid mesh hung on one body node.
@@ -475,11 +842,18 @@ pub fn settle_whole_side(data: &mut MeshData, side: Side, args: &SliceArgs<'_>) 
             let piece = pieces.piece(points[vi]);
             pieces.middle[piece].0 += posed_pos[vi];
             pieces.middle[piece].1 += 1;
+            let bone = main_bone(data.joints[vi], data.weights[vi]);
+            if let Some(island) = args.kin.skin_island(side, bone, posed_pos[vi]) {
+                pieces.weigh(piece, island, 1.0);
+                continue;
+            }
             for k in 0..4 {
                 let (w, slot) = (data.weights[vi][k], data.joints[vi][k]);
                 if w > 0.0 && rules.on(slot, side) {
                     let isl = islands.get(usize::from(slot)).copied().unwrap_or(0);
                     pieces.weigh(piece, isl, w);
+                } else if w > 0.0 {
+                    pieces.miss(piece, slot, w);
                 }
             }
         }
@@ -498,7 +872,7 @@ pub fn settle_whole_side(data: &mut MeshData, side: Side, args: &SliceArgs<'_>) 
             data.weights[vi],
             wp,
             &|slot| rules.valid(slot, side, target_isl),
-            args.slot_positions,
+            args,
             fallbacks.of(target_isl),
         );
         if !changed {
@@ -587,22 +961,25 @@ impl SlotRules<'_, '_> {
         None
     }
 
-    /// The island of the posed slot on `side` nearest to `at`, or `default`.
-    fn nearest_island(&self, side: Side, at: Vec3, default: u8) -> u8 {
-        let islands = self.islands(side);
-        let mut best = default;
-        let mut best_d2 = f32::MAX;
-        for (slot, &pos) in self.args.slot_positions.iter().enumerate() {
-            let isl = islands.get(slot).copied().unwrap_or(0);
-            if isl > 0 && self.on(slot as u16, side) {
-                let d2 = pos.distance_squared(at);
-                if d2 < best_d2 {
-                    best_d2 = d2;
-                    best = isl;
-                }
-            }
+    /// The island of the posed slots of `side`, when they have the same one. 0
+    /// when there is no such slot or no table.
+    fn only_island(&self, side: Side) -> u8 {
+        (self.islands(side).iter().enumerate())
+            .find(|&(slot, &isl)| isl > 0 && self.on(slot as u16, side))
+            .map_or(0, |(_, &isl)| isl)
+    }
+
+    /// The island of the skin at the place `at` on the bone `own`. When the skin
+    /// is not known, it is the island of the posed slot on `side` that
+    /// `nearest_valid_slot` finds, or `default` when there is none.
+    fn nearest_island(&self, side: Side, own: Option<u16>, at: Vec3, default: u8) -> u8 {
+        if let Some(island) = self.args.kin.skin_island(side, own, at) {
+            return island;
         }
-        best
+        let islands = self.islands(side);
+        let island = |slot: u16| islands.get(usize::from(slot)).copied().unwrap_or(0);
+        let valid = |slot: u16| island(slot) > 0 && self.on(slot, side);
+        nearest_valid_slot(own, at, &valid, self.args, None).map_or(default, island)
     }
 }
 
@@ -664,6 +1041,8 @@ struct Pieces {
     scores: Vec<f32>,
     /// For each piece, the sum of its points and their count.
     middle: Vec<(Vec3, usize)>,
+    /// How much each bone that is not on the side weighs in each piece.
+    missing: HashMap<(usize, u16), f32>,
     /// How many islands the side has, and one more for the number 0.
     islands: usize,
 }
@@ -676,6 +1055,7 @@ impl Pieces {
             number: Vec::new(),
             scores: Vec::new(),
             middle: Vec::new(),
+            missing: HashMap::default(),
             islands: 1 + usize::from(islands.iter().copied().max().unwrap_or(0)),
         }
     }
@@ -723,17 +1103,34 @@ impl Pieces {
         self.scores[piece * self.islands + usize::from(island)] += weight;
     }
 
+    /// Counts a weight on a bone that is not on the side.
+    fn miss(&mut self, piece: usize, slot: u16, weight: f32) {
+        *self.missing.entry((piece, slot)).or_insert(0.0) += weight;
+    }
+
+    /// The bone with the most weight in a piece that has none on the side.
+    fn missed(&self, piece: usize) -> Option<u16> {
+        (self.missing.iter())
+            .filter(|((own, _), _)| *own == piece)
+            .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.1.cmp(&a.0.1)))
+            .map(|((_, slot), _)| *slot)
+    }
+
     /// The island of each piece: the one with most of its weights, or the
     /// nearest one when no weight counts.
     fn settle(&self, rules: SlotRules<'_, '_>, side: Side, first_isl: u8) -> Vec<u8> {
         (self.scores.chunks(self.islands))
             .zip(&self.middle)
-            .map(|(scores, &(sum, count))| {
+            .enumerate()
+            .map(|(piece, (scores, &(sum, count)))| {
                 (scores.iter().enumerate())
                     .filter(|(_, score)| **score > 0.0)
                     .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0)))
                     .map_or_else(
-                        || rules.nearest_island(side, sum / count.max(1) as f32, first_isl),
+                        || {
+                            let middle = sum / count.max(1) as f32;
+                            rules.nearest_island(side, self.missed(piece), middle, first_isl)
+                        },
                         |(island, _)| island as u8,
                     )
             })
@@ -1023,20 +1420,37 @@ pub struct Rim {
 }
 
 impl Rim {
-    /// Gives the points the bone slots of another model. `slot_of` has the slot
-    /// that a bone has there. A weight on a bone without one is left out.
-    pub fn rebind(&mut self, slot_of: &dyn Fn(u16) -> Option<u16>) {
+    /// Gives the points the bone slots of another model. `slots_of` has the slots
+    /// that follow a bone there, with the share of each one. A weight on a bone
+    /// without a slot is left out.
+    pub fn rebind(&mut self, slots_of: &dyn Fn(u16) -> Vec<(u16, f32)>) {
+        let mut known: HashMap<u16, Vec<(u16, f32)>> = HashMap::default();
         for vert in &mut self.verts {
-            for (joint, weight) in vert.joints.iter_mut().zip(&mut vert.weights) {
-                match slot_of(*joint).filter(|_| *weight > 0.0) {
-                    Some(slot) => *joint = slot,
-                    None => (*joint, *weight) = (0, 0.0),
+            let mut all: Vec<(u16, f32)> = Vec::new();
+            for (joint, weight) in vert.joints.into_iter().zip(vert.weights) {
+                if weight <= 0.0 {
+                    continue;
+                }
+                for &(slot, share) in &*known.entry(joint).or_insert_with(|| slots_of(joint)) {
+                    match all.iter_mut().find(|(own, _)| *own == slot) {
+                        Some((_, own)) => *own += weight * share,
+                        None => all.push((slot, weight * share)),
+                    }
                 }
             }
-            let all: f32 = vert.weights.iter().sum();
-            if all > 0.0 {
-                vert.weights = vert.weights.map(|weight| weight / all);
-            }
+            (vert.joints, vert.weights) = top4_normalized(&mut all, None);
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        let first = self.verts.len();
+        self.segs.extend(other.segs.iter().map(|seg| CutSeg {
+            a: first + seg.a,
+            b: first + seg.b,
+        }));
+        self.verts.extend(other.verts);
+        for (own, other) in self.islands.iter_mut().zip(other.islands) {
+            own.extend(other);
         }
     }
 
@@ -1175,27 +1589,18 @@ fn slot_allowed(slot: u16, side: Side, slot_side: &dyn Fn(u16) -> Option<Side>) 
     }
 }
 
-/// The slot nearest to `world_pos` that `valid` accepts, or `fallback` when
-/// no slot position is known or no slot is accepted.
+/// The slot that `valid` accepts and that is the fewest bones away from the bone
+/// `own` (`SliceArgs::kin`). Of equal ones it is the one nearest to
+/// `world_pos`. It is `fallback` when no slot position is known or no slot is
+/// accepted.
 fn nearest_valid_slot(
+    own: Option<u16>,
     world_pos: Vec3,
     valid: &dyn Fn(u16) -> bool,
-    slot_positions: &[Vec3],
+    args: &SliceArgs<'_>,
     fallback: Option<u16>,
 ) -> Option<u16> {
-    let mut best = None;
-    let mut best_d2 = f32::MAX;
-    for (j, &pos) in slot_positions.iter().enumerate() {
-        let slot = j as u16;
-        if valid(slot) {
-            let d2 = pos.distance_squared(world_pos);
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best = Some(slot);
-            }
-        }
-    }
-    best.or(fallback)
+    (args.kin.nearest(own, world_pos, args.slot_positions, valid)).or(fallback)
 }
 
 /// Drops every weight on a slot that `valid` rejects and renormalizes the
@@ -1206,7 +1611,7 @@ fn filter_skin_for_side(
     weights: [f32; 4],
     world_pos: Vec3,
     valid: &dyn Fn(u16) -> bool,
-    slot_positions: &[Vec3],
+    args: &SliceArgs<'_>,
     fallback: Option<u16>,
 ) -> ([u16; 4], [f32; 4], bool) {
     let mut out_w = weights;
@@ -1239,7 +1644,8 @@ fn filter_skin_for_side(
         }
         return (comp_j, comp_w, true);
     }
-    match nearest_valid_slot(world_pos, valid, slot_positions, fallback) {
+    let own = main_bone(joints, weights);
+    match nearest_valid_slot(own, world_pos, valid, args, fallback) {
         Some(pick) => ([pick, 0, 0, 0], [1.0, 0.0, 0.0, 0.0], true),
         None => (joints, weights, false),
     }
@@ -1356,24 +1762,33 @@ pub fn slice_open_garment(mesh: &MeshData, args: &SliceArgs<'_>) -> (SliceOutput
 /// `rims` has the edges of all meshes of the outfit. `args` belongs to the
 /// model that moves the ends, and `Rim::rebind` gave the edges its bone slots.
 /// The ends have no holes, as those of `slice_garment`.
-pub fn close_garments(rims: Vec<Rim>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
+///
+/// `skin` has the edge of the limb itself, when it is known. Where the clothes
+/// leave a wide opening, such as a collar, the skin inside of it closes the
+/// outline.
+pub fn close_garments(rims: Vec<Rim>, skin: Option<Rim>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
     let mut all = Rim::default();
     for rim in rims {
-        let first = all.verts.len();
-        all.segs.extend(rim.segs.iter().map(|seg| CutSeg {
-            a: first + seg.a,
-            b: first + seg.b,
-        }));
-        all.verts.extend(rim.verts);
-        for (all, own) in all.islands.iter_mut().zip(rim.islands) {
-            all.extend(own);
-        }
+        all.add(rim);
+    }
+    let clothes = all.segs.len();
+    if let Some(skin) = skin {
+        all.add(skin);
     }
     let [mut neg_cap, mut pos_cap] = [CapMesh::default(), CapMesh::default()];
-    if all.segs.is_empty() || args.plane.normal.length_squared() < 0.5 {
+    if clothes == 0 || args.plane.normal.length_squared() < 0.5 {
         return [neg_cap, pos_cap];
     }
     let rules = SlotRules { args };
+    for (side, islands) in [Side::Neg, Side::Pos].into_iter().zip(&mut all.islands) {
+        let Some(first) = rules.multi_island(side) else {
+            continue;
+        };
+        for (vert, island) in all.verts.iter().zip(islands).filter(|(_, own)| **own == 0) {
+            let bone = main_bone(vert.joints, vert.weights);
+            *island = rules.nearest_island(side, bone, vert.world_pos, first);
+        }
+    }
     let inverse: Vec<Mat4> = args.skin_matrices.iter().map(inverse_of).collect();
     let (u_axis, v_axis) = args.plane.basis();
     let project = |at: Vec3| {
@@ -1394,7 +1809,7 @@ pub fn close_garments(rims: Vec<Rim>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
         &project,
         (&all.islands[0], &all.islands[1]),
         (&mut neg_cap, &mut pos_cap),
-        true,
+        Some(clothes),
     );
     [neg_cap, pos_cap]
 }
@@ -1409,8 +1824,9 @@ fn inverse_of(matrix: &Mat4) -> Mat4 {
 
 /// The closed ends and the bands around them that `slice_mesh` would make,
 /// without the two halves of the mesh.
-pub fn slice_ends(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
-    slice(mesh, args, false, Ends::Closed).0
+/// The edge of the cut is for `close_garments`.
+pub fn slice_ends(mesh: &MeshData, args: &SliceArgs<'_>) -> (SliceOutput, Rim) {
+    slice(mesh, args, false, Ends::Closed)
 }
 
 fn slice(
@@ -1753,21 +2169,96 @@ fn slice(
                 pieces.middle[piece].1 += 1;
                 let (joints, weights) = vref_skin(corner);
                 for k in 0..4 {
-                    if weights[k] > 0.0
-                        && rules.on(joints[k], side)
-                        && let Some(&isl) = side_islands.get(usize::from(joints[k]))
-                    {
-                        pieces.weigh(piece, isl, weights[k]);
+                    if weights[k] <= 0.0 {
+                        continue;
+                    }
+                    let island = side_islands.get(usize::from(joints[k]));
+                    match island.filter(|_| rules.on(joints[k], side)) {
+                        Some(&isl) => pieces.weigh(piece, isl, weights[k]),
+                        None => pieces.miss(piece, joints[k], weights[k]),
                     }
                 }
             }
         }
-        let settled = pieces.settle(rules, side, first_isl);
-        Some(
-            (corners.into_iter())
-                .map(|point| settled[pieces.piece(point)])
-                .collect(),
-        )
+        let mut settled = pieces.settle(rules, side, first_isl);
+        // The island of the skin at each corner, when it is known.
+        let mut on_skin: HashMap<(u32, bool), Option<u8>> = HashMap::default();
+        let mut skin_below = |corner: VRef| -> Option<u8> {
+            let key = match corner {
+                VRef::Orig(i) => (i, false),
+                VRef::Cut(ci) => (ci as u32, true),
+            };
+            *on_skin.entry(key).or_insert_with(|| {
+                let (joints, weights) = vref_skin(corner);
+                let bone = main_bone(joints, weights);
+                args.kin.skin_island(side, bone, vref_pos(corner))
+            })
+        };
+        let below: Vec<Option<u8>> = (tris.iter())
+            .map(|tri| {
+                let [a, b, c] = tri.map(&mut skin_below);
+                if b == c { b } else { a }
+            })
+            .collect();
+        let area = |tri: &[VRef; 3]| {
+            let [a, b, c] = tri.map(vref_pos);
+            (b - a).cross(c - a).length() / 2.0
+        };
+        if below.iter().any(Option::is_some) {
+            pieces.scores.fill(0.0);
+            for ((tri, &point), island) in tris.iter().zip(&corners).zip(&below) {
+                if let Some(island) = *island {
+                    let piece = pieces.piece(point);
+                    pieces.weigh(piece, island, area(tri));
+                }
+            }
+            settled = pieces.settle(rules, side, first_isl);
+        }
+        let mut out: Vec<u8> = (corners.iter())
+            .map(|&point| settled[pieces.piece(point)])
+            .collect();
+        if ends == Ends::Open {
+            // One sheet can be a tunic and its sleeve. It tears between them when
+            // much of it belongs to each.
+            let own: Vec<u8> = (tris.iter().zip(&out).zip(&below))
+                .map(|((tri, &settled), below)| {
+                    if let Some(island) = *below {
+                        return island;
+                    }
+                    let mut scores = [0.0f32; 256];
+                    let mut other: Option<(u16, f32)> = None;
+                    for &corner in tri {
+                        let (joints, weights) = vref_skin(corner);
+                        for (joint, weight) in joints.into_iter().zip(weights) {
+                            if weight > 0.0 && rules.on(joint, side) {
+                                scores[usize::from(side_islands[usize::from(joint)])] += weight;
+                            } else if other.is_none_or(|(_, most)| weight > most) {
+                                other = Some((joint, weight));
+                            }
+                        }
+                    }
+                    let most = (1..=u8::MAX)
+                        .filter(|&island| scores[usize::from(island)] > 0.0)
+                        .max_by(|&a, &b| scores[usize::from(a)].total_cmp(&scores[usize::from(b)]));
+                    // The cloth beside the cut can hang on bones of the other
+                    // side alone. It goes with the nearest bone of this side.
+                    most.unwrap_or_else(|| {
+                        let middle = tri.map(vref_pos).into_iter().sum::<Vec3>() / 3.0;
+                        rules.nearest_island(side, other.map(|(bone, _)| bone), middle, settled)
+                    })
+                })
+                .collect();
+            let mut areas: HashMap<(usize, u8), f32> = HashMap::default();
+            for ((tri, &point), &own) in tris.iter().zip(&corners).zip(&own) {
+                *areas.entry((pieces.piece(point), own)).or_insert(0.0) += area(tri);
+            }
+            for ((island, &point), &own) in out.iter_mut().zip(&corners).zip(&own) {
+                if areas[&(pieces.piece(point), own)] > TEAR_M2 {
+                    *island = own;
+                }
+            }
+        }
+        Some(out)
     };
 
     let neg_tri_islands = compute_tri_islands(&neg_tris, Side::Neg);
@@ -1824,7 +2315,7 @@ fn slice(
             &project,
             (&cut_vert_island_neg, &cut_vert_island_pos),
             (&mut neg_cap, &mut pos_cap),
-            ends == Ends::Covered,
+            (ends == Ends::Covered).then_some(cut_segs.len()),
         );
     }
 
@@ -1911,7 +2402,7 @@ fn slice(
                                     mesh.weights[i],
                                     posed_pos[i],
                                     &valid,
-                                    args.slot_positions,
+                                    args,
                                     eff_fallback,
                                 );
                                 if changed {
@@ -1985,7 +2476,7 @@ fn slice(
                                     cv.weights,
                                     cv.world_pos,
                                     &valid,
-                                    args.slot_positions,
+                                    args,
                                     eff_fallback,
                                 );
                                 let (rp, rn) = unskin_point_normal_cached(
@@ -2104,19 +2595,32 @@ fn slice(
         straddled: true,
         whole_side: None,
     };
-    let rim = match ends == Ends::Open && !args.open_sheet {
-        true => Rim {
+    // A mesh with the bones of one loose piece needs no islands of its own, but
+    // the other meshes of the outfit have to know which piece that is.
+    let own_island = |side: Side, found: Vec<u8>| match rules.multi_island(side) {
+        Some(_) => found,
+        None => vec![rules.only_island(side); found.len()],
+    };
+    let rim = match args.open_sheet {
+        false => Rim {
             verts: cut_verts,
             segs: cut_segs,
-            islands: [cut_vert_island_neg, cut_vert_island_pos],
+            islands: [
+                own_island(Side::Neg, cut_vert_island_neg),
+                own_island(Side::Pos, cut_vert_island_pos),
+            ],
         },
-        false => Rim::default(),
+        true => Rim::default(),
     };
     (out, rim)
 }
 
 /// Extracts welded 2D loops and builds locally-skinned inset rim rings +
 /// ear-clipped interior fills for both `-` and `+` caps.
+///
+/// `clothes` has how many of `cut_segs` belong to clothes, whose ends have no
+/// holes. The others belong to the skin inside them. It is None for a mesh that
+/// is closed by itself.
 #[allow(clippy::too_many_arguments)]
 fn build_caps(
     rules: SlotRules<'_, '_>,
@@ -2129,7 +2633,7 @@ fn build_caps(
     project: &dyn Fn(Vec3) -> Vec2,
     (cut_vert_island_neg, cut_vert_island_pos): (&[u8], &[u8]),
     (neg_cap, pos_cap): (&mut CapMesh, &mut CapMesh),
-    covers_holes: bool,
+    clothes: Option<usize>,
 ) {
     let args = rules.args;
     // 1. Spatial weld on 0.5 mm 2D grid.
@@ -2184,8 +2688,17 @@ fn build_caps(
     let edges: Vec<[usize; 2]> = (cut_segs.iter())
         .map(|seg| [vert_to_weld[seg.a], vert_to_weld[seg.b]])
         .collect();
-    let (closed_loops, crossings) = if covers_holes {
-        let outline = Outline::of(&edges, &welded_2d);
+    let covers_holes = clothes.is_some();
+    let (closed_loops, crossings) = if let Some(clothes) = clothes {
+        let (clothes, skin) = edges.split_at(clothes);
+        // The head has a mesh of its own, so the edge of the skin is open at the
+        // neck. The end of the limb closes it with a straight line.
+        let mut inside = skin.to_vec();
+        for line in joined_loops(skin, &welded_2d) {
+            let next = line.iter().cycle().skip(1);
+            inside.extend(line.iter().zip(next).map(|(&a, &b)| [a, b]));
+        }
+        let outline = Outline::of(clothes, &inside, &welded_2d);
         (outline.loops, outline.added)
     } else {
         // The sheets of a mesh may cross themselves and each other. Then the
@@ -2254,26 +2767,75 @@ fn build_caps(
         }
     }
 
-    // The island most cut rim vertices of a loop belong to on one side, or 0
-    // when the side has one island.
+    let mut with: Vec<With> = Vec::new();
+    if skinned {
+        let is_whole = args.allow_pos_slots.is_none();
+        with = (welded_sources.iter())
+            .map(|sources| {
+                let verts = || sources.iter().map(|&source| (source, &cut_verts[source]));
+                let island = |islands: &[u8]| {
+                    let mut all = verts().filter_map(|(source, _)| islands.get(source).copied());
+                    all.find(|&island| island > 0).unwrap_or(0)
+                };
+                let bone = verts().find_map(|(_, vert)| main_bone(vert.joints, vert.weights));
+                let limb = match bone.filter(|_| is_whole) {
+                    Some(bone) => args.kin.outer_limb(bone),
+                    None => Group::Core,
+                };
+                (
+                    [island(cut_vert_island_neg), island(cut_vert_island_pos)],
+                    limb,
+                )
+            })
+            .collect();
+        let (whole, holes) = (
+            std::mem::take(&mut outers),
+            std::mem::take(&mut outer_holes),
+        );
+        for ((outline, area), holes) in whole.into_iter().zip(holes) {
+            if !holes.is_empty() {
+                outers.push((outline, area));
+                outer_holes.push(holes);
+                continue;
+            }
+            for part in cut_apart(outline, &with, &welded_2d) {
+                let area = signed_area_2d(&part, &welded_2d);
+                outers.push((part, area));
+                outer_holes.push(Vec::new());
+            }
+        }
+    }
+
+    // The island that most of the length of an outline belongs to on one side,
+    // or 0 when the side has one island. The number of points does not count,
+    // because a sleeve has many more points than a trunk.
     let loop_island = |loops: &[&[usize]], cut_vert_islands: &[u8]| -> u8 {
         if !skinned {
             return 0;
         }
-        let mut counts: HashMap<u8, usize> = HashMap::default();
+        let mut lengths: HashMap<u8, f32> = HashMap::default();
         for &lp in loops {
-            for &wi in lp {
-                for &ci in &welded_sources[wi] {
-                    let isl = cut_vert_islands.get(ci).copied().unwrap_or(0);
-                    if isl > 0 {
-                        *counts.entry(isl).or_insert(0) += 1;
-                    }
+            for (at, &wi) in lp.iter().enumerate() {
+                let next = lp[(at + 1) % lp.len()];
+                let before = lp[(at + lp.len() - 1) % lp.len()];
+                let here = welded_2d[wi];
+                // A line that cuts two pieces apart is long and belongs to neither.
+                let length = here.distance(welded_2d[next]).min(RUN_M)
+                    + here.distance(welded_2d[before]).min(RUN_M);
+                let mut islands: Vec<u8> = (welded_sources[wi].iter())
+                    .filter_map(|&ci| cut_vert_islands.get(ci).copied())
+                    .filter(|&island| island > 0)
+                    .collect();
+                islands.sort_unstable();
+                islands.dedup();
+                for island in islands {
+                    *lengths.entry(island).or_insert(0.0) += length;
                 }
             }
         }
-        counts
+        lengths
             .into_iter()
-            .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
             .map_or(0, |(isl, _)| isl)
     };
 
@@ -2289,20 +2851,21 @@ fn build_caps(
                     for &ci in &welded_sources[wi] {
                         let cv = cut_verts[ci];
                         for k in 0..4 {
-                            let w = cv.weights[k];
-                            let s = cv.joints[k];
-                            if w > 0.0 && rules.valid(s, side, loop_isl) {
-                                *scores.entry(s).or_insert(0.0) += w;
+                            if cv.weights[k] > 0.0 {
+                                *scores.entry(cv.joints[k]).or_insert(0.0) += cv.weights[k];
                             }
                         }
                     }
                 }
             }
-            if let Some((s, _)) = scores
-                .into_iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
-            {
-                return Some(s);
+            let most = |may: &dyn Fn(u16) -> bool| {
+                (scores.iter().filter(|(slot, _)| may(**slot)))
+                    .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+                    .map(|(slot, _)| *slot)
+            };
+            let posed = most(&|slot| rules.valid(slot, side, loop_isl));
+            if posed.is_some() {
+                return posed;
             }
             let mut c = Vec3::ZERO;
             let mut count = 0usize;
@@ -2320,9 +2883,10 @@ fn build_caps(
                 args.plane.point
             };
             nearest_valid_slot(
+                most(&|_| true),
                 world_c,
                 &|s| rules.valid(s, side, loop_isl),
-                args.slot_positions,
+                args,
                 fallbacks.of(loop_isl),
             )
         };
@@ -2464,7 +3028,7 @@ fn build_caps(
                             raw_w,
                             to_world(p2),
                             &valid,
-                            args.slot_positions,
+                            args,
                             eff_fallback,
                         );
                         b_pts.push(p2);
@@ -2472,6 +3036,21 @@ fn build_caps(
                     }
                     for i in 0..n_lp {
                         b_edges.push((start + i, start + (i + 1) % n_lp));
+                    }
+                    // A line that `cut_apart` drew can end at a point that moves
+                    // with the other limb. It takes over from its neighbour.
+                    let limb = |at: usize| with[lp[at]].1;
+                    let count = |of: Group| (0..n_lp).filter(|&at| limb(at) == of).count();
+                    let own = (0..n_lp).map(limb).max_by_key(|&of| count(of));
+                    for at in (0..n_lp).filter(|&at| Some(limb(at)) != own) {
+                        let here = b_pts[start + at];
+                        let away = |other: &usize| b_pts[start + other].distance_squared(here);
+                        let near = (0..n_lp)
+                            .filter(|&other| Some(limb(other)) == own)
+                            .min_by(|a, b| away(a).total_cmp(&away(b)));
+                        if let Some(near) = near {
+                            b_skins[start + at] = b_skins[start + near];
+                        }
                     }
                 }
             }
@@ -2606,6 +3185,121 @@ fn build_caps(
         pos_cap.area = total_area;
         pos_cap.chord = best_chord;
     }
+}
+
+/// How much of a sheet of cloth has to belong to a second loose piece of the body
+/// before the sheet tears, in square metres.
+const TEAR_M2: f32 = 0.001;
+
+/// What a point of the edge of a cut moves with: its loose piece on each side of
+/// the cut, and its arm or leg.
+type With = ([u8; 2], Group);
+
+/// How much of an outline has to move with something else before the closed end
+/// is cut there, in metres. A buckle or a strap stays with what is around it.
+const RUN_M: f32 = 0.04;
+
+/// Cuts the area inside of `outline` with straight lines, so that each part of
+/// it moves with one thing.
+///
+/// A hand that hangs beside the thigh reaches into it, and both then have one
+/// outline. The lower half of an arm hangs on a half of the trunk by the shoulder
+/// alone. One closed end for both would stretch between them when they fall
+/// apart. The line goes from where the outline changes over to the one thing to
+/// where it changes back.
+fn cut_apart(outline: Vec<usize>, with: &[With], pts: &[Vec2]) -> Vec<Vec<usize>> {
+    let count = outline.len();
+    let of = |at: usize| with[outline[at % count]];
+    let Some(first) = (0..count).find(|&at| of(at) != of(at + count - 1)) else {
+        return vec![outline];
+    };
+    // The runs of points that move with the same thing: where each of them
+    // begins, and with what.
+    let mut runs: Vec<(usize, With)> = Vec::new();
+    for at in first..first + count {
+        if runs.last().is_none_or(|(_, last)| *last != of(at)) {
+            runs.push((at, of(at)));
+        }
+    }
+    let long = |from: usize, to: usize| -> f32 {
+        (from..to)
+            .map(|at| pts[outline[at % count]].distance(pts[outline[(at + 1) % count]]))
+            .sum()
+    };
+    // The shortest run goes to the longer one of its neighbours until all of them
+    // are long enough.
+    loop {
+        if runs.len() < 2 {
+            return vec![outline];
+        }
+        let end = |run: usize| match runs.get(run + 1) {
+            Some(next) => next.0,
+            None => runs[0].0 + count,
+        };
+        let size: Vec<f32> = (0..runs.len())
+            .map(|run| long(runs[run].0, end(run)))
+            .collect();
+        let Some(least) = (0..runs.len())
+            .filter(|&run| size[run] < RUN_M)
+            .min_by(|&a, &b| size[a].total_cmp(&size[b]))
+        else {
+            break;
+        };
+        let (before, after) = (
+            (least + runs.len() - 1) % runs.len(),
+            (least + 1) % runs.len(),
+        );
+        let to = if size[before] > size[after] {
+            before
+        } else {
+            after
+        };
+        runs[least].1 = runs[to].1;
+        // Runs of the same thing that now meet become one.
+        if runs.iter().all(|run| run.1 == runs[0].1) {
+            return vec![outline];
+        }
+        while runs[0].1 == runs[runs.len() - 1].1 {
+            runs.remove(0);
+        }
+        runs.dedup_by(|next, run| next.1 == run.1);
+    }
+    let ends: Vec<[usize; 2]> = (0..runs.len())
+        .map(|run| match runs.get(run + 1) {
+            Some(next) => [runs[run].0, next.0],
+            None => [runs[run].0, runs[0].0 + count],
+        })
+        .collect();
+    let shape: Vec<Vec2> = outline.iter().map(|&point| pts[point]).collect();
+    let is_inside = |[from, to]: [usize; 2]| {
+        let (from, to) = (from % count, to % count);
+        let (a, b) = (shape[from], shape[to]);
+        point_in_pts_2d((a + b) / 2.0, &shape)
+            && (0..count).all(|at| {
+                let next = (at + 1) % count;
+                [at, next].iter().any(|end| [from, to].contains(end))
+                    || !segments_intersect_proper(a, b, shape[at], shape[next])
+            })
+    };
+    let far = |[from, to]: [usize; 2]| shape[from % count].distance(shape[to % count]);
+    // Two outlines cross in a notch, and only a line from notch to notch lies
+    // inside. The notch can be a point or two beside the end of the run.
+    let near = |at: usize| at + count - 2..=at + count + 1;
+    let lines = (ends.into_iter())
+        .flat_map(|[from, to]| near(from).flat_map(move |from| near(to).map(move |to| [from, to])));
+    let Some([from, to]) = lines
+        .filter(|&[from, to]| to >= from + 2 && to + 2 <= from + count)
+        .filter(|&line| is_inside(line))
+        .min_by(|&a, &b| far(a).total_cmp(&far(b)))
+    else {
+        return vec![outline];
+    };
+    let part = |from: usize, to: usize| -> Vec<usize> {
+        (from..=to).map(|at| outline[at % count]).collect()
+    };
+    let mut parts = vec![part(from, to)];
+    parts.extend(cut_apart(part(to, from + count), with, pts));
+    parts
 }
 
 /// The closed lines that the directed `edges` between `welded_2d` form, with
@@ -3947,12 +4641,7 @@ fn build_collar(
                     )
                 } else if skinned {
                     let (fj, fw, _) = filter_skin_for_side(
-                        pv.joints,
-                        pv.weights,
-                        pv.pos,
-                        &valid,
-                        args.slot_positions,
-                        collar_fb,
+                        pv.joints, pv.weights, pv.pos, &valid, args, collar_fb,
                     );
                     let (rp, rn) = unskin_point_normal_cached(
                         args.skin_matrices,

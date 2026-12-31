@@ -684,6 +684,7 @@ fn planar_slice_probe() -> Probe {
                 _ => Some(crate::slice::Side::Pos),
             },
             slot_positions: &[],
+            kin: &crate::slice::Kin::NONE,
             slot_neg_island: &[],
             slot_pos_island: &[],
             fallback_slot: (0, 1),
@@ -752,7 +753,8 @@ fn planar_slice_probe() -> Probe {
 /// this probe. `kjk sim probes "dressed bodies"` runs it.
 pub fn limb_cut() -> Probe {
     use crate::slice::{
-        LimbBone, MeshData, Side, SliceArgs, SlicePlane, limb_edges, plane_through_limb, slice_mesh,
+        Kin, LimbBone, MeshData, Side, SliceArgs, SlicePlane, limb_edges, plane_through_limb,
+        slice_mesh,
     };
 
     const AROUND: usize = 24;
@@ -803,6 +805,7 @@ pub fn limb_cut() -> Probe {
                     _ => None,
                 },
                 slot_positions: &[Vec3::new(-0.1, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.0)],
+                kin: &Kin::NONE,
                 slot_neg_island: &[1, 1],
                 slot_pos_island: &[0, 1],
                 fallback_slot: (0, 1),
@@ -901,7 +904,7 @@ pub fn limb_cut() -> Probe {
 /// body, but the armor has to get one closed end over the whole limb. `all`
 /// does not hold this probe. `kjk sim probes "dressed bodies"` runs it.
 pub fn armor_cut() -> Probe {
-    use crate::slice::{MeshData, SliceArgs, SlicePlane, slice_mesh};
+    use crate::slice::{Kin, MeshData, SliceArgs, SlicePlane, slice_mesh};
 
     const RADIUS: f32 = 0.06;
     const LENGTH: f32 = 0.3;
@@ -955,6 +958,7 @@ pub fn armor_cut() -> Probe {
                 skin_matrices: &still,
                 slot_side: &|_| None,
                 slot_positions: &[Vec3::ZERO],
+                kin: &Kin::NONE,
                 slot_neg_island: &[1],
                 slot_pos_island: &[1],
                 fallback_slot: (0, 0),
@@ -987,7 +991,7 @@ pub fn armor_cut() -> Probe {
 /// side. The end has to cover the whole leg. `all` does not hold this probe.
 /// `kjk sim probes "dressed bodies"` runs it.
 pub fn hem_cut() -> Probe {
-    use crate::slice::{MeshData, SliceArgs, SlicePlane, slice_garment};
+    use crate::slice::{Kin, MeshData, SliceArgs, SlicePlane, slice_garment};
 
     const AROUND: usize = 24;
     const ALONG: usize = 30;
@@ -1032,6 +1036,7 @@ pub fn hem_cut() -> Probe {
                 skin_matrices: &still,
                 slot_side: &|_| None,
                 slot_positions: &[Vec3::ZERO],
+                kin: &Kin::NONE,
                 slot_neg_island: &[1],
                 slot_pos_island: &[1],
                 fallback_slot: (0, 0),
@@ -1060,7 +1065,7 @@ pub fn hem_cut() -> Probe {
 /// closed together have to cover the whole arm. `all` does not hold this probe.
 /// `kjk sim probes "dressed bodies"` runs it.
 pub fn shared_sleeve_cut() -> Probe {
-    use crate::slice::{MeshData, SliceArgs, SlicePlane, close_garments, slice_open_garment};
+    use crate::slice::{Kin, MeshData, SliceArgs, SlicePlane, close_garments, slice_open_garment};
 
     const AROUND: u32 = 24;
     const RADIUS: f32 = 0.05;
@@ -1085,11 +1090,13 @@ pub fn shared_sleeve_cut() -> Probe {
         mesh
     };
     let still = [glam::Mat4::IDENTITY; 3];
+    let kin = Kin::NONE;
     let args = |count: usize| SliceArgs {
         plane: SlicePlane::new(Vec3::ZERO, Vec3::X),
         skin_matrices: &still[..count],
         slot_side: &|_| None,
         slot_positions: &[Vec3::ZERO; 3][..count],
+        kin: &kin,
         slot_neg_island: &[1; 3][..count],
         slot_pos_island: &[1; 3][..count],
         fallback_slot: (0, 0),
@@ -1103,10 +1110,10 @@ pub fn shared_sleeve_cut() -> Probe {
     for (first, slot) in [(0, 2), (AROUND / 2, 1)] {
         let (_, mut rim) = slice_open_garment(&half(first, slot), &args(3));
         // The arm has one bone.
-        rim.rebind(&|own| (own == slot).then_some(0));
+        rim.rebind(&|own| (own == slot).then_some((0, 1.0)).into_iter().collect());
         rims.push(rim);
     }
-    let ends = close_garments(rims, &args(1));
+    let ends = close_garments(rims, None, &args(1));
     let arm = std::f32::consts::PI * RADIUS * RADIUS;
     let shares = [0, 1].map(|side| ends[side].area / arm);
     let bones = (ends.iter().flat_map(|end| &end.joints)).all(|joints| *joints == [0; 4]);
@@ -1157,7 +1164,7 @@ pub fn plate_over_sleeve() -> Probe {
     line(&arc(-55, 10, PLATE[0]));
     // A sheet far away from the others encloses nothing.
     line(&[(120.0, 0.12), (130.0, 0.12), (140.0, 0.12)]);
-    let found = Outline::of(&edges, &points);
+    let found = Outline::of(&edges, &[], &points);
     let place = |number: usize| match points.get(number) {
         Some(at) => *at,
         None => found.added[number - points.len()].0,

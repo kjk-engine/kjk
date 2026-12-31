@@ -24,6 +24,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use vfs::resolver::{Location, Resolver, TextureQuality};
 
+mod apart;
 mod characters;
 mod cuts;
 mod garments;

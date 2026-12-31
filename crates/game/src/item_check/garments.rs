@@ -33,6 +33,28 @@ const LIMBS: [(&str, &str); 4] = [
     ("lower leg", "shin right"),
 ];
 
+/// Cuts of a lightsaber through the whole body: from the shoulder to the hip,
+/// from the head down between the legs, across the waist, and from each shoulder
+/// down through the leg below it.
+const WHOLE: [(&str, Stroke); 6] = [
+    ("body from shoulder to hip", through("belly", 0.9, 0.0)),
+    ("body from hip to shoulder", through("belly", 0.9, 3.0)),
+    ("body from head to leg", through("belly", 1.45, 0.3)),
+    ("waist", through("belly", 0.15, 0.6)),
+    ("left side of the body", through("thigh left", 1.5, 1.57)),
+    ("right side of the body", through("thigh right", 1.5, 1.57)),
+];
+
+const fn through(part: &'static str, lean: f32, around: f32) -> Stroke {
+    Stroke {
+        part,
+        place: 0.5,
+        lean,
+        around,
+        whole: true,
+    }
+}
+
 /// Where the game cuts a limb when the blade does not tell it
 /// (`ragdolls::build_blade_slice_plane`), and a usual lean of the plane.
 const PLACE: f32 = 0.42;
@@ -42,6 +64,18 @@ const LEAN: f32 = 0.15;
 /// an edge without a closed end, in metres.
 const HOLE: f32 = 0.5e-4;
 const BARE: f32 = 0.01;
+
+/// How much of a closed end may reach from one arm, leg or loose piece to
+/// another one, in square metres.
+const STRETCHED: f32 = 1.0e-4;
+
+/// How much of the clothes may not move with their own loose piece of the body
+/// after a cut, in square metres.
+const ADRIFT: f32 = 5.0e-4;
+
+/// How much of the edge of a garment may leave its closed end when the body falls
+/// apart, in metres. The line between two pieces is not exact.
+const PARTED: f32 = 0.05;
 
 /// The usual person of the side `side`, without sliders.
 fn person(shop: &Shop, side: usize, look: &CreatureLook) -> Person {
@@ -276,13 +310,17 @@ fn shape(shop: &Shop, weapons: &[Weapon], body: &Remade) -> Result<Shape, String
     let (_, worlds) = clips[0].pose(ir, 0.0);
     let subject = Subject::new(body, &worlds)?;
     let mut cuts = Map::new();
-    for (name, part) in LIMBS {
+    let limbs = LIMBS.map(|(name, part)| {
         let stroke = Stroke {
             part,
             place: PLACE,
             lean: LEAN,
             around: 0.6,
+            whole: false,
         };
+        (name, stroke)
+    });
+    for (name, stroke) in limbs.into_iter().chain(WHOLE) {
         let Some(cut) = subject.cut(stroke)? else {
             shape.wrong.push(format!("the {name} cannot be cut off"));
             continue;
@@ -291,6 +329,25 @@ fn shape(shop: &Shop, weapons: &[Weapon], body: &Remade) -> Result<Shape, String
             shape.wrong.push(format!(
                 "a hole of {:.1} square centimetres is in the cut {name}",
                 cut.hole * 1e4
+            ));
+        }
+        if cut.stretched > STRETCHED {
+            shape.wrong.push(format!(
+                "{:.0} square centimetres of the end of the cut {name} are pulled out between two parts",
+                cut.stretched * 1e4
+            ));
+        }
+        if cut.adrift > ADRIFT {
+            shape.wrong.push(format!(
+                "{:.0} square centimetres of the clothes do not stay with their piece of the body after the cut {name}",
+                cut.adrift * 1e4
+            ));
+        }
+        for end in cut.ends.iter().filter(|end| end.parted > PARTED) {
+            shape.wrong.push(format!(
+                "{:.0} mm of the edge of {} leave their closed end after the cut {name}",
+                end.parted * 1e3,
+                end.name
             ));
         }
         for end in cut.ends.iter().filter(|end| end.bare > BARE) {
@@ -311,7 +368,10 @@ fn shape(shop: &Shop, weapons: &[Weapon], body: &Remade) -> Result<Shape, String
             json!({
                 "closed square cm": round(f64::from(cut.area) * 1e4),
                 "hole square cm": round(f64::from(cut.hole) * 1e4),
+                "pulled out square cm": round(f64::from(cut.stretched) * 1e4),
+                "adrift square cm": round(f64::from(cut.adrift) * 1e4),
                 "edge without an end mm": mm(cut.ends.iter().map(|end| end.bare).sum()),
+                "edge apart from its end mm": mm(cut.ends.iter().map(|end| end.parted).sum()),
                 "edge off the plane mm": mm(off),
                 "edge off the plane percent": round(f64::from(bent / rim.max(1e-6)) * 100.0),
                 "plane moved mm": mm(cut.moved),

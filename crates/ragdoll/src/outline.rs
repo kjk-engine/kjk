@@ -7,6 +7,8 @@
 //! where they cross, small gaps are bridged, and a walk goes around the outside.
 //! Loose ends inside the outline do not matter.
 
+use std::collections::{HashMap, HashSet};
+
 use glam::{DVec2, Vec2};
 
 /// How near a point lies to a line that counts as going through it.
@@ -37,8 +39,9 @@ pub(crate) struct Outline {
 
 impl Outline {
     /// The outline of what `edges` enclose. Each edge joins two of `points`, and
-    /// its direction does not matter.
-    pub(crate) fn of(edges: &[[usize; 2]], points: &[Vec2]) -> Self {
+    /// its direction does not matter. When they leave an opening, the edges
+    /// `inside` of the skin help to close it.
+    pub(crate) fn of(edges: &[[usize; 2]], inside: &[[usize; 2]], points: &[Vec2]) -> Self {
         let mut net = Net {
             points: points.iter().map(|at| at.as_dvec2()).collect(),
             near: (0..points.len()).collect(),
@@ -50,13 +53,41 @@ impl Outline {
         }
         let mut loops = net.loops();
         if !net.open_ends(&loops).is_empty() {
-            net.bridge_gaps(&loops);
+            net.bridge_gaps(&loops, GAP_M);
             loops = net.loops();
         }
+        let given = points.len();
         if !net.open_ends(&loops).is_empty() {
             net.join_ends(&mut loops);
         }
-        let given = points.len();
+        if !inside.is_empty() {
+            let skin: Vec<usize> = inside.iter().map(|edge| edge[0]).collect();
+            net.close_slits(&mut loops, &skin);
+        }
+        if !inside.is_empty() && !net.open_ends(&loops).is_empty() {
+            for &[a, b] in inside {
+                net.add(a, b);
+            }
+            loops = net.loops();
+            net.bridge_gaps(&loops, GAP_M);
+            loops = net.loops();
+            net.join_ends(&mut loops);
+            // What still ends in the open is cloth or a plate that stands off
+            // from the skin.
+            net.bridge_gaps(&loops, SHELL_GAP_M);
+            loops = net.loops();
+        }
+        if !inside.is_empty() && !loops.is_empty() {
+            net.join_runs(&mut loops);
+        }
+        if !inside.is_empty() {
+            // Skin without clothes is not theirs to close.
+            let mut is_cloth = vec![false; given];
+            for &end in edges.iter().flatten() {
+                is_cloth[end] = true;
+            }
+            loops.retain(|line| line.iter().any(|&point| is_cloth[net.near[point]]));
+        }
         let added = (net.points[given..].iter().zip(&net.near[given..]))
             .map(|(at, near)| (at.as_vec2(), *near))
             .collect();
@@ -266,9 +297,9 @@ impl Net {
     }
 
     /// Joins each open end to the nearest edge, the shortest gaps first.
-    fn bridge_gaps(&mut self, loops: &[Vec<usize>]) {
+    fn bridge_gaps(&mut self, loops: &[Vec<usize>], reach: f64) {
         let mut ends: Vec<(f64, usize)> = (self.open_ends(loops).into_iter())
-            .filter_map(|end| Some((self.nearest(end)?.0, end)))
+            .filter_map(|end| Some((self.nearest(end, reach)?.0, end)))
             .collect();
         ends.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, end) in ends {
@@ -276,7 +307,7 @@ impl Net {
             if self.ways[end].len() != 1 {
                 continue;
             }
-            let Some((_, [c, d], at)) = self.nearest(end) else {
+            let Some((_, [c, d], at)) = self.nearest(end, reach) else {
                 continue;
             };
             let near = |point: usize| self.points[point].distance(at);
@@ -290,9 +321,9 @@ impl Net {
     }
 
     /// The nearest place on another edge that the open end `end` can be joined
-    /// to, with how far away it is and its edge.
-    fn nearest(&self, end: usize) -> Option<(f64, [usize; 2], DVec2)> {
-        let ways = self.ways_from(end, GAP_M * WAY_AROUND);
+    /// to, up to `reach` away, with how far away it is and its edge.
+    fn nearest(&self, end: usize, reach: f64) -> Option<(f64, [usize; 2], DVec2)> {
+        let ways = self.ways_from(end, reach * WAY_AROUND);
         let from = self.points[end];
         let mut best: Option<(f64, [usize; 2], DVec2)> = None;
         for &[c, d] in &self.edges {
@@ -301,7 +332,7 @@ impl Net {
             let share = (from - c_at).dot(along) / along.length_squared().max(1.0e-18);
             let at = c_at + along * share.clamp(0.0, 1.0);
             let far = at.distance(from);
-            if c == d || far > best.map_or(GAP_M, |(best, ..)| best) {
+            if c == d || far > best.map_or(reach, |(best, ..)| best) {
                 continue;
             }
             let around = (ways[c] + c_at.distance(at)).min(ways[d] + d_at.distance(at));
@@ -374,6 +405,286 @@ impl Net {
                 (self.ways, self.edges) = (before.1, before.2);
             }
         }
+    }
+}
+
+/// How many slits of the clothes of one body are closed at the most, and how many
+/// places are tried for each one.
+const SLITS: usize = 6;
+const TRIES: usize = 8;
+
+impl Net {
+    /// Closes the clothes around the points `skin` of the body where only a slit
+    /// is open.
+    ///
+    /// The two halves of a coat lie on each other in front. Each of them is closed
+    /// by itself, so there is no open end, and the outline would run through the
+    /// slit and around the inner side of the coat. Two places of the outline that
+    /// lie across a slit are joined when skin without clothes lies behind it. The
+    /// opening between two legs has none, so it stays.
+    fn close_slits(&mut self, loops: &mut Vec<Vec<usize>>, skin: &[usize]) {
+        let bare = |net: &Self, loops: &[Vec<usize>]| -> Vec<DVec2> {
+            (skin.iter().map(|&point| net.points[point]))
+                .filter(|&at| !is_inside(loops, &net.points, at))
+                .collect()
+        };
+        let mut open = bare(self, loops);
+        // A few points beside a hem are no opening.
+        let few = skin.len() / 50;
+        if open.len() <= few {
+            return;
+        }
+        let before = (self.points.len(), self.ways.clone(), self.edges.clone());
+        let mut is_closed = false;
+        self.join_parts();
+        for _ in 0..SLITS {
+            let Some([a, b]) = self.slit(&open) else {
+                break;
+            };
+            is_closed = true;
+            self.add(a, b);
+            *loops = self.loops();
+            open = bare(self, loops);
+            if open.len() <= few {
+                break;
+            }
+        }
+        if !is_closed {
+            self.points.truncate(before.0);
+            self.near.truncate(before.0);
+            (self.ways, self.edges) = (before.1, before.2);
+        }
+    }
+
+    /// Pairs of `of` that lie less than `GAP_M` apart, the nearest ones first. The
+    /// numbers are places in `of`.
+    fn pairs(&self, of: &[usize]) -> Vec<(f64, [usize; 2])> {
+        let cell = |at: DVec2| ((at.x / GAP_M).floor() as i64, (at.y / GAP_M).floor() as i64);
+        let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (place, &point) in of.iter().enumerate() {
+            cells
+                .entry(cell(self.points[point]))
+                .or_default()
+                .push(place);
+        }
+        let mut pairs = Vec::new();
+        for (place, &point) in of.iter().enumerate() {
+            let (x, y) = cell(self.points[point]);
+            for near in (x - 1..=x + 1).flat_map(|x| (y - 1..=y + 1).map(move |y| (x, y))) {
+                for &other in cells.get(&near).map_or(&[][..], Vec::as_slice) {
+                    let far = self.points[point].distance(self.points[of[other]]);
+                    if other > place && far <= GAP_M {
+                        pairs.push((far, [place, other]));
+                    }
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        pairs
+    }
+
+    /// Joins parts of the net that nothing joins yet and that lie near to each
+    /// other. One line between two parts closes no area.
+    fn join_parts(&mut self) {
+        let used: Vec<usize> = (0..self.points.len())
+            .filter(|&point| !self.ways[point].is_empty())
+            .collect();
+        let mut part = vec![usize::MAX; self.points.len()];
+        for &start in &used {
+            if part[start] != usize::MAX {
+                continue;
+            }
+            part[start] = start;
+            let mut next = vec![start];
+            while let Some(at) = next.pop() {
+                for &way in &self.ways[at] {
+                    if part[way] == usize::MAX {
+                        part[way] = start;
+                        next.push(way);
+                    }
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        for (_, pair) in self.pairs(&used) {
+            let [a, b] = pair.map(|place| used[place]);
+            let (own, other) = (part[a], part[b]);
+            if own != other {
+                lines.push([a, b]);
+                for of in part.iter_mut().filter(|of| **of == other) {
+                    *of = own;
+                }
+            }
+        }
+        for [a, b] in lines {
+            self.add(a, b);
+        }
+    }
+
+    /// The two points across the slit that most area lies behind, when some of
+    /// `open` lies there too.
+    fn slit(&self, open: &[DVec2]) -> Option<[usize; 2]> {
+        let mut starts: Vec<usize> = (0..self.points.len())
+            .filter(|&point| !self.ways[point].is_empty())
+            .collect();
+        starts.sort_by(|&a, &b| {
+            let (a, b) = (self.points[a], self.points[b]);
+            a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+        });
+        let mut seen = vec![false; self.points.len()];
+        let mut found: Vec<(f64, Vec<usize>)> = Vec::new();
+        for start in starts {
+            if seen[start] {
+                continue;
+            }
+            let walk = self.around(start);
+            let mut next = vec![start];
+            seen[start] = true;
+            while let Some(at) = next.pop() {
+                for &way in &self.ways[at] {
+                    if !seen[way] {
+                        seen[way] = true;
+                        next.push(way);
+                    }
+                }
+            }
+            // The area left of the walk from its start to each of its points.
+            let first = self.points[start];
+            let mut swept = vec![0.0; walk.len()];
+            for at in 1..walk.len() {
+                let [a, b] = [walk[at - 1], walk[at]].map(|point| self.points[point] - first);
+                swept[at] = swept[at - 1] + a.perp_dot(b) / 2.0;
+            }
+            for (_, [from, to]) in self.pairs(&walk) {
+                let [a, b] = [from, to].map(|place| self.points[walk[place]] - first);
+                // The outside lies on the right, so an opening counts as less
+                // than nothing.
+                let behind = -(swept[to] - swept[from] + b.perp_dot(a) / 2.0);
+                if behind >= SHEET_AREA {
+                    found.push((behind, walk[from..=to].to_vec()));
+                }
+            }
+            found.sort_by(|a, b| b.0.total_cmp(&a.0));
+            found.truncate(TRIES);
+        }
+        (found.into_iter())
+            .find(|(_, line)| {
+                let line = std::slice::from_ref(line);
+                open.iter().any(|&at| is_inside(line, &self.points, at))
+            })
+            .map(|(_, line)| [line[0], line[line.len() - 1]])
+    }
+}
+
+/// A run of edges outside of every outline, as far as it lies beside the body.
+type Run = Vec<(f64, usize)>;
+
+impl Net {
+    /// Closes the strips between the body and the clothes that stand off from it.
+    ///
+    /// The cloth of a belly can run from one plate to the next one. The plates are
+    /// closed, so the cloth has no open end, but nothing joins it to the skin
+    /// behind it. The first and the last point of such a run that are near enough
+    /// to the largest outline are joined to it.
+    fn join_runs(&mut self, loops: &mut Vec<Vec<usize>>) {
+        for run in self.runs(loops) {
+            let size = |net: &Self, loops: &[Vec<usize>]| -> f64 {
+                loops.iter().map(|line| area(line, &net.points)).sum()
+            };
+            let Some(body) = (loops.iter())
+                .max_by(|a, b| area(a, &self.points).total_cmp(&area(b, &self.points)))
+                .cloned()
+            else {
+                return;
+            };
+            let beside = |&(way, point): &(f64, usize)| {
+                let (far, side, at) = self.beside(&body, point)?;
+                (far <= SHELL_GAP_M).then_some((way, point, far, side, at))
+            };
+            let near: Vec<_> = run.iter().filter_map(beside).collect();
+            let ends = [
+                near.iter().min_by(|a, b| a.0.total_cmp(&b.0)),
+                near.iter().max_by(|a, b| a.0.total_cmp(&b.0)),
+            ];
+            let before = (self.points.len(), self.ways.clone(), self.edges.clone());
+            for &(_, point, far, [c, d], at) in ends.into_iter().flatten() {
+                if far < SAME_M {
+                    continue;
+                }
+                let from = |point: usize| self.points[point].distance(at);
+                let corner = if from(c) < from(d) { c } else { d };
+                let to = match from(corner) < SAME_M {
+                    true => corner,
+                    false => self.point(at, corner),
+                };
+                self.add(point, to);
+            }
+            let closed = self.loops();
+            if size(self, &closed) - size(self, loops) >= SHEET_AREA {
+                *loops = closed;
+            } else {
+                self.points.truncate(before.0);
+                self.near.truncate(before.0);
+                (self.ways, self.edges) = (before.1, before.2);
+            }
+        }
+    }
+
+    /// The runs of edges that no outline has or encloses. Each point comes with
+    /// how far along the run it lies from one of its ends.
+    fn runs(&self, loops: &[Vec<usize>]) -> Vec<Run> {
+        let key = |a: usize, b: usize| (a.min(b), a.max(b));
+        let on: HashSet<(usize, usize)> = (loops.iter())
+            .flat_map(|line| {
+                (0..line.len()).map(move |at| key(line[at], line[(at + 1) % line.len()]))
+            })
+            .collect();
+        let mut bare: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &[a, b] in &self.edges {
+            let middle = (self.points[a] + self.points[b]) / 2.0;
+            if a != b && !on.contains(&key(a, b)) && !is_inside(loops, &self.points, middle) {
+                bare.entry(a).or_default().push(b);
+                bare.entry(b).or_default().push(a);
+            }
+        }
+        let mut starts: Vec<usize> = bare.keys().copied().collect();
+        // The ends of the runs come first. A run without an end is a ring.
+        starts.sort_by_key(|point| (bare[point].len() != 1, *point));
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut runs = Vec::new();
+        for start in starts {
+            if !seen.insert(start) {
+                continue;
+            }
+            let mut run: Run = vec![(0.0, start)];
+            let mut next = 0;
+            while let Some(&(way, at)) = run.get(next) {
+                next += 1;
+                for &to in &bare[&at] {
+                    if seen.insert(to) {
+                        run.push((way + self.points[at].distance(self.points[to]), to));
+                    }
+                }
+            }
+            runs.push(run);
+        }
+        runs
+    }
+
+    /// The place on the line `body` that lies nearest to `point`: how far away it
+    /// is, the edge that it is on, and the place itself.
+    fn beside(&self, body: &[usize], point: usize) -> Option<(f64, [usize; 2], DVec2)> {
+        let from = self.points[point];
+        (0..body.len())
+            .map(|at| {
+                let side = [body[at], body[(at + 1) % body.len()]];
+                let [c, d] = side.map(|end| self.points[end]);
+                let along = d - c;
+                let share = (from - c).dot(along) / along.length_squared().max(1.0e-18);
+                let place = c + along * share.clamp(0.0, 1.0);
+                (place.distance(from), side, place)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 }
 

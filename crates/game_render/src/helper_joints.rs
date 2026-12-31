@@ -18,7 +18,7 @@ use bevy::math::{Affine3A, Vec3A};
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use bevy::transform::systems::{propagate_parent_transforms, sync_simple_transforms};
-use character_gen::helper_joints::HelperJoint;
+pub use character_gen::helper_joints::HelperJoint;
 use console::{DumpDue, DumpFacts};
 
 /// A joint that is less than this away from its place, in metres and in parts
@@ -59,15 +59,16 @@ struct Driven {
     above: Entity,
     /// The bones that it follows, in the order of `HelperJoint::bones`.
     bones: Vec<Entity>,
+    /// Whether a cut left its bones on more than one loose piece. It then keeps
+    /// its place under the bone that it hangs on.
+    is_parted: bool,
 }
 
 /// On the root of a dressed body whose outfits have helper joints.
 #[derive(Component, Debug, Clone, Default)]
 pub struct HelperJoints {
     own: Vec<Driven>,
-    /// The joints on the pieces that were cut off, the newest piece last. The
-    /// entities of a piece are gone when the body is whole again, and these
-    /// joints then do nothing.
+    /// The joints on the pieces that were cut off, the newest piece last.
     cut: Vec<Driven>,
 }
 
@@ -82,6 +83,7 @@ impl HelperJoints {
                     entity: *nodes.get(joint.node)?,
                     above: bones[0],
                     bones,
+                    is_parted: false,
                     joint: joint.clone(),
                 })
             })
@@ -92,21 +94,47 @@ impl HelperJoints {
         })
     }
 
-    /// Notes the nodes of a piece that was cut off. They hang on `root`, and a
-    /// node that the piece does not have is None. A joint whose bones are not
-    /// all on the piece stays as it was at the moment of the cut.
-    pub fn cut(&mut self, root: Entity, nodes: &[Option<Entity>]) {
+    /// Notes the nodes of the side that was cut off. They hang on `root`, and a
+    /// node that this side does not have is None. `is_whole` says whether all
+    /// bones of a joint are on one loose piece, on the side that stays and on the
+    /// side that goes. Otherwise the joint stays on its largest bone as it was at
+    /// the moment of the cut, because its other bones fall in another way.
+    pub fn cut(
+        &mut self,
+        root: Entity,
+        nodes: &[Option<Entity>],
+        is_whole: [&dyn Fn(&HelperJoint) -> bool; 2],
+    ) {
+        let [stays, goes] = is_whole;
         let node = |node: usize| nodes.get(node).copied().flatten();
-        self.cut.extend(self.own.iter().filter_map(|own| {
+        let whole = self.own.iter().filter(|own| goes(&own.joint));
+        self.cut.extend(whole.filter_map(|own| {
             Some(Driven {
                 entity: node(own.joint.node)?,
                 above: root,
                 bones: bones(&own.joint, node)?,
+                is_parted: false,
                 joint: own.joint.clone(),
             })
         }));
         let old = self.cut.len().saturating_sub(MOST_CUT);
         self.cut.drain(..old);
+        for own in &mut self.own {
+            own.is_parted |= !stays(&own.joint);
+        }
+    }
+
+    /// The body is whole again.
+    pub fn mend(&mut self) {
+        self.cut.clear();
+        for own in &mut self.own {
+            own.is_parted = false;
+        }
+    }
+
+    /// The joints that follow their bones.
+    fn following(&self) -> impl Iterator<Item = &Driven> {
+        (self.own.iter().chain(&self.cut)).filter(|driven| !driven.is_parted)
     }
 
     /// How far a plate of the size `PLATE` is from the place that the bones of
@@ -114,7 +142,7 @@ impl HelperJoints {
     pub fn off(&self, places: &Query<&GlobalTransform>) -> f32 {
         let place = |entity: Entity| Some(places.get(entity).ok()?.affine());
         let mut most = 0.0f32;
-        for driven in self.own.iter().chain(&self.cut) {
+        for driven in self.following() {
             let wanted = (driven.joint).follow(|bone| place(*driven.bones.get(bone)?));
             let Some((wanted, now)) = wanted.zip(place(driven.entity)) else {
                 continue;
@@ -147,7 +175,7 @@ fn follow(
     let started = Instant::now();
     let mut joints = 0;
     for body in &bodies {
-        for driven in body.own.iter().chain(&body.cut) {
+        for driven in body.following() {
             joints += 1;
             let place =
                 |entity: Entity| -> Option<Affine3A> { Some(places.get(entity).ok()?.1.affine()) };

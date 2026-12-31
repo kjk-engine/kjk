@@ -557,8 +557,9 @@ Names at the end choose the rows. Each one can be a row such as `h_01`, a design
 | Every texture was found, and no side of a texture is larger than its budget | All items |
 | The triangles of each detail level are within the budgets of EQUIPMENT-PLAN.md | All items |
 | The end of a cut upper arm, forearm, thigh and lower leg is closed | Clothes and armor |
-| The ends of four cuts of a lightsaber through the whole body are closed: from the shoulder to the hip, from the hip to the shoulder, from the head to the leg, and through the waist | Clothes and armor |
-| No part of a closed end moves with another piece, arm or leg than the skin around it. Otherwise it is pulled out into a sheet when the body falls apart. At most 1 square centimetre may do so. | Clothes and armor |
+| The ends of six cuts of a lightsaber through the whole body are closed: from the shoulder to the hip, from the hip to the shoulder, from the head to the leg, through the waist, and down the left and the right side | Clothes and armor |
+| No part of a closed end reaches from one loose piece of the body to another one, or from a forearm or a lower leg to the trunk. Otherwise it is pulled out into a sheet when the body falls apart. At most 1 square centimetre may do so. | Clothes and armor |
+| Clothes and armor stay with their piece of the body after a cut. The check moves every loose piece away and turns it. At most 5 square centimetres may stay behind. Then it bends the joints of the ragdoll in each piece too, and at most 50 mm of a cut edge may leave the outline of the closed end beside it. | Clothes and armor |
 | Every bone that holds a garment rests on the dressed body within 0.1 mm of its place in the file of the garment, at all three detail levels. The check also compares points 10 cm away from the bone, so it finds a bone that has the right place and a wrong turn. | Clothes and armor |
 | Every point of a plate on a helper joint lies within 1 mm of its place while the person kneels and kicks. The check works out the places a second time, in another way than the game. | Clothes and armor |
 | A pistol on the thigh and a hilt on the belt do not sink into these clothes | Clothes and armor |

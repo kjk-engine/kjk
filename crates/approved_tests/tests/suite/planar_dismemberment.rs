@@ -11,7 +11,7 @@ use asset_odyssey::model::ModelIr;
 use fmt_odyssey::ResType;
 use fmt_odyssey::mdl::Model;
 use glam::{Mat4, Quat, Vec3};
-use ragdoll::slice::{MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
+use ragdoll::slice::{Kin, MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
 use ragdoll::{Frame, Material, Solid, Template, World};
 
 use crate::planar_dismemberment_pieces::{Tally, cut_and_check, model_body, sweep};
@@ -215,6 +215,7 @@ fn planar_slice_skinned_and_rigid_roundtrip() {
             skin_matrices: &mats,
             slot_side: &|s| Some(if s == 0 { Side::Neg } else { Side::Pos }),
             slot_positions: &[],
+            kin: &Kin::NONE,
             slot_neg_island: &[],
             slot_pos_island: &[],
             fallback_slot: (0, 1),
@@ -276,6 +277,7 @@ fn planar_slice_skinned_and_rigid_roundtrip() {
             skin_matrices: &[rigid_mat],
             slot_side: &|_| None,
             slot_positions: &[],
+            kin: &Kin::NONE,
             slot_neg_island: &[],
             slot_pos_island: &[],
             fallback_slot: (0, 0),
@@ -312,6 +314,7 @@ fn planar_slice_concave_and_hollow_rings() {
             skin_matrices: &[Mat4::IDENTITY],
             slot_side: &|_| None,
             slot_positions: &[],
+            kin: &Kin::NONE,
             slot_neg_island: &[],
             slot_pos_island: &[],
             fallback_slot: (0, 0),
@@ -339,6 +342,7 @@ fn planar_slice_concave_and_hollow_rings() {
             skin_matrices: &[Mat4::IDENTITY],
             slot_side: &|_| None,
             slot_positions: &[],
+            kin: &Kin::NONE,
             slot_neg_island: &[],
             slot_pos_island: &[],
             fallback_slot: (0, 0),
@@ -387,6 +391,7 @@ fn planar_slice_open_sheet_cloth_never_caps() {
                 skin_matrices: &[Mat4::IDENTITY],
                 slot_side: &|_| None,
                 slot_positions: &[],
+                kin: &Kin::NONE,
                 slot_neg_island: &[],
                 slot_pos_island: &[],
                 fallback_slot: (0, 0),
@@ -419,6 +424,7 @@ fn planar_slice_fast_whole_side_bypass() {
             skin_matrices: &[Mat4::IDENTITY],
             slot_side: &|_| None,
             slot_positions: &[],
+            kin: &Kin::NONE,
             slot_neg_island: &[],
             slot_pos_island: &[],
             fallback_slot: (0, 0),
@@ -840,6 +846,7 @@ fn creature_model_census_if_installed() {
                             skin_matrices: &skin_mats,
                             slot_side: &|s| slot_sides.get(usize::from(s)).copied().flatten(),
                             slot_positions: &[],
+                            kin: &Kin::NONE,
                             slot_neg_island: &[],
                             slot_pos_island: &[],
                             fallback_slot: (neg_fb, pos_fb),
@@ -1028,6 +1035,7 @@ fn multi_bone_vertical_cut_preserves_local_rim_and_cap_skinning() {
             skin_matrices: &mats,
             slot_side: &|_| None, // both bones split laterally across the plane
             slot_positions: &slot_pos,
+            kin: &Kin::NONE,
             slot_neg_island: &[1, 1],
             slot_pos_island: &[1, 1],
             fallback_slot: (0, 0),
@@ -1338,6 +1346,7 @@ fn wardroid_torso_cross_section_if_installed() {
                 skin_matrices: &[nw],
                 slot_side: &|_| None,
                 slot_positions: &[],
+                kin: &Kin::NONE,
                 slot_neg_island: &[],
                 slot_pos_island: &[],
                 fallback_slot: (0, 0),
@@ -1455,6 +1464,7 @@ fn vibroblade_scoped_mesh_slice_never_cuts_torso_or_other_limb() {
                 Vec3::new(-0.30, 0.0, 0.5),
                 Vec3::new(0.30, 0.0, 0.5),
             ],
+            kin: &Kin::NONE,
             slot_neg_island: &[1, 1, 1],
             slot_pos_island: &[0, 1, 0],
             fallback_slot: (0, 1),
@@ -1718,6 +1728,7 @@ fn vibroblade_joined_shoulder_mixed_weights_and_tilted_plane() {
             skin_matrices: &mats,
             slot_side: &|s| if s == 0 { Some(Side::Neg) } else { None },
             slot_positions: &[Vec3::new(0.05, 0.0, 0.0), Vec3::new(0.32, 0.0, 0.0)],
+            kin: &Kin::NONE,
             slot_neg_island: &[1, 1],
             slot_pos_island: &[0, 1],
             fallback_slot: (0, 1),

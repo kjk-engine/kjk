@@ -11,7 +11,7 @@ use kjk_game::{
     Doll, SwingPass, blade_hit_part, blade_joint_clears, blade_part_frame, blade_primary_part,
     blade_severable_parts, build_blade_slice_plane, part_subtree_mask, resolve_blade_local_plane,
 };
-use ragdoll::slice::{MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
+use ragdoll::slice::{Kin, MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
 use ragdoll::{Frame, Group, Material, Template};
 use sim::SimId;
 use sim::combat::fighter::Location;
@@ -456,6 +456,7 @@ fn classify_bevy_mesh_side_matches_slice_mesh_on_scoped_and_bent_pos_decals() {
             skin_matrices: &mats,
             slot_side: &|s| slot_sides[usize::from(s)],
             slot_positions: &[],
+            kin: &Kin::NONE,
             slot_neg_island: &[],
             slot_pos_island: &[],
             fallback_slot: (0, 2),
@@ -496,6 +497,7 @@ fn classify_bevy_mesh_side_matches_slice_mesh_on_scoped_and_bent_pos_decals() {
             skin_matrices: &mats,
             slot_side: &|s| slot_sides[usize::from(s)],
             slot_positions: &[],
+            kin: &Kin::NONE,
             slot_neg_island: &[],
             slot_pos_island: &[],
             fallback_slot: (0, 1),

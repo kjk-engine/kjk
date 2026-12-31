@@ -2,12 +2,12 @@
 //! makes it but without a scene, and what can be seen in its closed ends.
 
 use asset_odyssey::model::{MeshIr, ModelIr};
+use bevy::math::Affine3A;
 use bevy::prelude::*;
-use character_gen::helper_joints::HelperJoint;
 use ragdoll::slice::{
-    CapMesh, LimbBone, LimbEdge, MeshData, NodeDriver, Rim, SkinSlots, SliceArgs, SliceOutput,
-    SlotNode, close_garments, limb_edges, node_drivers, plane_through_limb, skin_slots, slice_ends,
-    slice_mesh, slice_open_garment,
+    CapMesh, Kin, LimbBone, LimbEdge, MeshData, NodeDriver, Rim, SkinPieces, SkinSlots, SliceArgs,
+    SliceOutput, SlotNode, close_garments, limb_edges, main_bone, node_drivers, plane_through_limb,
+    skin_pieces, skin_slots, slice_ends, slice_mesh, slice_open_garment,
 };
 use ragdoll::{Frame, Group, Side, SlicePlane, World};
 use std::sync::Arc;
@@ -27,6 +27,18 @@ const CELL: f32 = 0.001;
 /// How far the edge of a cut may leave its plane and still count as flat.
 const FLAT: f32 = 0.001;
 
+/// How far from the edge of a cut the points of its closed end are looked for,
+/// in metres.
+const END_NEAR: f32 = 0.01;
+
+/// How far a closed end may be from the edge of a cut after the pieces of the
+/// body fell and bent, in metres.
+const END_APART: f32 = 0.05;
+
+/// How far a point may be from its own loose piece after the pieces fell apart,
+/// in metres.
+const ADRIFT: f32 = 0.01;
+
 /// How far from the edge of a cut its closed end is looked for, in cells.
 const NEAR: i32 = 3;
 
@@ -39,6 +51,9 @@ pub(crate) struct Stroke {
     pub(crate) place: f32,
     pub(crate) lean: f32,
     pub(crate) around: f32,
+    /// A lightsaber cuts everything that the plane crosses. Another blade cuts
+    /// only the part.
+    pub(crate) whole: bool,
 }
 
 /// The edge that a cut leaves on one mesh.
@@ -53,6 +68,9 @@ pub(crate) struct End {
     pub(crate) off: f32,
     /// How much of the edge has no closed end beside it.
     pub(crate) bare: f32,
+    /// How much of the edge leaves the closed end beside it when the pieces of the
+    /// body fall and bend, on the worse one of the two halves.
+    pub(crate) parted: f32,
 }
 
 /// A cut through a limb.
@@ -66,7 +84,22 @@ pub(crate) struct Cut {
     /// none of them covers, in square metres. The worse one of the two halves.
     pub(crate) area: f32,
     pub(crate) hole: f32,
+    /// The area of the closed ends that reaches from one loose piece of the body
+    /// to another one, or from an arm or a leg to another part of it, in square
+    /// metres. It is pulled out into a sheet when the ragdoll moves.
+    pub(crate) stretched: f32,
+    /// The area of the clothes that does not move with its own loose piece of the
+    /// body when the pieces fall apart, in square metres.
+    pub(crate) adrift: f32,
 }
+
+/// What moves the nodes of the body after the cut, the nodes of the limb when
+/// the cut takes only that, and the pieces of the skin.
+type Rules<'a> = (
+    &'a [NodeDriver],
+    Option<&'a [bool]>,
+    Option<&'a Arc<SkinPieces>>,
+);
 
 /// A mesh and the tables for its slice.
 struct Layer {
@@ -77,8 +110,10 @@ struct Layer {
     joints: Vec<usize>,
     matrices: Vec<Mat4>,
     positions: Vec<Vec3>,
+    kin: Kin,
     slots: SkinSlots,
-    limb: Vec<bool>,
+    /// The bones of the limb that is cut off, when the cut takes only that.
+    limb: Option<Vec<bool>>,
     open: Option<Vec<bool>>,
 }
 
@@ -115,11 +150,15 @@ impl<'a> Subject<'a> {
         Ok(Self { body, doll, pose })
     }
 
+    fn parents(&self) -> Vec<Option<usize>> {
+        self.doll.rest.iter().map(|rest| rest.0).collect()
+    }
+
     fn layer(
         &self,
         name: &str,
         (data, joints, binds): (MeshData, &[usize], Vec<Mat4>),
-        (drivers, scope): (&[NodeDriver], &[bool]),
+        (drivers, scope, pieces): Rules<'_>,
     ) -> Layer {
         let (matrices, positions) = (joints.iter().zip(&binds))
             .map(|(&node, bind)| {
@@ -136,14 +175,15 @@ impl<'a> Subject<'a> {
             joints: joints.to_vec(),
             matrices,
             positions,
+            kin: Kin::of(&nodes, &self.parents(), &self.doll.template).with_skin(pieces),
             slots: skin_slots(drivers, &nodes, None),
-            limb: joints.iter().map(|&node| scope[node]).collect(),
+            limb: scope.map(|scope| joints.iter().map(|&node| scope[node]).collect()),
             open: None,
         }
     }
 
     /// The mesh `mesh` of the body, with marks on its points.
-    fn mesh(&self, ir: &ModelIr, mesh: &MeshIr, rules: (&[NodeDriver], &[bool])) -> Option<Layer> {
+    fn mesh(&self, ir: &ModelIr, mesh: &MeshIr, rules: Rules<'_>) -> Option<Layer> {
         let skin = mesh.skin.as_ref()?;
         let count = mesh.positions.len();
         if skin.vertex_joints.len() != count || skin.vertex_weights.len() != count {
@@ -189,31 +229,51 @@ impl<'a> Subject<'a> {
         let mut world = World::new();
         let id = world.spawn(template.clone(), &places, Vec3::ZERO, true);
         let blade = asked.basis().0;
-        let Some(parted) = world.slice_parts(id, asked, blade, Vec3::ZERO, 0.0, Some(&mask)) else {
+        let mask = (!stroke.whole).then_some(mask);
+        let Some(parted) = world.slice_parts(id, asked, blade, Vec3::ZERO, 0.0, mask.as_deref())
+        else {
             return Ok(None);
         };
-        let parents: Vec<Option<usize>> = self.doll.rest.iter().map(|rest| rest.0).collect();
-        let drivers = node_drivers(template, &parents, &parted);
-        let scope = classify_scoped_nodes(&self.doll, &mask);
-        let rules = (drivers.as_slice(), scope.as_slice());
+        let mut drivers = node_drivers(template, &self.parents(), &parted);
+        let joints = &self.body.levels[0].joints;
+        let parents = self.parents();
+        let fall = |bends: bool| {
+            [Side::Neg, Side::Pos].map(|side| {
+                let tree = (template.as_ref(), drivers.as_slice(), parents.as_slice());
+                super::apart::nodes(&self.pose, tree, joints, (side, bends))
+            })
+        };
+        let (fallen, bent) = (fall(false), fall(true));
+        let core = self.body.core().ok_or("the body has no whole skin")?;
+        let whole = |rules: Rules<'_>| {
+            let skin = (core.mesh.clone(), &core.joints[..], core.binds.clone());
+            self.layer("limb", skin, rules)
+        };
+        let mut pieces = None;
+        if stroke.whole {
+            let limb = whole((&drivers, None, None));
+            let bones = (&limb.matrices[..], &limb.positions[..], &limb.kin);
+            let (kept, held) = skin_pieces(&core.mesh, bones, asked, &core.joints, &drivers);
+            drivers = kept;
+            pieces = Some(Arc::new(held));
+        }
+        let scope = mask.map(|mask| classify_scoped_nodes(&self.doll, &mask));
+        let rules = (drivers.as_slice(), scope.as_deref(), pieces.as_ref());
 
         let ir = &self.body.levels[0].ir;
         let mut layers: Vec<Layer> = (ir.meshes.iter())
             .filter_map(|mesh| self.mesh(ir, mesh, rules))
             .collect();
-        let core = self.body.core().ok_or("the body has no whole skin")?;
-        layers.push(self.layer(
-            "limb",
-            (core.mesh.clone(), &core.joints, core.binds.clone()),
-            rules,
-        ));
+        layers.push(whole(rules));
         let plane = match template.parts[part].group {
+            _ if stroke.whole => asked,
             Group::Core | Group::Head => asked,
             _ => {
                 let edges: Vec<Vec<LimbEdge>> = (layers.iter())
                     .map(|layer| {
                         let open = layer.open.as_deref();
-                        limb_edges(&layer.data, &layer.matrices, &layer.limb, open)
+                        let limb = layer.limb.as_deref().unwrap_or_default();
+                        limb_edges(&layer.data, &layer.matrices, limb, open)
                     })
                     .collect();
                 let bone = LimbBone {
@@ -228,17 +288,30 @@ impl<'a> Subject<'a> {
         let limb = layers.last().expect("the limb is a layer");
         let mut slices: Vec<(&Layer, SliceOutput)> = Vec::new();
         let mut rims = Vec::new();
+        let mut skin = None;
         for layer in &layers {
             let (slice, mut rim) = layer.slice(plane);
-            if slice.straddled {
+            if slice.straddled && layer.name == limb.name {
+                skin = Some(rim);
+                slices.push((layer, slice));
+            } else if slice.straddled {
                 rim.rebind(&|slot| {
-                    let node = *layer.joints.get(usize::from(slot))?;
+                    let Some(&node) = layer.joints.get(usize::from(slot)) else {
+                        return Vec::new();
+                    };
                     // The limb has no helper joints of the outfit.
                     let helpers = &self.body.levels[0].joints;
-                    let helper = helpers.iter().find(|helper| helper.node == node);
-                    let node = helper.map_or(node, HelperJoint::main);
-                    let own = limb.joints.iter().position(|joint| *joint == node)?;
-                    Some(own as u16)
+                    let bones = match helpers.iter().find(|helper| helper.node == node) {
+                        Some(helper) => (helper.bones.iter())
+                            .map(|bone| (bone.node, bone.share))
+                            .collect(),
+                        None => vec![(node, 1.0)],
+                    };
+                    let slot = |(node, share)| {
+                        let own = limb.joints.iter().position(|joint| *joint == node)?;
+                        Some((own as u16, share))
+                    };
+                    bones.into_iter().filter_map(slot).collect()
                 });
                 rims.push(rim);
                 slices.push((layer, slice));
@@ -248,17 +321,29 @@ impl<'a> Subject<'a> {
             return Ok(None);
         }
         // The ends that the game draws, moved by the bones of the limb.
-        let mut ends = close_garments(rims, &limb.args(plane, &|slot| limb.side(slot))).to_vec();
+        let side = |slot| limb.side(slot);
+        let mut ends = close_garments(rims, skin, &limb.args(plane, &side)).to_vec();
         if let Some((_, slice)) = slices.last().filter(|(layer, _)| layer.name == limb.name) {
             ends.extend([slice.neg_cap.clone(), slice.pos_cap.clone()]);
         }
+        let stretched = Self::stretched(limb, &ends);
+        let adrift = (slices.iter())
+            .map(|(layer, slice)| {
+                let halves = [&slice.neg, &slice.pos].into_iter().zip(&fallen);
+                let sides = [Side::Neg, Side::Pos].into_iter().zip(halves);
+                sides
+                    .map(|(side, (half, nodes))| layer.adrift(side, half, (&self.pose, nodes)))
+                    .sum::<f32>()
+            })
+            .sum();
         let [stays, goes] = [Side::Neg, Side::Pos].map(|side| {
             let own = usize::from(side == Side::Pos);
             let caps = (ends.iter().skip(own).step_by(2)).flat_map(|cap| limb.cap(cap));
             Face::of(&slices, caps.collect(), plane, side)
         });
+        let caps = ends;
         let ends = (slices.iter().zip(&stays.edges))
-            .map(|((layer, _), rim)| {
+            .map(|((layer, slice), rim)| {
                 let long = |keep: &dyn Fn(&[Vec3; 2]) -> bool| -> f32 {
                     (rim.iter().filter(|edge| keep(edge)))
                         .map(|[a, b]| a.distance(*b))
@@ -271,6 +356,10 @@ impl<'a> Subject<'a> {
                     bent: long(&|edge| edge.iter().any(|at| off(*at) > FLAT)),
                     off: rim.iter().flatten().map(|at| off(*at)).fold(0.0, f32::max),
                     bare: long(&|[a, b]| !stays.is_covered_near((*a + *b) / 2.0)),
+                    parted: f32::max(
+                        layer.parted((Side::Neg, &slice.neg), (limb, &caps), &self.pose, &bent[0]),
+                        layer.parted((Side::Pos, &slice.pos), (limb, &caps), &self.pose, &bent[1]),
+                    ),
                 }
             })
             .collect();
@@ -284,7 +373,36 @@ impl<'a> Subject<'a> {
             ends,
             area,
             hole,
+            stretched,
+            adrift,
         }))
+    }
+}
+
+impl Subject<'_> {
+    /// `Cut::stretched` of the closed ends `ends`, which the bones of `limb`
+    /// move. They come in turn for the side that stays and the side that goes.
+    fn stretched(limb: &Layer, ends: &[CapMesh]) -> f32 {
+        let mut area = 0.0;
+        for (number, cap) in ends.iter().enumerate() {
+            let side = [Side::Neg, Side::Pos][number % 2];
+            for corners in cap.indices.as_chunks::<3>().0 {
+                let [a, b, c] = corners.map(|at| {
+                    let at = at as usize;
+                    let (joints, weights) = (cap.joints[at], cap.weights[at]);
+                    let place = limb.posed(cap.positions[at], joints, weights);
+                    let bone = main_bone(joints, weights).unwrap_or(0);
+                    (place, bone, limb.piece(side, joints, weights))
+                });
+                let is_whole = |[from, to]: [(Vec3, u16, u8); 2]| {
+                    from.2 == to.2 && limb.kin.is_beside(from.1, to.1)
+                };
+                if ![[a, b], [b, c], [c, a]].into_iter().all(is_whole) {
+                    area += (b.0 - a.0).cross(c.0 - a.0).length() / 2.0;
+                }
+            }
+        }
+        area
     }
 }
 
@@ -303,12 +421,13 @@ impl Layer {
             skin_matrices: &self.matrices,
             slot_side,
             slot_positions: &self.positions,
+            kin: &self.kin,
             slot_neg_island: &self.slots.neg_island,
             slot_pos_island: &self.slots.pos_island,
             fallback_slot: self.slots.fallback,
             open_sheet: false,
             open_verts: self.open.as_deref(),
-            allow_pos_slots: Some(&self.limb),
+            allow_pos_slots: self.limb.as_deref(),
             cut_seed: 0.4,
             collar_width: 0.0,
         }
@@ -320,48 +439,142 @@ impl Layer {
         let args = self.args(plane, &side);
         match (self.garment, self.name == "limb") {
             (true, _) => slice_open_garment(&self.data, &args),
-            (_, true) => (slice_ends(&self.data, &args), Rim::default()),
+            (_, true) => slice_ends(&self.data, &args),
             _ => (slice_mesh(&self.data, &args), Rim::default()),
         }
     }
 
     /// Where a point of a slice of this mesh is in the pose.
     fn posed(&self, at: [f32; 3], joints: [u16; 4], weights: [f32; 4]) -> Vec3 {
-        let mut place = Mat4::ZERO;
-        let mut all = 0.0;
-        for (joint, weight) in joints.into_iter().zip(weights).filter(|(_, w)| *w > 0.0) {
-            place += self.matrices[usize::from(joint)] * weight;
-            all += weight;
-        }
-        (place * (1.0 / f32::max(all, 1e-6))).transform_point3(at.into())
+        posed_by(&self.matrices, at, joints, weights)
     }
 
     /// The edges that the cut made on `half`, without those of loose cloth.
     fn edges(&self, half: &MeshData) -> Vec<[Vec3; 2]> {
+        let edges = self.edge_points(half).into_iter();
+        edges
+            .map(|edge| edge.map(|at| self.place(half, at)))
+            .collect()
+    }
+
+    fn place(&self, half: &MeshData, at: u32) -> Vec3 {
+        let at = at as usize;
+        self.posed(half.positions[at], half.joints[at], half.weights[at])
+    }
+
+    fn edge_points(&self, half: &MeshData) -> Vec<[u32; 2]> {
         let made = |at: u32| {
             half.uvs
                 .get(at as usize)
                 .is_some_and(|own| !is_marked(*own))
         };
         let loose = |at: u32| half.uvs1.get(at as usize).is_some_and(|own| own[0] > 0.999);
-        let mut edges: Vec<(u32, u32)> = Vec::new();
+        let mut edges: Vec<[u32; 2]> = Vec::new();
         for &[a, b, c] in half.indices.as_chunks::<3>().0 {
             for (from, to) in [(a, b), (b, c), (c, a)] {
                 if made(from) && made(to) && !(loose(from) && loose(to)) {
-                    edges.push((from.min(to), from.max(to)));
+                    edges.push([from.min(to), from.max(to)]);
                 }
             }
         }
         edges.sort_unstable();
-        let place = |at: u32| {
-            let at = at as usize;
-            self.posed(half.positions[at], half.joints[at], half.weights[at])
-        };
         // An edge inside of the half belongs to two triangles.
         (edges.chunk_by(|a, b| a == b))
             .filter(|same| same.len() == 1)
-            .map(|same| [place(same[0].0), place(same[0].1)])
+            .map(|same| same[0])
             .collect()
+    }
+
+    /// The loose piece of the body that a point on `side` moves with.
+    fn piece(&self, side: Side, joints: [u16; 4], weights: [f32; 4]) -> u8 {
+        let pieces = match side {
+            Side::Neg => &self.slots.neg_island,
+            Side::Pos => &self.slots.pos_island,
+        };
+        let bone = main_bone(joints, weights);
+        bone.map_or(0, |bone| pieces[usize::from(bone)])
+    }
+
+    /// The matrices of the bone slots after the nodes went from `pose` to `fallen`.
+    fn matrices_at(&self, pose: &[Frame], fallen: &[Affine3A]) -> Vec<Mat4> {
+        (self.joints.iter().zip(&self.matrices))
+            .map(|(&node, matrix)| {
+                let at = pose[node].inverse();
+                let back = Mat4::from_rotation_translation(at.rotation, at.translation);
+                Mat4::from(fallen[node]) * back * *matrix
+            })
+            .collect()
+    }
+
+    /// `End::parted` of the half `half` on `side`. The bones of `limb` move the
+    /// closed ends `caps`, which come in turn for the two sides. `pose` has the
+    /// places of the nodes of the body, and `fallen` where they are after each
+    /// piece fell and bent.
+    fn parted(
+        &self,
+        (side, half): (Side, &MeshData),
+        (limb, caps): (&Self, &[CapMesh]),
+        pose: &[Frame],
+        fallen: &[Affine3A],
+    ) -> f32 {
+        let own = usize::from(side == Side::Pos);
+        let ends = limb.matrices_at(pose, fallen);
+        let ends: Vec<(Vec3, Vec3)> = (caps.iter().skip(own).step_by(2))
+            .flat_map(|cap| {
+                let ends = &ends;
+                // Where an arm overlaps the trunk, edges lie inside the end, which
+                // covers them in every pose. Only its outline has to stay on an
+                // edge.
+                let outline = (0..cap.positions.len())
+                    .filter(|&at| cap.colors[at][0] < ragdoll::slice::CAP_SEAM_RIM_DIST);
+                outline.map(move |at| {
+                    let (at, joints, weights) =
+                        (cap.positions[at], cap.joints[at], cap.weights[at]);
+                    let before = limb.posed(at, joints, weights);
+                    (before, posed_by(ends, at, joints, weights))
+                })
+            })
+            .collect();
+        let matrices = self.matrices_at(pose, fallen);
+        (self.edge_points(half).into_iter())
+            .filter(|edge| {
+                edge.iter().all(|&at| {
+                    let before = self.place(half, at);
+                    let at = at as usize;
+                    let (joints, weights) = (half.joints[at], half.weights[at]);
+                    let after = posed_by(&matrices, half.positions[at], joints, weights);
+                    let mut near = (ends.iter())
+                        .filter(|(end, _)| end.distance(before) < END_NEAR)
+                        .peekable();
+                    near.peek().is_some() && near.all(|(_, end)| end.distance(after) > END_APART)
+                })
+            })
+            .map(|[a, b]| self.place(half, a).distance(self.place(half, b)))
+            .sum()
+    }
+
+    /// `Cut::adrift` of the half `half` on `side`. `pose` has the places of the
+    /// nodes of the body, and `fallen` where they are after each piece fell.
+    fn adrift(&self, side: Side, half: &MeshData, bones: (&[Frame], &[Affine3A])) -> f32 {
+        let (pose, fallen) = bones;
+        let matrices = self.matrices_at(pose, fallen);
+        let points: Vec<(Vec3, bool)> = (0..half.positions.len())
+            .map(|at| {
+                let (joints, weights) = (half.joints[at], half.weights[at]);
+                let place = self.posed(half.positions[at], joints, weights);
+                let piece = self.piece(side, joints, weights);
+                let wanted = super::apart::fall(side, piece).transform_point3(place);
+                let own = posed_by(&matrices, half.positions[at], joints, weights);
+                (place, own.distance(wanted) > ADRIFT)
+            })
+            .collect();
+        let loose = |at: u32| half.uvs1.get(at as usize).is_some_and(|own| own[0] > 0.0);
+        (half.indices.as_chunks::<3>().0.iter())
+            .filter(|corners| corners.iter().all(|&at| !loose(at)))
+            .map(|corners| corners.map(|at| points[at as usize]))
+            .filter(|corners| corners.iter().any(|(_, is_adrift)| *is_adrift))
+            .map(|[a, b, c]| (b.0 - a.0).cross(c.0 - a.0).length() / 2.0)
+            .sum()
     }
 
     fn cap(&self, cap: &CapMesh) -> Vec<[Vec3; 3]> {
@@ -374,6 +587,17 @@ impl Layer {
             })
             .collect()
     }
+}
+
+/// Where the point `at` of a skin is that the matrices `matrices` move.
+fn posed_by(matrices: &[Mat4], at: [f32; 3], joints: [u16; 4], weights: [f32; 4]) -> Vec3 {
+    let mut place = Mat4::ZERO;
+    let mut all = 0.0;
+    for (joint, weight) in joints.into_iter().zip(weights).filter(|(_, w)| *w > 0.0) {
+        place += matrices[usize::from(joint)] * weight;
+        all += weight;
+    }
+    (place * (1.0 / f32::max(all, 1e-6))).transform_point3(at.into())
 }
 
 /// One half of the cut, seen straight from the front in a grid.

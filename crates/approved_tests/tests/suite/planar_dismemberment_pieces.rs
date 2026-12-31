@@ -21,8 +21,8 @@ use std::time::Instant;
 use asset_odyssey::model::ModelIr;
 use glam::{Mat4, Quat, Vec3};
 use ragdoll::slice::{
-    MeshData, NodeDriver, RigidCut, Side, SliceArgs, SlicePlane, SlotNode, node_drivers, rigid_cut,
-    settle_whole_side, skin_slots, slice_mesh,
+    Kin, MeshData, NodeDriver, RigidCut, Side, SliceArgs, SlicePlane, SlotNode, node_drivers,
+    rigid_cut, settle_whole_side, skin_slots, slice_mesh,
 };
 use ragdoll::{Frame, Material, SliceResult, Template, World};
 
@@ -372,6 +372,7 @@ fn cut_mesh(
                         skin_matrices: &mats,
                         slot_side: &|_| None,
                         slot_positions: &[],
+                        kin: &Kin::NONE,
                         slot_neg_island: &[],
                         slot_pos_island: &[],
                         fallback_slot: (0, 0),
@@ -451,6 +452,7 @@ fn cut_mesh(
         skin_matrices: &skin_mats,
         slot_side: &slot_side,
         slot_positions: &slot_positions,
+        kin: &Kin::NONE,
         slot_neg_island: &slots.neg_island,
         slot_pos_island: &slots.pos_island,
         fallback_slot: slots.fallback,

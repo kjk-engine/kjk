@@ -25,7 +25,7 @@ use fmt_odyssey::mdl::{FLAG_HEADER, Model, Node};
 use fmt_odyssey::mdl_write::{AdjacencyMode, GameTarget, WriteOptions, write_model};
 use glam::{Mat4, Vec3};
 use odyssey_mdl::pack::{PackOptions, pack_file};
-use ragdoll::slice::{MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
+use ragdoll::slice::{Kin, MeshData, Side, SliceArgs, SlicePlane, slice_mesh};
 
 fn ir_mat4(m: &asset_odyssey::model::Matrix) -> Mat4 {
     // `asset_odyssey::model::Matrix` is row-major (`m[row][col]`); transpose for column-major `Mat4`.
@@ -574,6 +574,7 @@ fn five_body_equipment_proof_slice_loose_wear_and_packed_dismemberment() {
                         skin_matrices: &skin_mats,
                         slot_side: &|slot| slot_sides.get(slot as usize).copied().flatten(),
                         slot_positions: &slot_pos,
+                        kin: &Kin::NONE,
                         slot_neg_island: &islands,
                         slot_pos_island: &islands,
                         fallback_slot: (neg_slot, pos_slot),
@@ -678,6 +679,7 @@ fn five_body_equipment_proof_slice_loose_wear_and_packed_dismemberment() {
                     skin_matrices: &sk_mats,
                     slot_side: &|slot| sk_sides.get(slot as usize).copied().flatten(),
                     slot_positions: &sk_spos,
+                    kin: &Kin::NONE,
                     slot_neg_island: &sk_islands,
                     slot_pos_island: &sk_islands,
                     fallback_slot: (sk_neg, sk_pos),

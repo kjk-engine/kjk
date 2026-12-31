@@ -71,6 +71,11 @@ impl HelperJoint {
         self.bones[0].node
     }
 
+    /// Whether every bone that the joint follows is one that `has` accepts.
+    pub fn is_on(&self, has: impl Fn(usize) -> bool) -> bool {
+        self.bones.iter().all(|bone| has(bone.node))
+    }
+
     /// The place of the joint, from the places of the bones that it follows.
     /// `place` gets the position of a bone in `bones`. None when a bone has no
     /// place.

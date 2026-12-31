@@ -267,6 +267,46 @@ is not among the meshes, so a plain cut would show a hollow limb.
   walk around the outside of all of them then gives the outline. It follows the
   outer side of the plate, and loose ends inside of it do not matter. This takes
   less than 1 ms for one cut.
+- The edges can still leave an opening that is wider than 22 mm, for example at
+  an open collar. Then the edge of the whole skin joins them, because the neck
+  fills the collar. The head is a mesh of its own, so the open line of the skin at
+  the neck is closed before that.
+- Cloth can stand off from the body between two plates, and its cut edge is then a
+  single line. The closed end is extended to this line when both of its ends are at
+  most 85 mm away from the outline.
+- The two sides of a coat overlap and leave a slit of up to 22 mm. The slit is
+  closed when bare skin lies behind it.
+- A gap stays when loose cloth stands off from the body and reaches neither rule.
+  One then sees the inside of the cloth and the closed end of the body beside it.
+- A cut through the whole body leaves loose pieces that are near to each other,
+  such as the trunk and a hand that hangs beside it. Their outlines often cross.
+  One end for both would stretch between them when they fall apart. So each end is
+  cut with a straight line where its outline changes from one piece to another
+  one, or from the trunk to a forearm or a lower leg (`ragdoll::slice::cut_apart`).
+- The ragdoll falls apart by its parts, but skin and clothes are one surface. A
+  cut can leave skin on a side where none of its bones has a body, for example a
+  slab of the back whose spine is on the other side. So the whole skin decides.
+  It is split into the pieces that still hang together on each side, and each of
+  them follows one loose piece of the ragdoll (`ragdoll::slice::skin_pieces`).
+  Clothes and closed ends follow the skin below them.
+- A cut through the shoulder can take the upper arm away and leave the forearm as
+  a loose piece of the ragdoll, while its skin still hangs on the trunk below the
+  armpit. Then the forearm stays with the trunk, in the skin and in every garment.
+- One sheet of cloth can lie on the trunk and on a sleeve. It tears between them
+  when more than 10 square centimetres of it belong to another loose piece. The
+  piece that a closed end follows is the one with the most length of its outline.
+- A piece of skin can have no bone at all on its side. It then moves with the
+  nearest bone along the skeleton, and the place only decides between equal ones
+  (`ragdoll::slice::Kin`). The hand often hangs nearer to a slice of the thigh
+  than the joint of the hip does.
+  Every mesh of a remade body can follow every bone of the ragdoll, also when none
+  of its points has a weight on it (`character_gen::dressing::offer_bones`). A mesh
+  of boots and gloves would otherwise only offer the hands to a slice of a boot,
+  and its closed end would follow the hip.
+- A stiff plate of armor follows a helper joint, which is a mix of several bones.
+  The edge of its closed end follows the same bones with the same shares
+  (`ragdoll::slice::Rim::rebind`). With the largest bone alone, the end came out
+  through the cloth when the trunk bent.
 - A dressed body has many large meshes, and slicing them is 10 to 20 ms of
   work. The frame of the blow only notes how the body hangs and chooses the
   plane. Other threads then make the slices (`severing::Slicing`), and the next

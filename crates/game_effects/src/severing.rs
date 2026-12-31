@@ -25,10 +25,10 @@ use bevy::mesh::{Indices, MeshTag, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::tasks::ComputeTaskPool;
 use ragdoll::slice::{
-    CAP_DOME_M, CAP_RELIEF_M, CapMesh, CollarMesh, LimbBone, LimbEdge, MeshData, NodeDriver,
-    RigidCut, Rim, Side, SkinSlots, SliceArgs, SliceOutput, SlicePlane, SlotNode, close_garments,
-    limb_edges, node_drivers, plane_through_limb, rigid_cut, scope_of, settle_whole_side,
-    skin_slots, slice_ends, slice_mesh, slice_open_garment,
+    CAP_DOME_M, CAP_RELIEF_M, CapMesh, CollarMesh, Kin, LimbBone, LimbEdge, MeshData, NodeDriver,
+    RigidCut, Rim, Side, SkinPieces, SkinSlots, SliceArgs, SliceOutput, SlicePlane, SlotNode,
+    close_garments, limb_edges, moved_by, node_drivers, plane_through_limb, rigid_cut, scope_of,
+    settle_whole_side, skin_pieces, skin_slots, slice_ends, slice_mesh, slice_open_garment,
 };
 use ragdoll::{Frame, Group, Material};
 use sim::SimId;
@@ -38,7 +38,7 @@ use crate::sever_fx::{
     build_wound_noise_image,
 };
 use game_render::body_levels::BodyLevels;
-use game_render::helper_joints::HelperJoints;
+use game_render::helper_joints::{HelperJoint, HelperJoints};
 use game_render::material::OdysseyMaterial;
 use kjk_game::blaster_view::{BlasterShots, Pulse};
 use kjk_game::dismemberment::{
@@ -546,17 +546,42 @@ type OpenEdge = (Rim, Vec<(Vec2, bool)>);
 /// outline of a sleeve can run through several meshes, so the last slice closes
 /// the edges of all of them together.
 struct OpenEdges {
-    /// How many garments are still without a slice.
+    /// How many garments are still without a slice, and one more for the skin.
     left: usize,
     edges: Vec<OpenEdge>,
+    /// The edge of the whole skin inside of the garments.
+    skin: Option<Rim>,
+}
+
+impl OpenEdges {
+    /// Notes that one more slice is done. The last one closes the edges of the
+    /// garments. `limb` has the bones that move the closed ends.
+    fn done(
+        this: &Mutex<Self>,
+        note: impl FnOnce(&mut Self),
+        limb: &SkinCut,
+        (stroke, plane): (Stroke, SlicePlane),
+    ) -> Option<[CapMesh; 2]> {
+        let mut open = this.lock().expect("no slice failed");
+        note(&mut open);
+        open.left -= 1;
+        if open.left > 0 || open.edges.is_empty() {
+            return None;
+        }
+        let (edges, skin) = (std::mem::take(&mut open.edges), open.skin.take());
+        drop(open);
+        let side = |slot: u16| limb.side(slot);
+        let args = limb.args(stroke, plane, (false, None), &side);
+        Some(garment_ends(edges, skin, &args))
+    }
 }
 
 /// Closes the edges of the garments of a body. The bones of the limb inside
 /// them, which `args` has, move the closed ends.
-fn garment_ends(edges: Vec<OpenEdge>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
+fn garment_ends(edges: Vec<OpenEdge>, skin: Option<Rim>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
     let (rims, metal): (Vec<Rim>, Vec<_>) = edges.into_iter().unzip();
     let metal = metal.concat();
-    let mut ends = close_garments(rims, args);
+    let mut ends = close_garments(rims, skin, args);
     for cap in &mut ends {
         mark_metal(cap, &metal);
     }
@@ -669,6 +694,8 @@ struct SkinCut {
     in_scope: Option<Vec<bool>>,
     matrices: Vec<Mat4>,
     positions: Vec<Vec3>,
+    /// How the joints belong together.
+    kin: Kin,
     slots: SkinSlots,
 }
 
@@ -696,6 +723,7 @@ impl SkinCut {
             skin_matrices: &self.matrices,
             slot_side,
             slot_positions: &self.positions,
+            kin: &self.kin,
             slot_neg_island: &self.slots.neg_island,
             slot_pos_island: &self.slots.pos_island,
             fallback_slot: self.slots.fallback,
@@ -709,6 +737,13 @@ impl SkinCut {
 }
 
 impl Wounded<'_> {
+    /// How the bones `slots` of a skin belong together.
+    fn kin(&self, slots: &[SlotNode]) -> Kin {
+        let doll = &self.sever.doll;
+        let parents: Vec<Option<usize>> = doll.rest.iter().map(|rest| rest.0).collect();
+        Kin::of(slots, &parents, &doll.template)
+    }
+
     /// Whether the cut may go through what hangs on the node `hook`.
     fn in_scope(&self, hook: Option<usize>) -> bool {
         self.scoped_nodes
@@ -854,7 +889,22 @@ impl Wounded<'_> {
         let mut layers: Vec<Vec<LimbEdge>> = vec![Vec::new(); skinned.len() + 1];
         let (core_layer, mesh_layers) = layers.split_first_mut().expect("the limb has a layer");
         let core = body.and_then(|body| body.core());
-        let core = core.map(|core| (core, self.core_cut(core)));
+        let mut core = core.map(|core| (core, self.core_cut(core, self.drivers, None)));
+        // In a cut through the whole body, a loose piece may still hang on by its
+        // skin.
+        let mut drivers = std::borrow::Cow::Borrowed(self.drivers);
+        let mut pieces = None;
+        if let Some((core, cut)) = core.as_mut().filter(|_| self.scoped_nodes.is_none()) {
+            let bones = (&cut.matrices[..], &cut.positions[..], &cut.kin);
+            let plane = self.sever.plane;
+            let (kept, held) = skin_pieces(&core.mesh, bones, plane, &core.joints, self.drivers);
+            let held = Arc::new(held);
+            *cut = self.core_cut(core, &kept, Some(&held));
+            drivers = kept.into();
+            pieces = Some(held);
+        }
+        let pieces = pieces.as_ref();
+        let drivers = &*drivers;
         let mut hung: Vec<Option<(Hanging, Option<SkinCut>)>> = Vec::new();
         hung.resize_with(skinned.len(), || None);
         let mut jobs: Vec<Box<dyn FnOnce() + Send + '_>> = Vec::new();
@@ -874,7 +924,7 @@ impl Wounded<'_> {
                     *hung = Some((hanging, None));
                     return;
                 }
-                let Some(cut) = self.skin_cut((skin, binds), frame, hook) else {
+                let Some(cut) = self.skin_cut((skin, binds), frame, hook, (drivers, pieces)) else {
                     return;
                 };
                 if !hanging.is_open_sheet {
@@ -891,15 +941,19 @@ impl Wounded<'_> {
         // Then the slices.
         let stroke = self.stroke;
         let core = core.map(|(_, cut)| Arc::new(cut));
-        // The limb has no helper joints. The largest bone of a joint stands for
+        // The limb has no helper joints. The bones that a joint follows stand for
         // it there.
-        let helpers: Arc<[(usize, usize)]> = (body.iter())
+        let helpers: Arc<[(usize, Vec<(usize, f32)>)]> = (body.iter())
             .flat_map(|body| &body.levels[0].joints)
-            .map(|joint| (joint.node, joint.main()))
+            .map(|joint| {
+                let bones = joint.bones.iter().map(|bone| (bone.node, bone.share));
+                (joint.node, bones.collect())
+            })
             .collect();
         let open = Arc::new(Mutex::new(OpenEdges {
-            left: 0,
+            left: usize::from(core.is_some()),
             edges: Vec::new(),
+            skin: None,
         }));
         let mut jobs: Vec<Job<Slice>> = Vec::new();
         for (hung, &(entity, ..)) in hung.into_iter().zip(&skinned) {
@@ -930,20 +984,17 @@ impl Wounded<'_> {
                             .map(|(at, near)| (at, metal.get(near as usize) == Some(&true)))
                             .collect();
                         rim.rebind(&|slot| {
-                            let node = cut.body_nodes[usize::from(slot)]?;
+                            let Some(node) = cut.body_nodes[usize::from(slot)] else {
+                                return Vec::new();
+                            };
                             let helper = helpers.iter().find(|(helper, _)| *helper == node);
-                            limb.slot_of(helper.map_or(node, |(_, main)| *main))
+                            let own = [(node, 1.0)];
+                            let bones = helper.map_or(&own[..], |(_, bones)| bones);
+                            let slot = |&(node, share)| Some((limb.slot_of(node)?, share));
+                            bones.iter().filter_map(slot).collect()
                         });
-                        let mut open = open.lock().expect("no slice failed");
-                        open.left -= 1;
-                        open.edges.push((rim, points));
-                        if open.left == 0 {
-                            let edges = std::mem::take(&mut open.edges);
-                            drop(open);
-                            let side = |slot: u16| limb.side(slot);
-                            let args = limb.args(stroke, plane, (false, None), &side);
-                            ends = Some(garment_ends(edges, &args));
-                        }
+                        let note = |open: &mut OpenEdges| open.edges.push((rim, points));
+                        ends = OpenEdges::done(&open, note, limb, (stroke, plane));
                         done
                     }
                     None => slice_mesh(&hanging.data, &args),
@@ -965,11 +1016,13 @@ impl Wounded<'_> {
                     collar_width: COVERED_SKIN,
                     ..cut.args(stroke, plane, (false, None), &side)
                 };
-                let done = match body.core() {
+                let (done, rim) = match body.core() {
                     Some(core) => slice_ends(&core.mesh, &args),
-                    None => SliceOutput::default(),
+                    None => Default::default(),
                 };
-                Slice::Limb((cut, done))
+                let note = |open: &mut OpenEdges| open.skin = Some(rim);
+                let ends = OpenEdges::done(&open, note, &cut, (stroke, plane));
+                Slice::Limb((cut, done), ends)
             }));
         }
         Slicing {
@@ -978,8 +1031,14 @@ impl Wounded<'_> {
         }
     }
 
-    /// The tables for slicing the limb inside a dressed body.
-    fn core_cut(&self, core: &Core) -> SkinCut {
+    /// The tables for slicing the limb inside a dressed body. `drivers` moves its
+    /// bones.
+    fn core_cut(
+        &self,
+        core: &Core,
+        drivers: &[NodeDriver],
+        pieces: Option<&Arc<SkinPieces>>,
+    ) -> SkinCut {
         let (matrices, positions) = (core.joints.iter().zip(&core.binds))
             .map(|(&node, bind)| {
                 let at = self.sever.cut_pose.get(node).copied();
@@ -1002,7 +1061,8 @@ impl Wounded<'_> {
             }),
             matrices,
             positions,
-            slots: skin_slots(self.drivers, &nodes, None),
+            kin: self.kin(&nodes).with_skin(pieces),
+            slots: skin_slots(drivers, &nodes, None),
         }
     }
 
@@ -1033,6 +1093,7 @@ impl Wounded<'_> {
         (skin, binds): (&Skin, &Assets<SkinnedMeshInverseBindposes>),
         frame: Frame,
         hook: Option<usize>,
+        (drivers, pieces): (&[NodeDriver], Option<&Arc<SkinPieces>>),
     ) -> Option<SkinCut> {
         let inverse = binds.get(&skin.inverse_bindposes)?;
         // The joints belong to the skeleton of the body, or to a model that
@@ -1063,7 +1124,12 @@ impl Wounded<'_> {
             slot_nodes.push(body_nodes[j].map_or(SlotNode::Child, SlotNode::Body));
         }
         Some(SkinCut {
-            slots: skin_slots(self.drivers, &slot_nodes, hook),
+            kin: self.kin(&slot_nodes).with_skin(pieces),
+            // What hangs on the body, such as a head, follows its own body.
+            slots: match is_body_skin {
+                true => skin_slots(drivers, &slot_nodes, hook),
+                false => skin_slots(self.drivers, &slot_nodes, hook),
+            },
             body_nodes,
             in_scope,
             matrices,
@@ -1085,10 +1151,10 @@ fn make_wound_noise(mut fx: ResMut<SeverFx>, mut images: ResMut<Assets<Image>>) 
 /// mesh, so they are kept unboxed.
 #[allow(clippy::large_enum_variant)]
 enum Slice {
-    /// That of the limb inside a dressed body.
-    Limb(CoreSlice),
-    /// That of a skinned mesh. The garment that was cut last also has the
-    /// closed ends of all garments.
+    /// That of the limb inside a dressed body. The slice that was made last also
+    /// has the closed ends of all garments, here and below.
+    Limb(CoreSlice, Option<[CapMesh; 2]>),
+    /// That of a skinned mesh.
     Mesh(Entity, Sliced, Option<[CapMesh; 2]>),
 }
 
@@ -1379,7 +1445,13 @@ pub fn apply(
         }
 
         if let Ok(mut helpers) = helpers.get_mut(body_root) {
-            helpers.cut(body_root, &pos_nodes);
+            let is_whole = |joint: &HelperJoint, side| {
+                let island = |node| moved_by(&drivers, &parents, node, side);
+                joint.is_on(|bone| island(bone) == island(joint.node))
+            };
+            let stays = |joint: &HelperJoint| is_whole(joint, Side::Neg);
+            let goes = |joint: &HelperJoint| is_whole(joint, Side::Pos);
+            helpers.cut(body_root, &pos_nodes, [&stays, &goes]);
         }
 
         // Map node entity -> skeleton node index for O(1) lookup.
@@ -1605,7 +1677,10 @@ pub fn apply(
         let mut sliced: HashMap<Entity, Sliced> = HashMap::new();
         for slice in work.finish() {
             match slice {
-                Slice::Limb(slice) => core_slice = Some(slice),
+                Slice::Limb(slice, ends) => {
+                    core_slice = Some(slice);
+                    closed_garments = closed_garments.or(ends);
+                }
                 Slice::Mesh(entity, slice, ends) => {
                     sliced.insert(entity, slice);
                     closed_garments = closed_garments.or(ends);
@@ -2160,6 +2235,7 @@ pub fn apply(
                                             skin_matrices: skin_mats,
                                             slot_side: &slot_side,
                                             slot_positions,
+                                            kin: &cut.kin,
                                             slot_neg_island: &slots.neg_island,
                                             slot_pos_island: &slots.pos_island,
                                             fallback_slot: slots.fallback,
@@ -2608,6 +2684,7 @@ pub fn apply(
                                 skin_matrices: &[node_mat],
                                 slot_side: &|_| None,
                                 slot_positions: &[],
+                                kin: &Kin::NONE,
                                 slot_neg_island: &[],
                                 slot_pos_island: &[],
                                 fallback_slot: (0, 0),
@@ -3252,6 +3329,7 @@ pub fn uncut(
     parted: Query<(Entity, &Parted)>,
     pieces: Query<Entity, With<Piece>>,
     rehung: Query<(Entity, &Rehung)>,
+    mut helpers: Query<&mut HelperJoints>,
     mut commands: Commands,
 ) {
     let generation = swap.map(|swap| swap.generation);
@@ -3302,6 +3380,9 @@ pub fn uncut(
     }
     for piece in &pieces {
         commands.entity(piece).try_despawn();
+    }
+    for mut helpers in &mut helpers {
+        helpers.mend();
     }
 }
 

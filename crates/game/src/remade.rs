@@ -23,6 +23,7 @@ use asset_odyssey::texture::level_rgba;
 use bevy::log::{info, warn};
 use bevy::math::Mat4;
 use character_gen::bank::Bank;
+use character_gen::dressing::offer_bones;
 use character_gen::people::{self, Item, Person};
 use character_gen::person::{Dressed, Figure, Garment, Tailor, Uncut, Worn, skins_of};
 use character_gen::soft_body::SoftBodyWeightBank;
@@ -808,7 +809,15 @@ pub(crate) fn make(
     let made = BODIES.get(key, || {
         new = true;
         let mut cloth = None;
-        let levels = tailor.body(&model, &mut |body| cloth = cloth_of(&body))?;
+        let mut levels = tailor.body(&model, &mut |body| cloth = cloth_of(&body))?;
+        let core = levels[0].core.clone();
+        for level in &mut levels {
+            // A cut leaves pieces that follow the bones of the ragdoll.
+            let bones: Vec<usize> = (ragdoll::humanoid::PLAN.parts.iter())
+                .filter_map(|part| level.ir.node_index(part.node))
+                .collect();
+            offer_bones(&mut level.ir, &core, &bones);
+        }
         let cloth = cloth.map(|cloth| {
             let full = &levels[0];
             let kept: Vec<(usize, &[u32])> = (full.kept.iter())
