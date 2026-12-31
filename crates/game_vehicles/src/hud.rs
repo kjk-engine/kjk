@@ -930,11 +930,9 @@ fn items_of(snapshot: &Snapshot, who: SimId) -> Vec<(String, u32)> {
 /// says nothing when the host has sent words of its own meanwhile.
 pub fn found(
     (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
-    (seat, used, ui): (
-        Option<Res<OwnSeat>>,
-        Option<ResMut<VehicleUse>>,
-        Option<ResMut<Ui>>,
-    ),
+    seat: Option<Res<OwnSeat>>,
+    used: Option<ResMut<VehicleUse>>,
+    ui: Option<ResMut<Ui>>,
     time: Res<Time>,
     mut search: Local<Option<Search>>,
 ) {
