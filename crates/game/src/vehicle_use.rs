@@ -254,6 +254,9 @@ pub struct Seated {
     /// Whether the player can give an order to the ship from this seat ([`HELM_KEYS`]), and to
     /// the ships of its squad ([`WING_KEYS`]).
     pub commands: bool,
+    /// Whether the player can send the ship on a journey from this seat. Nobody can who controls
+    /// it from a distance, because the character would stay behind.
+    pub travels: bool,
     /// The order that the ship carries out by itself.
     pub helm: Option<Helm>,
     /// How the ship travels through the galaxy.
@@ -527,6 +530,7 @@ impl VehicleUse {
                 seat: 0,
                 steers: true,
                 commands: true,
+                travels: true,
                 helm: None,
                 travel: None,
                 side_keys_turn: false,
@@ -845,18 +849,16 @@ pub(crate) fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) 
     });
     let steers = def.steering(seats) == Some(usize::from(seat));
     let side_keys_turn = catalog.side_keys_turn(body);
-    let is_open = (def.seats.get(usize::from(seat)))
-        .is_some_and(|seat| seat.record.open && seat.guns().next().is_none());
+    let own = def.seats.get(usize::from(seat));
+    let is_open = own.is_some_and(|seat| seat.record.open && seat.guns().next().is_none());
+    let commands = own.is_some_and(|seat| seat.commands()) && catalog.flies(body);
     Some(Seated {
         vehicle,
         class: body.class,
         seat,
         steers,
-        commands: def
-            .seats
-            .get(usize::from(seat))
-            .is_some_and(|seat| seat.commands())
-            && catalog.flies(body),
+        commands,
+        travels: commands && own.is_some_and(|seat| !seat.is_remote()),
         helm: state.helm,
         travel: state.travel,
         side_keys_turn,
@@ -1050,7 +1052,7 @@ pub(crate) fn take_keys(
     let ejected_s = std::mem::take(&mut used.eject_held_s);
     used.flight = Flight::default();
     used.repair = None;
-    let trips = now.filter(|now| now.commands).zip(own.as_ref());
+    let trips = now.filter(|now| now.travels).zip(own.as_ref());
     let trips = trips.and_then(|(now, own)| {
         let place = own.place?.now(snapshot.time_ms);
         let level = &swap.level;

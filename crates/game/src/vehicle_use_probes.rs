@@ -733,8 +733,10 @@ fn in_the_seat(
 /// orders to the squad. The key for such an order gives one, and the screen lets the player give
 /// one too. It also lets the copilot change the parts of the ship.
 ///
-/// A character who steers a droid from a distance gives orders to the droid. A workshop changes
-/// parts only for somebody inside of the vehicle, so the screen offers none of that here.
+/// A character steers a droid from a distance. A workshop changes parts only for somebody inside
+/// of the vehicle, and only somebody inside of it can go on a journey. So the game offers neither of
+/// them here. The droid of kjk hovers, and only ships go on journeys. So the droid flies like the
+/// courier in this check, as a vehicle of a mod can.
 fn commanders() -> Result<String, String> {
     let mut drive = vehicle_probes::crew_orders::at_the_station()?;
     let mut now = drive.snapshot()?;
@@ -747,11 +749,33 @@ fn commanders() -> Result<String, String> {
     let used = seated(&now, drive.catalog(), drive.player());
     let used = used.ok_or("the player sits in no vehicle")?;
 
-    let mut world = in_the_seat(drive.level(), (now.clone(), used), &[WING_KEYS[0].0]);
-    world.init_resource::<Outgoing>();
-    world.init_resource::<Time>();
-    (world.run_system_cached(super::take_keys)).map_err(|error| error.to_string())?;
-    let asked = std::mem::take(&mut world.resource_mut::<Outgoing>().0);
+    // What the key for the squad asks for, and how many journeys the player can choose from above
+    // Halvane Prime.
+    let (.., place) = vehicle_probes::charts::above_halvane()?;
+    let keys = |level: &sim::Level, now: &sim::Snapshot, used: Seated| {
+        let mut world = in_the_seat(level, (now.clone(), used), &[WING_KEYS[0].0]);
+        world.init_resource::<Outgoing>();
+        world.init_resource::<Time>();
+        world.insert_resource(OwnView {
+            presented: world.resource::<PresentedSnapshot>().0.clone(),
+            fresh: Vec::new(),
+            correction: [0.0; 3],
+            followed: None,
+            contacts: None,
+            place: Some(crate::sim_host::PlaceTold {
+                told: place,
+                since_ms: now.time_ms,
+            }),
+            ports: Arc::default(),
+            others: Vec::new(),
+            moved: None,
+            walkers: None,
+        });
+        (world.run_system_cached(super::take_keys)).map_err(|error| error.to_string())?;
+        let asked = std::mem::take(&mut world.resource_mut::<Outgoing>().0);
+        Ok::<_, String>((asked, world.resource::<VehicleUse>().trips))
+    };
+    let (asked, trips) = keys(drive.level(), &now, used)?;
 
     let shows = |(snapshot, level): (&sim::Snapshot, &sim::Level), used: &Seated| {
         let around = crate::vehicle_screen::Around {
@@ -767,17 +791,27 @@ fn commanders() -> Result<String, String> {
     };
     let copilot = shows((&now, drive.level()), &used).ok_or("nothing to show")?;
     let mut droid = vehicle_probes::emplacements::steers(10.0)?;
-    let far = droid.snapshot()?;
+    let mut far = droid.snapshot()?;
+    let flight = drive.body()?.tuning;
+    let bodies = far
+        .crafts
+        .iter_mut()
+        .filter_map(|(_, craft)| craft.body.as_mut());
+    bodies.for_each(|body| body.tuning = flight);
     let held = seated(&far, droid.catalog(), droid.player());
     let held = held.ok_or("the player does not steer the droid")?;
     let (_, changes_parts) = shows((&far, droid.level()), &held).ok_or("nothing to show")?;
+    let (_, far_trips) = keys(droid.level(), &far, held)?;
     check(
         !used.steers
             && asked == [Action::OrderWing(WING_KEYS[0].1)]
             && copilot == (true, true)
-            && !changes_parts,
+            && trips > 0
+            && held.commands
+            && !changes_parts
+            && far_trips == 0,
         format!(
-            "the copilot steers: {}. The key for an order asks for {asked:?}. The screen lets the copilot give orders to the squad and change parts: {copilot:?}. It lets somebody change the parts of a droid from a distance: {changes_parts}",
+            "the copilot steers: {}. The key for an order asks for {asked:?}. The screen lets the copilot give orders to the squad and change parts: {copilot:?}. It lets somebody change the parts of a droid from a distance: {changes_parts}. The copilot can choose from {trips} journeys, and somebody at a distance from {far_trips}",
             used.steers
         ),
     )

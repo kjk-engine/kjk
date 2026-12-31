@@ -756,6 +756,7 @@ has such a seat for a distance of at most 80 m.
 - The character cannot walk or fight in the meantime. Enemies see it where it stands and can hit it
   there.
 - When the vehicle goes to another area or to another part of space, the character stays behind.
+- Nobody can send the vehicle on a journey from this seat, or change its parts.
 - The seat has no `enter_ms`, no `leave_ms` and no `open`.
 - A vehicle with an `inside` cannot have such a seat. The game refuses its record and names the field.
 
