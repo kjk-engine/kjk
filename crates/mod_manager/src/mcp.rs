@@ -1695,7 +1695,7 @@ const IN_PROFILE: Arg = flag(
 );
 
 /// The topics of `guide`, by their names in `kjk mod guide`.
-pub const GUIDES: [&str; 17] = [
+pub const GUIDES: [&str; 23] = [
     "skill",
     "making-a-mod",
     "templates",
@@ -1705,6 +1705,12 @@ pub const GUIDES: [&str; 17] = [
     "star-systems",
     "scripts",
     "campaign",
+    "factions",
+    "interactions",
+    "screens",
+    "animations",
+    "vehicle-scripts",
+    "event-log",
     "rules",
     "menus",
     "menu-parts",
@@ -1774,7 +1780,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::Guide,
         "guide",
-        "Prints the guides for makers of mods as Markdown. The topics are: skill (the rules and the way of working for an AI), making-a-mod (from a new mod to a mod on GitHub), templates (what to change first in a mod from each template of new, with the name of the template as the section), models (models, lightsabers and pictures), records (every file of a mod without code, such as records, Force powers and texts), vehicles (vehicles, ships and animals to ride, and fights between ships), star-systems (star systems, planets, stations and travel), scripts (scripts that react to what happens in the game, with every event and function), campaign (tables in the save, trades, the clock of the game and new creatures), rules (every number of the rules), menus (colours, fonts and layouts of the menus), menu-parts (the sliders, bars and other parts of a menu's layout), features (a mod's settings, keys, combat mode, saved data and co-op, and the mods that work with kjk), code (WebAssembly), hooks (the functions of WebAssembly and their data), studio (areas, maps and light) and studio-commands (how an AI works in kjk Studio, with every command). Without a topic, the answer lists the topics. A long guide answers with its sections, and section picks one. A long section ends with a list of its other parts, and section picks one of them by its heading.",
+        "Prints the guides for makers of mods as Markdown. The topics are: skill (the rules and the way of working for an AI), making-a-mod (from a new mod to a mod on GitHub), templates (what to change first in a mod from each template of new, with the name of the template as the section), models (models, lightsabers and pictures), records (every file of a mod without code, such as records, Force powers and texts), vehicles (vehicles, ships and animals to ride, and fights between ships), star-systems (star systems, planets, stations and travel), scripts (scripts that react to what happens in the game, with every event and function), campaign (tables in the save, trades, the clock of the game and new creatures), factions (factions with ranks, fame and infamy, duels, wars, bounties and safe zones), interactions (moves of two characters, unconscious characters, stealth and noises), screens (screens of a mod with tables and buttons), animations (animations for moves of two characters and for the seats of vehicles), vehicle-scripts (the functions for vehicles and ships in the NWScript files of KOTOR mods), event-log (how to list everything that happened in a recorded game), rules (every number of the rules), menus (colours, fonts and layouts of the menus), menu-parts (the sliders, bars and other parts of a menu's layout), features (a mod's settings, keys, combat mode, saved data and co-op, and the mods that work with kjk), code (WebAssembly), hooks (the functions of WebAssembly and their data), studio (areas, maps and light) and studio-commands (how an AI works in kjk Studio, with every command). Without a topic, the answer lists the topics. A long guide answers with its sections, and section picks one. A long section ends with a list of its other parts, and section picks one of them by its heading.",
         &[
             maybe_pick("topic", "The guide to print.", &GUIDES),
             maybe(

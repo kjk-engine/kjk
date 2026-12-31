@@ -628,7 +628,7 @@ that is seen through the opening of the port, so it is not seen through the wind
 door of two halves is in the opening until the area is loaded.
 A player in the ship sees and hears the people of the area through the airlock, and a player in the
 area sees and hears those in the ship. The step through the port is no cut in the picture
-([`NET.md`](NET.md), "People behind a doorway").
+([`docs/NET.md`](NET.md), "People behind a doorway").
 
 People walk through this doorway in both directions as through the one between two docked ships. A
 character comes out as far to the side as it went in. It keeps its speed, and it walks and looks
@@ -1306,7 +1306,7 @@ a port shut. A stored cell keeps the names of these areas
 (`universe_space::Asleep`), and it comes back when a player is in one of them.
 
 A craft without an inside gets no portal. `Universe::crafts_at_ports` lists these crafts for the
-players in the area, and message 35 tells them ([`NET.md`](NET.md), "Several active cells"). It also lists
+players in the area, and message 35 tells them ([`docs/NET.md`](NET.md), "Several active cells"). It also lists
 the crafts with a player for the cell that they are in, each with the way through its port
 (`CraftAtPort::hatch`). `crates/game/src/hatches.rs` makes a doorway of it. A player who
 takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
@@ -1320,7 +1320,7 @@ the universe asks the host for this area first (`Universe::wanted_modules`). The
 group `ships of the story` of `kjk sim probes`.
 
 `crates/sim/src/universe_modules.rs` brings players to another module without an install. The host
-allows it with `Universe::set_moves_players`. [`NET.md`](NET.md) describes the messages.
+allows it with `Universe::set_moves_players`. [`docs/NET.md`](NET.md) describes the messages.
 
 `crates/game/src/campaign_host.rs` starts the host of a campaign with several areas, and
 `crates/game/src/campaign_cells.rs` gives each module its cell. `crates/game/src/landing_view.rs`

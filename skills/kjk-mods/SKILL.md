@@ -258,6 +258,12 @@ KOTOR's menus show the pictures of KOTOR II. `stock` finds those pictures for a 
 | `star-systems` | Star systems, planets, stations, landing sites, and how ships travel between them. |
 | `scripts` | Scripts that react to what happens in the game, with every event and function. |
 | `campaign` | Tables that a mod keeps in the save, trades, the clock of the game, and new creatures. |
+| `factions` | Factions with ranks, fame and infamy, duels, wars, bounties and safe zones. |
+| `interactions` | Moves of two characters, unconscious characters, stealth and noises. |
+| `screens` | Screens of a mod with tables and buttons. |
+| `animations` | Animations for moves of two characters and for the seats of vehicles. |
+| `vehicle-scripts` | The functions for vehicles and ships in the NWScript files of KOTOR mods. |
+| `event-log` | How to list everything that happened in a recorded game. |
 | `rules` | Every number of the rules, with its name in a file, its value and what it does. |
 | `menus` | The colours, the fonts and the layouts of the menus. |
 | `menu-parts` | The sliders, bars and other parts that such a layout can place. |
