@@ -170,8 +170,7 @@ While nothing is chosen, this key still switches the leader.
 - A ship can also land in the areas of the game whose records have landing places
   (`docs/STAR-SYSTEMS.md`, "Landing and taking off"). The area loads while the ship flies down. The player can
   get out and walk around. Doors and scripts that lead to another area do nothing in this game,
-  so the player flies away with the ship again. This was tried out only with an empty field in
-  place of the area.
+  so the player flies away with the ship again.
 - A ship that prepares for a journey or flies fast can stop.
 
 When the ship cannot go there, the player reads why. For example, a ship has to fly away from
@@ -181,8 +180,7 @@ The console command `voyage` gives the same orders. Examples are `voyage launch`
 `voyage cruise halvane_waystation` and `voyage stop`.
 
 With `kjk net host-space --no-traffic` no other ships fly through the star systems. With
-`--record` that host keeps recordings of the last hour in its run folder. Travel was tried out
-only in checks without a picture so far.
+`--record` that host keeps recordings of the last hour in its run folder.
 
 The courier, the freighter and the frigate have rooms inside. While such a ship flies in open space,
 everybody on board can leave the

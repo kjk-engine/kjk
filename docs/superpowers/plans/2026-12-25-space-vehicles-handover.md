@@ -1,8 +1,8 @@
 # Handover of the space, vehicles and ships work
 
-**Date:** 2026-12-29
+**Date:** 2026-12-31
 **Branch:** `m5-space-vehicles-ships`, pull request #1387
-**Merged with:** commit `5a13aa7ed` of `main`
+**Merged with:** commit `3469085d1` of `main`
 **Design:** "Space, vehicles and ships in kjk", the document that the owner accepted on 2026-12-18 and changed on 2026-12-22. The numbers of sections, phases and experiments on this page are from it. The document is not in the repository.
 
 This page is for the team that reviews the work and goes on with it. It says what is built, where the code differs from the design, what was checked, and what only the team can check.
@@ -41,12 +41,12 @@ The branch is large. These parts change code that other work uses too, so a revi
 | 0. Foundations | Cells that turn and move, whole millimetres with a small rest, gravity, a medium and forces for each cell, the kinds of components for characters, crafts and objects, and the rules of a session (`[session]` in `mod.toml`). |
 | 1 and 2. Vehicles on the ground and mounts | Speeders, bikes, wheels, legs and creatures. Riders hold on with hands and feet, get on and off with a movement, and mounts follow the party into another area. Creatures have places for a saddle, a barding and saddlebags. |
 | 3. Universe catalogue | Star systems of both games and of kjk, records for mods, and generated galaxies with markets, traffic and landing places. |
-| 4. Ships | Six handling models, six assists, docking, walking aboard, rooms with furniture in the large ships, windows, guns, missiles, damage by parts, power, repair, tow lines, escape pods, and pieces of ships that break up. A dock port of a station can lead straight into an area of the game. A player who left a pod there gets back into it with the key for seats. |
-| 5. Crews and travel | Seats for a crew, orders, fast flights, jumps, landings in the areas of both games, a galaxy map from records, and flights in a campaign. The Ebon Hawk, the Leviathan, the Harbinger and the Ravager have their areas of the games inside. Citadel Station, the mine of Peragus, Yavin Station and the Star Forge have a hull and a port that leads into one of their areas. |
+| 4. Ships | Six handling models, six assists, docking, walking aboard, rooms with furniture in the large ships, windows, guns, missiles, damage by parts, power, repair, tow lines, escape pods, and pieces of ships that break up. A dock port of a station can lead straight into an area of the game. A player sees the inside of a ship or a station through its open port, with the people there, and steps through without a loading screen. Players can board an enemy ship and take it over. Stations can have turrets with a crew. A player who left a pod there gets back into it with the key for seats. |
+| 5. Crews and travel | Seats for a crew, orders, fast flights, jumps, landings in the areas of both games, a galaxy map from records, and flights in a campaign, during which the game also makes its autosaves. The Ebon Hawk, the Leviathan, the Harbinger and the Ravager have their areas of the games inside. Citadel Station, the mine of Peragus, Yavin Station and the Star Forge have a hull and a port that leads into one of their areas. |
 | 6. The universe at scale | 5,000 groups of ships, trade, raids, points of interest, quick fights that nobody sees, and up to 30 days that pass while the game is off. |
 | 7. Mods | Vehicles and space for records, scripts and WASM modules, with providers that a mod can replace. |
-| 8. Server | `kjk-server` with several universes, one process for each, players who go from one process to another, a database, recordings and the areas of KOTOR. |
-| Modding A and B | Events, services, campaign tables, trades and prices. |
+| 8. Server | `kjk-server` with several universes, one process for each, players who go from one process to another, a database, recordings and the areas of KOTOR. Doors and scripts there lead to the other areas, as in the game for one player. A server can load the mods that its settings name, and ships can land in generated star systems. |
+| Modding A and B | Events, services, campaign tables, trades and prices. Credits, items and experience can belong to each player, to a group of players, to the party or to the whole world. |
 | Modding C to F | Factions with fame, ranks, bounties, duels and wars, moves between characters, screens of mods, and animations of mods. |
 | Drawing and sound | Planets with air and clouds, belts and rings, stars, sunlight that moves through a cabin, day and night at ports, and the sound styles Cinematic, Cockpit and Vacuum. |
 
@@ -210,7 +210,29 @@ The approved test `mod_manager_m5_models::files_that_ask_for_too_much_are_refuse
 - Peragus stays in space after the story has destroyed it. The landing places of its hangar did so before.
 - A handling model in WASM needs 0.9 to 2.6 µs more for each vehicle and tick than a built-in one.
 - The messages between the processes of a server are not encrypted.
+- The next section has the limits of doorways between two cells.
 - `docs/VEHICLES.md`, "What vehicles do not do", and `docs/SERVER.md`, "Limits", have the rest.
+
+### Doorways between two cells
+
+A player can look and walk through the port of a docked ship or station. The other side is another cell, and this has some limits.
+
+While the player looks through the doorway:
+
+- The player cannot talk to anybody on the other side and cannot use anything there.
+- Placed sounds, sounds of scripts and explosions of mines on the other side are not heard. The sounds that are heard do not go round corners there.
+- Lamps that move do not light the room on the other side, and particles there take no light from it.
+- A player who watches a conversation on the other side sees no text when it belongs to another module.
+- While the camera is still in a station, the windows of the docked ship show stars but no ships outside.
+
+At the step through the doorway:
+
+- Capes and the hilts on belts start their movement again.
+- Bodies that a lightsaber cut are whole again, and the marks of hits on bodies are gone.
+- Effects that are part of the area appear only after the step.
+- The light on the character changes within one frame.
+
+The wing of a courier that is docked to another courier reaches into the cockpit of the other one. The doorways were not tried with the camera of Jedi Academy.
 
 ## Changes in files that this work does not own
 
