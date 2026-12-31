@@ -34,6 +34,7 @@ pub mod drape;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod profile;
+mod relief;
 mod solver;
 pub mod switches;
 mod trace;
@@ -44,6 +45,7 @@ pub use body::Body;
 pub use cloth::{Cloth, ClothStep, Fabric, Limb, Pattern, Sheet, quantize_hang};
 pub use profile::{Class, Override, Worn};
 pub use ragdoll::Frame;
+pub use relief::Relief;
 pub use solver::{Settings, Solver, Step, View};
 pub use tress::{Hair, Lock, Tress, Tresses};
 

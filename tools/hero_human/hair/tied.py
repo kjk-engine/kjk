@@ -36,6 +36,14 @@ def over(hair,s,step=.25):
     return layers.Sheet(lifted(hair,s.at(a,t),gap,(3.2,1.6)),-18,lambda g: s.normal(a,t),step)
 
 
+def combed(hair,s,rng,most=10.,steep=.36):
+    """The same surface with a hairline that is not even. The first centimetre of the hair lies flat on the skin, and the ends keep their place at the tie."""
+    a = np.arange(-18,19)
+    uneven = layers.blend(37,11,rng,1.)*c.smoothstep(12,8,abs(a))+2.2*np.exp(-np.square(a/1.3))-1.5*np.exp(-np.square((abs(a)-4.5)/1.6))
+    s = s.trimmed(np.maximum(3-uneven,0)/s.long)
+    return calm(s,layers.flat_edge(hair,s,head_normal,rows=c.smoothstep(13.5,11.5,abs(a)),most=most,steep=steep))
+
+
 def front_edge(hair,s,rng):
     """Thin pieces that start one after another along the hairline. They hide where the broad locks start."""
     for a in np.arange(-11.6,11.7,.30):
@@ -91,12 +99,7 @@ def build(name,refresh=False):
     obj = Obj('ponytail01')
     rng = [np.random.default_rng(170+k) for k in range(8)]
     s = surface(obj, crown=.2, tie=MIDDLE, fit=fit)
-    # The hair does not start on an even line.
-    a = np.arange(-18,19)
-    uneven = layers.blend(37,11,rng[6],1.)*c.smoothstep(12,8,abs(a))+2.2*np.exp(-np.square(a/1.3))-1.5*np.exp(-np.square((abs(a)-4.5)/1.6))
-    s = s.trimmed(np.maximum(3-uneven,0)/s.long)
-    # The first centimetre lies flat on the skin. The ends keep their place at the tie.
-    s = calm(s,layers.flat_edge(hair,s,head_normal,rows=c.smoothstep(13.5,11.5,abs(a))))
+    s = combed(hair,s,rng[6])
     s = over(hair,s)
     # The closed layer starts a centimetre behind the hairline, where it is hidden.
     pulled(hair,s,rng[0],tie=MIDDLE,start=.05,loose=165,fit=fit,under=.3,high=(1.6,3.0),root=(0.,.035),skip=0.,ears=22)

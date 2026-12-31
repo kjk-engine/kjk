@@ -4,6 +4,7 @@ The character file names the gender, the face (`likeness.py` writes it), the par
     {"gender": "female", "face": "bastila_face.npz", "look": {"eye": "eye_blue_grey_color", "brow": "brow_straight_dark",
      "lash": "lash_long_dark"}, "skin": {"tone": [1, 1, 1], "layers": {"lipstick": 0.5}},
      "models": {"head": "p_bastilah", "body": "p_bastilaba"}}
+`sculpt` holds small changes by hand (`sculpt.py`), and `brow_pull` says how much of the frown in the game's clips the face shows (0 to 1).
 `models` names the models of the game that the character replaces. Each character has textures of its own, whose names start
 with the name of the character file, so that one mod can hold many characters.
 
@@ -44,7 +45,20 @@ def face(spec: dict, folder: Path):
             k = at[f"face:{name}:{'pos' if x > 0 else 'neg'}"]
             extra = extra + abs(x) * s["moves"][k].astype(np.float64) @ b["turn"] / float(b["scale"])
             eyes = eyes + abs(x) * s["eyes"][k]
-    return symmetric(d["identity"]), extra, eyes
+    z = symmetric(d["identity"])
+    if spec.get("sculpt"):
+        import sculpt
+
+        g, b = c.gnm(), np.load(c.HERO / f"base_{spec['gender']}.npz")
+        more, eye_moves = sculpt.moves(spec["sculpt"], g.shape(z) + extra, g.joint_places(z)[2:4])
+        extra, eyes = extra + more, eyes + float(b["scale"]) * eye_moves @ b["turn"].T
+    return z, extra, eyes
+
+
+def points(spec: dict, folder: Path) -> np.ndarray:
+    """The points of the character's face in the space of the head model, in metres."""
+    z, extra, _ = face(spec, folder)
+    return c.gnm().shape(z) + extra
 
 
 def head(spec: dict, folder: Path):
@@ -59,7 +73,9 @@ def head(spec: dict, folder: Path):
     put = lambda p: float(b["scale"]) * p @ b["turn"].T + b["move"]  # noqa: E731
     joints = put(g.joint_places(z))
     joints[2:4] += eyes
-    return build_head.Head(spec["gender"], identity=z, placed=put(g.shape(z) + extra), joints=joints)
+    h = build_head.Head(spec["gender"], identity=z, placed=put(g.shape(z) + extra), joints=joints)
+    h.brow_pull = float(spec.get("brow_pull", 1.0))
+    return h
 
 
 def body_tone(gender: str, own: Path | None, tone) -> list[float]:
