@@ -188,6 +188,8 @@ These checks fail in the same way in a build of `main` at `5a13aa7ed` on the sam
 | `targeted` | `two_attackers`, `held_blow_keeps_its_move` |
 | `world streaming m4` | M4-9 JA Action headless Bevy continuity |
 
+The approved test `weather_in_scenes` fails with the feature `rig`. The commit `1e6af7007` of `main` added the resource for the capsules of lightsaber blades to `ModelAssets`, and the test does not create this resource. `crates/game_render/src/weather.rs` is the same in this branch and in `main`. This test was not run in a build of `main`. The checks of GitHub do not notice the fault, because they do not use the feature `rig`.
+
 An older build of `main` at `329c8c8c8` had more failures on a Windows laptop. This list was not made again for a newer commit.
 
 - Four checks of the group `firing motion` failed there: `raised_rifle_clears_face`, `each_gun_raised_on_carth`, `each_gun_raised_on_a_woman` and `each_gun_carried_on_carth`.

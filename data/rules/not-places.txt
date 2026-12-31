@@ -69,6 +69,7 @@ crates/sim/src/module.rs Spot.position  # as above
 crates/sim/src/target.rs Spot.at  # as above
 
 # What is worked out again in every tick.
+crates/sim/src/world/rewind.rs RewindPoint  # read only in the tick that noted it, and no origin moves before that
 crates/sim/src/world/craft_news.rs Look.there  # the news of a tick are gone before the next one
 crates/sim_core/src/craft.rs CraftRequest  # carried out in the tick in which a script or a mod asked for it
 crates/sim_world/src/craft.rs CraftHit.shot  # the hits of a tick are gone before the next one
