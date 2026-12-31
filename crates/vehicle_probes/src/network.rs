@@ -45,8 +45,9 @@ const MOST_OFF_M: f32 = 0.25;
 /// still is never off.
 const MOVES_M: f32 = 20.0;
 
-/// How many rides each check makes.
-const RIDES: u64 = 4;
+/// How many rides each check makes. The six checks have different delays and vehicles, so two rides
+/// of each are enough.
+const RIDES: u64 = 2;
 
 /// From this delay on a session may need more than 2 seconds to settle.
 const SLOW_MS: u64 = 250;

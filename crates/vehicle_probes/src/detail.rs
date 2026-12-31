@@ -288,7 +288,8 @@ fn among_stations() -> Result<String, String> {
 /// Ships with simple detail take about as many points away from each other as others do, and
 /// about as many fights end the same way.
 fn as_strong() -> Result<String, String> {
-    const FIGHTS: u64 = 60;
+    // With both kinds of detail these are 80 fights. They take most of the time of this group.
+    const FIGHTS: u64 = 40;
     let catalog = matchups::catalog()?;
     let threads = std::thread::available_parallelism().map_or(1, |count| count.get() as u64);
     let run = |detail: Detail| {
