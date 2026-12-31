@@ -61,7 +61,8 @@ pub enum Passage {
     /// It is back, because the other universe did not take it or because it could not be
     /// stored.
     Returned,
-    /// It waits, because nobody knows the address of the universe `to`.
+    /// It waits, because nobody knows the address of the universe `to`. This is said again each
+    /// time when the ship tries to leave.
     NoAddress { to: u16 },
     /// It could not leave for the universe `to` for too long, so its journey ends here.
     GaveUp { to: u16 },
@@ -181,7 +182,7 @@ impl Harbour {
 impl UniverseHost {
     /// From now on ships leave for the other universes of the server and come from them. The
     /// players of the universe `nth` connect to `addresses[&nth]`. A ship to a universe
-    /// without an address stays on its way.
+    /// without an address stays on its way until it gives up ([`Passage::GaveUp`]).
     ///
     /// The universe has to know which places the others have (`Universe::set_elsewhere`).
     /// This is for a server without a player of its own, because such a player cannot go to
@@ -296,21 +297,32 @@ impl UniverseHost {
             if harbour.rests.contains_key(&lead) {
                 continue;
             }
-            if !harbour.addresses.contains_key(&to) {
-                harbour.rests.insert(lead, now.plus(RESTS_US));
-                return self.note_ship(lead, Passage::NoAddress { to });
-            }
             let tries = harbour.tries.entry(lead).or_insert(Tries {
                 since: now,
                 left: None,
             });
-            let leaves = Sail::Leave {
-                lead,
-                to,
-                waited_ms: now.since(tries.since) / 1_000,
+            let waited_ms = now.since(tries.since) / 1_000;
+            let is_there = harbour.addresses.contains_key(&to);
+            // The time counts also when the other server does not run. Otherwise the ship would
+            // wait for ever.
+            let sail = match is_there {
+                true => Sail::Leave {
+                    lead,
+                    to,
+                    waited_ms,
+                },
+                false => Sail::Wait {
+                    lead,
+                    to,
+                    waited_ms,
+                },
             };
-            if self.stepper.queue_sail(leaves) {
+            if self.stepper.queue_sail(sail) {
                 harbour.unsettled = Some(Unsettled::Leaving);
+            }
+            if !is_there {
+                harbour.rests.insert(lead, now.plus(RESTS_US));
+                self.note_ship(lead, Passage::NoAddress { to });
             }
             return;
         }
@@ -374,6 +386,8 @@ impl UniverseHost {
                     ..Reason::of_server("ship.left")
                 });
             }
+            // It rests already.
+            (Sailed::Waits, _) => {}
             // Somebody aboard talks, or the ship has come out of its jump meanwhile.
             (Sailed::Stayed { lead, .. }, _) => {
                 harbour.rests.insert(lead, now.plus(TRIES_EVERY_US));

@@ -1,6 +1,6 @@
 //! Checks of ships that another server cannot take at once. Its seats have the characters of
-//! players who are gone, it does not know the ship, or somebody on board does not let the ship
-//! leave. The seats of the crew are for nobody else meanwhile.
+//! players who are gone, it does not know the ship or does not run, or somebody on board does not
+//! let the ship leave. The seats of the crew are for nobody else meanwhile.
 
 use net::wire::frame;
 use sim::{NewCharacter, Seat};
@@ -204,6 +204,29 @@ fn a_passenger_who_leaves(is_away: bool) -> Result<String, String> {
     )
 }
 
+/// The second server does not run, so nobody knows its address. The time counts all the same, and
+/// the ship comes out of its jump on its own server.
+fn a_server_that_does_not_run() -> Result<String, String> {
+    let mut servers = impatient(true)?;
+    servers.rigs[0].host.set_addresses(BTreeMap::new());
+    servers.jump();
+    let gave_up_s = until_it_gives_up(&mut servers)?;
+    let passages = servers.passages(0);
+    let (is_right, detail) = servers.judge();
+    let waited = passages.split_last().is_some_and(|(_, waited)| {
+        !waited.is_empty()
+            && waited
+                .iter()
+                .all(|one| *one == Passage::NoAddress { to: 1 })
+    });
+    check(
+        is_right && waited && servers.files() == 0,
+        format!(
+            "the ship came out of its jump {gave_up_s:.1} s after the order: {passages:?}. {detail}"
+        ),
+    )
+}
+
 /// The guest attacks without an end while the ship jumps. After a while the ship comes out of the
 /// jump on its own server.
 fn a_passenger_who_fights() -> Result<String, String> {
@@ -274,6 +297,10 @@ pub(super) fn probes() -> Checks {
         (
             "two servers and a passenger who leaves during the jump",
             a_passenger_who_leaves(true),
+        ),
+        (
+            "two servers and a server that does not run",
+            a_server_that_does_not_run(),
         ),
         (
             "two servers and a passenger who fights",
