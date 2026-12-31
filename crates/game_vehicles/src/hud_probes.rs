@@ -332,6 +332,26 @@ fn journey_keys() -> Result<String, String> {
     )
 }
 
+/// The line of a ship on the ground has only the key that takes off, because there is nothing else
+/// to choose. The line has the keys that choose as soon as there are two journeys.
+fn one_journey() -> Result<String, String> {
+    let line = |trips: usize| {
+        let mut used = VehicleUse::default();
+        used.trips = trips;
+        used.trip = Some(TravelOrder::Go(Goal::Launch));
+        World::new()
+            .run_system_once(move |prompts: Prompts| {
+                trip_line(&used, &prompts, |_| String::new()).unwrap_or_else(String::new)
+            })
+            .map_err(|error| error.to_string())
+    };
+    let (one, two) = (line(1)?, line(2)?);
+    check(
+        one == "Tab: Take off" && two == "Tab: Take off   Comma and Period: Choose another",
+        format!("with one journey the line is {one:?}, and with two it is {two:?}"),
+    )
+}
+
 /// The line about ports and escape pods is in the same column as the lines that begin with the
 /// speed, and it comes before them. However many lines there are, it is above them.
 fn over_the_speed() -> Result<String, String> {
@@ -494,6 +514,7 @@ pub fn probes() -> Checks {
         ("a boarder gets back into the pod", pod_at_the_port()),
         ("the key for a pod at an area", pod_at_an_area()),
         ("the names of the keys for a journey", journey_keys()),
+        ("the line for a single journey", one_journey()),
         ("the line over the speed", over_the_speed()),
     ]
 }
