@@ -179,9 +179,20 @@ impl Setup {
     }
 
     /// The universe before its first tick, changed by `change`. Only the first
-    /// cell is active. A session with one cell has the universe that a module
-    /// of KOTOR has.
+    /// cell is active. The others are stored until the host runs them. They have
+    /// their creatures already.
     fn universe(&mut self, change: impl FnOnce(&mut Universe)) -> Universe {
+        let mut universe = self.with_all(change);
+        for planned in &self.cells[1..] {
+            let stored = universe.demote_cell(planned.id);
+            stored.unwrap_or_else(|error| panic!("cell {:?}: {error}", planned.id));
+        }
+        universe
+    }
+
+    /// The same with all cells active. A session with one cell has the universe
+    /// that a module of KOTOR has.
+    fn with_all(&mut self, change: impl FnOnce(&mut Universe)) -> Universe {
         let most = self.cells.len() as u8;
         let (seats, sheet) = (self.seats, self.sheet);
         let config = |planned: &Planned| WorldConfig {
@@ -198,7 +209,7 @@ impl Setup {
             _ => Universe::new_multi_cell(most, first.id, first.frame(), begun, level),
         };
         let mut universe = universe.unwrap_or_else(|error| panic!("the first cell: {error}"));
-        for planned in &mut *others {
+        for planned in others {
             if let Some(ship) = &mut planned.ship {
                 let world = universe
                     .cell_mut(first.id)
@@ -217,12 +228,6 @@ impl Setup {
         }
         change(&mut universe);
         universe.set_portals_wait(true);
-        // The others are stored until the host runs them. They have their
-        // creatures already.
-        for planned in others {
-            let stored = universe.demote_cell(planned.id);
-            stored.unwrap_or_else(|error| panic!("cell {:?}: {error}", planned.id));
-        }
         universe
     }
 
@@ -244,6 +249,22 @@ impl Setup {
         let levels = self.cells.iter().map(|cell| (cell.id, cell.level.clone()));
         levels.collect()
     }
+
+    /// This session as a save that was made before its first tick. All its cells
+    /// ran when `ran` says so, and otherwise only the first one.
+    pub fn saved(mut self, ran: bool) -> Saved {
+        let mut universe = match ran {
+            true => self.with_all(|_| {}),
+            false => self.universe(|_| {}),
+        };
+        Saved {
+            head: universe.to_head(),
+            area: None,
+            levels: self.levels(),
+            cells: self.cells(),
+            added: self.added,
+        }
+    }
 }
 
 /// The levels of a universe.
@@ -263,6 +284,9 @@ pub struct Begun {
 /// A game that was saved, with what a session needs besides.
 pub struct Saved {
     pub head: UniverseHead,
+    /// The module that the players load first when the save was made in no module, as in open
+    /// space. Its level is that of no cell.
+    pub area: Option<Level>,
     pub levels: Levels,
     pub cells: Box<dyn Cells>,
     pub added: AddedInterest,
@@ -531,10 +555,7 @@ impl Guest {
 /// Changes the world of a cell that runs.
 pub fn change_world(universe: &mut Universe, cell: CellId, change: impl FnOnce(&mut Snapshot)) {
     let cell = universe.cell_mut(cell).expect("it is active").sim_mut();
-    let mut snapshot = cell.snapshot();
-    change(&mut snapshot);
-    let level = cell.level().clone();
-    cell.restore_from(&snapshot, &level).expect("it restores");
+    cell.change(change).expect("it restores");
 }
 
 /// The command that takes a character from `place` to `goal`. Each seat walks
@@ -1064,21 +1085,16 @@ impl Rig {
 
     /// The other module is there. The session goes on in the universe of
     /// `setup`, whose first level must be a module.
-    pub fn install(&mut self, mut setup: Setup) {
-        let head = setup.universe(|_| {}).to_head();
-        self.load(Saved {
-            head,
-            levels: setup.levels(),
-            cells: setup.cells(),
-            added: setup.added,
-        });
+    pub fn install(&mut self, setup: Setup) {
+        self.load(setup.saved(false));
     }
 
     /// The session goes on in a game that was saved. The level of its primary
-    /// cell must be a module.
+    /// cell must be a module, unless the save names an area.
     pub fn load(&mut self, saved: Saved) {
         let Saved {
             mut head,
+            area,
             levels,
             cells,
             added,
@@ -1092,15 +1108,27 @@ impl Rig {
             .universe;
         universe.set_portals_wait(true);
         let first = universe.cell_mut(head.primary_cell).expect("it is active");
-        let after = first.snapshot();
-        let level = &levels[&head.primary_cell];
+        let mut after = first.snapshot();
+        if let Some(area) = &area {
+            let config = WorldConfig {
+                seats: self.server.seats(),
+                ..WorldConfig::one_seat()
+            };
+            let world = SimWorld::new(config, area.clone());
+            after = world.unwrap_or_else(|why| panic!("{why}")).snapshot();
+            after.tick = head.tick;
+        }
+        let level = area.as_ref().unwrap_or(&levels[&head.primary_cell]);
         let announced = Announcement::new(level, None, &after).expect("a module");
         self.server.set_hidden(added.hidden.clone());
-        self.server.installed(self.now, announced, &after);
+        match &area {
+            Some(_) => (self.server).reloaded_outside(self.now, announced, &after),
+            None => self.server.installed(self.now, announced, &after),
+        }
         let recording = UniverseRecording::start(&mut universe);
         for player in &mut self.players {
             player.levels.clone_from(&levels);
-            player.installs = Some(head.primary_cell);
+            player.installs = Some(level.clone());
         }
         self.recordings.push((recording, levels));
         self.past.clear();

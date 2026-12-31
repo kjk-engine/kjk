@@ -11,7 +11,9 @@ use kjk_game::host_cells::{LoadedCell, LoadsCells};
 use kjk_game::own_host::{self, Joins, OwnHost, PAD, Spec, begin};
 use kjk_game::stage_cells::{self, StageCells};
 use kjk_game::stream_loader::CellKey;
-use kjk_game::{arena, console_view, installs, net_join, solo, space_arena, space_bodies};
+use kjk_game::{
+    arena, console_view, installs, net_join, own_host_probes, solo, space_arena, space_bodies,
+};
 use net::io::Udp;
 use net::netem::Conditions;
 use net::session::cells_msg::CellPlace;
@@ -229,8 +231,32 @@ fn ports_of(project: &str, texts: &[&str]) -> Result<server_port::Ports, String>
             record::parse_record_toml(text, project)?,
         ));
     }
-    let records = content_catalog::records_of(engine, vfs::Game::Kotor2)?;
-    installs::stage_ports_with(engine, records.with(&changes)?)
+    let game = vfs::Game::Kotor2;
+    let records = content_catalog::records_of(engine, game)?;
+    installs::stage_ports_with(engine, game, records.with(&changes)?)
+}
+
+/// A ship takes off from the space stage with the star systems of KOTOR, and with those of
+/// KOTOR 2.
+fn leaves_in_both_games() -> Result<String, String> {
+    let engine = crate::engine();
+    let mut said = Vec::new();
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let records = content_catalog::records_of(engine, game)?;
+        let ports = installs::stage_ports_with(engine, game, records)
+            .map_err(|why| format!("{game:?}: {why}"))?;
+        let mut stage = Stage::among(&ports)?;
+        for _ in 0..125 {
+            stage.step(None);
+        }
+        let vehicle = stage.ship;
+        stage.step(Some(Action::EnterSeat { vehicle, seat: 0 }));
+        stage.goes(Goal::Launch)?;
+        let beside = space_arena::beside_in(ports.stars());
+        (stage.until(TravelStep::Risen(beside), 40)).map_err(|why| format!("{game:?}: {why}"))?;
+        said.push(format!("{game:?} with {} ports", ports.planets().len()));
+    }
+    Ok(format!("a ship took off in {}", said.join(" and in ")))
 }
 
 /// The galaxies of two sample projects replace the one of kjk. The stage is then beside the
@@ -459,7 +485,7 @@ fn alone(courtyard: bool) -> Result<String, String> {
     let goals = match courtyard {
         true => {
             let site = InternId::of(COURTYARD);
-            let area = areas.iter().find(|area| area.site == site);
+            let area = areas.iter().find(|area| area.site == Some(site));
             Goals {
                 way: Goal::Jump(InternId::of(DANTOOINE)),
                 site,
@@ -579,7 +605,7 @@ fn area_for_who_stands() -> Result<String, String> {
     let ports = ports()?;
     let areas = stage_cells::areas(ports.stars(), space_arena::NAME);
     let site = InternId::of(COURTYARD);
-    let area = areas.iter().find(|area| area.site == site);
+    let area = areas.iter().find(|area| area.site == Some(site));
     let area = area.ok_or("no area for the port")?.clone();
     let loader = Fields {
         level: level(&ports),
@@ -696,6 +722,13 @@ fn things_in_space() -> Result<String, String> {
 /// The game of the player who plays the space stage alone asks its own host for the rule of the
 /// cheats, as it does in a game of KOTOR.
 fn asks_for_cheats() -> Result<String, String> {
+    plays_alone(console_view::probes::asks_its_own_host)
+}
+
+/// The game of the player who plays the space stage alone, with the host in the same program.
+fn plays_alone(
+    plays: impl FnOnce(net_join::Joining, Level, Snapshot) -> Result<String, String>,
+) -> Result<String, String> {
     let (ports, sheet) = (ports()?, Sheet::dev_jedi());
     let pad = level(&ports);
     let rules = Arc::new(RuleBook::defaults());
@@ -723,7 +756,7 @@ fn asks_for_cheats() -> Result<String, String> {
         Arc::clone(&rules),
     )?;
     joining.own_host = Some(host);
-    console_view::probes::asks_its_own_host(joining, pad, start)
+    plays(joining, pad, start)
 }
 
 /// Mods that change only what a player sees are off where players fight each other, but a player who
@@ -839,12 +872,20 @@ pub fn probes() -> Checks {
 pub fn areas() -> Checks {
     vec![
         (
+            "a ship leaves the space stage in both games",
+            leaves_in_both_games(),
+        ),
+        (
             "the space stage in a project with a galaxy of its own",
             in_a_project(),
         ),
         (
             "an area behind a port for somebody who stands in the ship",
             area_for_who_stands(),
+        ),
+        (
+            "the recordings of a player alone on the space stage",
+            plays_alone(own_host_probes::leaves_recordings),
         ),
     ]
 }

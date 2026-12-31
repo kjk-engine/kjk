@@ -4,7 +4,7 @@
 
 use toml_edit::{DocumentMut, Item, Table, value};
 
-use crate::layout_files::{self, File, Tokens};
+use crate::layout_files::{self, File, Tokens, Words};
 
 /// The folder of the files in a mod.
 pub const FOLDER: &str = "ui/screens/";
@@ -134,6 +134,18 @@ fn has_own_title(layout: &File) -> bool {
     })
 }
 
+/// A label that shows a value of the mod is empty until the mod sends the value. Without this, a
+/// label that is made from a `part` shows the words of that part, such as "Music Volume".
+fn without_borrowed_words(layout: &mut File) {
+    let (File::Override { controls, .. } | File::Standalone { controls, .. }) = layout;
+    for spec in controls {
+        let is_borrowed = spec.part.is_some() && spec.words.is_none();
+        if is_borrowed && spec.own.bind_text.is_some() {
+            spec.words = Some(Words::Own(String::new()));
+        }
+    }
+}
+
 /// Reads the screen `name` of the mod `owner` from the text of its file. `label` names the file
 /// in messages.
 pub fn parse(
@@ -180,7 +192,8 @@ pub fn parse(
     if !document.contains_key("layout") {
         document.insert("layout", value(name));
     }
-    let layout = layout_files::read_document(label, &document, tokens)?;
+    let mut layout = layout_files::read_document(label, &document, tokens)?;
+    without_borrowed_words(&mut layout);
     Ok(ScreenFile {
         title: (text(&table, "title").map_err(fail)?).filter(|_| !has_own_title(&layout)),
         cursor: word(&table, "cursor", &cursors).map_err(fail)?,

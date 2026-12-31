@@ -251,6 +251,7 @@ pub mod world {
     pub mod floor_probes;
     pub mod force_points_probes;
     pub mod force_probes;
+    pub mod group_probes;
     pub mod guest_probes;
     pub mod held_probes;
     pub mod hold_probes;

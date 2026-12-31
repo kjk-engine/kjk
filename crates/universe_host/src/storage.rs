@@ -86,7 +86,8 @@ pub struct Commit {
     pub reasons: Vec<Reason>,
     /// The players who have a seat in the universe.
     pub guests: Vec<Guest>,
-    /// The players who left it with a ship not long ago.
+    /// The players who left it with a ship. A host that keeps the seats of its players lists up
+    /// to 1,024 of them, and another host only those who left in the last minute.
     pub gone: Vec<Gone>,
     /// `changes` are all rows of the universe, and every other row is gone.
     pub is_whole: bool,
@@ -104,7 +105,7 @@ pub struct Claim {
     pub rows: Rows,
     /// The players who had a seat then.
     pub guests: Vec<Guest>,
-    /// The players who had left with a ship not long before.
+    /// The players who had left with a ship.
     pub gone: Vec<Gone>,
     /// What somebody who looks after the server should know.
     pub notes: Vec<String>,

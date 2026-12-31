@@ -86,7 +86,7 @@ name = "Height of a Standing Ship"
 value = 0.2
 unit = "m"
 range = [0.16, 1.0]
-summary = "A ship stands on the ground when its belly is less than {vehicles.landing.stands_m} above it. A ship that lands or that somebody calls is put 0.15 m above the ground."
+summary = "A ship stands on the ground when its belly is less than {vehicles.landing.stands_m} above it. On uneven ground it also stands when only a part of its hull is that close to the ground. A ship that lands or that somebody calls is put 0.15 m above the ground."
 source = "ours"
 see = "vehicle_handling::ground::Under::carries"
 

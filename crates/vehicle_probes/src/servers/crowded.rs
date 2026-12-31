@@ -1,7 +1,11 @@
 //! Checks of ships that another server cannot take at once. Its seats have the characters of
-//! players who are gone, it does not know the ship or does not run, or somebody on board does not
-//! let the ship leave. The seats of the crew are for nobody else meanwhile.
+//! players who are gone, or they are kept for such players. It does not know the ship or does not
+//! run, or somebody on board does not let the ship leave. The seats of the crew are for nobody else
+//! meanwhile.
 
+use net::NetTime;
+use net::session::SeatKey;
+use net::session::server::RECONNECT_US;
 use net::wire::frame;
 use sim::{NewCharacter, Seat};
 use universe_host::probes::rig::change_world;
@@ -48,6 +52,7 @@ fn add_character(rig: &mut Rig, seat: Seat) -> Result<SimId, String> {
         at: [0.0, 40.0 * f32::from(seat.0), 0.0],
         yaw: 0.0,
         sheet: WorldConfig::one_seat().sheet,
+        persona: None,
     };
     rig.change(|universe| universe.add_character(seat, &new))
 }
@@ -227,6 +232,51 @@ fn a_server_that_does_not_run() -> Result<String, String> {
     )
 }
 
+/// The characters belong to their players for good, as on `kjk-server`. A player who leaves on
+/// purpose keeps the seat, also on a server that waits for ships.
+fn a_player_who_keeps_the_seat() -> Result<String, String> {
+    let mut servers = Servers::begin_with(true, true, false)?;
+    let first = &mut servers.rigs[0];
+    first.leave(usize::from(GUEST.0));
+    first.let_go(usize::from(GUEST.0));
+    let open = first.server.open_seats();
+    first.run(2.0);
+    let later = first.server.open_seats();
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && open.is_empty() && later.is_empty(),
+        format!(
+            "the seats {open:?} were free after the player had left, and {later:?} two seconds later. {detail}"
+        ),
+    )
+}
+
+/// Both seats of the second server are kept for good for players who have been away for more than
+/// a minute, as on `kjk-server`. The crew of a ship gets these seats.
+fn takes_kept_seats() -> Result<String, String> {
+    let mut servers = Servers::begin_with(true, true, false)?;
+    for (nth, seat) in [(1, PILOT), (2, GUEST)] {
+        let server = &mut servers.rigs[1].server;
+        if !server.reserve(seat, SeatKey([nth; 16]), FOR_GOOD) {
+            return Err(format!("{seat:?} is not free at the beginning"));
+        }
+    }
+    servers.until("the players are away for a minute", 90.0, |servers| {
+        servers.rigs[1].now > NetTime(RECONNECT_US)
+    })?;
+    servers.jump();
+    let there_s = servers.until("the players are on the other server", 60.0, |servers| {
+        servers.players(1) == 2 && servers.rigs[0].guests.is_empty()
+    })?;
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && servers.is_in_jump(1).is_some(),
+        format!(
+            "both players were on the second server {there_s:.2} s after the order, in the seats of two players who were gone. {detail}"
+        ),
+    )
+}
+
 /// The guest attacks without an end while the ship jumps. After a while the ship comes out of the
 /// jump on its own server.
 fn a_passenger_who_fights() -> Result<String, String> {
@@ -301,6 +351,14 @@ pub(super) fn probes() -> Checks {
         (
             "two servers and a server that does not run",
             a_server_that_does_not_run(),
+        ),
+        (
+            "two servers and a player who keeps the seat",
+            a_player_who_keeps_the_seat(),
+        ),
+        (
+            "two servers and seats that are kept for others",
+            takes_kept_seats(),
         ),
         (
             "two servers and a passenger who fights",

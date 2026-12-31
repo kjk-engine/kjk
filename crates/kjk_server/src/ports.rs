@@ -4,7 +4,8 @@
 //! only run while somebody is there or flies down to them.
 //!
 //! A server needs no files of a game. When the settings name the folders of KOTOR, ships can
-//! also land in the areas of KOTOR 1.
+//! also land in the areas of KOTOR 1, and doors and scripts lead the players from there into all of
+//! its other areas.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,7 +14,8 @@ use net::session::InstallRequest;
 use record::{RecordPatch, parse_record_toml};
 use server_port::Content;
 use server_port::cells::{self, Area, FIRST as PORT, GameAreas, Made, PortCells};
-use server_port::files::{AreaFiles, Kotor};
+use server_port::files::{self, AreaFiles, Kotor};
+use session::portraits::Portraits;
 use sim::hooks::ModHooks;
 use sim::motion::AnimTable;
 use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
@@ -75,7 +77,7 @@ pub fn engine(parts: &[Register]) -> Result<Engine, EngineError> {
 /// changes of the mods and of the settings.
 pub struct Ports {
     settings: Settings,
-    /// The areas of KOTOR 1 where ships can land, and what reads them.
+    /// The areas of KOTOR 1, and what reads them.
     areas: Vec<Area>,
     files: Option<Arc<dyn AreaFiles>>,
     /// Where the new players of each universe begin.
@@ -122,6 +124,14 @@ impl AreaFiles for WorldAreas {
         self.files.has(module)
     }
 
+    fn modules(&self) -> Vec<String> {
+        self.files.modules()
+    }
+
+    fn faces(&self) -> Option<Portraits> {
+        self.files.faces()
+    }
+
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
         let level = self.files.level(request)?;
         let level = self.ports.with_records(level);
@@ -159,6 +169,9 @@ impl Ports {
             None => engine(&[]).map_err(|error| error.to_string())?,
         };
         engine.check_several_cells()?;
+        // What reads an area of KOTOR makes its level with the parts of the program. They are
+        // not known otherwise, and the area then does not load.
+        sim::set_default_stage_plugins(engine.stages());
         let records = content_catalog::records_of(&engine, Game::Kotor1)?;
         let mut own = Vec::new();
         for file in &settings.records {
@@ -202,16 +215,27 @@ impl Ports {
             if let Some(gone) = areas.iter().find(|area| !files.has(&area.module)) {
                 return Err(format!("KOTOR 1 has no area `{}`", gone.module));
             }
+            areas = cells::with_modules(areas, &files.modules());
         }
-        let port = |planet: &str| of_server(made.level(planet), &hooks, &engine);
-        let first = |own: &crate::UniverseSettings| port(&own.planet);
-        let other = |planet: &String| (server_port::site(planet), port(planet));
+        let tables = files
+            .as_ref()
+            .map(|files| files.level(&files::tables(Game::Kotor1)));
+        let tables = tables.transpose()?;
+        let port = move |level: Level| {
+            let level = of_server(level, &hooks, &engine);
+            match &tables {
+                Some(area) => level.with_tables_of(area),
+                None => level,
+            }
+        };
+        let first = |own: &crate::UniverseSettings| port(made.level(&own.planet));
+        let other = |planet: &String| (server_port::site(planet), port(made.level(planet)));
         let (ports, others) = (
             settings.universes.iter().map(first).collect(),
             made.planets().iter().map(other).collect(),
         );
         let stars = Arc::clone(made.stars());
-        let made = move |name: &str| Some(of_server(made.made(name)?, &hooks, &engine));
+        let made = move |name: &str| Some(port(made.made(name)?));
         Ok(Self {
             settings: settings.clone(),
             ports,
@@ -237,10 +261,13 @@ impl Ports {
     /// Loads every area of KOTOR 1 where ships can land, and says why one does not load. The
     /// answer is how many there are.
     pub fn check_areas(&self) -> Result<usize, String> {
-        for area in &self.areas {
+        let areas = self.areas.iter().filter(|area| area.site.is_some());
+        let mut count = 0;
+        for area in areas {
             self.area(area)?;
+            count += 1;
         }
-        Ok(self.areas.len())
+        Ok(count)
     }
 
     fn area(&self, area: &Area) -> Result<Level, String> {
@@ -402,8 +429,9 @@ impl World for Ports {
             let game = Game::Kotor1.key();
             GameAreas::new(game, Arc::clone(files), &self.areas)
         });
+        let faces = self.files.as_ref().and_then(|files| files.faces());
         let cells = PortCells::new(first, &self.others, begins).with_areas(areas);
-        Box::new(cells.with_made(self.made.clone()))
+        Box::new(cells.with_faces(faces).with_made(self.made.clone()))
     }
 
     fn settle(&self, nth: u16, universe: &mut Universe) {

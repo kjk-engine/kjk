@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use net::session::InstallRequest;
 use net::session::cells_msg::CellPlace;
 use net::session::server::CellAbout;
+use session::portraits::Portraits;
 use sim::combat::Sheet;
 use sim::{CellFrame, CellId, FIRST_OWN_CELL, Level, NewCharacter, Seat, Universe, WorldConfig};
 use sim_core::InternId;
@@ -41,6 +42,9 @@ const AREAS_APART_MM: i64 = -100_000_000;
 /// The areas in generated star systems have the numbers from this one on. Each kind of area has so
 /// many numbers for itself, and the ports are the first kind.
 const FIRST_MADE: u32 = 1 << 20;
+
+/// The areas without landing places have the last of these numbers ([`with_modules`]).
+const FIRST_MODULE: u32 = FIRST_OWN_CELL - FIRST_MADE;
 
 /// They are in a lattice around the middle of the universe, whose points are so far apart, in
 /// millimetres. The whole lattice is nearer to the middle than the journeys between the stars.
@@ -116,7 +120,7 @@ impl Made {
         let site = made_site(frame);
         Some(Area {
             cell: frame.id,
-            site,
+            site: Some(site),
             module: copy_of_area(files, &space_api::copy_at(site)),
         })
     }
@@ -127,12 +131,13 @@ impl Made {
     }
 }
 
-/// An area of a game where ships can land.
+/// An area of a game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Area {
     pub cell: CellId,
-    /// The record of its landing places.
-    pub site: InternId,
+    /// The record of its landing places. Players come into an area without one only through a door
+    /// or a script.
+    pub site: Option<InternId>,
     pub module: String,
 }
 
@@ -140,7 +145,8 @@ impl Area {
     /// Where the area is in the universe.
     pub fn frame(&self) -> CellFrame {
         if self.cell.0 >= FIRST_MADE {
-            return made_frame(self.cell, self.site);
+            let site = self.site.unwrap_or_else(|| InternId::of(&self.module));
+            return made_frame(self.cell, site);
         }
         let nth = i64::from(self.cell.0 - FIRST_AREA) + 1;
         CellFrame::at_mm(self.cell, [nth * AREAS_APART_MM, 0, 0])
@@ -179,14 +185,44 @@ pub fn areas(stars: &UniverseCatalog, first: &str) -> Vec<Area> {
         .zip(sites)
         .map(|(number, site)| Area {
             cell: CellId(number),
-            site: site.id,
+            site: Some(site.id),
             module: site.area.clone(),
         })
         .collect()
 }
 
-/// The areas of a game that a server loads when ships fly down to them. Each area is loaded on a
-/// thread of its own, so the universe goes on meanwhile.
+/// `areas` and all the others of the game, whose names are `modules`. The number of each of these
+/// comes from its name. It is therefore the same in every save, also when the game gets another
+/// area later.
+pub fn with_modules(mut areas: Vec<Area>, modules: &[String]) -> Vec<Area> {
+    let known: BTreeSet<&str> = areas.iter().map(|area| area.module.as_str()).collect();
+    let new: BTreeSet<String> = modules
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let new: Vec<String> = (new.into_iter())
+        .filter(|name| !known.contains(name.as_str()))
+        .collect();
+    let mut taken = BTreeSet::new();
+    for module in new {
+        let from = (InternId::of(&module).0 % u64::from(FIRST_MADE)) as u32;
+        // Two names can come to the same number. The second one then takes the next free one.
+        let mut free = (0..FIRST_MADE).map(|step| (from + step) % FIRST_MADE);
+        let Some(number) = free.find(|number| taken.insert(*number)) else {
+            break;
+        };
+        areas.push(Area {
+            cell: CellId(FIRST_MODULE + number),
+            site: None,
+            module,
+        });
+    }
+    areas
+}
+
+/// The areas of a game that a server loads when ships fly down to them, or when players go there
+/// through a door or a script. Each area is loaded on a thread of its own, so the universe goes on
+/// meanwhile.
 pub struct GameAreas {
     game: &'static str,
     files: Arc<dyn AreaFiles>,
@@ -277,10 +313,11 @@ pub struct PortCells<B> {
     /// The ports of the other planets, each with the record of its landing places.
     others: BTreeMap<CellId, (InternId, Level)>,
     areas: Option<GameAreas>,
+    faces: Option<Portraits>,
     /// The areas in generated star systems. They come to the others when a ship flies down to
     /// them.
     made: Option<Made>,
-    /// Ships fly down to these.
+    /// Ships fly down to these, or players wait for them.
     wanted: BTreeSet<CellId>,
     /// Since when nobody is in a port that runs.
     unused: BTreeMap<CellId, u64>,
@@ -310,6 +347,7 @@ where
                 .filter(|(_, (_, level))| level.name() != first)
                 .collect(),
             areas: None,
+            faces: None,
             made: None,
             wanted: BTreeSet::new(),
             unused: BTreeMap::new(),
@@ -318,7 +356,13 @@ where
         }
     }
 
-    /// Ships can land in `areas` too.
+    /// A new player gets one of `faces`.
+    #[must_use]
+    pub fn with_faces(self, faces: Option<Portraits>) -> Self {
+        Self { faces, ..self }
+    }
+
+    /// Ships can land in `areas` too, and players can go there through a door or a script.
     #[must_use]
     pub fn with_areas(self, areas: Option<GameAreas>) -> Self {
         Self { areas, ..self }
@@ -340,6 +384,29 @@ impl<B> PortCells<B> {
         self.areas.as_ref()?.all.get(&cell)
     }
 
+    /// The cell of the area or the port with the name `module`. There is none when the server
+    /// does not have it.
+    fn cell_of(&self, module: &str) -> Option<CellId> {
+        let is_it = |name: &str| name.eq_ignore_ascii_case(module);
+        if is_it(&self.first) {
+            return Some(FIRST);
+        }
+        let ports = self
+            .others
+            .iter()
+            .map(|(cell, (_, level))| (*cell, level.name()));
+        let areas = self.areas.iter().flat_map(|areas| areas.all.values());
+        let mut all = ports.chain(areas.map(|area| (area.cell, area.module.as_str())));
+        all.find(|(_, name)| is_it(name)).map(|(cell, _)| cell)
+    }
+
+    /// Whether the area `cell` did not load before.
+    fn is_broken(&self, cell: CellId) -> bool {
+        self.areas
+            .as_ref()
+            .is_some_and(|areas| areas.broken.contains(&cell))
+    }
+
     /// Whether `cell` is a port or an area that does not always run.
     fn has(&self, cell: CellId) -> bool {
         self.others.contains_key(&cell) || self.area(cell).is_some()
@@ -349,8 +416,8 @@ impl<B> PortCells<B> {
     fn add_made(&mut self, area: Area) {
         if Made::PORTS.contains(&area.cell.0) {
             let level = self.made.as_ref().and_then(|made| made.port(&area.module));
-            let level = level.map(|level| (area.cell, (area.site, level)));
-            self.others.extend(level);
+            let known = area.site.zip(level);
+            self.others.extend(known.map(|known| (area.cell, known)));
         } else if let Some(areas) = &mut self.areas {
             areas.all.insert(area.cell, area);
         }
@@ -367,20 +434,20 @@ impl<B> PortCells<B> {
         };
         let numbers = CellId(kind * FIRST_MADE)..CellId((kind + 1) * FIRST_MADE);
         let ports = self.others.range(numbers.clone());
-        let ports = ports.map(|(cell, (site, _))| (*cell, *site));
+        let ports = ports.map(|(cell, (site, _))| (*cell, Some(*site)));
         let areas = self.areas.iter().map(|areas| &areas.all);
         let areas = areas.flat_map(|all| all.range(numbers.clone()));
         let areas = areas.map(|(cell, area)| (*cell, area.site));
         let mut next = numbers.start;
         for (cell, own) in ports.chain(areas) {
-            if own == site {
+            if own == Some(site) {
                 return;
             }
             next = CellId(cell.0 + 1);
         }
         self.add_made(Area {
             cell: next,
-            site,
+            site: Some(site),
             module: name.to_string(),
         });
     }
@@ -473,15 +540,28 @@ where
             loads.filter(|area| !areas.broken.contains(&area.cell))
         });
         let all: BTreeMap<InternId, CellId> = (ports.map(|(cell, site)| (site, cell)))
-            .chain(areas.map(|area| (area.site, area.cell)))
+            .chain(areas.filter_map(|area| Some((area.site?, area.cell))))
             .collect();
         let known = sites.iter().filter_map(|(site, _)| all.get(site));
-        self.wanted = known.copied().collect();
+        self.wanted.extend(known);
         // The first area always runs.
         let missing = (sites.iter()).filter(|(site, area)| {
             !all.contains_key(site) && !area.eq_ignore_ascii_case(&self.first)
         });
         missing.map(|(_, area)| area.clone()).collect()
+    }
+
+    fn modules_wanted(&mut self, modules: &[String]) -> Vec<String> {
+        let mut missing = Vec::new();
+        for module in modules {
+            match self.cell_of(module).filter(|cell| !self.is_broken(*cell)) {
+                Some(cell) => {
+                    self.wanted.insert(cell);
+                }
+                None => missing.push(module.clone()),
+            }
+        }
+        missing
     }
 
     fn new_character(&mut self, seat: Seat, active: &BTreeSet<CellId>) -> Option<NewCharacter> {
@@ -491,6 +571,7 @@ where
             at,
             yaw,
             sheet,
+            persona: (self.faces.as_ref()).and_then(|faces| faces.default(seat, None)),
         })
     }
 

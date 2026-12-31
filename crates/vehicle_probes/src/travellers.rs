@@ -488,7 +488,7 @@ fn turns_back() -> Result<String, String> {
     let events = || crew.rig.host_events.iter();
     let missing: Vec<&str> = events()
         .filter_map(|event| match event {
-            HostEvent::NoModule { module } => Some(module.as_str()),
+            HostEvent::NoModule { module, .. } => Some(module.as_str()),
             _ => None,
         })
         .collect();

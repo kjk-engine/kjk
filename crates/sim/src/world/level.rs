@@ -888,6 +888,22 @@ impl Level {
         }
     }
 
+    /// This level with the items, the powers, the feats, the classes and the factions of the game
+    /// that `area` is from. Nothing else of the area comes along, so none of its objects and
+    /// scripts are here.
+    #[must_use]
+    pub fn with_tables_of(self, area: &Level) -> Level {
+        let area = area.as_open_space();
+        Level {
+            space: area.space,
+            scripts: area.scripts,
+            companions: area.companions,
+            factions: area.factions.or(self.factions),
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
     /// The room inside of the ship with the record `ship`, with the vehicles, the star
     /// systems and the mods of this level. The middle of the room is the middle of the ship.
     /// There is none when the record describes no room, or when the inside is an area of the
@@ -1302,6 +1318,20 @@ impl Level {
         match (self.collision.level(), states) {
             (Some(level), Some(states)) => run(&level.with_states(states)),
             _ => run(self.collision.as_ref()),
+        }
+    }
+
+    /// Traces like `with` through what stops a craft and its shots. A fight between ships is in
+    /// open space ([`Level::ship_fight`]). The area of the turret fight in whose place it is has a
+    /// dome of stars around it and a wide floor that nobody sees. Neither of them stops a ship.
+    pub(crate) fn with_for_crafts<R>(
+        &self,
+        states: Option<&[u8]>,
+        run: impl FnOnce(&dyn CollisionWorld) -> R,
+    ) -> R {
+        match self.ship_fight() {
+            Some(_) => run(&collision::BoxWorld::new()),
+            None => self.with(states, run),
         }
     }
 

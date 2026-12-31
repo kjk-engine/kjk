@@ -668,7 +668,8 @@ impl Universe {
     ///
     /// As many characters are kept as the universe has seats. When there are more, the ones that
     /// were stored first are gone for good. Otherwise players who come and leave could fill the
-    /// universe with them.
+    /// universe with them. The things of a character's group or of the party stay, also when nobody
+    /// is in that group any more. The next player who joins the group gets them.
     fn make_way(
         &mut self,
         seats: impl Iterator<Item = Seat>,

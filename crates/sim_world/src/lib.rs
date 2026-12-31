@@ -31,6 +31,7 @@ pub mod motion;
 pub mod muzzle;
 pub mod native_hooks;
 pub mod notice;
+mod notice_wire;
 pub mod object;
 pub mod party;
 pub mod rebase;

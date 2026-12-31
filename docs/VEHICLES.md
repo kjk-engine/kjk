@@ -63,14 +63,21 @@ what the screen does.
 These keys are the same in every combat mode. The classic combat mode uses many of them for
 itself on foot, frees the mouse pointer and has a camera of its own. While the character
 sits in a vehicle, all of these belong to the vehicle, and the screen of the classic mode is
-hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
-mode picks the next target with E. When the screen offers to enter a vehicle or to repair
-one, E does that instead. This is also so while the mode has somebody else selected.
+hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot, the
+use key gets the character into the vehicle that the screen offers, or repairs it. While the mode
+has a target selected and the character is close enough to use it, the use key uses this target
+instead, and the screen offers no vehicle. A companion who follows the player is an exception.
+Beside a vehicle, the use key gets the character into the vehicle also while such a companion is
+selected, and a click on the companion begins the talk. With the controls preset "Classic KOTOR",
+the key E picks the next target. When the screen offers a vehicle or a repair there, E does that
+instead, and a click uses the target.
 
 On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
 key Z does this ("Pause" in the options), also after the game has paused by itself because an
-enemy came into sight. The space bar ends such a pause in a vehicle too. It does not start a
-pause there, because it is the key for a jump or for moving up.
+enemy came into sight. The space bar ends such a pause in a vehicle too, and so does RB on a
+controller. They do not start a pause there, because the space bar is the key for a jump or for
+moving up, and RB orders a ship to fly on by itself. The press that ends the pause does nothing
+else.
 
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
@@ -81,8 +88,9 @@ again, how the power is shared, and which parts do not work.
 
 ### The vehicle screen
 
-The key N opens this screen in every seat of a vehicle, and it closes the screen again. The screen
-also closes when the character leaves the seat. In a game that one person plays alone, the world
+The key N opens this screen in every seat of a vehicle, and it closes the screen again. The key does
+nothing while another screen is open above this one. The screen also closes when the character
+leaves the seat. In a game that one person plays alone, the world
 stands still while the screen is open. The screen has three pages.
 The pilot's display names the key while the ship is at a dock port, and while the player leads
 a squad.
@@ -115,7 +123,8 @@ reaches the vehicles that are up to 7 m away from its middle. The workshop takes
 share of its price, and for less when the part is damaged. The rule `vehicles.workshop.trade_in` sets
 this share. A part that does not fit is shown with the reason. A place that must have
 a part cannot be emptied. Only a player who commands the vehicle can change its parts. A passenger or
-a gunner sees the parts and cannot buy or sell one. For a crafted part the page
+a gunner sees the parts and cannot buy or sell one. The same is so for a player who controls the
+vehicle from a distance. For a crafted part the page
 says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
 page says which numbers such a part can change and how far each change can go.
 
@@ -135,7 +144,8 @@ The stage has the ships, the scripts and the creatures of one game. It is the ga
 that `--profile` names, and otherwise KOTOR, or KOTOR 2 when only KOTOR 2 is installed.
 
 A host runs inside of the player's program for this (`kjk_game::own_host`), and the player's
-own game joins it. The stage cannot be saved. The options of `kjk play` for scripts, such as
+own game joins it. The stage cannot be saved. The run folder gets recordings of the last hour
+([`RUN.md`](RUN.md), "The run folder"). The options of `kjk play` for scripts, such as
 `--moves`, `--aim`, `--at`, `--hostile`, `--ally` and `--replay`, start the stage without such a
 host. No ship can leave it then.
 
@@ -747,6 +757,7 @@ has such a seat for a distance of at most 80 m.
 - The character cannot walk or fight in the meantime. Enemies see it where it stands and can hit it
   there.
 - When the vehicle goes to another area or to another part of space, the character stays behind.
+- Nobody can send the vehicle on a journey from this seat, or change its parts.
 - The seat has no `enter_ms`, no `leave_ms` and no `open`.
 - A vehicle with an `inside` cannot have such a seat. The game refuses its record and names the field.
 
@@ -882,7 +893,7 @@ place that an arm or a leg cannot reach is as far away as it goes.
 - A vehicle without a path has the camera `rail` at a fixed place behind it.
 - A mod can move the camera further (`docs/modding-sdk/tier3-spec.md`).
 - The camera of a character on foot stops in front of the hull of a ship that stands still, as it
-  does at a wall. This is so in the classic combat mode.
+  does at a wall. This is so in every combat mode, and also with the camera of a mod.
 
 The console command `seat` shows the cameras without a change to the record. `seat pilot` gets the
 player's character into the seat with the name `pilot`, and `seat 2` into the second one.
@@ -2005,6 +2016,10 @@ from the X axis of the star system. `after_s` counts from the moment when the fi
 player comes there. The section "Points of interest" in
 [STAR-SYSTEMS.md](STAR-SYSTEMS.md) has an example.
 
+The fight is in open space, so nothing of the area stops a ship or a shot. In `m12ab` that is the
+dome with the picture of the stars, which is about 700 m away from the ship of the players. In
+`505ond` the ships also fly through the ground and the buildings.
+
 The first player gets the seat in `seat`. The other players and the companions who
 follow get the other seats, and seats with turrets come first. A companion never gets a
 seat that steers. Players for whom the ship has no seat do not take part.
@@ -2222,7 +2237,8 @@ A character in an open seat can fire a blaster pistol, or one in each hand, whil
 Both seats of the speeder bike are open. The seat must not have guns of its own, because the attack
 key fires those. The attack key first takes the pistol out and then fires it. The key that takes a
 weapon out and puts it away works in the seat too. The bolt goes to the crosshair and has the speed of
-the vehicle on top of its own speed. Feats for blasters work as on foot. Rifles, lightsabers,
+the vehicle on top of its own speed. The shots spread like those of a character who stands on the
+ground, also when the vehicle is fast. Feats for blasters work as on foot. Rifles, lightsabers,
 grenades and Force powers do not work in a seat.
 
 A companion in an open seat fires its pistol at the enemies that it sees. The right arm of a
@@ -2263,7 +2279,8 @@ character cannot hurt. A mod changes the numbers with records of the same names.
 
 A ship has touched down when its belly is on the ground, the ground is not too steep, and the ship
 does not sink too fast. The rules `vehicles.landing.slope_deg` and `vehicles.landing.sink_m_s` set
-these limits. Rays under the four corners of the hull look for the ground.
+these limits. Rays under the four corners of the hull look for the ground. On uneven ground a ship
+also stands when only a part of its hull is on the ground, because it can sink no further.
 
 In air every ship can do this. In space a ship needs landing gear, which is the field
 `hover_height_m` of its handling record. The courier, the freighter and the boarding pod have it.

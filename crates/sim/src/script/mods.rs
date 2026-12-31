@@ -1392,9 +1392,12 @@ impl State {
     /// Whether the campaign can have the purse `to` as well. `before` are the parts of the trade
     /// that also get purses.
     fn has_room_for_purse(&self, to: PurseId, before: &[Leg]) -> bool {
-        let is_new = |purse: &PurseId| {
-            self.game_purse(*purse).is_none() && !self.mods.money.contains_key(purse)
+        // The number of the groups is up to the mods too, but every player can have a purse.
+        let is_players = |purse: &PurseId| {
+            let holder = self.game_purse(*purse);
+            holder.is_some_and(|holder| group_of_holder(holder).is_none_or(|group| group == 0))
         };
+        let is_new = |purse: &PurseId| !is_players(purse) && !self.mods.money.contains_key(purse);
         if !is_new(&to) {
             return true;
         }

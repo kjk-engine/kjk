@@ -16,6 +16,7 @@ fn add_character(universe: &mut Universe, seat: Seat) -> Result<SimId, String> {
         at: [0.0, 40.0 * f32::from(seat.0), 0.0],
         yaw: 0.0,
         sheet: WorldConfig::one_seat().sheet,
+        persona: None,
     };
     universe.add_character(seat, &new)
 }

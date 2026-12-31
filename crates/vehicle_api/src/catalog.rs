@@ -423,6 +423,10 @@ pub struct VehicleDef {
 pub struct Bumper {
     pub at: [f32; 3],
     pub radius: f32,
+    /// The place in the same box of the hull that is nearest to the middle of the vehicle. The
+    /// straight way from the middle to a sphere can leave the hull, as between the two front ends
+    /// of a speeder bike. The way over this place does not leave the box.
+    pub over: [f32; 3],
 }
 
 impl VehicleDef {
@@ -2252,6 +2256,12 @@ fn bumpers(record: &VehicleRecord) -> Vec<Bumper> {
             (whole + usize::from(needed > whole as f32)).clamp(1, MOST_BUMPERS)
         });
         let turn = turned(hull.turn_deg);
+        let middle = turn.inverse().turn_f32(hull.at.map(|at| -at));
+        let nearest = turn.turn_f32(std::array::from_fn(|axis| {
+            let room = hull.half[axis] - radius;
+            fmax(fmin(middle[axis], room), -room)
+        }));
+        let over = std::array::from_fn(|axis| hull.at[axis] + nearest[axis]);
         for number in 0..count[0] * count[1] * count[2] {
             let place = [
                 number % count[0],
@@ -2269,6 +2279,7 @@ fn bumpers(record: &VehicleRecord) -> Vec<Bumper> {
             found.push(Bumper {
                 at: std::array::from_fn(|axis| hull.at[axis] + inside[axis]),
                 radius,
+                over,
             });
         }
     }

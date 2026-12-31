@@ -484,6 +484,8 @@ pub struct LandingRoom {
     /// How far the ground under the middle of the vehicle is above the height that the record
     /// says, in metres. There is no number when no ground is near.
     pub ground_m: Option<f32>,
+    /// Where the middle of the vehicle is when it has landed, in metres.
+    pub middle: [f32; 3],
     /// How much higher the vehicle stands than on flat ground, in metres.
     pub raised_m: f32,
     /// How many parts of the hull have something solid between them and the middle of the vehicle.
@@ -517,6 +519,7 @@ pub fn landing_room(
         };
         LandingRoom {
             ground_m: ground_near(collision, landing.at).map(|ground| ground - landing.at[2]),
+            middle,
             raised_m: height - lowest,
             blocked: vehicle.bumpers.iter().filter(is_blocked).count(),
         }

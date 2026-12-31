@@ -1339,6 +1339,12 @@ impl Client {
         self.session()?.cells()?.stay(cell)?.ring.get(tick)
     }
 
+    /// The level that the client plays `cell` with.
+    #[cfg(feature = "probes")]
+    pub fn cell_level(&self, cell: CellId) -> Option<&Level> {
+        self.session()?.cells()?.record(cell)?.level()
+    }
+
     /// From now on every piece of `cell` in a datagram gets lost, although the
     /// rest of the datagram arrives.
     #[cfg(feature = "probes")]

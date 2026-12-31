@@ -58,6 +58,8 @@ pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;
 pub mod msg;
+#[cfg(feature = "probes")]
+pub(crate) mod notice_probes;
 pub mod parts;
 pub mod places;
 pub mod ports;
@@ -76,10 +78,11 @@ use crate::handshake::Refusal;
 use crate::link::Link;
 use crate::wire::frame;
 
-/// How late a press of a key can count. A key can be pressed in a frame that
-/// makes no command (`client`), and a command can come after the step of its
-/// tick (`server`). A game or a connection that was held for longer does not
-/// carry out what was pressed meanwhile.
+/// How old a press of a key can be when it counts. A key can be pressed in a
+/// frame that makes no command (`client`), and a command can come after the step
+/// of its tick (`server`). A connection that was held up for longer does not
+/// carry out what was pressed meanwhile. A slow PC is no such connection: its
+/// clock can be seconds behind the host, and what the player presses is new.
 pub(crate) const PRESS_US: u64 = 250_000;
 
 /// Packets a disconnect goes out in: nothing acks it, so it is repeated.

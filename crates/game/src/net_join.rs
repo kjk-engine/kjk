@@ -42,9 +42,11 @@ use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::doorways::{self, SeenDoorways, ShutDoorways};
 use crate::hatches::Hatch;
+use crate::loaded_look::LoadedLook;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
 use crate::own_character::Turn;
+use crate::own_host::{Order, RECORDINGS};
 use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
@@ -128,6 +130,8 @@ pub struct Joining {
     pub plan_delay: Duration,
     /// The character that the player brings along, until the host made it.
     pub brought: Option<crate::own_character::Brought>,
+    /// Whether the seat's token is kept for the next start of the game (`seat_tokens`).
+    remembers: bool,
     /// The socket's receive buffer, as the OS gave it.
     recv_buffer: Option<usize>,
     /// The host, when it runs inside of this program. It ends with the session.
@@ -405,7 +409,8 @@ fn connect_once(
         },
         None => attempt(host, credentials, key, conditions, offer),
     };
-    let joining = joined?;
+    let mut joining = joined?;
+    joining.remembers = remember_host;
     if remember_host && let Some(token) = joining.client().token() {
         crate::seat_tokens::keep(&host, token);
     }
@@ -829,6 +834,7 @@ fn attempt_through_lobby(
                     brought: None,
                     rules: Arc::clone(&way.rules),
                     plan_delay: Duration::ZERO,
+                    remembers: false,
                     recv_buffer,
                     own_host: None,
                 });
@@ -978,6 +984,8 @@ pub(crate) struct Joined {
     pub(crate) level: Level,
     driver: Driver,
     look: Look,
+    /// What the look of a world that comes into play still waits for.
+    pub(crate) loaded_look: LoadedLook,
     controls: Controls,
     pub(crate) lifecycle: Option<Lifecycle>,
     job: Option<Job>,
@@ -1026,6 +1034,13 @@ pub fn install(
         .then(|| std::fs::File::create(folder.join("rebuilt.txt")).ok())
         .flatten()
         .map(std::io::BufWriter::new);
+    if let Some(host) = joining
+        .own_host
+        .as_ref()
+        .filter(|own| own.about().is_none())
+    {
+        host.order(Order::Record(folder.join(RECORDINGS)));
+    }
     app.insert_resource(crate::sim_host::LiveRules(joining.client().rules()));
     // Until the host's snapshots come, the stage's own start is shown.
     let first = Presented::new(start);
@@ -1062,6 +1077,7 @@ pub fn install(
         followed: None,
         contacts: None,
         place: None,
+        has_flights: has_flights(&level, lifecycle.as_ref()),
         ports: Arc::default(),
         others: Vec::new(),
         moved: None,
@@ -1118,6 +1134,7 @@ pub fn install(
             pitch: 0.0,
             yaw: 0.0,
         },
+        loaded_look: LoadedLook::joined(),
         controls: Controls::default(),
         lifecycle,
         job: None,
@@ -1139,6 +1156,13 @@ pub fn install(
         #[cfg(feature = "steam")]
         steam_info: None,
     });
+}
+
+/// Whether ships can fly from the areas of the game into space. They can in the space stage, and
+/// in a world whose areas were planned for flights.
+fn has_flights(level: &Level, lifecycle: Option<&Lifecycle>) -> bool {
+    crate::own_host::has_travel(level.name())
+        || lifecycle.is_some_and(|lifecycle| lifecycle.installer.is_in_space())
 }
 
 /// The loading screen a player sees from joining until the host's world
@@ -1313,7 +1337,16 @@ pub(crate) fn advance(
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
-    (time, waited, frozen, mut talk_again, mut mod_logs, mut mod_floaties, mut stealth_latch): (
+    (
+        time,
+        waited,
+        frozen,
+        mut talk_again,
+        mut mod_logs,
+        mut mod_floaties,
+        mut stealth_latch,
+        mut ui,
+    ): (
         Res<Time<Real>>,
         Option<ResMut<crate::sim_host::Waited>>,
         Option<ResMut<crate::sim_host::Frozen>>,
@@ -1321,6 +1354,7 @@ pub(crate) fn advance(
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        Option<ResMut<crate::ui_view::Ui>>,
     ),
 ) {
     let joined = &mut *joined;
@@ -1401,6 +1435,12 @@ pub(crate) fn advance(
             ClientEvent::Notice(text) => {
                 if let Some(told) = told.as_deref_mut() {
                     told.0.push(text);
+                }
+            }
+            // A server without the game has no words, so this game finds them.
+            ClientEvent::Told(notice) => {
+                if let Some(told) = told.as_deref_mut() {
+                    told.0.push(crate::loot::words(&notice, ui.as_deref_mut()));
                 }
             }
             ClientEvent::Screen(screen) => {
@@ -1542,6 +1582,10 @@ pub(crate) fn advance(
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
                 let moved = std::mem::take(&mut joined.moving);
+                // The character is on this server now. A game that starts again joins here too.
+                if moved && joined.joining.remembers {
+                    crate::seat_tokens::keep(&joined.joining.host, welcome.token);
+                }
                 if welcome.seat != joined.joining.seat {
                     joined.joining.seat = welcome.seat;
                     commands.insert_resource(OwnSeat(welcome.seat));
@@ -1730,6 +1774,7 @@ pub(crate) fn advance(
                 .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0));
     if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver)
         && !suppress_look
+        && joined.loaded_look.turns()
     {
         let held = crate::sim_host::held_pitch(own.presented.current(), joined.joining.seat);
         joined.look.turn(degrees, held);
@@ -1828,6 +1873,13 @@ pub(crate) fn advance(
     // waits); the client steps no world in it (issue 229).
     let perf_lock = crate::perf::enabled().then(Instant::now);
     let mut client = lock(&joined.joining.client);
+    // The first command for the world of a save looks where the save does.
+    let is_guest = joined.joining.own_host.is_none();
+    joined.loaded_look.begin_frame(client.epoch(), is_guest);
+    let host_has = (client.authority(), joined.joining.seat);
+    let looked = (joined.loaded_look).command(&mut joined.look, host_has, command);
+    let has_own_look = matches!(joined.driver, Driver::Player(None)) && !autopilot_active;
+    let command = if has_own_look { looked } else { command };
     let dialog_woke = dialog_action.is_some();
     if let Some(action) = dialog_action {
         client.act(action);
@@ -1867,6 +1919,7 @@ pub(crate) fn advance(
         let catalog: &vehicle_api::VehicleCatalog = swap.level.vehicles();
         let doorways = &mut *doorways;
         hatch.show((&*own, &*presented), seated, (catalog, doorways));
+        joined.loaded_look.shown();
     }
     if let Some(snap) = client.authority_arc().filter(|_| shows) {
         authority.0 = snap;
@@ -2031,7 +2084,20 @@ pub(crate) fn advance(
             "rtt_ms": link.map(|l| l.rtt_us as f64 / 1000.0),
             "loss_percent": link.map(|l| l.loss_ppm as f64 / 10_000.0),
             "cells": joined.cells.counts(),
+            // The area that the player's character is in.
+            "area": joined.level.module().map(|module| module.name.as_str()),
             "cells_here": joined.cells.facts(),
+            "players": presented.0.current().personas.iter()
+                .map(|player| serde_json::json!({
+                    "seat": player.seat.0,
+                    "name": player.name,
+                    "portrait": player.portrait,
+                    // Only for a character in the cell that the player is in.
+                    "soles_m": presented.0.current().body(player.seat)
+                        .and_then(|body| body.player.as_ref())
+                        .map(|moves| crate::cast::soles(moves.origin).to_array()),
+                }))
+                .collect::<Vec<_>>(),
             "bytes_up": link.map(|l| l.bytes_sent),
             "bytes_down": link.map(|l| l.bytes_received),
     });

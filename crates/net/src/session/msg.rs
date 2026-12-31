@@ -54,6 +54,9 @@
 //!  35 SeatPorts  ports                (host to client: which crafts are at
 //!                the ports that lead into the cell of the player's
 //!                character, `ports`)
+//!  36 Told       a notice (`sim::notice::Notice`)   (host to client: what
+//!                became of the player's action, from a server that has no
+//!                words for it. The player's game puts it into words)
 //!  29 CellSnapshot cell varint, epoch u16, tick varint, part varint,
 //!                parts varint, bytes   (host to client: a snapshot too
 //!                large for 3, in parts: `parts`)
@@ -133,6 +136,7 @@ const CELL_NOTICE: u8 = 32;
 const SEAT_CONTACTS: u8 = 33;
 const SEAT_PLACE: u8 = 34;
 const SEAT_PORTS: u8 = 35;
+const TOLD: u8 = 36;
 
 /// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -336,6 +340,9 @@ pub enum Message<'a> {
     /// What became of a player's action, or a script's words, for that
     /// player.
     Notice(String),
+    /// The same from a server that has no words for it (host to client). A notice without
+    /// bytes of its own (`sim::notice::Notice::to_bytes`) is not sent in this way.
+    Told(sim::notice::Notice),
     /// A screen a script opens for that player.
     Screen(sim::notice::Screen),
     /// A sound a script plays, for that player to hear.
@@ -468,6 +475,10 @@ impl Message<'_> {
             Message::Notice(text) => {
                 out.push(NOTICE);
                 put_text(out, text);
+            }
+            Message::Told(notice) => {
+                out.push(TOLD);
+                out.extend_from_slice(&notice.to_bytes().unwrap_or_else(Vec::new));
             }
             Message::Screen(screen) => {
                 out.push(SCREEN);
@@ -647,6 +658,10 @@ impl Message<'_> {
                     .map_err(|_| WireError::Invalid { what: "action" })?,
             ),
             NOTICE => Message::Notice(input.text("notice")?),
+            TOLD => Message::Told(
+                sim::notice::Notice::from_bytes(input.rest())
+                    .map_err(|_| WireError::Invalid { what: "notice" })?,
+            ),
             SCREEN => Message::Screen(
                 sim::notice::Screen::from_bytes(input.rest())
                     .map_err(|_| WireError::Invalid { what: "screen" })?,

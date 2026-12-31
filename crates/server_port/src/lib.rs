@@ -53,11 +53,12 @@ enum Beside {
 /// world has beside the ports.
 type World = (&'static str, Game, Beside);
 
-const WORLDS: [World; 5] = [
+const WORLDS: [World; 6] = [
     ("port", Game::Kotor1, Beside::Nothing),
     ("land", Game::Kotor1, Beside::Stage),
     ("game", Game::Kotor1, Beside::Areas),
     ("tslp", Game::Kotor2, Beside::Nothing),
+    ("tsll", Game::Kotor2, Beside::Stage),
     ("tslg", Game::Kotor2, Beside::Areas),
 ];
 
@@ -135,6 +136,12 @@ pub fn is_port(level: &str) -> bool {
 /// The game whose characters and star systems are in the world of the port `level`.
 pub fn game_of(level: &str) -> Option<Game> {
     parts(level).map(|((_, game, _), ..)| game)
+}
+
+/// Whether the port with the name `level` is one of a server that has the files of a game. Its
+/// characters then have the items and the classes of the game ([`files::tables`]).
+pub fn has_tables(level: &str) -> bool {
+    parts(level).is_some_and(|((.., beside), ..)| beside == Beside::Areas)
 }
 
 /// The world of a port, and the last digits of the planet and of the fingerprint.

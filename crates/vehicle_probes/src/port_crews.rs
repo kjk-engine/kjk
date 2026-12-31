@@ -406,6 +406,7 @@ impl Party {
         let cells = areas(&self.space);
         self.rig().load(Saved {
             head,
+            area: None,
             levels,
             cells,
             added: AddedInterest::default(),

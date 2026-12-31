@@ -380,6 +380,9 @@ pub struct OwnView {
     /// Where the cell that is shown is in the galaxy. Only the host knows it. For the room
     /// inside of a ship it is where the cell is in which the ship flies.
     pub place: Option<PlaceTold>,
+    /// Whether ships can fly from an area into space in this game. The host tells no `place`
+    /// before the first take-off, so the pilot of a ship on the ground needs this.
+    pub has_flights: bool,
     /// The crafts at the ports of a station that lead into the cell that is shown. The host tells
     /// them, because the snapshots of this cell do not have them.
     pub ports: Arc<[sim::CraftAtPort]>,
@@ -1047,6 +1050,7 @@ pub fn look_probes() -> sim::probe::Checks {
         "a save loaded during play brings its view",
         view_after_load(world.snapshot()),
     ));
+    checks.extend(crate::loaded_look::probes());
     checks
 }
 
@@ -3374,6 +3378,11 @@ impl AutosaveDue {
         true
     }
 
+    /// The time of play for `wait` counts from its next call on, because a save comes into play.
+    pub(crate) fn count_again(&mut self) {
+        self.since_ms = None;
+    }
+
     /// An autosave was made at `time_ms`.
     pub(crate) fn made(&mut self, time_ms: u64) {
         self.owed = false;
@@ -3810,15 +3819,22 @@ pub fn autosave_probes() -> sim::probe::Checks {
         timed.wait(minute, 9_000, true),
         timed.wait(minute, 69_000, true),
     ];
+    timed.made(69_000);
+    timed.count_again();
+    let later = [
+        timed.wait(minute, 500_000, true),
+        timed.wait(minute, 560_000, true),
+    ];
     vec![
         (
             "autosave_owed_as_often_as_the_project_wants",
             sim::probe::check(
                 waits == [false, false, true]
                     && next == [false, false, false, true]
-                    && earlier == [false, true],
+                    && earlier == [false, true]
+                    && later == [false, true],
                 format!(
-                    "after the start {waits:?}, after an autosave {next:?}, after an older save was loaded {earlier:?}"
+                    "after the start {waits:?}, after an autosave {next:?}, after an older save was loaded {earlier:?}, after a newer save was loaded {later:?}"
                 ),
             ),
         ),

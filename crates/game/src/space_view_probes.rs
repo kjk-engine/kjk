@@ -15,14 +15,16 @@ const ROOM: CellId = CellId(7);
 /// The length of a frame, in seconds.
 const FRAME: f32 = 1.0 / 60.0;
 
-/// A place beside a station with an area.
+/// A place 150 m outside of the hull of a station with an area. Nobody sees the light of a station
+/// that they are nearer to than its hull reaches.
 fn beside_a_station(universe: &UniverseCatalog) -> Result<InGalaxy, String> {
     let mut sites = universe.sites();
     let station = sites.find(|site| universe.station(site.of).is_some());
     let station = station.ok_or("no station has an area")?.of;
+    let reach_m = universe.station(station).map_or(0.0, |known| known.reach_m);
     let system = universe.place(station).ok_or("there is no station")?.system;
     let mut at_mm = (universe.place_mm(station, 0)).ok_or("the station is nowhere")?;
-    at_mm[0] += 150_000;
+    at_mm[0] += 150_000 + (reach_m * 1e3) as i64;
     Ok(InGalaxy {
         spot: Some(Spot::In { system, at_mm }),
         rot: DetQuat::IDENTITY,
