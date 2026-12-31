@@ -431,7 +431,8 @@ impl Plugin for PrepassesPlugin {
         };
         render_app
             .init_resource::<NearCut>()
-            .add_systems(ExtractSchedule, extract_near_cut)
+            .init_resource::<NeedDepth>()
+            .add_systems(ExtractSchedule, (extract_near_cut, extract_need_depth))
             .add_systems(
                 Render,
                 (
@@ -679,8 +680,28 @@ fn extract_near_cut(
     cut.0.extend(meshes.iter().map(MainEntity::from));
 }
 
+/// On a mesh whose main pass writes no depth, because it counts on the depth
+/// prepass for it. Hair on cards is one (`material::specialize` in
+/// `game_render`). Its cards lie many layers deep, and without their depth a
+/// card at the back is drawn over one at the front.
+#[derive(Component)]
+pub struct NeedsDepthPrepass;
+
+/// The meshes with `NeedsDepthPrepass`, by their entities in the main world.
+#[derive(Resource, Default)]
+struct NeedDepth(bevy::render::sync_world::MainEntityHashSet);
+
+fn extract_need_depth(
+    mut need: ResMut<NeedDepth>,
+    meshes: Extract<Query<Entity, With<NeedsDepthPrepass>>>,
+) {
+    need.0.clear();
+    need.0.extend(meshes.iter().map(MainEntity::from));
+}
+
 /// Keeps the depth prepass to the coverage a view asks for. A view with no
-/// coverage keeps no mesh in it.
+/// coverage keeps no mesh in it but those that count on it
+/// (`NeedsDepthPrepass`).
 ///
 /// A view with the full coverage keeps every mesh but the meshes of the own
 /// body that the first-person view cuts near the eye
@@ -702,7 +723,7 @@ fn keep_coverage(
     )>,
     dirty: Res<DirtySpecializations>,
     pending: Res<PendingPrepassMeshMaterialQueues>,
-    cut: Res<NearCut>,
+    (cut, need): (Res<NearCut>, Res<NeedDepth>),
     mut opaque: ResMut<ViewBinnedRenderPhases<Opaque3dPrepass>>,
     mut mask: ResMut<ViewBinnedRenderPhases<AlphaMask3dPrepass>>,
     mut queued: Local<bevy::render::sync_world::MainEntityHashSet>,
@@ -729,6 +750,9 @@ fn keep_coverage(
         for (_, main_entity) in
             dirty.iter_to_queue(key, visible, &view_pending.prev_frame, &mut queued)
         {
+            if need.0.contains(main_entity) {
+                continue;
+            }
             if let Some(phase) = opaque_phase.as_mut() {
                 phase.remove(*main_entity);
             }

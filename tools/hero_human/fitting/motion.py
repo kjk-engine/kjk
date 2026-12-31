@@ -5,6 +5,9 @@ is kept on disk. The skin weights of the body come from the same place, so garme
 """
 from __future__ import annotations
 
+import hashlib
+import os
+import time
 from functools import lru_cache
 
 import numpy as np
@@ -24,8 +27,12 @@ class Motion:
         self.gender = gender
         path = CACHE / f"motion_{gender}.npz"
         model = BODY_MOD / "override" / f"{c.BODY_MODEL[gender]}.mdl"
-        if not path.is_file() or path.stat().st_mtime < model.stat().st_mtime:
+        # The file beside it names the program that made the poses. It is not in the file itself, so a new program that gives the same poses
+        # gives the same file, and no garment has to be built again.
+        note, program = path.with_suffix(".program"), self._program()
+        if not path.is_file() or path.stat().st_mtime < model.stat().st_mtime or program not in ("", note.read_text() if note.is_file() else None):
             self._make(path)
+            note.write_text(program)
         with np.load(path) as z:
             self.names = [str(x) for x in z["names"]]
             self.parent, self.rest, self.world, self.move, self.known = z["parent"], z["rest"], z["world"], z["move"], z["known"]
@@ -41,6 +48,13 @@ class Motion:
             self.move[:, i] = (self.world[:, i] @ np.linalg.inv(self.rest[i]))[:, :3]
         self.w = self._fill(w)
 
+    def _program(self) -> str:
+        """The contents of `posedump.exe` as a short number, or nothing on a computer that only has the stored poses."""
+        import posed
+
+        exe = posed.KIT / "bin/posedump.exe"
+        return hashlib.blake2b(exe.read_bytes(), digest_size=10).hexdigest() if exe.is_file() else ""
+
     def _make(self, path) -> None:
         from posed import CLIPS, Posed
 
@@ -50,8 +64,17 @@ class Motion:
             move = self._bound(p, move)
         path.parent.mkdir(parents=True, exist_ok=True)
         ok, w = p.body[0], p.body[1].toarray()
-        np.savez_compressed(path, names=np.array(p.names), parent=np.array(p.par), rest=p.rest, world=np.stack(p.world), move=move,
+        new = path.with_name(f"{path.stem}.{os.getpid()}.new.npz")
+        np.savez_compressed(new, names=np.array(p.names), parent=np.array(p.par), rest=p.rest, world=np.stack(p.world), move=move,
                             known=ok, w=np.where(ok[:, None], w, 0).astype(np.float32), poses=np.array(CLIPS[self.gender]))
+        for left in reversed(range(50)):          # Windows does not replace a file while another program reads it
+            try:
+                new.replace(path)
+                break
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(0.2)
 
     def _bound(self, p, learnt: np.ndarray) -> np.ndarray:
         """The movement of every bone from its bind matrix. `posed.py` learns it from the skin on the bone. On a body with helper bones that fails for

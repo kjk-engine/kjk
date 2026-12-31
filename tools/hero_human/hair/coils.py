@@ -137,7 +137,7 @@ class Cards:
         light = light[:,None,None]+side[:,None,None]*(u*2*round_)[None,:,None,None]
         light = np.broadcast_to(light,p.shape)
         self.hair.items.append(dict(v=p.reshape(-1,3),uv=uv.reshape(-1,2),n=unit(light.reshape(-1,3)),part=np.full(len(f),part,np.uint8),f=f,
-                                    depth=np.broadcast_to(.35+.6*k,p.shape[:3]).ravel().copy(),strand=np.broadcast_to(k,p.shape[:3]).ravel().copy(),swing=np.zeros(n*2*(along+1))))
+                                    depth=np.broadcast_to(.35+.6*k,p.shape[:3]).ravel().copy(),strand=np.broadcast_to(k,p.shape[:3]).ravel().copy(),swing=np.zeros(n*2*(along+1)),cards=n))
         self.rows.append((start,n,along+1,part))
 
 

@@ -364,6 +364,7 @@ def paint(c: Canvas, look: dict) -> None:
     """All materials of a look, from the relief to the wear."""
     colours = look["materials"]
     here = look["name"].removesuffix("_clean")
+    c.flush(look)
     later = relief(c, [d for d in look.get("details", []) if here in d.get("looks", [here])] + cut.sewn(c))
     c.settle()
     for k, kind in enumerate(c.kinds):

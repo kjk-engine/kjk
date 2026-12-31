@@ -336,6 +336,43 @@ def lay_on_skin(x, f, skin, share, far, ends=None):
     return y
 
 
+def below_parts(x, s, n, made, ps, inside, share, reach: float = 0.02, seen: float = 0.0025):
+    """Presses the suit below the parts that it comes through in a zone with `snug`, where `share` is above 0.
+
+    Such a zone lays the suit a certain distance above the skin. A part on it keeps the form of the original. Where the original is narrower than
+    the zone, the suit came out through the part. On the armor `g_f` the sleeve cut a ring on the forearm in two, and on the armor J it lay
+    in ragged tips over the upper wrapping. Below such a part the suit now lies `SINK` deeper than its inner side, and the way down is evened
+    out over `reach` metres. When the suit comes nowhere more than `seen` metres out through a part, the garment stays exactly as it is."""
+    high, need, most = ((x - s.v) * n).sum(1), np.zeros(len(x)), {}
+    for p, q in made:
+        if p.kind == "solid" or p.limb == "hand":
+            continue
+        i, top = np.nonzero((share > 0) & (inside[ps.index(p)] > -0.004))[0], q["face_points"]
+        top = top[q["deep"][top] > p.p["round"] / 1000]          # the rounded edge lies lower than the face
+        if not len(i) or not len(top):
+            continue
+        near = top[core.B.cKDTree(q["source"][top]).query(s.v[i])[1]]
+        out = high[i] - ((q["v"][near] - s.v[i]) * n[i]).sum(1)
+        if (out > 0).any():
+            most[p.name] = out.max()
+            low = out + p.p["thick"] / 1000
+            need[i] = np.maximum(need[i], np.where(low > -0.001, low + SINK, 0))
+    if not most:
+        return x
+    small = max(most.values()) < seen
+    say("  the suit comes out through " + ", ".join(f"{k} {1000 * v:.1f} mm" for k, v in most.items())
+        + (", which is too little to be seen" if small else " and is pressed below"))
+    if small:
+        return x
+    long = float(np.median(np.linalg.norm(s.v[s.f[:, 0]] - s.v[s.f[:, 1]], axis=1)))
+    solve, up = solver(sp.eye(len(x)) + (reach / long) ** 2 / 6 * core.edge_laplacian(s.v, s.f)).solve, need.copy()
+    # Smoothing lowers the peaks, so the way down is made larger until it reaches them again.
+    for _ in range(12):
+        down = np.maximum(solve(up), 0)
+        up += np.maximum(need - down, 0)
+    return x - down[:, None] * n
+
+
 def chart_edge(ch, s):
     """How far each point lies inside the area that a chart covers, in metres, with a smooth line at zero."""
     if getattr(ch, "edge", None) is None:
@@ -852,6 +889,7 @@ def build(name: str) -> dict:
                 cover, bare = (np.where(inside[k] > 0, np.minimum(c, 0.0), c) for c in (cover, bare))
     suit = s.v + fine.fair((high - SINK * STEP(-0.022, -0.004, cover))[:, None], s.f, 0.02, hold, s.v) * n
     suit = lay_on_skin(suit, s.f, skin, close, far, ends)
+    suit = below_parts(suit, s, n, made, ps, inside, close)
     suit = out_of_skin(suit, s.f, skin, np.full(len(suit), 0.0025), 0.015, 3, ends)
     suit = patch_folds(suit, s.f, skin, 0.0025) if o.get("patch_folds") else unfold(suit, s.f, skin, 0.0025, ends=ends)
     bones = main_bones(ps, s, inside)

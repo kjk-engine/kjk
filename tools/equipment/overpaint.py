@@ -38,6 +38,13 @@ Some fields of the first look help with clothes:
   body then leaves out cloth that only one of them has, such as the back of a skirt below a coat, and it bends each part until all edges meet.
   Without the field a hem can show the last centimetre of the other hem stretched over several centimetres (`onto_parts`, `bent`).
 
+Three fields help with armor whose first look has raised plates that the other looks do not show:
+- `"flush": {"k1_04": {"back": ["back_panel"]}}` names, for one look, the plates that belong to the plate below them there (`flush.py`).
+- `"take_original": {"k1_06": ["chest_strap"]}` names flush plates that the painter drew all the same. The original counts there (`flush.fill`).
+- `"shine_painted_over": true` is for glossy plates with a pattern. The picture below shows our lamps on them as white spots, and a painter
+  leaves most of these out where the original has a pattern. Without the field the missing light counts as dark paint (`shine_kept`).
+  A list such as `["k1_03"]` names the looks that need it.
+
 The games paint the same pattern on the man and on the woman. So one set of pictures of such a look serves both. When a garment has no
 pictures of its own for a look, `back` takes those of the other body and moves every painted dot over to this one, part by part.
 """
@@ -51,10 +58,11 @@ import numpy as np
 import torch
 from PIL import Image
 
+import flush
 import maps
 import materials
 import onto_body
-from canvas import DEV, Canvas, T, ramp
+from canvas import DEV, Canvas, T, ramp, unit
 from common import BUILD, core, say, save
 
 SIZE = 1024
@@ -78,9 +86,16 @@ GOES_ON = 0.16           # So far the pattern of a plate goes on where no pictur
 EVEN = 0.05              # Changes that are wider than this count as light where a pattern goes on evenly, in metres (`go_on`).
 FACING = 0.05            # So far apart two places count there that face at right angles to each other, divided by 1.4, in metres.
 SHINE = 0.045            # The most white shine that a matt or half matt plate shows in our pictures in the middle, as a share of white paint.
+HIGHLIGHT = 0.06        # Shine above this share of white paint is a highlight, which a painter often leaves out (`shine_kept`).
+LOCAL = 0.004            # A painter leaves a highlight out in one place and keeps it in another one, over about this distance, in metres.
+AROUND = 0.015           # So far away the darkest dots count that tell the most that can be left of a highlight, in metres.
+MORE = 1.5              # A painter draws a highlight at most this many times as strong as it was.
+DOUBT = 0.002           # So much difference between the two sides, as the mean of its square, says as much about a place as the whole garment.
+OUTWARD = 3.0           # Straight out from the surface the paint reaches this many times as far as along it (`Seen.matches`).
 LAMPS = 0.2             # How much more shine the lamps of our pictures give in one colour than in another, at most.
 SHARP = 4                # How strongly the picture with the better view of a place wins over the others.
 RELIEF = 0.0003          # The depth of a thin painted line that is almost black, in metres.
+EYE = 0.05              # A difference between two dark colours is only seen when it is clear beside this share of white.
 FAINT = 0.15            # A painted line below this strength gives no relief.
 GLOSS = 0.2, 0.05        # A painter may make the shine on a surface this much lighter or darker, as a share of it, without a new colour.
 GAIN = 0.72              # The light of the pictures. White paint stays below pure white, so that a painter can also make it lighter.
@@ -147,7 +162,7 @@ def views(name: str, look: str) -> None:
             Image.fromarray(np.concatenate(a, 1)).save(to / f"{k}{end}.png")
     c = Canvas(name, 0, maps.SIZES[0][0])
     save(to / "dots.npz", pos=c.pos.cpu().numpy().astype(np.float32), nor=c.nor.cpu().numpy().astype(np.float16), part=c.part.cpu().numpy().astype(np.int16), names=np.array(c.names),
-         skin=onto_body.skin(c.side).v.astype(np.float32))
+         skin=onto_body.skin(c.side).v.astype(np.float32), flush=np.array(sorted(flush.of(d)), dtype=str))
     say(f"{name}: {len(PLACES)} pictures of {d['name']} in {to}")
 
 
@@ -178,11 +193,18 @@ class Seen:
     def __init__(self, name: str, look: dict | None = None) -> None:
         self.side, path = name[-1], folder(name, look) / "dots.npz"
         self.cut = bool(look and look.get("follows_cut"))
+        # The paint of a whole look follows a plate that lies further out now. The first look keeps the reach that it was approved with.
+        self.outward = bool(look and look.get("auto"))
         if not path.is_file():
             raise SystemExit(f"{path} is missing. Draw the pictures with `overpaint.py views` first.")
         with np.load(path) as z:
             self.pos, self.nor, self.part, self.names, self.skin = T(z["pos"]), T(z["nor"]), z["part"], [str(x) for x in z["names"]], z["skin"].astype(float)
+            drawn = {str(x) for x in z["flush"]} if "flush" in z.files else set()
         self.n = len(self.pos)
+        # The plates that lie flush in this look, and those that already did when the pictures were drawn.
+        plates = flush.of(look) if look else {}
+        self.raw, self.flat, self.drawn = self.part, flush.pairs(self.names, plates) if plates else {}, {p: w for p, w in plates.items() if p in drawn}
+        self.part = flush.merged(self.part, self.flat)
 
     def carry(self, c: Canvas, values: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Brings values from the dots of then to the dots of now. The dots move along when the body has another shape now."""
@@ -196,7 +218,7 @@ class Seen:
         import warp
 
         to = [x.cpu().numpy() for x in (c.pos, c.nor)]
-        mark = hashlib.blake2b(" ".join([self.side, c.side, *self.names, "|", *c.names, *["cut"] * self.cut]).encode())
+        mark = hashlib.blake2b(" ".join([self.side, c.side, *self.names, "|", *c.names, *["cut"] * self.cut, *["outward"] * self.outward]).encode())
         for x in (self.pos.cpu().numpy(), self.nor.cpu().numpy(), self.part, self.skin, *to, c.part.cpu().numpy()):
             mark.update(np.ascontiguousarray(x))
         if KEPT.get("mark") == mark.digest():
@@ -221,12 +243,21 @@ class Seen:
                 pos = bent(closer(still, pos, part, *goal), self.nor.cpu().numpy(), part, *to, goal[1])
         key = lambda x, n, k: np.c_[x, 0.004 * n, 0.5 * k]  # noqa: E731
         tree = core.B.cKDTree(key(pos, self.nor.cpu().numpy(), part))
-        far, near = tree.query(key(*to, c.part.cpu().numpy()), k=4, workers=-1, distance_upper_bound=reach)
+        outward = self.outward and self.side == c.side
+        far, near = tree.query(key(*to, c.part.cpu().numpy()), k=4, workers=-1, distance_upper_bound=OUTWARD * reach if outward else reach)
+        gone = np.minimum(far[:, 0], 1.0)
+        if outward:
+            # When a plate was made thicker or was laid further out, each place still has the same paint. So the way straight out counts
+            # only a part. Otherwise the painting of the other body gets mixed in, and it has its lines a little beside ours.
+            found = np.nonzero(np.isfinite(far[:, 0]))[0]
+            first = near[found, 0]
+            straight = ((to[0][found] - pos[first]) * self.nor.cpu().numpy()[first]).sum(1)
+            gone[found] = np.sqrt((gone[found] ** 2 - (1 - OUTWARD**-2) * straight**2).clip(0))
         # A place without a dot inside of the reach has an endless distance, and it counts nothing. A dot that finds none at all gets no paint.
         # It would else take everything from the last dot of the list, because that is the number that the search gives for a missing one.
         near, w = T(near.clip(0, len(pos) - 1), torch.long), T(np.where(np.isfinite(far), 1 / (np.minimum(far, 1e6) + 1e-5) ** 2, 0.0))
         w = w / w.sum(1, keepdim=True).clamp_min(1e-12)
-        KEPT.update(mark=mark.digest(), found=(near, w, ramp(T(np.minimum(far[:, 0], 1.0)), reach, reach / 2)))
+        KEPT.update(mark=mark.digest(), found=(near, w, ramp(T(gone), reach, reach / 2)))
         return KEPT["found"]
 
 
@@ -401,7 +432,8 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
     from render import camera
 
     c, at_home = Seen(name, look), folder(name, look)
-    total, broad, light, both, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (3,), (7,), (), ()))
+    total, broad, light, both, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (3,), (10 if c.flat else 7,), (), ()))
+    lost = unpainted_plates(c, name, look, at_home) if c.flat else {}
     done, most, inner = [], torch.zeros(c.n, device=DEV), torch.zeros(c.n, device=DEV)
     for k, tiles in PLACES.items():
         path = at_home / f"{k}_painted.png"
@@ -414,6 +446,10 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
         big = max(SIZE, min(now.width, 2 * SIZE))
         was, now = (np.asarray(Image.fromarray(np.asarray(a)).resize((big, big), Image.LANCZOS)) for a in (was, now))
         part, now = big // len(tiles), lined_up(was, now)
+        for i, p, mask, there in lost.get(k, []):
+            if there is not None:
+                now, cut = now.copy(), np.s_[:, i * part : (i + 1) * part]
+                now[cut] = flush.fill(now[cut], was[cut], mask, there, sum(q[2] for q in lost[k] if q[0] == i))
         for i, (yaw, pitch, middle, wide) in enumerate(tiles):
             cut = np.s_[:, i * part : (i + 1) * part]
             d, whole, seen, more, line = change(was[cut], now[cut], wide, auto)
@@ -438,12 +474,16 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
             # A picture that looks straight at the surface counts more.
             border = torch.minimum(torch.minimum(x, part - x), torch.minimum(y, big - y)) * wide / part
             w = inside * free * ramp(face, *STEEP[auto]) * face**3 * take(seen[..., None])[:, 0].clamp(0, 1) * (border / FADE).clamp(0, 1)
+            for j, p, mask, there in lost.get(k, []):
+                if j == i and there is None:
+                    # The mask can lie on something in front of the plate, such as the chest in front of the back.
+                    w = w * (1 - T(c.part == c.flat[p]) * take(cv2.dilate(mask, np.ones((9, 9), np.uint8)).astype(np.float32)[..., None])[:, 0].clamp(0, 1))
             # Two paintings never agree on a scratch. Almost everywhere only one of them counts, so nothing gets blurred.
             total += take(d) * w[:, None] ** SHARP
             broad += take(whole) * w[:, None] ** SHARP
             light += take(more) * w[:, None] ** SHARP
             if auto:
-                both += take(np.concatenate([*(cv2.GaussianBlur(light_of(a[cut]), (0, 0), 1.2) for a in (was, now)), line[..., None]], 2)) * w[:, None] ** SHARP
+                both += take(np.concatenate([*(cv2.GaussianBlur(light_of(a[cut]), (0, 0), 1.2) for a in (was, now)), line[..., None], *([light_of(now[cut])] if c.flat else [])], 2)) * w[:, None] ** SHARP
             sharp += w**SHARP
             weight += w
             # The upper and the lower pictures meet on the thighs. When one of them is missing, the suit fades out there over a longer way.
@@ -455,11 +495,156 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
         raise SystemExit(f"There are no painted pictures in {at_home}.")
     sharp = sharp.clamp_min(1e-12)[:, None]
     white = diffuse(c.nor).clamp_min(0.25)
-    broad = torch.cat([broad / sharp, light / sharp / white, both[:, :3] / sharp / white, both[:, 3:6] / sharp / white, both[:, 6:] / sharp], 1) if auto else broad / sharp
+    broad = torch.cat([broad / sharp, light / sharp / white, both[:, :3] / sharp / white, both[:, 3:6] / sharp / white, both[:, 6:7] / sharp, *([both[:, 7:] / sharp / white] if c.flat else [])], 1) if auto else broad / sharp
     sure = ramp(weight, *ENOUGH[auto])
     if auto:
         sure = sure * torch.where(T(c.part < 0, torch.bool), inner / most.clamp_min(1e-6), 1.0)
     return c, total / sharp, broad, sure, done
+
+
+def unpainted_plates(c: Seen, name: str, look: dict, at_home) -> dict:
+    """The flush plates that the painter left as they were in the picture below: for each picture the view, the plate, its mask, and the original
+    from the same place in the view that shows the plate best. In the other views there is None, and the plate and its border count nothing there."""
+    from render import camera, renderer
+
+    views, out, d = {}, {}, maps.look_of(canvas_of(name).o, look["name"])
+    for k, tiles in PLACES.items():
+        path = at_home / f"{k}_painted.png"
+        if not path.is_file():
+            continue
+        big = max(SIZE, min(Image.open(path).width, 2 * SIZE))
+        for i, (yaw, pitch, middle, wide) in enumerate(tiles):
+            part = big // len(tiles)
+            m, eye = camera(yaw, pitch, middle, wide, part / big)
+            for p in c.flat:
+                if c.names[p] in c.drawn or c.names[p][:-2] in c.drawn:
+                    continue
+                mine = T(c.raw == p, torch.bool) & (c.nor @ T(eye) > 0.05)
+                q = torch.cat([c.pos[mine], torch.ones(int(mine.sum()), 1, device=DEV)], 1) @ T(m).T
+                x, y = (((q[:, 0] * 0.5 + 0.5) * part).long(), ((0.5 - q[:, 1] * 0.5) * big).long())
+                on = ((x >= 0) & (x < part) & (y >= 0) & (y < big)).cpu().numpy()
+                mask = np.zeros((big, part), np.uint8)
+                mask[y.cpu().numpy()[on], x.cpu().numpy()[on]] = 1
+                mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+                if mask.sum() > 40:
+                    views.setdefault(p, []).append((int(mask.sum()), k, i, mask, (yaw, pitch, middle, wide), (part, big)))
+    for p, seen in views.items():
+        _, k, i, mask, view, size = max(seen, key=lambda x: x[0])
+        was, now = (np.asarray(Image.open(at_home / f"{k}{e}.png").convert("RGB").resize((size[1], size[1]), Image.LANCZOS))[:, i * size[0] : (i + 1) * size[0]] for e in ("", "_painted"))
+        named = {c.names[p], c.names[p][:-2]} & {*look.get("take_original", {}).get(look["name"], [])}
+        if not named and not flush.left_out(now, was, mask):
+            continue
+        say(f"    {c.names[p]}: {'the outfit file takes this plate from the original' if named else 'the painter left this plate as it was, so the original counts there'}")
+        m = original(canvas_of(name).o, c.side, d["texture"], d.get("game"))
+        m.plain = True
+        there = renderer().look([m], *view, size, ground=(0.5, 0.5, 0.5))
+        for _, k_, i_, mask_, _, _ in seen:
+            out.setdefault(k_, []).append((i_, p, mask_, there if (k_, i_) == (k, i) else None))
+    return out
+
+
+def shine_kept(c: Seen, shine: torch.Tensor, new: torch.Tensor, zone: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """The highlight on each dot of the picture below, as a share of white paint, and how much of it the painter has kept, from 0 to 1.
+
+    The lamps of our pictures put white highlights on the plates. A painter keeps them on a plain plate, but where the original has a sign or a
+    pattern there is often only the pattern. The change from the picture below is then much too dark: the highlight counts as white paint that
+    somebody has painted black. Both sides of a garment have the same pattern, and the lamps do not stand in the middle. So the
+    difference between a place and the same place on the other side tells how much of the highlight is left. On a garment with two different sides
+    the darkest dots of the neighbourhood tell the most that can be left."""
+    usual = torch.zeros(c.n, device=DEV)
+    for k in zone.unique().tolist():
+        mine = (zone == k) & (sure > 0.6)
+        if int(mine.sum()) > 200:
+            usual[zone == k] = torch.quantile(shine[mine][:: int(mine.sum()) // 200000 + 1], 0.1)
+    # A whole field that is lighter than its plain colour had another colour when the picture was drawn (`older`), and no highlight.
+    high = (shine - torch.maximum(usual, T(HIGHLIGHT))).clamp_min(0) * T(c.part >= 0)
+    kept = torch.ones(c.n, device=DEV)
+    pos, nor = c.pos.cpu().numpy().astype(float), c.nor.cpu().numpy().astype(float)
+    # The streaks of a scratched highlight look like our own lines, so lines count here too.
+    clear = ((sure > 0.6) & T(c.part >= 0, torch.bool)).cpu().numpy()
+    grey, h = new.mean(1).cpu().numpy(), high.cpu().numpy()
+    bright = np.nonzero(h > 0.02)[0]
+    if len(bright) < 200:
+        return high, kept
+    look_at = bright[clear[bright]]
+    look_at = look_at[:: len(look_at) // 60000 + 1]
+    there = np.nonzero(clear)[0]
+    flip = np.array([-1, 1, 1])
+    far, i = core.B.cKDTree(np.c_[pos[there], 0.02 * nor[there]]).query(np.c_[pos[look_at] * flip, 0.02 * nor[look_at] * flip], k=4, workers=-1)
+    w = 1 / (far + 5e-4) ** 2
+    w /= w.sum(1, keepdims=True)
+    twin = far[:, 0] < 0.004
+    dh, dn = h[look_at] - (h[there[i]] * w).sum(1), grey[look_at] - (grey[there[i]] * w).sum(1)
+    both, twin = twin, twin & (np.abs(dh) > 0.02)
+    # The most that can be left at a dot, because no paint is darker than black.
+    most = ((new.min(1).values - shine + high + 0.01) / high.clamp_min(0.02)).clamp(0, 1).cpu().numpy()[look_at]
+    whole = float((dh * dn)[twin].sum() / (dh**2)[twin].sum()) if twin.sum() > 500 else 1.0
+    whole = float(np.clip(whole, 0, 1))
+    tree = core.B.cKDTree(pos[look_at])
+    some = look_at[:: len(look_at) // 20000 + 1]
+    d, j = tree.query(pos[some], k=min(240, len(look_at)), workers=-1)
+    g = np.exp(-0.5 * (d / LOCAL) ** 2)
+    a, b = (g * twin[j] * dh[j] * dn[j]).sum(1) / g.sum(1), (g * twin[j] * dh[j] ** 2).sum(1) / g.sum(1)
+    # A painter can also draw a highlight a little stronger.
+    k = np.clip((a + DOUBT * whole) / (b + DOUBT), 0, MORE)
+    # Where the two sides tell nothing, the darkest dots around decide.
+    k = k - DOUBT / (b + DOUBT) * (k - np.quantile(np.where(d < 2 * AROUND, most[j], 1.0), 0.1, axis=1)).clip(0)
+    # When both sides have a highlight, what is brighter here than over there is light too.
+    extra = (g * both[j] * dn[j]).sum(1) / ((g * both[j] * h[look_at][j]).sum(1) + 0.02 * g.sum(1))
+    k = np.maximum(k, extra.clip(0, MORE))
+    d, j = core.B.cKDTree(pos[some]).query(pos[bright], k=8, workers=-1)
+    w = 1 / (d + 0.002) ** 2
+    kept[T(bright, torch.long)] = T((k[j] * w).sum(1) / w.sum(1))
+    say(f"    highlights on {100 * len(bright) / c.n:.0f} % of the dots: the painter kept {100 * whole:.0f} % of their light, and at most places between {100 * np.quantile(k, 0.1):.0f} and {100 * np.quantile(k, 0.9):.0f} %")
+    return high, kept
+
+
+def painted_over(look: dict) -> bool:
+    """Whether `"shine_painted_over"` counts for a look. The field is true for all looks of an outfit, or it lists their names."""
+    said = look.get("shine_painted_over", False)
+    return look["name"] in said if isinstance(said, list) else said
+
+
+def without_shine(name: str, c: Seen, look: dict, broad: torch.Tensor, below: torch.Tensor, zone: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """The numbers of `gather` as if the highlights that the painter left out had never been in the picture below. For flush plates also the painted
+    colour without any shine. `below` is the plain colour that the garment had in that picture."""
+    broad, first, line = broad.clone(), broad, broad[:, 12]
+    shine, nor = (broad[:, 6:9] - below).min(1).values.clamp_min(0), c.nor
+    # `canvas_of` would wipe the plain colour that `plain` has just painted, and `laid` still needs it.
+    slopes = [(T(i, torch.long), T(flat, torch.long), T(w), edge) for i, flat, w, edge in flush.slopes(c.pos.cpu().numpy().astype(float), c.nor.cpu().numpy(), c.raw, c.flat, flush.edges(c.names, HOME[name].parts, c.flat))] if c.flat else []
+    if slopes:
+        nor = nor.clone()
+        for i, flat, w, _ in slopes:
+            shine[i], nor[i] = (shine[flat] * w).sum(1), unit((c.nor[flat] * w[..., None]).sum(1))
+    high, kept = shine_kept(c, shine, broad[:, 9:12], zone, sure) if painted_over(look) else (torch.zeros_like(shine), torch.ones_like(shine))
+    gone = ((1 - kept) * high)[:, None]
+    less = (broad[:, 6:9] - gone).clamp_min(0)
+    broad[:, :3] += torch.log((broad[:, 6:9] + 0.004) / (less + 0.004))
+    broad[:, 3:6] += gone * (1 - OURS * line[:, None])
+    broad[:, 6:9] = less
+    if not c.flat:
+        return broad, None
+    left = shine[:, None] - gone
+    white = diffuse(c.nor).clamp_min(0.25) / diffuse(nor).clamp_min(0.25)
+    paint = first[:, 13:16] * white - left
+    # A painter may make the shine that is left a little lighter or darker without a new colour.
+    far = paint - below
+    calm = below + far.sign() * (far.abs() - torch.where(far > 0, *GLOSS) * left).clamp_min(0)
+    for i, flat, w, edge in slopes:
+        # The slope of the raised plate is a bright or a dark line in the picture below. Where the painter kept this line, it goes away here.
+        same = ramp(torch.log((first[i, 9:12] + 0.004) / (first[i, 6:9] + 0.004)).abs().max(1).values, 0.35, 0.15)[:, None]
+        calm[i] = paint[i] - same * (first[i, 6:9] * white[i] - below[i] - shine[i, None])
+        # Other such lines the painter has drawn anew, darker or in another colour. A line of the original crosses the edge somewhere. So what
+        # stays the same along the edge comes from the edge, and it goes away too.
+        n = i.cpu().numpy()
+        some, like = (T(x, torch.long) for x in flush.along(c.pos.cpu().numpy()[n].astype(float), c.raw[n], edge))
+        over = torch.log((calm[i].clamp_min(0) + 0.01) / ((calm[flat].clamp_min(0) * w[..., None]).sum(1) + 0.01))
+        grey = over.mean(1)
+        there = grey[some]
+        usual = torch.cat([there[x].median(1).values for x in like.split(200000)])
+        share = (usual * grey / (grey**2 + 1e-4)).clamp(0, 1)          # goes at most as far as the colour of the flat dots around
+        calm[i] = (calm[i].clamp_min(0) + 0.01) * torch.exp(-over * (share * T(edge[2]))[:, None]) - 0.01
+    return broad, calm.clamp(0, 0.85)
 
 
 def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor, even: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
@@ -513,15 +698,19 @@ def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor, even: bool = False) 
     return whole, sure
 
 
-def plain(name: str, look: dict, c: Seen) -> tuple[torch.Tensor, torch.Tensor]:
+def plain(name: str, look: dict, c: Seen, then: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
     """The colour that each dot of the pictures had before anybody painted on it, and the number of its part or stripe.
 
     The two bodies can have different fields of colour on the same plate. The man's chest plate has a stripe in the middle and the woman's has
-    none. A factor that belongs to the dark stripe would make her plate glare there."""
+    none. A factor that belongs to the dark stripe would make her plate glare there. With `then` the plates that lie flush now still have
+    their own colour, unless they already were flush when the pictures were drawn."""
     d = canvas_of(name)
-    maps.paint(d, maps.clean(maps.look_of(d.o, look["name"])))
+    l = maps.look_of(d.o, look["name"])
+    if then:
+        l = {**l, "flush": {look["name"]: {w: [p for p, g in c.drawn.items() if g == w] for w in c.drawn.values()}}}
+    maps.paint(d, maps.clean(l))
     same = {n: k for k, n in enumerate(d.names)}
-    part = np.array([same.get(n, -9) for n in c.names] + [-1])[c.part]
+    part = np.array([same.get(n, -9) for n in c.names] + [-1])[flush.merged(c.raw, flush.pairs(c.names, c.drawn)) if then else c.part]
     tree = core.B.cKDTree(np.c_[d.pos.cpu().numpy(), 0.5 * d.part.cpu().numpy()])
     at, zone = T(tree.query(np.c_[c.pos.cpu().numpy(), 0.5 * part], workers=-1)[1], torch.long), d.part.long().clone()
     for k, (i, deep) in enumerate(d.zones.values()):
@@ -573,6 +762,7 @@ def back(name: str, look: dict | None = None) -> None:
 def back_whole(name: str, look: dict) -> None:
     """Brings the paintings of a look from `looks.py` onto a garment. Where its own paintings show nothing, those of the other body count."""
     now, whole, sure = canvas_of(name), None, None
+    now.flush(look)
     for who in (n for n in (name, name[:-1] + {"m": "f", "f": "m"}[name[-1]]) if any(folder(n, look).glob("*_painted.png"))):
         a, b = laid(now, name, look, who)
         if whole is None:
@@ -590,7 +780,10 @@ def laid(now: Canvas, name: str, look: dict, who: str) -> tuple[torch.Tensor, to
     """The paintings of one body on the dots of a garment: sixteen numbers for each dot, as `lay_whole` reads them, and how sure they are."""
     c, _, broad, sure, done = gather(who, look, True)
     shown = 100 * float((sure > 0.5).float().mean())
+    then, fields = plain(who, look, c, True) if c.flat else (None, None)
     under, zone = plain(who, look, c)
+    if c.flat or painted_over(look):
+        broad, paint = without_shine(who, c, look, broad, *((then, fields) if c.flat else (under, zone)), sure)
     if look.get("drawn_as_now"):
         # The colours are those of the pictures, so nobody has to guess them from the light in there. The factor alone tells what is new.
         older_, hue = torch.zeros_like(under), another_hue(zone, under * torch.exp(broad[:, :3]), under, sure)
@@ -603,7 +796,12 @@ def laid(now: Canvas, name: str, look: dict, who: str) -> tuple[torch.Tensor, to
             say(f"    {c.names[k]}: {100 * much:.0f} % had another colour when the pictures were drawn")
     if bool(hue.any()):
         say(f"    fields that take another hue from the painting: {', '.join(sorted({zone_names(who)[k] for k in zone[hue.abs().max(1).values > 0].unique().tolist()}))}")
-    broad, sure = go_on(c, torch.cat([broad[:, :6], older_, broad[:, 12:]], 1), sure, look.get("goes_on") == "evenly")
+    if c.flat:
+        # The picture below still had raised plates of another colour here. So the painting counts as a colour on the plain colour of now.
+        mine = T(np.isin(c.part, list(c.flat.values())), torch.bool)
+        broad[mine, :3], broad[mine, 3:6] = off(paint, under)[mine], (paint - under)[mine]
+        older_[mine], hue[mine], broad[mine, 12] = 0, 0, 0
+    broad, sure = go_on(c, torch.cat([broad[:, :6], older_, broad[:, 12:13]], 1), sure, look.get("goes_on") == "evenly")
     broad, sure = c.carry(now, torch.cat([broad, hue, under], 1), sure)
     # On our own lines the painted change came from their surroundings (`change`), so the old colour comes from there too. Otherwise a seam
     # that was yellow in the picture stays yellow, although the painter has painted it red.
@@ -689,7 +887,9 @@ def lay_whole(c: Canvas, look: dict) -> None:
         # A place without paint takes neither the painting nor its change of colour.
         bare = bare_of_paint(c, n)
         if n in look.get("unpainted_in", {}).get(look["name"], []) and not bool(bare.any()):
-            raise SystemExit(f"{c.name}, {look['name']}: `unpainted_in` names {n}, but no part and no material has this name")
+            bare = zone_of_suit(c, n)
+            if not bool(bare.any()):
+                raise SystemExit(f"{c.name}, {look['name']}: `unpainted_in` names {n}, but no part, no material and no zone has this name")
         a[bare, 3] = 0
         a[bare, 10:13] = 0
     d, sure, more, old, hue, lent = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:7], a[:, 7:10], a[:, 10:13], a[:, 13:]
@@ -724,6 +924,12 @@ def lay_whole(c: Canvas, look: dict) -> None:
     d = torch.where(hard > 0, d, torch.minimum(torch.maximum(d - (0.7 - 0.6 * bold) * around, -most), most) * (0.6 + 0.4 * bold))
     mark = torch.maximum(mark, bold)
     grey = d.mean(1)
+    flat = getattr(c, "flat", {})
+    if flat:
+        # On a flush plate the factor belongs to the paint alone, without any shine. On black paint it is then large for the faintest stroke,
+        # and every stroke would become a deep line. So the difference counts there as an eye sees it.
+        on = torch.isin(c.part, torch.tensor(list(flat.values()), device=DEV)) & (hard[:, 0] > 0)
+        grey[on] = torch.log(((new + more)[on].clamp_min(0) + EYE) / (new[on] + EYE)).mean(1)
     # A painted highlight is never quite the same as ours, and such faint changes must not become bumps on a smooth plate.
     line = grey - c.blur(grey, 0.003)
     c.height += RELIEF * (line.sign() * (line.abs() - FAINT).clamp_min(0)).clamp(-1, 0.4)
@@ -794,13 +1000,25 @@ def bare_of_paint(c: Canvas, name: str) -> torch.Tensor:
     """The dots of a part or of a material that keep their plain colour. The first look of an outfit file names them with
     `"unpainted": ["glove", "scarf"]`, and without this field it is only the gloves. A painter never meets the edge between a plate and the thin
     cloth below it exactly, so the colour of the plate would lie on the cloth in patches. `"unpainted_in": {"k1_02": ["suit"]}` adds more names
-    for one look, for example when the painter gave the suit another colour in one of the pictures. `vest/piping` is one material on one part."""
+    for one look, for example when the painter gave the suit another colour in one of the pictures. `vest/piping` is one material on one part.
+    In that field a name can also be a zone of the suit, such as the sewn stripe of a leg."""
     if "/" in name:
         part, kind = name.split("/")
         return bare_of_paint(c, part) & (c.kind == c.kinds.index(kind)) if kind in c.kinds else torch.zeros(c.n, dtype=torch.bool, device=DEV)
     parts = [k for k, n in enumerate(c.names) if name in (n, n[:-2] if n[-2:] in ("_l", "_r") else n)]
     mine = torch.isin(c.part.long(), T(parts, torch.long))
     return mine | (c.kind == c.kinds.index(name)) if name in c.kinds else mine
+
+
+def zone_of_suit(c: Canvas, name: str) -> torch.Tensor:
+    """The dots of a zone of the suit that show its own material. They have no number of a part, so the zone itself says where it lies."""
+    mine = torch.zeros(c.n, dtype=torch.bool, device=DEV)
+    for k, n in enumerate(c.names):
+        if n in c.zones and name in (n, n[:-2] if n[-2:] in ("_l", "_r") else n):
+            i, d = c.zones[n]
+            i = i[d > 0]
+            mine[i[c.kind[i] == c.kinds.index(c.material[k])]] = True
+    return mine
 
 
 def patterned(c: Canvas, fine: torch.Tensor, sure: torch.Tensor, hard: torch.Tensor) -> torch.Tensor:
