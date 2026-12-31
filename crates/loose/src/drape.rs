@@ -350,6 +350,8 @@ pub struct Drape {
     /// How each triangle of the present guide moves before the passes, and the limbs that
     /// it may meet.
     moves: Vec<limb::Moves>,
+    /// The way of each guide point in the present step besides the way of the whole body.
+    goes: Vec<Vec3A>,
     /// How the limbs moved in the last step, and how they move in this one.
     swings: [limb::Swing; 2],
     /// For each sample and each weapon, the way out in the last step.
@@ -518,6 +520,7 @@ impl Drape {
             ride: solve::Ride::default(),
             strayed: vec![Vec3A::ZERO; count],
             moves: Vec::new(),
+            goes: Vec::new(),
             swings: Default::default(),
             below,
             aside: Vec::new(),

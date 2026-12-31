@@ -287,16 +287,19 @@ fn clear_long(
             let (start, end) = cut.longs[usize::from(*s)];
             for &(face, rest) in &cut.long[start as usize..end as usize] {
                 let own = face.map(|k| k as usize);
-                let pushed = own.iter().map(|&k| by[k]).find(|&point| point != NONE);
-                if pushed.is_none() && round > 0 {
+                let pushed = || own.iter().map(|&k| by[k]).find(|&point| point != NONE);
+                if round > 0 && pushed().is_none() {
                     continue;
                 }
                 let [a, b, c] = own.map(|k| prime[k].place);
                 let longest = (a.distance_squared(b))
                     .max(b.distance_squared(c))
                     .max(c.distance_squared(a));
-                if longest < LONG * LONG || pushed.is_none() && longest < (STRETCHED * rest).powi(2)
-                {
+                if longest < LONG * LONG {
+                    continue;
+                }
+                let pushed = pushed();
+                if pushed.is_none() && longest < (STRETCHED * rest).powi(2) {
                     continue;
                 }
                 let middle = (a + b + c) / 3.0;
@@ -846,14 +849,10 @@ impl Four {
     }
 }
 
-/// How the guide points turn a point of the cloth, each by its weight.
+/// How the guide points turn a point of the cloth and move it, each by its weight.
 #[inline]
-fn turned(own: &Carried, carry: &[Affine3A]) -> Mat3A {
-    Mat3A::from_cols(
-        own.sum(|k| carry[k].matrix3.x_axis),
-        own.sum(|k| carry[k].matrix3.y_axis),
-        own.sum(|k| carry[k].matrix3.z_axis),
-    )
+fn turned(own: &Carried, carry: &[Affine3A]) -> (Mat3A, Vec3A) {
+    own.turned(carry, |by| (&by.matrix3, by.translation))
 }
 
 /// The drawn cloth on the floor. When a roll puts the body a few centimetres below the floor,
@@ -1437,7 +1436,7 @@ impl Drape {
                 let get = |k: usize| four.get(k).unwrap_or(&four[0]);
                 let along = Four::of(|k| {
                     let own = get(k);
-                    turned(&pattern.carried[own.prime as usize], &shown.carry) * own.axis
+                    turned(&pattern.carried[own.prime as usize], &shown.carry).0 * own.axis
                 });
                 let around = |n: Four| {
                     let x = along.less(&n.by(dot(n.0, along.0))).unit_or_else(&n);
@@ -1663,8 +1662,8 @@ fn place_prime(
     prime: usize,
 ) -> Placed {
     let own = &pattern.carried[prime];
-    let turn = turned(own, carry);
-    let mut place = turn * own.hung + own.sum(|k| carry[k].translation);
+    let (turn, way) = turned(own, carry);
+    let mut place = turn * own.hung + way;
     let mut normal = turn * own.normal;
     if own.bone != u32::MAX {
         let load = pattern.prime_load.matrix(own.bone as usize, bones);

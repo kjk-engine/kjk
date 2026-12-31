@@ -187,6 +187,26 @@ impl Carried {
         (get(usize::from(a)) * w[0] + get(usize::from(b)) * w[1])
             + (get(usize::from(c)) * w[2] + get(usize::from(d)) * w[3])
     }
+
+    /// How the guide points turn this point, each by its weight, and the sum of their ways.
+    /// `turns` has the turn and the way of each guide point.
+    #[inline]
+    pub(super) fn turned<T>(
+        &self,
+        turns: &[T],
+        get: impl Fn(&T) -> (&Mat3A, Vec3A),
+    ) -> (Mat3A, Vec3A) {
+        let [(a, p), (b, q), (c, r), (d, s)] = self.links.map(|k| get(&turns[usize::from(k)]));
+        let w = &self.carry;
+        let sum =
+            |a: Vec3A, b: Vec3A, c: Vec3A, d: Vec3A| (a * w[0] + b * w[1]) + (c * w[2] + d * w[3]);
+        let turn = Mat3A::from_cols(
+            sum(a.x_axis, b.x_axis, c.x_axis, d.x_axis),
+            sum(a.y_axis, b.y_axis, c.y_axis, d.y_axis),
+            sum(a.z_axis, b.z_axis, c.z_axis, d.z_axis),
+        );
+        (turn, sum(p, q, r, s))
+    }
 }
 
 /// Rules that help some skirts and harm others, so each garment asks for them itself. Without

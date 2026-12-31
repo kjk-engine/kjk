@@ -451,6 +451,11 @@ impl Drape {
         // body, which in a flip is much longer.
         let [last, now] = self.swings;
         let clears = self.core_clear[part.triangles.clone()].iter_mut();
+        self.goes.clear();
+        (self.goes).extend(
+            (self.place.iter().zip(&self.start))
+                .map(|(place, start)| *place - self.ride.at(*start)),
+        );
         self.moves.clear();
         self.moves.extend(
             (pattern.cut.triangles[part.triangles.clone()].iter())
@@ -458,7 +463,7 @@ impl Drape {
                 .map(|(ids, clear)| {
                     let ids = ids.map(usize::from);
                     let gone = Moves::of(ids.map(|k| self.strayed[k]));
-                    let goes = Moves::of(ids.map(|k| self.place[k] - self.ride.at(self.start[k])));
+                    let goes = Moves::of(ids.map(|k| self.goes[k]));
                     let left = f32x4::new(*clear) - last.against(&gone);
                     *clear = left.to_array();
                     Moves {
