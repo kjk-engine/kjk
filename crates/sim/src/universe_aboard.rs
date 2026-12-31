@@ -47,8 +47,8 @@ pub(crate) struct WayToSeat {
 #[derive(Debug, Default)]
 pub(crate) struct SeatsTaken {
     pub went: Vec<CrossingEntry>,
-    /// The wishes for a seat that have their answer: who wants which seat of which craft. The
-    /// cells do not get these `Action::EnterSeat`.
+    /// The wishes for a seat that have their answer or wait for it: who wants which seat of which
+    /// craft. The cells do not get these `Action::EnterSeat`.
     pub answered: BTreeSet<(Seat, SimId, u8)>,
     /// Everybody who sits in a ship with an inside that is in open space, with the seat.
     pub seated: Vec<(SimId, Attached)>,
@@ -107,7 +107,11 @@ impl Universe {
                 Some(&inside) if inside == here => self.way_to_seat(seat, (craft, inside), nth),
                 Some(_) => continue,
                 None => match self.way_through_port(seat, (craft, nth)) {
-                    Some(Ok(way)) if self.waits_for_seat(seat, &way, (craft, nth)) => continue,
+                    // The wait is no refusal, so the cell does not hear of the wish either.
+                    Some(Ok(way)) if self.waits_for_seat(seat, &way, (craft, nth)) => {
+                        answered.insert((seat, craft, nth));
+                        continue;
+                    }
                     Some(way) => way,
                     None => continue,
                 },
