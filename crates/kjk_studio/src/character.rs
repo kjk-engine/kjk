@@ -2490,8 +2490,8 @@ pub(crate) fn start_speech_preview(
     ))
 }
 
-/// System: advances live speech preview (`speech::Rig` or raw `talk` clip) and
-/// root-motion physics test impulses (`spin`/`hop`/`shake`) + wind.
+/// System: advances the clip and root-motion physics test impulses
+/// (`spin`/`hop`/`shake`) + wind.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tick_character_motion(
     time: Res<Time>,
@@ -2566,8 +2566,17 @@ pub(crate) fn tick_character_motion(
             cs.impulse = Some(imp);
         }
     }
+}
 
-    // Pose live `.lip` + `.wav` speech preview on top of the head.
+/// System: poses the live `.lip` + `.wav` speech preview on top of the head.
+/// It runs after the clips (`scene::animate`), as the game's own speech does.
+/// Before them, a clip that plays would put the mouth back.
+pub(crate) fn pose_speech(
+    time: Res<Time>,
+    mut cs: ResMut<CharacterState>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let dt = time.delta_secs();
     if let Some(ref mut speech) = cs.speech {
         if speech.playing && speech.lip.length > 0.0 {
             speech.time = (speech.time + dt) % speech.lip.length.max(0.01);
