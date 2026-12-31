@@ -1,6 +1,6 @@
 # Trials of the samples for vehicles and ships
 
-These trials play five mods in the real game without a window and take pictures. Each trial has a
+These trials play six mods in the real game without a window and take pictures. Each trial has a
 profile (`<name>.toml`) and a list of console commands (`<name>.txt`). They need KOTOR 2 and a
 graphics card, so CI does not run them. A person looks at the pictures and compares them with the
 tables on this page.
@@ -12,7 +12,7 @@ First build the modules of the samples, and make the mod for the shuttle from th
 
 ```sh
 for name in customs podracer cloak; do kjk mod build samples/mods/$name; done
-for name in customs podracer cloak salvage; do kjk mod check samples/mods/$name; done
+for name in customs podracer cloak salvage free-flight-tsl; do kjk mod check samples/mods/$name; done
 kjk mod new samples/trials/my-ship --template ship --game tsl --no-add --no-git
 kjk mod check samples/trials/my-ship
 ```
@@ -25,6 +25,7 @@ kjk --profile samples/trials/podracer.toml play --stage 605dan --mute --headless
 kjk --profile samples/trials/cloak.toml play --stage space --mute --headless --cmds "$(cat samples/trials/cloak.txt)"
 kjk --profile samples/trials/salvage.toml play --stage space --mute --headless --cmds "$(cat samples/trials/salvage.txt)"
 kjk --profile samples/trials/shuttle.toml play --stage space --mute --headless --cmds "$(cat samples/trials/shuttle.txt)"
+kjk --profile samples/trials/free-flight.toml play --stage 003ebo --mute --headless --cmds "$(cat samples/trials/free-flight.txt)"
 ```
 
 In PowerShell write `(Get-Content -Raw samples/trials/customs.txt)` in place of
@@ -122,5 +123,29 @@ the same on a slow computer and on a fast one.
 | `6-has-walked` | The character stands at another place in the room and is not in a wall. |
 | `7-in-the-seat-again` | The camera is behind the shuttle again. |
 | `8-the-small-ship` | The second ship of the template in front of the shuttle, which hides its lower half. It is drawn as boxes, and its booster is the engine of a swoop bike. |
+
+## Free Flight (`free-flight`)
+
+The run takes about two minutes. The Ebon Hawk takes off from Citadel Station, flies fast towards
+Telos, jumps to Nar Shaddaa and lands there. The mod is `samples/mods/free-flight-tsl`.
+
+The script of the area sets the variable `003EBO_RETURN_DEST` to a place where no ship can be when the
+area begins. The trial therefore sets it to 1, which is Citadel Station. The game counts this as a
+cheat, so the trial first waits until cheats are allowed.
+
+The game makes an autosave after the takeoff, when the jump has ended, and in the area of the landing
+pad. The file `kjk.log` has a line with "autosave owed" for each of them. Some runs have one more,
+which the game makes when the fast flight has ended.
+
+| Picture | What it has to show |
+|---|---|
+| `1-in-the-ebon-hawk` | The character stands in the cockpit of the Ebon Hawk. The screen says "Sit down in the Ebon Hawk" with the key E. Stars are behind the windows. |
+| `2-at-the-docks` | The Ebon Hawk from the outside, with stars around it. The screen says "Docked at Citadel Station - Dock Module". |
+| `3-takes-off` | The same view. The screen says "Taking off from Citadel Station - Dock Module". |
+| `4-in-space` | The Ebon Hawk in open space. The screen has its speed. In the dump `seated.travel` is `null`. |
+| `5-flies-fast` | The camera is behind the ship. The screen says "Flying to Telos at" with a speed of a few kilometres per second. |
+| `6-in-hyperspace` | Streaks of light around the ship. The screen says "Jumping to Nar Shaddaa" with the seconds that are left. |
+| `7-in-another-star-system` | The ship is close above the grey clouds of Nar Shaddaa, which fill the picture. In the dump `seated.travel` is `null`. |
+| `8-has-landed` | The ship stands on the landing pad between the dark towers of Nar Shaddaa. |
 
 Delete the folder `samples/trials/my-ship` when you do not need it any more. Git ignores it.
