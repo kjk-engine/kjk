@@ -468,7 +468,8 @@ def changed(stamp: Path, maybe: list, script: Path | None = None, own: Path | No
         if p.is_file() and os.path.normcase(p) not in read:
             return f"{p.name} is new"
     for p, n in files.items():
-        if p != f"mod:{TABLE}" and number(p) != n:
+        # What the owner accepts changes no measured number. `cloth_faults` and `over` read this list when the numbers are judged.
+        if p != f"mod:{TABLE}" and not p.endswith("/cloth_accepted.json") and number(p) != n:
             if p.startswith("rows:"):
                 return f"its rows in {p.rpartition('/')[2]} changed"
             return f"the {p.partition(':')[0]} in {p.partition(':')[2]}.json changed" if p.partition(":")[0] in KINDS else f"{where(p).name} changed"
@@ -793,7 +794,8 @@ def run_steps(name: str, show: bool, always: bool) -> str:
     bad += [f"{check['plates']['over']} stiff plates stand off the body or grow too much"] if check.get("plates", {}).get("over") else []
     if any(step == "cloth" for step, _, _ in steps(name)):
         cloth = json.loads((BUILD / name / "cloth_check.json").read_text(encoding="utf-8"))
-        bad += [f"cloth: {len(cloth['wrong'])} numbers over the limit"] if cloth["wrong"] else []
+        left = cloth_faults(name, cloth)
+        bad += [f"cloth: {len(left)} numbers over the limit"] if left else []
     return "; ".join(bad)
 
 
@@ -802,6 +804,18 @@ def over(name: str, what: str, c: dict) -> int:
     fine = json.loads((HERE / "cloth_accepted.json").read_text(encoding="utf-8")).get(name, {}) if what == "clips" else {}
     # A row has the name of the clip with the time, the skin that shows and the holes, as parts of the picture.
     return c["over"] - sum(0.001 < r[1] + r[2] <= fine.get(r[0].rsplit(" ", 1)[0], 0) / 100 for r in c["rows"])
+
+
+def cloth_faults(name: str, cloth: dict) -> list:
+    """What the test of the moving cloth found over its limits, without what the owner accepted since the test (`cloth_accepted.json`)."""
+    fine = json.loads((HERE / "cloth_accepted.json").read_text(encoding="utf-8")).get(name, {})
+
+    def accepted(words: str) -> bool:
+        seen = re.match(r"(.+) at \d+: ([\d.]+) % of the picture shows ", words)
+        slow = re.match(r".+: ([\d.]+) ms for a picture$", words)
+        return bool(seen and float(seen[2]) <= fine.get(seen[1], 0) or slow and float(slow[1]) <= fine.get("ms", 0))
+
+    return [w for w in cloth["wrong"] if not accepted(w)]
 
 
 def main() -> int:

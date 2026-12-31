@@ -32,7 +32,7 @@ from PIL import Image, ImageDraw, ImageFont
 import parts as pt
 import to_game
 from common import BUILD, EQ, GENDER, REPO, WORK, read_json, run, say, write_json
-from rebuild import LEVELS, MOD, QUEUE, WEAPONS, over
+from rebuild import LEVELS, MOD, QUEUE, WEAPONS, cloth_faults, over
 
 DONE, TMP = EQ / "finished", EQ / "tmp"
 BUDGET = ((20000, 35000), (6000, 10000), (1500, 2500))        # triangles at each detail level
@@ -171,7 +171,7 @@ def numbers(row: dict, names: list) -> dict:
         if (BUILD / name / "cloth.npz").is_file():
             c = read_json(cloth) if cloth.is_file() else {}
             one["cloth"] = c
-            if not c.get("passed"):
+            if not c or cloth_faults(name, c):
                 wrong.append(f"{name}: the moving cloth " + ("fails" if c else "was not tested"))
         out[name] = one
     return {"garments": out, "wrong": wrong}
