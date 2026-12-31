@@ -1,6 +1,7 @@
-"""Builds every garment and weapon again whose files are older than what they are made from.
+"""Builds every garment again whose files are older than what they are made from.
 
-    python rebuild.py                    everything that is not up to date
+    python rebuild.py                    every garment that is not up to date
+    python rebuild.py --weapons          the weapons and the masks too
     python rebuild.py h_m i_f            only these garments
     python rebuild.py w_lghtsbr_001      only this weapon
     python rebuild.py --show             only tells what would run
@@ -20,7 +21,8 @@ A change of a shared tool makes all garments due that use it, also when it only 
 work, but only after somebody has compared the files of the old and the new tool byte for byte on garments of the same kind.
 It only takes Python programs. A new `cloth-check.exe`, a new list of clips and new game files always start the test of the cloth again.
 
-The weapons have their own scripts, which are not in the repository, because they are made from KOTOR's models. Their folder is
+The weapons and the masks are finished, and they keep their files. The command builds them only when it is asked to, with their names or with `--weapons`.
+They have their own scripts, which are not in the repository, because they are made from KOTOR's models. Their folder is
 WEAPONS, with one file for each design in `designs` (the hilts) and `designs/guns` (blasters and swords).
 A weapon does not depend on the designs of other weapons, and of the lists that all weapons share only its own rows count.
 The masks have their scripts in MASKS, with one file for each design in `shapes`.
@@ -783,6 +785,7 @@ def main() -> int:
     p.add_argument("names", nargs="*")
     p.add_argument("--show", action="store_true")
     p.add_argument("--all", action="store_true")
+    p.add_argument("--weapons", action="store_true")
     p.add_argument("--same", nargs="+", metavar="PROGRAM")
     p.add_argument("--body", type=Path)
     p.add_argument("--mod", type=Path)
@@ -796,7 +799,9 @@ def main() -> int:
         if a.names[0] not in weapons():
             no_hang(a.names[0])
         return bool(one(a.names[0], False, a.all))
-    names = a.names or [*garments(), *weapons()]
+    names = a.names or [*garments(), *(weapons() if a.weapons else ())]
+    if not a.names and not a.weapons:
+        print(f"{len(weapons())} weapons and masks are finished and keep their files. `--weapons` builds them too.")
     if a.same:
         same([n for n in names if n not in weapons()], a.same)
         return 0
@@ -810,7 +815,7 @@ def main() -> int:
         late = [] if a.show else [n for n in names if n not in wrong and any(due(n, step) for step, _, _ in steps(n))]
         wrong += [n for n, bad in zip(late, pool.map(lambda n: queued(n, False, False), late)) if bad]
     if not a.show:
-        print(f"{len(names) - len(wrong)} of {len(names)} garments and weapons are up to date and pass their tests{f', up to the step `{UNTIL}`' if UNTIL != ORDER[-1] else ''}")
+        print(f"{len(names) - len(wrong)} of {len(names)} designs are up to date and pass their tests{f', up to the step `{UNTIL}`' if UNTIL != ORDER[-1] else ''}")
     return bool(wrong)
 
 

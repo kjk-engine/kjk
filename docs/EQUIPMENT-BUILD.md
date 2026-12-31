@@ -393,7 +393,7 @@ The command works in this order:
 4. It puts the new files in the place of the old ones. It never writes over a file in its place, because several mods can share one file on the disk.
 5. It throws away the stored poses and gloves of each body that has changed, and makes the shared files again (`new_body.py`). These are the slots for hilts and bags, the poses of the test clips, the files of the bare body in
    `mpfb_gear`, and the heads that the masks are built on. This takes about 3.5 minutes.
-6. It builds every garment again, and every mask when the heads have changed. Weapons and hilts do not depend on the body.
+6. It builds every garment again. The weapons and the masks are finished and keep their files. When the heads have changed, `--weapons` builds the masks again too. Weapons and hilts do not depend on the body.
 
 The newer bodies have more than 40 helper bones with names that begin with `hlp_`. The skin of the arms and legs hangs on them. No clip moves them, so `posedump.exe` has to work them out. `new_body.py` puts the program
 that knows them into the folders of the poses, and it stops when no helper bone moves.
@@ -546,6 +546,8 @@ Names at the end choose the rows. Each one can be a row such as `h_01`, a design
 | Every texture was found, and no side of a texture is larger than its budget | All items |
 | The triangles of each detail level are within the budgets of EQUIPMENT-PLAN.md | All items |
 | The end of a cut upper arm, forearm, thigh and lower leg is closed | Clothes and armor |
+| The ends of four cuts of a lightsaber through the whole body are closed: from the shoulder to the hip, from the hip to the shoulder, from the head to the leg, and through the waist | Clothes and armor |
+| No part of a closed end moves with another piece, arm or leg than the skin around it. Otherwise it is pulled out into a sheet when the body falls apart. At most 1 square centimetre may do so. | Clothes and armor |
 | Every bone that holds a garment rests on the dressed body within 0.1 mm of its place in the file of the garment, at all three detail levels. The check also compares points 10 cm away from the bone, so it finds a bone that has the right place and a wrong turn. | Clothes and armor |
 | Every point of a plate on a helper joint lies within 1 mm of its place while the person kneels and kicks. The check works out the places a second time, in another way than the game. | Clothes and armor |
 | A pistol on the thigh and a hilt on the belt do not sink into these clothes | Clothes and armor |
