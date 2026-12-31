@@ -58,7 +58,7 @@
 //! (`hatches`). The console command `seat` gets the character
 //! into a seat and chooses another camera ([`VehicleUse::ask`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -588,6 +588,11 @@ pub struct DrawnCrafts(pub BTreeMap<SimId, DrawnCraft>);
 #[derive(Resource, Debug, Default)]
 pub struct DrawnPieces(pub usize);
 
+/// The crafts whose model is in the scene. A craft without one cannot be seen, because its model is
+/// still read. A dump names them.
+#[derive(Resource, Debug, Default)]
+pub struct CraftsWithModel(pub BTreeSet<SimId>);
+
 pub struct VehicleUsePlugin;
 
 impl Plugin for VehicleUsePlugin {
@@ -601,6 +606,7 @@ impl Plugin for VehicleUsePlugin {
             .init_session_resource::<hatches::Turning>()
             .add_systems(
                 PreUpdate,
+            .init_session_resource::<CraftsWithModel>()
                 hatches::look
                     .in_set(crate::pad::Sampled)
                     .after(take_keys)
@@ -642,7 +648,7 @@ impl Plugin for VehicleUsePlugin {
 /// of it, every craft and shot that is drawn, and how many suns, planets and
 /// other bodies are in the sky.
 fn fact(
-    (used, crafts): (Res<VehicleUse>, Res<DrawnCrafts>),
+    (used, crafts, models): (Res<VehicleUse>, Res<DrawnCrafts>, Res<CraftsWithModel>),
     (shots, pieces): (Res<DrawnShots>, Res<DrawnPieces>),
     (presented, sky, swap): (
         Res<PresentedSnapshot>,
@@ -710,6 +716,7 @@ fn fact(
             "docked": state.and_then(|state| state.body.as_ref())
                 .is_some_and(|body| matches!(body.contact, sim::craft::Contact::Docked(..))),
         })
+            "model": models.0.contains(id),
     });
     let crafts: Vec<serde_json::Value> = crafts.collect();
     let fact = serde_json::json!({

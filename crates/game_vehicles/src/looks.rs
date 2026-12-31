@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::TextureIr;
@@ -32,7 +33,8 @@ use kjk_game::exterior_sun::{Rooms, SunlitRooms};
 use kjk_game::fx_model::{self, Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::hud_api::{
-    Cockpit, DrawnCrafts, Hatch, OwnView, PresentedSnapshot, SceneCamera, SceneSwap,
+    Cockpit, CraftsWithModel, DrawnCrafts, Hatch, OwnView, PresentedSnapshot, SceneCamera,
+    SceneSwap,
 };
 use kjk_game::left_scenes::join;
 use kjk_game::lights::AreaLight;
@@ -51,6 +53,9 @@ use crate::moving::Parts;
 /// How much closer or farther away the camera has to be until the parts of a craft get other
 /// models, as a share of the distance.
 const SAME_AWAY: f32 = 0.05;
+
+/// The log names a model that was ready later than this. Its ship could not be seen until then.
+const LATE: Duration = Duration::from_secs(1);
 
 /// What is drawn of the crafts.
 #[derive(Resource, Default)]
@@ -92,7 +97,8 @@ impl Roots {
 
 /// The model of a record. There is none for a part that has nothing to show.
 enum Look {
-    Loading(Task<Option<Ready>>),
+    /// A thread beside the game reads the model since this moment.
+    Loading(Task<Option<Ready>>, Instant),
     Ready(Option<Box<Ready>>),
 }
 
@@ -278,7 +284,7 @@ impl Looks {
     fn ready(&self, class: InternId) -> Option<&Ready> {
         match self.classes.get(&class)? {
             Look::Ready(ready) => ready.as_deref(),
-            Look::Loading(_) => None,
+            Look::Loading(..) => None,
         }
     }
 
@@ -526,14 +532,20 @@ fn look(
     id: InternId,
     read: impl FnOnce() -> Task<Option<Ready>>,
 ) -> Option<&Ready> {
-    let look = classes.entry(id).or_insert_with(|| Look::Loading(read()));
-    if let Look::Loading(task) = look {
+    let look = classes
+        .entry(id)
+        .or_insert_with(|| Look::Loading(read(), Instant::now()));
+    if let Look::Loading(task, since) = look {
         let done = block_on(poll_once(task))?;
+        let waited = since.elapsed();
+        if waited > LATE {
+            info!(target: "vehicles", ms = waited.as_millis() as u64, "a model was ready late");
+        }
         *look = Look::Ready(done.map(Box::new));
     }
     match look {
         Look::Ready(ready) => ready.as_deref(),
-        Look::Loading(_) => None,
+        Look::Loading(..) => None,
     }
 }
 
@@ -647,7 +659,7 @@ fn half_of(vehicle: &VehicleDef) -> Vec3 {
 #[allow(clippy::too_many_arguments)]
 pub fn place(
     mut looks: ResMut<Looks>,
-    (crafts, swap): (Res<DrawnCrafts>, Res<SceneSwap>),
+    (crafts, swap, mut with_model): (Res<DrawnCrafts>, Res<SceneSwap>, ResMut<CraftsWithModel>),
     mut sunlit: ResMut<SunlitRooms>,
     (space, mut far): (Res<SpaceSky>, ResMut<FarCrafts>),
     origin: Option<Res<RenderOrigin>>,
@@ -661,6 +673,7 @@ pub fn place(
     let mut transforms = moved.p0();
     let catalog = swap.level.vehicles();
     let mut tiny: Vec<(f32, FarCraft)> = Vec::new();
+    with_model.0.clear();
     for (id, shown) in &mut looks.bypass_change_detection().crafts {
         let Some(craft) = crafts.0.get(id) else {
             continue;
@@ -695,6 +708,9 @@ pub fn place(
                     tiny.push((distance, craft));
                 }
             }
+        }
+        if seen.contains(shown.spawned.root) {
+            with_model.0.insert(*id);
         }
         let parts = (shown.fitted.values()).map(|part| (&part.spawned, part.place(&craft.aims)));
         let visibility = |is_hidden: bool| match is_hidden {
