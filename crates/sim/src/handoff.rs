@@ -675,7 +675,8 @@ fn take_from_groups(
                 _ => 0,
             };
             // An empty purse goes along too. It says that the group has none left here.
-            to.mods.add(PurseId::credits_of(owner), i64::from(gold));
+            let purse = to.mods.money.entry(PurseId::credits_of(owner));
+            *purse.or_insert(0) += i64::from(gold);
         }
         if let Some(holder) = goes(&from.mods, own.items) {
             take_items(from, to, holder);

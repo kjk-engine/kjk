@@ -110,6 +110,11 @@ cargo test --release -p approved_tests --test m4_regressions -- --ignored --noca
 
 - Pass rule: the sum of all money and items is always right.
 - It needs nothing else. CI runs short forms of it.
+- The ignored test `many_deals_of_two_groups_and_of_the_world_add_up` does the same for a project
+  whose credits, items and experience belong to the group or to the world. It lets two cells trade
+  with the things of the world for 200,000 ticks. After that it lets three cells trade with the
+  things of two groups for 200,000 ticks, and the players change their group at random. It compares
+  every purse and every pack with its own list after each tick.
 - On 29 December 2026 a million ticks took 31 minutes on a computer with Windows. There were 1,191,616
   deals. 167,879 more were refused, and 325,361 ticks were done a second time because two cells had
   changed the same thing.
