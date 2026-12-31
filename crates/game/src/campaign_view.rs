@@ -138,6 +138,8 @@ impl Autosaves {
 pub(crate) struct Asked {
     pub(crate) autosave: bool,
     is_loaded: bool,
+    /// Another thread reads a save. The area of the save can be here before the campaign is.
+    loads: bool,
 }
 
 /// The save of the campaign that another thread writes now. The next one waits for it, and so
@@ -242,6 +244,7 @@ fn load(
             }
         }
     }
+    asked.loads = kept.loads.is_some();
     if let Some(why) = refused {
         warn!(target: "saves", "not loaded: {why}");
         if let Some(mut ui) = ui {
@@ -422,7 +425,7 @@ fn autosave(
     if is_new {
         *own = Autosaves::default();
     }
-    if !joined.is_playing() {
+    if !joined.is_playing() || asked.loads {
         return;
     }
     let own = &mut *own;
