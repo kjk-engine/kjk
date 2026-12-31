@@ -67,7 +67,7 @@
    "colour_of": {"strap_front/yellow": "yoke/yoke", "strap_back/yellow": "yoke/yoke", "strap_buckle/yellow": "yoke/yoke", "strap_buckle_back/yellow": "yoke/yoke",
     "strap_slide/yellow": "thigh_strap/yellow", "strap_slide_back/yellow": "thigh_strap/yellow", "pocket/tab": "pocket/pocket", "belt/tab": "belt/belt",
     "quilt_1/quilt": "quilt_3/quilt", "quilt_2/quilt": "quilt_3/quilt", "quilt_4/quilt": "quilt_3/quilt"},
-   "by_hand": {"k1_02": {"thigh_strap/yellow": [0.35, 0.13, 0.085]}, "k1_03": {"thigh_strap/yellow": [0.15, 0.17, 0.15]},
+   "by_hand": {"k1_02": {"vest/vest": [0.527, 0.185, 0.081], "thigh_strap/yellow": [0.35, 0.13, 0.085]}, "k1_03": {"thigh_strap/yellow": [0.15, 0.17, 0.15]},
     "k1_06": {"thigh_strap/yellow": [0.21, 0.215, 0.21], "knee_strap/teal": [0.644, 0.597, 0.515]},
     "k1_07": {"thigh_strap/yellow": [0.15, 0.15, 0.15], "knee_strap/teal": [0.55, 0.47, 0.4]}, "tsl_08": {"thigh_strap/yellow": [0.1, 0.135, 0.1]}},
    "shine_painted_over": true, "flush": {
