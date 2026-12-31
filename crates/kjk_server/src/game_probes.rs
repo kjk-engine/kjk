@@ -1003,7 +1003,10 @@ pub fn an_area_flies_along(folder: &Path) -> Result<String, String> {
     let told = with_server(&settings, &world, || {
         player.crosses_in_hawk(&clock, &settings)
     })?;
-    let replayed = crate::probes::replay_all(&settings, &world)?;
+    // The complete recordings are the same. A recording of one cell alone does not know the others.
+    // Here the pilot stands inside while the ship flies through the space around it on the second
+    // server, and most of the ticks that need another cell are of that space.
+    let replayed = crate::probes::replay_with(&settings, &world, 10)?;
     Ok(format!("{told}. {replayed}"))
 }
 

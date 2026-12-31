@@ -511,6 +511,12 @@ pub fn a_crew_flies_to_another_server(folder: &Path) -> Result<String, String> {
 
 /// Replays all recordings of the server, and those of each cell alone.
 pub fn replay_all(settings: &Settings, world: &Ports) -> Result<String, String> {
+    replay_with(settings, world, 100)
+}
+
+/// The same, when one of `one_in` ticks of the single cells may need the other cells.
+pub fn replay_with(settings: &Settings, world: &Ports, one_in: usize) -> Result<String, String> {
+    let mut most = (0, 0, 0);
     let (mut files, mut bytes, mut ticks, mut of_cells, mut missing) = (0, 0, 0, 0, 0);
     for nth in 0..settings.universes.len() as u16 {
         let folder = replay::folder(settings, nth);
@@ -530,16 +536,17 @@ pub fn replay_all(settings: &Settings, world: &Ports) -> Result<String, String> 
                 }
                 of_cells += had;
                 missing += cut.missing.len();
+                most = most.max((cut.missing.len(), nth, cell.0));
             }
         }
     }
-    match files >= settings.universes.len() && missing * 100 < of_cells {
+    match files >= settings.universes.len() && missing * one_in < of_cells {
         true => Ok(format!(
             "{files} recordings with {ticks} ticks and {} KiB replay, and those of single cells have all but {missing} of {of_cells} ticks",
             bytes / 1024
         )),
         false => Err(format!(
-            "{files} recordings, and {missing} of {of_cells} ticks need other cells"
+            "{files} recordings, and {missing} of {of_cells} ticks need other cells. The most, the universe and the cell are {most:?}"
         )),
     }
 }
