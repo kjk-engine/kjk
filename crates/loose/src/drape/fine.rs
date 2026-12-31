@@ -255,6 +255,8 @@ fn clear_long(
     const ROUNDS: u32 = 3;
     /// How far each place in a triangle has to be above the skin, in metres.
     const NEED: f32 = 0.004;
+    /// A triangle with an edge longer than this can lie across a heel, in metres.
+    const LONG: f32 = 0.05;
     /// A triangle that is this many times as long as at rest is looked at too.
     const STRETCHED: f32 = 1.25;
     /// How deep such a triangle may lie, in metres. A deeper one may be on the far side of the
@@ -293,7 +295,8 @@ fn clear_long(
                 let longest = (a.distance_squared(b))
                     .max(b.distance_squared(c))
                     .max(c.distance_squared(a));
-                if pushed.is_none() && longest < (STRETCHED * rest).powi(2) {
+                if longest < LONG * LONG || pushed.is_none() && longest < (STRETCHED * rest).powi(2)
+                {
                     continue;
                 }
                 let middle = (a + b + c) / 3.0;

@@ -312,8 +312,8 @@ pub struct Cut {
     /// The drawn triangles between three prime points. A corner has the sign -1 when its
     /// prime point lies on the other side of the cloth than the triangle.
     pub(super) faces: Vec<([u32; 3], [f32; 3])>,
-    /// Those of them with an edge longer than `LONG`, with the length of that edge. The ones of a
-    /// sample are a range of `long`, by the sample of their first corner.
+    /// The same triangles by the samples of their corners, with the length of their longest edge
+    /// at rest. The ones of a sample are a range of `long`.
     pub(super) long: Vec<([u32; 3], f32)>,
     pub(super) longs: Vec<(u32, u32)>,
     /// The longest edge of these triangles at each point, in metres.
@@ -373,9 +373,6 @@ const RARER: f32 = 2.0;
 /// and it hardly touches the body.
 const COAT: f32 = 0.070;
 const COAT_RARER: f32 = 1.4;
-
-/// A drawn triangle with an edge longer than this can stretch over a heel, in metres.
-const LONG: f32 = 0.05;
 
 /// How far a garment may stand off the skin and still make the body thicker,
 /// in metres.
@@ -840,9 +837,7 @@ impl Cut {
                 });
                 self.faces.push((own.map(|k| k as u32), side));
                 let longest = p.distance(q).max(q.distance(r)).max(r.distance(p));
-                if longest > LONG {
-                    self.long.push((own.map(|k| k as u32), longest));
-                }
+                self.long.push((own.map(|k| k as u32), longest));
                 for (k, (at, next)) in [(p, q), (q, r), (r, p)].into_iter().enumerate() {
                     for own in [own[k], own[(k + 1) % 3]] {
                         self.wide[own] = self.wide[own].max(at.distance(next));
@@ -850,15 +845,23 @@ impl Cut {
                 }
             }
         }
-        let sample = |face: &([u32; 3], f32)| self.prime[face.0[0] as usize].sample;
-        self.long.sort_by_key(sample);
+        // Each triangle comes once for each sample that it has a corner of.
+        let of = |k: u32| self.prime[k as usize].sample;
+        let mut all: Vec<(u16, ([u32; 3], f32))> = Vec::new();
+        for &(face, rest) in &self.long {
+            let mut samples = face.map(of);
+            samples.sort_unstable();
+            all.extend(
+                samples
+                    .chunk_by(|a, b| a == b)
+                    .map(|s| (s[0], (face, rest))),
+            );
+        }
+        all.sort_by_key(|(sample, _)| *sample);
+        self.long = all.iter().map(|(_, face)| *face).collect();
         self.longs = (0..self.samples.len())
             .map(|s| {
-                let to = |s| {
-                    self.long
-                        .partition_point(|face| usize::from(sample(face)) < s)
-                        as u32
-                };
+                let to = |s| all.partition_point(|(sample, _)| usize::from(*sample) < s) as u32;
                 (to(s), to(s + 1))
             })
             .collect();
