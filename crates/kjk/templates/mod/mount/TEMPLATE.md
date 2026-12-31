@@ -13,7 +13,7 @@ The template `mount` makes a mod in which characters can ride banthas. The banth
 1. The speeds and the time of the charge.
 2. The creatures. Add the name of a creature's template to `creatures`, and change the size and the places of the seats for its body. A creature can be in only one such record. An enemy lets nobody ride it.
 
-`docs/VEHICLES.md` in kjk's source code describes every field.
+`kjk mod guide vehicles` describes every field.
 
 ## See the result
 

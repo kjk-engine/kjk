@@ -18,7 +18,7 @@ The story goes on as before. The scripts of the area hear about each enemy that 
 3. The ship of the players. Write the name of its record into `ship`. Every vehicle with a seat that steers it works. The template `ship` makes such a ship.
 4. The areas in `replaces`. An area that is not in the list keeps the turret fight of the game. Two mods cannot replace the same fight.
 
-`docs/VEHICLES.md` in kjk's source code describes every field.
+`kjk mod guide vehicles` describes every field.
 
 ## See the result
 

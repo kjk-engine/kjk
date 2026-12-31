@@ -254,6 +254,10 @@ KOTOR's menus show the pictures of KOTOR II. `stock` finds those pictures for a 
 | `templates` | The lesson about each template. `{ "topic": "templates", "section": "saber" }` prints the one about the template `saber`, and the section `merchant` is about the kind `merchant`. |
 | `models` | Models, lightsabers with their blades, and pictures. |
 | `records` | `mod.toml` and every file of a mod without code: changes to tables and files, Force powers, lightsaber styles, texts, scripts and areas. |
+| `vehicles` | Vehicles, ships and animals to ride, with their seats, guns, parts, rooms and pilots, and fights between ships. |
+| `star-systems` | Star systems, planets, stations, landing sites, and how ships travel between them. |
+| `scripts` | Scripts that react to what happens in the game, with every event and function. |
+| `campaign` | Tables that a mod keeps in the save, trades, the clock of the game, and new creatures. |
 | `rules` | Every number of the rules, with its name in a file, its value and what it does. |
 | `menus` | The colours, the fonts and the layouts of the menus. |
 | `menu-parts` | The sliders, bars and other parts that such a layout can place. |
@@ -263,7 +267,7 @@ KOTOR's menus show the pictures of KOTOR II. `stock` finds those pictures for a 
 | `studio` | kjk Studio, areas, new maps and baked light. |
 | `studio-commands` | How an AI works in kjk Studio, and every command of Studio. |
 
-A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "force points" }`, or for the name of a part, such as `force.pool`. The running speed of the player's character is not one of these numbers. It is `runrate` in the row `PC_Movement` of the game's table `creaturespeed.2da`, and the template `rules` has a record that changes it.
+A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. A long section ends with a list of its other parts. Ask for one of them with its heading, such as `{ "topic": "vehicles", "section": "Turrets" }`. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "force points" }`, or for the name of a part, such as `force.pool`. The running speed of the player's character is not one of these numbers. It is `runrate` in the row `PC_Movement` of the game's table `creaturespeed.2da`, and the template `rules` has a record that changes it.
 
 ### Names from the game
 

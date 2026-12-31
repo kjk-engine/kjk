@@ -31,7 +31,7 @@ record = "kjk.vehicles:vehicle/speeder_bike"
 booster = "my-mod:part/my_booster"
 ```
 
-`docs/VEHICLES.md` in kjk's source code describes every field.
+`kjk mod guide vehicles` describes every field.
 
 ## See the result
 

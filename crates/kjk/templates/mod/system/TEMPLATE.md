@@ -26,7 +26,7 @@ These are more ideas:
 - Change the prices of merchants with the function `kjk_price_quote`.
 - Work that is too long for one call can go on in the next one with `work.go_on(...)`.
 
-`docs/modding-sdk/campaign.md` in kjk's source code describes tables, trades and the clock. `samples/mods/dynamic-economy` in kjk's source code is a larger mod of this kind.
+`kjk mod guide campaign` describes tables, trades and the clock. `kjk mod guide hooks` describes the functions of the code.
 
 ## See the result
 

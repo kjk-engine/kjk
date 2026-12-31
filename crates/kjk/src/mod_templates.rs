@@ -947,9 +947,7 @@ impl ModTemplate {
                     (
                         "wasm/rust-toolchain.toml",
                         "The version of Rust.",
-                        Text(include_str!(
-                            "../../../samples/mods/dynamic-economy/wasm/rust-toolchain.toml"
-                        )),
+                        text!("system/wasm/rust-toolchain.toml"),
                     ),
                     (
                         "wasm/.cargo/config.toml",
