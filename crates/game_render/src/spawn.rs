@@ -788,6 +788,32 @@ impl SmallTex {
     }
 }
 
+/// How many points of a triangle its glow is read at, along each of two sides.
+const GLOW_SIDE: usize = 8;
+
+/// The mean light that the glow map `map`, `strength` times as bright, gives
+/// the triangle with the texture coordinates `corners`, in linear light as
+/// the main shader's `glow_map` has it.
+fn glow_over(map: &SmallTex, strength: f32, corners: [[f32; 2]; 3]) -> [f32; 3] {
+    let linear = &*LINEAR_OF_LEVEL;
+    let mut sum = [0.0f32; 3];
+    for i in 0..GLOW_SIDE * GLOW_SIDE {
+        let step = |k: usize| (k as f32 + 0.5) / GLOW_SIDE as f32;
+        let (mut u, mut v) = (step(i % GLOW_SIDE), step(i / GLOW_SIDE));
+        // The far half of the square is folded back onto the triangle.
+        if u + v > 1.0 {
+            (u, v) = (1.0 - u, 1.0 - v);
+        }
+        let at = [0, 1].map(|k| {
+            corners[0][k] * (1.0 - u - v) + corners[1][k] * u + corners[2][k] * v
+        });
+        for (sum, level) in sum.iter_mut().zip(map.sample(at)) {
+            *sum += linear[usize::from(level)];
+        }
+    }
+    sum.map(|c| c * strength / (GLOW_SIDE * GLOW_SIDE) as f32)
+}
+
 /// `x.rem_euclid(1.0)`. The remainder is a call into the C library, which is
 /// slow on Windows, and a scene's rooms ask for tens of millions.
 fn wrapped(x: f32) -> f32 {
@@ -888,11 +914,12 @@ fn build_ray_tris(
     xform: Mat4,
     tex: Option<&SmallTex>,
     light: Option<(&LightTex, &[[f32; 2]])>,
+    glow_map: Option<(&SmallTex, f32)>,
     self_illum: [f32; 3],
     diffuse: [f32; 3],
     lamp_texels: bool,
 ) -> Vec<crate::ray_structures::RayTriLocal> {
-    let mesh = (positions, uv1, xform, (tex, light));
+    let mesh = (positions, uv1, xform, (tex, light, glow_map));
     let glow = (self_illum, diffuse, lamp_texels);
     build_ray_tris_cut(mesh, glow, indices, RAY_TRIS_SLICE).0
 }
@@ -901,9 +928,13 @@ fn build_ray_tris(
 /// texture coordinates, its node's transform and its textures.
 type RayTriMesh<'a> = (&'a [[f32; 3]], &'a [[f32; 2]], Mat4, RayTextures<'a>);
 
-/// A mesh's texture and its lightmap with the lightmap's coordinates, for
-/// its ray tracing triangles.
-type RayTextures<'a> = (Option<&'a SmallTex>, Option<(&'a LightTex, &'a [[f32; 2]])>);
+/// A mesh's texture, its lightmap with the lightmap's coordinates, and its
+/// glow map with its strength, for its ray tracing triangles.
+type RayTextures<'a> = (
+    Option<&'a SmallTex>,
+    Option<(&'a LightTex, &'a [[f32; 2]])>,
+    Option<(&'a SmallTex, f32)>,
+);
 
 /// `build_ray_tris` with slices of at least `min` triangles. It also gives
 /// how many slices were worked.
@@ -935,7 +966,7 @@ fn ray_tris_of(
     uv1: &[[f32; 2]],
     triangles: &[[u32; 3]],
     xform: Mat4,
-    (tex, light): RayTextures,
+    (tex, light, glow_map): RayTextures,
     (self_illum, diffuse): ([f32; 3], [f32; 3]),
     lamp_texels: bool,
 ) -> Vec<crate::ray_structures::RayTriLocal> {
@@ -1030,15 +1061,29 @@ fn ray_tris_of(
         // triangle's middle, so a corner on a chart's edge does not read the
         // texels beyond it. A light of exactly zero would read as no
         // lightmap, so the darkest corner keeps a trace of light.
-        let corner_light = light.map_or([0; 3], |(lightmap, uv2)| {
-            let corners = [a, b, c].map(|i| uv2.get(i as usize).copied().unwrap_or([0.5, 0.5]));
+        let corners_of = |uv: &[[f32; 2]]| {
+            [a, b, c].map(|i| uv.get(i as usize).copied().unwrap_or([0.5, 0.5]))
+        };
+        // Only a reflection sees the glow map's light, as light that falls on
+        // the triangle's colour. The traced light of the room
+        // (`rt_gi.wesl`) reads `emissive_rgb9e5` alone: a lamp with a glow map
+        // lights the room through the area's lights already.
+        let own = glow_map
+            .map(|(map, strength)| glow_over(map, strength, corners_of(uv1)))
+            .filter(|glow| glow[0].max(glow[1]).max(glow[2]) > 0.001)
+            .map(|glow| [0, 1, 2].map(|k| glow[k] / albedo[k]));
+        let unlit = own.map_or([0; 3], |own| [crate::ray_structures::pack_rgb9e5(own); 3]);
+        let corner_light = light.map_or(unlit, |(lightmap, uv2)| {
+            let corners = corners_of(uv2);
             let middle = [
                 (corners[0][0] + corners[1][0] + corners[2][0]) / 3.0,
                 (corners[0][1] + corners[1][1] + corners[2][1]) / 3.0,
             ];
             corners.map(|uv| {
                 let at = [0.8 * uv[0] + 0.2 * middle[0], 0.8 * uv[1] + 0.2 * middle[1]];
-                crate::ray_structures::pack_rgb9e5(lightmap.sample(at).map(|c| c.max(1e-4)))
+                let light = lightmap.sample(at).map(|c| c.max(1e-4));
+                let own = own.unwrap_or([0.0; 3]);
+                crate::ray_structures::pack_rgb9e5([0, 1, 2].map(|k| light[k] + own[k]))
             })
         });
         out.push(crate::ray_structures::RayTriLocal {
@@ -1629,6 +1674,16 @@ fn weather_of(
 }
 
 impl<'t> Spawner<'t> {
+    /// The glow map of `texture` (`<texture>_e`), by its name in the area's
+    /// textures, and how bright it shines. None without one, or when it is
+    /// turned off.
+    fn glow_map_of(&self, texture: &str) -> Option<(&'t str, f32)> {
+        let key = kjk_game::material_maps::companion_key(texture, "_e");
+        let (name, _) = self.irs.get_key_value(&key)?;
+        let strength = self.maps.look_of(texture, self.irs).emissive_strength;
+        (strength > 0.0).then_some((name.as_str(), strength))
+    }
+
     /// Makes `entity` a member of the cell whose entities this spawns, if any.
     fn join_cell(&self, commands: &mut Commands, entity: Entity) {
         if self.render_cell == RenderCell::NONE {
@@ -3495,7 +3550,7 @@ impl<'t> Spawner<'t> {
             );
             let light = lighting.self_illum;
             let tris = build_ray_tris(
-                &mesh.0, &mesh.1, &mesh.2, Mat4::IDENTITY, Some(small), None, light, part.diffuse, false,
+                &mesh.0, &mesh.1, &mesh.2, Mat4::IDENTITY, Some(small), None, None, light, part.diffuse, false,
             );
             (!mesh.2.is_empty()).then_some((mesh, tris))
         });
@@ -3573,12 +3628,15 @@ impl<'t> Spawner<'t> {
                 cell_xy,
             };
             let ray_tris = if ray_room {
-                let small = texture.and_then(|name| {
+                let glow = texture.and_then(|name| self.glow_map_of(name));
+                for name in texture.into_iter().chain(glow.map(|(name, _)| name)) {
                     self.small_tex
                         .entry(name)
-                        .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
-                        .as_ref()
-                });
+                        .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir));
+                }
+                let small_of = |name: &str| self.small_tex.get(name).and_then(Option::as_ref);
+                let small = texture.and_then(small_of);
+                let glow = glow.and_then(|(name, strength)| Some((small_of(name)?, strength)));
                 let xform = merge.rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
                 let corner_lightmap = lightmap.and_then(|name| {
                     self.light_tex
@@ -3593,6 +3651,7 @@ impl<'t> Spawner<'t> {
                     xform,
                     small,
                     corner_lightmap.map(|lightmap| (lightmap, part.uv2.as_slice())),
+                    glow,
                     lighting.self_illum,
                     part.diffuse,
                     switched > 0.0,
@@ -3898,12 +3957,15 @@ impl<'t> Spawner<'t> {
                             .entity(met)
                             .insert(crate::ray_structures::RaySlot(slot));
                     }
-                    let small = texture.and_then(|name| {
+                    let glow = texture.and_then(|name| self.glow_map_of(name));
+                    for name in texture.into_iter().chain(glow.map(|(name, _)| name)) {
                         self.small_tex
                             .entry(name)
-                            .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
-                            .as_ref()
-                    });
+                            .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir));
+                    }
+                    let small_of = |name: &str| self.small_tex.get(name).and_then(Option::as_ref);
+                    let small = texture.and_then(small_of);
+                    let glow = glow.and_then(|(name, strength)| Some((small_of(name)?, strength)));
                     let corner_lightmap = lightmap.and_then(|name| {
                         self.light_tex
                             .entry(name)
@@ -3917,6 +3979,7 @@ impl<'t> Spawner<'t> {
                         Mat4::IDENTITY,
                         small,
                         corner_lightmap.map(|lightmap| (lightmap, part.uv2.as_slice())),
+                        glow,
                         lighting.self_illum,
                         part.diffuse,
                         switched > 0.0,
@@ -9219,7 +9282,7 @@ fn ray_tris_slices_probe() -> Result<String, String> {
             uv1,
             triangles,
             xform,
-            (Some(&tex), Some((&light, uv1))),
+            (Some(&tex), Some((&light, uv1)), None),
             lights,
             true,
         )
@@ -9247,7 +9310,7 @@ fn ray_tris_slices_probe() -> Result<String, String> {
     let (positions, uv1, triangles) = ray_tris_probe_grid(24);
     let indices: Vec<u32> = triangles.iter().flatten().copied().collect();
     let whole = whole_of(&positions, &uv1, &triangles);
-    let textures = (Some(&tex), Some((&light, uv1.as_slice())));
+    let textures = (Some(&tex), Some((&light, uv1.as_slice())), None);
     let mesh = (positions.as_slice(), uv1.as_slice(), xform, textures);
     let (sliced, slices) = build_ray_tris_cut(mesh, (self_illum, diffuse, true), &indices, 16);
     if slices < 2 {
@@ -9269,6 +9332,7 @@ fn ray_tris_slices_probe() -> Result<String, String> {
         xform,
         Some(&tex),
         Some((&light, uv1.as_slice())),
+        None,
         self_illum,
         diffuse,
         true,

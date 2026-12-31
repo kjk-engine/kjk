@@ -418,7 +418,8 @@ pub struct RayTriLocal {
     pub local_normal: [f32; 3],
     /// The light the mesh's lightmap gives each corner, in linear light, as
     /// rgb9e5, or zeros for a mesh without a lightmap. A ray-traced
-    /// reflection that hits the triangle is lit by it (`ssr.wesl`).
+    /// reflection that hits the triangle is lit by it (`ssr.wesl`). A mesh
+    /// with a glow map adds that map's light here, over its colour.
     pub corner_light: [u32; 3],
 }
 
