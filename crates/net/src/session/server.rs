@@ -1397,6 +1397,14 @@ impl Server {
         self.tell(seat, &Message::Notice(text.to_string()));
     }
 
+    /// The same for a host that has no words for it. The player's game puts `notice` into words.
+    /// A notice that only the player who hosts is told is not sent.
+    pub fn tell_notice(&mut self, seat: Seat, notice: sim::notice::Notice) {
+        if notice.to_bytes().is_some() {
+            self.tell(seat, &Message::Told(notice));
+        }
+    }
+
     /// Opens a screen a script asked for on `seat`'s player's side.
     pub fn screen(&mut self, seat: Seat, screen: sim::notice::Screen) {
         self.tell(seat, &Message::Screen(screen));

@@ -1316,7 +1316,16 @@ pub(crate) fn advance(
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
-    (time, waited, frozen, mut talk_again, mut mod_logs, mut mod_floaties, mut stealth_latch): (
+    (
+        time,
+        waited,
+        frozen,
+        mut talk_again,
+        mut mod_logs,
+        mut mod_floaties,
+        mut stealth_latch,
+        mut ui,
+    ): (
         Res<Time<Real>>,
         Option<ResMut<crate::sim_host::Waited>>,
         Option<ResMut<crate::sim_host::Frozen>>,
@@ -1324,6 +1333,7 @@ pub(crate) fn advance(
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        Option<ResMut<crate::ui_view::Ui>>,
     ),
 ) {
     let joined = &mut *joined;
@@ -1404,6 +1414,12 @@ pub(crate) fn advance(
             ClientEvent::Notice(text) => {
                 if let Some(told) = told.as_deref_mut() {
                     told.0.push(text);
+                }
+            }
+            // A server without the game has no words, so this game finds them.
+            ClientEvent::Told(notice) => {
+                if let Some(told) = told.as_deref_mut() {
+                    told.0.push(crate::loot::words(&notice, ui.as_deref_mut()));
                 }
             }
             ClientEvent::Screen(screen) => {

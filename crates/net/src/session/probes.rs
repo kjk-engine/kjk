@@ -1526,6 +1526,11 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
             bytes: &[9; 10],
         }),
     ];
+    messages.extend(
+        super::notice_probes::every_notice()
+            .into_iter()
+            .map(Message::Told),
+    );
     if let Some(announcement) = &announcement {
         messages.push(Message::Level(LevelRequest::Module(announcement.clone())));
         messages.extend([false, true].map(|keyframe| Message::Installed {

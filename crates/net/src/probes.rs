@@ -149,6 +149,7 @@ pub fn groups() -> Vec<Group> {
         ("mutation", || mutation(MUTATIONS)),
         ("save copies", crate::session::probes::copy_probes),
         ("seats", crate::session::probes::seat_probes),
+        ("notices", crate::session::notice_probes::run),
         (
             "transport fixes",
             crate::session::probes::transport_fix_probes,

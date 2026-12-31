@@ -121,6 +121,9 @@ kjk join 203.0.113.5:7401
   records. A player whose records differ cannot join, and the game says why.
 - Nobody is the host. So nobody can cheat, turn a mod on or off while the game runs, or move the
   clock forward by resting. A player who tries it is told so.
+- The game tells each player what became of an action, such as why a ship cannot jump now or why a
+  door stays locked. The server sends only what happened, and the player's game puts it into words in
+  its own language.
 - Nobody can pause the game on `kjk-server`. A project with a server of its own can allow it with
   `pause = "anyone"`, which is also what counts when the project says nothing
   (`docs/modding-sdk/campaign.md`).

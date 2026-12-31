@@ -723,6 +723,10 @@ needs (`Server::set_interest`).
   leaves, only the same token gets the seat back, however long it takes. The server never
   stores a token. It has a hash of it (`SeatKey`), and the save has the same hashes
   (`Server::keys_for_good`). A player whom the server moved to another server gives up the seat.
+- Words for a player: what became of an action is a `Notice`. A host that runs inside of the game
+  puts it into words and sends the text (`Message::Notice`). `kjk-server` has no texts of the games,
+  so it sends the notice itself (`Server::tell_notice`, message 36), and the player's game finds the
+  words.
 
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
 and reorder packets (`universe_host::probes`). `--only TEXT` plays only those with

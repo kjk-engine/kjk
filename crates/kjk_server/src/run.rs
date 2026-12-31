@@ -209,6 +209,9 @@ pub fn universe(
         }
         for event in std::iter::from_fn(|| host.poll_event()) {
             say_host(&event, say);
+            if let HostEvent::Notice { seat, notice, .. } = event {
+                server.tell_notice(seat, notice);
+            }
         }
         if host.is_over() {
             break Err("the universe stands still".to_string());
