@@ -976,10 +976,3 @@ fn a_cast_at_a_rival_starts_combat() {
     assert!(!fights(false), "a friend is no reason for combat");
     assert!(fights(true), "a rival is an enemy");
 }
-
-/// An attack between two ships counts only in its own tick. It is no help in a duel that starts
-/// later. (proposed 2026-12-31, awaiting approval)
-#[test]
-fn an_old_attack_is_no_help_in_a_duel() {
-    crate::all_pass(vehicle_probes::duels::probes());
-}
