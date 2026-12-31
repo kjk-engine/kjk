@@ -33,6 +33,8 @@ use net::session::SeatKey;
 use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks, HandoffRefused};
 use sim::{CellId, Level, Seat, SimId, Universe};
 
+use crate::storage::Guest;
+
 /// Makes the level of a cell. The name is that of its module.
 pub type Levels<'a> = &'a mut dyn FnMut(CellId, &str) -> Level;
 
@@ -445,11 +447,29 @@ impl<S: Store> Handoffs<S> {
         self.pick(|_| Ok(true))
     }
 
-    /// The players who came to `universe` with a handoff that not both universes have saved
-    /// yet, with the seats that they got. Those whose ship was turned down and came back are
-    /// among them. After a new start the server keeps these seats for them, because the last
-    /// save can be older than their arrival.
-    pub fn arrived(&self, universe: &Universe) -> Result<Vec<(Seat, SeatKey)>, Failed> {
+    /// The seats that the server keeps for its players after a new start, by rising number.
+    /// `guests` are the players of the last save, and `saved` are the characters of the seats in
+    /// it ([`Universe::characters`]). `universe` is the one after [`Self::recover`].
+    ///
+    /// The last save can be older than the arrival of a ship, and a player of the ship can have
+    /// got the seat of somebody who was gone. So a player of the save only keeps a seat that still
+    /// has the same character. The other seats are for the players of the ships that brought
+    /// their characters. A player whose ship was turned down and came back is one of them. When a
+    /// player came with several ships, the last one counts.
+    pub fn kept_seats(
+        &self,
+        universe: &Universe,
+        saved: &BTreeMap<Seat, SimId>,
+        guests: &[Guest],
+    ) -> Result<BTreeMap<Seat, SeatKey>, Failed> {
+        let characters = universe.characters();
+        let stays = |guest: &&Guest| {
+            let own = |all: &BTreeMap<Seat, SimId>| all.get(&guest.seat).copied();
+            universe.seat_cell(guest.seat).is_some() && own(&characters) == own(saved)
+        };
+        let mut kept: BTreeMap<Seat, SeatKey> = (guests.iter().filter(stays))
+            .map(|guest| (guest.seat, guest.key))
+            .collect();
         let own = universe.share().nth;
         let mut came = Vec::new();
         for id in self.pick(|id| Ok(id.to == own || id.from == own))? {
@@ -458,20 +478,27 @@ impl<S: Store> Handoffs<S> {
                 Some(Answer::Declined) if id.from == own => self.back(id)?,
                 _ => None,
             };
-            let Some(arrival) = arrival else {
-                continue;
-            };
-            let (handoff, crew) = self.read_with_crew(id)?;
-            let mut everybody = handoff.everybody.iter();
-            // They can have gone on to another universe since.
-            if everybody.any(|one| universe.entity_cell(*one).is_some()) {
-                let seats = crew.iter();
-                let seats = seats.filter_map(|(old, key)| Some((*arrival.seats.get(old)?, *key)));
-                came.push(((handoff.tick, id), seats.collect::<Vec<_>>()));
+            if let Some(arrival) = arrival {
+                came.push((self.read_with_crew(id)?, arrival));
             }
         }
-        came.sort_unstable_by_key(|(order, _)| *order);
-        Ok(came.into_iter().flat_map(|(_, seats)| seats).collect())
+        came.sort_by_key(|((handoff, _), _)| std::cmp::Reverse((handoff.tick, handoff.id)));
+        for ((handoff, crew), arrival) in &came {
+            for (old, key) in crew {
+                // Somebody can have gone on to another universe since, and somebody else can have
+                // got the seat after that.
+                let seat = arrival.seats.get(old).filter(|seat| {
+                    let who = characters.get(seat);
+                    who.is_some_and(|who| handoff.everybody.contains(who))
+                });
+                if let Some(seat) = seat
+                    && !kept.values().any(|kept| kept == key)
+                {
+                    kept.entry(*seat).or_insert(*key);
+                }
+            }
+        }
+        Ok(kept)
     }
 
     /// Whether the new universe took the handoff `id`. None: it has not answered yet.

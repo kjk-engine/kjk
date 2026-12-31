@@ -420,6 +420,12 @@ impl Universe {
         Ok(true)
     }
 
+    /// The own character of each seat that has one, also when its player is gone.
+    pub fn characters(&self) -> BTreeMap<Seat, SimId> {
+        let own = self.own_characters().into_iter();
+        own.map(|(seat, who)| (Seat(seat), SimId(who))).collect()
+    }
+
     /// The own characters of all players in this universe by their seats.
     fn own_characters(&self) -> BTreeMap<u8, u32> {
         let cells = self.active_cell_ids().into_iter();

@@ -40,6 +40,17 @@ fn until_it_gives_up(servers: &mut Servers) -> Result<f64, String> {
     Ok(gave_up_s)
 }
 
+/// Gives a character in open space to the seat `seat` of `rig`.
+fn add_character(rig: &mut Rig, seat: Seat) -> Result<SimId, String> {
+    let new = NewCharacter {
+        cell: SPACE,
+        at: [0.0, 40.0 * f32::from(seat.0), 0.0],
+        yaw: 0.0,
+        sheet: WorldConfig::one_seat().sheet,
+    };
+    rig.change(|universe| universe.add_character(seat, &new))
+}
+
 /// The characters in the stored cells of `universe`.
 fn stored_in(universe: &Universe) -> Result<Vec<SimId>, String> {
     let mut stored = Vec::new();
@@ -58,19 +69,9 @@ fn takes_the_seats_of_others() -> Result<String, String> {
     servers.until("the ship leaves", 30.0, |servers| {
         !servers.passages(0).is_empty()
     })?;
-    let mut left: Vec<SimId> = servers.rigs[1].change(|universe| {
-        let new = |seat: &Seat| NewCharacter {
-            cell: SPACE,
-            at: [0.0, 40.0 * f32::from(seat.0), 0.0],
-            yaw: 0.0,
-            sheet: WorldConfig::one_seat().sheet,
-        };
-        let add = |seat: Seat| universe.add_character(seat, &new(&seat));
-        [PILOT, GUEST]
-            .into_iter()
-            .map(add)
-            .collect::<Result<_, _>>()
-    })?;
+    let add = |seat| add_character(&mut servers.rigs[1], seat);
+    let left: Result<Vec<SimId>, String> = [PILOT, GUEST].into_iter().map(add).collect();
+    let mut left = left?;
     let there_s = servers.until("the players are on the other server", 60.0, |servers| {
         servers.players(1) == 2 && servers.rigs[0].guests.is_empty()
     })?;
@@ -92,6 +93,58 @@ fn takes_the_seats_of_others() -> Result<String, String> {
             && servers.is_in_jump(1).is_some(),
         format!(
             "both players were on the second server {there_s:.2} s after the ship had left, and again after a restart that lost {lost} ticks. The characters {left:?} had their seats before, and {stored:?} are stored. {detail}"
+        ),
+    )
+}
+
+/// The last save of the second server has a player who leaves after it. The crew of a ship gets the
+/// seat of this player, and the server stops before its next save. After the start this player is
+/// the first one who comes back, and gets neither the seat nor the character of the crew.
+fn an_old_player_in_the_save() -> Result<String, String> {
+    let mut servers = Servers::begin(true)?;
+    let before = servers.characters(0);
+    let at = servers.rigs[1].join();
+    let has_seat = |servers: &Servers| servers.rigs[1].guests[at].client.seat.is_some();
+    servers.until("the old player has a seat", 10.0, has_seat)?;
+    let seat = (servers.rigs[1].guests[at].client.seat).ok_or("no seat")?;
+    let own = add_character(&mut servers.rigs[1], seat)?;
+    servers.until("the old player has a character", 10.0, |servers| {
+        servers.players(1) == 1
+    })?;
+    // The server is saved at least once a second.
+    for rig in &mut servers.rigs {
+        rig.run(3.0);
+    }
+    servers.breaks_database(1, true);
+    servers.rigs[1].leave(at);
+    let old = servers.rigs[1].let_go(at).client.token;
+    servers.jump();
+    servers.until("the answer is on the disk", 40.0, |servers| {
+        servers.has_file(".answer")
+    })?;
+    let claim = Arc::clone(&servers.databases[1]).claim(1);
+    let in_save = claim.map_err(|why| why.to_string())?.guests.len();
+    servers.breaks_database(1, false);
+    let lost = servers.restart(1)?;
+    servers.rigs[1].join_with(old);
+    let is_there = |servers: &Servers| {
+        let here = servers.characters(1);
+        before
+            .iter()
+            .all(|(token, own)| here.get(token) == Some(own))
+    };
+    let there_s = servers.until("the crew has its characters again", 40.0, is_there)?;
+    let got = servers.characters(1).get(&old).copied().flatten();
+    let stored = servers.rigs[1].change(|universe| stored_in(universe))?;
+    let of_old = |guest: &universe_host::probes::rig::Guest| guest.client.token == old;
+    if let Some(at) = servers.rigs[1].guests.iter().position(of_old) {
+        servers.rigs[1].let_go(at);
+    }
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && in_save == 1 && lost > 0 && got.is_none() && stored == [own],
+        format!(
+            "the save has {in_save} player with the character {own:?} in {seat:?}, and the server lost {lost} ticks. The crew had its characters again {there_s:.2} s after the start. The old player came first and got the character {got:?}, and {stored:?} are stored. {detail}"
         ),
     )
 }
@@ -154,6 +207,10 @@ pub(super) fn probes() -> Checks {
         (
             "two servers and seats whose players are gone",
             takes_the_seats_of_others(),
+        ),
+        (
+            "two servers and an old player in the save",
+            an_old_player_in_the_save(),
         ),
         (
             "two servers and a passenger who fights",
