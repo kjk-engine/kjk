@@ -1586,6 +1586,10 @@ impl SimWorld {
             }
             self.world.resource_mut::<DespawnedIds>().ids = despawned;
             component_kinds::after_step(&mut self.world);
+        } else {
+            // Whoever left has no rows here. Somebody who comes back later brings rows along, and
+            // they must not go because of the old departure.
+            self.world.resource_mut::<DespawnedIds>().ids.clear();
         }
         // Authority-only: drain discrete mod notices emitted during this tick's
         // hooks through `ModNoticeSink` (enforcing per-mod and per-seat byte caps)
