@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use bevy::ecs::system::RunSystemOnce;
 use bevy::input::gamepad::{
     GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
 };
@@ -352,8 +353,52 @@ fn looks() -> Result<String, String> {
     )
 }
 
+/// `ui look to 90 0` turns the camera of the mode to 90 degrees, wherever the character looks. In a
+/// seat the camera of the mode does not count.
+fn looks_to() -> Result<String, String> {
+    const CAMERA_DEG: f32 = 20.0;
+    let mut desk = Desk::new();
+    desk.show(&mut Drive::bike()?)?;
+    desk.app.insert_resource(HostCameraRig {
+        rig: Some(session::view_rig::CameraRig::new(CAMERA_DEG)),
+        active: true,
+        ..HostCameraRig::default()
+    });
+    let mut turned = |sits: bool| -> Result<f32, String> {
+        let used = match sits {
+            true => VehicleUse::piloting(),
+            false => VehicleUse::default(),
+        };
+        let mut scripted = crate::scripted_input::ScriptedPlayInput::default();
+        scripted.script(&["look", "to", "90", "0"]);
+        let world = desk.app.world_mut();
+        world.insert_resource(used);
+        world.insert_resource(scripted);
+        world.insert_resource(Actions::default());
+        let done = world.run_system_once(crate::scripted_input::apply_scripted_play);
+        done.map_err(|why| why.to_string())?;
+        Ok(world.resource::<Actions>().look.x)
+    };
+    let (on_foot, seated) = (turned(false)?, turned(true)?);
+    let presented = desk.app.world().resource::<PresentedSnapshot>();
+    let body = presented.0.current().body(Seat(0));
+    let own = body.and_then(|body| body.player.as_ref());
+    let own_deg = own.ok_or("there is no character")?.view[1];
+    let is_near = |turn: f32, from: f32| (turn - (90.0 - from)).abs() < 0.1;
+    check(
+        !is_near(on_foot, own_deg) && is_near(on_foot, CAMERA_DEG) && is_near(seated, own_deg),
+        format!(
+            "the camera is at {CAMERA_DEG} degrees and the character at {own_deg:.1}. On foot the view turns by {on_foot:.1} degrees, and in a seat by {seated:.1}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "in KOTOR's combat mode a run's `ui look to` counts from the camera",
+            looks_to(),
+        ),
         (
             "in KOTOR's combat mode a run's `ui look` turns the camera",
             looks(),

@@ -183,11 +183,29 @@ fn port_in_reach() -> Result<String, String> {
     )
 }
 
+/// The way to the port of the station that a dump of the game shows. The station is on the left
+/// side of the ship, a little behind it and a little higher.
+fn way_to_station() -> Result<String, String> {
+    let mut voyage = Voyage::new(GAP_M, 0.0)?;
+    let now = voyage.drive.snapshot()?;
+    let way = way_to_port(&now, voyage.drive.catalog(), voyage.drive.vehicle());
+    let way = way.ok_or("there is no port nearby")?;
+    let right = Vec3::new(-0.4, GAP_M as f32, 0.3);
+    check(
+        way.distance(right) < 0.3,
+        format!("ahead, left and up it is {way:.2} m, and {right:.2} m is right"),
+    )
+}
+
 /// The probe group `keys of vehicles nearby`.
 pub fn probes() -> Checks {
     vec![
         ("the key for a seat follows the rule", seat_in_reach()),
         ("the key for docking follows the rule", port_in_reach()),
+        (
+            "the way to a port is along the axes of the ship",
+            way_to_station(),
+        ),
         ("a boarder gets back into the pod", pod_at_the_port()),
         ("the key for a pod at an area", pod_at_an_area()),
     ]
