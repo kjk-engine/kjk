@@ -187,7 +187,8 @@ cell. The values that a mod keeps, and the messages of a mod, are sent as the mo
 
 The switch costs time for each player who may not see something, because that player needs a list
 of the ships of its own. Players who know the same ships use one list together. The checks are the
-group `unknown ships` of `kjk sim probes`.
+groups `unknown ships` and `hosts of unknown ships` of `kjk sim probes`. The second one measures the
+time of a host with 64 players and 300 ships, with the switch off and on.
 
 ## The mods of a server
 

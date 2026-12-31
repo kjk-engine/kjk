@@ -527,12 +527,14 @@ impl fmt::Display for Cost {
 }
 
 /// 64 players and 300 ships are in one piece of space. The host is measured while it sends every
-/// ship, and while it sends the ships that the sensors have found.
+/// ship, and while it sends the ships that the sensors have found. The clients of `WHOLE_CLIENTS`
+/// players rebuild what they get, and the others only confirm it.
 fn cost() -> Result<String, String> {
     const PLAYERS: u8 = 64;
     const SHIPS: usize = 300;
     const WIDE: usize = 18;
     const SECONDS: f64 = 4.0;
+    const WHOLE_CLIENTS: u8 = 2;
     let (mut drive, space) = space(vehicles()?, PLAYERS)?;
     let snapshot = drive.snapshot()?;
     let state = snapshot.body(Seat(0)).and_then(|body| body.player);
@@ -596,7 +598,11 @@ fn cost() -> Result<String, String> {
         added: by_sensors(false),
     });
     rig.compares = false;
-    rig.gather(usize::from(PLAYERS));
+    for nth in 0..PLAYERS {
+        let guest = rig.join();
+        rig.guests[guest].client.cells.only_confirms = nth >= WHOLE_CLIENTS;
+    }
+    rig.gather(0);
     let mut measure = |is_on: bool| {
         rig.add_interest(by_sensors(is_on));
         rig.run(2.0);
@@ -651,6 +657,10 @@ pub fn probes() -> Checks {
             ahead_of_the_host(),
         ),
         ("a crew and a squad see the same ships", crews_and_squads()),
-        ("64 players among 300 ships", cost()),
     ]
+}
+
+/// The probe group `hosts of unknown ships`. It measures time.
+pub fn host_probes() -> Checks {
+    vec![("64 players among 300 ships", cost())]
 }
