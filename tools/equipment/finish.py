@@ -194,6 +194,8 @@ def wanted(row: dict) -> list:
     for s in "mf" if len(row["models"]) == 2 else "f":
         look = next((k for k in pt.load(f"{row['design']}_{s}", more=True)["looks"] if row["places"][0] in k["items"]), None)
         if look is None:
+            if not any(t.partition(":")[2].startswith(row["models"][-1 if s == "f" else 0]) for t in row["textures"]):
+                continue          # the games have this look for the other body only
             raise SystemExit(f"{row['row']}: an outfit file has no look for {row['places'][0]}")
         out.append((s, f"{row['design']}_{s}", look))
     return out

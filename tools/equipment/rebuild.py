@@ -196,10 +196,14 @@ def wanted(name: str) -> list[Path]:
 
 
 def redrawn(name: str) -> list[Path]:
-    """The files of `overpaint.py` that the step `redraw` works on."""
+    """The files of `overpaint.py` that the step `redraw` works on.
+
+    Most of its rules need painted pictures of this body. `hue` needs only the paint on the dots, which can come from the other body."""
     path = HERE / "redrawn" / f"{name}.json"
-    looks = {l for x in json.loads(path.read_text(encoding="utf-8")) for l in x["looks"]} if path.is_file() else ()
-    return [p for l in sorted(looks) if any((BUILD / name / "paint" / l).glob("*_painted.png")) for p in [BUILD / name / f"detail_{l}.npz"]]
+    rules = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    looks = {l for x in rules for l in x["looks"]}
+    ready = lambda l: any((BUILD / name / "paint" / l).glob("*_painted.png")) or all("hue" in x for x in rules if l in x["looks"])  # noqa: E731
+    return [BUILD / name / f"detail_{l}.npz" for l in sorted(looks) if ready(l)]
 
 
 def garments() -> list[str]:
@@ -830,9 +834,11 @@ def main() -> int:
     fresh_poses(names, a.show)
     with ThreadPoolExecutor(a.jobs) as pool:
         wrong = [n for n, bad in zip(names, pool.map(lambda n: queued(n, a.show, a.all), names)) if bad]
-        # A woman's garment takes colours from the man's one. When both ran at the same time, she may have read his old ones.
-        late = [] if a.show else [n for n in names if n not in wrong and any(due(n, step) for step, _, _ in steps(n))]
-        wrong += [n for n, bad in zip(late, pool.map(lambda n: queued(n, False, False), late)) if bad]
+        # A woman's garment takes colours from the man's one. When both ran at the same time, she may have read his old ones, or failed because
+        # his looks were not ready.
+        again = [n for n in names if n not in wrong or n.endswith("_f") and f"{n[:-2]}_m" in names]
+        late = [] if a.show else [n for n in again if any(due(n, step) for step, _, _ in steps(n))]
+        wrong = [n for n in wrong if n not in late] + [n for n, bad in zip(late, pool.map(lambda n: queued(n, False, False), late)) if bad]
     if not a.show:
         print(f"{len(names) - len(wrong)} of {len(names)} designs are up to date and pass their tests{f', up to the step `{UNTIL}`' if UNTIL != ORDER[-1] else ''}")
     return bool(wrong)
