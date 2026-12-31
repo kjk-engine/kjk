@@ -228,7 +228,9 @@ fn load(
         match done {
             Ok((campaign, then)) => {
                 info!(target: "saves", id, "the campaign goes on from the save");
+                let in_space = campaign.begins_outside();
                 host.load(campaign);
+                joined.cells.begin_from_save(in_space);
                 asked.is_loaded = true;
                 if let Some(mut played) = played {
                     *played = Played::from(then);

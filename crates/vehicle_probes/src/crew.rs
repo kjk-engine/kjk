@@ -398,6 +398,7 @@ impl Crew {
         let head = UniverseHead::decode(&bytes).map_err(|error| error.to_string())?;
         self.rig.load(Saved {
             head,
+            area: None,
             levels: self.levels.clone(),
             cells: ShipCells::new(&self.levels, self.ship, self.station),
             added: AddedInterest::default(),

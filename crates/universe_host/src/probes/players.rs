@@ -14,7 +14,7 @@ use sim::{CellId, Kind, Seat, SimRng};
 use super::Session;
 use super::drawn::Seen;
 use super::player::{Frame, Player};
-use super::rig::{Rig, Setup, begins};
+use super::rig::{Rig, Saved, Setup, begins};
 use super::sessions::{A, B, C, DOOR, two_and_one};
 use super::times::times;
 
@@ -24,6 +24,8 @@ pub const SESSIONS: &[Session] = &[
     ("the game's client joins in the cell form", joins),
     ("the game's client over a break and a cut", breaks),
     ("the game's client gets another module", installs),
+    ("a save from open space", goes_on_in_space),
+    ("a save from an area beside another cell", goes_on_beside),
     ("1,000 crossings with lost cells", crossings),
     ("two players on their own", on_their_own),
 ];
@@ -207,6 +209,71 @@ fn installs(probes: &mut Probes) {
         "an install that is abandoned changes nothing, and one that comes ends the cell form",
         stood && went_on,
         &format!("stood during the first: {stood}, went on after it: {went_on}; in the classic form after {classic:.2} s"),
+    );
+}
+
+/// Two players in one module, whose host begins to load a save. The second cell never runs. The tick
+/// after the last one is none in which the host looks anew at what its players need. It does that in
+/// every eighth one.
+fn before_a_save() -> Rig {
+    let cells = [(6, 0), (0, u64::MAX)];
+    let mut rig = Rig::new(Setup::row(2, conditions(40, 5, 0, 0), &cells), |_| {});
+    rig.gather_players(2, &Player::config());
+    let away = |rig: &Rig| rig.host.tick() % 8 == 2;
+    while !away(&rig) {
+        rig.run(0.001);
+    }
+    rig.begin_install();
+    rig
+}
+
+/// The save was made in open space, beside a room with six creatures.
+fn goes_on_in_space(probes: &mut Probes) {
+    let area = sim::determinism::proving_ground();
+    let mut rig = before_a_save();
+    let mut second = Setup::row(2, rig.link, &[(0, 0), (6, 0)]);
+    second.cells[0].level = area.as_open_space();
+    rig.load(Saved {
+        area: Some(area),
+        ..second.saved(false)
+    });
+    let took = [0, 1].map(|seat| wait_ready(&mut rig, seat, &[A, B]));
+    rig.run(2.0);
+    let homes = [0, 1].map(|at| rig.players[at].client.home_cell());
+    let in_space = rig.players.iter().all(|player| {
+        let level = player.client.cell_level(A);
+        level.is_some_and(sim::Level::is_open_space)
+    });
+    let ahead = rig.players.iter().all(|player| {
+        let seat = player.client.seat().expect("it plays");
+        let world = player.client.predicted();
+        world.is_some_and(|world| world.body(seat).is_some())
+    });
+    rig.end(
+        probes,
+        "a save from open space",
+        "every client is told what its cells are, begins in open space and plays there with the level of open space, not with that of the area that it loaded first",
+        homes == [Some(A); 2] && in_space && ahead,
+        &format!("in the cells {homes:?} after {took:.2?} s, with the level of open space: {in_space}, with the own character: {ahead}"),
+    );
+}
+
+/// The save was made in an area, and another cell runs beside it from the first tick.
+fn goes_on_beside(probes: &mut Probes) {
+    let mut rig = before_a_save();
+    let mut second = Setup::row(2, rig.link, &[(0, 0), (6, 0)]);
+    second.cells[0].level = sim::determinism::proving_ground();
+    // The characters of this module are far from the doorway.
+    second.added.windows = [0, 1].map(|seat| (Seat(seat), vec![B])).into();
+    rig.load(second.saved(true));
+    let took = [0, 1].map(|seat| wait_ready(&mut rig, seat, &[A, B]));
+    let homes = [0, 1].map(|at| rig.players[at].client.home_cell());
+    rig.end(
+        probes,
+        "a save from an area beside another cell",
+        "every client is told what its cells are, also when the players begin with several at once",
+        homes == [Some(A); 2],
+        &format!("in the cells {homes:?} after {took:.2?} s"),
     );
 }
 

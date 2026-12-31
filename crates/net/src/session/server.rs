@@ -1033,6 +1033,8 @@ pub struct Server {
     cells: Option<Box<HostCells>>,
     /// What the host said of its cells (`describe_cell`).
     abouts: BTreeMap<CellId, CellAbout>,
+    /// The players are not in the area of the last install (`reloaded_outside`).
+    is_outside: bool,
     /// The newest snapshot of the ring before it was split, while something is
     /// hidden from a player.
     newest_whole: Option<Arc<Snapshot>>,
@@ -1091,6 +1093,7 @@ impl Server {
             other_side: None,
             cells: None,
             abouts: BTreeMap::new(),
+            is_outside: false,
             newest_whole: None,
             highest_rates: BTreeMap::new(),
             hidden: BTreeMap::new(),
@@ -2138,7 +2141,7 @@ impl Server {
     /// Sends the level and a keyframe to connections that have neither,
     /// while the world runs and has a snapshot.
     fn join_waiting(&mut self) {
-        if self.phase == Phase::Running && self.cells.is_some() {
+        if self.phase == Phase::Running && (self.cells.is_some() || self.is_outside) {
             self.join_cells();
             return;
         }
@@ -2914,6 +2917,16 @@ impl Server {
         self.begin_install(now, announcement, after, true);
     }
 
+    /// `reloaded` for a save whose players are in no area, but in open space or
+    /// in the room inside of a ship. An install always names an area, so the
+    /// clients load the area that this space is like, and `after` is that area
+    /// without anything that happened. Then the players begin in the cell form,
+    /// as somebody who joins a session with several active cells.
+    pub fn reloaded_outside(&mut self, now: NetTime, announcement: Announcement, after: &Snapshot) {
+        self.begin_install(now, announcement, after, true);
+        self.is_outside = true;
+    }
+
     fn begin_install(
         &mut self,
         now: NetTime,
@@ -2928,6 +2941,7 @@ impl Server {
         self.pending_mod_notices.clear();
         self.idle_ticks = 0;
         self.end_cell_form();
+        self.is_outside = false;
         self.newest_whole = None;
         self.ring.begin_epoch(self.epoch);
         let first = Stepped::new(after);

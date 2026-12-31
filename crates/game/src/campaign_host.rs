@@ -393,6 +393,13 @@ impl Campaign {
         })
     }
 
+    /// Whether the players begin in no area of the game, but in open space or in the room inside of
+    /// a ship. The area in `first` is then only the one that this space is like.
+    pub fn begins_outside(&self) -> bool {
+        let first = self.universe.cell(self.universe.primary_cell());
+        first.is_some_and(|cell| cell.sim().level().module().is_none())
+    }
+
     fn new(
         mut universe: Universe,
         installer: &Arc<Installer>,

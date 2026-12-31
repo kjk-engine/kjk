@@ -845,14 +845,16 @@ impl Server {
 
     /// The host's universe took a step with `input`. This is `stepped` for a
     /// host that can have several active cells. As long as only one is active,
-    /// and it is no open space, it does the same as `stepped_shared`.
+    /// and it is no open space, it does the same as `stepped_shared`. After
+    /// `reloaded_outside` the players are always in the cell form.
     pub fn stepped_universe(&mut self, now: NetTime, input: &TickInput, step: CellsStep<'_>) {
         let is_space = |cell| {
             let frame: Option<&CellFrame> = step.frames.get(cell);
             frame.is_some_and(|frame| matches!(frame.kind, CellKind::Space))
         };
         let has_one = step.snapshots.len() < 2 && !step.snapshots.keys().any(is_space);
-        if self.cells.is_none() && has_one {
+        let is_outside = self.is_outside;
+        if self.cells.is_none() && has_one && !is_outside {
             if let Some(snapshot) = step.snapshots.get(&step.primary) {
                 self.stepped_shared(now, input, snapshot.clone());
             }
@@ -864,11 +866,16 @@ impl Server {
         self.events.extend(refused.into_iter().map(too_large));
         let classic = step.snapshots.get(&host.classic);
         let is_classic = |slot: &Slot| slot.conn.joined && !slot.conn.is_switched();
-        match classic.filter(|_| self.connections.iter().flatten().any(is_classic)) {
+        let has_classic = self.connections.iter().flatten().any(is_classic);
+        // A client that still loads the area of the install has no level for
+        // the snapshots of a cell outside of it.
+        match classic.filter(|_| has_classic && !is_outside) {
             Some(snapshot) => self.stepped_shared(now, input, snapshot.clone()),
             None => {
                 self.idle_ticks = 0;
-                self.forget_classic();
+                if !has_classic {
+                    self.forget_classic();
+                }
                 self.keep_input(now, step.tick, input);
                 self.note_step(now, step.tick, false);
             }
@@ -890,7 +897,9 @@ impl Server {
             let conn = &mut slot.conn;
             let Some(mut cells) = conn.cells.take() else {
                 let ready = conn.loaded == Some(world.epoch) && conn.bases.large.base_ready();
-                if ready && world.host.runs(world.host.classic) {
+                if ready && is_outside {
+                    conn.begin_in_cells(world.epoch);
+                } else if ready && world.host.runs(world.host.classic) {
                     world.adopt(conn, follows);
                 }
                 return;
@@ -949,11 +958,7 @@ impl Server {
         for slot in self.connections.iter_mut().flatten() {
             if !slot.conn.joined {
                 slot.conn.joined = true;
-                slot.conn.bases.forget();
-                slot.conn.cells = Some(Box::new(SeatCells {
-                    switched: true,
-                    ..SeatCells::new(self.epoch)
-                }));
+                slot.conn.begin_in_cells(self.epoch);
             }
         }
     }
@@ -1659,6 +1664,19 @@ pub(super) fn action_without_cell(
 }
 
 impl Connection {
+    /// The player has no cell yet, and gets the first ones with the next
+    /// interest. Its client takes no snapshots in the classic form from now on.
+    fn begin_in_cells(&mut self, epoch: u16) {
+        self.bases.forget();
+        self.bases.due = false;
+        self.bases.encoding = None;
+        self.paced_fragments.clear();
+        self.cells = Some(Box::new(SeatCells {
+            switched: true,
+            ..SeatCells::new(epoch)
+        }));
+    }
+
     /// Reports of commands before a stop mean nothing after it.
     pub(super) fn forget_report(&mut self) {
         self.report = ClockReport::default();

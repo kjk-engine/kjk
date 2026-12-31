@@ -375,6 +375,9 @@ pub enum Awaited {
     /// The area with this name, to which the player's ship flies down. Its cell may not be known
     /// yet.
     Area(String),
+    /// Open space or the room inside of a ship, in which a loaded save was made. Its cell is not
+    /// known yet.
+    Space,
 }
 
 /// What the loading screen does for the cells.
@@ -410,6 +413,11 @@ pub struct NetCells {
     gone: Vec<RenderCell>,
     /// What the loading screen is up for.
     waits_for: Option<Awaited>,
+    /// The host loads another area for everybody. Until that is done, the client still names the
+    /// cells of the world that ends.
+    installs: bool,
+    /// The save that was loaded last was made in no area, and no cell was shown since then.
+    begins_in_space: bool,
     counts: Counts,
     frames: CellFrames,
 }
@@ -438,6 +446,8 @@ impl NetCells {
             last_place: None,
             gone: Vec::new(),
             waits_for: None,
+            installs: false,
+            begins_in_space: false,
             counts: Counts::default(),
             frames: CellFrames::default(),
         }
@@ -457,7 +467,7 @@ impl NetCells {
 
     /// Whether there is nothing to do, as in every session with one cell.
     pub fn is_idle(&self) -> bool {
-        self.cells.is_empty() && self.gone.is_empty()
+        self.cells.is_empty() && self.gone.is_empty() && !self.begins_in_space
     }
 
     /// For the report of the run. None in the classic form.
@@ -503,11 +513,21 @@ impl NetCells {
         self.waits_for.is_some()
     }
 
+    /// The game goes on from a save. With `in_space` the save was made in open space or in the
+    /// room inside of a ship. The run loads the area that this space is like first, and the player
+    /// does not see it.
+    pub fn begin_from_save(&mut self, in_space: bool) {
+        self.begins_in_space = in_space;
+    }
+
     /// Whether [`NetCells::follow`] shows `home`, the cell with the player's
     /// character, in this frame. `here` is the level that is shown. When it
     /// cannot, the views keep the last picture of the cell before, because the
     /// snapshots of `home` do not fit its level.
     pub fn shows(&mut self, home: Option<CellId>, here: &Level) -> bool {
+        if self.installs {
+            return home.is_none();
+        }
         self.adopt_first(home, here);
         home.is_none_or(|home| {
             let cell = self.cells.get(&home);
@@ -544,16 +564,21 @@ impl NetCells {
             }
             // The client joined its host again, which names the cells again.
             ClientEvent::Welcome(_) => {
+                self.installs = false;
                 self.cells.values_mut().for_each(Cell::leave);
                 self.forget_ports();
             }
             // The session goes on in the classic form.
             ClientEvent::Installing(_) | ClientEvent::NeedLevel(_) => {
+                self.installs = matches!(event, ClientEvent::Installing(_));
                 self.shown = None;
+                self.last_place = None;
                 self.waits_for = None;
                 self.cells.values_mut().for_each(Cell::leave);
                 self.forget_left();
             }
+            // The other area is there, or the host has given it up.
+            ClientEvent::Installed { .. } | ClientEvent::Resumed { .. } => self.installs = false,
             _ => {}
         }
     }
@@ -618,6 +643,7 @@ impl NetCells {
     /// `cell` is the one that the run already shows, with the level `level`.
     fn adopt(&mut self, cell: CellId, level: Level) {
         self.shown = Some(cell);
+        self.begins_in_space = false;
         if let Some(loader) = &mut self.loader {
             loader.cancel(cell);
         }
@@ -657,6 +683,7 @@ impl NetCells {
         (here, now): (&Level, Instant),
         mut scenes: Option<&mut ActiveScenes>,
     ) -> (Vec<Told>, Option<Entered>) {
+        let home = home.filter(|_| !self.installs);
         if let Some(scenes) = scenes.as_deref_mut() {
             for render in self.gone.drain(..) {
                 scenes.evict_cell(render, false);
@@ -673,6 +700,9 @@ impl NetCells {
             if !turned_away.is_empty() {
                 drop_off_thread(turned_away);
             }
+        }
+        if self.begins_in_space {
+            self.remember(here);
         }
         self.adopt_first(home, here);
         self.load(home, now);
@@ -963,6 +993,7 @@ impl NetCells {
         };
         self.stay_in_place(left, home);
         self.shown = Some(home);
+        self.begins_in_space = false;
         self.frames.enter(home.0);
         self.counts.entered += 1;
         self.counts.were_spawned += u32::from(was_spawned);
@@ -1056,6 +1087,7 @@ impl NetCells {
         landing: Option<String>,
         now: Instant,
     ) -> Screen {
+        let home = home.filter(|_| !self.installs);
         for view in views {
             if let Some(cell) = self.cells.get_mut(&view.cell) {
                 let waits = view.urgent && view.stage != Stage::Ready;
@@ -1071,13 +1103,15 @@ impl NetCells {
             .filter(|_| shown != home)
             .or_else(|| self.cells.iter().find_map(waits))
             .map(Awaited::Cell)
-            .or(landing.map(Awaited::Area));
-        // The screen of an area stays as it is when its cell comes.
+            .or(landing.map(Awaited::Area))
+            .or(self.begins_in_space.then_some(Awaited::Space));
+        // The screen of an area, or of a save, stays as it is when the cell comes.
         let is_same = match (&wanted, &self.waits_for) {
             (Some(Awaited::Cell(cell)), Some(Awaited::Area(area))) => {
                 let module = self.cells.get(cell).and_then(Cell::module);
                 module.is_some_and(|module| module.eq_ignore_ascii_case(area))
             }
+            (Some(Awaited::Cell(_)), Some(Awaited::Space)) => true,
             (new, had) => new == had,
         };
         if is_same {
@@ -1223,11 +1257,18 @@ pub(crate) fn follow(
             info!(target: "net", cell = cell.0, "the player waits for a cell");
             *loading = joined.cells.loading(cell, loading.images);
         }
+        // The screen of the area that the save belongs to is up already.
+        Screen::Up(Awaited::Space) => {
+            info!(target: "net", "the player waits for the space in which the save was made");
+        }
         // The screen of a cell that comes in goes away when the picture is whole.
         Screen::Down if entered.is_none() => {
             (loading.active, loading.committed) = (false, None);
         }
         Screen::Down | Screen::Same => {}
+    }
+    if joined.cells.begins_in_space {
+        (loading.active, loading.committed) = (true, None);
     }
     let told = joined.cells.in_galaxy();
     if own.place.map(|place| place.told) != told {
