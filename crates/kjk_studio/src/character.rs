@@ -2591,9 +2591,7 @@ pub(crate) fn pose_speech(
                 &mut transforms,
             );
         } else if let Some(ref anim) = speech.talk_animator {
-            let (a, b, blend) = speech.lip.shapes_at(speech.time);
-            let frame_s = (f32::from(a) * (1.0 - blend) + f32::from(b) * blend) / 30.0;
-            anim.pose(frame_s, &mut transforms);
+            anim.speak(&speech.lip, speech.time, &mut transforms);
         }
     }
 }
