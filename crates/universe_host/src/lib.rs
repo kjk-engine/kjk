@@ -21,7 +21,9 @@ pub mod storage;
 pub mod view;
 
 pub use ferry::Ferry;
-pub use host::{CellChange, Cells, HostEvent, Landed, NewCell, Passage, UniverseHost, Used};
+pub use host::{
+    CellChange, Cells, HostEvent, InsideLevel, Landed, NewCell, Passage, UniverseHost, Used,
+};
 pub use keeper::{Keeper, Kept, Pace, Writer};
 pub use recorder::Recorder;
 pub use stepper::{UniverseSlot, UniverseStepped, UniverseStepper};

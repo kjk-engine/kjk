@@ -195,11 +195,19 @@ to = "probe.gate:system/{to}"
 /// The vehicles and the star systems of these checks. Those of the landings are among them
 /// ([`crate::landing`]).
 pub(crate) fn catalogs() -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
-    let own = [
+    catalogs_and(&[])
+}
+
+/// The same with the files `more`.
+fn catalogs_and(
+    more: &[(&str, &str)],
+) -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
+    let mut own = vec![
         ("lane.rec.toml", PIRATES),
         ("sites.rec.toml", crate::landing::SITES),
         ("stairs.rec.toml", crate::ramps::STAIRS),
     ];
+    own.extend(more);
     catalogs_with("probe.lane", &own)
 }
 
@@ -287,7 +295,24 @@ impl Trip {
 
     /// The same in a game with `mods`.
     pub fn with_mods(lives: bool, mods: Option<Arc<dyn ModHooks>>) -> Result<Self, String> {
-        let (vehicles, universe) = catalogs()?;
+        let (drive, universe, ship) = Self::begin_near_dantooine(catalogs()?, mods)?;
+        Self::with(drive, universe, (ship, DANTOOINE), lives)
+    }
+
+    /// The same with the inside [`crate::ship_areas::DECKS`]. The first player flies the ship, and
+    /// the second one stands in the deck.
+    pub fn with_decks() -> Result<Self, String> {
+        let decks = format!("schema = 1\n{}", crate::ship_areas::DECKS);
+        let catalogs = catalogs_and(&[("decks.rec.toml", &decks)])?;
+        let (drive, universe, ship) = Self::begin_near_dantooine(catalogs, None)?;
+        Self::over(drive, universe, (ship, DANTOOINE), true).goes_into_deck()
+    }
+
+    /// Two players beside a courier above Dantooine, with a station near it.
+    fn begin_near_dantooine(
+        (vehicles, universe): (vehicle_api::VehicleCatalog, UniverseCatalog),
+        mods: Option<Arc<dyn ModHooks>>,
+    ) -> Result<(Drive, Arc<UniverseCatalog>, SimId), String> {
         let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
         let void = level_of("void", BoxWorld::new(), &vehicles);
         let void = void.with_universe(Arc::clone(&universe)).with_mods(mods);
@@ -300,7 +325,7 @@ impl Trip {
         let ship = put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?;
         let beside = [at[0], at[1] + 400.0, at[2]];
         put(&mut drive, STATION, beside, (0.0, [0.0; 3]), (WHOLE, None))?;
-        Self::with(drive, universe, (ship, DANTOOINE), lives)
+        Ok((drive, universe, ship))
     }
 
     /// The same two players in a courier that is `away_m` metres away from the middle of

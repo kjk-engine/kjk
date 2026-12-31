@@ -230,6 +230,16 @@ fn kjk_server_lets_the_game_play() {
     println!("{}", done.expect("the player flies"));
 }
 
+/// A player stands in the area inside of the Ebon Hawk while the ship flies to the other universe of a
+/// server. The area goes along, and the player walks on in it.
+#[test]
+fn kjk_server_takes_the_area_of_a_ship_along() {
+    let folder = std::env::temp_dir().join(format!("kjk-server-areas-{}", std::process::id()));
+    let done = kjk_server::game_probes::an_area_flies_along(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the area goes along"));
+}
+
 /// A player lands on a planet that a generator made. The port is the same one in the game and on the
 /// server, and the ship is still there after the server has started again.
 #[test]

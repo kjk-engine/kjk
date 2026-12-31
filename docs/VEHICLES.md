@@ -710,6 +710,9 @@ These rules apply to such a ship.
   enough. Until the area runs, nobody can stand up.
 - A game has each area only once, so only one ship at a time has it. A second ship with the same
   area has no inside until the first ship is gone.
+- On a server the ship takes its areas along to a star system that another process runs. It stays when
+  the other process does not have these areas, or when another ship has them there already. The
+  players on board then read why ([`SERVER.md`](SERVER.md), "Limits").
 - The doors, the people and the scripts of the area work as they do in the game. A script or a
   door that leads out of the area still leads to the place that the game wrote there.
 - The game draws the ships and the shots outside of the windows only while the ship is in open
@@ -2875,10 +2878,8 @@ the first one. The origin of an area is not the middle of the ship. `VehicleDef:
 where the ship is for somebody in the area, and `VehicleDef::body_of_inside` says where the area is
 for everybody outside. The checks are the group `areas inside of ships` of `kjk sim probes`.
 
-Only a campaign asks its host for the areas inside of ships, and a campaign runs in one process. A
-ship whose inside is an area cannot go to another universe of a server
-(`HandoffRefused::AreaInside`), because each universe has an area only once. The ships of a server
-have rooms, and those go along.
+The areas go along when the ship flies to another universe of a server (`docs/NET.md`, "Areas inside
+of ships").
 
 The computer of the player who steers predicts the vehicle, so the controls
 answer at once. The host sends the exact state, and the prediction starts again

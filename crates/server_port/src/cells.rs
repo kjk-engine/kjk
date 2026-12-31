@@ -19,7 +19,8 @@ use sim::{CellFrame, CellId, FIRST_OWN_CELL, Level, NewCharacter, Seat, Universe
 use sim_core::InternId;
 use sim_core::campaign::{copy_of_area, files_of_area};
 use space_api::UniverseCatalog;
-use universe_host::host::{CellChange, Cells, NewCell, Used};
+use universe_host::host::{CellChange, Cells, InsideLevel, NewCell, Used};
+use universe_host::stepper::ForInside;
 
 use crate::files::{self, AreaFiles};
 
@@ -233,6 +234,9 @@ pub struct GameAreas {
     loads: BTreeSet<CellId>,
     /// The areas that are loaded and do not run yet.
     loaded: BTreeMap<CellId, Level>,
+    /// The areas inside of ships that come from another server, each with the tick until which it
+    /// stays loaded. They do not run before the ship is there.
+    comes: BTreeMap<CellId, u64>,
     /// The areas that cannot be loaded. The server does not try again.
     broken: BTreeSet<CellId>,
     /// Why areas could not be loaded, until somebody asks for it.
@@ -251,6 +255,7 @@ impl GameAreas {
             all: all.iter().map(|area| (area.cell, area.clone())).collect(),
             loads: BTreeSet::new(),
             loaded: BTreeMap::new(),
+            comes: BTreeMap::new(),
             broken: BTreeSet::new(),
             troubles: Vec::new(),
             tells,
@@ -259,8 +264,16 @@ impl GameAreas {
     }
 
     /// Takes what the threads have loaded. An area that is not among the `needed` ones any more
-    /// is dropped.
-    fn take(&mut self, needed: &BTreeSet<CellId>) {
+    /// is dropped, unless a ship brings it soon.
+    fn take(&mut self, tick: u64, needed: &BTreeSet<CellId>) {
+        self.hear();
+        self.comes.retain(|_, until| tick < *until);
+        let comes = &self.comes;
+        (self.loaded).retain(|cell, _| needed.contains(cell) || comes.contains_key(cell));
+    }
+
+    /// Takes what the threads have loaded.
+    fn hear(&mut self) {
         for (cell, level) in self.hears.try_iter() {
             self.loads.remove(&cell);
             match level {
@@ -273,7 +286,24 @@ impl GameAreas {
                 }
             }
         }
-        self.loaded.retain(|cell, _| needed.contains(cell));
+    }
+
+    /// The level of the area `cell`, which is inside of a ship that comes. When it is not loaded
+    /// yet, a thread begins to load it.
+    fn for_ship(&mut self, tick: u64, cell: CellId) -> InsideLevel {
+        self.hear();
+        if self.broken.contains(&cell) {
+            return InsideLevel::Missing;
+        }
+        self.comes.insert(cell, tick + UNUSED);
+        if let Some(level) = self.loaded.get(&cell) {
+            return InsideLevel::Ready(Box::new(ForInside {
+                cell: Some(cell),
+                level: level.clone(),
+            }));
+        }
+        self.load(cell);
+        InsideLevel::Loads
     }
 
     /// The area `cell`, when it is loaded. Otherwise a thread begins to load it.
@@ -288,6 +318,15 @@ impl GameAreas {
                 config: WorldConfig::one_seat(),
             })));
         }
+        self.load(cell);
+        None
+    }
+
+    /// A thread begins to load the area `cell`, unless one does it already or it is broken.
+    fn load(&mut self, cell: CellId) {
+        let Some(area) = self.all.get(&cell) else {
+            return;
+        };
         if !self.broken.contains(&cell) && self.loads.insert(cell) {
             let (files, tells) = (Arc::clone(&self.files), self.tells.clone());
             let request = area.request(self.game);
@@ -301,7 +340,6 @@ impl GameAreas {
                 let _ = tells.send((cell, level));
             });
         }
-        None
     }
 }
 
@@ -510,7 +548,7 @@ where
         let mut needed = std::mem::take(&mut self.wanted);
         needed.extend(used.keys().filter(|cell| self.has(**cell)));
         if let Some(areas) = &mut self.areas {
-            areas.take(&needed);
+            areas.take(tick, &needed);
         }
         (self.failed).retain(|_, failed| tick - *failed < TRIES_AFTER);
         let new = needed.difference(active);
@@ -565,6 +603,25 @@ where
             }
         }
         missing
+    }
+
+    fn level_of(&mut self, module: &str) -> InsideLevel {
+        let Some(cell) = self.cell_of(module) else {
+            return InsideLevel::Missing;
+        };
+        // A port and the first area are inside of no ship.
+        let areas = self.areas.as_mut();
+        match areas.filter(|areas| areas.all.contains_key(&cell)) {
+            Some(areas) => areas.for_ship(self.tick, cell),
+            None => InsideLevel::Missing,
+        }
+    }
+
+    fn ship_came(&mut self, frame: CellFrame, _: &str) {
+        if let Some(areas) = &mut self.areas {
+            areas.comes.remove(&frame.id);
+            areas.loaded.remove(&frame.id);
+        }
     }
 
     fn new_character(&mut self, seat: Seat, active: &BTreeSet<CellId>) -> Option<NewCharacter> {

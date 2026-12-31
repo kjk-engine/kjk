@@ -113,7 +113,7 @@ impl AreaFiles for MadeUp {
     }
 
     fn modules(&self) -> Vec<String> {
-        vec![UNDERCITY.to_string(), SEWERS.to_string()]
+        [UNDERCITY, SEWERS, IN_HAWK].map(str::to_string).into()
     }
 
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
@@ -122,7 +122,11 @@ impl AreaFiles for MadeUp {
         let _ = sim::default_stage_plugins();
         // The server goes on while an area is loaded, and this takes as long as a small one.
         std::thread::sleep(Duration::from_millis(300));
-        let field = BoxWorld::floor(1_000.0, UNDERCITY_M, 1.0);
+        let floor = match &*request.module {
+            IN_HAWK => IN_HAWK_M,
+            _ => UNDERCITY_M,
+        };
+        let field = BoxWorld::floor(1_000.0, floor, 1.0);
         let anims = Arc::new(AnimTable::stand_in());
         let level = Level::new(&request.module, Arc::new(field), anims);
         let ground = sim::determinism::proving_ground();
@@ -139,6 +143,21 @@ impl AreaFiles for MadeUp {
 
 /// The landing places in the undercity of Taris are so high.
 const UNDERCITY_M: f32 = 3.0;
+
+/// The Ebon Hawk, the area inside of it, and the height of its floor.
+const HAWK: &str = "kjk.space:vehicle/ebon_hawk";
+const IN_HAWK: &str = "ebo_m12aa";
+const IN_HAWK_M: f32 = 1.8;
+/// A place in front of its ramp in the port, and one behind the upper end of the ramp.
+const HAWK_RAMP: [f32; 2] = [3.0, 1.5];
+const HAWK_ABOVE: [f32; 2] = [3.0, 10.0];
+/// How often a player goes up the ramp until the server has loaded the area.
+const HAWK_TRIES: u32 = 4;
+/// A place in the area on the way to the helm. The straight way from the upper end of the ramp to
+/// the helm leads back to the ramp.
+const HAWK_HALL: [f32; 2] = [60.0, 43.0];
+/// A place beside the seat of the pilot in the area.
+const HAWK_HELM: [f32; 2] = [51.6, 78.0];
 
 /// The players look along the second axis of a cell when they have no reason to look elsewhere.
 const AHEAD_DEG: f32 = 90.0;
@@ -780,6 +799,129 @@ impl GamePlayer {
         ))
     }
 
+    /// Whether the character stands in the area inside of the Ebon Hawk.
+    fn is_in_hawk(&self) -> bool {
+        self.ship().is_none()
+            && (self.world().and_then(|world| world.place.as_ref()))
+                .is_some_and(|place| place.module.eq_ignore_ascii_case(IN_HAWK))
+    }
+
+    /// Walks to `to` in the cell where the character is. The walk is also over when the character
+    /// has gone into another area.
+    fn goes_to(&mut self, clock: &Clock, to: [f32; 2]) -> Result<(), String> {
+        let was_in_hawk = self.is_in_hawk();
+        let way = |own: &Self| {
+            let at = own.stands_at()?;
+            Some([0, 1].map(|axis| to[axis] - at[axis]))
+        };
+        let walks = |own: &mut Self, _| {
+            let ahead = way(own);
+            own.walks = ahead.is_some();
+            if let Some([along, beside]) = ahead {
+                own.yaw_deg = beside.atan2(along).to_degrees();
+            }
+        };
+        self.until(("on the way to a place", 40), clock, walks, |own| {
+            let is_there = way(own).is_some_and(|way| way[0].hypot(way[1]) < 0.4);
+            is_there || own.is_in_hawk() != was_in_hawk
+        })?;
+        self.walks = false;
+        Ok(())
+    }
+
+    /// Walks from the start of the port over the ramp into the Ebon Hawk, and to its helm.
+    fn boards_hawk(&mut self, clock: &Clock) -> Result<SimId, String> {
+        let only_ship = |own: &Self| {
+            let mut all = own.world()?.entities.iter();
+            Some(all.find(|one| one.kind == Kind::Craft)?.id)
+        };
+        let sees = |own: &Self| own.character().is_some() && only_ship(own).is_some();
+        self.until(("a ship in the port", 30), clock, |_, _| (), sees)?;
+        let vehicle = only_ship(self).ok_or("no ship is in the port")?;
+        // The ramp leads into the area only after the server has loaded it. Whoever comes earlier
+        // walks on under the ship, and tries it again.
+        for _ in 0..HAWK_TRIES {
+            self.goes_to(clock, HAWK_RAMP)?;
+            let begun = Instant::now();
+            let waits = |own: &mut Self, _| own.walks = false;
+            self.until(("in front of the ramp", 5), clock, waits, |_| {
+                begun.elapsed() > Duration::from_secs(3)
+            })?;
+            self.goes_to(clock, HAWK_ABOVE)?;
+            if self.is_in_hawk() {
+                break;
+            }
+        }
+        if !self.is_in_hawk() {
+            return Err(format!("the ramp led nowhere, at {:?}", self.stands_at()));
+        }
+        self.goes_to(clock, HAWK_HALL)?;
+        self.goes_to(clock, HAWK_HELM)?;
+        let sits = |own: &mut Self, now| own.ask(now, Action::EnterSeat { vehicle, seat: 0 });
+        self.until(("at the helm in the port", 20), clock, sits, |own| {
+            own.ship().is_some()
+        })?;
+        self.walks = false;
+        Ok(vehicle)
+    }
+
+    /// Takes the Ebon Hawk into space and orders a jump to the other universe. Then the player
+    /// stands up, and is in the area inside of the ship while it changes the server. After that the
+    /// player walks and takes the helm again.
+    fn crosses_in_hawk(&mut self, clock: &Clock, settings: &Settings) -> Result<String, String> {
+        let (there, system) = (&settings.universes[1], &settings.universes[1].systems[0]);
+        let flies = |goal: Goal| move |own: &mut Self, now| own.travels(now, goal);
+        let vehicle = self.boards_hawk(clock)?;
+        let (own, ship) = (self.character(), self.ship());
+        self.until(("in space", 40), clock, flies(Goal::Launch), |own| {
+            own.character().is_some() && !own.is_in_port() && !own.is_going()
+        })?;
+        self.until(("in the area", 30), clock, Self::gets_up, Self::is_in_hawk)?;
+        let helm = |own: &mut Self, now| own.ask(now, Action::EnterSeat { vehicle, seat: 0 });
+        self.until(("at the helm", 20), clock, helm, |own| own.ship() == ship)?;
+        let jump = Goal::Jump(InternId::of(system));
+        self.until(("before the jump", 20), clock, flies(jump), Self::is_going)?;
+        self.until(
+            ("up before the jump", 20),
+            clock,
+            Self::gets_up,
+            Self::is_in_hawk,
+        )?;
+        let from = self.stands_at().ok_or("the player has no place")?;
+        if self.server == there.address {
+            return Err("the ship was faster than the player".to_string());
+        }
+        let crossed = self.until(
+            ("in the area on the other server", 60),
+            clock,
+            |_, _| (),
+            |own| own.server == there.address && own.is_in_hawk(),
+        )?;
+        let to = self.stands_at().ok_or("the player has no place there")?;
+        let far = |one: [f32; 3], other: [f32; 3]| (one[0] - other[0]).hypot(one[1] - other[1]);
+        let moved = far(from, to);
+        let begun = Instant::now();
+        let walks = |own: &mut Self, _| own.walks = begun.elapsed() < Duration::from_millis(500);
+        self.until(("a second on foot", 5), clock, walks, |_| {
+            begun.elapsed() > Duration::from_secs(1)
+        })?;
+        self.walks = false;
+        let walked = (self.stands_at()).map_or(0.0, |now| far(to, now));
+        if moved > 0.1 || walked < 0.5 || !self.is_in_hawk() || self.character() != own {
+            return Err(format!(
+                "the player {own:?} was moved by {moved} m, walked {walked} m and is {:?} now",
+                self.character()
+            ));
+        }
+        self.until(("at the helm there", 20), clock, helm, |own| {
+            own.ship() == ship
+        })?;
+        Ok(format!(
+            "stood in {IN_HAWK} on the other server {crossed:.1} s after standing up, was moved by {moved:.3} m, walked {walked:.1} m there and took the helm of the same ship. The levels: {:?}",
+            self.made
+        ))
+    }
+
     /// Flies from the port of the first universe to that of the second one.
     fn crosses(&mut self, clock: &Clock, settings: &Settings) -> Result<String, String> {
         let (there, system) = (&settings.universes[1], &settings.universes[1].systems[0]);
@@ -841,6 +983,35 @@ pub fn the_game_plays_on_a_server(folder: &Path) -> Result<String, String> {
     let started = Instant::now();
     let clock: Clock = Arc::new(move || NetTime(started.elapsed().as_micros() as u64 + 1));
     with_server(&settings, &world, || plays(&settings, &clock))
+}
+
+/// The ships in the ports are Ebon Hawks. A player stands in the area inside of one while it jumps to
+/// the other universe of the server. The area is made up ([`MadeUp`]). The recordings of both
+/// universes replay.
+pub fn an_area_flies_along(folder: &Path) -> Result<String, String> {
+    let _ = settings(folder, 4)?;
+    let file = folder.join("server.toml");
+    let failed = |why: std::io::Error| why.to_string();
+    let text = std::fs::read_to_string(&file).map_err(failed)?;
+    std::fs::write(&file, format!("ship = \"{HAWK}\"\nships = 1\n{text}")).map_err(failed)?;
+    let settings = Settings::read(&file)?;
+    let world = Ports::with_files(
+        &settings,
+        Mods::default(),
+        Some(&|_, _| Ok(Arc::new(MadeUp))),
+    )?;
+    let started = Instant::now();
+    let clock: Clock = Arc::new(move || NetTime(started.elapsed().as_micros() as u64 + 1));
+    let own = records(settings.records.first().map(|file| &**file))?;
+    let mut player = GamePlayer::new(settings.universes[0].address, Arc::clone(&clock), 1, own)?;
+    let told = with_server(&settings, &world, || {
+        player.crosses_in_hawk(&clock, &settings)
+    })?;
+    // The complete recordings are the same. A recording of one cell alone does not know the others.
+    // Here the pilot stands inside while the ship flies through the space around it on the second
+    // server, and most of the ticks that need another cell are of that space.
+    let replayed = crate::probes::replay_with(&settings, &world, 10)?;
+    Ok(format!("{told}. {replayed}"))
 }
 
 fn plays(settings: &Settings, clock: &Clock) -> Result<String, String> {

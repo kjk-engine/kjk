@@ -1118,6 +1118,46 @@ server of the other universe. The program `kjk-server` starts such servers
   rule `space.cells.handoff_wait_ms` says. The clocks of the universes have to
   agree. A ship that no host hands off stays in hyperspace.
 
+### Areas inside of ships
+
+The inside of a ship can be one or more areas of the game, as for the Ebon Hawk. The whole area then
+goes along with the ship, and the first universe does not have it any more. The following things go
+along:
+
+- the characters of the players and of the game, the doors, the placeables and the encounters
+- the variables, the timers and the waiting commands of the scripts of the area
+- the items on the floor, in containers and of every character
+- what the campaign knows of this area alone. This is whether its first scripts have run, whether the
+  party can leave it, and where a player who comes back into it stands.
+- a copy of what the players have explored of its map
+
+What belongs to the world stays. These are the variables that all scripts share, the journal, the party
+and the galaxy map. The scripts of the area use those of the new universe after the jump.
+
+An area keeps the number that the host of each universe has for it. A universe has each area only
+once. `Universe::take_in` refuses a ship with an area that is there already, also when the area is
+stored (`HandoffRefused::AreaTaken`). It also refuses an area with the same name and another content.
+
+The hosts settle before the ship leaves whether the other one can take the areas:
+
+1. `Universe::areas_bound_elsewhere` lists the ships with areas that prepare a jump to another
+   universe. The ferry writes the names of the areas into the folder as `<from>-<to>.asks`.
+2. The other host loads the areas (`Cells::level_of`). Its ferry writes for each one whether it is
+   ready, missing or taken, as `<from>-<to>.says`.
+3. The ship leaves when all of its areas are ready. When one is missing or taken, the ship ends its
+   journey and stays. The host reports `Passage::NoArea`, and `kjk-server` tells the players on board
+   why. When there is no answer for 10 seconds, the ship leaves nevertheless. The other host then lets
+   it in or turns it down, as it does with every ship.
+
+While a ship is on its way between two hosts, a player on board has no character on either of them. The
+drawn game stays in the cell that it shows until the next host has the character
+(`NetCells::goes_to`). The area keeps its number, so the scene stays too.
+
+An area inside of a ship cannot leave while somebody in it waits for another area. It cannot leave
+either while another ship is inside of it.
+
+### Ships on the way
+
 `universe_host::handoff::Handoffs` keeps the ships on the way in a folder. A server that
 stops at any moment has every ship exactly once when it starts again.
 
@@ -1164,9 +1204,9 @@ not stop the game. One ship after the other leaves or comes:
    down. After that the first host sends the players to the other server. It remembers for a
    minute where they went.
 
-The other host can refuse the ship, for example when too many players are there or when it does
-not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the
-ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
+The other host can refuse the ship, for example when too many players are there. It tries for 10
+seconds and then turns the ship down. It turns the ship down at once when its game does not have the
+inside of the ship (`Cells::level_of`). The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
 
 Nobody else gets the seat of somebody aboard while the ship can still come back. This is also so
@@ -1255,7 +1295,8 @@ The checks are the groups `two universes`, `jumps between servers` and `new play
 between servers` also plays whole sessions with two servers and two
 players. In one of them the players follow their ship to the other server. In the others the
 ship is turned down, the disk does not work, or the other server stops when the ship has
-just arrived. One check of the first group stops the server at each place where it writes
+just arrived. Some of these sessions have a ship with two areas inside, which the check makes up. In
+two of them the other server lacks an area or has it already. One check of the first group stops the server at each place where it writes
 something, and another one lets three ships fly between three universes that stop again and
 again.
 

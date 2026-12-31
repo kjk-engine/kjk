@@ -15,11 +15,12 @@ use sim_world::SharedSections;
 
 use crate::campaign::CampaignState;
 use crate::components::{self, ComponentSection};
+use crate::fog::Explored;
 use crate::input::Seat;
 use crate::inventory::{Item, PARTY};
 use crate::persona::{self, Persona};
 use crate::script::mods::{ModCampaign, Purse, group_holder, group_of_holder, owner_by};
-use crate::script::{CampaignScriptState, CellScriptState, State};
+use crate::script::{AREA, CampaignScriptState, CellScriptState, State};
 use crate::universe_stash::StashedCellEntry;
 use crate::wire::{DecodeError, Reader, Versions, Writer};
 
@@ -105,9 +106,11 @@ pub enum HandoffRefused {
     NoRoom,
     /// The bytes or the levels are wrong.
     Damaged(String),
-    /// The inside of the ship is an area of the game. A universe has each area once, and only
-    /// the host that loaded it knows what belongs to it.
-    AreaInside,
+    /// The inside of the ship is an area of the game that this server does not have.
+    NoArea(String),
+    /// The inside of the ship is an area of the game, and the universe has this area already. A
+    /// universe has each area only once.
+    AreaTaken(String),
 }
 
 impl std::fmt::Display for HandoffRefused {
@@ -125,9 +128,13 @@ impl std::fmt::Display for HandoffRefused {
             Self::Seat(seat) => write!(f, "{seat:?} is not free"),
             Self::NoRoom => write!(f, "there is no room for it"),
             Self::Damaged(why) => write!(f, "{why}"),
-            Self::AreaInside => write!(
+            Self::NoArea(module) => write!(
                 f,
-                "the inside of the ship is an area of the game, and areas stay on their server"
+                "this server does not have the area {module}, which is inside of the ship"
+            ),
+            Self::AreaTaken(module) => write!(
+                f,
+                "this universe has the area {module} already, which is inside of the ship"
             ),
         }
     }
@@ -146,7 +153,8 @@ pub struct Arrival {
     pub rot: DetQuat,
     /// The seat that each player gets, by the seat in the old universe.
     pub seats: BTreeMap<Seat, Seat>,
-    /// The number of the cell for each inside, in the order of [`Handoff::insides`].
+    /// The number of the cell for each inside, in the order of [`Handoff::insides`]. An area of
+    /// the game has the number that the host of the universe has for it.
     pub insides: Vec<CellId>,
 }
 
@@ -309,7 +317,11 @@ impl Handoff {
 /// What belongs to a group of players goes along with the last player of the group who leaves
 /// the universe. As long as another player of the group is here, also one who is away, it stays.
 /// The party is a group too. The experience is no thing that somebody else has less of, so it goes
-/// along with everybody. What belongs to the world stays.
+/// along with everybody.
+///
+/// When the inside of a ship is an area of the game, the items on its floor go along, and so does
+/// what the campaign knows of this area alone ([`Areas`]). What belongs to the world stays. This is
+/// the journal, the variables that all scripts share, the party and the galaxy map.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Belongings {
     /// Nothing but what belongs to them is in here.
@@ -320,7 +332,38 @@ pub(crate) struct Belongings {
     rows: [Vec<ComponentSection>; 2],
 }
 
+/// The areas of the game inside of the ships that go to another universe.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Areas {
+    /// Their modules, in small letters.
+    pub modules: BTreeSet<String>,
+    /// The numbers of the items on their floors.
+    pub floor: BTreeSet<u32>,
+}
+
 impl Belongings {
+    /// Takes what the campaign knows of the `areas` alone: whether their first scripts have run,
+    /// whether the party can leave them, and the items on their floors.
+    pub fn take_areas(&mut self, campaign: &mut CampaignState, areas: &Areas) {
+        let (from, to) = (&mut campaign.scripts, &mut self.scripts);
+        for item in &areas.floor {
+            if from.items.get(item).is_some_and(|own| own.holder == AREA.0) {
+                take_item(from, to, *item);
+            }
+        }
+        for module in &areas.modules {
+            for (from, to) in [
+                (&mut from.spawned, &mut to.spawned),
+                (&mut from.unescapable, &mut to.unescapable),
+            ] {
+                to.extend(from.take(module));
+            }
+            to.stealth_xp.extend(from.stealth_xp.remove_entry(module));
+            to.transit.extend(from.transit.remove_entry(module));
+            to.left.extend(from.left.remove_entry(module));
+        }
+    }
+
     /// Takes what `campaign` keeps of `everybody`, among whom are the players `seats`. `players`
     /// has the own characters of all players of the universe by their seats. Without them, all
     /// that belongs to groups stays.
@@ -427,6 +470,11 @@ impl Belongings {
             *had_components = had_components.saturating_add(*components);
             *had_chemicals = had_chemicals.saturating_add(*chemicals);
         }
+        to.spawned.extend(self.scripts.spawned.iter().cloned());
+        (to.unescapable).extend(self.scripts.unescapable.iter().cloned());
+        to.stealth_xp.extend(self.scripts.stealth_xp.clone());
+        to.transit.extend(self.scripts.transit.clone());
+        to.left.extend(self.scripts.left.clone());
         to.careers.extend(self.scripts.careers.clone());
         to.unspent.extend(&self.scripts.unspent);
         (to.party.ai_styles).extend(&self.scripts.party.ai_styles);
@@ -633,12 +681,27 @@ fn stock_mut(of: &mut CampaignScriptState, holder: u32) -> [&mut i32; 2] {
 /// Takes the items of `holder`, with what is known of them.
 fn take_items(from: &mut CampaignScriptState, to: &mut CampaignScriptState, holder: u32) {
     for item in from.items.ids_held_by(holder) {
-        let Some(thing) = from.items.remove(&item) else {
-            continue;
-        };
-        let known = from.known.get(&thing.template);
-        (to.known).extend(known.map(|facts| (thing.template.clone(), facts.clone())));
-        to.items.insert(item, thing);
+        take_item(from, to, item);
+    }
+}
+
+fn take_item(from: &mut CampaignScriptState, to: &mut CampaignScriptState, item: u32) {
+    let Some(thing) = from.items.remove(&item) else {
+        return;
+    };
+    let known = from.known.get(&thing.template);
+    (to.known).extend(known.map(|facts| (thing.template.clone(), facts.clone())));
+    to.items.insert(item, thing);
+}
+
+/// Adds what is `new` to the maps `all`, which are in the order of their modules.
+pub(crate) fn add_explored(all: &mut Arc<Vec<Explored>>, new: &[Explored]) {
+    for map in new {
+        let all = Arc::make_mut(all);
+        match all.binary_search_by(|own| own.module.cmp(&map.module)) {
+            Ok(at) => all[at].add(map),
+            Err(at) => all.insert(at, map.clone()),
+        }
     }
 }
 

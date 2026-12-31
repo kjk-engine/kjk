@@ -34,7 +34,7 @@ use sim::{
 };
 
 use crate::keeper::{Keeper, Kept};
-use crate::stepper::{Failure, Tried, UniverseSlot, UniverseStepped, UniverseStepper};
+use crate::stepper::{Failure, ForInside, Tried, UniverseSlot, UniverseStepped, UniverseStepper};
 use crate::storage::{Guest, Players, Reason};
 use crate::view::{Asks, Leaving, UniverseView, Viewer};
 
@@ -101,6 +101,16 @@ pub enum CellChange {
     },
 }
 
+/// What a game has for the inside of a ship that comes from another universe
+/// ([`Cells::level_of`]).
+pub enum InsideLevel {
+    Ready(Box<ForInside>),
+    /// The game still loads it.
+    Loads,
+    /// The game does not have it, or cannot load it.
+    Missing,
+}
+
 /// The cells of a game: what they are, and when they run.
 pub trait Cells: Send {
     /// The host starts with `universe`. A saved one can have cells that the game made while it
@@ -150,11 +160,11 @@ pub trait Cells: Send {
     }
 
     /// The level of the module `module`, which is the inside of a ship that comes from
-    /// another universe of the server. There is no answer when the game does not know the
-    /// module, or as long as it still loads it. The host then asks again, and turns the ship
-    /// down after some seconds.
-    fn level_of(&mut self, _module: &str) -> Option<Level> {
-        None
+    /// another universe of the server, or that will come soon. As long as the game loads it, the
+    /// host asks again. It turns the ship down when the game does not have the module, and also
+    /// when the module does not load for some seconds.
+    fn level_of(&mut self, _module: &str) -> InsideLevel {
+        InsideLevel::Missing
     }
 
     /// A ship came from another universe, and the cell of `frame` is its inside, which has
@@ -333,6 +343,8 @@ pub struct UniverseHost {
     rooms: BTreeMap<CellId, InternId>,
     /// The stored rooms, each with the record of the ship and the cell that it is like.
     stored_rooms: BTreeMap<CellId, (InternId, CellId)>,
+    /// The stored cells that are not in open space.
+    stored_areas: BTreeSet<CellId>,
     /// No module starts ([`Self::stay`]).
     stays: bool,
     /// The seats of the players who have a character are kept for good
@@ -406,6 +418,7 @@ impl UniverseHost {
             asks_now: false,
             needed: BTreeMap::new(),
             waits: BTreeSet::new(),
+            stored_areas: BTreeSet::new(),
             no_room: BTreeSet::new(),
             described: BTreeSet::new(),
             active: BTreeSet::new(),
@@ -923,8 +936,13 @@ impl UniverseHost {
         if !view.wanted_sites.is_empty() {
             missing.extend(self.cells.sites_wanted(&view.wanted_sites));
         }
-        if !view.wanted_modules.is_empty() {
-            missing.extend(self.cells.modules_wanted(&view.wanted_modules));
+        let mut wanted = view.wanted_modules;
+        if let Some(harbour) = &self.harbour {
+            // A ship that can still come back brings its area with it.
+            wanted.retain(|module| !harbour.is_out(module));
+        }
+        if !wanted.is_empty() {
+            missing.extend(self.cells.modules_wanted(&wanted));
         }
         for module in missing {
             (self.stepper).queue_refuse_named_module(module.clone());
@@ -951,6 +969,8 @@ impl UniverseHost {
                     .extend(opened.map(|seat| HostEvent::SeatOpened { seat }));
             }
         }
+        self.stored_areas = view.stored_areas;
+        self.ask_for_areas(view.bound_areas);
         self.let_leave(now, &view.departing);
         view.frames
     }

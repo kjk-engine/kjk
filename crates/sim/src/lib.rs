@@ -176,7 +176,7 @@ pub use trade_desk::{TradeDesk, set_trade_approver};
 pub use universe::{StashedCell, Universe, UniverseStep};
 pub use universe_alone::CellAlone;
 pub use universe_checkpoint::{Checkpoint, RowChange, RowKey, Rows, Written};
-pub use universe_handoff::{Beginning, upright};
+pub use universe_handoff::{Beginning, BoundAreas, upright};
 pub use universe_io::{
     CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
     UNIVERSE_REC_FORMAT, UniverseHead, UniverseLoadError, UniverseLoadOutcome, UniverseLoadPolicy,

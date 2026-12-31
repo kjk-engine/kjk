@@ -9,8 +9,8 @@ use net::session::{places, ports};
 use sim::interest::{AddedInterest, Doors, SeatInterest};
 use sim::notice::Notice;
 use sim::{
-    CellFrame, CellId, CellKind, CellWorld, Checkpoint, CraftAtPort, DeferredModEvent, FrameMotion,
-    InGalaxy, InternId, Portal, Seat, SimId, Snapshot, Universe, frame_and_parents,
+    BoundAreas, CellFrame, CellId, CellKind, CellWorld, Checkpoint, CraftAtPort, DeferredModEvent,
+    FrameMotion, InGalaxy, InternId, Portal, Seat, SimId, Snapshot, Universe, frame_and_parents,
 };
 
 /// Whom a host asks about.
@@ -71,6 +71,11 @@ pub struct UniverseView {
     /// The ships that are on their way to a place of another universe of the server, each
     /// with the number of that universe (`Universe::bound_elsewhere`).
     pub departing: Vec<(SimId, u16)>,
+    /// The ships with areas of the game inside that go to another universe of the server or
+    /// charge their drive for it (`Universe::areas_bound_elsewhere`).
+    pub bound_areas: Vec<BoundAreas>,
+    /// The stored cells that are not in open space.
+    pub stored_areas: BTreeSet<CellId>,
     /// The portals that each player's character can go through now.
     pub gates: BTreeMap<Seat, Vec<u32>>,
     /// Where the cells with a player's character are in the galaxy (`Universe::in_galaxy`). The
@@ -225,6 +230,11 @@ impl Viewer {
         let waiting = waiting.map(|asked| (asked.module.clone(), universe.movers(asked)));
         let waiting = waiting.collect();
         let departing = universe.bound_elsewhere();
+        let bound_areas = universe.areas_bound_elsewhere();
+        let stored_areas = (universe.stashed_cells().iter())
+            .filter(|(_, stored)| stored.frame.kind != CellKind::Space)
+            .map(|(cell, _)| *cell)
+            .collect();
         // The table names what a player may not know. A craft that is not in it yet would be sent
         // to everybody until the next one.
         let has_new = asks.added.by_sensors && self.finds_new_craft(snapshots);
@@ -267,6 +277,8 @@ impl Viewer {
             wanted_modules,
             waiting,
             departing,
+            bound_areas,
+            stored_areas,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, self.told(doors.gates(*seat, snapshots))))
                 .collect(),
