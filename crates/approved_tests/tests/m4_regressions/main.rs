@@ -14,10 +14,8 @@ mod event_log;
 mod host;
 mod ids;
 mod interest;
-mod large_battles;
 mod loading;
 mod long_runs;
-mod missing_vehicle_pieces;
 mod mod_animations;
 mod mod_factions;
 mod mod_interactions;
@@ -30,9 +28,6 @@ mod pr1387_fixes;
 mod pushes;
 mod scripts;
 mod seams;
-mod server_stops;
-mod ship_rooms;
-mod ships_taken;
 mod stops;
 mod threads;
 mod trades;
@@ -48,7 +43,6 @@ use sim::combat::missiles::Missile;
 use sim::combat::sheet::{Weapon, factions};
 use sim::inventory::Item;
 use sim::module::Repute;
-use sim::probe::Checks;
 use sim::script::{Library, Pending, Talents};
 use sim::{
     CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
@@ -65,15 +59,6 @@ const APART: [i32; 3] = [200, 0, 65];
 
 fn frame(id: CellId, place: usize) -> CellFrame {
     CellFrame::at_units(id, APART.map(|units| units * place as i32))
-}
-
-/// Fails with the text of every check that did not pass.
-fn all_pass(checks: Checks) {
-    let failed: Vec<String> = checks
-        .into_iter()
-        .filter_map(|(name, result)| Some(format!("{name}: {}", result.err()?)))
-        .collect();
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// A universe with one active cell for each of `cells`, side by side. The seats

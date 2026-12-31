@@ -285,6 +285,8 @@ pub enum ClientEvent {
     Ended(Refusal),
     /// What became of this player's action, or what a script said to it.
     Notice(String),
+    /// The same from a server without words for it, for the player's game to put into words.
+    Told(sim::notice::Notice),
     /// A screen a script opened for this player.
     Screen(sim::notice::Screen),
     /// A sound a script played, for this player to hear.
@@ -793,8 +795,8 @@ struct Session {
     last_commands_made: Option<u64>,
     last_idle_cmd: Option<Command>,
     idle_cmds: u32,
-    /// What the player pressed in frames that made no command, and when the
-    /// first of these frames was (`predict`). Only the bits of the buttons
+    /// What the player pressed in frames that made no command, and when they
+    /// pressed the last key of these (`predict`). Only the bits of the buttons
     /// count. The next command has them.
     unmade: Option<(NetTime, Command)>,
     /// Every command up to this tick reached the host.
@@ -980,6 +982,12 @@ impl Client {
     /// Whether the session ended.
     pub fn ended(&self) -> bool {
         matches!(self.state, State::Ended(_))
+    }
+
+    /// The epoch of the world that this side has. Every install begins a new one,
+    /// and so does a save that the host loads.
+    pub fn epoch(&self) -> Option<u16> {
+        self.session().map(|session| session.epoch)
     }
 
     /// The tick the next command will be for, while playing.
@@ -1630,6 +1638,7 @@ impl Client {
             Message::Snapshot(_)
                 | Message::CellSnapshot(_)
                 | Message::Notice(_)
+                | Message::Told(_)
                 | Message::Screen(_)
                 | Message::Sound(_)
                 | Message::Explosion(_)
@@ -1822,6 +1831,7 @@ impl Client {
             }
 
             Message::Notice(text) => self.events.push_back(ClientEvent::Notice(text)),
+            Message::Told(notice) => self.events.push_back(ClientEvent::Told(notice)),
             Message::Screen(screen) => self.events.push_back(ClientEvent::Screen(screen)),
             Message::Sound(sound) => self.events.push_back(ClientEvent::Sound(sound)),
             Message::Explosion(explosion) => {
@@ -3702,9 +3712,17 @@ fn predict(session: &mut Session, now: NetTime, input: Command) -> u64 {
     let offset = session.clocks.predicted;
     let remote = session.clocks.remote_at(now);
     // A frame can be shorter than a tick, and the clock can stand still for a
-    // moment. A key that was down only in such a frame still counts.
-    let unmade = (session.unmade.take()).filter(|(since, _)| now.since(*since) <= PRESS_US);
+    // moment. A key that was down only in such a frame still counts. On a slow
+    // PC the clock can stand still for longer. Then the press waits, unless the
+    // host says nothing.
+    let is_held_up = session.link.is_silent(now, PRESS_US);
+    let unmade =
+        (session.unmade.take()).filter(|(since, _)| !is_held_up || now.since(*since) <= PRESS_US);
     let (since, input) = unmade.map_or((now, input), |(since, unmade)| {
+        let is_more = input.buttons & !unmade.buttons != 0
+            || input.holds & !unmade.holds != 0
+            || input.extra & !unmade.extra != 0;
+        let since = if is_more { now } else { since };
         let input = Command {
             buttons: input.buttons | unmade.buttons,
             holds: input.holds | unmade.holds,

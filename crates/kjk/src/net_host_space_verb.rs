@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use kjk_game::lobby_host;
-use kjk_game::own_host::{begin, cells_of, faces, send};
+use kjk_game::own_host::{RECORDING, begin, cells_of, faces, send};
 use kjk_game::run_files::create_run_folder;
 use kjk_game::solo;
 use kjk_game::space_arena;
@@ -34,8 +34,6 @@ use crate::netem_conditions;
 
 /// The host waits at most so long for a datagram.
 const WAIT: Duration = Duration::from_micros(400);
-/// The ticks of one recording, and how many recordings are kept.
-const RECORDING: (u64, usize) = (60 * 125, 60);
 
 #[derive(clap::Args)]
 pub(crate) struct HostSpaceArgs {
@@ -153,15 +151,7 @@ fn play(
         }
         let landed = host.turn(now, &mut server);
         if let Some(recorder) = &mut recorder {
-            let tick = landed.last().map_or(host.tick(), |last| last.tick);
-            recorder.note(landed);
-            if recorder.wants(tick) {
-                let (copy, landed) = host.with_universe(now, &mut server, Universe::checkpoint);
-                recorder.note(landed);
-                if let Some(copy) = copy {
-                    recorder.begin(copy);
-                }
-            }
+            recorder.follow(landed, now, (&mut host, &mut server));
             while let Some(why) = recorder.poll_trouble() {
                 eprintln!("a recording was not written: {why}");
             }

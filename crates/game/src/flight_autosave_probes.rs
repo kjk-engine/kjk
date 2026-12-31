@@ -171,7 +171,8 @@ fn journey_in_the_sim() -> Result<String, String> {
     })?;
     let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
     let wanted = [Moment::Landed, Moment::Launched, Moment::Arrived];
-    let ways = [LANDS, LANDS, JUMPS, FIGHTS, JUMPS];
+    // The ship lands and takes off again, which is the same reason twice in a row.
+    let ways = [LANDS, JUMPS, FIGHTS, JUMPS];
     check(
         kept.owed == wanted && kept.waits == ways,
         format!(

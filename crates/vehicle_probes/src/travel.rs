@@ -194,7 +194,7 @@ to = "probe.gate:system/{to}"
 
 /// The vehicles and the star systems of these checks. Those of the landings are among them
 /// ([`crate::landing`]).
-fn catalogs() -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
+pub(crate) fn catalogs() -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
     let own = [
         ("lane.rec.toml", PIRATES),
         ("sites.rec.toml", crate::landing::SITES),

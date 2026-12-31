@@ -23,7 +23,7 @@ use std::sync::atomic::AtomicU8;
 use net::session::msg::InstallRequest;
 use net::session::server::SeatKey;
 use sim::{
-    Announcement, CellId, CellWorld, InGalaxy, Level, Origin, Save, Seat, SimWorld, Snapshot,
+    Announcement, CellId, CellWorld, InGalaxy, Kind, Level, Origin, Save, Seat, SimWorld, Snapshot,
     Universe, UniverseHead, UniverseLoadPolicy, UniverseMode, WorldConfig,
 };
 use sim_core::campaign::GuestPlays;
@@ -362,12 +362,14 @@ impl Campaign {
         let config = WorldConfig { seats, ..config };
         if head.space.like(primary) != primary {
             // The save was made in space. The players load the area that the space is like first,
-            // because a session begins in an area.
+            // because a session begins in an area. This area has the clock of the save, because a
+            // jump of the time would count as time that somebody played.
             let world = SimWorld::new_with_rules(config, area.clone(), Arc::clone(rules));
             let mut world = world.map_err(|why| why.to_string())?;
-            let tick = after.tick;
+            let (tick, time_ms) = (after.tick, after.time_ms);
             after = world.snapshot();
-            after.tick = tick;
+            (after.tick, after.time_ms) = (tick, time_ms);
+            look_as_in(&mut universe, &mut after);
         }
         let first = Announcement::new(area, None, &after).ok_or("the save is in no area")?;
         let now = session.map(|session| session.players);
@@ -393,6 +395,13 @@ impl Campaign {
         })
     }
 
+    /// Whether the players begin in no area of the game, but in open space or in the room inside of
+    /// a ship. The area in `first` is then only the one that this space is like.
+    pub fn begins_outside(&self) -> bool {
+        let first = self.universe.cell(self.universe.primary_cell());
+        first.is_some_and(|cell| cell.sim().level().module().is_none())
+    }
+
     fn new(
         mut universe: Universe,
         installer: &Arc<Installer>,
@@ -415,6 +424,25 @@ impl Campaign {
             about,
             first,
             keys: Vec::new(),
+        }
+    }
+}
+
+/// Everybody in `area` looks where their character in `universe` looks. The game of a player takes
+/// its look from the first world that it is sent (`loaded_look`).
+fn look_as_in(universe: &mut Universe, area: &mut Snapshot) {
+    for cell in universe.active_cell_ids() {
+        let Some(world) = universe.cell_mut(cell).map(CellWorld::snapshot) else {
+            continue;
+        };
+        for entity in &mut area.entities {
+            let Kind::Avatar(seat) = entity.kind else {
+                continue;
+            };
+            let looks = world.body(seat).and_then(|body| body.player.as_ref());
+            if let (Some(looks), Some(player)) = (looks, entity.player.as_mut()) {
+                player.command_angles = looks.command_angles;
+            }
         }
     }
 }

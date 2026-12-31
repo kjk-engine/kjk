@@ -186,6 +186,7 @@ pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lights;
 pub mod limbs;
+mod loaded_look;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
@@ -232,6 +233,8 @@ mod net_thread;
 pub mod odyssey_anim;
 pub mod own_character;
 pub mod own_host;
+#[cfg(feature = "probes")]
+pub mod own_host_probes;
 pub mod pad;
 mod party_calls;
 pub mod passes;

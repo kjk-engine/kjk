@@ -218,6 +218,7 @@ impl Walk {
                 followed: None,
                 contacts: None,
                 place: None,
+                has_flights: false,
                 ports: Arc::default(),
                 others: Vec::new(),
                 moved: None,
@@ -1458,6 +1459,10 @@ pub fn probes() -> Checks {
             people_while_joining_again(),
         ),
         ("a step through a doorway is no cut", step_or_cut()),
+        (
+            "nobody has a second body after a step through a doorway",
+            crate::play_view::one_body_after_a_step(),
+        ),
         (
             "a cell without a doorway takes no time",
             nothing_without_a_doorway(),

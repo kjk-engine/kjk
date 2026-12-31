@@ -221,7 +221,11 @@ fn no_module(probes: &mut Probes) {
     asks(&mut rig, A, TransitionRule::Everybody, "m_missing");
     rig.run(2.0);
     let went_on = rig.host.tick() - from;
-    let told = |event: &HostEvent| matches!(event, HostEvent::NoModule { module } if module == "m_missing");
+    // The host hears who waited, because it tells them why they stay.
+    let told = |event: &HostEvent| {
+        let waited = [Seat(0), Seat(1)];
+        matches!(event, HostEvent::NoModule { module, seats } if module == "m_missing" && *seats == waited)
+    };
     let told = rig.host_events.iter().filter(|event| told(event)).count();
     let stayed = homes(&rig) == [Some(A), Some(A)];
     // The players can walk again, and another module still works.
@@ -235,7 +239,7 @@ fn no_module(probes: &mut Probes) {
     rig.end(
         probes,
         "a module that the game does not have",
-        "the host is told once, both players stay and can walk, and the next module works",
+        "the host is told once which two players waited, both stay and can walk, and the next module works",
         told == 1 && only && stayed && walked > 30.0 && went_on > 200,
         &format!(
             "told {told} times, {went_on} ticks in 2 s, stayed: {stayed}, walked {walked:.0} units"

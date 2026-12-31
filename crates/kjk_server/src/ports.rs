@@ -4,7 +4,8 @@
 //! only run while somebody is there or flies down to them.
 //!
 //! A server needs no files of a game. When the settings name the folders of KOTOR, ships can
-//! also land in the areas of KOTOR 1. With mods for KOTOR 2 they land in those of KOTOR 2.
+//! also land in the areas of KOTOR 1, and doors and scripts lead the players from there into all of
+//! its other areas. With mods for KOTOR 2 these are the areas of KOTOR 2.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -16,7 +17,8 @@ use record::{RecordPatch, parse_record_toml};
 use rules::RuleBook;
 use server_port::Content;
 use server_port::cells::{self, Area, FIRST as PORT, GameAreas, Made, PortCells};
-use server_port::files::{AreaFiles, GameFiles};
+use server_port::files::{self, AreaFiles, GameFiles};
+use session::portraits::Portraits;
 use sim::hooks::ModHooks;
 use sim::motion::AnimTable;
 use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
@@ -101,7 +103,7 @@ pub struct Ports {
     rules: Arc<RuleBook>,
     /// What the players' games are asked for ([`World::mods`]).
     asks: Option<GameFingerprint>,
-    /// The areas of the game where ships can land, and what reads them.
+    /// The areas of the game, and what reads them.
     areas: Vec<Area>,
     files: Option<Arc<dyn AreaFiles>>,
     /// Where the new players of each universe begin.
@@ -145,6 +147,14 @@ struct WorldAreas {
 impl AreaFiles for WorldAreas {
     fn has(&self, module: &str) -> bool {
         self.files.has(module)
+    }
+
+    fn modules(&self) -> Vec<String> {
+        self.files.modules()
+    }
+
+    fn faces(&self) -> Option<Portraits> {
+        self.files.faces()
     }
 
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
@@ -254,16 +264,27 @@ impl Ports {
             if let Some(gone) = areas.iter().find(|area| !files.has(&area.module)) {
                 return Err(format!("{} has no area `{}`", title(game), gone.module));
             }
+            areas = cells::with_modules(areas, &files.modules());
         }
-        let port = |planet: &str| of_server(made.level(planet), &hooks, &engine);
-        let first = |own: &crate::UniverseSettings| port(&own.planet);
-        let other = |planet: &String| (server_port::site(planet), port(planet));
+        let tables = files
+            .as_ref()
+            .map(|files| files.level(&files::tables(game)));
+        let tables = tables.transpose()?;
+        let port = move |level: Level| {
+            let level = of_server(level, &hooks, &engine);
+            match &tables {
+                Some(area) => level.with_tables_of(area),
+                None => level,
+            }
+        };
+        let first = |own: &crate::UniverseSettings| port(made.level(&own.planet));
+        let other = |planet: &String| (server_port::site(planet), port(made.level(planet)));
         let (ports, others) = (
             settings.universes.iter().map(first).collect(),
             made.planets().iter().map(other).collect(),
         );
         let stars = Arc::clone(made.stars());
-        let made = move |name: &str| Some(of_server(made.made(name)?, &hooks, &engine));
+        let made = move |name: &str| Some(port(made.made(name)?));
         Ok(Self {
             settings: settings.clone(),
             game,
@@ -297,10 +318,13 @@ impl Ports {
     /// Loads every area of the game where ships can land, and says why one does not load. The
     /// answer is how many there are.
     pub fn check_areas(&self) -> Result<usize, String> {
-        for area in &self.areas {
+        let areas = self.areas.iter().filter(|area| area.site.is_some());
+        let mut count = 0;
+        for area in areas {
             self.area(area)?;
+            count += 1;
         }
-        Ok(self.areas.len())
+        Ok(count)
     }
 
     fn area(&self, area: &Area) -> Result<Level, String> {
@@ -469,8 +493,9 @@ impl World for Ports {
             .files
             .as_ref()
             .map(|files| GameAreas::new(self.game.key(), Arc::clone(files), &self.areas));
+        let faces = self.files.as_ref().and_then(|files| files.faces());
         let cells = PortCells::new(first, &self.others, begins).with_areas(areas);
-        Box::new(cells.with_made(self.made.clone()))
+        Box::new(cells.with_faces(faces).with_made(self.made.clone()))
     }
 
     fn settle(&self, nth: u16, universe: &mut Universe) {

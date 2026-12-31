@@ -2,11 +2,12 @@
 //! well.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
 use std::sync::Arc;
 
 use sim::fight_groups::Terms;
 use sim::probe::{Checks, check};
-use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy};
+use sim::{Command, Snapshot, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy};
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{ControlFrame, CraftPilot};
@@ -190,8 +191,35 @@ fn goes_on() -> Result<String, String> {
     )
 }
 
+/// The first line in which two values differ, as Rust prints them, after the lines around it.
+fn first_difference(once: &impl Debug, again: &impl Debug) -> String {
+    let (once, again) = (format!("{once:#?}"), format!("{again:#?}"));
+    let mut around: Vec<&str> = Vec::new();
+    for (once, again) in once.lines().zip(again.lines()) {
+        let depth = (once.len() - once.trim_start().len()) / 4;
+        around.truncate(depth);
+        if once != again {
+            let (around, once, again) = (around.join(" "), once.trim(), again.trim());
+            return format!("{around} has {once} the first time and {again} the second time");
+        }
+        around.push(once.trim());
+    }
+    "one of the two has more than the other".into()
+}
+
+/// What differs between two snapshots of the same tick, if anything does.
+fn difference(once: &Snapshot, again: &Snapshot) -> Option<String> {
+    let crafts = || once.crafts.iter().zip(&again.crafts);
+    if let Some(((id, once), (_, again))) = crafts().find(|(once, again)| once != again) {
+        return Some(format!("craft {}: {}", id.0, first_difference(once, again)));
+    }
+    (once != again).then(|| first_difference(once, again))
+}
+
 /// A large battle does every tick twice, as a cell does when another cell took the same thing. The
-/// crews of the simple ships press the same both times.
+/// crews of the simple ships press the same both times. The level is an area with air and gravity,
+/// and only the universe knows that the cell is open space. The cell still knows it after it went
+/// back.
 fn is_done_again() -> Result<String, String> {
     let mut fight = Fight::new()?;
     fewer(&mut fight)?;
@@ -207,8 +235,8 @@ fn is_done_again() -> Result<String, String> {
         let once = cell.step(tick, &input, TICK_MS, StepReason::Authority);
         cell.rewind(point, &campaign, &campaign);
         let again = cell.step(tick, &input, TICK_MS, StepReason::Authority);
-        if once.crafts != again.crafts || once.shots != again.shots {
-            return Err(format!("the battle differs in tick {tick}"));
+        if let Some(what) = difference(&once, &again) {
+            return Err(format!("the battle differs in tick {tick}, {what}"));
         }
     }
     check(
@@ -260,7 +288,8 @@ fn among_stations() -> Result<String, String> {
 /// Ships with simple detail take about as many points away from each other as others do, and
 /// about as many fights end the same way.
 fn as_strong() -> Result<String, String> {
-    const FIGHTS: u64 = 60;
+    // With both kinds of detail these are 80 fights. They take most of the time of this group.
+    const FIGHTS: u64 = 40;
     let catalog = matchups::catalog()?;
     let threads = std::thread::available_parallelism().map_or(1, |count| count.get() as u64);
     let run = |detail: Detail| {

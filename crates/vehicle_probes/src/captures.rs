@@ -14,13 +14,13 @@ use sim::moves::view_angles;
 use sim::probe::{Checks, check};
 use sim::walk::{Walker, WalkerExt as _, floor_to_origin};
 use sim::{
-    Command, ObjectState, Seat, SnapshotHash, StepReason, TickInput, Universe, UniverseHead,
-    UniverseLoadPolicy, buttons,
+    Command, ObjectState, Seat, Snapshot, SnapshotHash, StepReason, TickInput, Universe,
+    UniverseHead, UniverseLoadPolicy, buttons,
 };
 use sim_core::math::{Vec3, sub};
 use sim_core::universe::FrameMotion;
 use sim_core::{CellId, CraftPos, InternId, SimId};
-use sim_world::combat::sheet::factions;
+use sim_world::combat::sheet::{Sheet, factions};
 use sim_world::craft::{
     AttachSlot, Contact, CraftPilot, CraftState, Order, RigidState, vehicle_buttons,
 };
@@ -68,6 +68,9 @@ const REACH_M: f32 = 1.3;
 
 /// A script that uses vehicles. Open space keeps the scripts when one of them does that.
 const COUNTS: &str = r#"Number("ships", GetIsVehicle(GetFirstVehicle()));"#;
+/// The order of somebody in the crew of the enemy. In an area with scripts, creatures attack only
+/// when a script tells them to.
+const ATTACKS: &str = "ActionAttack(GetFirstPC());";
 
 /// Some players in open space, with the ships that the check puts there.
 struct Crews {
@@ -111,7 +114,7 @@ impl Crews {
         module.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
         let area = level_of("port", BoxWorld::new(), &catalog)
             .with_module(module)
-            .with_scripts(library(&[("counts", COUNTS)])?)
+            .with_scripts(library(&[("counts", COUNTS), ("attacks", ATTACKS)])?)
             .with_stage_plugins(combat_builtin::stage_plugins());
         let mut drive = drive_in(&area.as_open_space(), MOST_CELLS, seats)?;
         drive.universe.set_space_lives(true);
@@ -325,7 +328,30 @@ impl Crews {
             points,
             factions::HOSTILE_1,
         );
-        made.ok_or("no number is left".into())
+        let made = made.ok_or("no number is left")?;
+        // A creature loses the hit points above the maximum of its sheet in its first step.
+        let sheet = Sheet {
+            max_hp: u16::try_from(points / POINT).map_err(|error| error.to_string())?,
+            faction: factions::HOSTILE_1,
+            ..Sheet::commoner()
+        };
+        let cell = self.drive.universe.cell_mut(room).ok_or("no cell")?;
+        let gets_sheet = |snapshot: &mut Snapshot| {
+            let own = snapshot.entities.iter_mut().find(|own| own.id == made);
+            if let Some(own) = own {
+                own.sheet = Some(sheet);
+            }
+        };
+        let done = cell.sim_mut().change(gets_sheet);
+        done.map_err(|error| format!("{error:?}"))?;
+        Ok(made)
+    }
+
+    /// Somebody in the crew of the enemy attacks the player who is in the same room.
+    fn attacks(&mut self, member: SimId) -> Result<(), String> {
+        let room = self.drive.universe.entity_cell(member);
+        let room = room.ok_or("the crew is gone")?;
+        self.drive.calls(room, "attacks", member)
     }
 
     /// The first port of a craft, or the first place where boarders can break in.
@@ -873,6 +899,14 @@ fn crew_wins() -> Result<String, String> {
     let mut crews = Crews::new(2)?;
     let (ship, pod, crew) = boarders(&mut crews, STRONG)?;
     crews.gets_up(CAPTAIN, ship)?;
+    for member in crew {
+        crews.attacks(member)?;
+    }
+    let before = crews.points_of(&crew);
+    let is_strong = before
+        .iter()
+        .all(|points| *points == (STRONG / POINT) as f32);
+    wrong.expect("the crew has all its hit points", is_strong);
     let fight_s = crews.fights(&[(CAPTAIN, 0)], &crew, 240)?;
     let captain = crews.id(CAPTAIN);
     wrong.expect("the captain fell", crews.hit_points(captain) <= 0);

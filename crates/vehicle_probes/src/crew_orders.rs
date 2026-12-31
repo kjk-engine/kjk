@@ -44,7 +44,7 @@ fn with_companion(
 
 impl Drive {
     /// What the player hears after the order.
-    fn tells(&mut self, order: CraftOrder) -> Vec<Notice> {
+    pub(crate) fn tells(&mut self, order: CraftOrder) -> Vec<Notice> {
         self.notices();
         self.step(Command::default(), Some(Action::OrderCraft(order)));
         self.notices()
@@ -255,10 +255,10 @@ fn gunners_do_not_lead() -> Result<String, String> {
 }
 
 const LASER: &str = "kjk.vehicles:part/light_laser_cannon";
-const ION: &str = "kjk.vehicles:part/light_ion_cannon";
+pub(crate) const ION: &str = "kjk.vehicles:part/light_ion_cannon";
 const HEAVY: &str = "kjk.vehicles:part/heavy_laser_turret";
 
-fn part(place: &str, part: Option<&str>) -> CraftOrder {
+pub(crate) fn part(place: &str, part: Option<&str>) -> CraftOrder {
     CraftOrder::Part {
         hardpoint: InternId::of(place),
         part: part.map(InternId::of),
@@ -266,7 +266,7 @@ fn part(place: &str, part: Option<&str>) -> CraftOrder {
 }
 
 /// The credits of the party.
-fn credits(drive: &mut Drive) -> Result<i32, String> {
+pub(crate) fn credits(drive: &mut Drive) -> Result<i32, String> {
     let state = drive.universe.cell_script_state(CELL).ok_or("no cell")?;
     Ok(state.gold_of(sim::inventory::PARTY))
 }

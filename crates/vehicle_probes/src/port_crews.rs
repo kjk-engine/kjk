@@ -19,6 +19,7 @@ use net::session::cells_msg::CellNotice;
 use net::session::msg::Message;
 use sim::action::Action;
 use sim::interest::{AddedInterest, Doors};
+use sim::notice::Notice;
 use sim::probe::{Checks, check};
 use sim::{
     Command, CraftAtPort, Level, PortEntry, Seat, Snapshot, TickInput, Universe, UniverseHead,
@@ -405,6 +406,7 @@ impl Party {
         let cells = areas(&self.space);
         self.rig().load(Saved {
             head,
+            area: None,
             levels,
             cells,
             added: AddedInterest::default(),
@@ -651,6 +653,45 @@ fn waits_without_sensors() -> Result<String, String> {
         is_sent && is_near && hides == [[false; 2], [false, true]],
         format!(
             "the player on foot is sent the cell of the pod: {is_sent}. Whether the pod and the far ship are hidden, without the switch and with it: {hides:?}"
+        ),
+    )
+}
+
+/// A player in the hall asks for the seat of the pod at the port before the player's computer has
+/// the space around the station. The player waits and hears no refusal, and sits down as soon as
+/// the computer has that cell.
+fn waits_in_silence() -> Result<String, String> {
+    let mut trip = in_hall(BOARDING_POD)?;
+    let pod = trip.ship;
+    trip.drive.universe.set_portals_wait(true);
+    let told = |trip: &mut Trip| -> Vec<Notice> {
+        let hall = trip.drive.universe.cell_mut(HALL);
+        let told = hall.map(|cell| cell.take_notices());
+        let told = told.into_iter().flatten();
+        told.map(|(_, notice)| notice).collect()
+    };
+    told(&mut trip);
+    let mut input = TickInput::default();
+    let vehicle = pod;
+    input.act(PILOT, Action::EnterSeat { vehicle, seat: 0 });
+    trip.tick(&input)?;
+    for _ in 0..TICKS_A_SECOND / 2 {
+        trip.tick(&TickInput::default())?;
+    }
+    let heard = told(&mut trip);
+    let waited = trip.drive.universe.seat_cell(PILOT) == Some(HALL);
+    let cell = (trip.drive.universe.entity_cell(pod)).ok_or("the pod is gone")?;
+    let mut input = TickInput::default();
+    input.act(PILOT, Action::CellReady { cell, ready: true });
+    trip.tick(&input)?;
+    for _ in 0..TICKS_A_SECOND / 2 {
+        trip.tick(&TickInput::default())?;
+    }
+    let sits = trip.drive.universe.seat_cell(PILOT) == Some(cell);
+    check(
+        waited && heard.is_empty() && sits,
+        format!(
+            "the player waited in the hall for half a second: {waited}, and heard {heard:?} meanwhile. The player sits in the pod after the computer has the cell: {sits}"
         ),
     )
 }
@@ -973,6 +1014,10 @@ pub fn probes() -> Checks {
         (
             "a player who waits for a seat knows only what is close",
             waits_without_sensors(),
+        ),
+        (
+            "a player who waits for a seat hears no refusal",
+            waits_in_silence(),
         ),
         ("the host tells of every port", nothing_is_left_out()),
         (

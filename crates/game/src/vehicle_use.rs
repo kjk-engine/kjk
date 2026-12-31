@@ -43,7 +43,8 @@
 //! The missiles of a seat fly to the middle of the ship that they are locked on. [`AIM_KEY`]
 //! picks a part of that ship for them, and each further press the next part.
 //!
-//! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`]. The keys
+//! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`], and so does
+//! somebody else who can give orders to the ship ([`Seated::commands`]). The keys
 //! of [`HELM_KEYS`] order the ship itself to fly on, or to keep a side to another ship.
 //! While it does so the mouse only turns the view. The ship is steered by hand again as
 //! soon as the player presses a key that moves it.
@@ -67,12 +68,13 @@ use mod_abi::view_vehicle::{CRAFT_CAMERA_M, CRAFT_CAMERA_REACHES, CraftCamera, c
 use session::mod_hooks::ResolvedModInput;
 use session::view_vehicles::Known;
 use sim::action::{Action, CraftOrder, HelmOrder, HelmSide, TravelOrder, WingOrder};
-use sim::craft::{Course, CraftBody, CraftState, Helm, Load, vehicle_buttons};
+use sim::craft::{Course, CraftBody, CraftState, Helm, Load, RigidState, vehicle_buttons};
 use sim::travel::Travel;
 use sim::{Command, DetQuat, InternId, SimId, Snapshot, VehicleAxes, buttons};
 use vehicle_api::records::{SeatCamera, SeatRecord};
 use vehicle_api::{
-    HardpointDef, Moving, PartRules, PathDef, ShownText, VehicleCatalog, VehicleDef, aimed,
+    DockPort, HardpointDef, Moving, PartRules, PathDef, ShownText, VehicleCatalog, VehicleDef,
+    aimed,
 };
 use vfs::resolver::Resolver;
 
@@ -176,7 +178,7 @@ pub const POWER_KEYS: [Key; 4] = [Key::Bar7, Key::Bar8, Key::Bar9, Key::Bar10];
 /// The place of the first of [`POWER_KEYS`] in [`SEATS`].
 const FIRST_POWER_KEY: usize = SEATS.len() - POWER_KEYS.len();
 
-/// The keys with which a pilot gives an order to the own squad, and each order.
+/// The keys that give an order to the own squad, and each order.
 pub const WING_KEYS: [(Key, WingOrder); 4] = [
     (Key::Form, WingOrder::Attack),
     (Key::SwitchWeapons, WingOrder::Free),
@@ -250,8 +252,14 @@ pub struct Seated {
     pub seat: u8,
     /// Whether the player steers the vehicle from this seat now.
     pub steers: bool,
-    /// Whether the player can give an order to the ship from this seat ([`HELM_KEYS`]).
+    /// Whether the player can give an order to the ship from this seat ([`HELM_KEYS`]), and to
+    /// the ships of its squad ([`WING_KEYS`]).
     pub commands: bool,
+    /// Whether the vehicle can fly in space. The host refuses the journey of any other one.
+    pub flies_in_space: bool,
+    /// Whether the player can send the ship on a journey from this seat. Nobody can who controls
+    /// it from a distance, because the character would stay behind.
+    pub travels: bool,
     /// The order that the ship carries out by itself.
     pub helm: Option<Helm>,
     /// How the ship travels through the galaxy.
@@ -525,6 +533,8 @@ impl VehicleUse {
                 seat: 0,
                 steers: true,
                 commands: true,
+                flies_in_space: false,
+                travels: true,
                 helm: None,
                 travel: None,
                 side_keys_turn: false,
@@ -641,9 +651,10 @@ impl Plugin for VehicleUsePlugin {
 fn fact(
     (used, crafts): (Res<VehicleUse>, Res<DrawnCrafts>),
     (shots, pieces): (Res<DrawnShots>, Res<DrawnPieces>),
-    (presented, sky): (
+    (presented, sky, swap): (
         Res<PresentedSnapshot>,
         Option<Res<crate::space_bodies::SpaceSky>>,
+        Option<Res<SceneSwap>>,
     ),
     mut facts: ResMut<console::DumpFacts>,
 ) {
@@ -667,6 +678,9 @@ fn fact(
             "parts": used.parts,
             "helm": seated.helm.map(|helm| format!("{helm:?}")),
             "travel": seated.travel.map(|travel| format!("{travel:?}")),
+            "port": (swap.as_deref())
+                .and_then(|swap| way_to_port(snapshot, swap.level.vehicles(), seated.vehicle))
+                .map(|way| way.to_array()),
         })
     });
     let systems = (used.seated)
@@ -697,6 +711,7 @@ fn fact(
         serde_json::json!({
             "id": id.0,
             "at": craft.at.to_array(),
+            "turned": craft.rot.to_array(),
             "speed_m_s": craft.vel.length(),
             "hull": state.and_then(|state| state.systems.as_ref()).map(|systems| systems.hull),
             "docked": state.and_then(|state| state.body.as_ref())
@@ -716,6 +731,29 @@ fn fact(
         "lock": lock,
     });
     facts.0.insert("vehicles".into(), fact);
+}
+
+/// The way from a dock port of the ship `own` to the nearest port of another craft that it fits, in
+/// metres. The way is along the axes of the ship: ahead, to the left and up.
+pub fn way_to_port(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<Vec3> {
+    let ship = craft_of(snapshot, own)?.body?;
+    let place = |body: &RigidState, port: &DockPort| {
+        DVec3::from_array(body.point(port.at.pos.metres_f32()))
+    };
+    let others = || (snapshot.crafts.iter()).filter(|(id, _)| *id != own);
+    let ways = catalog.vehicle(ship.class)?.docks().flat_map(|mine| {
+        let here = place(&ship.body, &mine);
+        let ports = others().filter_map(|(_, other)| {
+            let body = other.body?;
+            Some((body.body, catalog.vehicle(body.class)?))
+        });
+        let ports = ports.flat_map(|(body, def)| def.docks().map(move |port| (body, port)));
+        ports
+            .filter(move |(_, port)| port.takes(&mine))
+            .map(move |(body, port)| (place(&body, &port) - here).as_vec3())
+    });
+    let way = ways.min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))?;
+    Some(ship.body.rot.inverse().turn_f32(way.to_array()).into())
 }
 
 fn craft_of(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {
@@ -843,18 +881,17 @@ pub(crate) fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) 
     });
     let steers = def.steering(seats) == Some(usize::from(seat));
     let side_keys_turn = catalog.side_keys_turn(body);
-    let is_open = (def.seats.get(usize::from(seat)))
-        .is_some_and(|seat| seat.record.open && seat.guns().next().is_none());
+    let own = def.seats.get(usize::from(seat));
+    let is_open = own.is_some_and(|seat| seat.record.open && seat.guns().next().is_none());
+    let commands = own.is_some_and(|seat| seat.commands()) && catalog.flies(body);
     Some(Seated {
         vehicle,
         class: body.class,
         seat,
         steers,
-        commands: def
-            .seats
-            .get(usize::from(seat))
-            .is_some_and(|seat| seat.commands())
-            && catalog.flies(body),
+        commands,
+        flies_in_space: def.tuning(sim_core::Medium::Vacuum).is_some(),
+        travels: commands && own.is_some_and(|seat| !seat.is_remote()),
         helm: state.helm,
         travel: state.travel,
         side_keys_turn,
@@ -960,6 +997,26 @@ pub(crate) fn add_take_keys(app: &mut App) {
     );
 }
 
+/// The orders for a journey that the player in the seat `now` can choose from.
+fn trips_of(now: &Seated, own: &OwnView, level: &sim::Level, time_ms: u64) -> Vec<TravelOrder> {
+    if !now.travels || !now.flies_in_space {
+        return Vec::new();
+    }
+    // A pilot whose ship cannot land can bring it back into space.
+    if let Some(Travel::Descent(descent)) = &now.travel
+        && descent.waits(time_ms)
+    {
+        return vec![TravelOrder::Stop];
+    }
+    match own.place {
+        Some(place) => space_trips::choices(level, &place.now(time_ms), now.travel.as_ref()),
+        None if own.has_flights => {
+            space_trips::without_place(level, now.travel.as_ref()).unwrap_or_else(Vec::new)
+        }
+        None => Vec::new(),
+    }
+}
+
 /// Finds the seat of the player's character, takes the keys away that do
 /// nothing in it, and turns the view with the keys that turn a ground vehicle.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1048,18 +1105,8 @@ pub(crate) fn take_keys(
     let ejected_s = std::mem::take(&mut used.eject_held_s);
     used.flight = Flight::default();
     used.repair = None;
-    let trips = now.filter(|now| now.commands).zip(own.as_ref());
-    let trips = trips.and_then(|(now, own)| {
-        let place = own.place?.now(snapshot.time_ms);
-        let level = &swap.level;
-        // A pilot whose ship cannot land can bring it back into space.
-        if let Some(Travel::Descent(descent)) = &now.travel
-            && descent.waits(snapshot.time_ms)
-        {
-            return Some(vec![TravelOrder::Stop]);
-        }
-        Some(space_trips::choices(level, &place, now.travel.as_ref()))
-    });
+    let trips = (now.as_ref().zip(own.as_deref()))
+        .map(|(now, own)| trips_of(now, own, &swap.level, snapshot.time_ms));
     let trips = trips.unwrap_or_else(Vec::new);
     used.trips = trips.len();
     used.trip = used.trip.filter(|trip| trips.contains(trip));
@@ -1086,7 +1133,7 @@ pub(crate) fn take_keys(
     let gear = actions.held(Key::Block) || by_script(Key::Block);
     let ejects = actions.held(EJECT_KEY) || by_script(EJECT_KEY);
     let picked = (SEATS.iter()).position(|key| actions.pressed(*key));
-    let told = (WING_KEYS.into_iter()).find(|(key, _)| now.steers && actions.pressed(*key));
+    let told = (WING_KEYS.into_iter()).find(|(key, _)| now.commands && actions.pressed(*key));
     let aims = actions.pressed(AIM_KEY);
     let ordered = (HELM_KEYS.iter())
         .position(|key| now.commands && actions.pressed(*key))
@@ -1487,21 +1534,32 @@ pub(crate) fn stopped_by_hulls(
     let still = crafts
         .values()
         .filter(|craft| craft.vel.length() < STANDS_M_S);
+    let (start, end) = (Vec3::from_array(from), Vec3::from_array(to));
+    let long = start.distance(end) + CAMERA_M;
     let first = still
         .filter_map(|craft| {
             let vehicle = catalog.vehicle(craft.class)?;
+            if vehicle.reach < SMALL_M || craft.at.distance(start) > vehicle.reach + long {
+                return None;
+            }
             let seen = |at: [f32; 3]| {
                 let way = Vec3::from_array(at) - craft.at;
                 (craft.rot.inverse() * way).to_array()
             };
             let from = seen(from);
-            if vehicle.reach < SMALL_M || vehicle.holds(from, CAMERA_M) {
+            // A camera that was stopped before starts right at the hull, and must not go in from
+            // there.
+            if vehicle.holds(from, CAMERA_M / 2.0) {
                 return None;
             }
             Some(vehicle.met(from, seen(to), CAMERA_M)?.fraction)
         })
         .fold(1.0, f32::min);
-    (Vec3::from_array(from).lerp(Vec3::from_array(to), first)).to_array()
+    if first < 1.0 {
+        start.lerp(end, first).to_array()
+    } else {
+        to
+    }
 }
 
 /// The craft `id` between two snapshots. A craft that is new in the second one

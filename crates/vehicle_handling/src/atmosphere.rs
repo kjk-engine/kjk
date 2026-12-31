@@ -368,7 +368,8 @@ impl HandlingModel for Atmosphere {
         // What the ground does. It carries the weight that neither the wings nor
         // the repulsors hold.
         let belly = fmax(-step.vehicle.bounds.0[2], 0.1);
-        let ground = under(craft, step, down, belly).filter(|ground| ground.carries(step, belly));
+        let ground = under(craft, step, down, belly)
+            .filter(|ground| ground.carries(craft, step, (down, belly)));
         let stands = ground.is_some();
         if stands && throttle <= 0.0 && rise <= 0.0 {
             scrape(craft, up, SCRAPES_M_S2 * idle * dt);
@@ -378,7 +379,7 @@ impl HandlingModel for Atmosphere {
             craft.body.rot = lean(craft.body.rot, below.normal, part);
         }
         craft.contact = ground.map_or(Contact::Free, |ground| {
-            ground.contact((craft, arrives), step, (down, belly))
+            ground.contact((craft, arrives), step, down)
         });
     }
 }

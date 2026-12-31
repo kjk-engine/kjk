@@ -49,7 +49,7 @@ gun_front = "kjk.vehicles:part/missile_launcher"
 /// The seats of the freighter, and the places of its guns in the list of its parts.
 const PILOT: u8 = 0;
 const TOP: u8 = 2;
-const TOP_GUN: u8 = 1;
+pub(crate) const TOP_GUN: u8 = 1;
 const BOTTOM_GUN: u8 = 2;
 
 /// The player in the seat `seat` of a freighter in open space. The freighter is turned
@@ -102,7 +102,7 @@ fn looking(up: f32, left: f32) -> Command {
 }
 
 /// The shots that were fired in the last tick from the player's ship.
-fn fired(fight: &mut Fight) -> Result<Vec<CraftShot>, String> {
+pub(crate) fn fired(fight: &mut Fight) -> Result<Vec<CraftShot>, String> {
     let own = fight.drive.craft;
     let now = fight.drive.snapshot()?;
     let fresh = |shot: &CraftShot| shot.shooter == own && shot.start_ms == now.time_ms;
@@ -110,7 +110,7 @@ fn fired(fight: &mut Fight) -> Result<Vec<CraftShot>, String> {
 }
 
 /// Where the turrets of the seat `nth` point, along the axes of the ship.
-fn aim(fight: &mut Fight, nth: u8) -> Result<[f32; 3], String> {
+pub(crate) fn aim(fight: &mut Fight, nth: u8) -> Result<[f32; 3], String> {
     let seats = fight.drive.state()?.seats.ok_or("no seats")?;
     Ok(aimed(seats.0[usize::from(nth)].aim))
 }

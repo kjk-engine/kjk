@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use collision::BoxWorld;
-use net::handshake::{ClientModsSummary, Credentials, PeerTarget};
+use net::handshake::{ClientModsSummary, Credentials, PeerTarget, Refusal};
 use net::io::{Clock, Udp};
 use net::session::cells_msg::CellPlace;
 use net::session::{Client, ClientConfig, ClientEvent, InstallRequest, LevelRequest};
@@ -19,6 +19,7 @@ use rules::RuleBook;
 use server_port::files::AreaFiles;
 use sim::action::{Action, Goal, TravelOrder};
 use sim::hooks::ModHooks;
+use sim::module::{Link, ModuleData, ObjectData, ObjectKind, Placement};
 use sim::motion::AnimTable;
 use sim::moves::view_angles;
 use sim::{Command, Kind, Level, SimId, Snapshot, buttons};
@@ -41,27 +42,109 @@ const FRAME_US: u64 = 8_000;
 const ASKS_EVERY_US: u64 = 500_000;
 /// The game tries so long to join again.
 const REJOIN_US: u64 = 45_000_000;
+/// A player stays away so long. The server ends an area earlier in which nobody is.
+const AWAY: Duration = Duration::from_secs(13);
 
 /// Areas of KOTOR 1 without its files. Each one is a flat field at the height of its landing
-/// places, and it has the name of the real area.
+/// places, and it has the name of the real area. The ways out of the undercity lead into the
+/// sewers, where no ship can land. In the sewers one way leads to an area that the server does not
+/// have, and the next one leads back to the ship.
 struct MadeUp;
 
+/// Two areas of Taris.
+const UNDERCITY: &str = "tar_m04aa";
+const SEWERS: &str = "tar_m05aa";
+/// No game has this area.
+const NOWHERE: &str = "tar_m99aa";
+/// The names of the places where the players arrive in the two areas.
+const TO_SHIP: &str = "to_the_ship";
+const TO_SEWERS: &str = "to_the_sewers";
+
+/// A trigger that leads to the place `tag` of the area `module`. It goes from one of the `corners`
+/// to the other one, in metres.
+fn way_out(corners: [[f32; 2]; 2], module: &str, tag: &str) -> ObjectData {
+    let [[left, near], [right, far]] = corners;
+    let (wide, deep) = (right - left, far - near);
+    ObjectData {
+        link: Some(Link {
+            module: module.to_string(),
+            tag: tag.to_string(),
+            destination: None,
+        }),
+        geometry: vec![
+            [0.0; 3],
+            [wide, 0.0, 0.0],
+            [wide, deep, 0.0],
+            [0.0, deep, 0.0],
+        ],
+        ..ObjectData::bare(ObjectKind::Trigger, module, [left, near, UNDERCITY_M])
+    }
+}
+
+/// A place where players arrive, with the name `tag`. They look along the second axis.
+fn arrival(tag: &str, [x, y]: [f32; 2]) -> ObjectData {
+    ObjectData {
+        yaw: 90.0,
+        ..ObjectData::bare(ObjectKind::Waypoint, tag, [x, y, UNDERCITY_M])
+    }
+}
+
+/// What is in the area `module`.
+fn objects(module: &str) -> Vec<ObjectData> {
+    match module {
+        // The ship lands at (284, 229) and looks along the first axis. Its ramp is on its left
+        // side. Whoever comes back is in front of the ramp, and the way out is behind them.
+        UNDERCITY => vec![
+            arrival(TO_SHIP, [284.0 + AIRLOCK_M, 236.0]),
+            way_out([[262.0, 240.0], [306.0, 250.0]], SEWERS, TO_SEWERS),
+        ],
+        SEWERS => vec![
+            arrival(TO_SEWERS, [0.0, 0.0]),
+            way_out([[-5.0, 4.0], [5.0, 6.0]], NOWHERE, ""),
+            way_out([[-5.0, 12.0], [5.0, 20.0]], UNDERCITY, TO_SHIP),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 impl AreaFiles for MadeUp {
-    fn has(&self, _: &str) -> bool {
-        true
+    fn has(&self, module: &str) -> bool {
+        module != NOWHERE
+    }
+
+    fn modules(&self) -> Vec<String> {
+        vec![UNDERCITY.to_string(), SEWERS.to_string()]
     }
 
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
+        // What reads the areas of KOTOR asks for these too. It panics when the server has not said
+        // which parts it has.
+        let _ = sim::default_stage_plugins();
         // The server goes on while an area is loaded, and this takes as long as a small one.
         std::thread::sleep(Duration::from_millis(300));
         let field = BoxWorld::floor(1_000.0, UNDERCITY_M, 1.0);
         let anims = Arc::new(AnimTable::stand_in());
-        Ok(Level::new(&request.module, Arc::new(field), anims))
+        let level = Level::new(&request.module, Arc::new(field), anims);
+        let ground = sim::determinism::proving_ground();
+        let ground = ground.module().ok_or("the ground of the probes is gone")?;
+        let objects = objects(&request.module).into_iter();
+        Ok(level.with_module(ModuleData {
+            name: request.module.clone(),
+            area: request.module.clone(),
+            placements: objects.map(Placement::Own).collect(),
+            ..ModuleData::clone(ground)
+        }))
     }
 }
 
 /// The landing places in the undercity of Taris are so high.
 const UNDERCITY_M: f32 = 3.0;
+
+/// The players look along the second axis of a cell when they have no reason to look elsewhere.
+const AHEAD_DEG: f32 = 90.0;
+/// How far the airlock of the courier is in front of the middle of the ship, in metres. The ramp
+/// begins there, on the left side.
+const AIRLOCK_M: f32 = 3.0;
 
 /// What the program `kjk` is built from (`kjk::engine`).
 fn engine() -> &'static Engine {
@@ -137,6 +220,8 @@ struct GamePlayer {
     frame_at: NetTime,
     asked_at: NetTime,
     walks: bool,
+    /// Where the player looks and walks to, in degrees from the first axis of the cell.
+    yaw_deg: f32,
     /// Whether the player presses the key that leaves a seat.
     stands_up: bool,
     /// How far the closest ship in the cells around is from the middle of the player's own
@@ -147,6 +232,8 @@ struct GamePlayer {
     ended: Option<String>,
     /// The names of the levels that it made.
     made: Vec<String>,
+    /// What the server told the player.
+    told: Vec<String>,
     /// The star systems of its records, once it has made a port.
     stars: Option<Arc<UniverseCatalog>>,
     /// Whether the next order is to land ([`Self::lands`]).
@@ -181,14 +268,29 @@ impl GamePlayer {
             frame_at: now,
             asked_at: now,
             walks: false,
+            yaw_deg: AHEAD_DEG,
             stands_up: false,
             ship_m: None,
             spot: None,
             ended: None,
             made: Vec::new(),
+            told: Vec::new(),
             stars: None,
             is_near: false,
         })
+    }
+
+    /// Leaves the server, stays away for a while and joins again with the token of the seat.
+    fn stays_away(&mut self, clock: &Clock, nonce: u64) -> Result<(), String> {
+        let token = self.client.token().ok_or("the player has no token")?;
+        self.client.leave(clock(), Refusal::Left);
+        self.turn(clock());
+        std::thread::sleep(AWAY);
+        // What came for the old connection is of no use for the new one.
+        while Transport::recv(&mut self.udp).is_some() {}
+        self.client = client(self.server, nonce, Some(token), &self.mods, clock())?;
+        self.ended = None;
+        Ok(())
     }
 
     /// Connects to the server again, which has stopped and started. The answer comes from the
@@ -216,6 +318,13 @@ impl GamePlayer {
         let level = server_port::port_of(content, name, Arc::new(AnimTable::stand_in()));
         let level = level.map_err(|why| why.to_string())?;
         self.stars = Some(Arc::clone(level.universe()));
+        // The characters of this server have the items and the classes of the game.
+        let level = match server_port::has_tables(name) {
+            true => {
+                level.with_tables_of(&MadeUp.level(&server_port::files::tables(self.mods.game))?)
+            }
+            false => level,
+        };
         Ok(level
             .with_combat_modes(combat_builtin::combat_modes())
             .with_stage_plugins(combat_builtin::stage_plugins())
@@ -261,14 +370,21 @@ impl GamePlayer {
                 }
                 ClientEvent::Place(place) => self.spot = place.spot,
                 ClientEvent::Moved { to, .. } => self.server = to,
+                ClientEvent::Notice(text) => self.told.push(text),
+                ClientEvent::Told(notice) => self.told.push(format!("{notice:?}")),
                 ClientEvent::Ended(why) => self.ended = Some(why.to_string()),
                 _ => {}
             }
         }
         if now >= self.frame_at {
             self.frame_at = now.plus(FRAME_US);
+            // What a seat or a doorway added to the view is not a part of the command.
+            let own = self.client.seat();
+            let own = own.and_then(|seat| self.client.authority()?.body(seat)?.player);
+            let mut angles = view_angles(0.0, self.yaw_deg);
+            angles[1] = angles[1].wrapping_sub(own.map_or(0, |own| own.view_offset[1]));
             let command = Command {
-                angles: view_angles(0.0, 90.0),
+                angles,
                 forward: if self.walks { 127 } else { 0 },
                 buttons: if self.stands_up { buttons::USE } else { 0 },
                 ..Command::default()
@@ -310,7 +426,7 @@ impl GamePlayer {
         self.character().is_some() && !self.client.home_cell().is_some_and(is_in_space)
     }
 
-    /// Whether the character stands in the room inside of a ship that flies.
+    /// Whether the character stands in the room inside of a ship.
     fn is_in_room(&self) -> bool {
         self.character().is_some() && self.ship().is_none() && !self.is_in_port()
     }
@@ -327,7 +443,7 @@ impl GamePlayer {
         }
     }
 
-    /// Walks to the closest ship and takes its helm.
+    /// Turns to the closest ship, walks there and takes its helm. The ship has not flown yet.
     fn boards(&mut self, now: NetTime) {
         self.walks = self.ship().is_none();
         let closest = self
@@ -338,9 +454,12 @@ impl GamePlayer {
                 let far = |at: [f32; 3]| (at[0] - own[0]).hypot(at[1] - own[1]);
                 let ships = (world.entities.iter()).filter(|one| one.kind == Kind::Craft);
                 let closest = ships.min_by(|a, b| far(a.position).total_cmp(&far(b.position)));
-                closest.map(|ship| ship.id)
+                let ship = closest?;
+                let way = [0, 1].map(|axis| ship.position[axis] - own[axis]);
+                Some((ship.id, way[1].atan2(way[0]).to_degrees()))
             });
-        if let Some(vehicle) = closest {
+        if let Some((vehicle, yaw_deg)) = closest {
+            self.yaw_deg = yaw_deg;
             self.ask(now, Action::EnterSeat { vehicle, seat: 0 });
         }
     }
@@ -375,11 +494,13 @@ impl GamePlayer {
             self.turn(now);
             if begun.elapsed() > Duration::from_secs(seconds) || self.ended.is_some() {
                 return Err(format!(
-                    "not within {seconds} s: {what}. On {}, in the cell {:?}, in the ship {:?}, made {:?}, ended {:?}",
+                    "not within {seconds} s: {what}. On {}, in the cell {:?} at {:?}, in the ship {:?}, made {:?}, told {:?}, ended {:?}",
                     self.server,
                     self.client.home_cell(),
+                    self.stands_at(),
                     self.ship(),
                     self.made,
+                    self.told,
                     self.ended
                 ));
             }
@@ -388,8 +509,93 @@ impl GamePlayer {
         Ok(begun.elapsed().as_secs_f64())
     }
 
+    /// Presses the key that leaves a seat now and then.
+    fn gets_up(&mut self, now: NetTime) {
+        if now >= self.asked_at {
+            self.asked_at = now.plus(ASKS_EVERY_US);
+            self.stands_up = true;
+        }
+    }
+
+    /// Walks from the seats of the courier to its airlock, and over the ramp to the ground.
+    fn leaves_over_ramp(&mut self) {
+        let ahead = (self.stands_at()).map_or(0.0, |at| AIRLOCK_M - at[0]);
+        self.walks = true;
+        self.yaw_deg = match ahead {
+            ..-0.3 => 180.0,
+            0.3.. => 0.0,
+            _ => AHEAD_DEG,
+        };
+    }
+
+    /// Walks from the foot of the ramp into `ship` and takes its helm. A ship that has flown has a
+    /// room inside, and nobody comes to its seats in another way.
+    fn boards_over_ramp(&mut self, now: NetTime, ship: SimId) {
+        self.walks = self.ship().is_none();
+        let is_in_room = self.is_in_room();
+        let beside = (self.stands_at()).map_or(0.0, |at| at[1]);
+        self.yaw_deg = match is_in_room && beside < 0.8 {
+            true => 0.0,
+            false => -AHEAD_DEG,
+        };
+        if is_in_room {
+            let (vehicle, seat) = (ship, 0);
+            self.ask(now, Action::EnterSeat { vehicle, seat });
+        }
+    }
+
+    /// Leaves the ship in the undercity and walks into the sewers. From there it walks on through
+    /// the way to an area that the server does not have, and then back to the ship. Before it
+    /// leaves the ship, it is away from the server for so long that an empty area ends.
+    fn goes_through_doors(&mut self, clock: &Clock) -> Result<f64, String> {
+        let begun = Instant::now();
+        let landed = self.client.home_cell();
+        let ship = self.ship().ok_or("the player is in no ship")?;
+        self.until(
+            ("on foot in the ship", 20),
+            clock,
+            Self::gets_up,
+            Self::is_in_room,
+        )?;
+        self.stays_away(clock, 3)?;
+        let waits = |own: &mut Self, _| own.walks = false;
+        self.until(("in the ship again", 30), clock, waits, Self::is_in_room)?;
+        let over_ramp = |own: &mut Self, _| own.leaves_over_ramp();
+        self.until(("beside the ship", 20), clock, over_ramp, Self::is_in_port)?;
+        if self.client.home_cell() != landed {
+            return Err("the ramp does not lead to the place where the ship is".to_string());
+        }
+        let ahead = |own: &mut Self, _| {
+            own.walks = true;
+            own.yaw_deg = AHEAD_DEG;
+        };
+        self.until(("in the sewers", 40), clock, ahead, |own| {
+            own.character().is_some() && own.client.home_cell() != landed
+        })?;
+        if !self.made.iter().any(|made| made == SEWERS) {
+            return Err(format!("the player went to {:?}", self.made));
+        }
+        self.until(("back in the undercity", 40), clock, ahead, |own| {
+            own.character().is_some() && own.client.home_cell() == landed
+        })?;
+        if !self.told.iter().any(|text| text.contains(NOWHERE)) {
+            return Err(format!(
+                "the player heard nothing of the missing area, only {:?}",
+                self.told
+            ));
+        }
+        let boards = |own: &mut Self, now| own.boards_over_ramp(now, ship);
+        // The helm is in the area, and the player was in the room of the ship before.
+        self.until(("at the helm again", 30), clock, boards, |own| {
+            own.ship() == Some(ship) && own.is_in_port()
+        })?;
+        self.walks = false;
+        Ok(begun.elapsed().as_secs_f64())
+    }
+
     /// Flies to a planet that no universe names. It lands in its port and takes off again, and
-    /// then it does the same with the area `area` of the game.
+    /// then it does the same with the area `area` of the game. In the area it also goes through
+    /// the doors.
     fn visits(
         &mut self,
         clock: &Clock,
@@ -417,6 +623,10 @@ impl GamePlayer {
                 .is_some_and(|cell| cell.0 >= server_port::cells::FIRST_AREA);
             if is_area != (site == InternId::of(area)) {
                 return Err(format!("the ship is not {what}"));
+            }
+            if is_area {
+                let seconds = self.goes_through_doors(clock)?;
+                eprintln!("through the doors and back in {seconds:.1} s");
             }
             self.until(("in space again", 40), clock, flies(Goal::Launch), |own| {
                 own.character().is_some() && !own.is_in_port()
@@ -516,16 +726,10 @@ impl GamePlayer {
     /// and sits down again.
     fn walks_in_flight(&mut self, clock: &Clock) -> Result<String, String> {
         let ship = self.ship().ok_or("the player is in no ship")?;
-        let gets_up = |own: &mut Self, now: NetTime| {
-            if now >= own.asked_at {
-                own.asked_at = now.plus(ASKS_EVERY_US);
-                own.stands_up = true;
-            }
-        };
         let stood = self.until(
             ("on foot in the ship", 20),
             clock,
-            gets_up,
+            Self::gets_up,
             Self::is_in_room,
         )?;
         let from = self.stands_at().ok_or("the player has no character")?;
@@ -570,7 +774,7 @@ impl GamePlayer {
         })?;
         let walked = self.walks_in_flight(clock)?;
         let taris = ("kjk.space:body/taris", "kjk.space:system/taris");
-        let undercity = ("kjk.space:site/taris_undercity", "tar_m04aa");
+        let undercity = ("kjk.space:site/taris_undercity", UNDERCITY);
         let visited = self.visits(clock, taris, undercity)?;
         let jump = Goal::Jump(InternId::of(system));
         let crossed = self.until(("on the other server", 60), clock, flies(jump), |own| {

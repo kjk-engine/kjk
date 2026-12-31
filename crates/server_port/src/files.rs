@@ -11,6 +11,7 @@ use fmt_odyssey::tlk::Tlk;
 use level_data::AreaFile;
 use net::session::InstallRequest;
 use record::{ModSources, RecordDB, SaberStyle, SolvedMod, SpaceAreas, TalkLine};
+use session::portraits::Portraits;
 use session::{AreaAdditions, AreaCache, Overrides, Request};
 use sim::Level;
 use sim::motion::AnimTable;
@@ -20,6 +21,9 @@ use vfs::resolver::{ModNames, Resolver, StockTxiLookup, TextureQuality};
 use vfs::{DirIndex, Game, Install};
 
 use crate::Ports;
+
+/// The areas of KOTOR 1 and of KOTOR 2 whose levels have the tables for the ports.
+const TABLES: [&str; 2] = ["end_m01aa", "001ebo"];
 
 /// What a resolver has for the plan of a module.
 pub struct ResolverSource<'a>(pub &'a Resolver);
@@ -125,13 +129,41 @@ pub fn digest(level: &Level) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+/// What a server with the files of KOTOR and the games of its players load for the tables of the
+/// ports ([`Level::with_tables_of`]). `game` is the one whose characters are there.
+pub fn tables(game: Game) -> InstallRequest {
+    let [one, two] = TABLES;
+    let module = match game {
+        Game::Kotor2 => two,
+        _ => one,
+    };
+    InstallRequest {
+        game: game.key().to_string(),
+        module: module.to_string(),
+        arrival: String::new(),
+        seats: 1,
+        players: 1,
+    }
+}
+
 /// The areas of a game.
 pub trait AreaFiles: Send + Sync {
     /// Whether the game has the area `module`.
     fn has(&self, module: &str) -> bool;
 
+    /// The names of all its areas. The players go into those without landing places through a door
+    /// or a script.
+    fn modules(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The level that `request` names. This can take some seconds.
     fn level(&self, request: &InstallRequest) -> Result<Level, String>;
+
+    /// The faces of the players. The answer is none when the game has no table of them.
+    fn faces(&self) -> Option<Portraits> {
+        None
+    }
 }
 
 /// The mods of a profile, for a program that reads the files of the game with them.
@@ -351,6 +383,10 @@ impl AreaFiles for Kotor {
             .contains(&files_of_area(module).to_ascii_lowercase())
     }
 
+    fn modules(&self) -> Vec<String> {
+        self.modules.iter().cloned().collect()
+    }
+
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
         let named = |why: String| format!("the area {}: {why}", request.module);
         // A copy of an area is the same area under another name.
@@ -379,5 +415,9 @@ impl AreaFiles for Kotor {
             true => level,
             false => level.renamed(&request.module),
         })
+    }
+
+    fn faces(&self) -> Option<Portraits> {
+        Portraits::read(&ResolverSource(&self.base))
     }
 }

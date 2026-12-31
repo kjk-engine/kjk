@@ -60,9 +60,21 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   still be stepping this tick on a thread beside the network. What the player
   pressed in a late command is pressed in the next command of the seat, and the
   late command is repeated until one comes in time. So a press counts once, also
-  when the key stays down over several late commands. A press does not count when
-  its command comes more than 250 ms late (`PRESS_US`). Two presses of the same
-  key in one late packet count as one.
+  when the key stays down over several late commands. Packets can change their
+  order, so the host compares a late command with the commands before and after
+  its tick, and not with the newest one. Two presses of the same key in one
+  late packet count as one.
+- A press does not count when the player made it more than 250 ms ago (`PRESS_US`)
+  and its command comes that late too. So a connection that was held up does not
+  carry out old presses. The host finds the age of a packet from the newest packet
+  of its own that the player had then (`Link::age_us`). The clock of the player's
+  game does not matter for this. On a slow PC it can be seconds behind the host, and
+  what the player presses there still counts. While commands come late, the last one
+  is repeated for up to 32 ticks and not 16, because a slow PC sends them only once
+  in a long frame.
+- When the clock of the player's game stands still, a frame makes no command. A key
+  that was down only in such frames is pressed in the next command. It is forgotten
+  after 250 ms when the host says nothing meanwhile.
 - Client lead: slack + loss margin; remote view D = interval + p95 jitter
   + 4 ms behind arriving snapshots. The host measures each command's slack
   when its tick is stepped (a late one's too, negative); the loss margin
@@ -228,8 +240,11 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   other server. The client joins that one with the token of its seat and tells
   the game with `ClientEvent::Moved`. A player who did not hear the answer
   gets it again after joining the old server once more. The old server
-  remembers this for 60 seconds. A client that is sent on more than 4 times
-  in a row gives up.
+  remembers this for 60 seconds. When the player left with a ship, it
+  remembers it for as long as it runs, for the last 1,024 of these players.
+  A client that is sent on more than 4 times in a row gives up. The game
+  keeps the token for the new server too, so a game that was started again
+  joins either of the two servers and gets its character back.
 - Actions name objects by their index in the module: those waiting are
   dropped when an install starts and when it commits, and none is taken
   while it loads or from a player not loaded in the current epoch.
@@ -327,9 +342,10 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   and then plays its next tick. After `io::MAX_READS_IN_A_ROW` datagrams
   `recv` answers once that nothing is there, also when more are waiting. So a
   sender who never stops cannot keep the host from its tick. The datagrams
-  that are too long count too. What does not fit into the buffer of the
-  socket is lost, as on a bad line. This is the group "flood" of
-  `kjk net probes`.
+  that are too long count too, also while the host reads Steam or the relay
+  beside the socket. What does not fit into the buffer of the socket is
+  lost, as on a bad line. This is the group "flood" of `kjk net probes`,
+  and the part with the relay is in the group "relay".
 - **Through Steam** (`io::steam`, the `steam` feature, on by default):
   beside UDP, a host takes players through Steam's relayed messages
   (`ISteamNetworkingMessages`), so nobody forwards a port. The session's
@@ -732,7 +748,8 @@ needs (`Server::set_interest`).
   `space.cells.area_wait_ms` has passed. Then they change into it. The session rule `new_module` says who goes.
   When the game cannot load the module, the host drops the request and tells the
   players (`HostEvent::NoModule`). A campaign with several areas does this
-  (`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+  (`docs/STAR-SYSTEMS.md`, "Flights in a campaign"), and so does `kjk-server`
+  (`docs/SERVER.md`, "The areas of KOTOR").
 - New modules in any other universe: a script that starts a new module moves
   everybody. A universe whose rule moves only some players is told that this is not
   possible while another player is elsewhere (`HostEvent::Refused`), and everybody
@@ -754,6 +771,15 @@ needs (`Server::set_interest`).
   leaves, only the same token gets the seat back, however long it takes. The server never
   stores a token. It has a hash of it (`SeatKey`), and the save has the same hashes
   (`Server::keys_for_good`). A player whom the server moved to another server gives up the seat.
+  A server without a host does this for every seat with a character. When all of its seats are
+  taken or kept, `Server::open_longest_kept` opens the seat of the player who has been away the
+  longest, but only after more than 60 seconds. The next new player gets the seat with its character
+  (`HostEvent::SeatOpened`). When a ship with players arrives from another server and too few seats
+  are open, the host opens as many as these players need in the same way.
+- Words for a player: what became of an action is a `Notice`. A host that runs inside of the game
+  puts it into words and sends the text (`Message::Notice`). `kjk-server` has no texts of the games,
+  so it sends the notice itself (`Server::tell_notice`, message 36), and the player's game finds the
+  words.
 
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
 and reorder packets (`universe_host::probes`). `--only TEXT` plays only those with
@@ -881,10 +907,11 @@ session in the classic form does not run this code.
 - The sky behind a doorway (`game::space_view`, `SpaceSky::behind`): two docked ships are at the
   same place in space, so both have the sky of the shown cell. The area at the port of a station
   has a sky of its own or none. A docked ship that is seen from there has another sky around it,
-  and each of the two skies ends at the opening. The host tells the place in the galaxy only of
-  the cell with the player's character. The game therefore keeps the last place that it heard of
-  each cell. For a ship in which the character has not been yet, it takes the place for which the
-  scene of the ship was made.
+  and each of the two skies ends at the opening. When a ship is docked at a station and at
+  another ship, its sky ends only at the opening into the station. The host tells the place in
+  the galaxy only of the cell with the player's character. The game therefore keeps the last
+  place that it heard of each cell. For a ship in which the character has not been yet, it takes
+  the place for which the scene of the ship was made.
 - The scene of a cell behind a doorway that is at most 30 m away from the character is
   spawned before the scenes of other cells for which nobody waits. It also takes the place
   of such a scene (`NetCells::look_into`).
@@ -1018,6 +1045,9 @@ the new one.
   clothes and weapons in the hidden scene in advance (`Expected`). At the step the body in the
   new scene takes over the pose of the one in the old scene, and `Twins` says which entity takes
   the place of which.
+- The bodies in a hidden scene are hidden, and the step shows them again (`InScene::reveal`). Somebody
+  in a disguise has two bodies in a scene, their own and that of the disguise. The same frame hides
+  their own body again, so the bodies are shown at once and not with a command, which would run later.
 - The camera can still be in the cell that the character has left. The doorway is then seen
   from its other side.
 - With the Classic controls, the body turns separately from the heading of the player's keys. The
@@ -1065,10 +1095,14 @@ server of the other universe. The program `kjk-server` starts such servers
 - **Leaving.** `Universe::hand_off` takes the ship, its inside, its crew and its shots out
   of the old universe. The things, the experience and the looks of the crew go along. When
   each player has credits of their own, those go along too, and so does money of mods that
-  belongs to somebody aboard. What belongs to the whole party stays, such as its credits and
-  its journal. A ship cannot go while it is docked, while it prepares a journey or flies
-  within a star system. It cannot go either while somebody aboard talks, trades, wrestles or
-  plays a companion, or while a trade of a mod with somebody aboard waits for an answer.
+  belongs to somebody aboard. What belongs to a group of players goes along with the last
+  player of the group who leaves the universe (`docs/modding-sdk/campaign.md`, "Things of a
+  group"). The party is a group too. A player who is away counts as one who is still there. A
+  character that was stored because its seat was needed does not count. What belongs to the
+  world stays, and so does the journal. A ship cannot go while it is docked, while it
+  prepares a journey or flies within a star system. It cannot go either while somebody aboard
+  talks, trades, wrestles or plays a companion, or while a trade of a mod with somebody aboard
+  waits for an answer.
 - **Arriving.** `Universe::take_in` brings the ship into a cell of the new universe. The
   host chooses the place, the seats of the players and the number of the ship's inside. The
   ship keeps its speed. When something is wrong, the universe says why and does not change.
@@ -1135,14 +1169,21 @@ not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and
 ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
 
+Nobody else gets the seat of somebody aboard while the ship can still come back. This is also so
+for a passenger whose player left the game before the ship left, and for a player who leaves on
+purpose in the meantime. The host makes up a key for the seat of such a passenger, so the other
+server keeps a seat for the character too. A seat is free again 60 seconds after the ship arrived
+or came back, unless its player is there. On `kjk-server` the seats of a ship that arrived are kept
+for good.
+
 A seat whose player is gone still has the character of this player. The crew of a ship gets the
 seats without a character first. When these are not enough, a player of the crew gets a seat with
 such a character. `Universe::take_in` then stores this character in a cell of its own, with
 everything that it has. Nobody can play it again. A universe keeps as many of these characters as
 it has seats. When there is one more, the one that was stored first is removed for good.
 
-A ship cannot leave while somebody aboard fights, trades or talks, and it can be turned down again
-and again. The host counts from the first try. After `cells.leave_wait_ms` in
+A ship cannot leave while somebody aboard fights, trades or talks, or while the other server does not
+run, and it can be turned down again and again. The host counts from the first try. After `cells.leave_wait_ms` in
 `data/rules/space.toml` it ends the journey (`Universe::gives_up`). A ship in a jump comes out between
 the stars. A ship on its way down to an area flies up again, and one on its way up flies down again.
 The host reports this as `Passage::GaveUp`.
@@ -1152,10 +1193,12 @@ the host does not copy the universe for the database, and no other ship leaves o
 server that stops in this moment starts again as if the change had not happened. A ship that
 cannot be written comes back at once. The recording has every handoff.
 
-A server that starts again calls `Handoffs::recover` first. Then it keeps the seats of the
-players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
-the players whose ship came after the save. Players whose ship was turned down and came back
-after the save are among them.
+A server that starts again calls `Handoffs::recover` first. Then `Handoffs::kept_seats` says for
+whom it keeps its seats. A player of the last save keeps the seat when it still has the same
+character as in the save. A ship that came after the save can have brought another character into
+the seat. Such a seat is kept for the player of that ship. When several ships came with the same
+player, the last one counts. Players whose ship was turned down and came back after the save are
+treated in the same way.
 
 The last save can have less room than the universe had when a ship came. For example, a port
 closed after the save, or another ship left. The ship is then on its way again, and its players

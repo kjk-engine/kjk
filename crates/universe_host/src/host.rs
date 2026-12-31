@@ -213,9 +213,10 @@ pub enum HostEvent {
     /// where they are, and everybody plays on. The request is gone, so the
     /// script has to ask again.
     Refused { module: String, why: GroupMove },
-    /// Players wanted to go to `module`, and the game cannot load it. They stay where they
-    /// are, and everybody plays on.
-    NoModule { module: String },
+    /// The players in `seats` wanted to go to `module`, and the game cannot load it. They stay
+    /// where they are, and everybody plays on. There are no such players when only a ship needs
+    /// the module for its inside.
+    NoModule { module: String, seats: Vec<Seat> },
     /// The character of `seat` waits for `cell`, which cannot run.
     /// Every cell that runs has a character in it, or a player sees it, or a
     /// character waits for it too. The character goes on when one of them is
@@ -238,6 +239,10 @@ pub enum HostEvent {
     Handed { to: u16, players: Vec<Seat> },
     /// The disk with the ships on their way does not work. The host tries again.
     NoStore { error: String },
+    /// Every seat had a player or was kept for one. The seat of the player who has been away the
+    /// longest is open now. The next new player gets it with the character in it. A player who
+    /// arrives with a ship gets it without this character.
+    SeatOpened { seat: Seat },
 }
 
 /// A finished tick, for a recording, for measurements and for the program of a project.
@@ -417,6 +422,14 @@ impl UniverseHost {
         host.stepper.check_in(&mut host.slot);
         if server.newest_tick() < Some(moment.tick) {
             host.tell(now, server, &TickInput::default(), &moment, view);
+        } else {
+            // The players begin in their cells with the next tick, and the server has to know by
+            // then what these cells are.
+            let interest = view.interest.as_deref().unwrap_or(&[]);
+            host.active = ids.into_iter().collect();
+            (host.living, host.over_areas) = (view.living, view.over_areas);
+            host.rooms = view.rooms;
+            host.need(server, interest, &view.inhabited);
         }
         host
     }
@@ -431,7 +444,10 @@ impl UniverseHost {
 
     /// With `keeps` the seat of a guest who has a character is kept for good
     /// (`Server::keep_for_good`), because the character belongs to that player. The first seat
-    /// belongs to the player who hosts and is not kept.
+    /// belongs to the player who hosts and is not kept. On a server without a host
+    /// (`Server::without_host`) all seats are kept. When none is open there any more, the seat of
+    /// the player who has been away the longest opens, so new players can still join
+    /// ([`HostEvent::SeatOpened`]).
     #[must_use]
     pub fn keeping_seats(mut self, keeps: bool) -> Self {
         self.keeps_seats = keeps;
@@ -907,13 +923,28 @@ impl UniverseHost {
         }
         for module in missing {
             (self.stepper).queue_refuse_named_module(module.clone());
-            self.events.push_back(HostEvent::NoModule { module });
+            let waited = (view.waiting.iter())
+                .filter(|(name, _)| name.eq_ignore_ascii_case(&module))
+                .flat_map(|(_, seats)| seats.iter().copied());
+            let seats = waited.collect();
+            self.events.push_back(HostEvent::NoModule { module, seats });
         }
         self.change_cells(server, moment.tick);
         self.welcome(server, &view.without);
         if self.keeps_seats {
-            let guests = view.seated.into_iter().filter(|seat| *seat != Seat(0));
-            server.keep_for_good(guests.collect());
+            let has_host = !server.has_no_host();
+            let is_of_host = |seat: &Seat| has_host && *seat == Seat(0);
+            let guests = view.seated.into_iter().filter(|seat| !is_of_host(seat));
+            let guests = guests.collect();
+            match &mut self.harbour {
+                Some(harbour) => harbour.keep_guests(guests, server),
+                None => server.keep_for_good(guests),
+            }
+            if !has_host {
+                let opened = server.open_longest_kept(now, 1).into_iter();
+                self.events
+                    .extend(opened.map(|seat| HostEvent::SeatOpened { seat }));
+            }
         }
         self.let_leave(now, &view.departing);
         view.frames
@@ -936,9 +967,12 @@ impl UniverseHost {
                 continue;
             }
             if without.contains(&seat) {
-                let Some(new) = self.cells.new_character(seat, &self.active) else {
+                let Some(mut new) = self.cells.new_character(seat, &self.active) else {
                     continue;
                 };
+                if let Some((persona, name)) = new.persona.as_mut().zip(server.name_in(seat)) {
+                    persona.name = name.to_string();
+                }
                 self.stepper.queue_add_character(seat, new);
                 self.asks_now = true;
             }

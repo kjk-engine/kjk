@@ -4,14 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use net::handshake::Refusal;
 use net::session::cells_msg::CellPlace;
-use net::session::server::CellAbout;
+use net::session::server::{CellAbout, RECONNECT_US};
 use sim::interest::AddedInterest;
+use sim::persona::Persona;
 use sim::probe::{Checks, check};
-use sim::{Beginning, Kind, Level, NewCharacter, RuleBook, Seat, Universe, WorldConfig};
+use sim::{Beginning, Kind, Level, NewCharacter, RuleBook, Seat, SimId, Universe, WorldConfig};
 use sim_core::universe::CellFrame;
 use sim_core::{CellId, IdShare};
-use universe_host::host::{CellChange, Cells, Used};
+use universe_host::host::{CellChange, Cells, HostEvent, Used};
 use universe_host::probes::rig::{Begun, Rig};
 
 use crate::crew;
@@ -20,6 +22,19 @@ use crate::travel::Trip;
 const AREA: CellId = CellId(0);
 /// The players begin side by side, so many metres apart.
 const APART_M: f32 = 2.0;
+/// The name that every player of these sessions has.
+const NAME: &str = "cells";
+
+/// What the character of a new player looks like. The host adds the name.
+fn face(seat: Seat) -> Persona {
+    Persona {
+        seat,
+        appearance: 100 + u16::from(seat.0),
+        gender: 0,
+        portrait: 20 + u16::from(seat.0),
+        name: String::new(),
+    }
+}
 
 /// A game with one area.
 struct OneArea {
@@ -58,6 +73,7 @@ impl Cells for OneArea {
             at: [f32::from(seat.0) * APART_M, 0.0, 0.0],
             yaw: 90.0,
             sheet: WorldConfig::one_seat().sheet,
+            persona: Some(face(seat)),
         })
     }
 
@@ -128,6 +144,12 @@ fn new_players() -> Result<String, String> {
     rig.run(1.0);
     let is_same = before.is_some() && before == id(&rig);
     let after = characters(&rig);
+    let named = |seat: Seat| Persona {
+        name: NAME.to_string(),
+        ..face(seat)
+    };
+    let faces: Vec<Persona> = (0..3).map(Seat).map(named).collect();
+    let have_faces = (rig.world(AREA)).is_some_and(|world| *world.personas == faces);
     let mut judged = rig.judge();
     // The host said once that a character could not come, and tried again.
     let faults = judged.faults.len();
@@ -137,16 +159,84 @@ fn new_players() -> Result<String, String> {
         nobody == 0
             && is_same
             && was_told
+            && have_faces
             && after == 3
             && judged.faults.is_empty()
             && judged.differ.is_empty()
             && judged.compared > 0,
         format!(
-            "the first two players had their characters {two_s:.2} s after they played. A third one came later. The player who came back has the same character: {is_same}. There are {after} characters. {judged}"
+            "the first two players had their characters {two_s:.2} s after they played. A third one came later. The player who came back has the same character: {is_same}. The world has their faces and names: {have_faces}. There are {after} characters. {judged}"
+        ),
+    )
+}
+
+/// The number of the character of the player in `seat`.
+fn character(rig: &Rig, seat: Seat) -> Option<SimId> {
+    Some(rig.world(AREA)?.body(seat)?.id)
+}
+
+/// A server without a host with three seats. A player who leaves on purpose keeps the seat and the
+/// character, so a new player gets others. When no seat is left, new players are refused for a
+/// minute. After that, the next one gets the seat of the player who left.
+fn players_who_left() -> Result<String, String> {
+    let level = Trip::area("field", crate::ground())?;
+    let mut rig = begin(&level)?;
+    rig.server.without_host();
+    rig.host = rig.host.keeping_seats(true);
+    rig.gather(2);
+    rig.wait_for("two characters", |rig| {
+        everybody_is_there(rig) && characters(rig) == 2
+    });
+    let own = character(&rig, Seat(0));
+    rig.leave(0);
+    let token = rig.let_go(0).client.token;
+    rig.run(2.0);
+
+    let new = rig.join();
+    rig.wait_for("a character for the new player", |rig| {
+        everybody_is_there(rig) && characters(rig) == 3
+    });
+    let of_new = rig.guests[new].client.seat;
+    let late = rig.join();
+    rig.run(5.0);
+    let refused = rig.let_go(late).client.ended;
+
+    rig.join_with(token);
+    rig.wait_for("the player is back", everybody_is_there);
+    let back = rig.guests.len() - 1;
+    let of_back = rig.guests[back].client.seat;
+    let is_same = own.is_some() && own == character(&rig, Seat(0));
+
+    rig.leave(back);
+    rig.let_go(back);
+    rig.run(RECONNECT_US as f64 / 1e6 + 1.0);
+    let next = rig.join();
+    rig.wait_for("a new player in the kept seat", everybody_is_there);
+    let of_next = rig.guests[next].client.seat;
+    let is_opened = |event: &&HostEvent| matches!(event, HostEvent::SeatOpened { seat: Seat(0) });
+    let opened = rig.host_events.iter().filter(is_opened).count();
+    let after = characters(&rig);
+    let mut judged = rig.judge();
+    (judged.faults).retain(|fault| !fault.contains("the cell 77 does not run"));
+    check(
+        of_new == Some(Seat(2))
+            && matches!(refused, Some(Refusal::Full { .. }))
+            && of_back == Some(Seat(0))
+            && is_same
+            && of_next == Some(Seat(0))
+            && opened == 1
+            && after == 3
+            && judged.faults.is_empty()
+            && judged.differ.is_empty(),
+        format!(
+            "a new player got {of_new:?}, and the next one was told {refused:?}. The player who had left came back into {of_back:?} with the same character: {is_same}. A minute after this player left again, a new one got {of_next:?}, and the host said {opened} times that the seat is open. There are {after} characters. {judged}"
         ),
     )
 }
 
 pub fn probes() -> Checks {
-    vec![("new players of a server", new_players())]
+    vec![
+        ("new players of a server", new_players()),
+        ("players who left a server", players_who_left()),
+    ]
 }

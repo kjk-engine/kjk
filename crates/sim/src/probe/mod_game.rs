@@ -16,7 +16,7 @@ use crate::combat::Relation;
 use crate::combat::sheet::factions;
 use crate::hooks::{Hooks, ModHooks};
 use crate::input::{Command, Seat};
-use crate::inventory::{Catalog, ItemFacts, PARTY, Terms};
+use crate::inventory::{Catalog, ItemFacts, Terms};
 use crate::module::{ObjectData, ObjectKind, Placement, Side, relation};
 use crate::notice::Notice;
 use crate::world::SimWorld;
@@ -482,10 +482,7 @@ impl Game {
     /// Gives a character credits of its own, or the party when it has none of its own.
     pub fn fund(&mut self, player: SimId, amount: i64) {
         let mut state = self.world.script_state().clone();
-        let owner = match state.payer(player.0) {
-            PARTY => Owner::Group(0),
-            own => Owner::Holder(SimId(own)),
-        };
+        let owner = state.purse_owner(state.payer(player.0));
         state.add_money(PurseId::credits_of(owner), amount);
         self.world.set_script_state(state);
     }

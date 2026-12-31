@@ -24,6 +24,7 @@ fn view_of(pod: &InPod) -> (OwnView, PresentedSnapshot) {
         followed: None,
         contacts: None,
         place: None,
+        has_flights: false,
         ports: Arc::clone(&pod.told),
         others: Vec::new(),
         moved: None,

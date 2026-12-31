@@ -5,6 +5,7 @@ use sim_core::{DetQuat, Medium, SimId};
 use sim_world::craft::{Contact, CraftBody};
 use vehicle_api::{HandlingStep, turned};
 
+use crate::slide::first_touch;
 use crate::unit;
 
 /// How far down the rays look, as a multiple of the height.
@@ -17,6 +18,9 @@ const HEADROOM: f32 = 1.0;
 /// How far out the four rays are, as a share of the hull's half length and half
 /// width.
 const CORNER: f32 = 0.8;
+
+/// The cosine of the steepest slope that counts as ground. What is steeper is a wall.
+const LEVEL: f32 = 0.3;
 
 /// The ground under a vehicle.
 pub(crate) struct Under {
@@ -37,19 +41,29 @@ impl Under {
         })
     }
 
-    /// Whether a ship whose belly is `belly` metres below its middle stands on it.
-    pub fn carries(&self, step: &HandlingStep<'_>, belly: f32) -> bool {
-        self.height < belly + step.book.vehicles.landing.stands_m
+    /// Whether a ship whose belly is `belly` metres below its middle stands on it. The ground can
+    /// be uneven. A ship also stands when only a part of its hull is on the ground, because it can
+    /// sink no further.
+    pub fn carries(
+        &self,
+        craft: &CraftBody,
+        step: &HandlingStep<'_>,
+        (down, belly): (Vec3, f32),
+    ) -> bool {
+        let stands_m = step.book.vehicles.landing.stands_m;
+        self.height < belly + stands_m
+            || first_touch(&craft.body, step.vehicle, step, scale(down, stands_m))
+                .is_some_and(|touch| dot(touch.normal, down) < -LEVEL)
     }
 
-    /// The state of a ship that comes down to this ground with the velocity `vel`. It has
-    /// touched down when its belly is on the ground, the ground is level enough, and the
-    /// ship does not sink too fast.
+    /// The state of a ship that this ground carries ([`Under::carries`]) and that came down to it
+    /// with the velocity `vel`. It has touched down when the ground is level enough and the ship
+    /// does not sink too fast.
     pub fn contact(
         &self,
         (craft, vel): (&CraftBody, Vec3),
         step: &HandlingStep<'_>,
-        (down, belly): (Vec3, f32),
+        down: Vec3,
     ) -> Contact {
         let landing = &step.book.vehicles.landing;
         let up = scale(down, -1.0);
@@ -57,8 +71,7 @@ impl Under {
         let steepest = turned([0.0, landing.slope_deg, 0.0]).turn_f32([0.0, 0.0, 1.0])[2];
         let deck = self.moves(step, craft.body.pos.metres_f32(), down);
         let sinks = dot(sub(vel, deck), down);
-        if !self.carries(step, belly) || dot(self.normal, up) < steepest || sinks > landing.sink_m_s
-        {
+        if dot(self.normal, up) < steepest || sinks > landing.sink_m_s {
             return Contact::Free;
         }
         match self.craft {
@@ -132,7 +145,9 @@ pub(crate) fn under(
         }
         _ => unit(normals),
     };
-    let normal = slope.filter(|normal| dot(*normal, up) > 0.3).unwrap_or(up);
+    let normal = slope
+        .filter(|normal| dot(*normal, up) > LEVEL)
+        .unwrap_or(up);
     Some(Under {
         height: dot(sub(middle, place), up),
         normal,
