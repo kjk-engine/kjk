@@ -1,7 +1,7 @@
 schema = 1
 record = "kjk.vehicles:gunner/veteran"
 
-# No ship of kjk has this gunner. A mod or a script can give it to one.
+# Citadel Station has this gunner. No ship of kjk has it, but a mod or a script can give it to one.
 [fields]
 policy = "threat"
 reaction_ms = 350

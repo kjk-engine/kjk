@@ -128,7 +128,8 @@ size = 5
 at = [0.0, 0.0, -356.0]
 half = [20.0, 20.0, 8.0]
 
-# The security force of Telos guards the station with two turrets above and two below.
+# The security force of Telos guards the station with two turrets above and two below. Their
+# shots are fast, because raiders fly out of the way of a heavy laser.
 [records.fields.hardpoints.turret_top_left]
 name = "Top left turret"
 order = 4
@@ -173,10 +174,10 @@ group = 2
 shield_left = "kjk.vehicles:part/heavy_shield"
 shield_right = "kjk.vehicles:part/heavy_shield"
 reactor = "kjk.vehicles:part/large_reactor"
-turret_top_left = "kjk.vehicles:part/heavy_laser_turret"
-turret_top_right = "kjk.vehicles:part/heavy_laser_turret"
-turret_bottom_left = "kjk.vehicles:part/heavy_laser_turret"
-turret_bottom_right = "kjk.vehicles:part/heavy_laser_turret"
+turret_top_left = "kjk.space:part/defence_laser_turret"
+turret_top_right = "kjk.space:part/defence_laser_turret"
+turret_bottom_left = "kjk.space:part/defence_laser_turret"
+turret_bottom_right = "kjk.space:part/defence_laser_turret"
 
 # A crew member without a body repairs the parts.
 [records.fields.seats.engineer]
@@ -194,7 +195,7 @@ order = 1
 kind = "gunner"
 at = [0.0, 0.0, 0.0]
 channels = ["turret", "weapon.1"]
-crew = "kjk.vehicles:gunner/regular"
+crew = "kjk.vehicles:gunner/veteran"
 crew_skill = 8
 locked = true
 camera = "turret"
@@ -206,11 +207,42 @@ order = 2
 kind = "gunner"
 at = [0.0, 0.0, 0.0]
 channels = ["turret", "weapon.2"]
-crew = "kjk.vehicles:gunner/regular"
+crew = "kjk.vehicles:gunner/veteran"
 crew_skill = 8
 locked = true
 camera = "turret"
 exits = [[0.0, 0.0, 0.0]]
+
+# It reaches 3,000 m. The shot is fast and wide, so that it meets a small ship that turns away.
+[[records]]
+record = "kjk.space:shot/defence_laser"
+[records.fields]
+speed_m_s = 2500.0
+life_ms = 1200
+radius_m = 1.5
+damage = 80
+damage_type = "kjk.vehicles:damage_type/energy"
+color = [0.15, 1.0, 0.25]
+length_m = 30.0
+width_m = 0.6
+sound = "mgs_sith_fire"
+hit_sound = "mgs_sith_hit"
+
+[[records]]
+record = "kjk.space:part/defence_laser_turret"
+[records.fields]
+name = "Defence laser turret"
+kind = "weapon"
+model = "mgg_turret"
+model_scale = 5.0
+size = 4
+mass_kg = 9000
+price = 15000
+points = 900
+power_draw = 8
+[records.fields.gun]
+shot = "kjk.space:shot/defence_laser"
+interval_ms = 500
 
 [[records]]
 record = "kjk.space:port/citadel_station_dock"

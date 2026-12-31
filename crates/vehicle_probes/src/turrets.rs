@@ -795,8 +795,67 @@ fn keeps_directions() -> Result<String, String> {
     )
 }
 
+const CITADEL: &str = "kjk.space:vehicle/citadel_station";
+
+/// Three raiders attack a ship of the player, which stands still 1.6 km from the middle of Citadel
+/// Station. The turrets of the station above and below it fire at them, and after half a minute the
+/// raiders have lost much of their hulls and not only their shields.
+fn station_hits_raiders() -> Result<String, String> {
+    let mut records = vehicle_builtin::records()?;
+    records.add(space_kotor::records(vfs::Game::Kotor2)?)?;
+    let mut drive = Drive::on_foot(BoxWorld::new(), checked(&records)?, true)?;
+    let still = (0.0, [0.0; 3]);
+    let of_party = |craft: &mut sim_world::craft::CraftState| {
+        craft.pilot = Some(CraftPilot {
+            party: true,
+            ..CraftPilot::new(InternId::of(REGULAR), factions::FRIENDLY_1)
+        });
+    };
+    let station = put_as(&mut drive, CITADEL, [-1_600.0, 0.0, 0.0], still, of_party)?;
+    put_as(&mut drive, COURIER, [0.0; 3], still, |craft| {
+        of_party(craft);
+        // It is there as long as the check goes on.
+        let systems = craft.systems.iter_mut();
+        systems.for_each(|own| own.hull = 1_000_000);
+    })?;
+    let mut raiders = Vec::new();
+    for side in [-80.0, 0.0, 80.0] {
+        let at = [-400.0, side, 60.0];
+        raiders.push(put_as(&mut drive, COURIER, at, still, |craft| {
+            craft.pilot = Some(CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1));
+        })?);
+    }
+    let hulls = |drive: &mut Drive| -> Vec<i32> {
+        let mut hull = |id: &SimId| Some(drive.universe.craft(*id)?.systems?.hull);
+        raiders.iter().map(|id| hull(id).unwrap_or(0)).collect()
+    };
+    let whole: i32 = hulls(&mut drive).iter().sum();
+    let mut fired: BTreeMap<u8, usize> = BTreeMap::new();
+    for _ in 0..30 * TICKS_A_SECOND {
+        drive.step(Command::default(), None);
+        let now = drive.snapshot()?;
+        let fresh = |shot: &&CraftShot| shot.shooter == station && shot.start_ms == now.time_ms;
+        for shot in now.shots.iter().filter(fresh) {
+            *fired.entry(shot.gun).or_default() += 1;
+        }
+    }
+    let left = hulls(&mut drive);
+    let lost = whole - left.iter().sum::<i32>();
+    check(
+        lost * 6 > whole && fired.len() == 4,
+        format!(
+            "the turrets fired {:?} shots in 30 s. The hulls of the raiders lost {lost} of {whole} points and have {left:?} left",
+            fired.values().collect::<Vec<_>>()
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "the turrets of Citadel Station hit raiders",
+            station_hits_raiders(),
+        ),
         ("the steps of a turret's direction", keeps_directions()),
         ("a turret follows the player's view", follows_view()),
         ("a turret stays in its arc", stays_in_arc()),
