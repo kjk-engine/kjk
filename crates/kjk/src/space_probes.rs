@@ -55,6 +55,26 @@ pub fn stages() -> Checks {
     checks
 }
 
+/// The layout of the sample mod `customs`, and a manifest for it without the WASM modules of the
+/// sample. They are there only after `kjk mod build`, and the check needs nothing of them.
+const LIST_LAYOUT: &str = include_str!("../../../samples/mods/customs/ui/vehicle_hud.toml");
+const LIST_MOD: &str = r#"
+[mod]
+id = "customs"
+name = "The list of the sample"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 1
+engine_api = "0.2"
+authors = ["kjk"]
+description = "The list of ships of the sample mod customs, for a check."
+
+[capabilities]
+ui = true
+"#;
+
 /// The sample mod `customs` lists the ships around while the player sits in a ship. The main screen
 /// of KOTOR is hidden there. The key that hides the interface hides the list too.
 fn scanner_list() -> Result<String, String> {
@@ -63,13 +83,18 @@ fn scanner_list() -> Result<String, String> {
     if discovery.get(game).is_none() {
         return Ok("the game is not installed: skipped".into());
     }
-    let mods = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods");
+    let mods = std::env::temp_dir().join(format!("kjk-list-{}", std::process::id()));
+    let own = mods.join("customs");
+    let failed = |error: std::io::Error| error.to_string();
+    std::fs::create_dir_all(own.join("ui")).map_err(failed)?;
+    std::fs::write(own.join("mod.toml"), LIST_MOD).map_err(failed)?;
+    std::fs::write(own.join("ui/vehicle_hud.toml"), LIST_LAYOUT).map_err(failed)?;
     let text = format!(
         "name = \"list\"\ngame = \"{}\"\n[[layers]]\nname = \"game\"\nkind = \"install\"\n[[layers]]\nname = \"customs\"\nkind = \"mod_folder\"\npath = \"customs\"",
         game.key()
     );
     let profile = Profile::from_toml(&text)?;
-    let profile = LoadedProfile::from_profile(profile, Some(mods.as_ref()))?;
+    let profile = LoadedProfile::from_profile(profile, Some(&mods))?;
     let vm = ViewModel {
         hud: Some(HudView::default()),
         ..ViewModel::default()
@@ -78,6 +103,9 @@ fn scanner_list() -> Result<String, String> {
     let mut ui = Ui::new(Stack::new(ui::screens::open), Some(assets), vm, true);
     kjk_game::screens::set_campaign_with_profile(&mut ui, game, Some(&profile));
     let assets = ui.assets.as_mut().ok_or("no screens")?;
+    if !assets.has_active_profile() {
+        return Err("the screens do not open with the mod".into());
+    }
     let mut over = OverPlay::default();
     let mut drawn = |seated: bool, hidden: bool| {
         let vehicle = VehicleValues {
@@ -106,6 +134,7 @@ fn scanner_list() -> Result<String, String> {
         (composed.hud_shown, composed.layers.iter().any(has))
     };
     let (seat, hidden, foot) = (drawn(true, false), drawn(true, true), drawn(false, false));
+    std::fs::remove_dir_all(&mods).map_err(failed)?;
     check(
         seat == (false, true) && hidden == (false, false) && foot == (true, false),
         format!(
