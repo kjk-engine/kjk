@@ -497,6 +497,12 @@ part of your own that the section above describes.
   group"). A mod can prevent this in two ways. It can use numbers that no other universe uses, for
   example with a range of numbers for each universe. It can also set the group again, for example
   with a system that looks at the players in regular intervals.
+- A ship with an area of the game inside, such as the Ebon Hawk, takes the area along to the other
+  universe. It stays when the process there does not have the area, for example because it has other
+  mods. It also stays when another ship has the same area there, because each universe has an area only
+  once. The players on board read why.
+- The variables that all scripts of the game share, and the journal, belong to a universe. They do not
+  go along with a ship. The scripts in the area of a ship use those of the new universe after a jump.
 - A ship cannot change the universe while somebody aboard fights, trades, talks or plays pazaak. After
   30 seconds (`cells.leave_wait_ms` in `data/rules/space.toml`) its journey ends, so one player
   cannot keep the others in a jump for ever. The pilot can start again.
