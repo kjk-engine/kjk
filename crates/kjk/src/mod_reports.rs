@@ -145,6 +145,12 @@ pub fn checked(mut report: Value) -> Value {
     report
 }
 
+/// The report of a command that could not do its work because of `why`.
+/// [`checked`] adds the other fields of an error.
+pub fn failed(code: ErrorCode, why: &str, hint: &str) -> Value {
+    json!({ "status": "error", "error_code": code, "error": why, "hint": hint })
+}
+
 /// The code of the error in `report`.
 fn code_of(report: &Value) -> ErrorCode {
     serde_json::from_value(report["error_code"].clone()).unwrap_or(ErrorCode::ModInvalid)

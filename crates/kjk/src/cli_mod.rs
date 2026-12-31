@@ -341,6 +341,9 @@ pub enum ModCommand {
     Schemas {
         /// The folder to write it into, such as the mod's folder.
         dir: PathBuf,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
     },
     /// Benchmark sim step/rewind cost (and optional `[wasm]` / `[view_wasm]` mod overhead).
     Bench {
@@ -660,10 +663,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             json,
         } => {
             let json = json || format == OutputFormat::Json;
-            match crate::cli_mod_drive::run(dir.as_deref(), vehicle.as_deref(), msec, json) {
-                Ok(text) => (ExitCode::SUCCESS, json, text),
-                Err(text) => (ExitCode::from(2), false, text),
-            }
+            told.1 = &["vehicles"];
+            let driven = crate::cli_mod_drive::run(dir.as_deref(), vehicle.as_deref(), msec, json);
+            tried(driven, json)
         }
         ModCommand::Fight {
             dir,
@@ -674,31 +676,18 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             json,
         } => {
             let json = json || format == OutputFormat::Json;
-            match crate::cli_mod_fight::run(&dir, fight.as_deref(), runs, seconds, json) {
-                Ok(text) => (ExitCode::SUCCESS, json, text),
-                Err(text) => (ExitCode::from(2), false, text),
+            told.1 = &["fights"];
+            let fought = crate::cli_mod_fight::run(&dir, fight.as_deref(), runs, seconds, json);
+            tried(fought, json)
+        }
+        ModCommand::Audit(args) => return crate::cli_mod_audit::run(&args, profile),
+        ModCommand::Schemas { dir, json } => {
+            if let Err(error) = cli_manager::may_write() {
+                return cli_manager::refused(json, None, error);
             }
+            let dir = cli_manager::check_target(&dir);
+            tried(crate::cli_mod_records::write_schemas(&dir, json), json)
         }
-        ModCommand::Audit(args) => {
-            let loaded = match crate::cli_profile::load_flag(profile) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            return match crate::cli_mod_audit::run(&args, loaded.as_ref()) {
-                Ok(said) => {
-                    eprintln!("{said}");
-                    ExitCode::SUCCESS
-                }
-                Err(why) => {
-                    eprintln!("{why}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
-        ModCommand::Schemas { dir } => match crate::cli_mod_records::write_schemas(&dir) {
-            Ok(text) => (ExitCode::SUCCESS, false, text),
-            Err(text) => (ExitCode::from(2), false, text),
-        },
         ModCommand::Bench {
             path,
             ticks,
@@ -825,6 +814,20 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
         eprintln!("{output}");
     }
     code
+}
+
+/// The exit code and the text of a command with the answer `done`. With `json`
+/// the text of an error is JSON too.
+fn tried(done: Result<String, String>, json: bool) -> (ExitCode, bool, String) {
+    match done {
+        Ok(text) => (ExitCode::SUCCESS, json, text),
+        Err(why) if json => {
+            let hint = "correct what the error names. kjk mod check names the mistakes in the files of a mod";
+            let report = mod_reports::failed(ErrorCode::BadRequest, &why, hint);
+            (ExitCode::from(2), true, report.to_string())
+        }
+        Err(why) => (ExitCode::from(2), false, why),
+    }
 }
 
 /// Makes a mod from a template in `dir`, without a look at the games and

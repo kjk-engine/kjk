@@ -546,7 +546,7 @@ Opening the profile against an actual game install additionally checks install-d
   - Plays the ship fights of the mod (records of the kind `encounter`) without a player and without the game. The ship of the players flies by itself, and its crew fires the turrets. It prints whether each fight was won, how long it took, how much of the hull was left, and when the first enemy was out of action. `--runs` is how many times each fight is played (5 by default, and every time goes differently). `--seconds` is when a fight without an end is stopped (600 by default).
 - `kjk mod audit <recording>... [--topic <topic>] [--actor <name>] [--from <mod>] [--from-tick <n>] [--to-tick <n>] [--count] [--json] [--out <file>]`
   - Replays recordings of a game and lists every event in them ([The event log of a game](event-log.md)). It ends with exit code `1` when a recording does not replay in the same way.
-- `kjk mod schemas <dir>`
+- `kjk mod schemas <dir> [--json]`
   - Writes the file `kjk-records.schema.json` into `<dir>`. It has the fields of every kind of new content. An editor that reads JSON schemas for TOML then completes the names of the fields and marks mistakes. The command prints the line that a record file has to start with for this.
 - `kjk mod legacy-parity <source> --against <reference_dir> [--only-source] [--format <text|json> | --json]`
   - Compares two directories semantically across 2DA, GFF, TLK, ERF/MOD, RIM, SSF, and NCS payloads.

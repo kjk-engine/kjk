@@ -61,7 +61,7 @@ pub fn run(
         }
     }
     if as_json {
-        let all = json!({ "msec": msec, "vehicles": list });
+        let all = json!({ "status": "ok", "msec": msec, "vehicles": list });
         return serde_json::to_string_pretty(&all).map_err(|error| error.to_string());
     }
     Ok(text.trim_end().to_string())

@@ -1,15 +1,28 @@
 //! `kjk mod audit`: every event of a recorded game, as a list or as JSON
 //! (docs/modding-sdk/event-log.md).
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 
-use audit_log::LogArgs;
+use audit_log::{Counted, LogArgs};
 use kjk_game::profile::LoadedProfile;
+use mod_manager::ErrorCode;
+use serde_json::{Value, json};
 use sim::event_log::{LogEntry, LogFilter};
 use sim::{Recording, UniverseRecording};
 
+use crate::cli_manager;
+use crate::cli_mod::OutputFormat;
 use crate::levels::Installers;
+use crate::mod_reports;
+
+/// The most events in one JSON answer for an AI.
+const MOST_EVENTS: usize = 200;
+
+/// The part of the answer that has the texts of mods.
+const LOG: &str = "log";
 
 /// The recordings, and which part of their log somebody wants.
 #[derive(Debug, Clone, clap::Args)]
@@ -28,10 +41,106 @@ struct Played {
     ms: u64,
 }
 
-/// Writes the log, and answers with one sentence about it.
-pub fn run(args: &AuditArgs, profile: Option<&Arc<LoadedProfile>>) -> Result<String, String> {
+/// A log that kjk wrote.
+struct Written {
+    log: Counted,
+    played: Played,
+}
+
+impl fmt::Display for Written {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Played { ticks, ms } = self.played;
+        write!(
+            f,
+            "{} in {}.{:03} seconds of play ({ticks} ticks).",
+            self.log,
+            ms / 1_000,
+            ms % 1_000,
+        )
+    }
+}
+
+impl Written {
+    fn json(&self) -> Value {
+        json!({
+            "status": "ok",
+            "events": self.log.events,
+            "topics": self.log.topics,
+            "ticks": self.played.ticks,
+            "time_ms": self.played.ms,
+        })
+    }
+}
+
+/// Runs `kjk mod audit` with the profile file `profile`.
+///
+/// The log goes to the screen or into a file, and the answer of the command is
+/// beside it. It goes to the error output, unless it is JSON and the log is in
+/// a file. The events quote the texts of mods, so an AI does not get them
+/// outside of the answer.
+pub fn run(args: &AuditArgs, profile: Option<&Path>) -> ExitCode {
+    let (json, to_file) = (args.log.json(), args.log.out().is_some());
+    if to_file && let Err(error) = cli_manager::may_write() {
+        return cli_manager::refused(json, None, error);
+    }
+    let in_answer = !to_file && cli_manager::an_ai_reads();
+    let mut log = Vec::new();
+    let done = crate::cli_profile::load_file(profile).and_then(|loaded| {
+        let loaded = loaded.map(|(_, loaded)| loaded);
+        write_log(args, loaded.as_ref(), in_answer.then_some(&mut log))
+    });
+    let log = String::from_utf8_lossy(&log);
+    let code = match &done {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    };
+    let report = |text: &str, format| cli_manager::report(None, (text, format), &[LOG]);
+    if json {
+        let mut answer = match &done {
+            Ok(written) => written.json(),
+            Err(why) => mod_reports::failed(
+                ErrorCode::BadRequest,
+                why,
+                "name recordings that this version of kjk made, and the profile of the game with --profile",
+            ),
+        };
+        if in_answer {
+            let events = log
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok());
+            let events: Vec<Value> = events.take(MOST_EVENTS).collect();
+            answer["more"] = json!(log.lines().count() - events.len());
+            answer[LOG] = json!(events);
+        }
+        let answer = report(&answer.to_string(), OutputFormat::Json);
+        if to_file || in_answer {
+            outln!("{answer}");
+        } else {
+            eprintln!("{answer}");
+        }
+        return code;
+    }
+    if !log.is_empty() {
+        outln!("{}", report(log.trim_end(), OutputFormat::Text));
+    }
+    match done {
+        Ok(written) => eprintln!("{written}"),
+        Err(why) => eprintln!("{}", report(&why, OutputFormat::Text)),
+    }
+    code
+}
+
+/// Writes the log into `into`, or else to the place that `args` names.
+fn write_log(
+    args: &AuditArgs,
+    profile: Option<&Arc<LoadedProfile>>,
+    into: Option<&mut Vec<u8>>,
+) -> Result<Written, String> {
     let filter = args.log.filter();
-    let mut log = args.log.writer()?;
+    let mut log = match into {
+        Some(into) => args.log.writer_into(Box::new(into)),
+        None => args.log.writer()?,
+    };
     let mut played = Played::default();
     let mut replayed = Ok(());
     for file in &args.files {
@@ -41,14 +150,9 @@ pub fn run(args: &AuditArgs, profile: Option<&Arc<LoadedProfile>>) -> Result<Str
             break;
         }
     }
-    let events = log.end()?;
+    let log = log.end()?;
     replayed?;
-    Ok(format!(
-        "{events} in {}.{:03} seconds of play ({} ticks).",
-        played.ms / 1_000,
-        played.ms % 1_000,
-        played.ticks,
-    ))
+    Ok(Written { log, played })
 }
 
 fn named(path: &Path, why: &dyn std::fmt::Display) -> String {

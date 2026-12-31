@@ -304,7 +304,7 @@ fn loose_channels(mods: &[record::SolvedMod], vehicles: &VehicleCatalog) -> Vec<
 
 /// Writes the schema of the record files into `dir`, and says how an editor
 /// finds it.
-pub(crate) fn write_schemas(dir: &Path) -> Result<String, String> {
+pub(crate) fn write_schemas(dir: &Path, as_json: bool) -> Result<String, String> {
     let path: PathBuf = dir.join(SCHEMA_FILE);
     let text = serde_json::to_string_pretty(&file_schema()).map_err(|error| error.to_string())?;
     (std::fs::create_dir_all(dir))
@@ -312,12 +312,18 @@ pub(crate) fn write_schemas(dir: &Path) -> Result<String, String> {
         .map_err(|error| format!("{}: {error}", path.display()))?;
     let kinds = kinds();
     let kinds: Vec<&str> = kinds.iter().map(|(kind, _)| *kind).collect();
-    Ok(format!(
-        "Wrote {} with the fields of the records {}.\n\
-         An editor that reads JSON schemas for TOML, such as VS Code with the extension \
+    let note = format!(
+        "An editor that reads JSON schemas for TOML, such as VS Code with the extension \
          Even Better TOML, shows the fields when a record file starts with this line:\n\
          #:schema ../{SCHEMA_FILE}\n\
-         The path leads from the record file to the schema.",
+         The path leads from the record file to the schema."
+    );
+    if as_json {
+        let answer = json!({ "status": "ok", "path": path, "records": kinds, "note": note });
+        return Ok(answer.to_string());
+    }
+    Ok(format!(
+        "Wrote {} with the fields of the records {}.\n{note}",
         path.display(),
         listed(&kinds)
     ))

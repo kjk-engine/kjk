@@ -2,9 +2,10 @@
 //! (docs/modding-sdk/event-log.md). The events come from `sim::event_log`.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::File;
 use std::io::{BufWriter, Error, ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sim::event_log::{LogEntry, LogFilter, count_json, count_line};
 
@@ -50,8 +51,18 @@ impl LogArgs {
         }
     }
 
+    /// Whether somebody wants the log as JSON.
+    pub fn json(&self) -> bool {
+        self.json
+    }
+
+    /// The file for the log. Without one, the log goes to the screen.
+    pub fn out(&self) -> Option<&Path> {
+        self.out.as_deref()
+    }
+
     /// Opens the place where the log goes.
-    pub fn writer(&self) -> Result<LogWriter, String> {
+    pub fn writer(&self) -> Result<LogWriter<'static>, String> {
         let out: Box<dyn Write> = match &self.out {
             Some(path) => {
                 let file = File::create(path);
@@ -60,19 +71,24 @@ impl LogArgs {
             }
             None => Box::new(BufWriter::new(std::io::stdout())),
         };
-        Ok(LogWriter {
+        Ok(self.writer_into(out))
+    }
+
+    /// Writes the log into `out`.
+    pub fn writer_into<'o>(&self, out: Box<dyn Write + 'o>) -> LogWriter<'o> {
+        LogWriter {
             out,
             count: self.count,
             json: self.json,
             topics: BTreeMap::new(),
             failed: None,
-        })
+        }
     }
 }
 
 /// Writes a log, and counts its events.
-pub struct LogWriter {
-    out: Box<dyn Write>,
+pub struct LogWriter<'o> {
+    out: Box<dyn Write + 'o>,
     count: bool,
     json: bool,
     /// How many events of each topic came.
@@ -81,7 +97,20 @@ pub struct LogWriter {
     failed: Option<Error>,
 }
 
-impl LogWriter {
+/// How many events and topics a log has. As text it is `12 events of 3 topics`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    pub events: u64,
+    pub topics: usize,
+}
+
+impl fmt::Display for Counted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} events of {} topics", self.events, self.topics)
+    }
+}
+
+impl LogWriter<'_> {
     /// Takes the next event of the log.
     pub fn take(&mut self, entry: &LogEntry) {
         *self.topics.entry(entry.topic.clone()).or_insert(0) += 1;
@@ -95,9 +124,8 @@ impl LogWriter {
         self.failed = written.err();
     }
 
-    /// Writes what is left. The answer says how many events and topics there were, such as
-    /// `12 events of 3 topics`.
-    pub fn end(mut self) -> Result<String, String> {
+    /// Writes what is left. The answer says how many events and topics there were.
+    pub fn end(mut self) -> Result<Counted, String> {
         if self.count {
             for (topic, count) in &self.topics {
                 let written = match self.json {
@@ -113,7 +141,9 @@ impl LogWriter {
                 return Err(format!("The log could not be written: {why}"));
             }
         }
-        let events: u64 = self.topics.values().sum();
-        Ok(format!("{events} events of {} topics", self.topics.len()))
+        Ok(Counted {
+            events: self.topics.values().sum(),
+            topics: self.topics.len(),
+        })
     }
 }

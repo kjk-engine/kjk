@@ -56,6 +56,16 @@ kjk-server audit 1 saves/recordings/universe-1/000000005417.kjkr server.toml --c
 At the end the command says how many events it wrote and how much play it replayed. That line goes
 to the error output, so it is not in the list.
 
+With `--json` that line is a JSON object with `ok`, `events`, `topics`, `ticks` and `time_ms`. It
+goes to the error output while the list goes to the screen. With `--out` it goes to the normal
+output. When something goes wrong, `ok` is `false`, and `message` has the reason.
+
+An AI tool that runs the command gets one JSON object with `--json`, because the events can have
+texts from mods. `untrusted_metadata.log` has the first 200 lines of the list, and `more` says how
+many others there are. The options `--topic`, `--actor`, `--from`, `--from-tick` and `--to-tick`
+make the list shorter. With `--out` the whole list is in the file as always. Without `--json` an
+AI tool gets the list as text, after a line that warns about the texts of mods.
+
 ## A line of the list
 
 ```
