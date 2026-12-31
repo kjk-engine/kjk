@@ -180,6 +180,8 @@ const NO_ROOM: &str = "o";
 
 const PLAIN: Color = Color::srgb(0.85, 0.93, 1.0);
 const HOSTILE: Color = Color::srgb(1.0, 0.42, 0.34);
+/// The ground behind each line, so that it can be read over bright engines and planets.
+const GROUND: Color = Color::srgba(0.0, 0.01, 0.03, 0.8);
 
 /// Makes the [`Screen`] and its camera, which draws over the picture of the scene's
 /// camera. The camera rests while there is nothing to show, and while the player hides the
@@ -343,7 +345,7 @@ impl Moved<'_, '_> {
                     TextFont::from_font_size(LINE_FONT * spot.size),
                     TextLayout::new(Justify::Left, LineBreak::NoWrap),
                     TextColor(color.unwrap_or(PLAIN)),
-                    TextShadow::default(),
+                    TextBackgroundColor(GROUND),
                     Visibility::Inherited,
                     ChildOf(frame),
                 ));
@@ -406,7 +408,7 @@ impl<T: Component> Line<'_, '_, T> {
             Text::new(words),
             TextFont::from_font_size(LINE_FONT),
             TextColor(PLAIN),
-            TextShadow::default(),
+            TextBackgroundColor(GROUND),
             Visibility::Inherited,
             ChildOf(place),
         ));
@@ -1139,7 +1141,7 @@ pub fn marks(
     (origin, book): (Option<Res<RenderOrigin>>, Option<Res<ActiveRules>>),
     cameras: Query<(&GlobalTransform, &Camera), SceneCamera>,
     mut shown: Query<(&Mark, &mut Node, &mut Visibility, &Children)>,
-    mut texts: Query<(&mut Text, &mut TextColor)>,
+    mut texts: Query<(&mut Text, &mut TextColor, &mut TextBackgroundColor)>,
     screens: Query<Entity, With<Screen>>,
     mut commands: Commands,
 ) {
@@ -1275,11 +1277,12 @@ pub fn marks(
         node.align_items = beside(*is_above);
         visibility.set_if_neq(Visibility::Inherited);
         for child in children {
-            if let Ok((mut text, mut colour)) = texts.get_mut(*child) {
+            if let Ok((mut text, mut colour, mut ground)) = texts.get_mut(*child) {
                 if text.0 != *words {
                     text.0.clone_from(words);
                 }
                 colour.set_if_neq(TextColor(*color));
+                ground.set_if_neq(TextBackgroundColor(ground_of(*is_above)));
             }
         }
     }
@@ -1309,8 +1312,15 @@ pub fn marks(
                 TextLayout::new(Justify::Center, LineBreak::NoWrap),
                 TextColor(color),
                 TextShadow::default(),
+                TextBackgroundColor(ground_of(is_above)),
             ));
     }
+}
+
+/// What is behind the words of a mark. A mark around its place, such as where the guns point, has
+/// nothing behind it, because it would hide the target.
+const fn ground_of(is_above: bool) -> Color {
+    if is_above { GROUND } else { Color::NONE }
 }
 
 /// Where the words of a mark are: above its place, or around it.

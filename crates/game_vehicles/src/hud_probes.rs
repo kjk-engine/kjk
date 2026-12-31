@@ -446,7 +446,8 @@ fn one_journey() -> Result<String, String> {
 }
 
 /// The line about ports and escape pods is in the same column as the lines that begin with the
-/// speed, and it comes before them. However many lines there are, it is above them.
+/// speed, and it comes before them. However many lines there are, it is above them. Both have a dark
+/// ground, so that they can be read over bright engines.
 fn over_the_speed() -> Result<String, String> {
     let mut world = World::new();
     let failed = |error: bevy::ecs::system::RunSystemError| error.to_string();
@@ -476,12 +477,16 @@ fn over_the_speed() -> Result<String, String> {
         .query_filtered::<Entity, With<DockLine>>()
         .single(&world);
     let (speed, dock) = speed.ok().zip(dock.ok()).ok_or("a line is missing")?;
+    let grounds = [speed, dock].map(|line| {
+        let ground = world.get::<TextBackgroundColor>(line);
+        ground.map_or(0.0, |ground| ground.0.alpha())
+    });
     let places = slot(speed, &world).zip(slot(dock, &world));
     let ((below, last, runs_down), (above, first, _)) = places.ok_or("a line has no column")?;
     check(
-        below == above && first < last && runs_down,
+        below == above && first < last && runs_down && grounds.iter().all(|dark| *dark > 0.5),
         format!(
-            "one column: {}, the line about the pod is number {first} and the speed number {last}",
+            "one column: {}, the line about the pod is number {first} and the speed number {last}. How dark the ground behind them is: {grounds:?}",
             below == above
         ),
     )
