@@ -191,9 +191,9 @@ impl OverPlay {
         Some(list)
     }
 
-    /// The layout `surface` of mods for the display of the vehicle, while the player sits in one. The game
-    /// draws it together with its own lines about the vehicle, or in their place when the mod
-    /// says so (`replaces_vehicle_hud`). There is none without such a mod, or when its layout
+    /// The layout `surface` of mods for the display of the vehicle, while the player sits in one.
+    /// The game draws it together with its own lines about the vehicle, or in their place when the
+    /// mod says so (`replaces_vehicle_hud`). There is none without such a mod, or when its layout
     /// cannot be read.
     fn vehicle_layout(
         &mut self,

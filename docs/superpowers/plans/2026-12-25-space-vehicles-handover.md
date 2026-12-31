@@ -129,7 +129,7 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 
 | Section | The design | The code, and why |
 |---|---|---|
-| 9, Tier 1 | Orders are data records. | An order is one of five fixed words with a target or a place. A record would only repeat the word. |
+| 9, Tier 1 | Orders are data records. | An order is one of six fixed words with a target or a place. A record would only repeat the word. |
 | 18.1 | All mods together have 1,000,000 units of fuel in a tick. | They have 520,000, because experiment E11 measured 0.36 ms for that. |
 | 18.4, 19.3 | The names `read_actor_lock`, `read_life_state`, `read_stealth_state` and `combat.killed`. | They are `read_actor_hold`, `read_actor_state` and `character.died`. |
 | 22 | The times of the event bus, of `relation()` and of a screen. | The limits in the checks are four times those of the design, because the computers of CI are slow. |
