@@ -26,14 +26,14 @@ use crate::world::{Level, SimWorld, StepReason, WorldConfig, craft_fleets};
 /// The length of a tick, as in the game.
 const TICK_MS: u32 = 8;
 
-/// The fight is looked at once in so many ticks, which is a quarter of a second.
-const LOOK_TICKS: u64 = 31;
+/// The fight is looked at once in so many ticks.
+const LOOK_TICKS: u64 = rules::space::skirmish::LOOK_TICKS;
 
 /// A ship that hits after this moment has turned around and come back.
 const BACK_MS: u64 = BACK_S as u64 * 1_000;
 
 /// How fast both groups fly at the start, in metres per second.
-const START_M_S: f32 = 100.0;
+const START_M_S: f32 = rules::space::skirmish::START_M_S;
 
 /// The ships of one side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,7 +164,7 @@ struct Ship {
 
 /// A ship that flees has also got away when it and its enemies have not seen each other for so
 /// many seconds.
-const UNSEEN_S: f32 = 10.0;
+const UNSEEN_S: f32 = rules::space::skirmish::UNSEEN_S;
 
 /// The ships of `group` on the side `side`, with the leader first.
 fn enter(

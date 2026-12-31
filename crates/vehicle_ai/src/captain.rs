@@ -47,7 +47,7 @@ mod mode {
 
 /// The guns in the bow fire when the target is this many degrees away from its direction
 /// at most.
-const BOW_DEG: f32 = 3.0;
+const BOW_DEG: f32 = rules::vehicles::pilots::BOW_DEG;
 
 impl Captain {
     const KEYS: [ModelKey; key::COUNT] = [

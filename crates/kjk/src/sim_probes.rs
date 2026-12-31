@@ -543,11 +543,26 @@ fn vehicle_systems() -> sim::probe::Checks {
             own_views(),
         ),
         ("a project adds a crate of its own", own_crate()),
+        ("a skipped check fails with --need-games", skipped()),
         (
             "a system that asks for the same twice is found",
             finds_a_conflict(),
         ),
     ]
+}
+
+/// Both ways to say that a check was skipped count, and no other text does.
+fn skipped() -> Result<String, String> {
+    let texts = [
+        "skipped: no K1 install",
+        "the game is not installed: skipped",
+        "3 boxes met, and 2 skipped ones",
+    ];
+    let passes = texts.map(|text| sim::probe::not_skipped(Ok(text.to_string())).is_ok());
+    sim::probe::check(
+        passes == [false, false, true],
+        format!("whether the checks with the texts {texts:?} pass: {passes:?}"),
+    )
 }
 
 /// The drawing, the lines on the screen and the cameras are three plugins. Without one of them the
@@ -744,8 +759,8 @@ const TOOLS: [&str; 1] = ["free landing places"];
 
 /// Runs every group, or with `only` the groups and cases it names
 /// (comma-separated); fails if any check fails, or if a name is the name
-/// of no group and no case.
-pub fn probes(only: Option<&str>) -> ExitCode {
+/// of no group and no case. With `needs_games` a skipped check fails too.
+pub fn probes(only: Option<&str>, needs_games: bool) -> ExitCode {
     // The game's groups, then those of the rendering systems in crates of
     // their own that the program installed (`SystemCrate::probes`).
     let groups: Vec<&Group> = GROUPS
@@ -783,6 +798,10 @@ pub fn probes(only: Option<&str>) -> ExitCode {
         ran.insert(*group);
         for (name, result) in cases {
             ran.insert(name);
+            let result = match needs_games {
+                true => sim::probe::not_skipped(result),
+                false => result,
+            };
             let (mark, detail) = match &result {
                 Ok(detail) => ("ok  ", detail),
                 Err(detail) => ("FAIL", detail),

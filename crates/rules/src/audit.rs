@@ -187,7 +187,7 @@ pub const FIREWALLS: [Firewall; 22] = [
     },
     Firewall {
         manifest: "crates/vehicle_ai/Cargo.toml",
-        allowed: &["collision", "sim_core", "sim_world", "vehicle_api"],
+        allowed: &["collision", "rules", "sim_core", "sim_world", "vehicle_api"],
     },
     Firewall {
         manifest: "crates/vehicle_builtin/Cargo.toml",

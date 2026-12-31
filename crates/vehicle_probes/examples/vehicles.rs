@@ -2,11 +2,11 @@
 //! `cargo run --release -p vehicle_probes --example vehicles`
 //!
 //! The names of groups behind `--` run only those, such as `-- hover ships`. A name that no group
-//! has is an error.
+//! has is an error. With `--need-games` a check that is skipped because KOTOR is missing fails.
 
 use std::process::ExitCode;
 
-use sim::probe::{Checks, all_fit};
+use sim::probe::{Checks, all_fit, not_skipped};
 
 fn main() -> ExitCode {
     #[allow(clippy::type_complexity)]
@@ -102,7 +102,10 @@ fn main() -> ExitCode {
         ("star systems", vehicle_probes::systems::probes),
         ("generated systems", vehicle_probes::charts::probes),
     ];
-    let wanted: Vec<String> = std::env::args().skip(1).collect();
+    let mut wanted: Vec<String> = std::env::args().skip(1).collect();
+    let before = wanted.len();
+    wanted.retain(|name| name != "--need-games");
+    let needs_games = wanted.len() < before;
     if let Err(why) = all_fit(&wanted, |name| {
         groups.iter().any(|(group, _)| *group == name)
     }) {
@@ -116,6 +119,11 @@ fn main() -> ExitCode {
         }
         println!("{group}");
         for (name, result) in checks() {
+            let result = if needs_games {
+                not_skipped(result)
+            } else {
+                result
+            };
             let (word, said) = match &result {
                 Ok(said) => ("pass", said),
                 Err(said) => ("FAIL", said),

@@ -20,8 +20,8 @@ use sim_core::{CraftPos, InternId, SimId, UniverseId};
 use sim_world::craft::{Cargo, Choice, CraftPilot};
 use sim_world::engine::{EngineBuilder, EngineError};
 use space_api::{
-    GeneratedGalaxies, HOUR_MS, Skies, SpacePlugins, Stay, Traffic, TrafficEvent, TrafficStep,
-    UniverseCatalog, Whereabouts,
+    Fleet, GeneratedGalaxies, HOUR_MS, Skies, SpacePlugins, Stay, Traffic, TrafficEvent,
+    TrafficStep, UniverseCatalog, Whereabouts,
 };
 use vehicle_api::VehicleCatalog;
 
@@ -34,6 +34,13 @@ pub(crate) const HALVANE: &str = "kjk.space:system/halvane";
 const ORE: &str = "probe.trade:good/ore";
 const FOOD: &str = "probe.trade:good/food";
 const TRADERS: u32 = 200;
+
+/// The groups of `traffic` that the mod of a check brings. kjk has traders of its own in Halvane.
+fn of_mod(traffic: &Traffic) -> impl Iterator<Item = &Fleet> {
+    let own = id("kjk.space:traffic/halvane_traders");
+    let fleets = traffic.fleets().map(|(_, fleet)| fleet);
+    fleets.filter(move |fleet| fleet.of != own)
+}
 
 /// Where the traders fly.
 pub(crate) const PORTS: [&str; 5] = [
@@ -371,7 +378,7 @@ impl Galaxy {
 /// to see it.
 fn trades() -> Result<String, String> {
     let mut galaxy = Galaxy::of(TRADE)?;
-    let (ore, fleets) = (galaxy.whole(ORE), galaxy.traffic.fleets().count());
+    let (ore, fleets) = (galaxy.whole(ORE), of_mod(&galaxy.traffic).count());
     let empty = galaxy.stock(PORTS[1], ORE);
     for second in 1..=12 * 3_600_u64 {
         galaxy.to(second * 1_000);
@@ -379,6 +386,7 @@ fn trades() -> Result<String, String> {
     let mut sold = 0_u64;
     let mut trips = 0;
     let mut seen = BTreeSet::new();
+    let ports = PORTS.map(id);
     for event in &galaxy.told {
         match event.what {
             TrafficStep::Traded {
@@ -386,21 +394,19 @@ fn trades() -> Result<String, String> {
                 units,
                 sold: true,
                 ..
-            } => {
+            } if ports.contains(&at) => {
                 sold += u64::from(units);
                 seen.insert(at);
             }
-            TrafficStep::Arrived(_) => trips += 1,
+            TrafficStep::Arrived(at) if ports.contains(&at) => trips += 1,
             _ => {}
         }
     }
     let after = galaxy.whole(ORE);
     let brought = galaxy.stock(PORTS[1], ORE);
-    let poorest = (galaxy.traffic.fleets().map(|(_, fleet)| fleet.credits)).min();
-    let mean: i64 = galaxy
-        .traffic
-        .fleets()
-        .map(|(_, fleet)| fleet.credits)
+    let poorest = (of_mod(&galaxy.traffic).map(|fleet| fleet.credits)).min();
+    let mean: i64 = of_mod(&galaxy.traffic)
+        .map(|fleet| fleet.credits)
         .sum::<i64>()
         / i64::from(TRADERS);
     let has_food = PORTS.map(|place| galaxy.stock(place, FOOD).round());
@@ -1074,7 +1080,7 @@ fn costs() -> Result<String, String> {
         *next += 1;
         Some(UniverseId(*next))
     });
-    let fleets = galaxy.traffic.fleets().count();
+    let fleets = of_mod(&galaxy.traffic).count();
     // The trips of the first hour are planned while the game runs.
     let mut times = Vec::new();
     for second in 1..=2 * 3_600_u64 {
@@ -1212,7 +1218,7 @@ fn comes_near() -> Result<String, String> {
     trip.fly(ahead(1.0), 60.0)?;
     left.push(real(&trip).len());
     let own = trip.drive.universe.station_craft(id(PORTS[0]));
-    let fleets = trip.drive.universe.traffic().fleets().count();
+    let fleets = of_mod(trip.drive.universe.traffic()).count();
     let lost = (trip.drive.universe.traffic().fleets())
         .filter(|(_, fleet)| fleet.ships.is_empty())
         .count();
@@ -1626,8 +1632,27 @@ pub fn war_probes() -> Checks {
 }
 
 /// The probe group `traffic`.
+/// The star system that comes with kjk has traders between its two planets.
+fn of_kjk() -> Result<String, String> {
+    let mut galaxy = Galaxy::of("")?;
+    let [prime, cinder] = ["halvane_prime", "cinder"].map(|name| format!("kjk.space:body/{name}"));
+    const FOOD: &str = "kjk.space:good/food";
+    galaxy.to(1);
+    let before = galaxy.stock(&prime, FOOD);
+    galaxy.to(12 * 3_600_000);
+    let fleets = galaxy.traffic.fleets().count();
+    let (after, there) = (galaxy.stock(&prime, FOOD), galaxy.stock(&cinder, FOOD));
+    check(
+        fleets == 3 && after < 1_000.0 && there > 0.0,
+        format!(
+            "{fleets} groups of traders. Halvane Prime had {before:.0} units of food and has {after:.0} after 12 hours, and Cinder has {there:.0}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        ("the traders of Halvane", of_kjk()),
         ("200 traders carry goods while nobody looks", trades()),
         ("the traffic is the same with any steps", any_step()),
         ("a loaded game has the same traffic", loads()),

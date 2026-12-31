@@ -11,7 +11,7 @@ model = "v_ehawk"
 model_at = [0.0, 0.0, -6.0]
 model_turn_deg = [90.0, 0.0, 0.0]
 mass_kg = 60000
-max_mass_kg = 68000
+max_mass_kg = 68500
 hull = [
     { at = [4.0, 0.0, 0.0], half = [16.5, 9.0, 3.4] },
     { at = [4.0, 13.5, -0.5], half = [7.5, 4.5, 2.2] },

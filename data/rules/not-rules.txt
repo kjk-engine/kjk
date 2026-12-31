@@ -1865,10 +1865,7 @@ crates/sim/src/brought.rs MOST_ITEMS  # a wire limit: the items of a character t
 crates/sim_world/src/step.rs ALL  # what can have become of the character of a player who is away, a list
 crates/sim/src/action.rs ANSWER_AGREEMENT  # a player action's wire tag
 crates/sim/src/action.rs GIVE_UP  # a player action's wire tag
-crates/sim/src/fight_groups.rs LOOK_TICKS  # the fight is looked at once in so many ticks, which is a quarter of a second
-crates/sim/src/fight_groups.rs START_M_S  # how fast both groups fly at the start, in metres per second
 crates/sim/src/fight_groups.rs TICK_MS  # the length of a tick, as in the game
-crates/sim/src/fight_groups.rs UNSEEN_S  # only the measurement of fights uses it: a ship that flees has got away when it and its enemies have not seen each other for so many seconds
 crates/sim/src/fight_trial.rs TICK_MS  # the length of a tick, as in the game
 crates/sim/src/handoff.rs FORMAT  # the format version of a ship that goes to another server
 crates/sim/src/inventory.rs HAS_MORE  # the bit of the gold that says that purses and offers follow at the end
@@ -1896,8 +1893,6 @@ crates/sim/src/universe_ramps.rs HIGH_M  # how far the way out to a ramp reaches
 crates/sim/src/universe_ramps.rs LIFTS_M  # how much higher somebody is put when the ground is in the way, in metres
 crates/sim/src/universe_ramps.rs RAMP  # the bit that the number of every ramp has
 crates/sim/src/universe_ramps.rs UNEVEN_M  # how far the ground at the foot of a ramp can be lower and higher than where the ship expects it, in metres
-crates/sim/src/universe_shut_ports.rs AWAY_M  # how far a player has to go away from a port that the story keeps shut to be told so again, in metres
-crates/sim/src/universe_shut_ports.rs NEAR_M  # how close to a port that the story keeps shut a player is told so, in metres
 crates/sim/src/universe_traffic.rs FIGHT_M  # the ships of a fight that becomes real are at most so far from the middle of it along each axis, in metres
 crates/sim/src/universe_traffic.rs FLED_M  # a ship that has fled from this fight already is so far away, in metres
 crates/sim/src/universe_traffic.rs MM_PER_M  # unit conversion, millimetres in a metre
@@ -2039,11 +2034,10 @@ crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built
 crates/space_core/src/hyperdrive.rs LEAST_DRIVE  # keeps the range of a very good drive finite
 crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
-crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the rooms of the Ebon Hawk that have another name in KOTOR 2
+crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the names of the module and of the line of text that the Ebon Hawk has in TSL
 crates/space_kotor/src/lib.rs KOTOR  # embedded built-in K1 space record file entry
 crates/space_kotor/src/lib.rs TSL  # embedded built-in TSL space record file entry
 crates/space_kotor/src/lib.rs EBON_HAWK  # embedded built-in record file entry of the Ebon Hawk
-crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the names of the module and of the line of text that the Ebon Hawk has in TSL
 crates/space_kotor/src/lib.rs STAR_FORGE  # embedded built-in K1 record file entry of the Star Forge
 crates/space_kotor/src/lib.rs YAVIN_STATION  # embedded built-in K1 record file entry of Yavin Station
 crates/space_kotor/src/lib.rs PERAGUS_MINE  # embedded built-in TSL record file entry of the mine of Peragus
@@ -2054,7 +2048,6 @@ crates/space_kotor/src/lib.rs LEVIATHAN  # embedded built-in K1 record file entr
 crates/space_kotor/src/lib.rs HARBINGER  # embedded built-in TSL record file entry of the Harbinger
 crates/space_kotor/src/lib.rs RAVAGER  # embedded built-in TSL record file entry of the Ravager
 crates/vehicle_ai/src/captain.rs AVOID  # model key index in KEYS table
-crates/vehicle_ai/src/captain.rs BOW_DEG  # The guns in the bow fire when the target is this many degrees away from its direction at most
 crates/vehicle_ai/src/captain.rs CHAFF  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs COUNT  # model key index in KEYS table
 crates/vehicle_ai/src/captain.rs FORM_UP  # pilot mode state tag: The ship flies to its place in the formation and stays there
@@ -2209,37 +2202,8 @@ crates/vehicle_api/src/power.rs TOO_HOT  # A part that is this hot stops until i
 crates/vehicle_api/src/scripts.rs MOST_LETTERS  # The most letters in the name of a script, as in the games' own files
 crates/vehicle_api/src/scripts.rs OF_OBJECTS  # The events of an object in space that can have a script
 crates/vehicle_api/src/scripts.rs OF_VEHICLES  # The events of a vehicle that can have a script
-crates/vehicle_api/src/skirmish.rs ACROSS  # The share of those runs that hit the left or the right of a ship with four shields
-crates/vehicle_api/src/skirmish.rs APART_M  # How far apart the leaders of the two groups are at the start, in metres
-crates/vehicle_api/src/skirmish.rs ATTACKERS  # So many ships attack the same enemy while there are others
 crates/vehicle_api/src/skirmish.rs ATTACKS  # How many kinds of [`Attack`] there are
-crates/vehicle_api/src/skirmish.rs BACK_S  # The hits of the first so many seconds belong to the pass
-crates/vehicle_api/src/skirmish.rs BOTH  # The enemies are as far away from the ships as the ships from them. So in this share of the cases the enemy and those that attack the same ship lose sight of it too
-crates/vehicle_api/src/skirmish.rs BREAKS  # abstract skirmish model: share of ships whose guns degrade under hull damage
-crates/vehicle_api/src/skirmish.rs FOLLOWS_S  # Such a ship follows its leader for so many seconds and attacks nobody
-crates/vehicle_api/src/skirmish.rs FRESH  # A whole ship takes so many times as many points away as the records say, because they were measured with worn ships too. Hits break the guns of some ships ([`BREAKS`]). Such a ship has lost the share [`WORN`] of its fire when none of its hull is left
-crates/vehicle_api/src/skirmish.rs FRONT  # The share of the runs that hit the front of a ship, by [`Attack`]
-crates/vehicle_api/src/skirmish.rs GONE_M  # A ship that flees has got away when every enemy is farther away than this, in metres
-crates/vehicle_api/src/skirmish.rs GUNS  # What the guns of a ship do in an attack of each kind ([`Attack`]) when nobody has measured it. The first number is how much of their damage counts, with guns that look forward. The second one is added when all of them are turrets. The third one is how many seconds of their fire an attack run has. For [`Attack::Held`] and [`Attack::Late`] the first two are seconds as well. The numbers follow those that were measured for a courier, a freighter and a small fighter
-crates/vehicle_api/src/skirmish.rs GUNS_OF_PASS  # The same for the pass at the start
-crates/vehicle_api/src/skirmish.rs HEAD_ON  # Two ships that attack each other fly at each other, so both of them hit at the same time. A ship begins an attack run so many times as often while its enemy is on one against it
-crates/vehicle_api/src/skirmish.rs HIDES  # So many ships are never found again when they are the last of their side and most of their hull is gone. They fly at the edge of what the enemies see, and nobody hits anybody. Such a fight has no winner. Only a pilot who would flee does that
-crates/vehicle_api/src/skirmish.rs LAME  # The engines of so many ships break when less than the share [`LAME_HULL`] of the hull is left. Then they do not get away any longer
-crates/vehicle_api/src/skirmish.rs LAME_HULL  # abstract skirmish model: remaining hull share below which engines may fail
-crates/vehicle_api/src/skirmish.rs LOSES  # How often ships lose sight of the enemy that they attack, compared with [`Aim::keeps_s`]. The first number of a row is for how many seconds the attack goes on at most. The second one counts while there are several enemies. The third one counts for the last enemy, which the ships hardly lose any more when they have attacked it for a while
-crates/vehicle_api/src/skirmish.rs MISSILES  # What the missiles of a ship do in an attack of each kind when nobody has measured it. It is the share of those that it could fire that hit. For [`Attack::Held`], [`Attack::Late`] and the pass at the start it is a share of one salvo
-crates/vehicle_api/src/skirmish.rs MISSILES_OF_PASS  # abstract skirmish model: opening-pass missile hit share of one salvo
-crates/vehicle_api/src/skirmish.rs NEAR_M  # How far away the enemies of a ship are in the middle of a fight, in metres
-crates/vehicle_api/src/skirmish.rs PASS_S  # The groups pass each other after so many seconds
-crates/vehicle_api/src/skirmish.rs RUNS  # The sizes of the attack runs of ships that nobody has measured. They are 1 on average
-crates/vehicle_api/src/skirmish.rs RUN_MS  # Two hits that are farther apart than so many milliseconds belong to two attack runs
-crates/vehicle_api/src/skirmish.rs SHAKES_OFF  # The share of the attack runs that end in each second after their target began to flee
-crates/vehicle_api/src/skirmish.rs SHARES  # A function of a mod that chooses for pilots gets the shares of a fight in so many steps
 crates/vehicle_api/src/skirmish.rs SIZES  # How many sizes of attack runs a record has
-crates/vehicle_api/src/skirmish.rs TOGETHER  # The share of the cases in which all ships that attack an enemy lose sight of it at the same moment. Then they turn on another one. Otherwise only the last one of them does, because the enemy is too far away from the leader of its squad
-crates/vehicle_api/src/skirmish.rs TURN_S  # So many seconds after a ship has turned on its attacker, the two circle each other
-crates/vehicle_api/src/skirmish.rs WAITS  # A ship with turrets turns too slowly to fly at others. It waits until they come. This is the chance that it hits one in a second who does not attack it now
-crates/vehicle_api/src/skirmish.rs WORN  # abstract skirmish model: fire loss share when hull reaches zero
 crates/vehicle_api/src/squad.rs MOST_PLACES  # How many places a formation can have besides that of its leader
 crates/vehicle_api/src/trial.rs AHEAD  # vehicle trial probe input: neutral rotation vector
 crates/vehicle_api/src/trial.rs BETWEEN_TRIES_MS  # How long it goes on between two tries. It is a multiple of every tick

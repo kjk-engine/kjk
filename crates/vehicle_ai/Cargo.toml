@@ -10,6 +10,7 @@ description = "The AI pilots that come with kjk."
 # `rules::audit::FIREWALLS` lists what this crate may depend on.
 [dependencies]
 collision.workspace = true
+rules.workspace = true
 sim_core.workspace = true
 sim_world.workspace = true
 vehicle_api.workspace = true

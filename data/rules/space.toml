@@ -326,6 +326,414 @@ summary = "When a player comes near a fight, its ships appear with {space.fights
 source = "ours"
 see = "sim::universe_traffic"
 
+[skirmish]
+title = "Fights That No Player Sees"
+summary = """
+The game does not fly the ships of a fight that no player sees. It works the fight out in steps
+of one second. The two groups fly at each other, pass each other after
+{space.skirmish.pass_s}, turn around, and attack each other until one side has lost its ships
+or has fled. A ship that is attacked turns on its attacker or flees. Its hits take points from
+the shields and from the hull of the enemy, as in a fight that a player sees.
+"""
+detail = """
+The numbers in this section were measured in fights that the game played in full, with ships that
+flew and fired. They make a fight that no player sees end as often with the same winner, after
+about the same time and with about as many ships lost. Many of them are chances. A chance is a
+number from 0 to 1, where 0 means never and 1 means always.
+"""
+
+[skirmish.apart_m]
+name = "Distance at the Start"
+value = 3_000.0
+unit = "m"
+range = [100.0, 40000.0]
+summary = "The leaders of the two groups are {space.skirmish.apart_m} apart when a fight begins."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.pass_s]
+name = "Time Until the Groups Pass"
+type = "u32"
+value = 8
+unit = "s"
+range = [1, 600]
+summary = "The two groups pass each other {space.skirmish.pass_s} after the start of the fight."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.back_s]
+name = "End of the First Pass"
+type = "u32"
+value = 14
+unit = "s"
+range = [1, 600]
+summary = "A hit in the first {space.skirmish.back_s} of a fight belongs to the first pass. A ship that hits later has turned around and has come back."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.turn_s]
+name = "Time to Turn on an Attacker"
+type = "u32"
+value = 15
+unit = "s"
+range = [1, 600]
+summary = "Two ships that attack each other fly in circles around each other {space.skirmish.turn_s} after one of them has turned on the other."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.run_ms]
+name = "Pause Between Two Attack Runs"
+type = "u64"
+value = 5_000
+unit = "ms"
+range = [1, 60000]
+summary = "Two hits that are more than {space.skirmish.run_ms:s} apart belong to two attack runs. An attack run is the time in which a ship has its enemy in front of its guns."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.gone_m]
+name = "Distance to Get Away"
+value = 10_000.0
+unit = "m"
+range = [100.0, 90000.0]
+summary = "A ship that flees has got away when every enemy is more than {space.skirmish.gone_m} away from it."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.near_m]
+name = "Distance in a Fight"
+value = 1_000.0
+unit = "m"
+range = [1.0, 40000.0]
+summary = "The enemies of a ship are {space.skirmish.near_m} away from it in the middle of a fight."
+detail = "A ship that begins to flee starts at this distance."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.attackers]
+name = "Attackers of One Enemy"
+type = "usize"
+value = 2
+range = [1, 100]
+summary = "At most {space.skirmish.attackers} ships attack the same enemy while there are other enemies."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.lame]
+name = "Chance of Broken Engines"
+value = 0.15
+range = [0.0, 1.0]
+summary = "The engines of a ship break with a chance of {space.skirmish.lame} when it has lost most of its hull. A ship with broken engines cannot get away."
+detail = "Less than {space.skirmish.lame_hull} of the hull has to be left, where 1 is the whole hull."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.lame_hull]
+name = "Hull With Broken Engines"
+value = 0.25
+range = [0.0, 1.0]
+summary = "The engines of a ship can break when less than {space.skirmish.lame_hull} of its hull is left, where 1 is the whole hull."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.fresh]
+name = "Damage of a Whole Ship"
+value = 1.1
+unit = "×"
+range = [0.0, 10.0]
+summary = "A ship that has lost none of its hull does {space.skirmish.fresh} times the damage that was measured."
+detail = "The damage was measured with whole ships and with damaged ships together, so a whole ship does more than that."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.breaks]
+name = "Chance of Broken Guns"
+value = 0.5
+range = [0.0, 1.0]
+summary = "Hits break the guns of a ship with a chance of {space.skirmish.breaks}."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.worn]
+name = "Damage Lost With Broken Guns"
+value = 0.7
+range = [0.0, 1.0]
+summary = "A ship whose guns break has lost {space.skirmish.worn} of its damage when none of its hull is left, where 1 is all of its damage."
+detail = "It has lost half as much when half of its hull is left."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.hides]
+name = "Chance to Stay Hidden"
+value = 0.04
+range = [0.0, 1.0]
+summary = "The last ship of a side is never found again with a chance of {space.skirmish.hides} when most of its hull is gone. Such a fight ends without a winner."
+detail = "Only a ship whose pilot would flee does this."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.steps]
+name = "Steps for the Functions of Mods"
+value = 64.0
+range = [1.0, 65536.0]
+summary = "A function of a mod that chooses for the pilots gets the hull, the odds and the speed in {space.skirmish.steps} steps between 0 and 1."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.shakes_off]
+name = "Chance to Shake Off an Attacker"
+value = 0.3
+range = [0.0, 1.0]
+summary = "An attack run on a ship that flees ends with a chance of {space.skirmish.shakes_off} in each second."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.head_on]
+name = "Attacks Against Each Other"
+value = 25.0
+unit = "×"
+range = [1.0, 1000.0]
+summary = "A ship begins an attack run {space.skirmish.head_on} times as often while its enemy is on an attack run against it."
+detail = "Two ships that attack each other fly at each other, so both of them hit at the same time."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.waits]
+name = "Chance of a Waiting Ship to Hit"
+value = 0.1
+range = [0.0, 1.0]
+summary = "A ship with turrets waits until its enemies come close. It hits an enemy that does not attack it with a chance of {space.skirmish.waits} in each second."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.loses_until_s]
+name = "Lengths of an Attack"
+type = "u32"
+value = [10, 20, 30, 150]
+unit = "s"
+range = [1, 86400]
+summary = "A ship loses sight of its enemy more often or less often, depending on how long it has attacked it. The attack has gone on for less than {space.skirmish.loses_until_s[0]}, {space.skirmish.loses_until_s[1]}, {space.skirmish.loses_until_s[2]} or {space.skirmish.loses_until_s[3]}, or for longer."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.loses]
+name = "Losing Sight of an Enemy"
+value = [0.2, 1.4, 1.0, 1.1, 1.1]
+unit = "×"
+labels = ["shortest attack", "second length", "third length", "fourth length", "longer"]
+range = [0.0, 100.0]
+summary = "While there are several enemies, a ship loses sight of the one that it attacks {space.skirmish.loses[0]} times as often as usual at first, and {space.skirmish.loses[1]} times as often a little later."
+detail = "Each number belongs to one of the lengths of an attack in the rule before."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.loses_last]
+name = "Losing Sight of the Last Enemy"
+value = [0.05, 1.9, 0.8, 0.2, 0.03]
+unit = "×"
+labels = ["shortest attack", "second length", "third length", "fourth length", "longer"]
+range = [0.0, 100.0]
+summary = "A ship loses sight of the last enemy {space.skirmish.loses_last[4]} times as often as usual when it has attacked it for more than {space.skirmish.loses_until_s[3]}."
+detail = "Each number belongs to one of the lengths of an attack."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.together]
+name = "Chance to Lose Sight Together"
+value = 0.6
+range = [0.0, 1.0]
+summary = "With a chance of {space.skirmish.together}, all ships that attack the same enemy lose sight of it at the same moment. Then they attack another enemy."
+detail = "Otherwise only the last one of them loses sight of it, because the enemy is too far away from the leader of its squad."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.both]
+name = "Chance That Both Lose Sight"
+value = 0.35
+range = [0.0, 1.0]
+summary = "When a ship loses sight of its enemy, the enemy loses sight of its own target too with a chance of {space.skirmish.both}."
+detail = "The enemies are as far away from the ships as the ships are from them. The other enemies that attack the same ship lose sight of it as well."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.follows_s]
+name = "Time Behind the Leader"
+type = "u32"
+value = 8
+unit = "s"
+range = [0, 600]
+summary = "A ship that alone lost sight of its enemy follows its leader for {space.skirmish.follows_s} and attacks nobody."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.front]
+name = "Hits From the Front"
+value = [0.5, 0.92, 0.9, 0.95, 0.3, 0.65, 0.65]
+labels = ["open attack", "the enemy has just turned around", "the ship has just turned around", "duel", "chase", "turrets fire at another enemy", "the enemy fights somebody else"]
+range = [0.0, 1.0]
+summary = "An attack run hits the front of the enemy with a chance of {space.skirmish.front[3]} in a duel, and with a chance of {space.skirmish.front[4]} in a chase."
+detail = "The rule has a chance for each kind of attack."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.across]
+name = "Hits From the Side"
+value = 0.3
+range = [0.0, 1.0]
+summary = "An attack run hits the left or the right side of a ship that has four shields with a chance of {space.skirmish.across}."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.runs]
+name = "Damage of Attack Runs"
+value = [0.3, 0.6, 0.9, 1.25, 1.95]
+unit = "×"
+labels = ["smallest", "small", "middle", "large", "largest"]
+range = [0.0, 10.0]
+summary = "One attack run does between {space.skirmish.runs[0]} and {space.skirmish.runs[4]} times the average damage. Each of the five numbers comes up equally often."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.guns]
+name = "Hits With Guns"
+value = [0.08, 0.60, 0.80, 0.01, 0.01, 0.0, 0.15]
+labels = ["open attack", "the enemy has just turned around", "the ship has just turned around", "duel", "chase", "turrets fire at another enemy", "the enemy fights somebody else"]
+range = [0.0, 10.0]
+summary = "In an open attack, guns that look forward hit with {space.skirmish.guns[0]} of their damage on average, where 1 is all of it. In a duel they hit with {space.skirmish.guns[3]} of it."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The second and the third number are not parts of the damage. They say for how many seconds the guns hit."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.turrets]
+name = "More Hits With Turrets"
+value = [0.06, 0.80, 1.30, 0.05, 0.0, 0.12, 0.02]
+labels = ["open attack", "the enemy has just turned around", "the ship has just turned around", "duel", "chase", "turrets fire at another enemy", "the enemy fights somebody else"]
+range = [0.0, 10.0]
+summary = "A ship whose guns are all in turrets hits more often. In a duel, {space.skirmish.turrets[3]} is added to the number for guns that look forward."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.fire_s]
+name = "Time of an Attack Run"
+value = [4.0, 1.9, 2.0, 1.5, 1.0, 2.5, 3.0]
+unit = "s"
+labels = ["open attack", "the enemy has just turned around", "the ship has just turned around", "duel", "chase", "turrets fire at another enemy", "the enemy fights somebody else"]
+range = [0.0, 60.0]
+summary = "The guns hit for {space.skirmish.fire_s[0]} in one attack run of an open attack, and for {space.skirmish.fire_s[4]} in one attack run of a chase."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.guns_of_pass]
+name = "Hits With Guns in the First Pass"
+value = [0.50, 0.90, 1.1]
+labels = ["guns that look forward", "added for turrets", "time of the attack run in seconds"]
+range = [0.0, 60.0]
+summary = "In the first pass, guns that look forward hit for {space.skirmish.guns_of_pass[0]} seconds on average. Turrets hit for {space.skirmish.guns_of_pass[1]} seconds more."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.missiles]
+name = "Hits With Missiles"
+value = [0.05, 0.75, 0.6, 0.2, 0.1, 0.0, 0.1]
+labels = ["open attack", "the enemy has just turned around", "the ship has just turned around", "duel", "chase", "turrets fire at another enemy", "the enemy fights somebody else"]
+range = [0.0, 10.0]
+summary = "In a duel, {space.skirmish.missiles[3]} of the missiles that a ship could fire hit, where 1 is all of them. In a chase, {space.skirmish.missiles[4]} of them hit."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The second and the third number are parts of one salvo. A salvo is what all launchers of the ship fire at once."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.missiles_of_pass]
+name = "Hits With Missiles in the First Pass"
+value = 0.85
+range = [0.0, 10.0]
+summary = "In the first pass, {space.skirmish.missiles_of_pass} of one salvo of missiles hits, where 1 is the whole salvo."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.reach]
+name = "Usual Distance of a Shot"
+value = 0.35
+range = [0.0, 1.0]
+summary = "A gun fires from {space.skirmish.reach} of the distance that its shots reach, where 1 is the whole distance."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The number decides how many shots miss a small enemy."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.comes_back_s]
+name = "Time to Come Back After the Pass"
+value = 30.0
+unit = "s"
+range = [0.0, 600.0]
+summary = "A ship needs {space.skirmish.comes_back_s} from the start of the fight until its first attack run after the first pass."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.meets_s]
+name = "Time Until Two Ships Meet"
+value = 6.0
+unit = "s"
+range = [0.0, 600.0]
+summary = "Two ships meet {space.skirmish.meets_s} after one of them has turned on the other."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.keeps_s]
+name = "Time in Sight"
+value = 100.0
+unit = "s"
+range = [0.0, 86400.0]
+summary = "A ship keeps its enemy in sight for {space.skirmish.keeps_s} on average."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.lasts_s]
+name = "Length of an Attack Run"
+value = 2.0
+unit = "s"
+range = [0.0, 60.0]
+summary = "An attack run of average size goes on for {space.skirmish.lasts_s}. A run that does more damage goes on for longer."
+detail = "These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter."
+source = "ours, measured in fights that were played in full"
+see = "vehicle_api::skirmish"
+
+[skirmish.start_m_s]
+name = "Speed at the Start"
+value = 100.0
+unit = "m/s"
+range = [0.0, 1000.0]
+summary = "Both groups fly at {space.skirmish.start_m_s} when a measured fight begins."
+detail = "Only the measurement of fights uses this number. The players never see such a fight."
+source = "ours, measured in fights that were played in full"
+see = "sim::fight_groups"
+
+[skirmish.unseen_s]
+name = "Time Out of Sight to Get Away"
+value = 10.0
+unit = "s"
+range = [0.0, 600.0]
+summary = "In a measured fight, a ship that flees has also got away when it and its enemies have not seen each other for {space.skirmish.unseen_s}."
+detail = "Only the measurement of fights uses this number."
+source = "ours, measured in fights that were played in full"
+see = "sim::fight_groups"
+
+[skirmish.look_ticks]
+name = "Ticks Between Two Looks"
+type = "u64"
+value = 31
+unit = "ticks"
+range = [1, 1000]
+summary = "The measurement of a fight looks at the ships once in {space.skirmish.look_ticks}."
+source = "ours, measured in fights that were played in full"
+see = "sim::fight_groups"
+
 [travel]
 title = "Flights Between Places"
 summary = """
@@ -383,3 +791,29 @@ range = [1_000, 600_000]
 summary = "A player who asks to skip time waits up to {space.campaign.waits_for_others_ms:s} for players in other areas to agree."
 source = "ours"
 see = "sim::world::mod_campaign::wait"
+
+[shut_ports]
+title = "Ports That the Story Keeps Shut"
+summary = """
+A ship can dock at a port that the story keeps shut, but the port does not open. A player who walks
+to it inside of the ship is told so within {space.shut_ports.near_m} of it. A player who goes more
+than {space.shut_ports.away_m} away and comes back is told again.
+"""
+
+[shut_ports.near_m]
+name = "Distance of the Message"
+value = 1.5
+unit = "m"
+range = [0.0, 100.0]
+summary = "A player inside of a ship is told that a port stays shut within {space.shut_ports.near_m} of the port."
+source = "ours"
+see = "sim::universe_shut_ports"
+
+[shut_ports.away_m]
+name = "Distance to Hear It Again"
+value = 3.0
+unit = "m"
+range = [0.0, 100.0]
+summary = "A player who was more than {space.shut_ports.away_m} away from the shut port is told again when they come back."
+source = "ours"
+see = "sim::universe_shut_ports"

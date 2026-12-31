@@ -961,8 +961,84 @@ fn goes_on() -> Result<String, String> {
 }
 
 /// The probe group `parts and power`.
+/// The damage of the gun `part` to a shield, to a part and to the hull in a second.
+fn damage_a_second(catalog: &VehicleCatalog, part: InternId) -> Option<[f32; 3]> {
+    let gun = catalog.part(part)?.record.gun.as_ref()?;
+    let shot = catalog.shot(InternId::of(&gun.shot))?;
+    let kind = catalog.damage_type(shot);
+    let shares = kind.map_or([1_000; 3], |kind| {
+        [
+            kind.shield_thousandths,
+            kind.part_thousandths,
+            kind.hull_thousandths,
+        ]
+    });
+    let whole = shot.record.damage as f32 / gun.interval_ms as f32;
+    Some(shares.map(|share| whole * f32::from(share)))
+}
+
+/// An ion cannon is the better gun against shields and parts, and a laser cannon against the hull.
+/// Every ship of kjk that has guns has one that destroys a hull.
+fn guns_differ() -> Result<String, String> {
+    let catalog = vehicles()?;
+    let of = |name: &str| {
+        let part = InternId::of(&format!("kjk.vehicles:part/{name}"));
+        damage_a_second(&catalog, part).ok_or(format!("no gun {name}"))
+    };
+    let (ion, laser) = (of("light_ion_cannon")?, of("light_laser_cannon")?);
+    let mut weak = Vec::new();
+    for loadout in catalog.loadouts() {
+        let (_, parts) = catalog.named(loadout.id).ok_or("no loadout")?;
+        let guns =
+            (parts.values()).filter_map(|part| damage_a_second(&catalog, InternId::of(part)));
+        let hulls: Vec<f32> = guns.map(|[.., hull]| hull).collect();
+        if !hulls.is_empty() && hulls.iter().all(|hull| *hull < 25.0) {
+            weak.push((loadout.name.clone(), hulls));
+        }
+    }
+    check(
+        ion[0] >= 1.5 * laser[0]
+            && ion[1] >= 1.5 * laser[1]
+            && ion[2] <= laser[2] / 4.0
+            && weak.is_empty(),
+        format!(
+            "in a second the light ion cannon does {ion:?} points of damage to a shield, a part and the hull, and the light laser cannon {laser:?}. Ships that cannot destroy a hull: {weak:?}"
+        ),
+    )
+}
+
+/// Every part of kjk except paint has a mass, and every shot names its kind of damage.
+fn nothing_is_missing() -> Result<String, String> {
+    let catalog = vehicles()?;
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for part in catalog.parts() {
+        count += 1;
+        if part.record.kind != "paint" && part.record.mass_kg <= 0.0 {
+            wrong.push(format!("{} has no mass", part.name));
+        }
+        let shot = (part.record.gun.as_ref()).map(|gun| gun.shot.as_str());
+        let shot = shot.and_then(|shot| catalog.shot(InternId::of(shot)));
+        if shot.is_some_and(|shot| catalog.damage_type(shot).is_none()) {
+            wrong.push(format!("the shot of {} has no kind of damage", part.name));
+        }
+    }
+    check(
+        count > 20 && wrong.is_empty(),
+        format!("{count} parts. Wrong: {wrong:?}"),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "the light ion cannon and the light laser cannon",
+            guns_differ(),
+        ),
+        (
+            "the parts and the shots of kjk are complete",
+            nothing_is_missing(),
+        ),
         ("the parts share the power", shares_power()),
         ("a key gives a channel more power", presets()),
         ("the guns fire faster with more power", guns_are_faster()),

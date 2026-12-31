@@ -193,8 +193,8 @@ without a pilot in the seat. To sit down again, go to a seat and press the use k
 
 The console command `vehicle courier regular` calls a second courier with an enemy
 pilot. The command `refit courier_scout` puts other parts into the courier that you sit in.
-It then has ion cannons, a sensor cloak and a shield overcharger. `refit courier` brings
-the usual parts back. A ship with no hull points left is out of action. It no longer steers or
+It then has ion cannons, a missile launcher, a sensor cloak and a shield overcharger. `refit courier`
+brings the usual parts back. A ship with no hull points left is out of action. It no longer steers or
 fires. In space it drifts on, and in air it falls down.
 
 The command `wingman courier regular 2` calls two friends who fly with you as a squad.
@@ -1005,8 +1005,10 @@ required.
 | `row` | The row of `damagetypes.2da` that counts for the resistances and the immunities of a character. |
 
 The number for the armour is multiplied with the one for the hull or the part. kjk has the kinds
-`energy`, `ion` and `small_arms`. An ion shot does twice its damage to shields and to parts, 15% of it
-to the hull, and nothing to a character. `small_arms` is the kind of the blaster bolts that
+`energy`, `explosion`, `ion` and `small_arms`. An ion shot does twice its damage to shields and to
+parts, 15% of it to the hull, and nothing to a character. The light ion cannon therefore does 200
+points of damage in a second to a shield or a part and 15 to the hull. The light laser cannon does 125
+to each of them. Missiles do `explosion`, which is the same to everything. `small_arms` is the kind of the blaster bolts that
 characters on foot fire at vehicles.
 
 ```toml

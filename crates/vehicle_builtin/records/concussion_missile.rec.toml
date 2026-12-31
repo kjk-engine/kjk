@@ -6,6 +6,7 @@ speed_m_s = 350.0
 life_ms = 12000
 radius_m = 0.5
 damage = 220
+damage_type = "kjk.vehicles:damage_type/explosion"
 guidance = "kjk.vehicles:guidance/seeker"
 color = [1.0, 0.7, 0.35]
 length_m = 5.0

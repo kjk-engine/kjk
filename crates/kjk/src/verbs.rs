@@ -2241,6 +2241,10 @@ pub(crate) enum SimVerb {
         /// Only these groups or cases, comma-separated
         #[arg(long)]
         only: Option<String>,
+        /// A check that is skipped because a game or a module is missing fails. Use it on a
+        /// computer that has the games
+        #[arg(long)]
+        need_games: bool,
     },
     /// Time candidate tick rates: step cost, milliseconds per tick, and
     /// ticks per display frame.
@@ -2500,7 +2504,9 @@ fn sim(verb: SimVerb, size: (u32, u32), profile_flag: Option<&std::path::Path>) 
                 }
             }
         }
-        SimVerb::Probes { only } => sim_probes::probes(only.as_deref()),
+        SimVerb::Probes { only, need_games } => {
+            sim_probes::probes(only.as_deref(), need_games)
+        }
         SimVerb::Skeleton { saber, step } => skeleton_probe::skeleton(&discover(), &saber, step),
         SimVerb::View {
             replay,

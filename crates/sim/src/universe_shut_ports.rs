@@ -17,10 +17,10 @@ use crate::universe::Universe;
 use crate::universe_ports::Gate;
 
 /// How close to a shut port a player is told that it is shut, in metres.
-const NEAR_M: f32 = 1.5;
+const NEAR_M: f32 = rules::space::shut_ports::NEAR_M;
 
 /// How far a player has to go away from the port to be told again, in metres.
-const AWAY_M: f32 = 3.0;
+const AWAY_M: f32 = rules::space::shut_ports::AWAY_M;
 
 impl Universe {
     /// Tells the players in front of those `gates` that the story keeps shut. `insides` has the

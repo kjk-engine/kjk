@@ -9151,6 +9151,7 @@ name = "vehicle_ai"
 version = "0.0.0"
 dependencies = [
  "collision",
+ "rules",
  "sim_core",
  "sim_world",
  "vehicle_api",
