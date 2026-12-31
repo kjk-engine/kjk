@@ -16,7 +16,7 @@ use super::skin::{
     EXACT, Field, Found, QUICK, Seen, Trust, at_least, bend, dot, far_squared, measure, on_line,
     out, spread, unit, widen,
 };
-use super::web::Web;
+use super::web::{self, Web};
 use super::{Drape, TICK, orthogonal};
 use crate::Frame;
 
@@ -889,7 +889,12 @@ impl Drape {
         let (trust, quick) = (self.trust(), self.is_quick());
         let rules = pattern.rules[usize::from(part.guide)];
         let web = if skirt && rules.web {
-            Web::of(&self.lines)
+            if self.caught > web::STAYS {
+                self.near_web[part.samples.clone()].fill(web::Near::NOTHING);
+                None
+            } else {
+                Web::of(&self.lines)
+            }
         } else {
             None
         };

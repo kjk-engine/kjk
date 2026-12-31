@@ -6,6 +6,9 @@
 //! the legs at rest does not get behind it, and cloth that hangs behind them does not get in
 //! front. Around the outside of a leg, the cloth goes where it likes. Cloth that came to the
 //! wrong side on that way goes home through the skin freely.
+//!
+//! No such skin exists on a real body. So it is there only while the body moves, or a coat would
+//! come to rest on it after a high kick and hang in the air.
 
 use glam::Vec3A;
 
@@ -70,6 +73,9 @@ const LOST: f32 = 0.15;
 /// The skin ends where the legs are closer to each other than this. Below the second number,
 /// the samples also forget their sides. In metres.
 const NARROW: [f32; 2] = [0.10, 0.06];
+
+/// How long the skin stays after the last fast movement of the body, in seconds.
+pub(super) const STAYS: f32 = 0.15;
 
 /// A sample rests one step for each time that it is this far from the skin, in metres, and at
 /// most `RESTS` steps.
