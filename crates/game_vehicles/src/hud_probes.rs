@@ -361,7 +361,7 @@ fn over_the_speed() -> Result<String, String> {
     world.spawn(Camera3d::default());
     world.run_system_once(screen).map_err(failed)?;
     let speed = |mut line: Line<SpeedLine>| {
-        let lines = vec!["one line"; 9].join("\n");
+        let lines = ["one line"; 9].join("\n");
         line.say(SpeedLine, Spot::In(Slot::Speed), Some(lines));
     };
     let dock = |mut line: Line<DockLine>| {

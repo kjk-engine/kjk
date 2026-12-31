@@ -1257,7 +1257,8 @@ impl State {
         let owner = match group_of_holder(holder) {
             Some(0) => return None,
             Some(group) => Owner::Group(group),
-            None => Some(Owner::Holder(SimId(holder))).filter(|_| self.has_own_purse(holder))?,
+            None if self.has_own_purse(holder) => Owner::Holder(SimId(holder)),
+            None => return None,
         };
         Some(PurseId::credits_of(owner))
     }

@@ -91,7 +91,8 @@ fn takes_the_seats_of_others() -> Result<String, String> {
         servers.players(1) == 2
     })?;
     let mut stored = servers.rigs[1].change(|universe| stored_in(universe))?;
-    (left.sort_unstable(), stored.sort_unstable());
+    left.sort_unstable();
+    stored.sort_unstable();
     check(
         is_right
             && matches!(came[..], [Passage::Arrived { .. }])

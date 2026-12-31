@@ -113,7 +113,7 @@ fn put_there_by_the_host() -> Result<String, String> {
     let order = Action::Host(Box::new(order)).in_cell(SPACE);
     acts(&mut raid, vec![(OWNER, order), (MATE, sit(ship, 1))]);
     let after = crew(&mut raid)?;
-    let has_lost = after.iter().any(|at| *at == Stands(SPACE));
+    let has_lost = after.contains(&Stands(SPACE));
     check(
         !has_lost && after.iter().filter(|at| **at == Sits(ship, 1)).count() == 1,
         format!("the owner and the mate were at {after:?}"),
