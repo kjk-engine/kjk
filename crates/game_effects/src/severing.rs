@@ -943,7 +943,7 @@ impl Wounded<'_> {
         let core = core.map(|(_, cut)| Arc::new(cut));
         // The limb has no helper joints. The bones that a joint follows stand for
         // it there.
-        let helpers: Arc<[(usize, Vec<(usize, f32)>)]> = (body.iter())
+        let helpers: Arc<[Followed]> = (body.iter())
             .flat_map(|body| &body.levels[0].joints)
             .map(|joint| {
                 let bones = joint.bones.iter().map(|bone| (bone.node, bone.share));
@@ -1235,6 +1235,9 @@ fn wound_kind(edge: Edge, material: Material) -> f32 {
         (Edge::Blade, Material::Metal) => 3.0,
     }
 }
+
+/// A helper joint, and the bones that it follows with their shares.
+type Followed = (usize, Vec<(usize, f32)>);
 
 /// Sets the frames of the helper joints of the outfits in `pose`, which has the
 /// frames of all nodes of the body.
