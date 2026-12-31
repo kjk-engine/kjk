@@ -57,7 +57,9 @@ const SYSTEMS: i64 = 12;
 /// How many units a trader buys at most.
 const BUYS: u32 = 5;
 
-/// What the mod has besides the stations and the traders of `traffic.rs`.
+/// What the mod has besides the stations and the traders of `traffic.rs`. The traders that kjk
+/// has in Halvane fly couriers here, because the test guest makes the rules about travel go wrong
+/// for every freighter.
 const PLACES: &str = r#"
 [[records]]
 record = "mechanic:lane/halvane_orrin"
@@ -78,6 +80,11 @@ record = "mechanic:encounter/duel"
 [records.fields.groups.one]
 ship = "kjk.vehicles:vehicle/courier"
 pilot = "kjk.vehicles:pilot/raider"
+
+[[records]]
+record = "kjk.space:traffic/halvane_traders"
+[records.fields]
+ship = "kjk.vehicles:vehicle/courier"
 "#;
 
 const SPIRAL_GALAXY: &str = r#"
@@ -598,20 +605,18 @@ fn trade(own: &Rules, how: How) -> Result<Trade, String> {
             }
         }
     }
-    let ports: BTreeSet<InternId> = universe.markets().map(|market| market.at).collect();
-    let last = ports.last().copied().ok_or("there is no market")?;
-    let before = ports
-        .iter()
-        .rev()
-        .nth(1)
-        .copied()
-        .ok_or("no other market")?;
     let (mut trips, mut strays, mut bought, mut most) = (0, 0, 0, 0);
     for event in &told {
         match event.what {
             TrafficStep::Left { from, to } => {
+                // Each group has places of its own, and the mod picks one of these.
+                let fleet = traffic.fleet(event.fleet).ok_or("a group is gone")?;
+                let work = universe
+                    .traffic_of(fleet.of)
+                    .ok_or("a group has no record")?;
+                let others = work.places.iter().filter(|at| **at != from);
                 trips += 1;
-                strays += usize::from(to != if from == last { before } else { last });
+                strays += usize::from(others.max() != Some(&to));
             }
             TrafficStep::Traded {
                 units, sold: false, ..
