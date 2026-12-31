@@ -4,6 +4,8 @@
 use record::parse_record_toml;
 use sim::action::{Action, CheatOrder, Mark};
 use sim::cheats::Rule;
+use sim::combat::Fighter;
+use sim::combat::effects::{Lasting, Modifies};
 use sim::combat::sheet::{Sheet, factions};
 use sim::module::{ObjectData, Placement, Repute};
 use sim::motion::AnimTable;
@@ -654,6 +656,98 @@ fn goes_on_with(mut drive: Drive) -> Result<String, String> {
     )
 }
 
+/// Changes the bantha as a Force power does.
+fn enchant(drive: &mut Drive, change: impl FnOnce(&mut Fighter, u64)) -> Result<(), String> {
+    let bantha = drive.craft;
+    let cell = (drive.universe.cell_mut(CELL)).ok_or("no cell")?;
+    let changed = cell.sim_mut().change(|snapshot| {
+        let now = snapshot.time_ms;
+        let mut all = snapshot.entities.iter_mut();
+        let own = all.find(|own| own.id == bantha);
+        if let Some(fighter) = own.and_then(|own| own.fighter.as_mut()) {
+            change(fighter, now);
+        }
+    });
+    changed.map(|_| ()).map_err(|error| format!("{error:?}"))
+}
+
+/// What a Force power changes about a creature. The number is the time of the cell.
+type Change = Box<dyn FnOnce(&mut Fighter, u64)>;
+
+/// Powers that slow the bantha down, speed it up or hold it change the ride while they last. A
+/// client that predicts the ride has the bantha in the same place in every tick.
+fn powers() -> Result<String, String> {
+    const LASTS_MS: u64 = 3_000;
+    let paced = |percent: i16| {
+        move |fighter: &mut Fighter, now: u64| {
+            let effect = Lasting {
+                modifies: Modifies::Speed,
+                amount: percent,
+                until: now + LASTS_MS,
+                at: now,
+                ..Lasting::BLANK
+            };
+            fighter.effects.add(effect, now);
+        }
+    };
+    let slow = |fighter: &mut Fighter, now: u64| fighter.effects.slowed = (2, now + LASTS_MS);
+    let stun = |fighter: &mut Fighter, now: u64| fighter.force.stunned_until = now + LASTS_MS;
+    let times = rules::force_effects::slow::MOVEMENT;
+    let all: [(&str, Change, f32); 4] = [
+        ("30% slower", Box::new(paced(-30)), 0.7),
+        ("40% faster", Box::new(paced(40)), 1.4),
+        ("slowed down", Box::new(slow), times),
+        ("stunned", Box::new(stun), 0.0),
+    ];
+    let mut said = Vec::new();
+    for (name, change, times) in all {
+        let mut drive = mounted()?;
+        let command = turning(ahead(1.0), [0.0, 0.3, 0.0]);
+        drive.run(command, 3.0);
+        enchant(&mut drive, change)?;
+        let head = drive.universe.to_head().encode();
+        let head = UniverseHead::decode(&head).map_err(|error| error.to_string())?;
+        let level = drive.level.clone();
+        let loaded = Universe::from_head(&head, |_| level.clone(), UniverseLoadPolicy::default());
+        let mut client = loaded.map_err(|error| error.to_string())?.universe;
+        let mut input = TickInput::default();
+        input.insert(PLAYER, command);
+        let mut pace = [0.0; 2];
+        let mut headings = [0.0; 2];
+        for tick in 0..5 * TICKS_A_SECOND {
+            drive.step(command, None);
+            client.step(drive.tick, &input, TICK_MS, StepReason::Predict);
+            let bodies = [&mut drive.universe, &mut client]
+                .map(|universe| universe.craft(drive.craft).and_then(|craft| craft.body));
+            if bodies[0] != bodies[1] {
+                return Err(format!(
+                    "{name}: the client has the bantha elsewhere {tick} ticks later: {bodies:?}"
+                ));
+            }
+            if tick == TICKS_A_SECOND {
+                headings[0] = heading(&drive.body()?.body);
+            }
+            if tick == 2 * TICKS_A_SECOND {
+                headings[1] = heading(&drive.body()?.body);
+                pace[0] = drive.pace()?;
+            }
+        }
+        pace[1] = drive.pace()?;
+        let turned = (headings[1] - headings[0]).abs();
+        let is_right = (pace[0] - 4.0 * times).abs() < 0.12 && (pace[1] - 4.0).abs() < 0.12;
+        if !is_right || (turned < 0.5) != (times == 0.0) {
+            return Err(format!(
+                "{name}: it trots with {pace:?} m/s during the effect and after it, and turns {turned:.1} degrees in a second of the effect"
+            ));
+        }
+        said.push(format!("{name}: {:.2} m/s", pace[0]));
+    }
+    Ok(format!(
+        "a trot of 4 m/s, {}, and 4 m/s again after it, the same on a client",
+        said.join(", ")
+    ))
+}
+
 fn wrong_records() -> Result<String, String> {
     let wrong = [
         (
@@ -907,6 +1001,7 @@ pub fn probes() -> Checks {
         ("the rider of a bantha that dies is on foot", dies()),
         ("nobody rides an enemy", enemies()),
         ("a loaded game and a client go on the same way", goes_on()),
+        ("Force powers change the ride", powers()),
         ("a saddle and full bags change the ride", tack()),
         ("a dead bantha keeps its saddle", tack_stays()),
         (

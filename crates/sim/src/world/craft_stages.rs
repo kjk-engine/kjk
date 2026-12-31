@@ -275,7 +275,11 @@ pub(super) fn vehicle_controls(
         Res<super::craft_seats::Late>,
         Res<super::craft_seats::Insides>,
     ),
-    (mut crafts, all): (Query<Manned>, Query<(), With<CraftBody>>),
+    (mut crafts, all, creatures): (
+        Query<Manned>,
+        Query<(), With<CraftBody>>,
+        Query<(&Player, &Fighting), Without<Attached>>,
+    ),
     mut people: Query<(
         &Id,
         Option<&Avatar>,
@@ -445,8 +449,13 @@ pub(super) fn vehicle_controls(
             }
         }
         if let Some(mount) = mount {
+            let Ok((ps, fighting)) = creatures.get(entity) else {
+                continue;
+            };
+            let book = &rulebook.0;
+            let pace = super::craft_mounts::Pace::of(&ps.0, &fighting.0, clock.time_ms, book);
             let ridden = (mount, stats);
-            super::craft_mounts::ride(&mut craft, ridden, steers, &rulebook.0, clock.msec);
+            super::craft_mounts::ride(&mut craft, ridden, (steers, pace), book, clock.msec);
         }
         if predicting {
             continue;

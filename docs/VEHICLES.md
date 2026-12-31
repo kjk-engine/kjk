@@ -2475,8 +2475,12 @@ tuning_deltas = { top_speed_mul = 1.25 }
 
 An enemy does not let anybody ride it, and a creature that becomes an enemy throws its
 riders off. A creature cannot be mounted during a conversation. A member of the party
-cannot be a mount. Force powers that slow a creature down or make it faster do not
-change its speed while somebody rides it.
+cannot be a mount.
+
+Force powers and other effects change the speed of a creature while somebody rides it, in the same way as
+when nobody does. Affliction and Plague make every gait slower, and Force Speed makes every gait faster. A
+creature that is stunned, gripped, held in stasis or knocked down stops at once, and it does not turn. The
+rider stays in the saddle and can ride on when the effect ends.
 
 A creature that somebody rides comes along when its riders go to another area. All riders who go
 sit in their seats there. A rider of another group, who stays, gets off first. The creature keeps
