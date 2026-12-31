@@ -17,6 +17,7 @@ faction_api.workspace = true
 faction_builtin.workspace = true
 fmt_odyssey.workspace = true
 kjk_anim.workspace = true
+level_data.workspace = true
 net.workspace = true
 record.workspace = true
 session.workspace = true

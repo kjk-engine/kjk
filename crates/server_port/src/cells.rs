@@ -39,9 +39,11 @@ pub const FIRST_AREA: u32 = 10_000;
 /// on the other side.
 const AREAS_APART_MM: i64 = -100_000_000;
 
-/// The areas in generated star systems have the numbers from this one on. Each kind of area has so
-/// many numbers for itself, and the ports are the first kind.
-const FIRST_MADE: u32 = 1 << 20;
+/// The areas in generated star systems have the numbers from this one on. The areas of a game have
+/// lower ones.
+const FIRST_MADE: u32 = 2 * MADE_OF_A_KIND;
+/// Each kind of area there has so many numbers for itself. The ports are the first kind.
+const MADE_OF_A_KIND: u32 = 1 << 20;
 
 /// The areas without landing places have the last of these numbers ([`with_modules`]).
 const FIRST_MODULE: u32 = FIRST_OWN_CELL - FIRST_MADE;
@@ -92,7 +94,7 @@ type MakesPort = Arc<dyn Fn(&str) -> Option<Level> + Send + Sync>;
 
 impl Made {
     /// The numbers of the ports.
-    const PORTS: std::ops::Range<u32> = FIRST_MADE..2 * FIRST_MADE;
+    const PORTS: std::ops::Range<u32> = FIRST_MADE..FIRST_MADE + MADE_OF_A_KIND;
 
     /// Those in `stars`, whose ports `port` makes.
     pub fn of(
@@ -115,7 +117,7 @@ impl Made {
     /// The area whose cell is at `frame`. Another cell has none.
     pub fn area(&self, frame: &CellFrame) -> Option<Area> {
         let own = Some(frame.id.0).filter(|own| *own < FIRST_OWN_CELL)?;
-        let kind = (own / FIRST_MADE).checked_sub(1)?;
+        let kind = own.checked_sub(FIRST_MADE)? / MADE_OF_A_KIND;
         let files = self.kinds.get(kind as usize)?;
         let site = made_site(frame);
         Some(Area {
@@ -428,11 +430,12 @@ impl<B> PortCells<B> {
     fn learn(&mut self, site: InternId, name: &str) {
         let files = files_of_area(name);
         let kinds = self.made.iter().flat_map(|made| &made.kinds);
-        let kind = kinds.zip(1..).find(|(own, _)| *own == files);
+        let kind = kinds.zip(0..).find(|(own, _)| *own == files);
         let Some((_, kind)) = kind.filter(|_| files != name) else {
             return;
         };
-        let numbers = CellId(kind * FIRST_MADE)..CellId((kind + 1) * FIRST_MADE);
+        let first = FIRST_MADE + kind * MADE_OF_A_KIND;
+        let numbers = CellId(first)..CellId(first + MADE_OF_A_KIND);
         let ports = self.others.range(numbers.clone());
         let ports = ports.map(|(cell, (site, _))| (*cell, Some(*site)));
         let areas = self.areas.iter().map(|areas| &areas.all);

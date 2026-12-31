@@ -786,7 +786,11 @@ fn space(
             allow_client_mods: None,
         },
     };
-    let profile = context.loaded_profile(Some(vfs::Game::Kotor1));
+    // The one active profile says which game it is, as for the arena. With a profile for each game
+    // it is the game that the stage takes without a profile.
+    let game = context.game_of_module(discovery, crate::space_arena::NAME);
+    let game = game.unwrap_or_else(|| crate::stage::space_game(discovery, None));
+    let profile = context.loaded_profile(Some(game));
     let spec = Spec {
         joins,
         sheet: crate::arena::sheet(),

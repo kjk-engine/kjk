@@ -44,6 +44,21 @@ path = "samples/projects/wayfarers/rules/together"
 The script never asks which kind of game it is. It names the character who earned something, and the
 rules of the session say whose purse that is.
 
+## A server for a group of friends
+
+The file `server.toml` has the settings of a server with `rules/server`. This command starts it, and
+the players join the address of the computer at the port 9301:
+
+```sh
+kjk-server run samples/projects/wayfarers/server.toml
+```
+
+Change `secret` before other computers can reach the server. The profile of each player needs the mods
+`samples/projects/wayfarers` and `samples/projects/wayfarers/rules/server`, in this order. The server
+needs no files of a game. The players then land in a port on Wick, which is a flat field with ships.
+With the folders of both games in `kotor1` and `kotor2` a ship can also land on the plains of Khoonda.
+[`docs/SERVER.md`](../../../docs/SERVER.md) describes the settings and the saves.
+
 ## What the check does
 
 `cargo run --release -p vehicle_probes --features mods --example projects -- wayfarers`
@@ -53,3 +68,6 @@ their ships and fly to six different places at the same time. One of these is in
 system. The first three players have 300, 500 and 200 credits afterwards, and the other three have
 none. The same happens in a universe of a server, whose players come after it has begun. In the last
 part a ship docks at a wreck and gets 600 credits once.
+
+`cargo run --release -p kjk_server --features probes --example checks -- friends` runs the server with
+the settings of `server.toml`. Two players connect to it over UDP.

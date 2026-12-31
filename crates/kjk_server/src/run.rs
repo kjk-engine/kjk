@@ -1,4 +1,4 @@
-//! The processes of a server.
+//! The processes of a server, and all of them in one ([`all`]).
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -42,6 +42,42 @@ const RECORDS_S: u64 = 60;
 
 /// Where a process says what happens.
 pub type Say<'a> = &'a dyn Fn(&str);
+
+/// Runs the directory and all universes of a server in this process until `stops`. When one of them
+/// ends, the others stop too. Each universe is saved before it ends.
+pub fn all(
+    settings: &Settings,
+    world: &(dyn World + Sync),
+    stops: &AtomicBool,
+    say: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    /// Stops the others, also when the thread that has it panics.
+    struct Last<'a>(&'a AtomicBool);
+    impl Drop for Last<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    std::thread::scope(|scope| {
+        let service = scope.spawn(|| {
+            let _last = Last(stops);
+            directory(settings, stops, &|what| say(what))
+        });
+        let universes = (0..settings.universes.len() as u16).map(|nth| {
+            scope.spawn(move || {
+                let _last = Last(stops);
+                universe(settings, world, nth, stops, &|what| say(what))
+            })
+        });
+        let parts: Vec<_> = universes.collect();
+        let mut done = Ok(());
+        for part in parts.into_iter().chain([service]) {
+            let ended = part.join();
+            done = done.and(ended.unwrap_or_else(|_| Err("a part of the server broke".into())));
+        }
+        done
+    })
+}
 
 /// Runs the directory until `stops`.
 pub fn directory(settings: &Settings, stops: &AtomicBool, say: Say<'_>) -> Result<(), String> {
@@ -115,7 +151,8 @@ pub fn universe(
         Some((head, written)) => {
             let levels = SavedLevels::new(world, nth, &head);
             let level = |cell| levels.of(cell, "");
-            let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
+            let policy = UniverseLoadPolicy::default();
+            let loaded = Universe::from_head_with_rules(&head, level, policy, world.rules());
             let mut universe = levels.end(loaded.map_err(text))?.universe;
             saved = universe.characters();
             let mut level = |cell, module: &str| levels.of(cell, module);
@@ -139,7 +176,7 @@ pub fn universe(
     universe.set_transition_rule(who_leaves(&universe));
     universe.set_portals_wait(true);
 
-    let mut server = server_of(settings, &universe)?;
+    let mut server = server_of(settings, world, &universe)?;
     // A player without a character comes as a new one.
     let kept = handoffs.kept_seats(&universe, &saved, &claim.guests);
     for (seat, key) in kept.map_err(text)? {
@@ -401,7 +438,11 @@ fn others(servers: &BTreeMap<u16, SocketAddr>, own: u16) -> BTreeMap<u16, Socket
     others.map(|(nth, address)| (*nth, *address)).collect()
 }
 
-fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String> {
+fn server_of(
+    settings: &Settings,
+    world: &dyn World,
+    universe: &Universe,
+) -> Result<Server, String> {
     let mut secret = [0; 32];
     getrandom::fill(&mut secret).map_err(text)?;
     let first = universe.cell(universe.primary_cell());
@@ -421,10 +462,10 @@ fn server_of(settings: &Settings, universe: &Universe) -> Result<Server, String>
         join_key: settings.password.as_deref().map(JoinKey::new),
         credentials: Credentials {
             build: settings.build.clone(),
-            rules_edition: rules::DEFAULTS.handshake_edition(),
+            rules_edition: world.rules().handshake_edition(),
             combat_modes: first.sim().level().combat_modes().mode_versions(),
             sync_capable: false,
-            games: Vec::new(),
+            games: world.mods().into_iter().collect(),
             name: "server".to_string(),
             reconnect: None,
             client_mods: ClientModsSummary::default(),

@@ -1,16 +1,60 @@
-# A server of several universes
+# A server without a window
 
-`kjk-server` runs a world for many players without a window. A server has one or more
-universes. Each universe has its own star systems, runs in its own process and saves itself.
-A ship that jumps to a star system of another universe goes to the other process, and the
-players on board follow it.
+`kjk-server` runs a world for a group of friends or for many players, and it draws nothing. A
+server has one or more universes. Each universe has its own star systems and saves itself. It can
+run in a process of its own. A ship that jumps to a star system of another universe goes to the other
+process, and the players on board follow it.
 
 The code is the crate `kjk_server`. `docs/NET.md` describes the network between the players
 and the host, how a ship goes to another server and how a universe is saved.
 
-## Starting a server
+## A server for a group of friends
 
-All processes read the same settings file. This one has two universes on one computer:
+One settings file and one command are enough for a group of friends. The server runs on a second
+computer or on a rented one, and it goes on when nobody plays. This is the settings file of the
+sample project [`samples/projects/wayfarers`](../samples/projects/wayfarers/README.md):
+
+```toml
+mods = [".", "rules/server"]
+folder = "../wayfarers-saves"
+secret = "write your own words here"
+directory = "127.0.0.1:9300"
+
+[[universes]]
+planet = "wayfarers:body/wick"
+listen = "0.0.0.0:9301"
+address = "127.0.0.1:9301"
+```
+
+```sh
+kjk-server check samples/projects/wayfarers/server.toml
+kjk-server run samples/projects/wayfarers/server.toml
+```
+
+`check` reads the settings and the mods, says what is wrong with them and ends. `run` runs the whole
+server in one process until you press Ctrl+C. The friends join with `kjk join` and the address of the
+computer, such as `kjk join 203.0.113.5:9301`. Their profiles need the same mods. A server without
+`mods` has the star systems of kjk and of KOTOR 1, and the friends then need no mods.
+
+- **Travel.** The friends do not have to stay together. Each of them can be on another planet, in a
+  ship or in space. The server runs up to 16 places at the same time (`cells`).
+- **Saves.** The server saves the universe every 30 seconds (`save_every_s`) and when it stops. A
+  trade or a docking is saved at once. When the server starts again, everybody has the same
+  character at the same place. There is only this one save. Nobody can load an older one.
+- **Rules.** The section `[session]` of a mod decides whose purse the credits go into, whether
+  somebody can pause and what a defeat means ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)).
+- **The network.** Only the port in `listen` has to be reachable from outside, over UDP. The address
+  in `directory` is for the server alone.
+
+This server does not play the story of KOTOR. For the story one of the friends hosts the game with
+`kjk host` ([`COOP.md`](COOP.md)). `kjk host --headless --seconds N` is for measurements. It has a
+single area, saves nothing and ends after N seconds.
+
+## A server with several processes
+
+A larger server runs each universe in a process of its own, also on several computers. When one
+process crashes, the others go on. All processes read the same settings file. This one has two
+universes on one computer:
 
 ```toml
 folder = "saves"
@@ -39,7 +83,7 @@ kjk-server universe 0 server.toml
 kjk-server universe 1 server.toml
 ```
 
-`check` reads the settings, says what is wrong with them and ends. The directory tells the
+The directory tells the
 processes where the others are. It also tells them the current tick of the whole server, so the
 time is the same in all universes. Ctrl+C stops a process. A universe is saved before its process
 ends.
@@ -63,8 +107,10 @@ A server needs the settings `folder`, `secret` and `directory`, and at least one
 | `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. A limit is a number from 10 to 100,000. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
 | `hide_unknown_ships` | false | With `true` a player in space is sent only the ships that the sensors of the player's ship have found, so a changed game cannot show the others. See "Ships that the sensors have not found" below. |
 | `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
-| `kotor1`, `kotor2` | none | The folders of KOTOR 1 and KOTOR 2. With them ships can land in areas of KOTOR 1. A server needs both folders or none. The section about the world says more. |
-| `records` | none | A list of record files that change the star systems, the vehicles, the factions and the animations. |
+| `kotor1`, `kotor2` | none | The folders of KOTOR 1 and KOTOR 2. With them ships can land in areas of KOTOR 1, or in those of KOTOR 2 when the mods are for KOTOR 2. A server needs both folders or none. The section about the world says more. |
+| `mods` | none | A list of mods. Each one is a folder with a `mod.toml` or a packed mod (`.kjkmod`). See "The mods of a server" below. |
+| `profile` | none | A profile whose mods the server has, instead of the list `mods`. |
+| `records` | none | A list of record files that change the star systems, the vehicles, the factions and the animations. A server with `mods` or a `profile` cannot have it. |
 | `save_every_s` | 30 | A universe is saved at least once in so many seconds, from 1 to 3,600. |
 | `recordings` | 0 | How many recordings of each universe are kept, from 0 to 10,000. Each one has a minute. With 0 the server records nothing. |
 
@@ -114,6 +160,41 @@ The switch costs time for each player who may not see something, because that pl
 of the ships of its own. The check is `ships and goods that the sensors do not know` of the group
 `far ships` of `kjk sim probes`.
 
+## The mods of a server
+
+A server loads the mods that `mods` or `profile` names. It has their records, their rules, their
+WASM modules and their scripts, and the rules of the session from `[session]`. They work in the
+ports, in space and in the areas of KOTOR.
+
+- **The players need the same mods.** Each player needs a profile with the same mods in the same
+  versions and in the same order. A player with other mods cannot join, and the game names the mods
+  of the server. On a server without mods, the game leaves out the mods of the player's profile and
+  joins without them.
+- **Mods for pictures, sounds and screens.** A server does not need them, and nobody compares them.
+  Leave them out of the server's list. Each player can have others.
+- **The game.** All mods of a server have to be for the same game. With mods for KOTOR 2 the
+  characters, the star systems and the areas are those of KOTOR 2, and the players need KOTOR 2.
+- **Several areas.** The players of a server are in several areas at once. Each mod with code
+  therefore needs `multi_cell = true` under `[streaming]` in its `mod.toml`.
+- **A defeat.** A project whose rules say `defeat = "load_save"`, or nothing about it, has
+  `"safe_place"` on a server, because no player can load a save there.
+
+The game pauses a mod with a mistake and plays without it. A server does not start then. `kjk-server
+check` and the start of the server name the mod and say what is wrong with it. These mods cannot be
+on a server:
+
+- a mod that is missing, whose `mod.toml` has a mistake, or whose code does not load
+- a mod with code that works only while one area is active
+- a mod that reads rows of the game's tables (`[wasm].rows`), when the settings name no `kotor1` and
+  `kotor2`
+- a mod that changes files of the game with the TSLPatcher
+- a mod with maps of its own (`maps/`), or with solid objects of Jedi Academy in an area, when the
+  server has the areas of KOTOR
+
+A native crate is a part of the program and not a file that a program can load. So `kjk-server` cannot
+load the native crates of a project. Such a project needs a server program of its own, and its
+players need a game with the same crates. See "A program of your own".
+
 ## Joining with the game
 
 A player joins the address of any universe, as in a game that another player hosts:
@@ -123,13 +204,15 @@ kjk join 203.0.113.5:7401
 ```
 
 - The player needs KOTOR 1, because the characters look like those of KOTOR 1. On a server with
-  the areas of KOTOR the player needs the same files of KOTOR 1 and KOTOR 2 as the server.
+  mods for KOTOR 2 the player needs KOTOR 2 instead. On a server with the areas of KOTOR the player
+  needs the same files of KOTOR 1 and KOTOR 2 as the server.
 - The fights are those of KOTOR. The server does not know whether its players have Jedi
   Academy.
 - The game has to be the same build as the server (`build`).
 - The game has to have the same vehicles, parts and star systems as the server. Without mods it
   has them. When the server has files in `records`, the player needs a mod with the same
-  records. A player whose records differ cannot join, and the game says why.
+  records. A player whose records differ cannot join, and the game says why. It is simpler to put
+  such records into a mod and to name it in `mods`.
 - Nobody is the host. So nobody can cheat, turn a mod on or off while the game runs, or move the
   clock forward by resting. Nobody can make other players leave an area before they are ready
   either. A player who tries it is told so.
@@ -214,9 +297,17 @@ walk, board a ship, fly into space, jump to another star system and land in any 
 stand in the port where new players begin. The other ports only run while somebody is there or
 flies down to them.
 
+The planets and the moons of a generated galaxy have ports too, such as those of the frontier around
+Halvane. Nobody knows these planets before a ship is near them, so their ports have no records of
+their own. The record of the galaxy says that each of its planets and moons has one. All of these
+ports have the same name with another number behind it, and the number is the place on the planet. So
+the server and the game of each player make the same field at the same place. A ship that stands in
+such a port is still there after the server has stopped and started again.
+
 No player can load a save of a server. When no player of a group stands any more, all of them wake up
 where the area begins, after the time in the rule `downed.waking.wait_ms`. Somebody aboard a ship
-wakes up where they lie. A project can choose something else with `defeat` in `[session]`.
+wakes up where they lie. A project can choose `defeat = "script"` in `[session]`, and then one of its
+mods decides.
 
 A port on a planet or a moon has day and night. The field `at_deg` in the record of a site is the
 latitude and the longitude of the site. The ports have none in their records, so they are all on the
@@ -260,6 +351,9 @@ The server needs KOTOR 2 because kjk adds the Force powers of KOTOR 2 to KOTOR 1
 Nothing of the games is drawn, and no part of the program that draws is in `kjk-server`. A server
 whose operator has no games works as before.
 
+On a server with mods for KOTOR 2 these are the areas of KOTOR 2. What the mods add to an area
+(`areas/`) is there too.
+
 - The server loads an area when a ship flies down to it or docks at a port that leads into it. The
   ship waits above the area until then, and the universe goes on meanwhile. The area ends 10 seconds after everybody has left,
   and its state is saved with the universe.
@@ -287,23 +381,27 @@ whose operator has no games works as before.
 
 ### A program of your own
 
-The program `kjk-server` runs no code of mods. A project that needs mods on its server makes a
-small program of its own out of the crate `kjk_server`:
+Most projects need no program, because `kjk-server` loads their mods. A project makes a small program
+of its own out of the crate `kjk_server` when it has native crates, when Rust code approves its trades,
+or when a part of it looks at the universe:
 
-- `Ports::with_mods(settings, mods)` makes the world above with the mods of the project. `Mods` has
-  their hooks (`session::mod_hooks::opened`), their records, and the plugins of modules for
-  vehicles and star systems. A project with native crates of its own puts them into the field
-  `engine` ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). The records in the
-  settings come after those of the mods. The mods
-  also run in the areas of KOTOR, when the settings name the folders of the games.
+- `Ports::with_mods(settings, mods)` makes the world above with the mods of the project.
+  `Mods::of(settings, engine)` reads the mods that the settings name. A project with native crates of
+  its own puts them into `engine`
+  ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). A program can also fill `Mods` by
+  itself. It then has the hooks of the mods (`session::mod_hooks::opened`), their records, and the
+  plugins of modules for vehicles and star systems. The records in the settings come after those of
+  the mods. The mods also run in the areas of KOTOR, when the settings name the folders of the
+  games.
 - `sim::set_trade_approver` gives the program the last word about each trade of a mod
   ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.
 - `Ports::with_program` adds a part that looks at the universe after each tick and changes
   something in it. See "What your program can read and change".
-- `run::directory` and `run::universe` do everything else.
+- `run::directory` and `run::universe` do everything else. `run::all` runs them in one process.
 
 The sample [`samples/projects/settlers`](../samples/projects/settlers/README.md) is such a
-program. The games of the players need the same mods.
+program. The games of the players need the same mods. When a program fills `Mods` by itself, the server
+does not tell the players which mods it has. It compares only the rules and the records.
 
 ### What your program can read and change
 
@@ -383,13 +481,14 @@ part of your own that the section above describes.
 
 - Nobody has joined such a server with the whole game yet. The checks join with the network
   client of the game, and they do not draw anything.
-- The areas of KOTOR 2 are not in the world of the program. The areas of KOTOR 1 are there only
-  when the server has the files of both games.
-- Ships cannot land in a generated star system, because the program has no areas for these places.
-- The program does not load mods, also not in the areas of KOTOR. See "A program of your own".
+- The areas of one game are in the world, never those of both. Without mods they are those of KOTOR 1.
+  They are there only when the server has the files of both games.
+- The program loads no native crates of a project and no maps of a mod. See "The mods of a server".
+- A mod for KOTOR 2 has the star systems of KOTOR 2. Its server has none of those that only KOTOR 1
+  has.
 - A ship has a room inside only when its record describes one. Of the vehicles of kjk these are the
   courier, the freighter, the frigate and the waystation.
-- In a server of your own with mods, the groups of players (`set_group` in
+- On a server with mods, the groups of players (`set_group` in
   [`modding-sdk/factions.md`](modding-sdk/factions.md)) are plain numbers, and each universe has
   its own groups. A character keeps its number on the way to another universe. When a mod there
   uses the same number for other players, the newcomer is in their group and counts as their
@@ -413,6 +512,22 @@ client of the game lands on a planet, flies to the other universe and lands ther
 in an area of the game, which the check makes up because it has no game files. There it walks through
 a door into another area and back to its ship. It also tries a door to an area that is missing, and it
 is told so.
+
+The example `checks` runs the same checks and more of them, without files of a game:
+
+```sh
+cargo run --release -p kjk_server --features probes --example checks
+```
+
+The names of checks can follow after `--`. Without a name all of them run.
+
+| Check | What happens |
+|---|---|
+| `crew` | Two players fly a ship to the other universe, and the server stops and starts again. |
+| `game` | A player with the network client of the game lands on a planet and in an area of the game, and flies to the other universe. A player with other records is refused. |
+| `mods` | A server has three mods with records, rules, a WASM module, a script and a `[session]`. A player with the same mods plays in a port and in an area of the game. Players without mods or with another version of one are refused and read which mods the server has. Eleven wrong lists of mods are named. |
+| `friends` | The sample project Wayfarers runs on one server without a window. One friend finds a wreck and lands on the moon, while the other one is on the planet. The server stops and starts again, and both go on. |
+| `generated` | A player jumps from Halvane to a star system that a generator made, and lands on a planet there. The server stops and starts again, and the player's ship is still in the port. |
 
 `kjk sim probes --only "areas of a server"` needs the files of both games. It loads every area of
 KOTOR 1 as the server does, and compares it with the area in the game.

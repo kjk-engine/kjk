@@ -25,11 +25,14 @@ content_catalog.workspace = true
 ctrlc = { version = "3.5.2", features = ["termination"] }
 faction_builtin.workspace = true
 getrandom.workspace = true
+# What the mods put into the areas of KOTOR.
+level_data.workspace = true
 net.workspace = true
 record.workspace = true
 rules.workspace = true
 server_port.workspace = true
-session.workspace = true
+# The WASM modules and the scripts of the mods that the settings name.
+session = { workspace = true, features = ["wasm-mods", "script-mods"] }
 sim.workspace = true
 sim_core.workspace = true
 sim_world.workspace = true
@@ -47,6 +50,10 @@ vfs.workspace = true
 [features]
 # Players for the checks.
 probes = ["net/probes", "dep:collision", "dep:sysinfo"]
+
+[[example]]
+name = "checks"
+required-features = ["probes"]
 
 [[example]]
 name = "proof"

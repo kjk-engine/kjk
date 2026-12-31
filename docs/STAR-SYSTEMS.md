@@ -1076,8 +1076,12 @@ works with every generator, and it changes nothing in the systems that a person 
 
 In kjk's galaxy every generated station has a market. A quarter of the planets have one too, and
 so do 15% of the moons. Six traders and a patrol of two ships fly in every sector that has two or more
-markets. Two raiders fly in every sector that has at least one market. The galaxy has no landing areas, because kjk brings no area of its own. A mod can
-add them. This record puts the area `my_mine` on half of the planets and moons.
+markets. Two raiders fly in every sector that has at least one market. The records of the galaxy have no
+landing areas, because kjk brings no area of its own. The space stage of the game and `kjk-server` add
+a port to each planet and each moon. A port is a flat field with 16 landing places (`docs/SERVER.md`,
+"The world"). In a campaign there are no such ports.
+
+A mod can add areas of its own. This record puts the area `my_mine` on half of the planets and moons.
 
 ```toml
 [[records]]

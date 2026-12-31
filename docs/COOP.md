@@ -302,6 +302,21 @@ Any player can play the main character
   its connection ends. The host's own player is in the same process
   (`Link::set_in_process`): neither side times the other out.
 
+## A host without a window
+A group of friends that wants its world on a second computer or on a rented server uses `kjk-server run
+<settings.toml>` ([`SERVER.md`](SERVER.md), "A server for a group of friends"). The host of the space
+stage and `kjk-server` step the same universe (`universe_host::UniverseHost`), so travel, docking and
+the rules of a project work the same way in both. These things are different:
+
+- Nobody is the host. No player can load a save, turn a mod on or off, or make the others leave.
+- The server saves the universe in regular intervals, and it goes on when nobody plays.
+- The players need no files of the server. Each profile needs the same mods as the server, and a
+  player with other mods reads which ones the server has.
+- There is no lobby and no story of KOTOR. For the story one of the players uses `kjk host`.
+
+`kjk host --headless --seconds N` is a tool for measurements. It steps a single area for N seconds and
+saves nothing.
+
 ## Commands
 ```bash
 kjk net session --only save_copy|hold|reload   # each in virtual time

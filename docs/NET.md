@@ -20,7 +20,11 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   travels in clear (see below). Hellos are limited per host too (32 a
   second). The version of the protocol is 26 (`wire::PROTOCOL_VERSION`). The
   comment on that constant says what each version added. A host refuses a
-  player whose kjk has another version.
+  player whose kjk has another version. `kjk-server` often has no files of a
+  game, so it compares its mods instead. The entry `server-mods`
+  (`wire::SERVER_MODS`) in the list of the games has one digest for all mods
+  and their order. The host's entry also names the mods, and the refusal
+  repeats these names. Other hosts ignore the entry.
 - `codec`: snapshots as exact XOR deltas against one the peer confirmed,
   LZ4-compressed when that is smaller (`pack`: a fight's deltas by half,
   keyframes by ~10); an 8-byte hash check on every rebuild. The modules

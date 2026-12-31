@@ -1039,7 +1039,25 @@ fn join_with(
         }
         profiles.push(lists);
     }
-    let ways = net_join::join_ways(&profiles, data);
+    let mut ways = net_join::join_ways(&profiles, data);
+    // A server without the files of a game compares only the mods.
+    for way in &mut ways {
+        let Some(loaded) = &way.profile else {
+            continue;
+        };
+        let game = loaded.profile.game;
+        if discovery.get(game).is_none() {
+            continue;
+        }
+        let install = installs::open_with_profile(discovery, game, loaded, None)?;
+        if let Some(mods) = install.same_mods()? {
+            way.data.push(net::handshake::GameFingerprint {
+                game: net::wire::SERVER_MODS.to_string(),
+                digest: mods.digest(),
+                groups: Vec::new(),
+            });
+        }
+    }
     let credentials = |way: &net_join::JoinWay| {
         let own = solo::credentials_with_rules_and_client_mods(
             spec.name,

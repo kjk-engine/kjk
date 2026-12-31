@@ -7,12 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use audit_log::LogArgs;
 use clap::Parser as _;
-use kjk_server::{Ports, Settings, replay, run};
+use kjk_server::{Ports, Settings, World as _, replay, run};
 use sim::CellId;
 use sim::event_log::LogEntry;
 
 const HELP: &str = "\
-Runs a server of several universes without a window.
+Runs a server without a window, with one universe or several.
+
+  kjk-server run <settings.toml>
+      Runs the whole server in one process. This is the usual way for a group of
+      friends. The next two commands run its parts in processes of their own.
 
   kjk-server directory <settings.toml>
       Runs the directory. A server has one. It tells the other processes where
@@ -24,8 +28,10 @@ Runs a server of several universes without a window.
       goes on with the universe.
 
   kjk-server check <settings.toml>
-      Reads the settings and says what is wrong with them. With the folders of
-      KOTOR it also loads every area where ships can land.
+      Reads the settings and says what is wrong with them. It also reads the
+      mods, and names one that is missing or broken, or that does not work when
+      players are in several areas at once. With the folders of KOTOR it loads
+      every area where ships can land.
 
   kjk-server replay <number> <recording> <settings.toml>
       Replays a recording of the universe with this number, says whether
@@ -39,7 +45,7 @@ Runs a server of several universes without a window.
       docked and what a mod changed. The options are those of
       \"kjk mod audit\", and \"kjk-server audit --help\" lists them.
 
-Ctrl+C stops a process. It saves its universe before it ends.
+Ctrl+C stops a process. It saves its universes before it ends.
 docs/SERVER.md describes the settings.";
 
 /// Replays a recording of a universe and lists every event in it, such as who died, who docked and
@@ -61,6 +67,10 @@ fn main() -> ExitCode {
     let asked: Vec<String> = std::env::args().skip(1).collect();
     let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
     let done = match asked[..] {
+        ["run", file] => with_stop(|stops| {
+            let settings = Settings::read(Path::new(file))?;
+            run::all(&settings, &Ports::new(&settings)?, stops, &say)
+        }),
         ["directory", file] => {
             with_stop(|stops| run::directory(&Settings::read(Path::new(file))?, stops, &say))
         }
@@ -101,9 +111,16 @@ fn main() -> ExitCode {
         ["check", file] => Settings::read(Path::new(file)).and_then(|settings| {
             let world = Ports::new(&settings)?;
             say("the settings are right");
+            if let Some(mods) = world.mods().filter(|mods| !mods.groups.is_empty()) {
+                let names: Vec<&str> = mods.groups.iter().map(|(name, _)| name.as_str()).collect();
+                say(&format!(
+                    "the players need these mods: {}",
+                    names.join(", ")
+                ));
+            }
             if settings.games.is_some() {
-                let areas = world.check_areas()?;
-                say(&format!("ships can land in {areas} areas of KOTOR 1"));
+                let (areas, game) = (world.check_areas()?, world.game());
+                say(&format!("ships can land in {areas} areas of {game}"));
             }
             Ok(())
         }),

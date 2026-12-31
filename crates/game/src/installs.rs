@@ -1900,6 +1900,16 @@ impl Install {
         Ok(self.mods.get_or_init(|| loaded_mods).clone())
     }
 
+    /// The mods of the profile that change the simulation, as `kjk-server` compares them. `None`
+    /// without such mods.
+    pub fn same_mods(&self) -> Result<Option<record::SameMods>, String> {
+        let Some(loaded) = &self.loaded else {
+            return Ok(None);
+        };
+        let (solved, indices) = (&loaded.solved_mods, &loaded.sim_mod_indices);
+        record::SameMods::of(solved, indices, &loaded.sources)
+    }
+
     /// The profile's WASM mods, in load order.
     pub fn wasm_mods(&self) -> &[crate::mod_hooks::WasmMod] {
         &self.wasm_mods

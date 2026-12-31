@@ -2,11 +2,38 @@
 //! and Jedi Academy cuts. The game and `kjk mod check` read them through
 //! here, so both refuse the same mods.
 
-use level_data::{Capability, FOLDERS, LevelSummary};
+use std::collections::BTreeMap;
+
+use level_data::{AreaFile, Capability, FOLDERS, LevelPath, LevelSummary};
 use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 
 use crate::manifest::{EngineApi, LEVEL_DATA_ENGINE_API, ModManifest};
-use crate::pkg::ModSource;
+use crate::{ModSource, ModSources, SolvedMod};
+
+/// The area files of the mods, each with the ID of its mod, by the name of the area.
+pub type AreaLayers = BTreeMap<String, Vec<(String, AreaFile)>>;
+
+/// The files `areas/<module>.toml` of `mods`, which are in their load order.
+pub fn area_layers(mods: &[SolvedMod], sources: &ModSources) -> Result<AreaLayers, String> {
+    let mut layers = AreaLayers::new();
+    for SolvedMod { manifest, root, .. } in mods {
+        let id = &manifest.id;
+        for (rel, text) in sources.get(root)?.texts("areas", ".toml", false)? {
+            let Some(LevelPath::Area(module)) = LevelPath::of(&rel).transpose()? else {
+                continue;
+            };
+            let area = AreaFile::parse(&text).map_err(|why| format!("mod {id:?}: {rel}: {why}"))?;
+            if area.module != module {
+                return Err(format!(
+                    "mod {id:?}: {rel}: the file names {:?}, and its file name must then be {}.toml",
+                    area.module, area.module
+                ));
+            }
+            layers.entry(module).or_default().push((id.clone(), area));
+        }
+    }
+    Ok(layers)
+}
 
 /// Reads and checks every level file of a mod. The error names the first
 /// bad file.

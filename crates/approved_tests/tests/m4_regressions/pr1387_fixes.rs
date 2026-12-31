@@ -230,6 +230,36 @@ fn kjk_server_lets_the_game_play() {
     println!("{}", done.expect("the player flies"));
 }
 
+/// A player lands on a planet that a generator made. The port is the same one in the game and on the
+/// server, and the ship is still there after the server has started again.
+#[test]
+fn kjk_server_has_ports_in_generated_systems() {
+    let folder = std::env::temp_dir().join(format!("kjk-server-made-{}", std::process::id()));
+    let done = kjk_server::game_probes::a_ship_lands_in_a_generated_system(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the player lands"));
+}
+
+/// The settings of a server name three mods. A player with the same mods plays there, and players
+/// with other ones are refused. Wrong mods are named before the server starts.
+#[test]
+fn kjk_server_has_the_mods_of_its_settings() {
+    let folder = std::env::temp_dir().join(format!("kjk-server-mods-{}", std::process::id()));
+    let done = kjk_server::game_probes::a_server_has_the_mods_of_its_settings(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the server has the mods"));
+}
+
+/// Two friends play the sample project Wayfarers on a server without a window. They are at
+/// different places, and both go on there after the server has started again.
+#[test]
+fn kjk_server_runs_a_sample_for_friends() {
+    let folder = std::env::temp_dir().join(format!("kjk-server-friends-{}", std::process::id()));
+    let done = kjk_server::game_probes::friends_play_a_sample_project(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{}", done.expect("the friends play"));
+}
+
 #[test]
 fn net_places_in_the_galaxy_come_back_from_their_bytes() {
     net::session::places::probes::places_come_back();

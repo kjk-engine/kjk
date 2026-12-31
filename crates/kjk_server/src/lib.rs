@@ -1,15 +1,16 @@
 //! A server of several universes without a window (docs/SERVER.md).
 //!
 //! Each process runs one universe ([`run::universe`]), and one more runs the directory that
-//! tells them where the others are ([`run::directory`]). All of them read the same
-//! [`Settings`]. What a universe looks like comes from a [`World`]. The program `kjk-server`
-//! has the star systems and the vehicles that come with kjk ([`Ports`]). It needs no files of a
-//! game. With the files of KOTOR it has the areas of KOTOR 1 as well. A project with a program
-//! of its own can give it mods ([`Mods`]). The sample `samples/projects/settlers` is such a
-//! program.
+//! tells them where the others are ([`run::directory`]). A small server runs all of this in one
+//! process ([`run::all`]). All of them read the same [`Settings`]. What a universe looks like comes from a [`World`]. The program `kjk-server`
+//! has the star systems and the vehicles that come with kjk ([`Ports`]), and the mods that the
+//! settings name ([`ModList`]). It needs no files of a game. With the files of KOTOR it has the
+//! areas of the game as well. A project with crates of its own needs a program of its own
+//! ([`Mods`]). The sample `samples/projects/settlers` is such a program.
 
 #[cfg(feature = "probes")]
 pub mod game_probes;
+mod mods;
 mod ports;
 #[cfg(feature = "probes")]
 pub mod probes;
@@ -18,6 +19,7 @@ pub mod replay;
 pub mod run;
 mod settings;
 
+pub use mods::{ModList, Profiled};
 pub use ports::{Mods, Ports, engine};
 pub use program::{Program, Running};
 pub use settings::{Settings, UniverseSettings};
@@ -25,7 +27,10 @@ pub use universe_host::Landed;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use net::wire::GameFingerprint;
+use rules::RuleBook;
 use sim::{
     CellFrame, CellId, Level, RecordedCellLifecycle, Universe, UniverseHead, UniverseRecording,
 };
@@ -106,6 +111,17 @@ pub trait World {
 
     /// Says what the save of a universe does not have, because it comes from the settings.
     fn settle(&self, _nth: u16, _universe: &mut Universe) {}
+
+    /// The rules of all universes. The games of the players need the same ones.
+    fn rules(&self) -> Arc<RuleBook> {
+        Arc::new(RuleBook::defaults())
+    }
+
+    /// The mods that the games of the players need as well (`net::wire::SERVER_MODS`). Without an
+    /// answer nobody compares them.
+    fn mods(&self) -> Option<GameFingerprint> {
+        None
+    }
 
     /// What looks at the universe `nth` after each tick and changes something in it. The world
     /// of kjk has nothing like that. The process makes it before it has the universe, and it can
