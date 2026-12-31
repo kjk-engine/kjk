@@ -4,6 +4,7 @@
 //! ahead of the host, and at what it costs a host with many players.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::Arc;
 
 use collision::BoxWorld;
@@ -436,7 +437,7 @@ fn crews_and_squads() -> Result<String, String> {
 }
 
 /// What a tick costs the host, in microseconds.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Cost {
     interest_mean: f64,
     interest_slow: f64,
@@ -444,6 +445,16 @@ struct Cost {
     encode_slow: f64,
     /// How much a player is sent in a second.
     kb: f64,
+}
+
+impl fmt::Display for Cost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:.0} us in each tick to read who sees what and {:.0} us in the slowest hundredth, {:.0} us in each tick to write the packets and {:.0} us in the slowest jobs, and {:.1} KB/s for each player",
+            self.interest_mean, self.interest_slow, self.encode_mean, self.encode_slow, self.kb
+        )
+    }
 }
 
 /// 64 players and 300 ships are in one piece of space. The host is measured while it sends every
@@ -546,7 +557,7 @@ fn cost() -> Result<String, String> {
     check(
         is_right,
         format!(
-            "{flying} ships with {seated} players, and {hidden} crafts and people are hidden from a player on average. Microseconds in each tick when the host sends every ship: {all:.0?}. When it sends the ships that the sensors found: {found:.0?}"
+            "{flying} ships with {seated} players, and {hidden} crafts and people are hidden from a player on average. When the host sends every ship: {all}. When it sends the ships that the sensors found: {found}"
         ),
     )
 }

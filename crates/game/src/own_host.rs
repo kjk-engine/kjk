@@ -41,6 +41,7 @@ use vfs::{Discovery, Game};
 use crate::by_hand::Outfit;
 use crate::campaign_host::{About, Campaign};
 use crate::profile::LoadedProfile;
+use crate::settings::Settings;
 use crate::solo::OpenNet;
 use crate::stage::{SessionAssets, Stage};
 use crate::stage_cells::StageCells;
@@ -878,6 +879,7 @@ fn obey(
         }
         Order::Abandon => server.abandon_install(now),
         Order::Load(campaign) => {
+            let added = host.added_interest();
             host.stop(now, server);
             let is_outside = campaign.begins_outside();
             let (announced, after) = campaign.first;
@@ -886,7 +888,7 @@ fn obey(
                 false => server.reloaded(now, announced, &after),
             }
             keep(server, &campaign.keys);
-            let (cells, added) = (Box::new(campaign.cells), host.added_interest());
+            let cells = Box::new(campaign.cells);
             let keeps = keeps_seats(&campaign.universe);
             let host = UniverseHost::start(now, server, campaign.universe, cells, added);
             return host.keeping_seats(keeps);
