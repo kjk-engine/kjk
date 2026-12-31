@@ -246,6 +246,12 @@ fn fits(room: &LandingRoom) -> bool {
         && room.blocked == 0
 }
 
+/// Whether the courier stands on the place `landing`, where it has the room `room`. The ramp of a
+/// ship that floats stays up, and nobody can get out.
+fn stands(level: &Level, room: &LandingRoom, landing: &LandingRecord) -> Result<bool, String> {
+    vehicle_probes::ramps::stands(level, SHIP, (room.middle, landing.facing_deg))
+}
+
 /// What is wrong with the landing places of a site.
 fn uneven_places(level: &Level, site: &SiteRecord) -> Result<Vec<String>, String> {
     let ship = sim::InternId::of(SHIP);
@@ -255,8 +261,7 @@ fn uneven_places(level: &Level, site: &SiteRecord) -> Result<Vec<String>, String
         if !fits(&room) {
             wrong.push(format!("{} place {nth}: {room:?}", site.module));
         }
-        // The ramp of a ship that floats stays up, and nobody can get out.
-        if !vehicle_probes::ramps::stands(level, SHIP, (room.middle, landing.facing_deg))? {
+        if !stands(level, &room, landing)? {
             wrong.push(format!(
                 "{} place {nth}: the courier does not stand on the ground, {room:?}",
                 site.module
@@ -585,14 +590,14 @@ fn other_landings(game: Game) -> Result<String, String> {
     };
     let lines: Vec<String> = found.into_iter().flatten().collect();
     Ok(match lines.is_empty() {
-        true => "the courier fits on every place of the records".into(),
+        true => "the courier fits and stands on every place of the records".into(),
         false => format!("\n{}", lines.join("\n")),
     })
 }
 
-/// For each landing place of `site` on which the courier does not fit the closest places where it
-/// does. A place is left out where the courier would touch one that lands on another place of the
-/// site.
+/// For each landing place of `site` on which the courier does not fit or stand the closest places
+/// where it does. A place is left out where the courier would touch one that lands on another
+/// place of the site.
 fn closest_landings(level: &Level, site: &SiteRecord) -> Result<Vec<String>, String> {
     let ship = sim::InternId::of(SHIP);
     let courier = level
@@ -608,7 +613,7 @@ fn closest_landings(level: &Level, site: &SiteRecord) -> Result<Vec<String>, Str
     let mut lines = Vec::new();
     for (nth, landing) in site.landings.iter().enumerate() {
         let now = room(landing).ok_or("there is no courier")?;
-        if fits(&now) {
+        if fits(&now) && stands(level, &now, landing)? {
             continue;
         }
         lines.push(format!(
@@ -647,6 +652,10 @@ fn closest_landings(level: &Level, site: &SiteRecord) -> Result<Vec<String>, Str
                 })
             });
             let Some(there) = free else { continue };
+            let room = room(&there).ok_or("there is no courier")?;
+            if !stands(level, &room, &there)? {
+                continue;
+            }
             // Who gets out needs room beside the ship, and a way into the area.
             let beside = (0..8).filter_map(|side| {
                 let (sin, cos) = (side as f32 * 45.0).to_radians().sin_cos();
@@ -662,7 +671,6 @@ fn closest_landings(level: &Level, site: &SiteRecord) -> Result<Vec<String>, Str
             let leads = entry.is_some_and(|entry| {
                 (beside.iter()).any(|from| sim::way_between(level, *from, entry))
             });
-            let room = room(&there).ok_or("there is no courier")?;
             lines.push(format!(
                 "    {{ at = {:?}, facing_deg = {} }}: {:.1} m away, ground {:.2}, raised {:.2}, \
                  blocked {}, room for people on {} of 8 sides, {}",
