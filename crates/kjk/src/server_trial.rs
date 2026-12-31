@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use vfs::Game;
 
 use crate::bench::run_game;
+use crate::sample_mods::copy_dir;
 
 /// How long one stage may take, with the time that the games need to load.
 const LONGEST_STAGE: Duration = Duration::from_secs(1_500);
@@ -33,6 +34,11 @@ const PLANETS: [&str; 2] = ["dantooine", "tatooine"];
 
 /// The two players. The first one is the one who does the most.
 const PLAYERS: [&str; 2] = ["Anna", "Ben"];
+
+/// The server saves this often, in seconds. The trial keeps the saves before each stage.
+const SAVES_EVERY_S: u64 = 5;
+/// The file with what the trial itself knew before a stage.
+const KNEW: &str = "trial.json";
 
 /// Cells with this number or a higher one are parts of space or rooms inside of ships.
 const SPACE: u32 = sim::FIRST_OWN_CELL;
@@ -111,6 +117,8 @@ pub struct Options {
     /// The program of the server. Without it the trial takes the one beside this program.
     pub server: Option<PathBuf>,
     pub size: (u32, u32),
+    /// The stage that the trial begins with. An earlier trial has to have come this far.
+    pub from: Option<String>,
 }
 
 /// The processes of the server. They are killed when this is dropped.
@@ -120,22 +128,33 @@ struct Server {
     /// How many times it was started. Each start has log files of its own.
     starts: u32,
     running: Vec<(&'static str, Child)>,
+    directory: SocketAddr,
     universes: [SocketAddr; 2],
 }
 
+/// Three addresses that are free, for the directory and the two universes.
+fn free_addresses() -> Result<[SocketAddr; 3], String> {
+    // The sockets stay open until all three ports are known, so no port comes twice.
+    let sockets = [0; 3].map(|_| UdpSocket::bind("127.0.0.1:0"));
+    let [directory, first, second] = sockets
+        .each_ref()
+        .map(|socket| socket.as_ref().map_err(text)?.local_addr().map_err(text));
+    Ok([directory?, first?, second?])
+}
+
 impl Server {
-    /// Writes the settings of a new server into `folder`.
-    fn new(program: PathBuf, folder: PathBuf, games: [&Path; 2]) -> Result<Self, String> {
+    /// Writes the settings of a server into `folder`.
+    fn new(
+        program: PathBuf,
+        folder: PathBuf,
+        games: [&Path; 2],
+        [directory, first, second]: [SocketAddr; 3],
+    ) -> Result<Self, String> {
         std::fs::create_dir_all(&folder).map_err(text)?;
-        // The sockets stay open until all three ports are known, so no port comes twice.
-        let sockets = [0; 3].map(|_| UdpSocket::bind("127.0.0.1:0"));
-        let [directory, first, second] = sockets
-            .each_ref()
-            .map(|socket| socket.as_ref().map_err(text)?.local_addr().map_err(text));
-        let (directory, universes) = (directory?, [first?, second?]);
+        let universes = [first, second];
         let mut settings = format!(
             "folder = \"saves\"\nsecret = \"only for a trial on this computer\"\n\
-             directory = \"{directory}\"\nbuild = {}\nkotor1 = {}\nkotor2 = {}\n",
+             directory = \"{directory}\"\nsave_every_s = {SAVES_EVERY_S}\nbuild = {}\nkotor1 = {}\nkotor2 = {}\n",
             json!(kjk_game::build_stamp().git_sha),
             json!(games[0].to_string_lossy()),
             json!(games[1].to_string_lossy()),
@@ -152,6 +171,7 @@ impl Server {
             folder,
             starts: 0,
             running: Vec::new(),
+            directory,
             universes,
         })
     }
@@ -1139,21 +1159,88 @@ impl Trial {
         self.ends(&games, ["3-helm", "1-back"])
     }
 
-    /// All stages. The server stops and starts again before two of them.
-    fn all(&mut self) -> Result<(), String> {
+    /// All stages, or those from the stage `from` on. The server stops and starts again before two of
+    /// them.
+    fn all(&mut self, from: usize) -> Result<(), String> {
         let said = self.server.check()?;
         self.check(true, format!("kjk-server check: {said}"));
         self.server.start()?;
-        self.arrive()?;
-        self.starts_again()?;
-        self.land()?;
-        self.travel()?;
-        self.visit()?;
-        self.dock()?;
-        self.starts_again()?;
-        self.come_back()?;
-        self.board()?;
+        for (nth, (name, begins_again, stage)) in STAGES.iter().enumerate().skip(from) {
+            if nth > from {
+                self.keeps(name)?;
+                if *begins_again {
+                    self.starts_again()?;
+                }
+            }
+            stage(self)?;
+        }
         self.server.stop()
+    }
+
+    /// Keeps the saves of the server and of the players, so that a later trial can begin with the
+    /// stage `name`.
+    fn keeps(&mut self, name: &str) -> Result<(), String> {
+        // The players have left, and the server saves once more.
+        std::thread::sleep(Duration::from_secs(SAVES_EVERY_S + 2));
+        self.server.all_run()?;
+        let kept = kept(&self.table.out, name);
+        if kept.exists() {
+            std::fs::remove_dir_all(&kept).map_err(text)?;
+        }
+        for folder in ["server", "players"] {
+            copy_dir(&self.table.out.join(folder), &kept.join(folder)).map_err(text)?;
+        }
+        let [first, second] = self.last.as_ref().ok_or("no stage was played before")?;
+        let [one, two] = self.server.universes;
+        let addresses = [self.server.directory, one, two].map(|address| address.to_string());
+        let knew = json!({
+            "ships": self.ships,
+            "last": [first.0, second.0],
+            "addresses": addresses,
+        });
+        std::fs::write(kept.join(KNEW), knew.to_string()).map_err(text)
+    }
+}
+
+/// The name of a stage, whether the server stops and starts again before it, and what plays it.
+type Stage = (&'static str, bool, fn(&mut Trial) -> Result<(), String>);
+
+const STAGES: [Stage; 7] = [
+    ("arrive", false, Trial::arrive),
+    ("land", true, Trial::land),
+    ("travel", false, Trial::travel),
+    ("visit", false, Trial::visit),
+    ("dock", false, Trial::dock),
+    ("come-back", true, Trial::come_back),
+    ("board", false, Trial::board),
+];
+
+/// The folder with everything that a trial needs to begin with the stage `name`.
+fn kept(out: &Path, name: &str) -> PathBuf {
+    out.join("before").join(name)
+}
+
+/// What the trial itself knew before a stage.
+struct Knew {
+    ships: [u64; 2],
+    last: Option<[Seen; 2]>,
+    addresses: [SocketAddr; 3],
+}
+
+impl Knew {
+    fn read(kept: &Path) -> Result<Self, String> {
+        let said = std::fs::read(kept.join(KNEW))
+            .map_err(|why| format!("no earlier trial came to this stage: {why}"))?;
+        let mut all: Value = serde_json::from_slice(&said).map_err(text)?;
+        let addresses: [String; 3] =
+            serde_json::from_value(all["addresses"].take()).map_err(text)?;
+        let [directory, first, second] = addresses.map(|address| address.parse().map_err(text));
+        let [one, two]: [Value; 2] = serde_json::from_value(all["last"].take()).map_err(text)?;
+        Ok(Self {
+            ships: serde_json::from_value(all["ships"].take()).map_err(text)?,
+            last: Some([Seen(one), Seen(two)]),
+            addresses: [directory?, first?, second?],
+        })
     }
 }
 
@@ -1286,8 +1373,8 @@ impl Docking {
 pub fn run(options: &Options) -> ExitCode {
     let mut report = Report::default();
     match prepared(options, std::mem::take(&mut report)) {
-        Ok(mut trial) => {
-            if let Err(why) = trial.all() {
+        Ok((mut trial, from)) => {
+            if let Err(why) = trial.all(from) {
                 trial.check(false, why);
             }
             outln!("  pictures: {}", trial.table.out.display());
@@ -1298,8 +1385,19 @@ pub fn run(options: &Options) -> ExitCode {
     report.finish(json!({}))
 }
 
-/// The server and the two players, with empty folders.
-fn prepared(options: &Options, report: Report) -> Result<Trial, String> {
+/// The server and the two players, and the number of the first stage. The folders are empty, or they
+/// are as an earlier trial kept them before this stage.
+fn prepared(options: &Options, report: Report) -> Result<(Trial, usize), String> {
+    let from = match &options.from {
+        None => 0,
+        Some(from) => {
+            let nth = STAGES.iter().position(|(name, ..)| name == from);
+            nth.ok_or_else(|| {
+                let names = STAGES.map(|(name, ..)| name).join(", ");
+                format!("there is no stage {from}. The stages are {names}")
+            })?
+        }
+    };
     let exe = std::env::current_exe().map_err(text)?;
     let beside = exe.with_file_name(format!("kjk-server{}", std::env::consts::EXE_SUFFIX));
     let program = options.server.clone().unwrap_or(beside);
@@ -1318,16 +1416,38 @@ fn prepared(options: &Options, report: Report) -> Result<Trial, String> {
     let games = [one?.root.clone(), two?.root.clone()];
     let out = std::path::absolute(kjk_game::run_files::artifacts().join("server-trial"));
     let out = out.map_err(text)?;
-    // The players of an earlier trial and the save of its server are not wanted.
-    if out.exists() {
-        std::fs::remove_dir_all(&out).map_err(text)?;
-    }
+    let knew = match from {
+        // The players of an earlier trial and the save of its server are not wanted.
+        0 => {
+            if out.exists() {
+                std::fs::remove_dir_all(&out).map_err(text)?;
+            }
+            Knew {
+                ships: [0, 0],
+                last: None,
+                addresses: free_addresses()?,
+            }
+        }
+        from => {
+            let kept = kept(&out, STAGES[from].0);
+            let knew = Knew::read(&kept)?;
+            for folder in ["server", "players"] {
+                let there = out.join(folder);
+                if there.exists() {
+                    std::fs::remove_dir_all(&there).map_err(text)?;
+                }
+                copy_dir(&kept.join(folder), &there).map_err(text)?;
+            }
+            knew
+        }
+    };
     let server = Server::new(
         program,
         out.join("server"),
         games.each_ref().map(|game| &**game),
+        knew.addresses,
     )?;
-    Ok(Trial {
+    let trial = Trial {
         table: Table {
             exe,
             out,
@@ -1335,7 +1455,8 @@ fn prepared(options: &Options, report: Report) -> Result<Trial, String> {
         },
         server,
         report,
-        last: None,
-        ships: [0, 0],
-    })
+        last: knew.last,
+        ships: knew.ships,
+    };
+    Ok((trial, from))
 }
