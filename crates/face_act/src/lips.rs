@@ -140,6 +140,34 @@ const COVERS: [(&str, f32); 5] = [
 ];
 /// How long (seconds) the corners take to go apart and to come back.
 const SPREAD_SOFT_S: f32 = 0.09;
+/// The vowels that a speaker makes with a flat mouth, and how flat it is for
+/// each, from 0 to 1. The teeth stay nearly together, and the corners of the
+/// mouth go to the sides. An open jaw under wide lips looks like an "ah".
+const FLATS: [(&str, f32); 5] = [
+    ("IY", 1.0),
+    ("EY", 0.8),
+    ("IH", 0.7),
+    ("Y", 0.6),
+    ("EH", 0.3),
+];
+/// The same for the second half of an "ay".
+const FLAT_IN_AY: f32 = 0.7;
+/// The tongue makes these sounds, so the lips keep the shape of a flat vowel
+/// beside them. The number says how much of it.
+const FLAT_BESIDE: [&str; 10] = ["T", "D", "N", "NG", "S", "Z", "K", "G", "L", "HH"];
+const FLAT_KEEPS: f32 = 0.95;
+/// An S and a Z are this flat beside any vowel that is not round.
+const FLAT_IN_S: f32 = 0.5;
+/// The lips have a shape of their own for these, and it wins over the flat one.
+const FLAT_ENDS: [&str; 17] = [
+    "W", "UW", "OW", "AO", "OY", "UH", "R", "SH", "ZH", "CH", "JH", "M", "B", "P", "F", "V", "AE",
+];
+const FLAT_ENDS_S: f32 = 0.06;
+/// How long (seconds) the mouth takes to become flat, and how long it stays so
+/// after the last sound of a phrase. It closes from there. If it let go at the
+/// sound's end, the jaw would fall open after the word.
+const FLAT_SOFT_S: f32 = 0.08;
+const FLAT_LINGERS_S: f32 = 0.2;
 
 /// How the mouth moves in a line.
 #[derive(Debug, Clone, Default)]
@@ -156,6 +184,12 @@ pub struct Movement {
     pub teeth: Vec<f32>,
     /// How far the corners of the mouth are apart, from 0 to 1.
     pub spread: Vec<f32>,
+    /// How flat the mouth is for an "ee" and the sounds beside it, from 0 to 1.
+    pub flat: Vec<f32>,
+    /// How tall it is for an "ah" and the first half of an "ay" or "ow".
+    pub tall: Vec<f32>,
+    /// How far the lips part to show the teeth of an S or Z, from 0 to 1.
+    pub hiss: Vec<f32>,
     /// How far the lips close over the teeth for a round sound, from 0 to 1.
     pub cover: Vec<f32>,
     /// How round they are for one, from 0 to 1.
@@ -275,6 +309,36 @@ fn part_between(
         }
     }
     parts
+}
+
+/// When the mouth is flat, and how flat: the start, the end and a share.
+fn flats(spans: &[(&str, f32, f32)]) -> Vec<(f32, f32, f32)> {
+    let of = |n: Option<usize>| {
+        let name = n.and_then(|n| spans.get(n)).map_or(PAUSE, |span| span.0);
+        (FLATS.iter().find(|(flat, _)| *flat == name)).map_or(0.0, |(_, far)| *far)
+    };
+    (spans.iter().enumerate())
+        .filter_map(|(n, &(name, start, end))| {
+            let (start, far) = if name == "AY" {
+                ((start + end) / 2.0 + 0.02, FLAT_IN_AY)
+            } else if FLAT_BESIDE.contains(&name) {
+                let near = [n.checked_sub(1), Some(n + 1)];
+                let round = near.iter().flatten().any(|n| {
+                    let name = spans.get(*n).map_or(PAUSE, |span| span.0);
+                    name == "OY" || ROUND_GAPS.iter().any(|(round, _)| *round == name)
+                });
+                let hisses = ["S", "Z"].contains(&name) && !round;
+                let alone = if hisses { FLAT_IN_S } else { 0.0 };
+                let beside = near.map(of).into_iter().fold(0.0, f32::max);
+                (start, (FLAT_KEEPS * beside).max(alone))
+            } else {
+                (start, of(Some(n)))
+            };
+            let ends = spans.get(n + 1).is_none_or(|next| next.0 == PAUSE);
+            let end = if ends { end + FLAT_LINGERS_S } else { end };
+            (far > 0.0).then_some((start, end, far))
+        })
+        .collect()
 }
 
 /// How far apart (seconds) the middle of a B and that of a V right after it are
@@ -454,6 +518,7 @@ pub fn movement(line: &Line, times: &[f32]) -> Movement {
     tucks.extend(holds(&spans, &["V"], TUCK_SOFT_S, TUCK_LEAST_S, V_EARLY_S));
     let parts = part_between(&spans, &mut shuts, &mut tucks);
     let hisses = holds(&spans, &HISSES, TEETH_SOFT_S, TEETH_LEAST_S, 0.0);
+    let flats = flats(&spans);
     let mut moved = Movement::default();
     let mut lingering = Vec::with_capacity(times.len());
     for &t in times {
@@ -537,6 +602,25 @@ pub fn movement(line: &Line, times: &[f32]) -> Movement {
             .spread
             .push(spread.fold(0.0, f32::max) * (1.0 - round));
         moved.round.push(round);
+        let flat = (flats.iter())
+            .map(|&(start, end, far)| far * plateau(t, start + 0.01, end - 0.01, FLAT_SOFT_S))
+            .fold(0.0, f32::max);
+        let own = (spans.iter().filter(|s| FLAT_ENDS.contains(&s.0)))
+            .map(|&(_, start, end)| plateau(t, start, end, FLAT_ENDS_S))
+            .fold(0.0, f32::max);
+        let tall = (spans.iter())
+            .filter_map(|&(name, start, end)| match name {
+                "AA" => Some(plateau(t, start, end, FLAT_ENDS_S)),
+                "AY" | "AW" => Some(plateau(t, start, (start + end) / 2.0, FLAT_ENDS_S)),
+                _ => None,
+            })
+            .fold(0.0, f32::max);
+        moved.flat.push(flat * (1.0 - own.max(tall)));
+        moved.tall.push(tall * (1.0 - own));
+        let hiss = (spans.iter().filter(|s| ["S", "Z"].contains(&s.0)))
+            .map(|&(_, start, end)| plateau(t, start + 0.02, end - 0.02, FLAT_SOFT_S))
+            .fold(0.0, f32::max);
+        moved.hiss.push(hiss * (1.0 - own));
         moved.cover.push(most_of(&COVERS, 0.06) * (1.0 - seal));
         let (mut share, mut sum, mut pushed) = (0.0f32, 0.0, [0.0; 2]);
         let vowel = (spans.iter())

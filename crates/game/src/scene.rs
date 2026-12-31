@@ -28,6 +28,7 @@ use bevy::render::render_resource::{
     TextureViewDimension,
 };
 use console::{AnimationTime, CameraPose, DumpFacts};
+use fmt_odyssey::lip::{Lip, SHAPE_SECONDS};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::FRAC_PI_2;
@@ -2425,6 +2426,16 @@ impl Animator {
                 transform.rotation = ra.slerp(rb, toward);
             }
         }
+    }
+
+    /// Poses a mouth as `lip` has it `at` seconds in, this clip being the
+    /// `talk` clip. The clip has one still pose for each shape, so the mouth
+    /// goes straight from one shape's pose to the next one's. It never plays
+    /// the poses that lie between the two in the clip.
+    pub fn speak(&self, lip: &Lip, at: f32, transforms: &mut impl Transforms) {
+        let (from, to, toward) = lip.shapes_at(at);
+        let pose = |shape: u8| (f32::from(shape) * SHAPE_SECONDS).min(self.length());
+        self.pose_from(pose(to), (self, pose(from)), toward, transforms);
     }
 
     /// Mixes the clip `at` seconds in over the bound nodes' pose as it

@@ -654,7 +654,7 @@ def build(refresh=False):
     scalp.grow(hair, [front, *back, *middle], [s.part(-9, 9), *(sheet for half in halves.values() for sheet in half)], rng[6], dense=(1,9), before=3, strength=(.2,.65), partings=middle,
                fine=[(layers.Hairline(hair, s, np.linspace(lo, hi, 80)),13,number,.55,16) for lo, hi, number in ((COVERED[1]+.8,11.2,600),(-11.2,COVERED[0]-.4,130))])
     hair.export([obj.source], 'Bastila', 'bastila',
-                'The cap follows Bastila\u2019s head in front of the crown. The parting, the two ponytails, the hairline, the strands, the loose pieces, the colours, the UVs and the metal bands are new.', count=15000)
+                'The cap follows Bastila\u2019s head in front of the crown. The parting, the two ponytails, the hairline, the strands, the loose pieces, the colours, the UVs and the metal bands are new.')
     tails.metal_picture().save(mesh.ROOT/'bastila/metal.png')
     # The picture already has the colour of her target, so the tint only sets the brightness.
     # With more light through the hair, the crown is far brighter than the original's when the sun stands behind her.

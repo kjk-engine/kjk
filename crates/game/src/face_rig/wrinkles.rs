@@ -83,10 +83,13 @@ const LEAST_LIGHT: f32 = 0.07;
 /// upper lip off the teeth.
 const WIDE_OPEN: f32 = 0.026;
 const SMILE_LIGHTS: f32 = 0.8;
-/// How the light levels off in an open mouth that does not smile. The upper lip
-/// still shades the teeth then. In films of people who speak in anger or grief,
-/// the teeth are no lighter than the skin at 15 mm. In glad speech they are 1.65
-/// times as light.
+/// The same as `WIDE_OPEN` for a mouth that speaks and does not smile, and how
+/// the light levels off there. The upper lip still shades the teeth then. In films
+/// of people who speak in anger or grief, the teeth are no lighter than the skin
+/// at 15 mm. In glad speech they are 1.65 times as light. The value of a smile
+/// made the teeth of a speaker only a third as light as those in the films while
+/// the lips are 4 mm apart.
+const SPEAKS_OPEN: f32 = 0.013;
 const SHADE_STAYS: f32 = 0.8;
 
 /// The causes for each face file that something still uses. To find them takes
@@ -174,10 +177,12 @@ impl Wrinkles {
                 by.iter().zip(numbers).map(|(by, number)| by * number).sum()
             };
             let apart = sum(&opens.control, weights) + sum(&opens.follow, state);
+            let apart = apart.max(0.0);
             let smile: f32 = self.by.smiles.iter().map(|at| weights[*at]).sum::<f32>() * 0.5;
-            let lets_in = apart.max(0.0) / WIDE_OPEN * (1.0 + SMILE_LIGHTS * smile.clamp(0.0, 1.0));
-            let levels_off = SHADE_STAYS * (1.0 - (-lets_in / SHADE_STAYS).exp());
-            let light = levels_off + (lets_in - levels_off) * smile.clamp(0.0, 1.0);
+            let smile = smile.clamp(0.0, 1.0);
+            let smiling = apart / WIDE_OPEN * (1.0 + SMILE_LIGHTS * smile);
+            let speaking = SHADE_STAYS * (1.0 - (-apart / SPEAKS_OPEN / SHADE_STAYS).exp());
+            let light = speaking + (smiling - speaking) * smile;
             self.shaded = 1.0 - (LEAST_LIGHT + light).min(1.0);
         }
     }

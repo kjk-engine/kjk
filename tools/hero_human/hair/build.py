@@ -110,6 +110,9 @@ def build(name, refresh=True, images=True):
     folder = ROOT/name
     folder.mkdir(exist_ok=True,parents=True)
     separate(folder)
+    # The reduction of the triangles looks at the picture of the strands.
+    if refresh or not (folder/'hair.png').exists():
+        pictures(folder)
     if name in ('buzz','buzz_female'):
         import buzz
         buzz.build(name, refresh)
@@ -134,8 +137,6 @@ def build(name, refresh=True, images=True):
     data = json.loads((folder/'hair.json').read_text(encoding='utf8'))
     if not data.get('scalp_only'):
         validate(name, ROOT/'_fit'/data['head'])
-    if not data.get('scalp_only') and (refresh or not (folder/'hair.png').exists()):
-        pictures(folder)
     if images:
         subprocess.run([str(BLENDER),'--background','--factory-startup','--python-exit-code','1',
                         '--python',str(Path(__file__).with_name('render.py')),'--',
@@ -148,7 +149,7 @@ if __name__ == '__main__':
     parser.add_argument('style')
     parser.add_argument('--cached',action='store_true',help='Reuse the cached head and the texture sheet.')
     parser.add_argument('--no-render',action='store_true')
-    parser.add_argument('--count',type=int,help='At most this many triangles. It needs the texture sheet of an earlier build.')
+    parser.add_argument('--count',type=int,default=mesh.COUNT,help='At most this many triangles. 0 keeps all of them.')
     args = parser.parse_args()
     mesh.COUNT = args.count
     build(args.style,not args.cached,not args.no_render)

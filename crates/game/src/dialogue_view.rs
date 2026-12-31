@@ -54,7 +54,7 @@ use bevy::prelude::*;
 use bevy::tasks::{IoTaskPool, Task, TaskPool, block_on, poll_once};
 use fmt_odyssey::ResType;
 use fmt_odyssey::dlg::Node;
-use fmt_odyssey::lip::{self, Lip};
+use fmt_odyssey::lip::Lip;
 use fmt_odyssey::tlk::Tlk;
 use script_ncs::vm::ObjectId;
 use sim::action::Action;
@@ -1918,9 +1918,7 @@ fn lips(
                 let voice = voice(name);
                 rig.pose(line, at, voice, &mut transforms);
             } else {
-                let (a, b, blend) = line.shapes_at(at);
-                let pose = |shape: u8| f32::from(shape) / f32::from(lip::SHAPES) * talk.length();
-                talk.pose_from(pose(b), (talk, pose(a)), blend, &mut transforms);
+                talk.speak(line, at, &mut transforms);
             }
             face.posed = true;
         }

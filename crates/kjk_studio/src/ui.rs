@@ -405,6 +405,13 @@ pub(crate) fn register_systems(app: &mut App) {
     )
     .add_systems(
         Update,
+        crate::character::pose_speech
+            .after(kjk_game::scene::animate)
+            .after(crate::character::tick_character_motion)
+            .run_if(resource_exists::<crate::character::CharacterState>),
+    )
+    .add_systems(
+        Update,
         (
             state::commands_from_console.after(ConsoleQueue),
             // Not before a new stage's models stand, or it takes the old ones.

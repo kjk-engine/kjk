@@ -134,6 +134,17 @@ def calm_brows(mix: np.ndarray, pull: float) -> np.ndarray:
     return out
 
 
+def lift_brows(control: np.ndarray, names: list, lift: float) -> np.ndarray:
+    """The movement of every control, with `lift` times the way of the inner ends of the brows.
+
+    Brows that are drawn low beside the nose are only level when they go up as far as on other faces, and then a sad face does not look sad.
+    The parts that keep the lids shut go up with them.
+    """
+    out = control.copy()
+    out[:, [i for i, n in enumerate(names) if "inner_brow_raiser" in n]] *= lift
+    return out
+
+
 def limits(brow_pull: float = 1.0) -> list:
     """The lowest and highest allowed state of each driver. `brow_pull` is how far the clips may push the brows below their place at rest."""
     out = []

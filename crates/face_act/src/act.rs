@@ -270,6 +270,37 @@ const UPPER_LOWEST: f32 = 0.03;
 /// it every open mouth looks like an O.
 const SPREAD_WIDE: f32 = 0.075;
 const SPREAD_UP: f32 = 0.018;
+/// What an "ee" keeps of the open jaw, of the lower lip's own muscle, of the
+/// raised upper lip and of what the muscle of a smile does for the sound. The
+/// search in `muscles.rs` opens the mouth with the jaw, because that is easy.
+/// Then the teeth are 7 mm apart, and the mouth looks like that of an "ah". In
+/// films of real speakers the teeth nearly touch, and both rows show.
+const FLAT_KEEPS: [(&str, f32); 4] = [
+    ("jaw_drop", 0.13),
+    ("lower_lip_depressor", 0.93),
+    ("upper_lip_raiser", 0.5),
+    ("lip_corner_puller", 0.55),
+];
+/// How strongly the muscles that draw the corners to the sides work instead.
+const FLAT_DRAWS: [(&str, f32); 2] = [("lip_stretcher", 0.55), ("dimpler", 0.05)];
+/// They do so in proportion to how far the jaw would open. A quiet "ee" keeps the
+/// first number of it, and from the second one on it is a full one.
+const FLAT_QUIET: f32 = 0.35;
+const FLAT_LOUD_JAW: f32 = 0.2;
+/// How far apart (eye distances) the lips are at least in a flat sound, unless an
+/// open jaw would part them less. Corners that go to the sides close the lips by
+/// about 0.02, which `response.json` does not say. The next number is for an
+/// S or Z of an ordinary voice, so that the closed teeth show behind them. The
+/// second pair says how much of what lacks the upper lip and the lower lip do.
+const FLAT_GAP: f32 = 0.09;
+const HISS_GAP: f32 = 0.088;
+const HISS_LIPS: [(&str, f32); 2] = [("upper_lip_raiser", 0.4), ("lower_lip_depressor", 0.6)];
+/// What an "ah" keeps of the smile's muscle. The corners of real speakers come in
+/// a little there, and those of an "ee" go out. The two sounds look alike if the
+/// corners stay in one place.
+const TALL_KEEPS: f32 = 0.4;
+/// How much less they work in a full smile, which is wide already.
+const FLAT_SMILES_LESS: f32 = 0.7;
 /// A grieving speaker widens the lips this much less, and the corners do not go
 /// up. Otherwise an "ee" looks like a smile.
 const GRIEF_SPREADS_LESS: f32 = 0.5;
@@ -2024,7 +2055,50 @@ pub fn perform(line: &Line) -> Take {
                 }
             })
             .collect();
-        let found = (muscles.solve(&mouth, &near, moved.teeth[n], &told)).to_vec();
+        let mut found = (muscles.solve(&mouth, &near, moved.teeth[n], &told)).to_vec();
+        let place = |name: &str| mouth_names.iter().position(|of| *of == name);
+        let flat = moved.flat[n];
+        if flat > 0.0 {
+            let gap = muscles.shape(&found)[GAP];
+            let jaw = place("jaw_drop").map_or(0.0, |at| found[at]);
+            let loud = (jaw / FLAT_LOUD_JAW).min(1.1);
+            let draws = flat * (FLAT_QUIET + (1.0 - FLAT_QUIET) * loud);
+            let draws = draws * (1.0 - FLAT_SMILES_LESS * smile);
+            let draws = draws * (1.0 - GRIEF_SPREADS_LESS * mourns);
+            for (name, keeps) in FLAT_KEEPS {
+                let Some(at) = place(name) else { continue };
+                // The smile of a feeling stays.
+                let felt = if name == "lip_corner_puller" {
+                    near[at].min(found[at])
+                } else {
+                    0.0
+                };
+                found[at] = felt + (found[at] - felt) * (1.0 - (1.0 - keeps) * flat);
+            }
+            for (name, far) in FLAT_DRAWS {
+                let Some(at) = place(name) else { continue };
+                found[at] = (found[at] + far * draws).min(1.0);
+            }
+            // A quiet vowel keeps its small opening, now with the lower lip.
+            let least = moved.least[n].max(FLAT_GAP).min(gap);
+            let lacks = (least - muscles.shape(&found)[GAP]).max(0.0) * (1.0 - moved.seal[n]);
+            if let Some(at) = place("lower_lip_depressor") {
+                found[at] = (found[at] + lacks / muscles::opens(mouth_names[at])).min(1.0);
+            }
+        }
+        if moved.tall[n] > 0.0
+            && let Some(at) = place("lip_corner_puller")
+        {
+            let felt = near[at].min(found[at]);
+            found[at] = felt + (found[at] - felt) * (1.0 - (1.0 - TALL_KEEPS) * moved.tall[n]);
+        }
+        let hiss = moved.hiss[n] * speaks * (1.0 - moved.seal[n]);
+        let lacks = (HISS_GAP * speak.min(1.1) - muscles.shape(&found)[GAP]).max(0.0) * hiss;
+        for (name, does) in HISS_LIPS {
+            if let Some(at) = place(name) {
+                found[at] = (found[at] + does * lacks / muscles::opens(name)).min(1.0);
+            }
+        }
         let slant = 1.0 - SLANT_GOES.0 * smooth(mouth[GAP] / SLANT_GOES.1);
         for (c, name) in mouth_names.iter().enumerate() {
             // What the feeling does to one side more than to the other stays.
