@@ -13,6 +13,7 @@ use loose::drape::Prop;
 
 use crate::cast::Cast;
 use crate::measure::COLOURS;
+use crate::overlap::Overlap;
 use crate::sheets::{Leaves, Sheets, Wrong};
 use crate::surface;
 
@@ -22,8 +23,12 @@ pub const DOT: f32 = 2.0 / 256.0;
 /// The width and the height of a picture in dots.
 pub const SIZE: usize = 336;
 
-/// The largest share of the garment's picture that may show something else.
+/// The largest share of the garment's picture that may show something else. More than this is a
+/// fault, and a fault lasts as long as the frames in a row that have it.
 pub const LIMIT: f32 = 0.001;
+
+/// A fault that lasts less than this may be larger, in seconds. `cloth_check.py` has the limit.
+pub const BRIEF: f64 = 0.1;
 
 /// Something that lies farther in front of the cloth than this did not come
 /// through it at this dot, in metres.
@@ -101,6 +106,7 @@ pub struct Eyes {
     /// For each mesh, whether each of its triangles is loose cloth with a belt on top of it.
     under: Vec<Vec<bool>>,
     pub sheets: Sheets,
+    overlap: Overlap,
 }
 
 /// The dots of some views together.
@@ -148,6 +154,20 @@ pub struct Look {
     /// The dots with a fault by what shows there and by how far it lies in front of the
     /// cloth (`GAPS`).
     pub sorts: Sorts,
+    /// The spots with the view that shows them.
+    spots: Vec<(usize, Spot)>,
+}
+
+/// Connected dots with a fault.
+#[derive(Debug, Clone)]
+struct Spot {
+    /// The guide, and what shows there.
+    guide: usize,
+    what: u16,
+    /// The dots that no other spot has.
+    dots: Vec<u32>,
+    /// Where the cloth and the other thing cross each other at the edge of the spot.
+    places: Vec<Vec3>,
 }
 
 /// The depths of the faults, in metres: up to 5 mm, 10 mm, 20 mm, 45 mm, and more.
@@ -272,6 +292,16 @@ pub fn fill([a, b, c]: [Vec3; 3], mut dot: impl FnMut(usize, f32, [f32; 3])) {
     }
 }
 
+/// The dots beside a dot.
+fn around(at: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = ((at % SIZE) as i32, (at / SIZE) as i32);
+    let inside = 0..SIZE as i32;
+    ([(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter())
+        .map(move |(dx, dy)| (x + dx, y + dy))
+        .filter(move |(x, y)| inside.contains(x) && inside.contains(y))
+        .map(|(x, y)| y as usize * SIZE + x as usize)
+}
+
 /// The view of one side.
 pub struct Side {
     way: Vec3,
@@ -302,13 +332,19 @@ impl Side {
         )
     }
 
-    /// The height of what lies at a dot at this depth, in metres.
+    /// The place of what lies at a dot at this depth.
     #[inline]
-    fn height(&self, at: usize, depth: f32) -> f32 {
+    fn place(&self, at: usize, depth: f32) -> Vec3 {
         let half = SIZE as f32 / 2.0;
         let across = ((at % SIZE) as f32 + 0.5 - half) * DOT;
         let up = (half - (at / SIZE) as f32 - 0.5) * DOT;
-        (self.middle + self.across * across + self.up * up + self.way * depth).z
+        self.middle + self.across * across + self.up * up + self.way * depth
+    }
+
+    /// The height of what lies at a dot at this depth, in metres.
+    #[inline]
+    fn height(&self, at: usize, depth: f32) -> f32 {
+        self.place(at, depth).z
     }
 }
 
@@ -368,6 +404,7 @@ pub struct Paper {
     /// The dots with a fault where the skin lies below the floor (`Look::hidden`).
     hidden: usize,
     leaves: Leaves,
+    spots: Vec<Spot>,
 }
 
 impl Paper {
@@ -387,6 +424,7 @@ impl Paper {
             sorts: Sorts::default(),
             hidden: 0,
             leaves: Leaves::new(),
+            spots: Vec::new(),
         }
     }
 }
@@ -417,6 +455,11 @@ const BELT: f32 = 0.05;
 const CLOTH: u16 = 50;
 /// The kinds of the body are 1 and more.
 const BODY: u16 = 1;
+
+fn told(guide: usize, what: u16, names: &[String]) -> String {
+    let cloth = names.get(guide).map_or("cloth", String::as_str);
+    format!("{} through {cloth}", name(what))
+}
 
 fn name(what: u16) -> String {
     match what & 0xff {
@@ -550,6 +593,9 @@ impl Eyes {
                 }
             }
         }
+        let overlap = Overlap::new(&meshes, |mesh, k| {
+            Vec3::from_array(cast.ir.meshes[mesh].positions[k as usize])
+        });
         // The head comes after all meshes of the body.
         if let Some(head) = &cast.head {
             let bits = if edge < f32::MAX {
@@ -581,6 +627,7 @@ impl Eyes {
             skirt,
             under,
             sheets,
+            overlap,
         })
     }
 
@@ -601,6 +648,8 @@ impl Eyes {
         for (number, way) in views().into_iter().enumerate() {
             let side = Side::new(way, middle);
             let (faults, garment, spot, what) = self.side(paper, posed, weapons, &side, floor);
+            out.spots
+                .extend(paper.spots.drain(..).map(|spot| (number, spot)));
             out.spot = out.spot.max(spot);
             let [inner, sheets, any, more] = self.leaves(paper, posed, &side);
             let Paper {
@@ -627,13 +676,46 @@ impl Eyes {
             if faults > most {
                 most = faults;
                 out.view = number;
-                let (guide, what) = what;
-                let cloth = names.get(guide).map_or("cloth", String::as_str);
-                out.what = format!("{} through {cloth}", name(what));
+                out.what = told(what.0, what.1, names);
             }
         }
         out.sorts = paper.sorts;
         out
+    }
+
+    /// The same as `Look::share`, but without the spots where the body of the clip overlaps
+    /// itself. It also tells what shows in the largest spot that is left.
+    pub fn without_overlaps(
+        &self,
+        look: &Look,
+        posed: &[Vec<(Vec3, Vec3)>],
+        names: &[String],
+    ) -> (f32, String) {
+        let mut dots = look.dots;
+        // The floor has dots too, but no spots.
+        let mut floor = dots[1].faults;
+        let mut most: Option<&Spot> = None;
+        for (view, spot) in &look.spots {
+            floor -= spot.dots.len();
+            if self.is_overlap(spot, posed) {
+                dots[1].faults -= spot.dots.len();
+                if *view < SQUARE {
+                    dots[0].faults -= spot.dots.len();
+                }
+            } else if most.is_none_or(|most| spot.dots.len() > most.dots.len()) {
+                most = Some(spot);
+            }
+        }
+        let [square, all] = dots.map(|dots| dots.part(dots.faults));
+        let (guide, what) = (most.filter(|spot| spot.dots.len() >= floor))
+            .map_or((0, FLOOR), |spot| (spot.guide, spot.what));
+        (square.max(all), told(guide, what, names))
+    }
+
+    /// Whether a spot shows the body where the clip puts two of its parts into each other.
+    fn is_overlap(&self, spot: &Spot, posed: &[Vec<(Vec3, Vec3)>]) -> bool {
+        let body = (BODY..WEAPON).contains(&spot.what) || spot.what == CHEST;
+        body && self.overlap.explains(posed, &spot.places)
     }
 
     /// Counts the dots where layers of the cloth come through each other, after `side` has
@@ -664,6 +746,7 @@ impl Eyes {
         paper.cloth.iter_mut().for_each(Layer::clear);
         paper.fault.fill(false);
         paper.belt.fill(false);
+        paper.spots.clear();
         let before = paper.hidden;
         let mut flat: Vec<Vec3> = Vec::new();
         for (mesh, under) in self.meshes.iter().zip(&self.under) {
@@ -809,6 +892,7 @@ impl Eyes {
             belt: over_belt,
             second: other_fault,
             seconds,
+            spots,
             ..
         } = paper;
         let fault = if second { other_fault } else { fault };
@@ -874,6 +958,14 @@ impl Eyes {
             }
         };
         let (mut faults, mut spot, mut which) = (0, 0, NONE);
+        // Whether two dots next to each other show the same two things.
+        let same = |at: usize, to: usize| {
+            let ((far, what), (there, thing)) = (other(at), other(to));
+            (own.depth[at] - own.depth[to]).abs() < SAME
+                && (far - there).abs() < SAME
+                && is_below(what) == is_below(thing)
+                && (what == CHEST) == (thing == CHEST)
+        };
         // Goes over the connected dots of the same state, and gives a dot on the other
         // side of the place where the surfaces cross.
         let flood = |seen: &mut [u8], list: &mut Vec<u32>, start: usize| -> Option<usize> {
@@ -886,24 +978,8 @@ impl Eyes {
             while let Some(&at) = list.get(next) {
                 next += 1;
                 let at = at as usize;
-                let (far, what) = other(at);
-                let (x, y) = (at % SIZE, at / SIZE);
-                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                    let inside = 0..SIZE as i32;
-                    if !inside.contains(&nx) || !inside.contains(&ny) {
-                        continue;
-                    }
-                    let to = ny as usize * SIZE + nx as usize;
-                    if seen[to] & 3 == 0 {
-                        continue;
-                    }
-                    let (there, thing) = other(to);
-                    let same = (own.depth[at] - own.depth[to]).abs() < SAME
-                        && (far - there).abs() < SAME
-                        && is_below(what) == is_below(thing)
-                        && (what == CHEST) == (thing == CHEST);
-                    if !same {
+                for to in around(at) {
+                    if seen[to] & 3 == 0 || !same(at, to) {
                         continue;
                     }
                     if seen[to] & 3 != state {
@@ -939,6 +1015,7 @@ impl Eyes {
                     continue;
                 }
             }
+            let mut own_dots = Vec::new();
             for &at in &found {
                 let at = at as usize;
                 let hidden = own.depth[at] > other(at).0;
@@ -956,6 +1033,7 @@ impl Eyes {
                         continue;
                     }
                     *below_floor += usize::from(sunk);
+                    own_dots.push(at as u32);
                     let gap = (far - own.depth[at]).abs();
                     let row = GAPS.iter().filter(|&&most| gap > most).count();
                     sorts[sort(what)][row] += 1;
@@ -964,12 +1042,33 @@ impl Eyes {
             if found.len() > spot {
                 (spot, which) = (found.len(), what);
             }
+            if !own_dots.is_empty() {
+                // The line where the two cross goes between two dots.
+                let gap = |at: usize| own.depth[at] - other(at).0;
+                let place = |at: usize, to: usize| {
+                    let part = gap(at) / (gap(at) - gap(to));
+                    let ends = [at, to].map(|at| side.place(at, own.depth[at]));
+                    ends[0].lerp(ends[1], part.clamp(0.0, 1.0))
+                };
+                let across = |at: usize, to: usize| {
+                    seen[to] & 3 != 0 && (gap(at) < 0.0) != (gap(to) < 0.0) && same(at, to)
+                };
+                let places = (found.iter().map(|&at| at as usize))
+                    .filter_map(|at| Some(place(at, around(at).find(|&to| across(at, to))?)));
+                spots.push(Spot {
+                    guide,
+                    what,
+                    dots: own_dots,
+                    places: places.collect(),
+                });
+            }
             *list = found;
         }
         (faults, spot, which, chest)
     }
 
-    /// Draws a frame from all sides, with the faults in red. Each dot of the measure is
+    /// Draws a frame from all sides, with the faults in red and with the spots that do not
+    /// count in white, because the body overlaps itself there. Each dot of the measure is
     /// two dots wide.
     pub fn picture(
         &self,
@@ -997,6 +1096,12 @@ impl Eyes {
             let side = Side::new(way, middle);
             self.side(paper, posed, weapons, &side, floor);
             self.leaves(paper, posed, &side);
+            let mut free = vec![false; SIZE * SIZE];
+            for spot in &paper.spots {
+                if self.is_overlap(spot, posed) {
+                    spot.dots.iter().for_each(|&at| free[at as usize] = true);
+                }
+            }
             let light = (way * 0.6 + side.across * 0.45 + Vec3::Z * 0.75).normalize();
             let mut depth = vec![f32::MIN; SIZE * SIZE];
             let mut paint = vec![[236u8, 236, 232]; SIZE * SIZE];
@@ -1034,7 +1139,9 @@ impl Eyes {
             for y in 0..SIZE * BIG {
                 for x in 0..SIZE * BIG {
                     let at = y / BIG * SIZE + x / BIG;
-                    let colour = if paper.second[at] {
+                    let colour = if free[at] {
+                        [255, 255, 255]
+                    } else if paper.second[at] {
                         [255, 0, 0]
                     } else if paper.fault[at] {
                         // Only the number that decides counts this dot.

@@ -11,6 +11,7 @@ mod clips;
 mod cost;
 mod draw;
 mod measure;
+mod overlap;
 mod replay;
 mod seen;
 mod settled;
@@ -363,9 +364,12 @@ fn run(cli: &Cli) -> Result<(), String> {
     let mut slow: BTreeMap<u32, (f32, f32, &str)> = BTreeMap::new();
     let mut rows = Vec::new();
     println!(
-        "{:<28}{:>4} | {:>6} {:>6} {:>5} {:>5} {:>5} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>5} | {:>5} | {:>6} {:>5} {:>6} {:>5} {:>5} | {:>5} {:>6} | {:>5} | {:>6} {:>6} | {:>5} {:>5} | {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>5}",
+        "{:<28}{:>4} | {:>5} {:>5} {:>6} | {:>6} {:>6} {:>5} {:>5} {:>5} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>5} | {:>5} | {:>6} {:>5} {:>6} {:>5} {:>5} | {:>5} {:>6} | {:>5} | {:>6} {:>6} | {:>5} {:>5} | {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>5}",
         "clip",
         "fps",
+        "long%",
+        "for s",
+        "brief%",
         "seen%",
         "mean",
         "cm2",
@@ -448,9 +452,12 @@ fn run(cli: &Cli) -> Result<(), String> {
             mean /= count.max(1) as f64;
         }
         println!(
-            "{:<28}{:>4} | {:>6.2} {:>6.3} {:>5.1} {:>5.1} {:>5.2} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.2} {:>6.2} | {:>6.1} {:>6.2} | {:>5.1} | {:>5.1} | {:>6.1} {:>5.1} {:>6.1} {:>5.0} {:>5.0} | {:>5.2} {:>6.3} | {:>5.1} | {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>6.1} {:>6.2} {:>6.2} | {:>6.2} {:>6.3} {:>6.2} | {:>6.2} {:>6.3} | {:>6.2} {:>5.1}{}",
+            "{:<28}{:>4} | {:>5.2} {:>5.2} {:>6.2} | {:>6.2} {:>6.3} {:>5.1} {:>5.1} {:>5.2} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.2} {:>6.2} | {:>6.1} {:>6.2} | {:>5.1} | {:>5.1} | {:>6.1} {:>5.1} {:>6.1} {:>5.0} {:>5.0} | {:>5.2} {:>6.3} | {:>5.1} | {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>6.1} {:>6.2} {:>6.2} | {:>6.2} {:>6.3} {:>6.2} | {:>6.2} {:>6.3} | {:>6.2} {:>5.1}{}",
             report.clip,
             fps,
+            report.seen.long.worst,
+            report.seen.long.lasts,
+            report.seen.brief.worst,
             report.seen.worst,
             report.seen.mean,
             report.seen.spot_cm2,
@@ -493,35 +500,48 @@ fn run(cli: &Cli) -> Result<(), String> {
                 format!("  {} resets", report.resets)
             } else {
                 String::new()
-            } + &if report.seen.worst > 100.0 * seen::LIMIT {
-                format!(
-                    "  {} at {:.2} s, {:.2} without the skin below the floor, {:.2} when the body \
-                     above a skirt counts like an arm",
-                    report.seen.what,
-                    report.seen.time,
-                    report.seen.worst_above_floor,
-                    report.seen.second
-                )
-            } else {
-                String::new()
-            } + &if report.seen.belt > 100.0 * seen::LIMIT {
-                format!(
-                    "  not counted: {:.2} of cloth over a belt at {:.2} s",
-                    report.seen.belt, report.seen.belt_time
-                )
-            } else {
-                String::new()
-            } + &if report.seen.folds > 100.0 * seen::LIMIT {
-                format!(
-                    "  not counted: {:.2} of holes in the cloth at {:.2} s, for {:.2} s",
-                    report.seen.folds, report.seen.folds_time, report.seen.folds_longest_s
-                )
-            } else {
-                String::new()
-            } + &format!(
-                "  torn {:.1} mm at {:.2} s",
-                report.torn_mm, report.torn_time
-            ),
+            } + &[&report.seen.long, &report.seen.brief]
+                .into_iter()
+                .filter(|fault| fault.worst > 0.0)
+                .map(|fault| {
+                    format!(
+                        "  {} from {:.2} s, {:.2}% for {:.2} s;",
+                        fault.what, fault.from, fault.worst, fault.lasts
+                    )
+                })
+                .collect::<String>()
+                + &if report.seen.worst > 100.0 * seen::LIMIT {
+                    format!(
+                        "  with overlaps of the body: {} at {:.2} s, {:.2} without the skin below the \
+                     floor, {:.2} when the body above a skirt counts like an arm",
+                        report.seen.what,
+                        report.seen.time,
+                        report.seen.worst_above_floor,
+                        report.seen.second
+                    )
+                } else {
+                    String::new()
+                }
+                + &if report.seen.belt > 100.0 * seen::LIMIT {
+                    format!(
+                        "  not counted: {:.2} of cloth over a belt at {:.2} s",
+                        report.seen.belt, report.seen.belt_time
+                    )
+                } else {
+                    String::new()
+                }
+                + &if report.seen.folds > 100.0 * seen::LIMIT {
+                    format!(
+                        "  not counted: {:.2} of holes in the cloth at {:.2} s, for {:.2} s",
+                        report.seen.folds, report.seen.folds_time, report.seen.folds_longest_s
+                    )
+                } else {
+                    String::new()
+                }
+                + &format!(
+                    "  torn {:.1} mm at {:.2} s",
+                    report.torn_mm, report.torn_time
+                ),
         );
         let mut row = serde_json::to_value(report).map_err(|why| why.to_string())?;
         row["difference_mean_mm"] = json!(mean * 1e3);

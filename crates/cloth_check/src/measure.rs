@@ -15,7 +15,7 @@ use crate::cast::Cast;
 use crate::clips::Clip;
 use crate::cost::{Costs, Watch};
 use crate::draw::Piece;
-use crate::seen::{DOT, Eyes, LIMIT, Look, Paper, Weapon};
+use crate::seen::{BRIEF, DOT, Eyes, LIMIT, Look, Paper, Weapon};
 use crate::surface::{Skin, Surface};
 use crate::torn::Copies;
 
@@ -126,6 +126,11 @@ pub struct Seen {
     pub time: f32,
     pub view: usize,
     pub what: String,
+    /// The two numbers that decide: the worst fault that lasts `seen::BRIEF` or longer, and the
+    /// worst shorter one. They leave out the places where the body of the clip overlaps itself
+    /// (`overlap`).
+    pub long: Fault,
+    pub brief: Fault,
     /// The mean number of dots with a fault in a frame, by what shows there and by how
     /// deep it lies (`seen::Sorts`).
     pub sorts: [[f32; 5]; 6],
@@ -150,6 +155,55 @@ pub struct Seen {
     pub folds_time: f32,
     pub folds_frames: f32,
     pub folds_longest_s: f32,
+}
+
+/// The frames in a row in which more than the limit shows through the cloth.
+#[derive(Default, Clone, serde::Serialize)]
+pub struct Fault {
+    /// The largest share of the garment's picture in percent, and what shows there.
+    pub worst: f32,
+    pub what: String,
+    /// Its first frame and how long it lasts, in seconds.
+    pub from: f32,
+    pub lasts: f32,
+}
+
+impl Seen {
+    /// Takes the share of the next frame. `now` is the fault that goes on, with its number of
+    /// frames.
+    fn next(&mut self, now: &mut Option<(usize, Fault)>, (share, what): (f32, String), time: f64) {
+        let (frames, fault) = now.get_or_insert_with(|| {
+            let from = time as f32;
+            (
+                0,
+                Fault {
+                    from,
+                    ..Fault::default()
+                },
+            )
+        });
+        *frames += 1;
+        if share * 100.0 > fault.worst {
+            (fault.worst, fault.what) = (share * 100.0, what);
+        }
+    }
+
+    /// Ends the fault that goes on.
+    fn end(&mut self, now: &mut Option<(usize, Fault)>, fps: u32) {
+        let Some((frames, mut fault)) = now.take() else {
+            return;
+        };
+        let lasts = frames as f64 / f64::from(fps);
+        fault.lasts = lasts as f32;
+        // A small rest keeps three frames of 1/30 s at 0.1 s.
+        let kind = match lasts > BRIEF - 1e-6 {
+            true => &mut self.long,
+            false => &mut self.brief,
+        };
+        if fault.worst > kind.worst {
+            *kind = fault;
+        }
+    }
 }
 
 /// The layers of the garment that come through each other (`sheets`), in percent of the
@@ -567,6 +621,7 @@ impl<'a> Stage<'a> {
         let mut paper = Paper::new(self.names.len());
         let mut folds_run = 0.0f32;
         let (mut seen_sum, mut over, mut over_since) = (0.0f64, 0usize, None::<f64>);
+        let (mut fault, mut largest) = (None, 0.0f32);
         let (mut over_above, mut above_since) = (0usize, None::<f64>);
         for frame in 0..=frames {
             let time = frame as f64 / f64::from(fps);
@@ -740,6 +795,17 @@ impl<'a> Stage<'a> {
                 .eyes
                 .look(&mut paper, &posed, &weapons, from, &self.names);
             let share = look.share();
+            // Only a frame above the limit can be a fault, and the search for overlaps takes time.
+            let counted = (share > LIMIT)
+                .then(|| self.eyes.without_overlaps(&look, &posed, &self.names))
+                .filter(|(share, _)| *share > LIMIT);
+            let now = counted.as_ref().map_or(0.0, |(share, _)| *share);
+            let new_fault = now > largest;
+            largest = largest.max(now);
+            match counted {
+                Some(counted) => report.seen.next(&mut fault, counted, time),
+                None => report.seen.end(&mut fault, fps),
+            }
             seen_sum += f64::from(share);
             if share > LIMIT {
                 over += 1;
@@ -883,6 +949,7 @@ impl<'a> Stage<'a> {
                         || new_fine
                         || new_cape
                         || new_seen
+                        || new_fault
                         || new_layers))
             {
                 let shot = |label: String, spot: Option<Vec3>| Shot {
@@ -894,14 +961,13 @@ impl<'a> Stage<'a> {
                     height: if spot.is_some() { 0.7 } else { 2.3 },
                     seen: None,
                 };
-                if worst && new_seen {
+                // The worst frame that counts, or the worst frame of all when none counts.
+                if worst && (new_fault || new_seen && largest == 0.0) {
                     let picture = self.eyes.picture(&mut paper, &posed, &weapons, from);
+                    let what = (fault.as_ref()).map_or(&report.seen.what, |(_, own)| &own.what);
                     worst_shots[5] = Some(Shot {
                         seen: Some(picture),
-                        ..shot(
-                            format!("seen {:.2}% {}", report.seen.worst, report.seen.what),
-                            None,
-                        )
+                        ..shot(format!("seen {:.2}% {what}", share * 100.0), None)
                     });
                 }
                 if worst && new_layers {
@@ -962,6 +1028,7 @@ impl<'a> Stage<'a> {
             *sum /= (frames + 1) as f32;
         }
         layers.frames *= 100.0 / (frames + 1) as f32;
+        report.seen.end(&mut fault, fps);
         report.seen.mean = (seen_sum / (frames + 1) as f64) as f32 * 100.0;
         report.seen.frames = over as f32 / (frames + 1) as f32 * 100.0;
         report.seen.frames_above_floor = over_above as f32 / (frames + 1) as f32 * 100.0;
