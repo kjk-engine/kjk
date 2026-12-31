@@ -10,6 +10,16 @@ const TIMES: u32 = 3;
 /// What each of these characters has.
 const MONEY: i64 = 100;
 
+fn add_character(universe: &mut Universe, seat: Seat) -> Result<SimId, String> {
+    let new = NewCharacter {
+        cell: SPACE,
+        at: [0.0, 40.0 * f32::from(seat.0), 0.0],
+        yaw: 0.0,
+        sheet: WorldConfig::one_seat().sheet,
+    };
+    universe.add_character(seat, &new)
+}
+
 /// A ship comes again and again, and each time it stores two characters. The universe keeps as
 /// many of them as it has seats, with everything that they have.
 pub(super) fn are_stored() -> Result<String, String> {
@@ -20,13 +30,7 @@ pub(super) fn are_stored() -> Result<String, String> {
     let mut here = true;
     for time in 0..TIMES {
         for seat in [PILOT, GUEST] {
-            let new = NewCharacter {
-                cell: SPACE,
-                at: [0.0, 40.0 * f32::from(seat.0), 0.0],
-                yaw: 0.0,
-                sheet: WorldConfig::one_seat().sheet,
-            };
-            let who = server.all[1].add_character(seat, &new)?;
+            let who = add_character(&mut server.all[1], seat)?;
             server.all[1].change_kept(|campaign| {
                 campaign.scripts.mods.add(purse(who), MONEY);
             });
@@ -69,6 +73,59 @@ pub(super) fn are_stored() -> Result<String, String> {
             "the pilot had the own character each time: {here}. {} characters made way, and {stored:?} are stored with {has} credits. The others have {} credits. A save of the universe loads as it was: {same}",
             left.len(),
             all - has
+        ),
+    )
+}
+
+/// Two characters have the seats of the crew, and the universe has the number of one more cell. It
+/// cannot store both of them, so it refuses the ship and is as it was before. Then the ship comes
+/// with other numbers.
+pub(super) fn both_or_none() -> Result<String, String> {
+    let mut server = Server::in_a_jump(Box::new(Memory::default()))?;
+    let ship = server.ship;
+    let text = |why: HandoffRefused| why.to_string();
+    for seat in [PILOT, GUEST] {
+        add_character(&mut server.all[1], seat)?;
+    }
+    let handoff = (server.all[0].hand_off(ship, 1)).map_err(text)?;
+    server.run(1, |_| Vec::new());
+    let seats = handoff.left.seats.clone();
+    let arrival = Arrival {
+        insides: server.arrival(&handoff).insides,
+        ..(server.all[1].arrival_with(&handoff, seats)).map_err(text)?
+    };
+    let last = Arrival {
+        cell: CellId(u32::MAX - 2),
+        insides: vec![CellId(u32::MAX - 1)],
+        ..arrival.clone()
+    };
+    let mut levels = levels(&server.space);
+    let other = &mut server.all[1];
+    let state = |universe: &mut Universe| {
+        (
+            universe.characters(),
+            universe.stashed_cells().len(),
+            universe.to_head().encode(),
+        )
+    };
+    let before = state(other);
+    let refused = other.take_in(&handoff, &last, |cell| levels(cell, "inside"));
+    let after = state(other);
+    let same = [
+        before.0 == after.0,
+        before.1 == after.1,
+        before.2 == after.2,
+    ];
+    let took = other.take_in(&handoff, &arrival, |cell| levels(cell, "inside"));
+    let stored = other.stashed_cells().len();
+    check(
+        refused == Err(HandoffRefused::NoRoom)
+            && same == [true; 3]
+            && took == Ok(true)
+            && stored == before.1 + 2,
+        format!(
+            "without numbers for both cells the ship gets the answer {refused:?}. The universe then has the same characters, the same number of stored cells and the same save: {same:?}. With other numbers the answer is {took:?}, and {} characters are stored",
+            stored - before.1
         ),
     )
 }

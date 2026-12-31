@@ -364,15 +364,7 @@ impl Universe {
             }
         };
         let first = worlds.next().ok_or(Refused::NoRoom)?;
-        for seat in arrival.seats.values() {
-            if self.seat_cell(*seat).is_some() {
-                // The cells of the ship have their numbers already.
-                for new in &numbers {
-                    self.space.note_number(*new);
-                }
-                self.store_character(*seat)?;
-            }
-        }
+        self.make_way(arrival.seats.values().copied(), &numbers)?;
         self.insert_restored_cell(carrier, frame, first);
         let loose = self.loose(carrier);
         if !handoff.travels
@@ -666,37 +658,58 @@ impl Universe {
         Some((own?.0.0, home))
     }
 
-    /// Stores the character of `seat`, whose player is gone, in a cell of its own. Then
-    /// somebody else can have the seat. What the character has stays in the campaign, as for
-    /// everybody in a stored cell.
+    /// Stores the characters of those of the `seats` that have one, each in a cell of its own.
+    /// Their players are gone, and somebody else can have the seats then. What a character has
+    /// stays in the campaign, as for everybody in a stored cell. `numbers` are the cells of the
+    /// ship that comes. They have their numbers already.
     ///
-    /// As many of them are kept as the universe has seats. When there is one more, the one
-    /// that was stored first is gone for good. Otherwise players who come and leave could fill
-    /// the universe with them.
-    fn store_character(&mut self, seat: Seat) -> Result<(), Refused> {
-        let (id, home) = self.character_of(seat).ok_or(Refused::Seat(seat))?;
-        if let Some(cell) = self.cell_mut(home) {
-            craft_seats::rise(&mut cell.sim_mut().world, id);
+    /// Either all of these characters are stored or none of them. The cells for them are made
+    /// before anybody moves, because that is what can fail.
+    ///
+    /// As many characters are kept as the universe has seats. When there are more, the ones that
+    /// were stored first are gone for good. Otherwise players who come and leave could fill the
+    /// universe with them.
+    fn make_way(
+        &mut self,
+        seats: impl Iterator<Item = Seat>,
+        numbers: &[CellId],
+    ) -> Result<(), Refused> {
+        let seats: Vec<Seat> = seats
+            .filter(|seat| self.seat_cell(*seat).is_some())
+            .collect();
+        if seats.is_empty() {
+            return Ok(());
         }
-        let carrier = self.carrier_beside(home).ok_or(Refused::NoRoom)?;
-        if !self.rehome_one(id, home, carrier) {
+        let next = self.space.next_number();
+        for new in numbers {
+            self.space.note_number(*new);
+        }
+        let mut carriers = Vec::new();
+        let made = seats.iter().try_for_each(|seat| {
+            let (_, home) = self.character_of(*seat).ok_or(Refused::Seat(*seat))?;
+            carriers.push(self.carrier_beside(home).ok_or(Refused::NoRoom)?);
+            Ok(())
+        });
+        let mut moved = Vec::new();
+        let entries: Result<Vec<_>, Refused> = made.and_then(|()| {
+            let each = seats.iter().zip(&carriers);
+            each.map(|(seat, carrier)| self.carry_out(*seat, *carrier, &mut moved))
+                .collect()
+        });
+        if entries.is_err() {
+            for (id, home, carrier) in moved {
+                self.rehome_one(id, carrier, home);
+            }
+        }
+        for carrier in carriers {
             self.end_carrier(carrier);
-            return Err(Refused::Seat(seat));
         }
-        self.merge_cells();
-        let packed = self.pack(&[carrier]);
-        let entry = packed.and_then(|mut packed| packed.cells.pop().ok_or(Refused::Seat(seat)));
-        if entry.is_err() {
-            self.rehome_one(id, carrier, home);
+        let entries = entries.inspect_err(|_| self.space.begin_again_at(next))?;
+        for entry in entries {
+            self.keep_stored(entry);
         }
-        self.end_carrier(carrier);
-        let entry = StashedCellEntry {
-            frame: nowhere(carrier),
-            ..entry?
-        };
-        self.keep_stored(entry);
         self.change_campaign(|campaign| {
-            Arc::make_mut(&mut campaign.personas).retain(|own| own.seat != seat);
+            Arc::make_mut(&mut campaign.personas).retain(|own| !seats.contains(&own.seat));
         });
         let most = usize::from(self.campaign().seats_held);
         let stored = self.stored_characters();
@@ -710,7 +723,31 @@ impl Universe {
         Ok(())
     }
 
-    /// The cells of [`Self::store_character`] with those in them, the first one in front.
+    /// Brings the character of `seat` into the empty cell `carrier`. The answer is that cell as it
+    /// is stored. Whoever moved is added to `moved`, with the old cell and the new one.
+    fn carry_out(
+        &mut self,
+        seat: Seat,
+        carrier: CellId,
+        moved: &mut Vec<(SimId, CellId, CellId)>,
+    ) -> Result<StashedCellEntry, Refused> {
+        let (id, home) = self.character_of(seat).ok_or(Refused::Seat(seat))?;
+        if let Some(cell) = self.cell_mut(home) {
+            craft_seats::rise(&mut cell.sim_mut().world, id);
+        }
+        if !self.rehome_one(id, home, carrier) {
+            return Err(Refused::Seat(seat));
+        }
+        moved.push((id, home, carrier));
+        self.merge_cells();
+        let entry = self.pack(&[carrier])?.cells.pop();
+        Ok(StashedCellEntry {
+            frame: nowhere(carrier),
+            ..entry.ok_or(Refused::Seat(seat))?
+        })
+    }
+
+    /// The cells of [`Self::make_way`] with those in them, the first one in front.
     fn stored_characters(&self) -> Vec<(CellId, BTreeSet<SimId>)> {
         let entries = self.stashed_cells().iter();
         let alone = entries.filter(|(cell, entry)| entry.frame == nowhere(**cell));
