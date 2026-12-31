@@ -29,7 +29,7 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
-    sampler, texture_2d, uniform_buffer, uniform_buffer_sized,
+    sampler, storage_buffer_read_only_sized, texture_2d, uniform_buffer, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
@@ -48,6 +48,7 @@ use bevy_post_process::bloom::{Bloom, BloomCompositeMode, BloomPlugin, BloomPref
 
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::AreaLights;
+use crate::lost_work::{AllMarks, DrawnMarks, MARKS_BYTES};
 use crate::passes::LinearLegacyBlend;
 use crate::pipelines::Compiled;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
@@ -710,6 +711,7 @@ fn init(
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer::<UVec4>(false),
+                storage_buffer_read_only_sized(false, std::num::NonZeroU64::new(MARKS_BYTES)),
             ),
         ),
     );
@@ -723,6 +725,7 @@ fn init(
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer_sized(false, std::num::NonZeroU64::new(48)),
+                storage_buffer_read_only_sized(false, std::num::NonZeroU64::new(MARKS_BYTES)),
             ),
         ),
     );
@@ -760,11 +763,14 @@ fn init(
     commands.insert_resource(pipeline);
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut pipeline: ResMut<Pipeline>,
+    device: Res<RenderDevice>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
+    mut marks: Local<AllMarks>,
     views: Query<(Entity, &ExtractedView), With<RollOff>>,
     decode_views: Query<
         (Entity, &ExtractedView),
@@ -772,10 +778,14 @@ fn prepare(
     >,
     encode_classic_views: Query<(Entity, &ExtractedView), With<ClassicDlssGuard>>,
 ) {
+    marks.prune(live_views.as_deref());
     for (entity, view) in &views {
         let base = pipeline.id(&cache, ROLL_OFF, view.target_format);
         let ui = pipeline.id(&cache, ROLL_OFF_UI, view.target_format);
-        commands.entity(entity).insert(PipelineId { base, ui });
+        let marks = marks.of(view.retained_view_entity, &device);
+        commands
+            .entity(entity)
+            .insert((PipelineId { base, ui }, marks));
     }
     for (entity, view) in &decode_views {
         let id = pipeline.id(&cache, DECODE, view.target_format);
@@ -996,6 +1006,7 @@ type RollOffView = (
     &'static ExtractedCamera,
     &'static ViewTarget,
     &'static PipelineId,
+    &'static DrawnMarks,
     Option<&'static crate::sharpen::Sharpen>,
     Option<&'static crate::ui_composite::UiComposite>,
     Has<crate::video_effect::VideoGrade>,
@@ -1019,7 +1030,8 @@ fn pass(
     mut ctx: RenderContext,
 ) {
     crate::view_cache::prune(&mut view_cache, live_views.as_deref());
-    let (extracted, camera, target, id, sharpen, ui, has_video_grade) = view.into_inner();
+    let (extracted, camera, target, id, marks, sharpen, ui, has_video_grade) = view.into_inner();
+    let recorded = marks.take_recorded();
     let view_key = extracted.retained_view_entity;
     fused.composited.remove(&view_key);
     // An 8-bit frame has no value above 1, so there is nothing to tonemap.
@@ -1065,7 +1077,12 @@ fn pass(
     let [eye, eye_colour] = night_eye
         .filter(|_| !overdraw)
         .map_or([0; 2], |eye| eye.words());
-    let tonemap = [tonemap_mode, exposure_scale.to_bits(), eye, eye_colour];
+    let tonemap = [
+        tonemap_mode | (recorded << 8),
+        exposure_scale.to_bits(),
+        eye,
+        eye_colour,
+    ];
 
     let entry = view_cache
         .entry(view_key)
@@ -1097,6 +1114,7 @@ fn pass(
                         &drawn.previous.texture_view,
                         &pipeline.sampler,
                         entry.ui_uniform_buf.as_entire_binding(),
+                        marks.buffer().as_entire_binding(),
                     )),
                 )
             },
@@ -1111,6 +1129,7 @@ fn pass(
                     post.source,
                     &pipeline.sampler,
                     entry.uniform_buf.as_entire_binding(),
+                    marks.buffer().as_entire_binding(),
                 )),
             )
         })
@@ -1138,6 +1157,7 @@ fn pass(
         pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
+    marks.wipe(ctx.command_encoder());
     time_span.end(ctx.command_encoder());
 }
 

@@ -51,6 +51,7 @@ use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
+use crate::lost_work::{DrawnMarks, Work};
 use crate::passes::SsrEnabled;
 
 pub(crate) const FORMAT: TextureFormat = TextureFormat::Rg16Float;
@@ -243,6 +244,7 @@ fn main_pass(
         Option<&ViewPrepassTextures>,
         Has<NormalPrepass>,
         Has<SsrEnabled>,
+        Option<&DrawnMarks>,
     )>,
     opaque_phases: Res<ViewBinnedRenderPhases<Opaque3d>>,
     alpha_mask_phases: Res<ViewBinnedRenderPhases<AlphaMask3d>>,
@@ -260,6 +262,7 @@ fn main_pass(
         prepass,
         normal_prepass,
         reflects,
+        marks,
     ) = view.into_inner();
     let (Some(opaque_phase), Some(alpha_mask_phase)) = (
         opaque_phases.get(&extracted_view.retained_view_entity),
@@ -336,4 +339,8 @@ fn main_pass(
         error!("Error encountered while rendering the alpha mask phase {err:?}");
     }
     pass_span.end(&mut render_pass);
+    drop(render_pass);
+    if let Some(marks) = marks {
+        marks.leave(ctx.command_encoder(), Work::Scene);
+    }
 }

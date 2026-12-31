@@ -11,7 +11,7 @@ import kjk::tone::{decode_22, encode, encode_22};
 
 @if(FUSE_UI) {
 struct FusedUiParams {
-    // x: tonemap mode, y: bitcast exposure scale, zw: `night_eye`.
+    // x: tonemap mode and marks, y: bitcast exposure scale, zw: `night_eye`.
     roll: vec4<u32>,
     // The screens' settings, as `ui_over::screens_over` reads them.
     ui_params: vec4<f32>,
@@ -24,13 +24,16 @@ struct FusedUiParams {
 @group(0) @binding(2) var previous: texture_2d<f32>;
 @group(0) @binding(3) var nearest: sampler;
 @group(0) @binding(4) var<uniform> fused: FusedUiParams;
+@group(0) @binding(5) var<storage, read> drawn_marks: vec4<u32>;
 } @else {
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var nearest: sampler;
-// `params.x`: 0 = AgX, 1 = AgX Punchy, 2 = ACES Narkowicz, 3 = Classic Roll-Off, 4 = Off (Original).
+// The low byte of `params.x`: 0 = AgX, 1 = AgX Punchy, 2 = ACES Narkowicz, 3 = Classic Roll-Off, 4 = Off (Original).
+// The next byte of `params.x`: the marks this frame's passes recorded (`all_drawn`).
 // `params.y`: bitcast float exposure scale (`exp2(exposure_bias)`), 0u => 1.0.
 // `params.zw`: the night eye's strength and colour (`night_eye`).
 @group(0) @binding(2) var<uniform> params: vec4<u32>;
+@group(0) @binding(3) var<storage, read> drawn_marks: vec4<u32>;
 }
 
 const KNEE: f32 = 0.9;
@@ -118,7 +121,23 @@ fn night_eye(linear: vec3<f32>, eye: vec2<u32>) -> vec3<f32> {
     return mix(linear, seen, min(strength, 1.0) * dark * warm);
 }
 
-fn tonemap_rgb(raw_rgb: vec3<f32>, mode: u32, raw_exposure_bits: u32, eye: vec2<u32>) -> vec3<f32> {
+/// Whether every pass whose mark is in `recorded` left it on the card
+/// (`lost_work.rs`). If one did not, the card lost its drawing.
+fn all_drawn(recorded: u32) -> bool {
+    let missing = vec2<bool>(
+        (recorded & 1u) != 0u && drawn_marks.x == 0u,
+        (recorded & 2u) != 0u && drawn_marks.y == 0u,
+    );
+    return !any(missing);
+}
+
+/// `mode_marks` holds the tonemap's mode and the recorded marks (`params.x`).
+fn tonemap_rgb(raw_rgb: vec3<f32>, mode_marks: u32, raw_exposure_bits: u32, eye: vec2<u32>) -> vec3<f32> {
+    let mode = mode_marks & 255u;
+    if !all_drawn((mode_marks >> 8u) & 255u) {
+        // This is still the frame before, tonemapped already.
+        return min(sanitize_hdr(raw_rgb), vec3<f32>(1.0));
+    }
     let raw_exposure = select(bitcast<f32>(raw_exposure_bits), 1.0, raw_exposure_bits == 0u);
     let exposure = select(1.0, raw_exposure, raw_exposure >= 0.0 && raw_exposure < 1e10);
     let linear = night_eye(sanitize_hdr(raw_rgb) * exposure, eye);

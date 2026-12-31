@@ -59,6 +59,7 @@ use crate::ssr_soft::{self, SoftInputs, SoftPipelines, SoftTargets};
 use kjk_game::detail_normals::{MainOpaquePass, ViewDetailNormals};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::{AREA_LIGHTS, LightList};
+use kjk_game::lost_work::{DrawnMarks, Work};
 use kjk_game::passes::{SsrEnabled, SsrPass};
 use kjk_game::prepasses::{
     DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds,
@@ -682,6 +683,7 @@ type SsrView = (
     &'static ViewDetailNormals,
     Has<TemporalJitter>,
     Option<&'static PreviousViewUniformOffset>,
+    Option<&'static DrawnMarks>,
 );
 
 type SsrRtRes<'w> = (
@@ -734,6 +736,7 @@ fn pass(
         detail_normals,
         jittered,
         previous_offset,
+        marks,
     ) = view.into_inner();
     if kjk_game::render_options::overdraw_debug() != 0 {
         return;
@@ -1231,6 +1234,9 @@ fn pass(
         pass.set_bind_group(0, trace_bindings, &[view_offset.offset]);
         pass.set_bind_group(1, surface_bindings, &[]);
         pass.draw(0..3, 0..1);
+    }
+    if let Some(marks) = marks {
+        marks.leave(ctx.command_encoder(), Work::Reflections);
     }
     time_span.end(ctx.command_encoder());
 }
