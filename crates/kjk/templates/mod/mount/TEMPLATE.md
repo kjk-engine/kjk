@@ -7,11 +7,12 @@ The template `mount` makes a mod in which characters can ride banthas. The banth
 | File | What it does |
 | --- | --- |
 | `records/bantha.rec.toml` | The creatures that characters can ride, how fast they go, how long they can charge and where the riders sit. |
+| `records/ride_bantha.rec.toml` | The pose of the riders. Their thighs are far apart, because the back of a bantha is broad. |
 
 ## What to change first
 
 1. The speeds and the time of the charge.
-2. The creatures. Add the name of a creature's template to `creatures`, and change the size and the places of the seats for its body. A creature can be in only one such record. An enemy lets nobody ride it.
+2. The creatures. Add the name of a creature's template to `creatures`, and change the size and the places of the seats for its body. For a narrow animal, use the pose `kjk.vehicles:anim/ride_upright`. A creature can be in only one such record. An enemy lets nobody ride it.
 
 `kjk mod guide vehicles` describes every field.
 
