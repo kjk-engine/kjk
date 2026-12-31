@@ -1189,12 +1189,13 @@ impl Drape {
             let faces =
                 |a: &Surface| (surfaces.iter().flatten()).any(|b| a.normal.dot(b.normal) < -FACING);
             if cut.skirt[guide] && surfaces.iter().flatten().any(faces) {
-                // As in the solver, the cloth lies on the part that its inner side faces, and it
-                // stays outside of a boot in any case.
+                // As in the solver, the cloth lies on the part that its inner side faces, unless
+                // it is turned over the waist. It stays outside of a boot in any case.
                 let firm = |surface: &Surface| pattern.skin_firm[surface.point];
                 let first = |a: &Surface| {
                     let wins = |b: &Surface| {
-                        !firm(b)
+                        !self.turned[guide]
+                            && !firm(b)
                             && a.normal.dot(b.normal) < -FACING
                             && (a.normal - b.normal).dot(outer) > DIFFERS
                     };
