@@ -42,7 +42,11 @@ type Mods = Option<Arc<dyn ModHooks>>;
 pub fn level(installer: &Installer, name: &str) -> Result<Level, String> {
     let install = installer.install();
     let level = install.port(name, Arc::clone(&installer.anims))?;
-    Ok(own(installer, &install.mods()?, level))
+    let level = own(installer, &install.mods()?, level);
+    match server_port::has_tables(name) {
+        true => Ok(level.with_tables_of(installer.port_tables()?)),
+        false => Ok(level),
+    }
 }
 
 /// The ports of the planets in the world of the space stage, each with the record of its landing

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use net::handshake::{Credentials, JoinKey};
 use net::io::{Clock, FineTimer, SocketConfig, Udp};
 use net::session::msg::LevelRequest;
-use net::session::server::{RECONNECT_US, Server, ServerConfig, ServerEvent};
+use net::session::server::{FOR_GOOD, Server, ServerConfig, ServerEvent};
 use net::wire::{ClientModsSummary, PeerTarget};
 use net::{NetTime, Transport};
 use sim::interest::AddedInterest;
@@ -131,9 +131,10 @@ pub fn universe(
         }
     };
     world.settle(nth, &mut universe);
-    // Nobody can leave the universe through a door or a script. A script that tries it ends what
-    // the caller's group does, and everybody else plays on.
-    universe.set_transition_rule(TransitionRule::CallersGroup);
+    // A door or a script that leads to another area brings the players there while everybody else
+    // plays on.
+    universe.set_moves_players(true);
+    universe.set_transition_rule(who_leaves(&universe));
     universe.set_portals_wait(true);
 
     let mut server = server_of(settings, &universe)?;
@@ -142,7 +143,7 @@ pub fn universe(
     let guests = claim.guests.iter().map(|guest| (guest.seat, guest.key));
     for (seat, key) in guests.chain(arrived) {
         if universe.seat_cell(seat).is_some() {
-            server.reserve(seat, key, now().plus(RECONNECT_US));
+            server.reserve(seat, key, FOR_GOOD);
         }
     }
     let ferry = Ferry::start(handoffs, &universe).map_err(text)?;
@@ -151,7 +152,8 @@ pub fn universe(
         ..AddedInterest::default()
     };
     let host = UniverseHost::start(now(), &mut server, universe, world.cells(nth), added);
-    let mut host = host.stay();
+    // A character belongs to the player who made it, also while this player is away.
+    let mut host = host.keeping_seats(true);
     let writer = Writer::new(Box::new(database), nth, &claim, written);
     let pace = Pace {
         most: u64::from(settings.save_every_s) * u64::from(rate.hz()),
@@ -209,6 +211,16 @@ pub fn universe(
         }
         for event in std::iter::from_fn(|| host.poll_event()) {
             say_host(&event, say);
+            match event {
+                HostEvent::Notice { seat, notice, .. } => server.tell_notice(seat, notice),
+                HostEvent::NoModule { module, seats } => {
+                    let why = format!("This server does not have the area {module}.");
+                    for seat in seats {
+                        server.notice(seat, &why);
+                    }
+                }
+                _ => {}
+            }
         }
         if host.is_over() {
             break Err("the universe stands still".to_string());
@@ -488,6 +500,18 @@ fn say_server(event: &ServerEvent, refusals: &mut Refusals, now: NetTime, say: S
     }
 }
 
+/// Whom a door or a script that leads to another area brings there. A project says it with
+/// `[session] new_module`. The players of a server do not know each other, so nobody ever takes
+/// all of them along. Only the caller's group goes then.
+fn who_leaves(universe: &Universe) -> TransitionRule {
+    let first = universe.cell(universe.primary_cell());
+    let rule = first.map(|cell| cell.sim().level().session_rules().new_module);
+    match rule {
+        Some(TransitionRule::CallersCell) => TransitionRule::CallersCell,
+        _ => TransitionRule::CallersGroup,
+    }
+}
+
 fn say_host(event: &HostEvent, say: Say<'_>) {
     match event {
         HostEvent::Failed { cell, error } => say(&format!("cell {}: {error}", cell.0)),
@@ -499,6 +523,15 @@ fn say_host(event: &HostEvent, say: Say<'_>) {
         HostEvent::NoStore { error } => {
             say(&format!("the folder with the ships does not work: {error}"));
         }
+        HostEvent::NoModule { module, .. } => {
+            say(&format!(
+                "the area {module} does not load, so nobody goes there"
+            ));
+        }
+        HostEvent::SeatOpened { seat } => say(&format!(
+            "all seats are taken, so the next new player gets the seat {} and its character",
+            seat.0
+        )),
         _ => {}
     }
 }

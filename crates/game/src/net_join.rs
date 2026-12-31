@@ -130,6 +130,8 @@ pub struct Joining {
     pub plan_delay: Duration,
     /// The character that the player brings along, until the host made it.
     pub brought: Option<crate::own_character::Brought>,
+    /// Whether the seat's token is kept for the next start of the game (`seat_tokens`).
+    remembers: bool,
     /// The socket's receive buffer, as the OS gave it.
     recv_buffer: Option<usize>,
     /// The host, when it runs inside of this program. It ends with the session.
@@ -407,7 +409,8 @@ fn connect_once(
         },
         None => attempt(host, credentials, key, conditions, offer),
     };
-    let joining = joined?;
+    let mut joining = joined?;
+    joining.remembers = remember_host;
     if remember_host && let Some(token) = joining.client().token() {
         crate::seat_tokens::keep(&host, token);
     }
@@ -831,6 +834,7 @@ fn attempt_through_lobby(
                     brought: None,
                     rules: Arc::clone(&way.rules),
                     plan_delay: Duration::ZERO,
+                    remembers: false,
                     recv_buffer,
                     own_host: None,
                 });
@@ -1333,7 +1337,16 @@ pub(crate) fn advance(
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
-    (time, waited, frozen, mut talk_again, mut mod_logs, mut mod_floaties, mut stealth_latch): (
+    (
+        time,
+        waited,
+        frozen,
+        mut talk_again,
+        mut mod_logs,
+        mut mod_floaties,
+        mut stealth_latch,
+        mut ui,
+    ): (
         Res<Time<Real>>,
         Option<ResMut<crate::sim_host::Waited>>,
         Option<ResMut<crate::sim_host::Frozen>>,
@@ -1341,6 +1354,7 @@ pub(crate) fn advance(
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        Option<ResMut<crate::ui_view::Ui>>,
     ),
 ) {
     let joined = &mut *joined;
@@ -1421,6 +1435,12 @@ pub(crate) fn advance(
             ClientEvent::Notice(text) => {
                 if let Some(told) = told.as_deref_mut() {
                     told.0.push(text);
+                }
+            }
+            // A server without the game has no words, so this game finds them.
+            ClientEvent::Told(notice) => {
+                if let Some(told) = told.as_deref_mut() {
+                    told.0.push(crate::loot::words(&notice, ui.as_deref_mut()));
                 }
             }
             ClientEvent::Screen(screen) => {
@@ -1562,6 +1582,10 @@ pub(crate) fn advance(
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
                 let moved = std::mem::take(&mut joined.moving);
+                // The character is on this server now. A game that starts again joins here too.
+                if moved && joined.joining.remembers {
+                    crate::seat_tokens::keep(&joined.joining.host, welcome.token);
+                }
                 if welcome.seat != joined.joining.seat {
                     joined.joining.seat = welcome.seat;
                     commands.insert_resource(OwnSeat(welcome.seat));
@@ -2060,7 +2084,20 @@ pub(crate) fn advance(
             "rtt_ms": link.map(|l| l.rtt_us as f64 / 1000.0),
             "loss_percent": link.map(|l| l.loss_ppm as f64 / 10_000.0),
             "cells": joined.cells.counts(),
+            // The area that the player's character is in.
+            "area": joined.level.module().map(|module| module.name.as_str()),
             "cells_here": joined.cells.facts(),
+            "players": presented.0.current().personas.iter()
+                .map(|player| serde_json::json!({
+                    "seat": player.seat.0,
+                    "name": player.name,
+                    "portrait": player.portrait,
+                    // Only for a character in the cell that the player is in.
+                    "soles_m": presented.0.current().body(player.seat)
+                        .and_then(|body| body.player.as_ref())
+                        .map(|moves| crate::cast::soles(moves.origin).to_array()),
+                }))
+                .collect::<Vec<_>>(),
             "bytes_up": link.map(|l| l.bytes_sent),
             "bytes_down": link.map(|l| l.bytes_received),
     });

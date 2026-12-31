@@ -4,13 +4,14 @@
 //! title; the hosts (`sim_host`, `kjk move run`, the `kjk lifecycle`
 //! verbs) commit what it prepared. Nothing here touches a running world.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use asset_odyssey::module::ModuleIr;
 use asset_odyssey::texture::TextureIr;
 use session::{Plan, Request};
+use sim::Level;
 use sim::motion::AnimTable;
 use sim::script::Hints;
 use sim_core::campaign::files_of_area;
@@ -68,6 +69,8 @@ pub struct Installer {
     /// Whether this session runs under a JA-free policy that locks
     /// Odyssey-native combat modes non-switchable on every planned level.
     odyssey_only: AtomicBool,
+    /// The area with the tables of the ports of a server ([`Installer::port_tables`]).
+    port_tables: OnceLock<Level>,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -411,6 +414,7 @@ impl Installer {
             stars: None,
             in_space: crate::campaign_host::flies(profile),
             odyssey_only: AtomicBool::new(false),
+            port_tables: OnceLock::new(),
         })
     }
 
@@ -635,6 +639,17 @@ impl Installer {
 
     pub fn prepare(&self, request: &Request, scene: bool) -> Result<Prepared, String> {
         self.prepare_with(request, scene, &|_| {})
+    }
+
+    /// The area whose tables the ports of a server with the files of a game have. It is planned
+    /// once, because every flight into space makes such a level.
+    pub fn port_tables(&self) -> Result<&Level, String> {
+        if let Some(level) = self.port_tables.get() {
+            return Ok(level);
+        }
+        let request = crate::net_join::planned(&server_port::files::tables(self.game));
+        let level = self.prepare(&request, false)?.plan.level;
+        Ok(self.port_tables.get_or_init(|| level))
     }
 
     /// Direct read-only access to the underlying `AreaCache` (for telemetry and

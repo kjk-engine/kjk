@@ -9,6 +9,7 @@ use sim_core::{CellId, SimId};
 
 use crate::combat::sheet::{Sheet, SheetSimExt as _};
 use crate::input::Seat;
+use crate::persona::Persona;
 use crate::universe::Universe;
 use crate::wire::{DecodeError, Reader, Writer};
 
@@ -21,6 +22,8 @@ pub struct NewCharacter {
     /// The way that it looks, in degrees.
     pub yaw: f32,
     pub sheet: Sheet,
+    /// Its face and its name. A world without the files of a game has no faces.
+    pub persona: Option<Persona>,
 }
 
 impl NewCharacter {
@@ -31,6 +34,10 @@ impl NewCharacter {
         }
         out.f32(self.yaw);
         self.sheet.encode(out);
+        out.u8(u8::from(self.persona.is_some()));
+        if let Some(persona) = &self.persona {
+            persona.encode(out);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -39,6 +46,10 @@ impl NewCharacter {
             at: [input.f32()?, input.f32()?, input.f32()?],
             yaw: input.f32()?,
             sheet: Sheet::decode(input)?,
+            persona: match input.u8()? {
+                0 => None,
+                _ => Some(Persona::decode(input)?),
+            },
         })
     }
 }
@@ -61,8 +72,12 @@ impl Universe {
         let cell = new.cell.0;
         let world = self.cell_mut(new.cell);
         let world = world.ok_or_else(|| format!("the cell {cell} does not run"))?;
-        let id = (world.sim_mut()).add_player(seat, new.at, new.yaw, &new.sheet);
+        let world = world.sim_mut();
+        let id = world.add_player(seat, new.at, new.yaw, &new.sheet);
         let id = id.ok_or_else(|| format!("the cell {cell} has no numbers left"))?;
+        if let Some(persona) = &new.persona {
+            world.set_persona(persona.guest(seat));
+        }
         self.update_entity_index();
         self.refill_leases();
         Ok(id)

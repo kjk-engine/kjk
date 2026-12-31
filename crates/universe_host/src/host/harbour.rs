@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use net::NetTime;
 use net::session::SeatKey;
-use net::session::server::{RECONNECT_US, SENT_AWAY_US, Server};
+use net::session::server::{FOR_GOOD, RECONNECT_US, SENT_AWAY_US, Server};
 use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks, HandoffRefused};
 use sim::{CellFrame, Level, Seat, SimId};
 
@@ -42,6 +42,9 @@ use crate::storage::{Gone, Reason};
 const PATIENCE_US: u64 = 10_000_000;
 /// The time between two tries.
 const TRIES_EVERY_US: u64 = 100_000;
+/// A host remembers for so many players that they left for another universe. When there are more,
+/// it forgets those whom it told first. The list is in every commit, so it cannot grow for ever.
+const MOST_AWAY: usize = 1_024;
 /// A ship that could not leave, or that came back, stays for so long at least.
 const RESTS_US: u64 = 5_000_000;
 /// When the caller needs the universe, the host waits for the disk for so long.
@@ -105,7 +108,7 @@ enum Knows {
     Nothing,
     /// The player belongs to the other server, but nobody knows its address yet.
     NoAddress,
-    /// The player was sent to the other server, and is sent there again until this time.
+    /// The player was sent to the other server at this time, and is sent there again.
     Everything(NetTime),
 }
 
@@ -125,6 +128,9 @@ pub(super) struct Harbour {
     /// Where they connect as soon as it runs.
     homes: BTreeMap<u16, SocketAddr>,
     away: BTreeMap<SeatKey, Away>,
+    /// The players belong to their characters ([`UniverseHost::keeping_seats`]). So a player who
+    /// joins here again is sent to their character also after a long time.
+    keeps: bool,
     unsettled: Option<Unsettled>,
     coming: VecDeque<Coming>,
     /// The ships that may not leave before this time.
@@ -154,8 +160,21 @@ impl Harbour {
     /// Sends the players who belong to another server there, as soon as its address is known.
     /// Those whose ship can still come back keep their seats, also when they are not here.
     fn tell_away(&mut self, now: NetTime, server: &mut Server) {
-        (self.away)
-            .retain(|_, away| !matches!(away.knows, Knows::Everything(until) if until < now));
+        if !self.keeps {
+            let is_over = |told: NetTime| told.plus(SENT_AWAY_US) < now;
+            (self.away)
+                .retain(|_, away| !matches!(away.knows, Knows::Everything(told) if is_over(told)));
+        }
+        while self.away.len() > MOST_AWAY {
+            let told = self.away.iter().filter_map(|(key, away)| match away.knows {
+                Knows::Everything(told) => Some((told, *key)),
+                Knows::Nothing | Knows::NoAddress => None,
+            });
+            let Some((_, first)) = told.min() else {
+                break;
+            };
+            self.away.remove(&first);
+        }
         for (key, away) in &mut self.away {
             match away.knows {
                 Knows::Nothing => {
@@ -167,8 +186,12 @@ impl Harbour {
             }
             let to = self.addresses.get(&away.to);
             if let Some(to) = to.or_else(|| self.homes.get(&away.to)) {
-                server.send_player_away(now, *key, *to);
-                away.knows = Knows::Everything(now.plus(SENT_AWAY_US));
+                let until = match self.keeps {
+                    true => FOR_GOOD,
+                    false => now.plus(SENT_AWAY_US),
+                };
+                server.send_player_away_until(now, *key, *to, until);
+                away.knows = Knows::Everything(now);
             }
         }
     }
@@ -188,6 +211,7 @@ impl UniverseHost {
             addresses,
             homes: BTreeMap::new(),
             away: BTreeMap::new(),
+            keeps: self.keeps_seats,
             unsettled: None,
             coming: VecDeque::new(),
             rests: BTreeMap::new(),
@@ -528,6 +552,10 @@ impl UniverseHost {
 
     /// The first ship that can be tried comes in.
     fn let_come(&mut self, now: NetTime, server: &mut Server) {
+        let until = match self.keeps_seats {
+            true => FOR_GOOD,
+            false => now.plus(RECONNECT_US),
+        };
         let Some(harbour) = &mut self.harbour else {
             return;
         };
@@ -566,7 +594,15 @@ impl UniverseHost {
             .collect();
         let seats = match coming.is_back {
             true => Some(BTreeMap::new()),
-            false => keep_seats(now, server, &coming),
+            false => {
+                if self.keeps_seats && server.has_no_host() {
+                    let wanted = coming.handoff.seats().count();
+                    let opened = server.open_longest_kept(now, wanted).into_iter();
+                    self.events
+                        .extend(opened.map(|seat| HostEvent::SeatOpened { seat }));
+                }
+                keep_seats(until, server, &coming)
+            }
         };
         let left = coming.seated.clone();
         let (Some(levels), Some(seats)) = (levels, seats) else {
@@ -594,7 +630,13 @@ impl UniverseHost {
 /// with the characters of players who are gone. A new player gets the free seat with the lowest
 /// number and the character in it, so these seats are taken from the other end. There is no
 /// answer when the players here have too many of the seats.
-fn keep_seats(now: NetTime, server: &mut Server, coming: &Coming) -> Option<BTreeMap<Seat, Seat>> {
+///
+/// The seats are kept until `until`.
+fn keep_seats(
+    until: NetTime,
+    server: &mut Server,
+    coming: &Coming,
+) -> Option<BTreeMap<Seat, Seat>> {
     let has_character = |seat: &Seat| coming.seated.contains(seat);
     let (mut left, mut open): (BTreeSet<Seat>, BTreeSet<Seat>) =
         server.open_seats().into_iter().partition(has_character);
@@ -608,7 +650,6 @@ fn keep_seats(now: NetTime, server: &mut Server, coming: &Coming) -> Option<BTre
             seat.insert(open.pop_first().or_else(|| left.pop_last())?);
         }
     }
-    let until = now.plus(RECONNECT_US);
     for (old, key) in &coming.crew {
         if let Some(new) = seats.get(old) {
             server.reserve(*new, *key, until);

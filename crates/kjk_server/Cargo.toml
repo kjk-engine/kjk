@@ -29,6 +29,7 @@ net.workspace = true
 record.workspace = true
 rules.workspace = true
 server_port.workspace = true
+session.workspace = true
 sim.workspace = true
 sim_core.workspace = true
 sim_world.workspace = true

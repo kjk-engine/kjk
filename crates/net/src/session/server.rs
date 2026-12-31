@@ -178,6 +178,8 @@ struct Reserved {
     until: NetTime,
     /// The player never had this seat, and has no character yet.
     is_new: bool,
+    /// When the player left. It is 0 for a player who has not been here since the server started.
+    since: NetTime,
 }
 
 /// What a server keeps of a seat's token when the player has no connection. It is a hash,
@@ -206,7 +208,8 @@ struct SentAway {
 }
 
 /// How long a server remembers where it sent a player. A player who did not hear it joins
-/// again within this time and is told once more.
+/// again within this time and is told once more. `Server::send_player_away_until` can remember
+/// it for longer.
 pub const SENT_AWAY_US: u64 = 60_000_000;
 /// Commands kept per seat, by tick.
 pub const SEAT_BUFFER: usize = 96;
@@ -1532,6 +1535,14 @@ impl Server {
         self.tell(seat, &Message::Notice(text.to_string()));
     }
 
+    /// The same for a host that has no words for it. The player's game puts `notice` into words.
+    /// A notice that only the player who hosts is told is not sent.
+    pub fn tell_notice(&mut self, seat: Seat, notice: sim::notice::Notice) {
+        if notice.to_bytes().is_some() {
+            self.tell(seat, &Message::Told(notice));
+        }
+    }
+
     /// Opens a screen a script asked for on `seat`'s player's side.
     pub fn screen(&mut self, seat: Seat, screen: sim::notice::Screen) {
         self.tell(seat, &Message::Screen(screen));
@@ -1926,6 +1937,7 @@ impl Server {
             seat,
             until,
             is_new: false,
+            since: NetTime(0),
         })
     }
 
@@ -1951,6 +1963,31 @@ impl Server {
     /// world without them. Only the player's token gets such a seat back.
     pub fn keep_for_good(&mut self, seats: BTreeSet<Seat>) {
         self.kept_for_good = seats;
+    }
+
+    /// Makes room for `wanted` players on a server whose seats all have a player or are kept for
+    /// good. The seats of the players who have been away the longest are open from now on. A player
+    /// who left less than `RECONNECT_US` ago keeps the seat. The answer is these seats. There are
+    /// none when `wanted` seats are open already, and also when too few can be opened.
+    pub fn open_longest_kept(&mut self, now: NetTime, wanted: usize) -> Vec<Seat> {
+        let missing = wanted.saturating_sub(self.open_seats().len());
+        let away = self
+            .reserved
+            .iter()
+            .filter(|kept| kept.until == FOR_GOOD && now.since(kept.since) > RECONNECT_US);
+        let mut away: Vec<_> = away.map(|kept| (kept.since, kept.seat)).collect();
+        if away.len() < missing {
+            return Vec::new();
+        }
+        away.sort();
+        let seats: Vec<Seat> = away[..missing].iter().map(|(_, seat)| *seat).collect();
+        self.reserved.retain(|kept| !seats.contains(&kept.seat));
+        seats
+    }
+
+    /// Whether no player is the host ([`Self::without_host`]).
+    pub fn has_no_host(&self) -> bool {
+        self.no_host
     }
 
     /// The seats of the players who are here, or their slots in the co-op lobby. Each has the
@@ -1989,6 +2026,7 @@ impl Server {
                 seat: *seat,
                 until,
                 is_new,
+                since: NetTime(0),
             })
         })
     }
@@ -2060,6 +2098,17 @@ impl Server {
     /// The same for the player whose token has the key `key`. It is remembered also for a
     /// player who is not here now, so the answer is only false for a player of this process.
     pub fn send_player_away(&mut self, now: NetTime, key: SeatKey, to: SocketAddr) -> bool {
+        self.send_player_away_until(now, key, to, now.plus(SENT_AWAY_US))
+    }
+
+    /// The same, and the server remembers until `until` where the player went.
+    pub fn send_player_away_until(
+        &mut self,
+        now: NetTime,
+        key: SeatKey,
+        to: SocketAddr,
+        until: NetTime,
+    ) -> bool {
         let mut open = self.connections.iter().flatten();
         let open = open
             .find(|slot| SeatKey::of(slot.conn.token) == Some(key))
@@ -2069,7 +2118,6 @@ impl Server {
         }
         self.reserved.retain(|reserved| reserved.key != key);
         self.sent_away.retain(|sent| sent.key != key);
-        let until = now.plus(SENT_AWAY_US);
         self.sent_away.push(SentAway { key, to, until });
         if let Some(peer) = open {
             self.close(now, peer, Refusal::Moved { to });
@@ -2977,6 +3025,12 @@ impl Server {
         Some(slot.conn.id)
     }
 
+    /// The name of the player in `seat`, as the player gave it.
+    pub fn name_in(&self, seat: Seat) -> Option<&str> {
+        let slot = self.connections.get(usize::from(seat.0))?.as_ref()?;
+        Some(&slot.conn.name)
+    }
+
     /// Whether the seat was free when the player in it came. It is false for a player who
     /// came back, or whose ship came from another server, because the seat was kept then
     /// (`Self::reserve`). It is true for a player who hosts and has no character yet
@@ -3606,6 +3660,7 @@ impl Server {
                 seat: slot.conn.seat,
                 until,
                 is_new: false,
+                since: now,
             });
         }
         self.leave_cells(&slot.conn);

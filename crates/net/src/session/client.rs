@@ -285,6 +285,8 @@ pub enum ClientEvent {
     Ended(Refusal),
     /// What became of this player's action, or what a script said to it.
     Notice(String),
+    /// The same from a server without words for it, for the player's game to put into words.
+    Told(sim::notice::Notice),
     /// A screen a script opened for this player.
     Screen(sim::notice::Screen),
     /// A sound a script played, for this player to hear.
@@ -1636,6 +1638,7 @@ impl Client {
             Message::Snapshot(_)
                 | Message::CellSnapshot(_)
                 | Message::Notice(_)
+                | Message::Told(_)
                 | Message::Screen(_)
                 | Message::Sound(_)
                 | Message::Explosion(_)
@@ -1828,6 +1831,7 @@ impl Client {
             }
 
             Message::Notice(text) => self.events.push_back(ClientEvent::Notice(text)),
+            Message::Told(notice) => self.events.push_back(ClientEvent::Told(notice)),
             Message::Screen(screen) => self.events.push_back(ClientEvent::Screen(screen)),
             Message::Sound(sound) => self.events.push_back(ClientEvent::Sound(sound)),
             Message::Explosion(explosion) => {

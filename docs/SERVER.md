@@ -133,6 +133,26 @@ kjk join 203.0.113.5:7401
 - Nobody is the host. So nobody can cheat, turn a mod on or off while the game runs, or move the
   clock forward by resting. Nobody can make other players leave an area before they are ready
   either. A player who tries it is told so.
+- A new player gets a seat and a new character in it. The character has the name of the player.
+  On a server with the areas of KOTOR it also has one of the faces of KOTOR 1, and it can use the
+  items and the classes of KOTOR 1. On a server without the files of a game a character has no face
+  in the menus.
+- The seat and the character stay the player's own after the player has left, and also after the
+  server was stopped and started again. The player's game saves the number of its seat for each
+  server. It also does this for a server to which the player flew. So the player joins any universe
+  of the server again and plays the same character, in the ship or in the place where it was.
+- A new player cannot join while every seat has a player or is kept for one. This changes when one
+  of the players has been away for more than a minute. Then the seat of the player who has been away
+  the longest opens, and the next new player gets it with the character in it. The players of a ship
+  that arrives from another universe get such seats too, and they keep their own characters. The
+  server writes this into its output. Choose `seats` large enough for all the players that you expect.
+- A ship from another universe can also arrive while every seat is kept. Its players then get the
+  seats of the players who have been away the longest, and for more than a minute. The characters
+  that were in these seats are stored, and nobody can play them again. A universe keeps as many of
+  them as it has seats, and removes the oldest ones.
+- The game tells each player what became of an action, such as why a ship cannot jump now or why a
+  door stays locked. The server sends only what happened, and the player's game puts it into words in
+  its own language.
 - Nobody can pause the game on `kjk-server`. A project with a server of its own can allow it with
   `pause = "anyone"`, which is also what counts when the project says nothing
   (`docs/modding-sdk/campaign.md`).
@@ -243,12 +263,20 @@ whose operator has no games works as before.
 - The server loads an area when a ship flies down to it or docks at a port that leads into it. The
   ship waits above the area until then, and the universe goes on meanwhile. The area ends 10 seconds after everybody has left,
   and its state is saved with the universe.
-- The people, the shops, the doors inside of the area and the scripts work as in the game. The
-  players stay in the area. A door or a script that leads to another area moves nobody. A script
-  that tries it ends the conversations and trades of the player who called it and of that
-  player's group. Everybody else plays on.
-- `kjk-server check server.toml` loads every one of these areas once and says why one does not
-  load.
+- The people, the shops, the doors inside of the area and the scripts work as in the game.
+- A door or a script that leads to another area of KOTOR 1 brings the player there, also when no ship
+  can land in this area. The server loads the area first. The player stands still until the server and
+  the player's game have loaded it, and everybody else plays on. The members of the player's group come
+  along when they are in the same area. A project can write `new_module = "place"` into `[session]`
+  ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). Then all players in the area come along. The
+  value `everybody` means the same as `group` on a server, because its players do not know each other.
+- A ship stays where it landed. A player who went on through a door has to walk back to it.
+  The area goes on while somebody's character is inside of the ship, also when this player is not
+  connected. So the ramp still leads outside when the player comes back.
+- When an area does not load, or when the server does not have it, the player stays and is told so.
+  The conversations and trades of the player and of the player's group end all the same.
+- `kjk-server check server.toml` loads every area once in which ships can land, and says why one does
+  not load.
 - The files in the folder `Override` of KOTOR 1 count on the server. The game of a player loads
   the same area from the player's own files. When the two areas are different, the player's
   connection ends, and the game says why.
@@ -370,11 +398,6 @@ part of your own that the section above describes.
   group"). A mod can prevent this in two ways. It can use numbers that no other universe uses, for
   example with a range of numbers for each universe. It can also set the group again, for example
   with a system that looks at the players in regular intervals.
-- When a new player gets a free seat whose old player left a character behind, that
-  character becomes the new player's.
-- A ship from another universe can arrive when every free seat has the character of a player who is
-  gone. Its players then get such seats. The characters that were there are stored, and nobody can
-  play them again. A universe keeps as many of them as it has seats, and removes the oldest ones.
 - A ship cannot change the universe while somebody aboard fights, trades, talks or plays pazaak. After
   30 seconds (`cells.leave_wait_ms` in `data/rules/space.toml`) its journey ends, so one player
   cannot keep the others in a jump for ever. The pilot can start again.
@@ -387,10 +410,12 @@ part of your own that the section above describes.
 players in one process. The players connect over UDP. Two of them fly a ship to the other
 universe. Then the server stops and starts again. In another check a player with the network
 client of the game lands on a planet, flies to the other universe and lands there. It also lands
-in an area of the game, which the check makes up because it has no game files.
+in an area of the game, which the check makes up because it has no game files. There it walks through
+a door into another area and back to its ship. It also tries a door to an area that is missing, and it
+is told so.
 
 `kjk sim probes --only "areas of a server"` needs the files of both games. It loads every area of
-KOTOR 1 where ships can land as the server does, and compares it with the area in the game.
+KOTOR 1 as the server does, and compares it with the area in the game.
 
 The example `proof` does more, with a process for each part of the server:
 

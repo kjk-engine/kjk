@@ -58,6 +58,8 @@ pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;
 pub mod msg;
+#[cfg(feature = "probes")]
+pub(crate) mod notice_probes;
 pub mod parts;
 pub mod places;
 pub mod ports;

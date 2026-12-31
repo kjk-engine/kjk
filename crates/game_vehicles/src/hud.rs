@@ -22,10 +22,11 @@ use kjk_game::hud_api::{
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
 use kjk_game::ship_inside::{AtPort, around, at_ports};
+use kjk_game::vehicle_use::way_to_port;
 use sim::action::{Action, HelmSide, TravelOrder, WingOrder};
 use sim::contacts::ContactLevel;
 use sim::craft::{
-    AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order, RigidState,
+    AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order,
     vehicle_buttons,
 };
 use sim::hooks::ModeCaps;
@@ -33,9 +34,7 @@ use sim::travel::{Goal, Travel};
 use sim::{Instances, InternId, Level, SimId, Snapshot};
 use ui::bus::VehicleValues;
 use vehicle_api::records::UsedBy;
-use vehicle_api::{
-    DockPort, HardpointDef, MOST_SIDES, PartRules, Riding, VehicleCatalog, VehicleDef,
-};
+use vehicle_api::{HardpointDef, MOST_SIDES, PartRules, Riding, VehicleCatalog, VehicleDef};
 use vfs::resolver::Resolver;
 
 use crate::hud_parts;
@@ -101,7 +100,7 @@ const KM_H: f32 = 3.6;
 
 /// The pilot reads that the ship can dock when its port is this many times as far
 /// from another port as the port can catch it.
-const DOCK_HINT: f64 = 4.0;
+const DOCK_HINT: f32 = 4.0;
 
 /// Everybody in the ship reads about its escape pods when its hull has less than one part
 /// in this many left.
@@ -586,25 +585,11 @@ fn port_near(
     if (snapshot.crafts.iter()).any(|(_, other)| other.attached.as_ref().is_some_and(holds)) {
         return Some(Port::Captor);
     }
-    let vehicle = catalog.vehicle(ship.class)?;
     let reach = book.map_or(rules::vehicles::dock::REACH_M, |book| {
         book.0.vehicles.dock.reach_m
     });
-    let most = f64::from(reach) * DOCK_HINT;
-    let place = |body: &RigidState, port: &DockPort| body.point(port.at.pos.metres_f32());
-    let is_near = vehicle.docks().any(|mine| {
-        let here = place(&ship.body, &mine);
-        let others = (snapshot.crafts.iter()).filter(|(id, _)| *id != own);
-        others.filter_map(|(_, other)| other.body).any(|other| {
-            let ports = catalog.vehicle(other.class).into_iter();
-            let mut ports = ports.flat_map(VehicleDef::docks);
-            ports.any(|theirs| {
-                let there = place(&other.body, &theirs);
-                let far: f64 = (0..3).map(|axis| (there[axis] - here[axis]).powi(2)).sum();
-                theirs.takes(&mine) && far <= most * most
-            })
-        })
-    });
+    let is_near =
+        way_to_port(snapshot, catalog, own).is_some_and(|way| way.length() <= reach * DOCK_HINT);
     is_near.then_some(Port::Near)
 }
 

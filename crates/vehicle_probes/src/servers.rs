@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use net::session::cells_msg::CellPlace;
-use net::session::server::CellAbout;
+use net::session::server::{CellAbout, FOR_GOOD, SENT_AWAY_US};
 use sim::action::{Action, Goal, TravelOrder};
 use sim::interest::AddedInterest;
 use sim::probe::{Checks, check};
@@ -148,6 +148,8 @@ struct Servers {
     space: Level,
     /// Whether the second server can take the ship.
     knows_ships: bool,
+    /// Whether the characters belong to their players for good.
+    keeps_seats: bool,
 }
 
 /// The levels of all cells that `universe` runs.
@@ -200,11 +202,12 @@ impl Servers {
     /// The ship is far enough away from Dantooine to jump, and both players have joined.
     /// `knows_ships` says whether the second server can take the ship.
     fn begin(knows_ships: bool) -> Result<Self, String> {
-        Self::begin_with(knows_ships, false)
+        Self::begin_with(knows_ships, false, false)
     }
 
-    /// The same. With `has_ports` the ports take all places of the second server.
-    fn begin_with(knows_ships: bool, has_ports: bool) -> Result<Self, String> {
+    /// The same. `keeps_seats` says whether the characters belong to their players for good, as
+    /// on `kjk-server`. With `has_ports` the ports take all places of the second server.
+    fn begin_with(knows_ships: bool, keeps_seats: bool, has_ports: bool) -> Result<Self, String> {
         let mut trip = Trip::new(true)?;
         trip.leaves_well()?;
         let (ship, level) = (trip.ship, trip.drive.level.clone());
@@ -224,6 +227,7 @@ impl Servers {
             ship,
             space: level,
             knows_ships,
+            keeps_seats,
         };
         for (nth, universe) in [own, other].into_iter().enumerate() {
             let rig = servers.start(nth, universe)?;
@@ -270,8 +274,15 @@ impl Servers {
             }),
             added: AddedInterest::default(),
         });
+        if self.keeps_seats {
+            rig.server.without_host();
+            rig.host = rig.host.keeping_seats(true);
+        }
         for (seat, key) in kept {
-            let until = rig.now.plus(30_000_000);
+            let until = match self.keeps_seats {
+                true => FOR_GOOD,
+                false => rig.now.plus(30_000_000),
+            };
             if !rig.server.reserve(seat, key, until) {
                 return Err(format!("{seat:?} is not free after the start"));
             }
@@ -508,6 +519,44 @@ fn a_crew_follows() -> Result<String, String> {
     )
 }
 
+/// A player leaves the game on the second server and comes back a good minute later. This player
+/// only knows the address of the first server, which has started again meanwhile. It still sends
+/// the player to the character on the second server.
+fn a_player_comes_back_late() -> Result<String, String> {
+    let mut servers = Servers::begin_with(true, true, false)?;
+    servers.jump();
+    servers.until("the players are on the other server", 60.0, |servers| {
+        servers.players(1) == 2 && servers.rigs[0].guests.is_empty()
+    })?;
+    let seat = servers.rigs[1].guests[0].client.seat;
+    let seat = seat.ok_or("the first player has no seat")?;
+    let character = |servers: &Servers| {
+        let rig = &servers.rigs[1];
+        Some(rig.world(rig.home(seat.0)?)?.body(seat)?.id)
+    };
+    let before = character(&servers);
+    servers.rigs[1].leave(0);
+    let token = servers.rigs[1].let_go(0).client.token;
+    let until = servers.rigs[0].now.plus(SENT_AWAY_US + 5_000_000);
+    servers.until("a good minute is over", 90.0, |servers| {
+        servers.rigs[0].now >= until && servers.files() == 0
+    })?;
+    servers.restart(0)?;
+    servers.rigs[0].join_with(token);
+    let back_s = servers.until("the player is back", 30.0, |servers| {
+        servers.players(1) == 2 && servers.rigs[0].guests.is_empty()
+    })?;
+    let has_new = servers.rigs[0].home(0).is_some() || servers.rigs[0].home(1).is_some();
+    let is_same = before.is_some() && before == character(&servers);
+    let (is_right, detail) = servers.judge();
+    check(
+        is_right && is_same && !has_new,
+        format!(
+            "the first server sent the player to the second one, and the player had the character {back_s:.2} s later. It is the same character: {is_same}. The first server made a new one: {has_new}. {detail}"
+        ),
+    )
+}
+
 /// The second server cannot take the ship, so it comes back to its players, who stayed.
 fn a_ship_comes_back() -> Result<String, String> {
     let mut servers = Servers::begin(false)?;
@@ -723,7 +772,7 @@ fn a_stop_before_the_players_know() -> Result<String, String> {
 /// into their places, and the server stops before its next save. In the save there is no room
 /// for the ship, so it waits until the ports have closed again.
 fn a_stop_without_room() -> Result<String, String> {
-    let mut servers = Servers::begin_with(true, true)?;
+    let mut servers = Servers::begin_with(true, false, true)?;
     let before = servers.characters(0);
     let full = servers.rigs[1].host.active().len();
     servers.breaks_database(1, true);
@@ -877,6 +926,10 @@ pub fn probes() -> Checks {
             a_ship_comes_back(),
         ),
         ("two servers and a broken disk", a_broken_disk()),
+        (
+            "two servers and a player who comes back late",
+            a_player_comes_back_late(),
+        ),
     ]);
     checks.extend(crowded::probes());
     checks

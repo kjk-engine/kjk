@@ -485,7 +485,7 @@ fn alone(courtyard: bool) -> Result<String, String> {
     let goals = match courtyard {
         true => {
             let site = InternId::of(COURTYARD);
-            let area = areas.iter().find(|area| area.site == site);
+            let area = areas.iter().find(|area| area.site == Some(site));
             Goals {
                 way: Goal::Jump(InternId::of(DANTOOINE)),
                 site,
@@ -605,7 +605,7 @@ fn area_for_who_stands() -> Result<String, String> {
     let ports = ports()?;
     let areas = stage_cells::areas(ports.stars(), space_arena::NAME);
     let site = InternId::of(COURTYARD);
-    let area = areas.iter().find(|area| area.site == site);
+    let area = areas.iter().find(|area| area.site == Some(site));
     let area = area.ok_or("no area for the port")?.clone();
     let loader = Fields {
         level: level(&ports),

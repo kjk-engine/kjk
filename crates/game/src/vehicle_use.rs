@@ -68,12 +68,13 @@ use mod_abi::view_vehicle::{CRAFT_CAMERA_M, CRAFT_CAMERA_REACHES, CraftCamera, c
 use session::mod_hooks::ResolvedModInput;
 use session::view_vehicles::Known;
 use sim::action::{Action, CraftOrder, HelmOrder, HelmSide, TravelOrder, WingOrder};
-use sim::craft::{Course, CraftBody, CraftState, Helm, Load, vehicle_buttons};
+use sim::craft::{Course, CraftBody, CraftState, Helm, Load, RigidState, vehicle_buttons};
 use sim::travel::Travel;
 use sim::{Command, DetQuat, InternId, SimId, Snapshot, VehicleAxes, buttons};
 use vehicle_api::records::{SeatCamera, SeatRecord};
 use vehicle_api::{
-    HardpointDef, Moving, PartRules, PathDef, ShownText, VehicleCatalog, VehicleDef, aimed,
+    DockPort, HardpointDef, Moving, PartRules, PathDef, ShownText, VehicleCatalog, VehicleDef,
+    aimed,
 };
 use vfs::resolver::Resolver;
 
@@ -650,9 +651,10 @@ impl Plugin for VehicleUsePlugin {
 fn fact(
     (used, crafts): (Res<VehicleUse>, Res<DrawnCrafts>),
     (shots, pieces): (Res<DrawnShots>, Res<DrawnPieces>),
-    (presented, sky): (
+    (presented, sky, swap): (
         Res<PresentedSnapshot>,
         Option<Res<crate::space_bodies::SpaceSky>>,
+        Option<Res<SceneSwap>>,
     ),
     mut facts: ResMut<console::DumpFacts>,
 ) {
@@ -676,6 +678,9 @@ fn fact(
             "parts": used.parts,
             "helm": seated.helm.map(|helm| format!("{helm:?}")),
             "travel": seated.travel.map(|travel| format!("{travel:?}")),
+            "port": (swap.as_deref())
+                .and_then(|swap| way_to_port(snapshot, swap.level.vehicles(), seated.vehicle))
+                .map(|way| way.to_array()),
         })
     });
     let systems = (used.seated)
@@ -706,6 +711,7 @@ fn fact(
         serde_json::json!({
             "id": id.0,
             "at": craft.at.to_array(),
+            "turned": craft.rot.to_array(),
             "speed_m_s": craft.vel.length(),
             "hull": state.and_then(|state| state.systems.as_ref()).map(|systems| systems.hull),
             "docked": state.and_then(|state| state.body.as_ref())
@@ -725,6 +731,29 @@ fn fact(
         "lock": lock,
     });
     facts.0.insert("vehicles".into(), fact);
+}
+
+/// The way from a dock port of the ship `own` to the nearest port of another craft that it fits, in
+/// metres. The way is along the axes of the ship: ahead, to the left and up.
+pub fn way_to_port(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<Vec3> {
+    let ship = craft_of(snapshot, own)?.body?;
+    let place = |body: &RigidState, port: &DockPort| {
+        DVec3::from_array(body.point(port.at.pos.metres_f32()))
+    };
+    let others = || (snapshot.crafts.iter()).filter(|(id, _)| *id != own);
+    let ways = catalog.vehicle(ship.class)?.docks().flat_map(|mine| {
+        let here = place(&ship.body, &mine);
+        let ports = others().filter_map(|(_, other)| {
+            let body = other.body?;
+            Some((body.body, catalog.vehicle(body.class)?))
+        });
+        let ports = ports.flat_map(|(body, def)| def.docks().map(move |port| (body, port)));
+        ports
+            .filter(move |(_, port)| port.takes(&mine))
+            .map(move |(body, port)| (place(&body, &port) - here).as_vec3())
+    });
+    let way = ways.min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))?;
+    Some(ship.body.rot.inverse().turn_f32(way.to_array()).into())
 }
 
 fn craft_of(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {

@@ -173,12 +173,13 @@ fn look_toward(
     seat: sim::Seat,
     level: &sim::Level,
     at: &LookAt,
+    camera_yaw: Option<f32>,
 ) -> Option<Vec2> {
     use sim::combat::mind;
     let me = snapshot.body(seat)?.player?;
-    let turn = |pitch: f32, yaw: f32| {
-        Vec2::new(mind::turn(me.view[1], yaw), mind::turn(pitch, me.view[0]))
-    };
+    let from = camera_yaw.unwrap_or(me.view[1]);
+    let turn =
+        |pitch: f32, yaw: f32| Vec2::new(mind::turn(from, yaw), mind::turn(pitch, me.view[0]));
     let tag = match at {
         LookAt::Angles { yaw, pitch } => return Some(turn(*pitch, *yaw)),
         LookAt::Tagged(tag) => tag,
@@ -341,17 +342,19 @@ impl ScriptedPlayInput {
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn apply_scripted_play(
+pub(crate) fn apply_scripted_play(
     actions: Option<ResMut<Actions>>,
     (replies, showing, ui): (
         Option<Res<crate::dialogue_view::ReplyInput>>,
         Option<Res<crate::movie_view::Showing>>,
         Option<Res<crate::ui_view::Ui>>,
     ),
-    (presented, own, swap): (
+    (presented, own, swap, rig, used): (
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
+        Option<Res<crate::combat_modes::HostCameraRig>>,
+        Option<Res<crate::vehicle_use::VehicleUse>>,
     ),
     mut scripted: ResMut<ScriptedPlayInput>,
     (time, look_turn): (
@@ -366,12 +369,16 @@ fn apply_scripted_play(
 ) {
     let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
     if let Some(at) = scripted.look_at.take() {
+        // KOTOR's camera has a direction of its own, and a character who has just walked can look
+        // elsewhere. In a seat the view belongs to the vehicle.
+        let camera_yaw = (rig.filter(|_| used.is_none_or(|used| used.seated.is_none())))
+            .and_then(|rig| rig.yaw_deg());
         let toward = (presented
             .as_deref()
             .zip(own.as_deref())
             .zip(swap.as_deref()))
         .and_then(|((presented, own), swap)| {
-            look_toward(presented.0.current(), own.0, &swap.level, &at)
+            look_toward(presented.0.current(), own.0, &swap.level, &at, camera_yaw)
         });
         match toward {
             Some(turn) => scripted.look_by_script += turn,

@@ -236,8 +236,11 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   other server. The client joins that one with the token of its seat and tells
   the game with `ClientEvent::Moved`. A player who did not hear the answer
   gets it again after joining the old server once more. The old server
-  remembers this for 60 seconds. A client that is sent on more than 4 times
-  in a row gives up.
+  remembers this for 60 seconds. When the player left with a ship, it
+  remembers it for as long as it runs, for the last 1,024 of these players.
+  A client that is sent on more than 4 times in a row gives up. The game
+  keeps the token for the new server too, so a game that was started again
+  joins either of the two servers and gets its character back.
 - Actions name objects by their index in the module: those waiting are
   dropped when an install starts and when it commits, and none is taken
   while it loads or from a player not loaded in the current epoch.
@@ -740,7 +743,8 @@ needs (`Server::set_interest`).
   `space.cells.area_wait_ms` has passed. Then they change into it. The session rule `new_module` says who goes.
   When the game cannot load the module, the host drops the request and tells the
   players (`HostEvent::NoModule`). A campaign with several areas does this
-  (`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+  (`docs/STAR-SYSTEMS.md`, "Flights in a campaign"), and so does `kjk-server`
+  (`docs/SERVER.md`, "The areas of KOTOR").
 - New modules in any other universe: a script that starts a new module moves
   everybody. A universe whose rule moves only some players is told that this is not
   possible while another player is elsewhere (`HostEvent::Refused`), and everybody
@@ -762,6 +766,15 @@ needs (`Server::set_interest`).
   leaves, only the same token gets the seat back, however long it takes. The server never
   stores a token. It has a hash of it (`SeatKey`), and the save has the same hashes
   (`Server::keys_for_good`). A player whom the server moved to another server gives up the seat.
+  A server without a host does this for every seat with a character. When all of its seats are
+  taken or kept, `Server::open_longest_kept` opens the seat of the player who has been away the
+  longest, but only after more than 60 seconds. The next new player gets the seat with its character
+  (`HostEvent::SeatOpened`). When a ship with players arrives from another server and too few seats
+  are open, the host opens as many as these players need in the same way.
+- Words for a player: what became of an action is a `Notice`. A host that runs inside of the game
+  puts it into words and sends the text (`Message::Notice`). `kjk-server` has no texts of the games,
+  so it sends the notice itself (`Server::tell_notice`, message 36), and the player's game finds the
+  words.
 
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
 and reorder packets (`universe_host::probes`). `--only TEXT` plays only those with

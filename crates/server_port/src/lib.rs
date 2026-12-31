@@ -138,6 +138,12 @@ pub fn game_of(level: &str) -> Option<Game> {
     parts(level).map(|((_, game, _), ..)| game)
 }
 
+/// Whether the port with the name `level` is one of a server that has the files of a game. Its
+/// characters then have the items and the classes of the game ([`files::tables`]).
+pub fn has_tables(level: &str) -> bool {
+    parts(level).is_some_and(|((.., beside), ..)| beside == Beside::Areas)
+}
+
 /// The world of a port, and the last digits of the planet and of the fingerprint.
 fn parts(level: &str) -> Option<(World, u64, u64)> {
     let level = files_of_area(level);
