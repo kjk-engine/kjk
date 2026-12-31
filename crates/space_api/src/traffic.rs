@@ -246,6 +246,32 @@ impl TrafficDef {
 pub struct FleetShip {
     /// How much of its hull is left, in thousandths.
     pub hull: u16,
+    /// It threw its part of the cargo away, and all that the fleet still has is in the others.
+    pub is_empty: bool,
+}
+
+impl FleetShip {
+    /// The bit of the number for the hull that says [`Self::is_empty`] in a save. A hull has at
+    /// most [`WHOLE`], so the bit is free.
+    const EMPTY: u16 = 1 << 15;
+
+    fn new() -> Self {
+        Self {
+            hull: WHOLE,
+            is_empty: false,
+        }
+    }
+
+    fn bits(self) -> u16 {
+        self.hull | if self.is_empty { Self::EMPTY } else { 0 }
+    }
+
+    fn of_bits(bits: u16) -> Self {
+        Self {
+            hull: bits & !Self::EMPTY,
+            is_empty: bits & Self::EMPTY != 0,
+        }
+    }
 }
 
 /// Where a fleet is.
@@ -375,6 +401,37 @@ impl Fleet {
         }
     }
 
+    /// Whether the ship with the place `nth` has a part of the cargo.
+    pub fn has_cargo(&self, nth: usize) -> bool {
+        self.cargo.is_some() && self.ships.get(nth).is_some_and(|ship| !ship.is_empty)
+    }
+
+    /// The part of the cargo that the ship with the place `nth` has. The ships that did not throw
+    /// theirs away have equal parts. When that is not a whole number, it is rounded up.
+    fn part_of(&self, nth: usize) -> Option<(InternId, u32)> {
+        let (good, units) = self.cargo.filter(|_| self.has_cargo(nth))?;
+        let with_cargo = self.ships.iter().filter(|ship| !ship.is_empty).count();
+        Some((good, units.div_ceil(with_cargo as u32)))
+    }
+
+    /// The fleet has `cargo` from now on, and every ship has a part of it.
+    fn fill(&mut self, cargo: (InternId, u32)) {
+        self.cargo = Some(cargo);
+        for ship in &mut self.ships {
+            ship.is_empty = false;
+        }
+    }
+
+    /// Takes the part of the ship with the place `nth` out of the cargo. The answer is what it
+    /// was.
+    fn take_part(&mut self, nth: usize) -> Option<(InternId, u32)> {
+        let (good, part) = self.part_of(nth)?;
+        let left = self.cargo.map(|(good, units)| (good, units - part));
+        self.cargo = left.filter(|(_, units)| *units > 0);
+        self.ships[nth].is_empty = true;
+        Some((good, part))
+    }
+
     fn dice(&self, seed: u64) -> SimRng {
         SimRng::new(seed ^ self.seed, u64::from(self.steps))
     }
@@ -384,7 +441,7 @@ impl Fleet {
         out.u64(self.seed);
         out.u8(self.ships.len() as u8);
         for ship in &self.ships {
-            out.u16(ship.hull);
+            out.u16(ship.bits());
         }
         self.stay.encode(out);
         let (good, units) = self.cargo.unwrap_or((InternId::NONE, 0));
@@ -404,7 +461,7 @@ impl Fleet {
             of: InternId::decode(input)?,
             seed: input.u64()?,
             ships: (0..input.u8()?)
-                .map(|_| Ok(FleetShip { hull: input.u16()? }))
+                .map(|_| Ok(FleetShip::of_bits(input.u16()?)))
                 .collect::<Result<_, DecodeError>>()?,
             stay: Stay::decode(input)?,
             cargo: {
@@ -765,7 +822,7 @@ fn print_fleet(id: UniverseId, fleet: &Fleet) -> u64 {
     print = fold_print(print, fleet.seed);
     print = fold_print(print, fleet.ships.len() as u64);
     for ship in &fleet.ships {
-        print = fold_print(print, u64::from(ship.hull));
+        print = fold_print(print, u64::from(ship.bits()));
     }
     match fleet.stay {
         Stay::At { place, until_ms } => {
@@ -931,7 +988,7 @@ impl Markets<'_> {
             }
             self.set_stock((market.id, own.good), stock, -i64::from(units));
             fleet.credits -= credits;
-            fleet.cargo = Some((good, units));
+            fleet.fill((good, units));
             Some(TrafficStep::Traded {
                 at: place,
                 good,
@@ -1351,35 +1408,24 @@ impl Traffic {
     }
 
     /// The ship with the place `nth` in a fleet is gone for good, and its part of the cargo
-    /// too. The others keep all of the cargo that is left when the ship threw its part away
-    /// (`has_dropped`). When it was the last one, another group comes later, if the record says so.
-    pub fn lose(
-        &mut self,
-        skies: Skies<'_>,
-        id: UniverseId,
-        (nth, has_dropped): (usize, bool),
-    ) -> Option<TrafficEvent> {
-        self.lose_at(skies, id, (nth, has_dropped), self.now_ms)
+    /// too. A ship that threw its part away before had nothing left to lose
+    /// ([`FleetShip::is_empty`]). When it was the last one, another group comes later, if the
+    /// record says so.
+    pub fn lose(&mut self, skies: Skies<'_>, id: UniverseId, nth: usize) -> Option<TrafficEvent> {
+        self.lose_at(skies, id, nth, self.now_ms)
     }
 
     fn lose_at(
         &mut self,
         skies: Skies<'_>,
         id: UniverseId,
-        (nth, has_dropped): (usize, bool),
+        nth: usize,
         at_ms: u64,
     ) -> Option<TrafficEvent> {
-        let count = self.fleets.get(&id).map(|fleet| fleet.ships.len());
-        let count = count.filter(|count| nth < *count)?;
+        (self.fleets.get(&id)).filter(|fleet| nth < fleet.ships.len())?;
         let mut fleet = self.take(id)?;
-        let count = count as u32;
+        fleet.take_part(nth);
         fleet.ships.remove(nth);
-        if !has_dropped {
-            fleet.cargo = fleet
-                .cargo
-                .map(|(good, units)| (good, units - units.div_ceil(count)))
-                .filter(|(_, units)| *units > 0);
-        }
         let left = fleet.ships.len() as u8;
         if left == 0 {
             let def = skies.catalog.traffic_of(fleet.of);
@@ -1411,14 +1457,9 @@ impl Traffic {
     /// what it was.
     pub fn drop_cargo(&mut self, id: UniverseId, nth: usize) -> Option<(InternId, u32)> {
         let fleet = self.fleets.get_mut(&id)?;
-        let count = u32::try_from(fleet.ships.len()).ok()?;
-        let part = (fleet.cargo.filter(|_| nth < fleet.ships.len()))
-            .map(|(good, units)| (good, units.div_ceil(count.max(1))));
-        if let (Some((good, part)), Some((_, units))) = (part, fleet.cargo) {
-            self.print ^= print_fleet(id, fleet);
-            fleet.cargo = (units > part).then_some((good, units - part));
-            self.print ^= print_fleet(id, fleet);
-        }
+        self.print ^= print_fleet(id, fleet);
+        let part = fleet.take_part(nth);
+        self.print ^= print_fleet(id, fleet);
         part
     }
 
@@ -1441,7 +1482,7 @@ impl Traffic {
         };
         let took = units.min(hold.saturating_sub(has));
         if took > 0 {
-            self.change(id, |fleet| fleet.cargo = Some((good, has + took)));
+            self.change(id, |fleet| fleet.fill((good, has + took)));
         }
         took
     }
@@ -1600,7 +1641,7 @@ impl Traffic {
         if is_short && is_docked && again_ms > 0.0 {
             let was_there_ms = fmax_f64(stay_ms(def), (at_once_ms / WATCHES_IN_GAP) as f64);
             if f64::from(dice.unit()) < was_there_ms / again_ms {
-                fleet.ships.push(FleetShip { hull: WHOLE });
+                fleet.ships.push(FleetShip::new());
             }
         }
         match fleet.stay {
@@ -1983,7 +2024,7 @@ impl Traffic {
 }
 
 fn new_ships(def: &TrafficDef) -> Vec<FleetShip> {
-    vec![FleetShip { hull: WHOLE }; usize::from(def.record.count)]
+    vec![FleetShip::new(); usize::from(def.record.count)]
 }
 
 /// How long a fleet stays at a place on average, in milliseconds.

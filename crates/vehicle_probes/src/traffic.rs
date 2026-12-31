@@ -17,6 +17,7 @@ use sim::{Command, TickInput, UniverseRecording};
 use sim_core::quat::{DVec3, dot};
 use sim_core::wire::{ByteReader, Writer};
 use sim_core::{CraftPos, InternId, SimId, UniverseId};
+use sim_world::craft::{Cargo, Choice, CraftPilot};
 use sim_world::engine::{EngineBuilder, EngineError};
 use space_api::{
     GeneratedGalaxies, HOUR_MS, Skies, SpacePlugins, Stay, Traffic, TrafficEvent, TrafficStep,
@@ -734,6 +735,121 @@ fn keeps_other_part() -> Result<String, String> {
             "in 12 hours ships of {cases} groups of two traders surrendered. {} of these groups lost more cargo than their ships threw away: {}",
             wrong.len(),
             wrong.first().map_or("none", String::as_str)
+        ),
+    )
+}
+
+/// Two traders fly together, and both throw their parts away. The parts are equal, and nothing is
+/// lost. One that is already empty has nothing left to throw away or to lose, also after a load.
+fn equal_parts() -> Result<String, String> {
+    let pairs = TRADE.replacen("fleets = 200\n", "fleets = 200\ncount = 2\n", 1);
+    let mut galaxy = Galaxy::of(&pairs)?;
+    galaxy.to(60 * 60_000);
+    let (vehicles, catalog) = (galaxy.vehicles.clone(), galaxy.catalog.clone());
+    let skies = skies(&vehicles, &catalog);
+    let mut loaded = galaxy.traffic.fleets().filter_map(|(id, fleet)| {
+        let units = fleet.cargo?.1;
+        (fleet.ships.len() == 2 && units >= 4).then_some((id, units))
+    });
+    let (fleet, had) = loaded.next().ok_or("no pair has goods")?;
+    drop(loaded);
+    let units = |part: Option<(InternId, u32)>| part.map_or(0, |(_, units)| units);
+    let mut both = galaxy.traffic.clone();
+    let parts = [0, 1].map(|nth| units(both.drop_cargo(fleet, nth)));
+    galaxy.traffic.drop_cargo(fleet, 0);
+    let bytes = galaxy.bytes();
+    let mut one = Traffic::decode(&mut ByteReader::new("traffic", &bytes))
+        .map_err(|error| error.to_string())?;
+    let is_same = one == galaxy.traffic;
+    let again = units(one.drop_cargo(fleet, 0));
+    one.lose(skies, fleet, 0);
+    let left = units(one.fleet(fleet).and_then(|own| own.cargo));
+    check(
+        parts == [had.div_ceil(2), had / 2] && is_same && again == 0 && left == had / 2,
+        format!(
+            "of {had} units the ships threw {parts:?} away. The first ship had {again} when it was asked again, and when it was lost the other one still had {left}. The same after a load: {is_same}"
+        ),
+    )
+}
+
+/// Changes the pilots of `ships`, which fly near a player.
+fn change_pilots(trip: &mut Trip, ships: &[SimId], change: impl Fn(&mut CraftPilot)) {
+    for ship in ships {
+        let cell = trip.drive.universe.entity_cell(*ship);
+        if let Some(cell) = cell.and_then(|cell| trip.drive.universe.cell_mut(cell)) {
+            cell.sim_mut().change_craft(*ship, |craft| {
+                if let Some(pilot) = &mut craft.pilot {
+                    change(pilot);
+                }
+            });
+        }
+    }
+}
+
+/// Two traders fly near a player. One of them throws its goods away and flies on, and it stays
+/// empty. When two surrender at the same time, they throw everything away together.
+fn empty_ships() -> Result<String, String> {
+    let pairs = TRADE.replacen("fleets = 200\n", "fleets = 200\ncount = 2\n", 1);
+    let near = || -> Result<(Trip, UniverseId, Vec<SimId>, u32), String> {
+        let mut trip = Trip::in_traffic(catalogs(&pairs)?, PORTS[0], [3_000.0, 2_000.0, 500.0])?;
+        for _ in 0..120 {
+            watch(&mut trip, 1.0, &mut Watched::default())?;
+            for (fleet, ships) in real(&trip) {
+                let own = trip.drive.universe.traffic().fleet(fleet);
+                let units = own.and_then(|own| own.cargo).map_or(0, |(_, units)| units);
+                if ships.len() == 2 && units >= 4 {
+                    return Ok((trip, fleet, ships, units));
+                }
+            }
+        }
+        Err("no pair with goods came".to_string())
+    };
+    // The units that the group threw away in the next two seconds. The game looks at the ships
+    // of a group once in every second.
+    let dropped = |trip: &mut Trip, fleet: UniverseId| -> Result<Vec<u32>, String> {
+        let mut input = TickInput::default();
+        input.insert(PILOT, Command::default());
+        let mut all = Vec::new();
+        for _ in 0..2 * TICKS_A_SECOND {
+            trip.tick(&input)?;
+            let events = trip.drive.universe.last_traffic().iter();
+            all.extend(
+                events
+                    .filter(|event| event.fleet == fleet)
+                    .filter_map(|event| match event.what {
+                        TrafficStep::Dropped { units, .. } => Some(units),
+                        _ => None,
+                    }),
+            );
+        }
+        Ok(all)
+    };
+    let throws = |pilot: &mut CraftPilot| pilot.cargo = Cargo::Dropped;
+    let (mut trip, fleet, ships, had) = near()?;
+    change_pilots(&mut trip, &ships[..1], throws);
+    let first = dropped(&mut trip, fleet)?;
+    let has = [ships[0], ships[1]].map(|ship| {
+        let craft = trip.drive.universe.craft(ship);
+        craft.and_then(|craft| craft.pilot).map(|pilot| pilot.cargo)
+    });
+    change_pilots(&mut trip, &ships[..1], throws);
+    let again = dropped(&mut trip, fleet)?;
+    let left = (trip.drive.universe.traffic().fleet(fleet)).and_then(|own| own.cargo);
+    let left = left.map_or(0, |(_, units)| units);
+
+    let (mut trip, fleet, ships, both_had) = near()?;
+    change_pilots(&mut trip, &ships, |pilot| {
+        (pilot.choice, pilot.cargo) = (Choice::Surrender, Cargo::Dropped);
+    });
+    let both = dropped(&mut trip, fleet)?;
+    check(
+        first == [had.div_ceil(2)]
+            && has == [Some(Cargo::None), Some(Cargo::Own)]
+            && again.is_empty()
+            && left == had / 2
+            && both == [both_had.div_ceil(2), both_had / 2],
+        format!(
+            "a ship threw {first:?} of {had} units away. After two seconds the two ships had {has:?}. The empty one threw {again:?} away the second time, and the group kept {left}. Two ships that surrendered at the same time threw {both:?} of {both_had} away"
         ),
     )
 }
@@ -1490,6 +1606,7 @@ pub fn near_probes() -> Checks {
         ("ships come near and go on", comes_near()),
         ("sensors that reach far find far ships", far_sensors()),
         ("a trader is shot down", shot_down()),
+        ("a ship without its cargo stays empty", empty_ships()),
         (
             "traffic that is saved, turned round and replayed",
             repeats(),
@@ -1521,6 +1638,10 @@ pub fn probes() -> Checks {
         (
             "a ship that surrenders loses only its own cargo",
             keeps_other_part(),
+        ),
+        (
+            "ships of a group have equal parts of the cargo",
+            equal_parts(),
         ),
         ("the ships of a trip are where they can be", flies()),
         ("a game that was away for 30 days", long_gap()),
