@@ -32,6 +32,7 @@ use crate::docks::{ABOARD, level_of};
 use crate::guns::put_as;
 use crate::news::Heard;
 use crate::pods::fill;
+use crate::ramps::{AT_DOOR, THROUGH_DOOR};
 use crate::travel::{
     DANTOOINE, DANTOOINE_KM, FIELD, GUEST, PILOT, START_KM, Trip, catalogs_with, id, level_for,
 };
@@ -623,6 +624,54 @@ fn keeps_the_items() -> Result<String, String> {
     )
 }
 
+/// A player lands, walks out over the ramp and goes 60 m away. The room of the ship is stored then.
+/// The ramp comes down again when the player comes back, also after a save and a load, and the player
+/// walks into the same room.
+fn comes_back_over_the_ramp() -> Result<String, String> {
+    let (mut trip, ship) = traveller()?;
+    sits_down(&mut trip, ship)?;
+    trip.takes_off(|_| Ok(()))?;
+    trip.fly(Command::default(), 2.0)?;
+    trip.goes(Goal::Land(id(SITE)))?;
+    trip.until_told(15.0, TravelStep::Landed(id(SITE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    let stand_up = Command {
+        buttons: sim::buttons::USE,
+        ..Command::default()
+    };
+    trip.fly(stand_up, 0.1)?;
+    trip.fly(Command::default(), 1.0)?;
+    let room = (trip.drive.universe.seat_cell(PILOT)).ok_or("the player is gone")?;
+    let is_open = |trip: &Trip| trip.drive.universe.rooms().contains_key(&room);
+    if !is_open(&trip) {
+        return Err(format!("the player did not stand up, but is in {room:?}"));
+    }
+    trip.walks_as(PILOT, AT_DOOR)?;
+    let (outside, _) = trip.walks_as(PILOT, THROUGH_DOOR)?;
+    let mut came_to = Vec::new();
+    for loads in [false, true] {
+        // The foot of the ramp is at -57, -55.8.
+        trip.walks_as(PILOT, [-57.0, 0.0])?;
+        trip.fly(Command::default(), 12.0)?;
+        let was_open = is_open(&trip);
+        if loads {
+            trip.reload()?;
+        }
+        trip.walks_as(PILOT, [-57.0, -51.0])?;
+        let (inside, _) = trip.walks_as(PILOT, [-57.0, -56.6])?;
+        came_to.push((was_open, inside));
+        trip.walks_as(PILOT, AT_DOOR)?;
+        trip.walks_as(PILOT, THROUGH_DOOR)?;
+    }
+    check(
+        outside != room && came_to == [(false, room); 2],
+        format!(
+            "the player went from the room {} into the area {}. For each way back: whether the room was active while the player was away, and where the player came in: {came_to:?}",
+            room.0, outside.0
+        ),
+    )
+}
+
 /// Every way in which a ship cannot land or take off.
 fn refuses() -> Result<String, String> {
     let mut wrong = Vec::new();
@@ -956,6 +1005,10 @@ pub fn probes() -> Checks {
         (
             "a player still has the items in space, in the ship and after a landing",
             keeps_the_items(),
+        ),
+        (
+            "the ramp of a landed ship comes down again for a player who comes back",
+            comes_back_over_the_ramp(),
         ),
         (
             "the console's cheats work for a player in space",

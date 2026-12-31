@@ -10,7 +10,7 @@ use sim::action::{Goal, TravelOrder};
 use sim::math::atan2_deg;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
-use sim::{Command, Level, TickInput, TravelStep, UniverseRecording};
+use sim::{Command, Level, Seat, TickInput, TravelStep, UniverseRecording};
 use sim_core::CellId;
 use sim_core::universe::CellFrame;
 use sim_world::craft::Contact;
@@ -81,24 +81,29 @@ impl Trip {
         }
     }
 
-    fn guest_now(&mut self) -> Result<(CellId, MotionState), String> {
+    fn now(&mut self, seat: Seat) -> Result<(CellId, MotionState), String> {
         let universe = &mut self.drive.universe;
-        let home = (universe.seat_cell(GUEST)).ok_or("the second player is in no cell")?;
+        let home = (universe.seat_cell(seat)).ok_or("the player is in no cell")?;
         let cell = universe.cell_mut(home).ok_or("no cell")?;
-        let state = cell.snapshot().body(GUEST).and_then(|body| body.player);
-        Ok((home, state.ok_or("the second player has no body")?))
+        let state = cell.snapshot().body(seat).and_then(|body| body.player);
+        Ok((home, state.ok_or("the player has no body")?))
     }
 
     pub(crate) fn guest_place(&mut self) -> Result<Place, String> {
-        let (cell, state) = self.guest_now()?;
+        let (cell, state) = self.now(GUEST)?;
         Ok((cell, soles(&state)))
     }
 
     /// The second player walks to `goal` in their cell, or until they are in another one.
     pub(crate) fn walks(&mut self, goal: [f32; 2]) -> Result<Place, String> {
-        let (start, _) = self.guest_now()?;
+        self.walks_as(GUEST, goal)
+    }
+
+    /// The same for the player in `seat`.
+    pub(crate) fn walks_as(&mut self, seat: Seat, goal: [f32; 2]) -> Result<Place, String> {
+        let (start, _) = self.now(seat)?;
         for _ in 0..60 * TICKS_A_SECOND {
-            let (cell, state) = self.guest_now()?;
+            let (cell, state) = self.now(seat)?;
             let at = soles(&state);
             let way = [goal[0] - at[0], goal[1] - at[1]];
             if cell != start || way[0].hypot(way[1]) < 0.2 {
@@ -110,7 +115,7 @@ impl Trip {
             input.insert(PILOT, Command::default());
             let forward = 127;
             input.insert(
-                GUEST,
+                seat,
                 Command {
                     angles,
                     forward,
@@ -119,22 +124,28 @@ impl Trip {
             );
             self.tick(&input)?;
         }
-        let (cell, at) = self.guest_place()?;
+        let (cell, state) = self.now(seat)?;
         Err(format!(
-            "the second player stops at {at:.2?} in {cell:?} and not at {goal:?}. {}",
-            self.around_guest()
+            "the player in the seat {} stops at {:.2?} in {cell:?} and not at {goal:?}. {}",
+            seat.0,
+            soles(&state),
+            self.around(seat)
         ))
     }
 
     /// What decides where the second player can go: the seat, the cells that run and what each of
     /// them follows, the ways out of the player's cell, and the areas that the universe asks for.
     pub(crate) fn around_guest(&mut self) -> String {
+        self.around(GUEST)
+    }
+
+    fn around(&mut self, who: Seat) -> String {
         let told = self.drive.notices();
-        let Ok((home, state)) = self.guest_now() else {
+        let Ok((home, state)) = self.now(who) else {
             return "The player is in no cell".into();
         };
         let universe = &mut self.drive.universe;
-        let body = (universe.cell_mut(home)).and_then(|cell| Some(cell.snapshot().body(GUEST)?.id));
+        let body = (universe.cell_mut(home)).and_then(|cell| Some(cell.snapshot().body(who)?.id));
         let seat = body.and_then(|body| universe.craft(body)?.attached);
         let cells: Vec<String> = (universe.active_cell_ids().into_iter())
             .map(|id| {

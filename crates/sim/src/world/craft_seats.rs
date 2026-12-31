@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use bevy_ecs::prelude::{Entity, Resource, With, World};
+use bevy_ecs::prelude::{Entity, Resource, With, Without, World};
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 use script_ncs::vm::ObjectId;
 use sim_core::craft::ActionSeat;
@@ -1293,6 +1293,24 @@ pub(crate) fn with_players(world: &mut World) -> BTreeSet<SimId> {
     let mut all = world.query_filtered::<&Attached, With<Avatar>>();
     let seated = (all.iter(world)).filter(|on| matches!(on.slot, AttachSlot::Seat(_)));
     seated.map(|on| on.parent).collect()
+}
+
+/// The crafts whose middle is at most `near_m` metres away from the character of a player who sits
+/// nowhere.
+pub(crate) fn near_players(world: &mut World, near_m: f32) -> BTreeSet<SimId> {
+    let mut on_foot = world.query_filtered::<&Player, (With<Avatar>, Without<Attached>)>();
+    let people: Vec<Vec3> = (on_foot.iter(world))
+        .map(|player| scale(player.0.origin, UNIT))
+        .collect();
+    let is_near = |at: Vec3| {
+        let mut ways = people.iter().map(|person| sub(*person, at));
+        ways.any(|way| dot(way, way) <= near_m * near_m)
+    };
+    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    (crafts.iter(world))
+        .filter(|(_, craft)| is_near(craft.body.pos.metres_f32()))
+        .map(|(id, _)| id.0)
+        .collect()
 }
 
 /// The character that the player `seat` moves in this cell.
