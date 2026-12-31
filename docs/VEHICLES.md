@@ -63,12 +63,19 @@ what the screen does.
 These keys are the same in every combat mode. The classic combat mode uses many of them for
 itself on foot, frees the mouse pointer and has a camera of its own. While the character
 sits in a vehicle, all of these belong to the vehicle, and the screen of the classic mode is
-hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot this
-mode picks the next target with E. When the screen offers to enter a vehicle or to repair
-one, E does that instead.
+hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot, the
+use key gets the character into the vehicle that the screen offers, or repairs it. While the mode
+has a target selected and the character is close enough to use it, the use key uses this target
+instead, and the screen offers no vehicle. With the controls preset "Classic KOTOR", the key E
+picks the next target. When the screen offers a vehicle or a repair there, E does that instead,
+and a click uses the target.
+
 On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
 key Z does this ("Pause" in the options), also after the game has paused by itself because an
-enemy came into sight.
+enemy came into sight. The space bar ends such a pause in a vehicle too, and so does RB on a
+controller. They do not start a pause there, because the space bar is the key for a jump or for
+moving up, and RB orders a ship to fly on by itself. The press that ends the pause does nothing
+else.
 
 The mouse wheel moves the camera closer or further away in a seat whose camera is `orbit`. The
 section "The cameras of a seat" explains the cameras.
@@ -79,9 +86,10 @@ again, how the power is shared, and which parts do not work.
 
 ### The vehicle screen
 
-The key N opens this screen in every seat of a vehicle. The screen closes when the character
-leaves the seat. In a game that one person plays alone, the world stands still while the screen is
-open. The screen has three pages.
+The key N opens this screen in every seat of a vehicle, and it closes the screen again. The key does
+nothing while another screen is open above this one. The screen also closes when the character
+leaves the seat. In a game that one person plays alone, the world
+stands still while the screen is open. The screen has three pages.
 The pilot's display names the key while the ship is at a dock port, and while the player leads
 a squad.
 
@@ -99,8 +107,11 @@ beside the seat. These rules apply.
 
 **Squad** lists the ships of the player's squad. The player can order one ship, or the whole squad,
 to attack, to choose its own enemies, to follow, or to stay where it is. An order for one ship
-stays until the ship or the whole squad gets another order. Only the pilot of the ship that leads
-the squad can give these orders.
+stays until the ship or the whole squad gets another order. Only a player who commands the ship
+that leads the squad can give these orders. A gunner of that ship cannot give them.
+
+A player commands a vehicle from a seat with the channel `flight` or `helm`. This is the seat of the
+pilot, and in a large ship also the seat of the captain.
 
 **Parts** lists the places for parts of the vehicle. While the vehicle is at a workshop, the player
 can buy another part for a place, or sell the part that is there. A ship is at a workshop while it is
@@ -109,7 +120,9 @@ while it stands beside one. The console command `vehicle workshop` puts a worksh
 reaches the vehicles that are up to 7 m away from its middle. The workshop takes the old part for a
 share of its price, and for less when the part is damaged. The rule `vehicles.workshop.trade_in` sets
 this share. A part that does not fit is shown with the reason. A place that must have
-a part cannot be emptied. Every player in the vehicle can change its parts. For a crafted part the page
+a part cannot be emptied. Only a player who commands the vehicle can change its parts. A passenger or
+a gunner sees the parts and cannot buy or sell one. The same is so for a player who controls the
+vehicle from a distance. For a crafted part the page
 says which numbers of the vehicle it changes and by how much. For a crafted part in the workshop the
 page says which numbers such a part can change and how far each change can go.
 
@@ -352,6 +365,27 @@ Every vehicle needs `name` and `mass_kg`. All other fields can be missing.
 | `spared` | With `true` AI pilots and AI gunners leave the vehicle alone. The default is `false`. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) that run when something happens to the vehicle. The events are `entered`, `left`, `damaged`, `disabled`, `destroyed`, `docked` and `undocked`. The name of a script has 1 to 16 letters, digits and underscores, without the ending `.ncs`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
 
+### The most that a record can have
+
+A record with more than this is refused, and the message names the field. The limits keep a mod from using
+up the memory of a server. No record of kjk comes close to them.
+
+| Field | The most |
+|---|---|
+| `hull` | 256 boxes |
+| `collision` | 64 files |
+| `seats` | 64 seats, each with 32 `exits` |
+| `hardpoints` | 128 hardpoints |
+| Places on parts | 4,096 for one vehicle. Every place of every part counts for each hardpoint that takes the part. All vehicles together can have 262,144. |
+| `inside` | 2,048 boxes, 128 rooms, 512 doorways and windows together, and 8,192 shapes of the furniture. Each doorway and each window cuts the walls around it into more boxes. The insides of all ships together can have 1,048,576 boxes and shapes. |
+| `inside.area` | 64 areas |
+| `solids` and `shapes` of a piece of furniture | 256 each |
+| `points` of a path | The curve can have 65,536 places, which are about 1 m apart. The curves of all paths together can have 1,048,576. |
+| `groups` of a fight | 32 ships in one group and 512 ships in all groups |
+
+The size of a box, which is `half`, has to be more than 0 for a hull and for a hardpoint. `radius_m`,
+`length_m` and `width_m` of a shot and `row_m` of a formation cannot be less than 0.
+
 ### The outside of a ship without a model
 
 A vehicle without a model of the game can have a list of shapes. The game then draws these and not the
@@ -479,7 +513,7 @@ An inside needs at least one of `rooms`, `walls` and `area`. A room and every bo
 | `rooms.<name>.walls`, `floor`, `ceiling` | The colours: how much red, green and blue light they reflect, each from 0 to 1. The walls are light grey without this field. The floor and the ceiling have the colour of the walls when they have none of their own. |
 | `doorways` | Boxes that are cut out of the walls, the floors and the ceilings. Each doorway gets a frame. The walls of the two rooms have to touch each other there. Otherwise there is a gap in the floor between them, and nobody finds a way through the doorway. |
 | `stairs` | Stairs in the box from `from` to `to`. `up_deg` is the direction in which they go up: 0 to the front of the ship, 90 to its left side, 180 to its rear and 270 to its right side. The last step is as high as the box. `color` is the colour of the steps, which are grey without it. |
-| `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. |
+| `windows` | The windows. Players see space through them, and nobody gets through them. They have shutters, which the game closes while the ship is on the ground. Each ship has its own shutters. The windows of a docked ship look the same to somebody in front of its port as to its crew. |
 | `walls` | More boxes, such as a wall inside of a room. A box can have a `color`. A record without `rooms` can also make its whole room from such boxes. |
 | `furniture` | What stands in the rooms. `kind` is the record of the piece and `at` is the middle of its foot. `facing_deg` is 0, 90, 180 or 270, and it is 0 when it is missing. `size` and `color` change the piece. |
 | `gravity` | How strong the gravity inside is, from 0.1 to 3. 1 is the gravity of the KOTOR games, and the field has this value when it is missing. |
@@ -509,7 +543,8 @@ The star shines through the windows into the rooms of a ship. The patches of sun
 floor, the walls and the furniture when the ship turns. They have soft edges, which become wider with
 the distance from the window. The walls and the solid boxes of the furniture throw shadows. The star
 does not shine in while the shutters of the windows are closed, as in a jump. A player sees this light in
-the room that the character walks through and in the rooms around the camera `cockpit`.
+the room that the character walks through, in the rooms around the camera `cockpit`, and in the rooms of
+a docked ship behind a doorway.
 
 Some things are simpler than in reality.
 
@@ -686,7 +721,7 @@ Every seat needs `kind` and `at`. A field that is `true` or `false` is `false` w
 | `kind` | `pilot`, `copilot`, `gunner`, `engineer`, `operator`, `passenger` or `rider`. |
 | `at`, `facing_deg` | Where the character sits, and which way the character looks. `facing_deg` counts in degrees to the left of the front, and it is 0 when it is missing. |
 | `remote_m` | Only for an `operator`. It is more than 0. How far away from the vehicle the character can be, in metres. See "Steering from a distance". |
-| `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. `animloop01` sits as on a chair, and so does a character whose model lacks the animation or whose seat names none. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. |
+| `pose` | The animation in the seat. It is the name of a row of `animations.2da`, or the id of an animation that a mod adds, such as `my_mod:anim/sit` (`docs/modding-sdk/animations.md`). The animation should be a loop. `animloop01` sits as on a chair, and so does a character whose model lacks the animation or whose seat names none. `docs/modding-sdk/animations.md` lists the animations that kjk has for this. `kjk mod check` names an animation of a mod that does not exist. When the game is installed, it also warns about a name that is no row of `animations.2da`. |
 | `enter`, `enter_ms` | The animation of entering the seat, by the same names as in `pose`, and how long it takes in milliseconds. `enter` needs `enter_ms`. See "Entering and leaving". |
 | `leave`, `leave_ms` | The animation of leaving the seat and how long it takes in milliseconds. `leave` needs `leave_ms`. |
 | `ik` | Where the hands and the feet are. See "Hands and feet". |
@@ -720,6 +755,7 @@ has such a seat for a distance of at most 80 m.
   there.
 - When the vehicle goes to another area or to another part of space, the character stays behind.
 - The seat has no `enter_ms`, no `leave_ms` and no `open`.
+- A vehicle with an `inside` cannot have such a seat. The game refuses its record and names the field.
 
 The droid that KOTOR 2 lets the player steer in some scenes has nothing to do with this. It works
 as in the game.
@@ -796,6 +832,9 @@ something to stand on. When no place is free, the character stays in the seat.
 - A companion that is still on its way into the vehicle leaves at once when the player leaves.
 - A script or a mod that takes a character out of a vehicle does so at once.
 - A character that walks through a dock port plays no animation of a seat.
+- A character that is knocked out or dead falls out of the vehicle, or into the room of a ship. In
+  open space, a character in a vehicle without a room stays in the seat. The vehicle gets no commands
+  from this seat until the character gets up.
 
 The speeder bike of kjk has all of these fields. Its driver needs 0.9 s to get on and 0.8 s to get
 off.
@@ -816,7 +855,7 @@ feet_at = [[-1.2, 0.3, -0.3], [-1.2, -0.3, -0.3]]
 | Field | Meaning |
 |---|---|
 | `hands`, `feet` | The names of nodes in the model of the vehicle. The hands and feet go along when such a node moves, as handles do that turn with the wheel. |
-| `hands_at`, `feet_at` | Places in metres. They count from the nodes when the record names nodes, and from the middle of the vehicle when it does not. The hands are held at the palms, and the feet at the ankles. |
+| `hands_at`, `feet_at` | Places in metres. They count from the nodes when the record names nodes, and from the middle of the vehicle when it does not. The hands are held at the palms, and the feet at the soles. |
 
 All four fields can be missing. Each list has at most two entries, the left side first and then the
 right side. The left is the left of the character. A
@@ -847,6 +886,8 @@ place that an arm or a leg cannot reach is as far away as it goes.
   the ground. A ship can only be turned with a joystick or by an order.
 - A vehicle without a path has the camera `rail` at a fixed place behind it.
 - A mod can move the camera further (`docs/modding-sdk/tier3-spec.md`).
+- The camera of a character on foot stops in front of the hull of a ship that stands still, as it
+  does at a wall. This is so in every combat mode, and also with the camera of a mod.
 
 The console command `seat` shows the cameras without a change to the record. `seat pilot` gets the
 player's character into the seat with the name `pilot`, and `seat 2` into the second one.
@@ -1433,8 +1474,14 @@ The mod writes the state of the port into the row of the ship. The engine reads 
 | First byte | Meaning |
 |---|---|
 | 0, or no row | The port is open. |
-| 1 | The ship can dock, but nobody walks through the doorway. |
-| 2 or more | The port takes no ship, and nobody walks through the doorway. |
+| 1 | The ship can dock, but nobody gets through the port. |
+| 2 or more | The port takes no ship, and nobody gets through it. |
+
+A shut port lets nobody through in either direction. This is also so for a craft without an inside,
+such as an escape pod or a boarding pod. A player in the seat of the pod who presses the use key stays
+in the seat. A player on the other side of the port cannot take a seat of the pod. Both read "This
+port is shut, so nobody can get through it." The key for the seat is still shown beside the port, so
+that the player finds out why the way is blocked.
 
 The other bytes belong to the mod. It can keep there whether the port is locked, hacked, breached or
 sealed. The component needs `sync = "all_peers"`, so that the games of the players know the state too.
@@ -1499,6 +1546,19 @@ aboard the other one. That is also so for players of one session, who are friend
 other time. It ends when the ships part. Somebody who comes aboard later stands to the
 others as the factions do.
 
+People fight in the rooms of a ship as they do in an area. The rooms have the factions, the items and
+the Force powers of the area that the ship left. A crew that the computer controls attacks the enemies
+who are in the same ship. It does not walk through the doorway to an enemy in the other ship. When two
+enemies stand close to each other at the doorway, both of them are taken into the same ship, and they
+fight there.
+
+A player or a companion who sits down in the pilot's seat takes the ship. An AI pilot of another side
+then leaves the ship and does not come back when the player gets up. A ship that is out of action
+because its hull has no points left flies again only after a workshop has repaired it. A ship that
+lost its parts, such as the frigate, flies again after somebody has repaired them by hand. The code is
+in `crates/sim/src/world/craft_stages.rs`, and the group `ships that are taken` of `kjk sim probes`
+plays the whole way.
+
 A pod has no inside. While it is at a port of a ship with rooms, or at a port of a station that
 leads into an area, the player in its seat looks through the port. The camera is at the eyes of
 the character then, and the view turns to the port once. It stops turning when the player turns the
@@ -1507,10 +1567,11 @@ between two ships. Nobody sees the player from there, because the people in the 
 opening. When a mod has shut the port, the seat keeps its usual camera. Another camera that the
 console asked for stays too. The code is in `crates/game/src/hatches.rs`.
 
-The game draws a small cabin around the player in this time, and not the model of the pod. The cabin is
-as large as the first box in `hull`. It has a lamp, and it has a hole of the size of the first dock
-port (`VehicleDef::cabin`). A pod of a mod gets one without any new field. The port has to be on a side
-of this box, and the box must not be turned.
+The game draws a small cabin around the player in this time, and not the model of the pod. The cabin
+is as large as the first box in `hull`. It has a lamp, and it has a hole of the size of the first dock
+port (`VehicleDef::cabin`). The walls reach to the edge of this hole, which the group `walls of pods`
+of `kjk sim probes` checks. A pod of a mod gets a cabin without any new field. The port has to be on a
+side of this box, and the box must not be turned.
 
 A ship and a station have their rooms only in open space (`STAR-SYSTEMS.md`). A pod that docks beside
 the landing pad of the stage `space` therefore keeps its usual camera. To see the view in the game,
@@ -1579,6 +1640,10 @@ A player in a seat leaves in the first pod that has a free way. A player who wal
 inside of the ship has to stand near `enter_at` of a pod. The part is gone after that. A crew
 cannot repair it, and only a station with a workshop puts a new pod in its place.
 
+Nobody can leave a ship in a pod while the ship is landing or taking off. The pod would stay behind
+in space at a place that nobody can reach. The player reads "Nobody can leave the ship while it is
+landing or taking off."
+
 ```toml
 [fields.hardpoints.pod_left]
 kinds = ["pod"]
@@ -1593,7 +1658,8 @@ pod_left = "kjk.vehicles:part/one_person_pod"
 A ship without hull points is out of action, and it stays in space as a wreck. With
 `breaks_up_ms` in its record it breaks up after that time and is gone. Characters in its seats
 leave in its pods before that, and those without a pod drift in space. A ship with an inside, one
-that holds another ship and one that is held by another ship stay. The ships of kjk do not have
+that holds another ship and one that is held by another ship stay. A ship that is landing or taking
+off does not break up before it has arrived. The ships of kjk do not have
 this field, so their wrecks stay. Only the escape pod has it. It breaks up ten seconds after nobody
 is in it any more, so that it does not block a dock port. This is also so at a port that leads into an
 area. A player who left the pod there has ten seconds to get back into it.
@@ -1899,8 +1965,8 @@ is out of action, the next ship leads.
 
 Every ship of a squad knows the enemies that the sensors of the others have found.
 
-A player who leads a squad can order all of its ships at once with keys. The vehicle screen can
-also give an order to one ship of the squad.
+A player who commands the ship that leads a squad can order all of its ships at once with keys. The
+vehicle screen can also give an order to one ship of the squad.
 
 ### Ship fights in the place of the turret fights
 
@@ -2161,7 +2227,8 @@ A character in an open seat can fire a blaster pistol, or one in each hand, whil
 Both seats of the speeder bike are open. The seat must not have guns of its own, because the attack
 key fires those. The attack key first takes the pistol out and then fires it. The key that takes a
 weapon out and puts it away works in the seat too. The bolt goes to the crosshair and has the speed of
-the vehicle on top of its own speed. Feats for blasters work as on foot. Rifles, lightsabers,
+the vehicle on top of its own speed. The shots spread like those of a character who stands on the
+ground, also when the vehicle is fast. Feats for blasters work as on foot. Rifles, lightsabers,
 grenades and Force powers do not work in a seat.
 
 A companion in an open seat fires its pistol at the enemies that it sees. The right arm of a
@@ -2550,7 +2617,13 @@ vehicle, because the main screen is hidden there.
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ships that are taken`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `duels between ships`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `limits of records`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+
+The crate `kjk` has the groups `space stage` and `areas of the space stage` of `kjk sim probes`
+(`crates/kjk/src/net_host_space_probes.rs`). The approved test `space_stage` expects exactly 14
+checks in the first group, so a new check of the space stage goes into the second one. The second
+group checks the station beside the stage in a project with a galaxy of its own. It also checks
+that the area behind the port of a station starts for a player who stands in the docked ship.
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), pistols in seats and what people on

@@ -614,6 +614,14 @@ pub fn run(options: &Options) -> ExitCode {
             rows.push(json!({ "film": format!("{which:?}"), "look": look.name, "found": row }));
         }
     }
+    // Without a film nothing was compared, and that is not the same as a film without a fault.
+    if rows.iter().all(|row| !row["found"]["left_out"].is_null()) {
+        report.check(
+            false,
+            "no film was measured. This computer cannot draw the looks, or no look has this film"
+                .to_string(),
+        );
+    }
     outln!("  pictures: {}", out.display());
     report.finish(json!({ "films": rows }))
 }

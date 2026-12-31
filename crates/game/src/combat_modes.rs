@@ -153,6 +153,8 @@ pub struct ActiveModeCapabilities {
     caps: ModeCaps,
     /// The id and the capabilities of each switchable mode that is on.
     providers: Vec<(String, ModeCaps)>,
+    /// The capabilities that a vehicle has taken from the modes ([`Self::seated`]).
+    taken: ModeCaps,
 }
 
 impl ActiveModeCapabilities {
@@ -182,6 +184,7 @@ impl ActiveModeCapabilities {
             | ModeCaps::KOTOR_CONTROLS
             | ModeCaps::KOTOR_RIG
             | ModeCaps::FREE_CURSOR;
+        self.taken = self.caps.common(own);
         self.caps = self.caps.without(own);
         for (_, caps) in &mut self.providers {
             *caps = caps.without(own);
@@ -192,6 +195,11 @@ impl ActiveModeCapabilities {
     /// Whether an active mod replaces or provides `caps`.
     pub fn has(&self, caps: ModeCaps) -> bool {
         self.caps.contains(caps)
+    }
+
+    /// Whether a mode would provide `caps` if the player did not sit in a vehicle.
+    fn has_on_foot(&self, caps: ModeCaps) -> bool {
+        self.caps.union(self.taken).contains(caps)
     }
 
     /// The id of the active mode (switchable or built-in) that provides `caps`.
@@ -1382,11 +1390,90 @@ fn send_hud_actions(
 fn add_classic_controls(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        classic_controls
+        (
+            resume_in_vehicle.before(vehicle_use::take_keys),
+            classic_controls.after(vehicle_use::take_keys),
+        )
             .in_set(crate::pad::Sampled)
-            .after(crate::photo_mode::take_keys)
-            .after(vehicle_use::take_keys),
+            .after(crate::photo_mode::take_keys),
     );
+}
+
+/// In the seat of a vehicle, Space and RB end a pause while a mode has KOTOR's controls. Such a
+/// mode pauses the game by itself, for example when an enemy comes into sight. The two start no
+/// pause there, because Space lets the vehicle jump or rise, and RB orders a ship to fly on.
+///
+/// This runs before the vehicle reads its keys. So the press that ends the pause does nothing
+/// else until the key is released.
+#[allow(clippy::type_complexity)]
+fn resume_in_vehicle(
+    caps: Res<ActiveModeCapabilities>,
+    (taken, photo): (
+        crate::leader_view::Busy,
+        Option<Res<crate::photo_mode::PhotoMode>>,
+    ),
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    (presses, pads, pad_map): (
+        Option<Res<crate::pad::PadPresses>>,
+        Query<&Gamepad>,
+        Option<Res<crate::pad::PadMap>>,
+    ),
+    (presented, outgoing): (Option<Res<PresentedSnapshot>>, Option<ResMut<Outgoing>>),
+    actions: Option<ResMut<crate::pad::Actions>>,
+    (mut space_resumed, mut rb_resumed): (Local<bool>, Local<bool>),
+) {
+    use crate::settings::Action;
+    let sits = !caps.has(ModeCaps::KOTOR_CONTROLS) && caps.has_on_foot(ModeCaps::KOTOR_CONTROLS);
+    let space_held = keys.as_ref().is_some_and(|k| k.pressed(KeyCode::Space));
+    *space_resumed &= sits && space_held;
+    *rb_resumed &= sits && pads.iter().any(|pad| pad.pressed(crate::pad::RB));
+    let (Some(presented), Some(mut outgoing), Some(mut actions)) = (presented, outgoing, actions)
+    else {
+        return;
+    };
+    let snapshot = presented.0.current();
+    if !sits || snapshot.minigame.is_some() {
+        return;
+    }
+    let is_blocked = crate::leader_view::busy(taken) || photo.is_some_and(|p| p.is_on());
+    if snapshot.paused_by.is_some() && !is_blocked {
+        let space = keys.is_some_and(|k| k.just_pressed(KeyCode::Space));
+        let rb = presses.is_some_and(|p| p.any(&[crate::pad::RB]));
+        if space || rb {
+            outgoing.0.push(crate::party_calls::break_call(snapshot));
+            actions.clear_pressed(Action::Break);
+        }
+        *space_resumed |= space;
+        *rb_resumed |= rb;
+    }
+    let mut let_go = |action| {
+        actions.set_held(action, false);
+        actions.clear_pressed(action);
+    };
+    if *space_resumed {
+        let_go(Action::Jump);
+    }
+    if *rb_resumed {
+        let pad_map = (pad_map.as_deref()).unwrap_or_else(|| crate::pad::PadMap::defaults());
+        (pad_map.bindings.iter())
+            .filter(|(_, chord)| chord.modifier.is_none() && chord.button == crate::pad::RB)
+            .for_each(|(action, _)| let_go(*action));
+    }
+}
+
+/// Whether the use key steps to the next target and does nothing with the selected one. This is so
+/// for a player at the keyboard with the Classic KOTOR controls preset, where E steps through the
+/// targets and a click uses one. A controller has a button for each of the two.
+pub(crate) fn use_key_steps(
+    vm: &ui::vm::ViewModel,
+    keymap: Option<&crate::settings::KeyMap>,
+    device: crate::pad::Device,
+) -> bool {
+    use session::view_rig::ControlsPreset;
+    let keymap = keymap.unwrap_or_else(|| crate::settings::KeyMap::defaults());
+    device == crate::pad::Device::Keys
+        && ControlsPreset::parse(controls_preset(vm)) == ControlsPreset::Classic
+        && keymap.key(crate::settings::Action::Use) == Some(KeyCode::KeyE)
 }
 
 /// Applies the Classic KOTOR controls preset while a combat mode is on and no
@@ -1399,6 +1486,9 @@ fn add_classic_controls(app: &mut App) {
 ///
 /// The Modern `WASD + RMB` preset leaves `W`/`A`/`S`/`D` untouched, and
 /// switching back to Jedi Academy / Advanced restores stock JA controls cleanly.
+///
+/// In a vehicle none of these controls is left. Space and RB still end a pause there
+/// ([`resume_in_vehicle`]).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn classic_controls(
     caps: Res<ActiveModeCapabilities>,
@@ -1647,9 +1737,9 @@ fn cycle_classic_target(
         return;
     }
     let level = swap.as_deref().map(|s| &s.level);
-    let tsl = level.is_some_and(|lvl| lvl.module().is_some_and(|m| m.game == "tsl"));
+    let tsl = level.is_some_and(|lvl| lvl.script_module().is_some_and(|m| m.game == "tsl"));
     let instances = level.map(|lvl| sim::Instances::in_snapshot(lvl, snapshot));
-    let standing = level.and_then(|lvl| lvl.module().map(|m| snapshot.standings(m)));
+    let standing = level.and_then(|lvl| snapshot.standings_in(lvl));
     let full_ff = level.is_some_and(|lvl| lvl.friendly_fire() == sim::combat::FriendlyFire::Full);
     let own_side = sim::module::Side {
         id: me.id.0,

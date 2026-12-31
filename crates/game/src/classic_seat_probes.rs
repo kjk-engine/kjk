@@ -167,6 +167,22 @@ impl Desk {
         Ok(())
     }
 
+    /// The game is in a pause of `paused_by` now, or in play. The orders from before are gone.
+    fn pause(&mut self, paused_by: Option<Seat>) {
+        let shown = self.app.world().resource::<PresentedSnapshot>();
+        let mut snapshot = shown.0.current().clone();
+        snapshot.paused_by = paused_by;
+        let shown = PresentedSnapshot(sim::Presented::shared(Arc::new(snapshot)), Vec::new());
+        self.app.insert_resource(shown);
+        self.app.update();
+        self.orders();
+    }
+
+    /// Takes what the player ordered since the last call.
+    fn orders(&mut self) -> Vec<sim::action::Action> {
+        std::mem::take(&mut self.app.world_mut().resource_mut::<Outgoing>().0)
+    }
+
     fn offers(&mut self, offers: bool) {
         self.app.world_mut().resource_mut::<VehicleUse>().offers = offers;
     }
@@ -209,15 +225,14 @@ impl Desk {
 
     /// Whether the right trigger fires, and whether it picks a target.
     fn trigger(&mut self) -> (bool, bool) {
-        self.button(1.0);
+        self.button(GamepadButton::RightTrigger2, 1.0);
         let fires = self.actions().held(Action::Attack);
         let picks = !(self.app.world().resource::<ModActions>().held).is_empty();
-        self.button(0.0);
+        self.button(GamepadButton::RightTrigger2, 0.0);
         (fires, picks)
     }
 
-    fn button(&mut self, value: f32) {
-        let button = GamepadButton::RightTrigger2;
+    fn button(&mut self, button: GamepadButton, value: f32) {
         let change = RawGamepadButtonChangedEvent::new(self.pad, button, value);
         (self.app.world_mut()).write_message(RawGamepadEvent::Button(change));
         self.app.update();
@@ -323,6 +338,55 @@ fn stays() -> Result<String, String> {
     )
 }
 
+/// KOTOR's mode pauses the game by itself when an enemy comes into sight. Space ends this pause
+/// in a vehicle too. The press that did this is no jump, and Space starts no pause there.
+fn resumes() -> Result<String, String> {
+    let mut desk = Desk::new();
+    let space = |desk: &mut Desk, paused_by: Option<Seat>| {
+        desk.pause(paused_by);
+        desk.keyboard(KeyCode::Space, ButtonState::Pressed);
+        let jumps = desk.actions().held(Action::Jump);
+        desk.app.update();
+        let jumps = jumps || desk.actions().held(Action::Jump);
+        desk.keyboard(KeyCode::Space, ButtonState::Released);
+        (desk.orders(), jumps)
+    };
+    use sim::action::Action as Call;
+    let on_foot = [None, Some(Seat(0))].map(|paused_by| space(&mut desk, paused_by));
+    desk.sit(true);
+    let seated = [None, Some(Seat(0)), None].map(|paused_by| space(&mut desk, paused_by));
+    let want_on_foot = [(vec![Call::Break], false), (vec![Call::Resume], false)];
+    let want_seated = [(vec![], true), (vec![Call::Resume], false), (vec![], true)];
+    check(
+        on_foot == want_on_foot && seated == want_seated,
+        format!(
+            "Space on foot, in play and in a pause: {on_foot:?}. Space in the seat, in play, in a pause and in play again: {seated:?}"
+        ),
+    )
+}
+
+/// RB ends such a pause too. In play it orders the ship to fly on. The press that ended the pause
+/// is no such order.
+fn resumes_with_the_pad() -> Result<String, String> {
+    let mut desk = Desk::new();
+    desk.show(&mut Drive::flying()?)?;
+    desk.frames();
+    let calls = [None, Some(Seat(0)), None].map(|paused_by| {
+        desk.pause(paused_by);
+        desk.button(crate::pad::RB, 1.0);
+        desk.app.update();
+        desk.button(crate::pad::RB, 0.0);
+        desk.orders()
+    });
+    use sim::action::Action as Call;
+    let [before, paused, after] = &calls;
+    let flies_on = |calls: &[Call]| matches!(calls, [Call::OrderHelm(_)]);
+    check(
+        flies_on(before) && *paused == [Call::Resume] && flies_on(after),
+        format!("RB in the pilot's seat, in play, in a pause and in play again: {calls:?}"),
+    )
+}
+
 /// `ui look 30 5` of a run without a window turns the camera of the mode. It turns nothing there
 /// in a seat, where the ship's own camera takes the turn from [`Actions::look`].
 fn looks() -> Result<String, String> {
@@ -418,6 +482,14 @@ pub fn probes() -> Checks {
         (
             "in KOTOR's combat mode the press of E that got the player into a seat does not get them out",
             stays(),
+        ),
+        (
+            "in KOTOR's combat mode Space ends a pause in the seat of a vehicle and starts none",
+            resumes(),
+        ),
+        (
+            "in KOTOR's combat mode RB ends a pause in the pilot's seat and orders nothing else",
+            resumes_with_the_pad(),
         ),
     ]
 }

@@ -1,7 +1,7 @@
 //! What mods read and change about factions, reputation, agreements and groups
 //! (`sim_core::faction`), and what each area works out from it for `module::relation`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
@@ -9,7 +9,7 @@ use bevy_ecs::query::Allow;
 use sim_core::campaign::{Conversations, HelperRule, ModRequest, Owner, Request, SessionRules};
 use sim_core::events::topics;
 use sim_core::faction::{
-    Agreement, AgreementKind, Ends, FactionRequest, Factions, MOST_AGREEMENTS,
+    Agreement, AgreementKind, Ends, FactionRequest, Factions, MOST_AGREEMENTS, MOST_ENTRIES,
     MOST_FACTION_NAME_BYTES, MOST_MEMBERSHIPS, MOST_NEW_FACTIONS, MOST_RELATION, Membership,
     Regard, Reputation,
 };
@@ -20,10 +20,11 @@ use sim_world::craft::Seats;
 use vehicle_api::Access;
 
 use super::craft_facts::CellPlace;
+use super::craft_seats::Insides;
 use super::mod_campaign::{Reader, SCRIPTS, cell_of, is_cell, tell};
 use super::scene::{Held, HeldExt as _};
 use super::scripts::Scripts;
-use super::{Away, Clock, Fighting, Id, RuleBookRes, Static, Talking};
+use super::{Avatar, Away, Benched, Clock, Fighting, Id, RuleBookRes, Static, Talking};
 use crate::Level;
 use crate::events::Told;
 use crate::hooks::Hooks;
@@ -32,7 +33,7 @@ use crate::module::{Adjustments, Repute, Side, Standing, relation};
 use crate::script::factions::{
     Asked, FactionBook, FactionLedger, Mark, Present, Running, day_of, pair,
 };
-use crate::script::mods::{HeldTrade, Refusal, refusals};
+use crate::script::mods::{HeldTrade, LAST_GROUP, Refusal, refusals};
 
 /// What the area worked out last, so that it does nothing while nothing changes.
 #[derive(Resource, Default)]
@@ -44,7 +45,7 @@ pub(crate) struct Worked {
 }
 
 /// The crafts that hit somebody in this tick, each with the craft that it hit. It is empty
-/// between two ticks.
+/// between two ticks, because [`finish`] takes the whole list at the end of every tick.
 #[derive(Resource, Default)]
 pub(crate) struct CraftAttacks(pub Vec<(SimId, SimId)>);
 
@@ -169,7 +170,7 @@ fn present(world: &World) -> Vec<Present> {
 }
 
 /// Whether the area has to do anything with factions.
-pub(crate) fn has_work(world: &World) -> bool {
+fn has_work(world: &World) -> bool {
     let state = &world.resource::<Scripts>().state;
     !state.mods.factions.is_blank()
         || state.reputation.allegiances.is_some()
@@ -242,10 +243,9 @@ fn table_of(world: &World) -> &Repute {
     level.repute().unwrap_or(&NONE)
 }
 
-/// The attacks of this tick, each with the attacker and the victim. A project without a rule about
-/// them has none.
-fn attacks(world: &mut World) -> Vec<(SimId, SimId)> {
-    let by_craft = std::mem::take(&mut world.resource_mut::<CraftAttacks>().0);
+/// The attacks of this tick, each with the attacker and the victim. `by_craft` are those of the
+/// crafts. A project without a rule about attacks has none.
+fn attacks(world: &World, by_craft: Vec<(SimId, SimId)>) -> Vec<(SimId, SimId)> {
     let session = world.resource::<Hooks>().session;
     if session.attack_mark_ms.is_none() && session.helpers != HelperRule::Joins {
         return Vec::new();
@@ -391,7 +391,8 @@ pub(crate) fn keep_up(world: &mut World) {
         ledger_mut(world).faded_day = day_of(campaign_ms);
     }
     for ((owner, faction), to) in faded {
-        set_reputation(world, (owner, faction), to, "time");
+        // The entry is there already, so there is room for it.
+        let _ = set_reputation(world, (owner, faction), to, "time");
     }
     for order in overdue {
         end(world, order, Ends::TIME, None);
@@ -452,9 +453,16 @@ fn broken(world: &World) -> Vec<(u64, &'static str, Option<bool>)> {
     broken
 }
 
-/// The work of an area at the end of its tick, after the requests of the mods.
+/// The work of an area at the end of its tick, after the requests of the mods. It is called in
+/// every tick, also when there is nothing to do.
 pub(crate) fn finish(world: &mut World) {
-    let mut attacks = attacks(world);
+    // An attack counts only in its own tick. So the list is emptied before anything else, also
+    // in an area that does nothing with it.
+    let by_craft = std::mem::take(&mut world.resource_mut::<CraftAttacks>().0);
+    if !has_work(world) {
+        return;
+    }
+    let mut attacks = attacks(world, by_craft);
     let mut asks = joiners(world, &attacks);
     // Whoever joined a side by an attack is an enemy by that.
     let joined: Vec<SimId> = asks.iter().filter_map(FactionRequest::who).collect();
@@ -502,9 +510,38 @@ fn players(world: &World) -> Vec<(Seat, SimId)> {
     }
 }
 
+/// The own characters of all players in these areas by their seats, also of the players who are
+/// away. For a player who plays somebody else in the place of the own character, it is that one.
+pub(crate) fn own_characters(worlds: &[&World]) -> BTreeMap<u8, u32> {
+    type Players = Or<(With<Avatar>, With<Benched>)>;
+    let mut own = BTreeMap::new();
+    let mut waiting = Vec::new();
+    for world in worlds {
+        // The components are known as soon as the world has done a tick.
+        let people = world
+            .try_query_filtered::<(&Id, Option<&Avatar>, Option<&Benched>), (Players, Allow<Away>)>(
+            );
+        let Some(mut people) = people else {
+            continue;
+        };
+        for (id, avatar, benched) in people.iter(world) {
+            match (avatar, benched) {
+                (Some(avatar), _) => drop(own.insert(avatar.0.0, id.0.0)),
+                (None, Some(benched)) => waiting.push((benched.0.0, id.0.0)),
+                (None, None) => {}
+            }
+        }
+    }
+    waiting.sort_unstable();
+    for (seat, who) in waiting {
+        own.entry(seat).or_insert(who);
+    }
+    own
+}
+
 /// The players' characters who decide for a side of an agreement. For a craft these are the
-/// players aboard, and for a group all of its players. Whoever joins a faction agrees to its
-/// wars, so nobody decides for a faction.
+/// players in its seats and those who walk about inside of it, and for a group all of its players.
+/// Whoever joins a faction agrees to its wars, so nobody decides for a faction.
 fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
     let world = reader.worlds[0];
     let players = players(world).into_iter().map(|(_, who)| who);
@@ -512,7 +549,9 @@ fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
         Owner::Holder(who) => {
             let crew = reader.crew(who);
             players
-                .filter(|own| *own == who || crew.contains(own))
+                .filter(|own| {
+                    *own == who || crew.contains(own) || walks_in(world, *own) == Some(who)
+                })
                 .map(|who| who.0)
                 .collect()
         }
@@ -525,6 +564,13 @@ fn deciders(reader: &Reader<'_>, side: Owner) -> BTreeSet<u32> {
         }
         Owner::Character(_) | Owner::Faction(_) | Owner::World => BTreeSet::new(),
     }
+}
+
+/// The craft that the player's character `who` walks about in. The character can be in another cell.
+fn walks_in(world: &World, who: SimId) -> Option<SimId> {
+    let view = world.get_resource::<sim_world::UniversePartyView>()?;
+    let cell = view.entities.get(&who)?.cell;
+    world.get_resource::<Insides>()?.around(cell)
 }
 
 /// The players' characters who have to accept an agreement before it starts. Nobody has to when
@@ -619,16 +665,29 @@ pub(super) fn give_up(world: &mut World, seat: Seat) {
     }
 }
 
-/// The facts of an event about `owner`: its kind, and the number of a group.
-fn owner_facts(owner: Owner) -> (Option<u32>, [(&'static str, String); 2]) {
-    let (who, kind, group) = match owner {
-        Owner::Holder(who) => (Some(who.0), "character", String::new()),
-        Owner::Character(who) => (who.entity().map(|who| who.0), "character", String::new()),
-        Owner::Group(group) => (None, "group", group.to_string()),
-        Owner::Faction(faction) => (None, "faction", faction.0.to_string()),
-        Owner::World => (None, "world", String::new()),
+/// The character that `owner` is, when it is one.
+fn owner_actor(owner: Owner) -> Option<u32> {
+    match owner {
+        Owner::Holder(who) => Some(who.0),
+        Owner::Character(who) => who.entity().map(|who| who.0),
+        Owner::Group(_) | Owner::Faction(_) | Owner::World => None,
+    }
+}
+
+/// The facts of an event about `owner`: its kind, and the number of a group or the id of a
+/// faction.
+fn owner_facts(world: &World, owner: Owner) -> [(&'static str, String); 3] {
+    let (kind, group, faction) = match owner {
+        Owner::Holder(_) | Owner::Character(_) => ("character", String::new(), String::new()),
+        Owner::Group(group) => ("group", group.to_string(), String::new()),
+        Owner::Faction(faction) => ("faction", String::new(), name_of(world, faction)),
+        Owner::World => ("world", String::new(), String::new()),
     };
-    (who, [("owner", kind.to_string()), ("group", group)])
+    [
+        ("owner", kind.to_string()),
+        ("group", group),
+        ("owner_faction", faction),
+    ]
 }
 
 /// Tells the mods of a change.
@@ -643,7 +702,7 @@ fn set_reputation(
     (owner, faction): (Owner, InternId),
     to: Reputation,
     reason: &str,
-) {
+) -> Result<(), Refusal> {
     let today = day_of(super::state::moment(world).campaign_ms);
     let ledger = ledger_mut(world);
     if ledger.reputations.is_empty() {
@@ -652,16 +711,20 @@ fn set_reputation(
     let key = (owner, faction);
     let was = match to == Reputation::default() {
         true => ledger.reputations.remove(&key),
-        false => ledger.reputations.insert(key, to),
+        false => {
+            has_room(&ledger.reputations, &key)?;
+            ledger.reputations.insert(key, to)
+        }
     };
     let was = was.unwrap_or(Reputation::default());
     if was == to {
-        return;
+        return Ok(());
     }
-    let (who, [kind, group]) = owner_facts(owner);
+    let [kind, group, own_faction] = owner_facts(world, owner);
     let facts = [
         kind,
         group,
+        own_faction,
         ("faction", name_of(world, faction)),
         ("fame", to.fame.to_string()),
         ("infamy", to.infamy.to_string()),
@@ -669,7 +732,19 @@ fn set_reputation(
         ("old_infamy", was.infamy.to_string()),
         ("reason", reason.to_string()),
     ];
-    say(world, topics::FACTION_REPUTATION, [who, None], &facts);
+    let actors = [owner_actor(owner), None];
+    say(world, topics::FACTION_REPUTATION, actors, &facts);
+    Ok(())
+}
+
+/// Refuses one more entry of a list when it has the most that it can have
+/// ([`MOST_ENTRIES`]). An entry that is there already can still change.
+fn has_room<K: Ord, V>(list: &BTreeMap<K, V>, key: &K) -> Result<(), Refusal> {
+    if list.len() < MOST_ENTRIES || list.contains_key(key) {
+        Ok(())
+    } else {
+        Err(refusals::FULL)
+    }
 }
 
 /// A faction as events write it when it is a side.
@@ -702,7 +777,7 @@ fn agreement_facts(world: &World, own: &Running, reason: &str) -> Vec<(&'static 
 
 fn say_agreement(world: &mut World, topic: &'static str, own: &Running, reason: &str) {
     let facts = agreement_facts(world, own, reason);
-    let actors = own.agreement.sides.map(|side| owner_facts(side).0);
+    let actors = own.agreement.sides.map(owner_actor);
     say(world, topic, actors, &facts);
 }
 
@@ -732,7 +807,7 @@ fn end(world: &mut World, order: u64, reason: &str, loser: Option<bool>) {
     };
     let mut facts = agreement_facts(world, &own, reason);
     facts.extend(loser.map(|is_second| ("loser", side_word(is_second).to_string())));
-    let actors = own.agreement.sides.map(|side| owner_facts(side).0);
+    let actors = own.agreement.sides.map(owner_actor);
     say(world, topics::AGREEMENT_ENDED, actors, &facts);
 }
 
@@ -752,6 +827,7 @@ fn kept(reader: &Reader<'_>, owner: Owner) -> Result<Owner, Refusal> {
     match owner {
         Owner::Character(who) => who.entity().map(Owner::Holder).ok_or(refusals::HOLDER),
         Owner::Holder(who) if reader.known_side(who).is_none() => Err(refusals::HOLDER),
+        Owner::Faction(faction) if reader.book().def(faction).is_none() => Err(refusals::NAME),
         owner => Ok(owner),
     }
 }
@@ -799,7 +875,7 @@ pub(super) fn change(
             exists(faction)?;
             let of = own.reputation_owner(kept(&reader, of)?, |who| reader.is_party(who));
             let to = own.reputation(of, faction).changed(fame, infamy);
-            set_reputation(world, (of, faction), to, mod_id);
+            set_reputation(world, (of, faction), to, mod_id)?;
         }
         FactionRequest::Pardon { of, faction } => {
             let def = own.def(faction).ok_or(refusals::NAME)?;
@@ -811,7 +887,7 @@ pub(super) fn change(
                 infamy: 0,
                 ..own.reputation(of, faction)
             };
-            set_reputation(world, (of, faction), to, mod_id);
+            set_reputation(world, (of, faction), to, mod_id)?;
         }
         FactionRequest::Relation {
             factions: [a, b],
@@ -823,6 +899,7 @@ pub(super) fn change(
                 return Err(refusals::RULES);
             }
             let to = to.clamp(-MOST_RELATION, MOST_RELATION);
+            has_room(&own.ledger.relations, &pair(a, b))?;
             ledger_mut(world).relations.insert(pair(a, b), to);
             if was != to {
                 let facts = [
@@ -846,6 +923,7 @@ pub(super) fn change(
                 return Err(refusals::FULL);
             }
             check_rank(&own, side, faction, rank)?;
+            has_room(&own.ledger.members, &who.0)?;
             let of = ledger_mut(world).members.entry(who.0).or_default();
             of.push(Membership { faction, rank });
             of.sort_unstable();
@@ -947,6 +1025,9 @@ pub(super) fn change(
             if metres > 0 && reader.row(at).is_none() {
                 return Err(refusals::HOLDER);
             }
+            if metres > 0 {
+                has_room(&own.ledger.safe_zones, &at.0)?;
+            }
             let zones = &mut ledger_mut(world).safe_zones;
             let was = match metres {
                 0 => zones.remove(&at.0),
@@ -963,6 +1044,10 @@ pub(super) fn change(
         FactionRequest::Protect { who, on } => {
             if on {
                 member(who)?;
+                let protected = &own.ledger.protected;
+                if protected.len() >= MOST_ENTRIES && !protected.contains(&who.0) {
+                    return Err(refusals::FULL);
+                }
             }
             let protected = &mut ledger_mut(world).protected;
             let is_new = match on {
@@ -986,6 +1071,7 @@ pub(super) fn change(
             if let Some(faction) = faction {
                 exists(faction)?;
                 member(who)?;
+                has_room(&own.ledger.disguises, &who.0)?;
             }
             let disguises = &mut ledger_mut(world).disguises;
             let was = match faction {
@@ -1008,35 +1094,42 @@ pub(super) fn change(
         } => {
             exists(faction)?;
             let of = kept(&reader, of)?;
+            if bounty.is_some() {
+                has_room(&own.ledger.wanted, &(of, faction))?;
+            }
             let wanted = &mut ledger_mut(world).wanted;
             let was = match bounty {
                 Some(bounty) => wanted.insert((of, faction), bounty),
                 None => wanted.remove(&(of, faction)),
             };
             if was != bounty {
-                let (who, [kind, group]) = owner_facts(of);
+                let [kind, group, own_faction] = owner_facts(world, of);
                 let facts = [
                     kind,
                     group,
+                    own_faction,
                     ("faction", name_of(world, faction)),
                     ("bounty", bounty.unwrap_or(0).to_string()),
                     ("wanted", bounty.is_some().to_string()),
                     ("reason", mod_id.to_string()),
                 ];
-                say(world, topics::WANTED_CHANGED, [who, None], &facts);
+                let actors = [owner_actor(of), None];
+                say(world, topics::WANTED_CHANGED, actors, &facts);
             }
         }
         FactionRequest::Group { who, group } => {
             if !reader.is_party(who) {
                 return Err(refusals::ACTOR);
             }
-            let groups = &mut ledger_mut(world).groups;
-            let was = match group {
-                0 => groups.remove(&who.0),
-                _ => groups.insert(who.0, group),
-            };
-            let was = was.unwrap_or(0);
-            if was != group {
+            if group > LAST_GROUP {
+                return Err(refusals::GROUP);
+            }
+            if own.ledger.group(who.0) != group {
+                let everybody = own_characters(&reader.worlds);
+                let mut scripts = world.resource_mut::<Scripts>();
+                scripts.state.part_groups(everybody);
+                let was = scripts.state.change_group(who.0, group);
+                scripts.gather_goods_again();
                 let facts = [
                     ("group", group.to_string()),
                     ("old_group", was.to_string()),

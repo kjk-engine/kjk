@@ -57,12 +57,10 @@ impl Part {
         level_for_cell: &mut dyn FnMut(CellId) -> Level,
     ) -> Result<Self, String> {
         let head = whole.checkpoint().alone(cell).finish();
+        let rules = whole.rules();
         Ok(Self {
-            universe: begin_again(&head, level_for_cell)?,
-            recording: UniverseRecording {
-                initial_head: head,
-                ticks: Vec::new(),
-            },
+            universe: begin_again(&head, &rules, level_for_cell)?,
+            recording: UniverseRecording::from_head(head).with_rules(rules),
         })
     }
 
@@ -99,7 +97,7 @@ impl UniverseRecording {
         mut level_for_cell: impl FnMut(CellId) -> Level,
     ) -> Result<CellAlone, String> {
         let level_for_cell: &mut dyn FnMut(CellId) -> Level = &mut level_for_cell;
-        let mut whole = begin_again(&self.initial_head, level_for_cell)?;
+        let mut whole = begin_again(&self.initial_head, &self.rules, level_for_cell)?;
         let mut made = CellAlone {
             cell,
             parts: Vec::new(),

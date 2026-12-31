@@ -126,6 +126,8 @@ pub struct ClientCells {
     pub errors: BTreeMap<&'static str, u32>,
     /// The oldest state that was drawn, in ticks.
     pub oldest_drawn: u64,
+    /// The tick that was drawn last.
+    drawn: u64,
 }
 
 impl ClientCells {
@@ -260,7 +262,10 @@ impl ClientCells {
         let Some(tick) = self.cells.values().filter_map(newest).max() else {
             return;
         };
-        let tick = tick.saturating_sub(BEHIND);
+        // The cell with the newest snapshots can leave the set, for example when a ship goes back
+        // to another cell. The game's client draws by its clock, so its time does not go back then.
+        let tick = tick.saturating_sub(BEHIND).max(self.drawn);
+        self.drawn = tick;
         let rings: Vec<_> = (self.cells.iter())
             .map(|(id, cell)| (*id, &cell.ring))
             .collect();

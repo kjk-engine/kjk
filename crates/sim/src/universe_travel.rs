@@ -58,8 +58,8 @@ const BESIDE_MM: f64 = 2_000_000.0;
 /// How much farther away from everything that way is, in millimetres. That is 50 kilometres.
 const CLEARS_MM: f64 = 50_000_000.0;
 
-/// So many places beside each other are looked at for a ship that arrives.
-const MOST_BESIDE: usize = 64;
+/// Ships that arrive at the same place come out in rows of so many.
+const IN_A_ROW: usize = 64;
 
 /// A place in the galaxy that is the middle of a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +358,8 @@ fn zone_of(at: Place) -> Option<(u32, Place)> {
 pub(crate) struct Sky {
     pub catalog: Arc<UniverseCatalog>,
     galaxy_ms: u64,
+    /// The rule `space.travel.most_ships`.
+    most_ships: u32,
 }
 
 impl Sky {
@@ -407,6 +409,7 @@ impl Sky {
             galaxy_ms: self.galaxy_ms,
             at,
             ships_there,
+            most_ships: self.most_ships as usize,
         }
     }
 
@@ -603,17 +606,33 @@ impl Universe {
 
     /// Ends the journey of the ship `id` in the next tick, whatever the travel rules say. A
     /// script or a mod can do this. A charge stops, a fast flight ends where the ship is, and
-    /// a ship in a jump comes out between the stars. It is false when the ship does not
-    /// travel, or when it is on its way to an area or from one.
+    /// a ship in a jump comes out between the stars. A ship on its way to an area or from one
+    /// turns around when the end of this way is in another universe of the server. It is false
+    /// for any other ship on such a way, and for one that does not travel.
     ///
     /// A host that records the game records this too (`RecordedCellLifecycle`).
     pub fn interrupt_travel(&mut self, id: SimId) -> bool {
         let travel = self.craft(id).and_then(|craft| craft.travel);
-        let ends = travel.is_some_and(|on| !matches!(on, Travel::Descent(_) | Travel::Moored(_)));
+        let ends = match travel {
+            Some(way @ Travel::Descent(_)) => self.is_bound_elsewhere(id, &way),
+            Some(Travel::Moored(_)) | None => false,
+            Some(_) => true,
+        };
         if ends {
             self.space.journeys.interrupts.insert(id);
         }
         ends
+    }
+
+    /// Whether a ship that has tried to leave for another universe for `waited_ms` gives up
+    /// (`interrupt_travel`). So nobody can keep the others on board on their way for ever.
+    pub fn gives_up(&mut self, id: SimId, waited_ms: u64) -> bool {
+        waited_ms >= self.rules().space.cells.leave_wait_ms && self.interrupt_travel(id)
+    }
+
+    fn is_bound_elsewhere(&mut self, id: SimId, way: &Travel) -> bool {
+        let sky = self.entity_cell(id).and_then(|cell| self.sky(cell));
+        sky.is_some_and(|sky| self.ends_elsewhere(way, &sky).is_some())
     }
 
     fn interrupt(&mut self, id: SimId) {
@@ -631,6 +650,23 @@ impl Universe {
                 let whole = jump.until_ms.saturating_sub(jump.since_ms).max(1);
                 let gone = now.saturating_sub(jump.since_ms).min(whole);
                 self.pull_out((cell, id), &ship, (&jump, gone, whole), None, &sky);
+            }
+            Some(way @ Travel::Descent(descent)) if self.ends_elsewhere(&way, &sky).is_some() => {
+                let back = Travel::Descent(Descent {
+                    is_up: !descent.is_up,
+                    until_ms: self.campaign().clock.time_ms,
+                    ..descent
+                });
+                if let Some(cell) = self.cell_mut(cell) {
+                    craft_travel::set(&mut cell.sim_mut().world, id, Some(back));
+                }
+                self.told(
+                    id,
+                    match descent.is_up {
+                        true => TravelStep::Descending(descent.site),
+                        false => TravelStep::Launched(descent.site),
+                    },
+                );
             }
             Some(Travel::Descent(_) | Travel::Moored(_)) | None => {}
         }
@@ -691,22 +727,33 @@ impl Universe {
             let waits = |on: &Travel| !matches!(on, Travel::Cruise(_));
             waiting.extend(ships.filter(|(_, on)| waits(on)).map(|(id, _)| id));
         }
+        (self.space.waits_told).retain(|ship, _| waiting.contains(ship));
         let own = &mut self.space.journeys;
         own.berths.retain(|ship, _| waiting.contains(ship));
         let used: BTreeSet<u32> = (self.frames().values())
             .filter(|frame| frame.parent.is_none())
             .filter_map(|frame| Some(zone_of(frame.origin_mm)?.0))
             .collect();
-        let known: BTreeSet<CellId> = self.frames().keys().copied().collect();
+        // A ship on its way can be removed or destroyed. Its cell is one like all others then, so
+        // that the ships that went along can meet others and leave.
+        let on_way: BTreeSet<CellId> = (self.space.journeys.on_way.iter())
+            .filter(|(cell, lead)| {
+                let is_stored = self.cell(**cell).is_none();
+                let is_known = self.frames().contains_key(*cell);
+                is_known && (is_stored || self.entity_cell(**lead) == Some(**cell))
+            })
+            .map(|(cell, _)| *cell)
+            .collect();
         let own = &mut self.space.journeys;
         own.zones.retain(|nth, _| *nth == 0 || used.contains(nth));
-        own.on_way.retain(|cell, _| known.contains(cell));
+        own.on_way.retain(|cell, _| on_way.contains(cell));
     }
 
     pub(crate) fn sky(&self, cell: CellId) -> Option<Sky> {
         Some(Sky {
             catalog: Arc::clone(self.cell(cell)?.sim().level().universe()),
             galaxy_ms: self.galaxy_ms(),
+            most_ships: self.rules().space.travel.most_ships,
         })
     }
 
@@ -789,6 +836,15 @@ impl Universe {
         self.travels.push(TravelEvent { ship, what });
     }
 
+    /// Tells the crew of the ship `id`, which waits above an area, why it cannot land. They are told
+    /// each reason once.
+    pub(crate) fn tell_waiting(&mut self, (cell, id): (CellId, SimId), why: Refusal) {
+        if self.space.waits_told.insert(id, why) != Some(why) {
+            let crew: Vec<Seat> = self.crew_of(cell, id).into_iter().collect();
+            self.refuse(&crew, why);
+        }
+    }
+
     /// Tells the players in `seats` why their ship does not go.
     fn refuse(&mut self, seats: &[Seat], why: Refusal) {
         let homes = self.seat_cells();
@@ -840,6 +896,8 @@ impl Universe {
             Refusal::NoWay => refusals::NO_WAY,
             Refusal::NoDrive => refusals::NO_DRIVE,
             Refusal::NotNow => refusals::NOT_NOW,
+            Refusal::NoRoom => refusals::ROOM,
+            Refusal::NoArea => refusals::PLACE,
         })
     }
 
@@ -856,6 +914,9 @@ impl Universe {
         }
         if let Some(Travel::Moored(site)) = ship.travel {
             return self.cast_off((cell, id), &ship, site, order);
+        }
+        if let (TravelOrder::Stop, Some(Travel::Descent(descent))) = (order, ship.travel) {
+            return self.turn_back((cell, id), descent);
         }
         let sky = self.sky(cell).ok_or(Refusal::NotNow)?;
         let goal = match (order, ship.travel) {
@@ -917,11 +978,34 @@ impl Universe {
         self.told(id, TravelStep::Charging(goal));
     }
 
-    /// Ends the charge of a ship.
+    /// Ends the charge of a ship. Its berth stays for the next order, without players. A crew
+    /// that orders and stops without an end would otherwise make a new cell each time and use up
+    /// the cells of all others. `forget_journeys` ends a berth that no order needs again.
     pub(crate) fn stop(&mut self, cell: CellId, id: SimId, goal: Goal) {
         self.put_travel(cell, id, None);
-        self.space.journeys.berths.remove(&id);
+        if let Some(berth) = self.space.journeys.berths.get_mut(&id) {
+            berth.seats.clear();
+        }
         self.told(id, TravelStep::Stopped(goal));
+    }
+
+    /// A ship that waits above an area flies back into space, because its pilot does not want to
+    /// wait any longer. It comes out like a ship that took off there. The way down has to be over
+    /// before that.
+    fn turn_back(&mut self, (cell, id): (CellId, SimId), descent: Descent) -> Result<(), Refusal> {
+        let now = self.campaign().clock.time_ms;
+        if !descent.waits(now) {
+            return Err(Refusal::NotNow);
+        }
+        // The players on board do not go into the area.
+        self.space.journeys.berths.remove(&id);
+        let up = Descent {
+            is_up: true,
+            until_ms: now,
+            ..descent
+        };
+        self.put_travel(cell, id, Some(Travel::Descent(up)));
+        Ok(())
     }
 
     /// The ship `lead` and those of its squad that travel along to `goal`, by rising number.
@@ -941,16 +1025,13 @@ impl Universe {
     }
 
     /// Whether nothing is in `cell` but the ships in `group`.
-    fn is_alone(&mut self, cell: CellId, group: &[SimId]) -> bool {
+    pub(crate) fn is_alone(&mut self, cell: CellId, group: &[SimId]) -> bool {
         self.loose(cell).iter().all(|id| group.contains(id))
     }
 
     /// The cell into which the ships in `group` leave from `cell`. There is none when no more
-    /// cells can be active.
+    /// cells can be active. The ships wait for the players who are on board now.
     fn berth(&mut self, cell: CellId, lead: SimId, group: &[SimId]) -> Option<CellId> {
-        if let Some(known) = self.known_berth(lead) {
-            return Some(known);
-        }
         let frame = self.frames().get(&cell).copied()?;
         let mut ships = Vec::new();
         for id in group {
@@ -958,9 +1039,44 @@ impl Universe {
         }
         let (_, at) = *ships.iter().find(|(id, _)| *id == lead)?;
         let seats = self.crews(cell, &ships).into_iter().flatten().collect();
-        let new = self.new_cell_at(cell, at)?;
-        self.keep_berth(lead, new, seats);
-        Some(new)
+        let home = match self.known_berth(lead) {
+            Some(known) => known,
+            None => self.new_cell_at(cell, at)?,
+        };
+        self.keep_berth(lead, home, seats);
+        Some(home)
+    }
+
+    /// Looks again who is on board of the ship `id`, which charges and has a berth. So the client
+    /// of a player who came later gets the cell too, and nobody waits for a player who got out.
+    fn count_crew(&mut self, (cell, id): (CellId, SimId), ship: &Ship, goal: Goal) {
+        if goal == Goal::Launch {
+            self.launch_berth(cell, id, ship);
+        } else {
+            let group = self.group(cell, id, goal);
+            self.berth(cell, id, &group);
+        }
+    }
+
+    /// Whether the ship `lead` can go from `cell` into `home`, the empty cell that waits for it and
+    /// for the others in `group`. That cell comes closer first when one of them has flown out of
+    /// its reach since the order.
+    pub(crate) fn reaches_berth(
+        &mut self,
+        (cell, lead): (CellId, SimId),
+        group: &[SimId],
+        home: CellId,
+    ) -> bool {
+        let all_reach = (group.iter()).all(|id| self.can_go_with_riders(*id, cell, home));
+        if !all_reach && self.loose(home).is_empty() {
+            let ship = self.ship(cell, lead);
+            let frame = self.frames().get(&cell);
+            let at = ship.zip(frame).map(|(ship, frame)| place(frame, ship.at));
+            if let Some(at) = at {
+                self.move_middle(home, at);
+            }
+        }
+        all_reach || self.can_go_with_riders(lead, cell, home)
     }
 
     /// The active cell that waits for the ship `id`.
@@ -969,14 +1085,18 @@ impl Universe {
         self.cell(known).is_some().then_some(known)
     }
 
-    /// Remembers that the ship `id` goes to `cell` with the players in `seats`.
+    /// Remembers that the ship `id` goes to `cell` with the players in `seats`. When it knew the
+    /// cell already, other players do not let it wait for longer.
     pub(crate) fn keep_berth(&mut self, id: SimId, cell: CellId, seats: BTreeSet<Seat>) {
+        let now_ms = self.campaign().clock.time_ms;
+        let berths = &mut self.space.journeys.berths;
+        let known = berths.get(&id).filter(|known| known.cell == cell);
         let berth = Berth {
             cell,
             seats,
-            since_ms: self.campaign().clock.time_ms,
+            since_ms: known.map_or(now_ms, |known| known.since_ms),
         };
-        self.space.journeys.berths.insert(id, berth);
+        berths.insert(id, berth);
     }
 
     /// Whether every player on board has the cell that the ship `id` goes to. The ship could
@@ -1094,6 +1214,11 @@ impl Universe {
             return self.stop(cell, id, goal);
         }
         if now < until_ms {
+            // Somebody can come on board meanwhile, or get out.
+            let before = now.saturating_sub(u64::from(self.campaign().clock.msec));
+            if before / LOOKS_MS != now / LOOKS_MS && self.known_berth(id).is_some() {
+                self.count_crew((cell, id), &ship, goal);
+            }
             return;
         }
         let left = match goal {
@@ -1136,6 +1261,9 @@ impl Universe {
             home = self.berth(cell, id, &group).ok_or(Refusal::NotNow)?;
             if !self.crew_has_berth(id, until_ms) {
                 return Ok(());
+            }
+            if !self.reaches_berth((cell, id), &group, home) {
+                return Err(Refusal::NotNow);
             }
             went.extend(self.send(&group, cell, home));
         }
@@ -1206,6 +1334,7 @@ impl Universe {
     pub(crate) fn arrived(&mut self, cell: CellId, id: SimId) {
         self.space.journeys.on_way.remove(&cell);
         self.space.journeys.berths.remove(&id);
+        self.space.waits_told.remove(&id);
     }
 
     /// A tick of a fast flight.
@@ -1258,7 +1387,14 @@ impl Universe {
         }
     }
 
-    fn end_cruise(&mut self, (cell, id): (CellId, SimId), cruise: &Cruise, ship: &Ship, sky: &Sky) {
+    /// The fast flight of the ship `id` ends where it is now.
+    pub(crate) fn end_cruise(
+        &mut self,
+        (cell, id): (CellId, SimId),
+        cruise: &Cruise,
+        ship: &Ship,
+        sky: &Sky,
+    ) {
         let (origin, rel) = sky.origin_at(cruise.system, cruise.at_mm);
         let rot = self.frames().get(&cell).map(|frame| frame.rot);
         self.come_out(
@@ -1453,17 +1589,20 @@ impl Universe {
             return Appears::Later;
         }
         let side = unit(cross(way, [0.0, 0.0, 1.0])).unwrap_or([0.0, 1.0, 0.0]);
+        let up = cross(way, side);
         let beside = |nth: usize| -> Place {
+            let [along, above] = [nth % IN_A_ROW, nth / IN_A_ROW].map(|own| BESIDE_MM * own as f64);
             std::array::from_fn(|axis| {
-                (out[axis] + side[axis] * BESIDE_MM * nth as f64).round() as i64
+                (out[axis] + side[axis] * along + up[axis] * above).round() as i64
             })
         };
         let is_free = |at: &Place| {
             let close_m = (BESIDE_MM / 2_000.0) as f32;
             !others.iter().any(|other| within(*other, *at, close_m))
         };
-        let at = (0..MOST_BESIDE).map(beside).find(is_free);
-        let at = at.unwrap_or_else(|| beside(MOST_BESIDE));
+        // A ship is close to two places at most, so one of these is free.
+        let mut places = (0..=2 * others.len()).map(beside);
+        let at = places.find(is_free).unwrap_or(middle);
         let rot = (self.frames().get(&cell)).map_or(DetQuat::IDENTITY, |frame| frame.rot);
         let nose = rot.turn(ship.rot.turn([1.0, 0.0, 0.0]));
         let ahead = if is_away { way } else { way.map(|part| -part) };

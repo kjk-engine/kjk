@@ -13,11 +13,11 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use kjk_game::hud_api::{
-    Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, OBJECT_KEY, Outgoing,
-    OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SCREEN_KEY,
-    SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party,
-    is_at_workshop, is_enemy_craft, is_jammed, known, leader_busy, lock_of, nearby, photo_mode_off,
-    place_name, text_of,
+    Actions, ActiveModeCapabilities, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS,
+    KeyAction, OBJECT_KEY, Outgoing, OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot,
+    Prompts, Repair, SCREEN_KEY, SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS,
+    hostile_to_party, is_at_workshop, is_enemy_craft, is_jammed, known, leader_busy, lock_of,
+    nearby, photo_mode_off, place_name, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
@@ -29,6 +29,7 @@ use sim::craft::{
     AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order,
     vehicle_buttons,
 };
+use sim::hooks::ModeCaps;
 use sim::travel::{Goal, Travel};
 use sim::{Instances, InternId, Level, SimId, Snapshot};
 use ui::bus::VehicleValues;
@@ -62,6 +63,23 @@ pub struct SpeedLine;
 #[derive(Component)]
 pub struct DockLine;
 
+/// A place in the column of lines for somebody in a seat. The column has one of each, and they never
+/// cover each other.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// The [`DockLine`], above the other one.
+    Dock,
+    /// The [`SpeedLine`].
+    Speed,
+}
+
+/// Where a line is.
+enum Spot {
+    /// This far over the lower edge.
+    Over(Val),
+    In(Slot),
+}
+
 /// A mark over the picture: where the guns point, or another vehicle.
 #[derive(Component)]
 pub struct Mark(usize);
@@ -69,9 +87,11 @@ pub struct Mark(usize);
 /// Where the lines are over the lower edge, in percent of the height. The bars and the items of
 /// the character are at the lower left, and they reach up to 10 percent.
 const OVER_BARS: i32 = 11;
-/// The line about ports, objects and escape pods, over the lines that begin with the speed. In a
-/// picture that is 720 pixels high there is room for six lines between them.
-const OVER_SPEED: i32 = 34;
+/// The least height of the lines that begin with the speed, in percent of the height. The line
+/// about ports, objects and escape pods is above them, so it stays in its place while there are
+/// few of them. In a picture that is 720 pixels high there is room for six lines. More lines push
+/// it up.
+const SPEED_LINES: f32 = 23.0;
 /// The line at a free seat. The lines with the speed are only there for somebody in a seat.
 const AT_SEAT: i32 = 24;
 
@@ -160,16 +180,36 @@ pub fn screen(
             commands.entity(screen).insert(UiTargetCamera(camera));
         }
         None => {
-            commands.spawn((
-                Screen,
-                UiTargetCamera(camera),
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: percent(100),
-                    height: percent(100),
+            let screen = Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                ..default()
+            };
+            let column = Node {
+                position_type: PositionType::Absolute,
+                left: percent(0),
+                right: percent(0),
+                bottom: percent(OVER_BARS),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            };
+            let slot = |slot: Slot| {
+                let least = match slot {
+                    Slot::Dock => Val::Auto,
+                    Slot::Speed => Val::Vh(SPEED_LINES),
+                };
+                let node = Node {
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::FlexEnd,
+                    min_height: least,
                     ..default()
-                },
-            ));
+                };
+                (slot, node)
+            };
+            commands
+                .spawn((Screen, UiTargetCamera(camera), screen))
+                .with_child((column, children![slot(Slot::Dock), slot(Slot::Speed)]));
         }
     }
 }
@@ -179,13 +219,13 @@ pub fn screen(
 pub struct Line<'w, 's, T: Component> {
     texts: Query<'w, 's, (&'static mut Text, &'static mut Visibility), With<T>>,
     screens: Query<'w, 's, Entity, With<Screen>>,
+    slots: Query<'w, 's, (Entity, &'static Slot)>,
     commands: Commands<'w, 's>,
 }
 
 impl<T: Component> Line<'_, '_, T> {
-    /// Shows `words` on the line, or hides it. A new line gets `mark` and is
-    /// `bottom` over the lower edge.
-    fn say(&mut self, mark: T, bottom: Val, words: Option<String>) {
+    /// Shows `words` on the line, or hides it. A new line gets `mark` and is at `spot`.
+    fn say(&mut self, mark: T, spot: Spot, words: Option<String>) {
         if let Some((mut text, mut shown)) = self.texts.iter_mut().next() {
             let wanted = if words.is_some() {
                 Visibility::Inherited
@@ -193,29 +233,43 @@ impl<T: Component> Line<'_, '_, T> {
                 Visibility::Hidden
             };
             shown.set_if_neq(wanted);
-            if let Some(words) = words.filter(|words| *words != text.0) {
+            // A hidden line has no words, so that it takes no room from the line above it.
+            let words = words.unwrap_or_else(String::new);
+            if words != text.0 {
                 text.0 = words;
             }
             return;
         }
-        let (Some(words), Some(screen)) = (words, self.screens.iter().next()) else {
+        let Some(words) = words else {
             return;
         };
-        let place = Node {
-            position_type: PositionType::Absolute,
-            left: percent(0),
-            right: percent(0),
-            bottom,
-            justify_content: JustifyContent::Center,
-            ..default()
+        let place = match spot {
+            Spot::Over(bottom) => self.screens.iter().next().map(|screen| {
+                let node = Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(0),
+                    right: percent(0),
+                    bottom,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                };
+                self.commands.spawn((node, ChildOf(screen))).id()
+            }),
+            Spot::In(wanted) => (self.slots.iter())
+                .find(|(_, slot)| **slot == wanted)
+                .map(|(slot, _)| slot),
         };
-        self.commands.spawn((place, ChildOf(screen))).with_child((
+        let Some(place) = place else {
+            return;
+        };
+        self.commands.spawn((
             mark,
             Text::new(words),
             TextFont::from_font_size(20.0),
             TextColor(PLAIN),
             TextShadow::default(),
             Visibility::Inherited,
+            ChildOf(place),
         ));
     }
 }
@@ -326,7 +380,18 @@ pub fn key_name(prompts: &Prompts, action: KeyAction, other: &str) -> String {
     (prompts.bound_label(action))
         .map(|label| label.words.into_iter().map(char::from).collect())
         .filter(|key: &String| !key.is_empty())
-        .unwrap_or_else(|| other.to_string())
+        .map_or_else(|| other.to_string(), in_words)
+}
+
+/// The key `key` as a line of text names it. The comma and the full stop would look like the
+/// punctuation of the line, so they get their names.
+fn in_words(key: String) -> String {
+    for (mark, name) in [(',', "Comma"), ('.', "Period")] {
+        if let Some(held) = key.strip_suffix(mark) {
+            return format!("{held}{name}");
+        }
+    }
+    key
 }
 
 /// The name of the part that the player could repair, and how many percent of it are left.
@@ -346,24 +411,30 @@ fn damage_of<'a>(
 
 /// Says that a vehicle can be entered, and enters it when the use key is
 /// pressed. When the crosshair is on something that can be used or talked to, that
-/// goes first. A damaged part that the character is close enough to for a repair goes
-/// before the seats. In the room inside of a ship these are the seats and the parts of that
-/// ship, and the seats of a pod at one of its dock ports. In an area they are also the seats of a
-/// pod at a port of a station that leads into this area.
+/// goes first. KOTOR's controls have no crosshair. They select somebody far away by
+/// themselves, so the target goes first there only while the character stands close enough to
+/// use it with the key ([`Targeted::takes_use_key`]). A damaged part that the character is
+/// close enough to for a repair goes before the seats. In the room inside of a ship these are
+/// the seats and the parts of that ship, and the seats of a pod at one of its dock ports. In an
+/// area they are also the seats of a pod at a port of a station that leads into this area.
 #[allow(clippy::too_many_arguments)]
 pub fn enter(
     (presented, seat, swap): (Res<PresentedSnapshot>, Option<Res<OwnSeat>>, Res<SceneSwap>),
     (joined, book): (Option<Res<OwnView>>, Option<Res<ActiveRules>>),
-    (targeted, prompts, actions): (Option<Res<Targeted>>, Prompts, Option<Res<Actions>>),
+    (targeted, modes): (Option<Res<Targeted>>, Option<Res<ActiveModeCapabilities>>),
+    (prompts, actions): (Prompts, Option<Res<Actions>>),
     (taken, photo, mut used): (Busy, Option<Res<PhotoMode>>, Option<ResMut<VehicleUse>>),
     mut outgoing: Option<ResMut<Outgoing>>,
     mut line: Line<EnterLine>,
 ) {
     let snapshot = presented.0.current();
+    let has_crosshair = modes.is_none_or(|modes| !modes.has(ModeCaps::KOTOR_CONTROLS));
     let busy = leader_busy(taken)
         || !photo_mode_off(photo)
-        || targeted
-            .is_some_and(|targeted| targeted.object.is_some() && !targeted.choices.is_empty());
+        || targeted.is_some_and(|targeted| {
+            let can_be_used = targeted.object.is_some() && !targeted.choices.is_empty();
+            can_be_used && (has_crosshair || targeted.takes_use_key)
+        });
     let resolver = swap.resolver.as_deref();
     let ports = (joined.as_deref()).map_or_else(Vec::new, |own| at_ports(own, &swap.level));
     let around = (joined.as_deref()).and_then(|own| around(own, &swap.level));
@@ -374,7 +445,7 @@ pub fn enter(
     if let Some((part, left)) = damage {
         let key = key_name(&prompts, KeyAction::Use, "Use");
         let words = format!("Hold {key}: Repair the {part} ({left}%)");
-        line.say(EnterLine, percent(AT_SEAT), Some(words));
+        line.say(EnterLine, Spot::Over(percent(AT_SEAT)), Some(words));
         if let Some(used) = &mut used {
             used.offers = true;
         }
@@ -413,7 +484,7 @@ pub fn enter(
         };
         format!("{key}: {does} the {name}")
     });
-    line.say(EnterLine, percent(AT_SEAT), words);
+    line.say(EnterLine, Spot::Over(percent(AT_SEAT)), words);
 }
 
 /// How far away each missile is that follows the craft `own`, in metres. The
@@ -652,7 +723,7 @@ pub fn dock(
             let lines: Vec<String> = lines.collect();
             (!lines.is_empty()).then(|| lines.join("\n"))
         });
-    line.say(DockLine, percent(OVER_SPEED), words);
+    line.say(DockLine, Spot::In(Slot::Dock), words);
 }
 
 /// The words over a ship.
@@ -894,8 +965,8 @@ fn rules_of(book: Option<&ActiveRules>) -> PartRules {
     book.map_or_else(PartRules::default, |book| sim::part_rules(&book.0))
 }
 
-/// What the pilot reads about the squad that the own ship leads: how many ships are in
-/// it, what they do, and the keys for the orders. `name` tells the name of a craft.
+/// What somebody who can give orders reads about the squad that the own ship leads: how many ships
+/// are in it, what they do, and the keys for the orders. `name` tells the name of a craft.
 fn wing_line(
     snapshot: &Snapshot,
     own: SimId,
@@ -1054,10 +1125,10 @@ fn travel_line(travel: &Travel, now_ms: u64, name: impl Fn(InternId) -> String) 
         }
         (Travel::Descent(descent), site) => {
             let site = site.unwrap_or_else(String::new);
-            match (descent.is_up, descent.until_ms > now_ms) {
+            match (descent.is_up, descent.waits(now_ms)) {
                 (true, _) => format!("Taking off from {site}"),
-                (false, true) => format!("Flying down to {site}"),
-                (false, false) => format!("Waiting for a landing place at {site}"),
+                (false, false) => format!("Flying down to {site}"),
+                (false, true) => format!("Waiting for a landing place at {site}"),
             }
         }
         (Travel::Moored(_), site) => {
@@ -1181,7 +1252,7 @@ pub fn speed(
                 let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
                 Some(name_of(vehicle, swap.resolver.as_deref()))
             };
-            let wing = (seated.steers)
+            let wing = (seated.commands)
                 .then(|| wing_line(snapshot, seated.vehicle, &prompts, name))
                 .flatten();
             if let Some(line) = wing {
@@ -1212,7 +1283,7 @@ pub fn speed(
             }
             Some(words)
         });
-    line.say(SpeedLine, percent(OVER_BARS), words);
+    line.say(SpeedLine, Spot::In(Slot::Speed), words);
 }
 
 /// Writes the values of the player's vehicle for layouts and mods.

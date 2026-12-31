@@ -22,6 +22,7 @@ fn ports() -> Result<server_port::Ports, String> {
     let engine = crate::engine();
     let models = engine.registry::<VehicleModels>().cloned();
     let content = server_port::Content {
+        game: Game::Kotor1,
         records: content_catalog::records_of(engine, Game::Kotor1)?,
         vehicles: &models.unwrap_or_else(VehicleModels::default),
         space: &SpacePlugins::of(engine),

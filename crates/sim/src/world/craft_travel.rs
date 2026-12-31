@@ -13,6 +13,7 @@ use sim_world::craft::{
 };
 use sim_world::travel::Travel;
 use sim_world::{Avatar, Id};
+use vehicle_api::SeatDef;
 
 use super::scripts::Scripts;
 use super::{RuleBookRes, Static, craft_stages, craft_systems};
@@ -95,6 +96,26 @@ pub(crate) fn commanders(world: &mut World, ship: SimId) -> Vec<Seat> {
         .collect();
     all.sort_unstable();
     all
+}
+
+/// Whether somebody who is attached at `on` sits where one gives orders to the craft. It does not
+/// have to fly.
+pub(super) fn is_in_command(world: &mut World, on: &Attached) -> bool {
+    let AttachSlot::Seat(nth) = on.slot else {
+        return false;
+    };
+    let level = world.resource::<Static>().0.clone();
+    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    (crafts.iter(world))
+        .find(|(id, _)| id.0 == on.parent)
+        .and_then(|(_, craft)| {
+            level
+                .vehicles()
+                .vehicle(craft.class)?
+                .seats
+                .get(usize::from(nth))
+        })
+        .is_some_and(SeatDef::commands)
 }
 
 /// The players who sit where one gives orders to a ship that flies, each with the ship.

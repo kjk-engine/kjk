@@ -19,8 +19,9 @@ use sim::probe::{Checks, check};
 use sim::{Level, Origin, Seat, TickInput, WorldConfig};
 use sim_core::universe::{CellFrame, CellKind, GravityField, PortalSpec};
 use sim_core::{CellId, InternId, Medium, SimId};
-use sim_world::travel::Travel;
-use universe_host::host::{CellChange, Cells, NewCell, Used};
+use sim_world::notice::Notice;
+use sim_world::travel::{Refusal, Travel};
+use universe_host::host::{CellChange, Cells, HostEvent, NewCell, Used};
 use universe_host::probes::rig::{Begun, Rig};
 
 use crate::boarding::stand_in;
@@ -210,9 +211,13 @@ impl Cells for Planet {
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
         let wanted = sites.iter().filter_map(|(site, _)| self.sites.get(site));
         self.wanted = wanted.copied().collect();
+        let missing = sites
+            .iter()
+            .filter(|(site, _)| !self.sites.contains_key(site));
+        missing.map(|(_, area)| area.clone()).collect()
     }
 
     fn failed(&mut self, cell: CellId, _: &str) {
@@ -220,8 +225,9 @@ impl Cells for Planet {
     }
 }
 
-/// Six players in a ship above Dantooine. The first one flies it.
-fn gather() -> Result<Crew, String> {
+/// Six players in a ship above Dantooine. The first one flies it. The host can load the areas of
+/// `sites`.
+fn gather<const SITES: usize>(sites: [(&str, CellId); SITES]) -> Result<Crew, String> {
     let void = Trip::area("void", BoxWorld::new())?;
     let mut frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
     (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
@@ -270,7 +276,7 @@ fn gather() -> Result<Crew, String> {
         link: line(),
         universe: drive.universe,
         levels: levels.clone(),
-        cells: Planet::new(cells, [(SITE, FIELD)]),
+        cells: Planet::new(cells, sites),
         added: AddedInterest::default(),
     });
     rig.gather(PLAYERS);
@@ -328,7 +334,7 @@ fn homes(crew: &Crew) -> [Option<CellId>; PLAYERS] {
 }
 
 fn plays() -> Result<String, String> {
-    let mut crew = gather()?;
+    let mut crew = gather([(SITE, FIELD)])?;
     let mut wrong: Vec<String> = Vec::new();
     let mut expect = |what: &str, is_so: bool| {
         if !is_so {
@@ -451,9 +457,70 @@ fn plays() -> Result<String, String> {
     check(probe.pass, probe.detail)
 }
 
+/// The host cannot load the area where the ship wants to land. The host and all six players are
+/// told of it once, and the pilot flies back into space.
+fn turns_back() -> Result<String, String> {
+    let mut crew = gather([])?;
+    let site = Destination::Land(id(SITE));
+    let mut orders = vec![TravelOrder::Stop, TravelOrder::Go(site)];
+    let mut waited = 0_u32;
+    let took_s = crew.play("the landing", 60.0, |crew| {
+        let home = crew.rig.home(PILOT as u8);
+        let ship = home.and_then(|home| craft_in(crew.rig.world(home)?, crew.ship));
+        let travel: Option<Travel> = ship.and_then(|ship| ship.travel);
+        let is_down = matches!(travel, Some(Travel::Descent(descent)) if !descent.is_up);
+        waited += u32::from(is_down);
+        // The way down takes 1.5 s. The pilot waits for 6 s more.
+        let is_due = match orders.len() {
+            2 => true,
+            1 => f64::from(waited) * FRAME_S > 7.5,
+            _ => false,
+        };
+        let order = if is_due { orders.pop() } else { None };
+        let is_done = orders.is_empty() && order.is_none() && travel.is_none();
+        Ok::<[Doing; PLAYERS], String>(std::array::from_fn(|nth| Doing {
+            asks: (order.filter(|_| nth == PILOT)).map(Action::OrderTravel),
+            is_done,
+            ..Doing::default()
+        }))
+    })?;
+    crew.rig.run(3.0);
+    let events = || crew.rig.host_events.iter();
+    let missing: Vec<&str> = events()
+        .filter_map(|event| match event {
+            HostEvent::NoModule { module, .. } => Some(module.as_str()),
+            _ => None,
+        })
+        .collect();
+    let told: Vec<u8> = events()
+        .filter_map(|event| match event {
+            HostEvent::Notice { seat, notice, .. } => {
+                (*notice == Notice::CannotTravel(Refusal::NoArea)).then_some(seat.0)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut seats = told.clone();
+    seats.sort_unstable();
+    let pass = missing == ["field"] && seats == [0, 1, 2, 3, 4, 5];
+    let detail = format!(
+        "the ship was back in space {took_s:.1} s after the order to land. The host heard of the areas {missing:?} that it could not load, and the players in the seats {told:?} were told why the ship did not land"
+    );
+    let mut probes = Probes::default();
+    (crew.rig).end(&mut probes, "an area that is broken", "", pass, &detail);
+    let probe = probes.list.pop().ok_or("the session was not checked")?;
+    check(probe.pass, probe.detail)
+}
+
 pub fn probes() -> Checks {
-    vec![(
-        "six players land, visit six places, lose one, and fly on together",
-        plays(),
-    )]
+    vec![
+        (
+            "six players land, visit six places, lose one, and fly on together",
+            plays(),
+        ),
+        (
+            "six players turn back from an area that the host cannot load",
+            turns_back(),
+        ),
+    ]
 }

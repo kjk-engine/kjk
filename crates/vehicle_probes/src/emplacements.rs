@@ -60,8 +60,8 @@ fn stands() -> Result<String, String> {
     )
 }
 
-/// The droid beside the player, who has its seat.
-fn steers(from_m: f64) -> Result<Drive, String> {
+/// A droid `from_m` metres ahead of the player, who has its seat.
+pub fn steers(from_m: f64) -> Result<Drive, String> {
     let floor = BoxWorld::floor(1_000.0, 0.0, 1.0);
     let mut drive = Drive::with(DROID, [from_m, 0.0, 1.4], false, (floor, vehicles()?))?;
     drive.enter(0);
@@ -178,6 +178,10 @@ fn refuses() -> Result<String, String> {
         (
             "kind = \"operator\"\nremote_m = 20.0\nopen = true",
             "seats.own.open",
+        ),
+        (
+            "kind = \"operator\"\nremote_m = 20.0\n[fields.inside.rooms.hall]\nfrom = [-2.0, -2.0, -1.0]\nto = [2.0, 2.0, 1.5]",
+            "seats.own.remote_m",
         ),
     ] {
         let text = format!(

@@ -514,9 +514,7 @@ impl<'a> WorldSimV7Host<'a> {
     }
 
     fn standing(&self) -> Option<crate::module::Standing<'_>> {
-        self.level
-            .module()
-            .map(|m| m.repute.with(&self.scripts_state.reputation))
+        self.level.standing(&self.scripts_state.reputation)
     }
 
     fn relation_between(&self, a: &ActorSnap, b: &ActorSnap) -> Relation {
@@ -2297,7 +2295,7 @@ fn exec_start_cast_power(
     }
     if !cheat_free
         && level
-            .module()
+            .script_module()
             .is_some_and(|m| m.power_barred(c.spell_row, effective_sheet.gear.force_items))
     {
         return;
@@ -2327,7 +2325,7 @@ fn exec_start_cast_power(
     }
     // Check affordability before starting the conjure animation; FP is spent
     // at the cast point once `conjure_ms` elapses (F8).
-    if !cheat_free && let Some(module) = level.module() {
+    if !cheat_free && let Some(module) = level.script_module() {
         let in_party = super::in_party(
             world.get::<Avatar>(caster_ent),
             world.get::<Fighting>(caster_ent).map(|f| &f.0).unwrap(),
@@ -2530,7 +2528,7 @@ fn finish_classic_cast(
     }
     if !cheat_free
         && level
-            .module()
+            .script_module()
             .is_some_and(|m| m.power_barred(pending.spell_row, effective_sheet.gear.force_items))
     {
         return;
@@ -2551,7 +2549,7 @@ fn finish_classic_cast(
             return;
         }
     }
-    if !cheat_free && let Some(module) = level.module() {
+    if !cheat_free && let Some(module) = level.script_module() {
         let in_party = super::in_party(
             world.get::<Avatar>(caster_ent),
             world.get::<Fighting>(caster_ent).map(|f| &f.0).unwrap(),
@@ -2578,7 +2576,7 @@ fn finish_classic_cast(
             }
         }
     }
-    let to_shaped = match (level.scripts(), level.module()) {
+    let to_shaped = match (level.scripts(), level.script_module()) {
         (Some(library), Some(_)) => {
             let shapes = crate::combat::force::Shapes::of(Some(&**library));
             shapes.of_mod_row(pending.spell_row).is_some()
@@ -4225,8 +4223,11 @@ fn item_accessible_to_actor(
     let in_party_bag = item.holder == pack && item.slot.is_none();
     let on_self = item.holder == entity_id;
     // What another player carries for themselves is not for this one.
-    let is_shared = pack == crate::inventory::PARTY;
-    let on_party_bag = is_shared && item.slot.is_none() && is_party_member(item.holder);
+    let is_shared = state.is_shared_pack(pack);
+    let on_party_bag = is_shared
+        && item.slot.is_none()
+        && is_party_member(item.holder)
+        && state.pack_of(item.holder) == pack;
     in_party_bag || on_self || on_party_bag
 }
 

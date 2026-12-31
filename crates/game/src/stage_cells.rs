@@ -12,7 +12,7 @@ use net::session::server::CellAbout;
 use server_port::cells::FIRST_AREA;
 pub use server_port::cells::{Area, areas};
 use sim::combat::Sheet;
-use sim::{CellId, InternId, NewCharacter, Seat, WorldConfig};
+use sim::{CellId, InternId, NewCharacter, Seat, Universe, WorldConfig};
 use universe_host::host::{CellChange, Cells, Used};
 
 use crate::cell_loader::HostLoader;
@@ -68,7 +68,7 @@ impl StageCells {
             .map(|area| (area.cell, known_cell((game, &key), area)))
             .collect();
         let own = known.keys().copied().collect();
-        let mut cells = GameCells::new(StreamPolicyConfig::default(), known, &[], loader);
+        let mut cells = GameCells::new(StreamPolicyConfig::for_host(), known, &[], loader);
         for (site, area) in areas.iter().filter_map(|area| Some((area.site?, area))) {
             cells.add_site(site, area.cell);
         }
@@ -115,6 +115,10 @@ fn known_cell((game, key): (&str, &Key), area: &Area) -> KnownCell {
 }
 
 impl Cells for StageCells {
+    fn begins(&mut self, universe: &Universe) {
+        self.ports.begins(universe);
+    }
+
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
         self.of(cell).about(cell)
     }
@@ -136,14 +140,17 @@ impl Cells for StageCells {
         changes
     }
 
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
-        for (site, module) in sites {
-            if !self.areas.has_site(*site) && !server_port::is_port(module) {
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
+        let is_port = |(_, module): &(InternId, String)| server_port::is_port(module);
+        let (ports, areas): (Vec<_>, Vec<_>) = sites.iter().cloned().partition(is_port);
+        for (site, module) in &areas {
+            if !self.areas.has_site(*site) {
                 self.learn(*site, module);
             }
         }
-        self.ports.sites_wanted(sites);
-        self.areas.sites_wanted(sites);
+        let mut missing = self.ports.sites_wanted(&ports);
+        missing.extend(self.areas.sites_wanted(&areas));
+        missing
     }
 
     fn active_budget(&mut self, living: usize, max_active: usize) {

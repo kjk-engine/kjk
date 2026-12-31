@@ -106,7 +106,11 @@ fn collision(args: &CollisionArgs) -> Result<String, String> {
     }
     let (tree, error_m) = baked(&triangles, args.error)?;
     let file = tree.write();
-    if let Some(folder) = args.out.parent() {
+    if let Some(folder) = args
+        .out
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("{}: {error}", folder.display()))?;
     }

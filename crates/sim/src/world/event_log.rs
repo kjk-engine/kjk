@@ -177,12 +177,22 @@ impl LogEntry {
     }
 }
 
+/// How many events of a topic a log has, as one line of JSON.
+pub fn count_json(topic: &str, count: u64) -> String {
+    format!(r#"{{"topic":{},"count":{count}}}"#, quoted(topic))
+}
+
+/// The same as a line of a list that people read.
+pub fn count_line(topic: &str, count: u64) -> String {
+    format!("{count:>8}  {}", one_line(topic))
+}
+
 /// The entry as a line of a list that people read.
 impl fmt::Display for LogEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (seconds, ms) = (self.time_ms / 1_000, self.time_ms % 1_000);
         write!(f, "{seconds}.{ms:03} s  tick {}  ", self.tick)?;
-        write!(f, "cell {}  {}", self.cell.0, self.topic)?;
+        write!(f, "cell {}  {}", self.cell.0, one_line(&self.topic))?;
         if self.sender != ENGINE_NAME {
             write!(f, "  from {}", self.sender)?;
         }
@@ -191,14 +201,16 @@ impl fmt::Display for LogEntry {
                 Some(LogActor { id, name }) if name.is_empty() => {
                     write!(f, "  {role} #{}", id.0)?;
                 }
-                Some(LogActor { id, name }) => write!(f, "  {role} {name} #{}", id.0)?,
+                Some(LogActor { id, name }) => {
+                    write!(f, "  {role} {} #{}", one_line(name), id.0)?;
+                }
                 None => {}
             }
         }
         match &self.payload {
             LogPayload::Facts(facts) => {
                 for (name, value) in facts {
-                    write!(f, "  {name}={value}")?;
+                    write!(f, "  {}={}", one_line(name), one_line(value))?;
                 }
                 Ok(())
             }
@@ -220,13 +232,28 @@ fn quoted(text: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+            c => push_visible(&mut out, c),
         }
     }
     out.push('"');
     out
+}
+
+/// The text without line breaks and codes for the terminal. A mod chooses its topics, so one with
+/// a line break could look like another entry of the list.
+fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    text.chars().for_each(|c| push_visible(&mut out, c));
+    out
+}
+
+/// Writes a character. A control character becomes the code that JSON has for it.
+fn push_visible(out: &mut String, c: char) {
+    match c {
+        '\n' => out.push_str("\\n"),
+        c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+        c => out.push(c),
+    }
 }
 
 /// What a log calls the thing with this id ([`LogActor::name`]). `None` when it is not there.
@@ -286,7 +313,7 @@ impl UniverseRecording {
         filter: &LogFilter,
         each: &mut dyn FnMut(LogEntry),
     ) -> Result<Universe, String> {
-        let mut universe = begin_again(&self.initial_head, &mut level_for_cell)?;
+        let mut universe = begin_again(&self.initial_head, &self.rules, &mut level_for_cell)?;
         universe.keep_mod_events(true);
         for tick in &self.ticks {
             tick.repeat(&mut universe, &mut level_for_cell)?;

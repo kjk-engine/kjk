@@ -58,7 +58,7 @@ impl super::engine::Engine<'_> {
             let holder = super::xp::holder(self.view, self.state, who);
             let needed = classes.next(sheet.level).unwrap_or(0) - self.state.xp(holder);
             if needed > 0 {
-                if self.state.mods.own.experience {
+                if self.state.has_several_learners() {
                     self.state.give_xp(holder, needed);
                 } else {
                     self.out.reward(self.view, self.state, None, needed);

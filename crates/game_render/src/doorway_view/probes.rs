@@ -4,11 +4,14 @@ use bevy::camera::CameraProjection;
 
 use kjk_game::camera_tune::{BodyFadePlugin, OwnNear};
 use kjk_game::cast::BodyRoots;
-use kjk_game::lights::AreaLights;
+use kjk_game::lights::{AreaLights, GpuLight};
 use kjk_game::probe_kit::{Checks, check};
-use kjk_game::scene::{CellRenderState, game_to_bevy};
+use kjk_game::scene::{CellAreaData, CellRenderState, Culling, SceneLights, game_to_bevy};
+use kjk_game::ship_rooms::Shutters;
+use kjk_game::space_bodies::{SkyBehind, SpaceSky};
 use kjk_game::surface::Surface;
 use kjk_game::view_material::ViewMaterial;
+use kjk_game::viewer_ja::level_scene;
 use sim::{CellId, RigidXform, SimId};
 
 use super::*;
@@ -35,7 +38,9 @@ struct Stage {
     app: App,
     mesh: Entity,
     own: Handle<OdysseyMaterial>,
-    other: RenderCell,
+    shown: RenderCell,
+    /// The cells behind the doorways.
+    others: Vec<RenderCell>,
 }
 
 /// A doorway into `cell` at the origin.
@@ -49,8 +54,54 @@ fn doorway(cell: CellId) -> SeenDoorway {
     }
 }
 
+/// How far each of two doorways is from the origin, in metres.
+const BESIDE_M: f32 = 1.5;
+
+/// Two doorways next to each other in one wall.
+fn doorways() -> [SeenDoorway; 2] {
+    [(7, CellId(2), -BESIDE_M), (8, CellId(3), BESIDE_M)].map(|(portal, cell, y)| SeenDoorway {
+        portal,
+        at: Affine3A::from_translation(Vec3::Y * y),
+        ..doorway(cell)
+    })
+}
+
+/// What a cell without a room has.
+fn area() -> CellAreaData {
+    CellAreaData {
+        culling: Culling::default(),
+        lights: Vec::new(),
+        light_rooms: Vec::new(),
+        room_surfaces: default(),
+        static_handles: Vec::new(),
+        textures: BTreeMap::new(),
+        area_maps_bytes: 0,
+        blades_count: 0,
+        warmup_module: None,
+        fog_color: [0.0; 3],
+        view_far: 0.0,
+        grass_spawned_enhanced: None,
+        scene_fx_spawned: false,
+        scene_facts: None,
+        spawn_timing_facts: None,
+        uv_scrolling_count: 0,
+        flipbooks_count: 0,
+        cutout_mips_facts: None,
+    }
+}
+
 impl Stage {
     fn new() -> Stage {
+        Self::of_ships([false; 2])
+    }
+
+    /// Whether the shown cell and the one behind the doorway are the rooms of ships.
+    fn of_ships([shown, other]: [bool; 2]) -> Stage {
+        Self::of_cells(shown, &[other])
+    }
+
+    /// Whether the shown cell and each one behind a doorway are the rooms of ships.
+    fn of_cells(is_ship: bool, behind: &[bool]) -> Stage {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
@@ -72,9 +123,37 @@ impl Stage {
             )
             .add_systems(Last, count_swaps);
         let mut scenes = ActiveScenes::default();
-        let [shown, other] = [(); 2].map(|()| scenes.allocate_cell(None));
-        scenes.replace_primary(shown, None, None, Box::default(), [0; 3]);
-        scenes.mount_hidden(other, None, Box::default(), [0; 3]);
+        let shown = scenes.allocate_cell(None);
+        // Its first model is a box of the stars.
+        let stars = asset_ja::sky::model("ship", default(), 100.0);
+        let here = LoadedScene {
+            windowed: is_ship,
+            ..level_scene(
+                "ship".into(),
+                stars,
+                None,
+                Vec::new(),
+                default(),
+                None,
+                Vec::new(),
+            )
+        };
+        scenes.replace_primary(shown, None, None, Box::new(here), [0; 3]);
+        let mut others = Vec::new();
+        for windowed in behind {
+            let cell = scenes.allocate_cell(None);
+            let there = LoadedScene {
+                windowed: *windowed,
+                ..default()
+            };
+            scenes.mount_hidden(cell, None, Box::new(there), [0; 3]);
+            others.push(cell);
+        }
+        for cell in others.iter().copied().chain([shown]) {
+            if let Some(entry) = scenes.entry_mut(cell) {
+                entry.area_data = Some(area());
+            }
+        }
         let world = app.world_mut();
         world.insert_resource(scenes);
         let material = crate::fx_looks::probes::opaque();
@@ -96,25 +175,36 @@ impl Stage {
             app,
             mesh,
             own,
-            other,
+            shown,
+            others,
         }
     }
 
     /// The camera looks at the doorway, or away from it.
     fn look(&mut self, at_doorway: bool) {
-        let eye = game_to_bevy() * Vec3::X * -3.0;
+        self.look_from(-3.0, at_doorway);
+    }
+
+    /// The same for a camera that is `x` metres behind the opening. The character stays in front
+    /// of it.
+    fn look_from(&mut self, x: f32, at_doorway: bool) {
+        self.look_through(&[doorway(CellId(2))], x, at_doorway);
+    }
+
+    /// The same for the doorways `all`. Each one leads into the cell with its number in `others`.
+    fn look_through(&mut self, all: &[SeenDoorway], x: f32, at_doorway: bool) {
+        let eye = game_to_bevy() * Vec3::X * x;
+        let character = game_to_bevy() * Vec3::X * -3.0;
         let target = if at_doorway { Vec3::ZERO } else { eye * 2.0 };
         let camera = Transform::from_translation(eye).looking_at(target, Vec3::Y);
         let clip_from_view = PerspectiveProjection::default().get_clip_from_view();
         let clip_from_world = clip_from_view * camera.to_matrix().inverse();
-        let other = self.other;
-        let view = View::of(
-            &[doorway(CellId(2))],
-            None,
-            (eye, eye),
-            &clip_from_world,
-            |_| Some(other),
-        );
+        let view = View::of(all, None, (eye, character), &clip_from_world, |seen| {
+            let nth = all
+                .iter()
+                .position(|doorway| doorway.portal == seen.portal)?;
+            self.others.get(nth).copied()
+        });
         self.app.insert_resource(view);
     }
 
@@ -134,6 +224,75 @@ impl Stage {
         let materials = self.app.world().resource::<Assets<OdysseyMaterial>>();
         let drawn = materials.get(&drawn).ok_or("the material is gone")?;
         Ok((drawn.doorway.is_some(), drawn.tint().w))
+    }
+
+    /// Something in the sky `sky`. Its shader reads the openings.
+    fn add_to_sky(&mut self, sky: InSky) -> Entity {
+        let world = self.app.world_mut();
+        let made = (
+            Mesh3d::default(),
+            GlobalTransform::IDENTITY,
+            InheritedVisibility::VISIBLE,
+            CutsItself,
+            sky,
+        );
+        world.spawn(made).id()
+    }
+
+    /// The box with the stars around the shown cell. It has a material of the usual kind.
+    fn add_stars(&mut self) -> Entity {
+        let world = self.app.world_mut();
+        let made = (
+            Mesh3d::default(),
+            MeshMaterial3d(self.own.clone()),
+            GlobalTransform::IDENTITY,
+            InheritedVisibility::VISIBLE,
+            CellMember(self.shown),
+            // It is the first model of the scene.
+            MeshTag { value: OWNER_TAG },
+        );
+        world.spawn(made).id()
+    }
+
+    /// Whether the camera sees `mesh` where the opening is and next to it. The mesh is the one of
+    /// something in the sky `sky`.
+    fn sees_sky(&self, (mesh, sky): (Entity, InSky)) -> Result<[bool; 2], String> {
+        let to_opening = -self.app.world().resource::<View>().eye.normalize();
+        self.sees_along(mesh, Some(sky), [to_opening, Vec3::Y])
+    }
+
+    /// Whether the camera sees `mesh` in each of the directions `ways`. The mesh is something in
+    /// the sky `sky`, or the box with the stars.
+    fn sees_along<const N: usize>(
+        &self,
+        mesh: Entity,
+        sky: Option<InSky>,
+        ways: [Vec3; N],
+    ) -> Result<[bool; N], String> {
+        let world = self.app.world();
+        let (looks, view) = (world.resource::<Looks>(), world.resource::<View>());
+        if looks.left_out.contains(&mesh) {
+            return Ok([false; N]);
+        }
+        let of_box = || {
+            let material = world.get::<MeshMaterial3d<OdysseyMaterial>>(mesh)?;
+            let materials = world.resource::<Assets<OdysseyMaterial>>();
+            Some(&materials.get(&material.0)?.doorway.as_ref()?.cut)
+        };
+        let buffer = match sky {
+            Some(sky) => world.resource::<Cuts>().of_sky(sky),
+            None => of_box(),
+        };
+        let Some(buffer) = buffer else {
+            return Ok([true; N]);
+        };
+        let mut cuts = looks.cuts.values();
+        let (_, cut) = cuts
+            .find(|(known, _)| known == buffer)
+            .ok_or("the buffer is of nobody")?;
+        // Everything in the sky is so far away.
+        const FAR_M: f32 = 30_000.0;
+        Ok(ways.map(|way| cut.draws(view.eye, view.eye + way * FAR_M)))
     }
 
     fn drawn(&self) -> Result<Handle<OdysseyMaterial>, String> {
@@ -207,7 +366,7 @@ fn nothing_changes_in_between() -> Result<String, String> {
         let world = stage.app.world_mut();
         swaps.push(std::mem::take(&mut world.resource_mut::<Swaps>().0));
         let view = world.resource::<View>();
-        if view.is_empty() == at_doorway || !view.placed.contains_key(&stage.other) {
+        if view.is_empty() == at_doorway || !view.placed.contains_key(&stage.others[0]) {
             return Err("the other cell is not where the doorway leads".into());
         }
     }
@@ -221,7 +380,7 @@ fn nothing_changes_in_between() -> Result<String, String> {
 /// of a model and does not name its cell itself.
 fn door_waits_for_all_meshes() -> Result<String, String> {
     let mut stage = Stage::new();
-    let other = stage.other;
+    let other = stage.others[0];
     let cell = CellId(2);
     let world = stage.app.world_mut();
     world.init_resource::<ready::Ready>();
@@ -272,8 +431,173 @@ fn door_waits_for_all_meshes() -> Result<String, String> {
     )
 }
 
+/// What the player sees of the sky where the opening is and next to it. The camera looks at the
+/// opening from the shown cell, then from the other cell, and then away from it.
+type Seen = [[bool; 2]; 3];
+
+fn skies_seen(windowed: [bool; 2]) -> Result<[Seen; 3], String> {
+    let mut stage = Stage::of_ships(windowed);
+    let skies = [InSky::Shown, InSky::Ship, InSky::Behind(stage.others[0])];
+    let skies = skies.map(|sky| (stage.add_to_sky(sky), sky));
+    let mut all = [Seen::default(); 3];
+    for (nth, (x, at_doorway)) in [(-3.0, true), (3.0, true), (-3.0, false)]
+        .into_iter()
+        .enumerate()
+    {
+        stage.look_from(x, at_doorway);
+        stage.draw()?;
+        for (seen, sky) in all.iter_mut().zip(skies) {
+            seen[nth] = stage.sees_sky(sky)?;
+        }
+    }
+    Ok(all)
+}
+
+/// Two docked ships are at the same place in space. The sun, the planets and the far ships are seen
+/// through the windows of both, wherever the camera is.
+fn sky_around_two_ships() -> Result<String, String> {
+    let [own, ships, _] = skies_seen([true; 2])?;
+    check(
+        [own, ships] == [[[true; 2]; 3]; 2],
+        format!("seen through the opening and next to it: bodies {own:?}, far ships {ships:?}"),
+    )
+}
+
+/// The area at the port of a station has a sky of its own. In the opening the player sees the sky of
+/// the other cell, and next to it that of the cell in which the camera is. The far ships are those
+/// around the cell of the camera.
+fn sky_of_a_ship_at_a_port() -> Result<String, String> {
+    let (whole, nothing) = ([true; 2], [false; 2]);
+    let (only_there, only_beside) = ([true, false], [false, true]);
+    let mut wrong = Vec::new();
+    let all = [[true, false], [false, true]].map(|windowed| {
+        let seen = skies_seen(windowed)?;
+        let wanted = [
+            [only_beside, only_there, whole],
+            [only_beside, only_beside, whole],
+            [only_there, only_beside, nothing],
+        ];
+        if seen != wanted {
+            wrong.push(windowed);
+        }
+        Ok::<_, String>(seen)
+    });
+    let [from_ship, from_port] = all;
+    let (from_ship, from_port) = (from_ship?, from_port?);
+    check(
+        wrong.is_empty(),
+        format!(
+            "seen through the opening and next to it: with the ship as the shown cell {from_ship:?}, with the area as the shown cell {from_port:?}"
+        ),
+    )
+}
+
+/// A ship is docked at a station and at another ship, and both openings are in the picture. The area
+/// of the station has a sky of its own, so the sky of the ship ends at that opening. The other ship
+/// is at the same place in space, so the same sky is seen through the second opening.
+fn sky_of_a_ship_with_two_ports() -> Result<String, String> {
+    let mut all = Vec::new();
+    // The station is behind the first doorway, and then behind the second one.
+    for (behind, wanted) in [
+        ([false, true], [false, true, true]),
+        ([true, false], [true, false, true]),
+    ] {
+        let mut stage = Stage::of_cells(true, &behind);
+        let things = [
+            (stage.add_to_sky(InSky::Shown), Some(InSky::Shown)),
+            (stage.add_to_sky(InSky::Ship), Some(InSky::Ship)),
+            (stage.add_stars(), None),
+        ];
+        stage.look_through(&doorways(), -6.0, true);
+        stage.draw()?;
+        let view = stage.app.world().resource::<View>();
+        if view.in_picture.len() != 2 {
+            return Err("the camera does not see both openings".into());
+        }
+        // To the middle of each opening, and between the two.
+        let at = |y: f32| (game_to_bevy() * Vec3::Y * y - view.eye).normalize();
+        let ways = [at(-BESIDE_M), at(BESIDE_M), at(0.0)];
+        for (mesh, sky) in things {
+            all.push((stage.sees_along(mesh, sky, ways)?, wanted));
+        }
+    }
+    let seen: Vec<_> = all.iter().map(|(seen, _)| *seen).collect();
+    check(
+        all.iter().all(|(seen, wanted)| seen == wanted),
+        format!(
+            "seen through the first opening, through the second one and between them: bodies, far ships and stars with the station behind the first one {:?}, and behind the second one {:?}",
+            &seen[..3],
+            &seen[3..]
+        ),
+    )
+}
+
+/// The star shines through the windows of a ship behind a doorway while the shutters of that ship
+/// are open. It is the star of the shown ship, or that of the sky around the ship at the port. The
+/// shutters of the shown ship do not matter.
+fn star_through_the_windows() -> Result<String, String> {
+    let mut found = Vec::new();
+    let to_star = Vec3::new(0.6, 0.0, 0.8);
+    let light = GpuLight {
+        position_radius: (to_star * 1e7).extend(1e9),
+        color_multiplier: Vec4::ONE,
+        ..default()
+    };
+    for is_ship in [true, false] {
+        for (own, others) in [
+            (Visibility::Hidden, Visibility::Hidden),
+            (Visibility::Inherited, Visibility::Hidden),
+            (Visibility::Hidden, Visibility::Inherited),
+        ] {
+            let mut stage = Stage::of_ships([is_ship, true]);
+            let (shown, other) = (stage.shown, stage.others[0]);
+            let world = stage.app.world_mut();
+            world.spawn((CellMember(shown), Shutters, own));
+            world.spawn((CellMember(other), Shutters, others));
+            if is_ship {
+                world.insert_resource(SceneLights {
+                    all: vec![light],
+                    ..default()
+                });
+            } else {
+                let behind = SkyBehind {
+                    cell: other,
+                    bodies: Vec::new(),
+                    star: None,
+                    light,
+                };
+                world.insert_resource(SpaceSky {
+                    behind: vec![behind],
+                    ..default()
+                });
+            }
+            stage.look(true);
+            stage.draw()?;
+            let looks = stage.app.world().resource::<Looks>();
+            let lit = looks.lit.get(&other).ok_or("the other cell has no light")?;
+            found.push(lit.star.is_some_and(|star| star.distance(to_star) < 1e-3));
+        }
+    }
+    check(
+        found == [true, true, false, true, true, false],
+        format!(
+            "the star shines into the ship while all shutters are open, only its own ones and only the other ones, first for somebody in a ship and then for somebody at the port: {found:?}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "the star behind the windows of another ship",
+            star_through_the_windows(),
+        ),
+        ("the sky around two docked ships", sky_around_two_ships()),
+        ("the sky of a ship at a port", sky_of_a_ship_at_a_port()),
+        (
+            "the sky of a ship docked at a station and at another ship",
+            sky_of_a_ship_with_two_ports(),
+        ),
         (
             "the door waits for all meshes behind it",
             door_waits_for_all_meshes(),

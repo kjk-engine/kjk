@@ -436,6 +436,10 @@ pub fn probes() -> sim::probe::Checks {
             crate::warmup::take_probe(),
         ),
         (
+            "the next session asks again for a pair behind a doorway",
+            crate::warmup::doorway_again_probe(),
+        ),
+        (
             "a stand-in waits for its prepass pipeline too, fails with a refused one, and is stuck only after 30 seconds",
             crate::substitute::watch_probe(),
         ),

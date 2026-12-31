@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use bevy::math::{DVec3, Vec3};
-use bevy::prelude::World;
+use bevy::prelude::{Time, World};
 use net::session::client::CellPicture;
 use sim::action::TravelOrder;
 use sim::probe::{Checks, check};
@@ -20,9 +20,10 @@ use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
 
 use super::{
     Action, Actions, AskedCamera, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide,
-    Key, LEAVE_HELD_S, Look, Place, Quat, SeatCamera, SeatLook, Seated, Travel, VehicleCamera,
-    VehicleUse, angles_of, between, chase, look_view_angles, looking, nearby, next_aim,
-    seat_camera, seated, side_turn, steer, turn_rates, turned_on_way,
+    Key, LEAVE_HELD_S, Look, Outgoing, Place, Quat, SeatCamera, SeatLook, Seated, Travel,
+    VehicleCamera, VehicleUse, WING_KEYS, angles_of, between, chase, look_view_angles, looking,
+    nearby, next_aim, seat_camera, seated, side_turn, steer, stopped_by_hulls, turn_rates,
+    turned_on_way,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -506,6 +507,50 @@ fn far() -> Result<String, String> {
     )
 }
 
+/// A character stands 2 m beside a vehicle, and the camera would be 4 m behind the character. The
+/// camera stops outside of the hull of a ship that stands still. It goes on when the ship flies
+/// past, when nothing is in the way, and when the vehicle is only a bike.
+fn camera_beside_a_ship() -> Result<String, String> {
+    let camera = |mut drive: Drive, speed: f32, side: f32| {
+        let (body, catalog) = (drive.body()?, drive.catalog());
+        let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;
+        let at = DVec3::new(40.0, -70.0, 3.0);
+        let craft = DrawnCraft {
+            class: body.class,
+            at: at.as_vec3(),
+            exact: at,
+            rot: Quat::from_rotation_z(1.0),
+            vel: Vec3::X * speed,
+            moving: catalog.moving(&body),
+            aims: Vec::new(),
+        };
+        let place = |beside: f32| {
+            let (mut far, step) = (0.0, 0.05);
+            while vehicle.holds([0.0, far, 0.0], 0.1) {
+                far += step;
+            }
+            (craft.at + craft.rot * Vec3::new(0.0, far + beside, 0.0)).to_array()
+        };
+        let (from, to) = (place(2.0), place(2.0 + side * 4.0));
+        let crafts = [(sim::SimId(3), craft.clone())].into();
+        let shown = Vec3::from_array(stopped_by_hulls(catalog, &crafts, from, to));
+        let gone = shown.distance(Vec3::from_array(from));
+        let seen = craft.rot.inverse() * (shown - craft.at);
+        Ok::<_, String>((gone, vehicle.holds(seen.to_array(), 0.05)))
+    };
+    let beside = camera(Drive::flying()?, 0.0, -1.0)?;
+    let past = camera(Drive::flying()?, 30.0, -1.0)?;
+    let away = camera(Drive::flying()?, 0.0, 1.0)?;
+    let bike = camera(Drive::bike()?, 0.0, -1.0)?;
+    let whole = |(gone, _): (f32, bool)| (gone - 4.0).abs() < 0.01;
+    check(
+        (1.5..2.2).contains(&beside.0) && !beside.1 && whole(past) && whole(away) && whole(bike),
+        format!(
+            "how far the camera is from the character in metres, and whether it is in the hull: {beside:?} beside a ship, {past:?} when the ship flies past, {away:?} on the other side of the character, {bike:?} beside a bike"
+        ),
+    )
+}
+
 /// The origin of a cell moves by 50 km between two snapshots of a flight. The view moves the
 /// snapshots that it keeps and the origin of the picture (`OwnView::moved`). The ship is drawn
 /// where it would be without that.
@@ -549,9 +594,42 @@ fn screen() -> Result<String, String> {
     let snapshot = drive.snapshot()?;
     let seat = seated(&snapshot, drive.catalog(), drive.player());
     let seat = seat.ok_or("the player sits in no vehicle")?;
+    // Another companion stands in the room of the ship. Only the level of the room has the name.
+    let (room, inside) = {
+        let name = "Mission";
+        let record = sim::module::ObjectData {
+            name: name.into(),
+            ..sim::module::ObjectData::creature(
+                name,
+                name,
+                [0.0; 3],
+                sim::combat::Sheet::commoner(),
+            )
+        };
+        let body = drive.body()?;
+        let room = (drive.level().inside_of(body.class)).ok_or("the ship has no room")?;
+        let library = sim::probe::library_of([record], sim::inventory::Catalog::default());
+        let room = room.with_scripts(library);
+        let mut entities = snapshot.entities.iter();
+        let companion = entities.find(|entity| snapshot.follows(entity, sim::Seat(0)));
+        let mut companion = *companion.ok_or("nobody follows the player")?;
+        companion.id = sim::SimId(u32::MAX);
+        let number = room.placed().len() as u32;
+        companion.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, number);
+        let mut inside = snapshot.clone();
+        (inside.crafts, inside.entities) = (Vec::new(), vec![companion]);
+        inside.visitors = Default::default();
+        inside.spawned = Arc::new(vec![sim::snapshot::Spawned {
+            kind: sim::module::ObjectKind::Creature,
+            template: name.into(),
+            yaw: 0.0,
+            holds: Vec::new(),
+        }]);
+        (room, inside)
+    };
     let around = crate::vehicle_screen::Around {
         snapshot: &snapshot,
-        others: &[],
+        others: &[(&room, &inside)],
         level: drive.level(),
         resolver: None,
         trade_in: 0.5,
@@ -588,9 +666,7 @@ fn screen() -> Result<String, String> {
     check(
         seats.first().is_some_and(|(_, who)| who == "Player 1")
             && seats.iter().filter(|(_, who)| !who.is_empty()).count() == 2
-            && companions.len() == 1
-            && companions[0].1
-            && companions[0].0 == "Somebody"
+            && companions == [("Somebody".into(), true), ("Mission".into(), false)]
             && other.companions.is_empty()
             && ships == ["Attacks freely"]
             && own.leads
@@ -609,6 +685,223 @@ fn screen() -> Result<String, String> {
             own.workshop,
             own.credits,
             other.companions.len(),
+        ),
+    )
+}
+
+/// The first player in the seat `used` of a vehicle. The player presses `keys` in this frame, and no
+/// screen is open.
+fn in_the_seat(
+    level: &sim::Level,
+    (snapshot, used): (sim::Snapshot, Seated),
+    keys: &[Key],
+) -> World {
+    let mut actions = Actions::default();
+    for key in keys {
+        actions.set_pressed(*key);
+    }
+    let mut world = World::new();
+    let shown = sim::Presented::shared(Arc::new(snapshot));
+    world.insert_resource(PresentedSnapshot(shown, Vec::new()));
+    world.insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)));
+    world.insert_resource(SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level: level.clone(),
+        scene: true,
+        resolver: None,
+        step: None,
+    });
+    world.insert_resource(VehicleUse {
+        seated: Some(used),
+        ..VehicleUse::default()
+    });
+    world.insert_resource(actions);
+    world.insert_resource(crate::ui_view::Ui::new(
+        ui::screen::Stack::new(ui::screens::open),
+        None,
+        ui::vm::ViewModel::default(),
+        true,
+    ));
+    world
+}
+
+/// A companion flies a ship, and the player is the copilot. The simulation lets the copilot give
+/// orders to the squad. The key for such an order gives one, and the screen lets the player give
+/// one too. It also lets the copilot change the parts of the ship.
+///
+/// A character who steers a droid from a distance gives orders to the droid. A workshop changes
+/// parts only for somebody inside of the vehicle, so the screen offers none of that here.
+fn commanders() -> Result<String, String> {
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let mut now = drive.snapshot()?;
+    let own = drive.vehicle();
+    let craft = now.crafts.iter_mut().find(|(id, _)| *id == own);
+    let seats = craft.and_then(|(_, craft)| craft.seats.as_mut());
+    let seats = &mut seats.ok_or("the ship has no seats")?.0;
+    let (pilot, copilot) = (seats[0].occupant, seats[1].occupant);
+    (seats[0].occupant, seats[1].occupant) = (copilot, pilot);
+    let used = seated(&now, drive.catalog(), drive.player());
+    let used = used.ok_or("the player sits in no vehicle")?;
+
+    let mut world = in_the_seat(drive.level(), (now.clone(), used), &[WING_KEYS[0].0]);
+    world.init_resource::<Outgoing>();
+    world.init_resource::<Time>();
+    (world.run_system_cached(super::take_keys)).map_err(|error| error.to_string())?;
+    let asked = std::mem::take(&mut world.resource_mut::<Outgoing>().0);
+
+    let shows = |(snapshot, level): (&sim::Snapshot, &sim::Level), used: &Seated| {
+        let around = crate::vehicle_screen::Around {
+            snapshot,
+            others: &[],
+            level,
+            resolver: None,
+            trade_in: 0.5,
+            stands_m_s: 0.5,
+        };
+        let screen = crate::vehicle_screen::view(&around, sim::Seat(0), used);
+        screen.map(|screen| (screen.leads, screen.commands))
+    };
+    let copilot = shows((&now, drive.level()), &used).ok_or("nothing to show")?;
+    let mut droid = vehicle_probes::emplacements::steers(10.0)?;
+    let far = droid.snapshot()?;
+    let held = seated(&far, droid.catalog(), droid.player());
+    let held = held.ok_or("the player does not steer the droid")?;
+    let (_, changes_parts) = shows((&far, droid.level()), &held).ok_or("nothing to show")?;
+    check(
+        !used.steers
+            && asked == [Action::OrderWing(WING_KEYS[0].1)]
+            && copilot == (true, true)
+            && !changes_parts,
+        format!(
+            "the copilot steers: {}. The key for an order asks for {asked:?}. The screen lets the copilot give orders to the squad and change parts: {copilot:?}. It lets somebody change the parts of a droid from a distance: {changes_parts}",
+            used.steers
+        ),
+    )
+}
+
+/// The key of the screen for a vehicle closes it. While another screen or the console is open above
+/// it, the key belongs to them, and the screen stays open.
+fn closes() -> Result<String, String> {
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let now = drive.snapshot()?;
+    let used = seated(&now, drive.catalog(), drive.player());
+    let used = used.ok_or("the player sits in no vehicle")?;
+    let mut stays = Vec::new();
+    for above in ["", "options_in_game", "console"] {
+        let keys = [crate::vehicle_screen::SCREEN_KEY];
+        let mut world = in_the_seat(drive.level(), (now.clone(), used), &keys);
+        let ui = &mut *world.resource_mut::<crate::ui_view::Ui>();
+        ui.vm.vehicle = Some(ui::vm::VehicleView::default());
+        ui.vm.console = (above == "console").then(ui::vm::ConsoleView::default);
+        let above_it = Some(above).filter(|name| !name.is_empty() && *name != "console");
+        for name in std::iter::once(ui::screens::vehicle::NAME).chain(above_it) {
+            if !ui.stack.open(name, &ui.vm) {
+                return Err(format!("the screen {name} does not open"));
+            }
+        }
+        (world.run_system_cached(crate::vehicle_screen::show))
+            .map_err(|error| error.to_string())?;
+        let ui = world.resource::<crate::ui_view::Ui>();
+        stays.push((above, ui.stack.has(ui::screens::vehicle::NAME)));
+    }
+    check(
+        stays == [("", false), ("options_in_game", true), ("console", true)],
+        format!("what is above the screen, and whether it stays open after the key: {stays:?}"),
+    )
+}
+
+/// By default the same key opens the screen for a vehicle and refuses what the game asks. While
+/// another group asks for a duel, or another player calls to a conversation, the key refuses, and no
+/// screen opens in front of the question. A player with another key for refusing can open the
+/// screen meanwhile.
+fn refusal() -> Result<String, String> {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Asks {
+        Nothing,
+        Duel,
+        Call,
+    }
+    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let calm = drive.snapshot()?;
+    let own = calm.body(sim::Seat(0)).ok_or("the player has no body")?.id;
+    let used = seated(&calm, drive.catalog(), drive.player());
+    let used = used.ok_or("the player sits in no vehicle")?;
+    let opens = |asks: Asks, keys: &[Key]| -> Result<bool, String> {
+        let mut snapshot = calm.clone();
+        match asks {
+            Asks::Nothing => {}
+            Asks::Duel => {
+                let question = sim::module::Question {
+                    number: 1,
+                    kind: sim_core::faction::AgreementKind::Duel,
+                    sides: [own.0, own.0 + 1].map(|id| sim::module::Owner::Holder(sim::SimId(id))),
+                    waits_for: vec![own.0],
+                };
+                let mut all = (snapshot.standing.allegiances.as_deref().cloned())
+                    .unwrap_or_else(Default::default);
+                all.asked = vec![question];
+                Arc::make_mut(&mut snapshot.standing).allegiances = Some(Arc::new(all));
+            }
+            Asks::Call => {
+                let call = sim::script::dialogue::Conversation {
+                    asking: script_ncs::vm::ObjectId(own.0 + 1),
+                    ..Default::default()
+                };
+                snapshot.talk.conversations = vec![call];
+            }
+        }
+        let mut world = in_the_seat(drive.level(), (snapshot, used), keys);
+        (world.run_system_cached(crate::vehicle_screen::show))
+            .map_err(|error| error.to_string())?;
+        let ui = world.resource::<crate::ui_view::Ui>();
+        Ok(ui.stack.has(ui::screens::vehicle::NAME))
+    };
+    let mut seen = Vec::new();
+    for asks in [Asks::Nothing, Asks::Duel, Asks::Call] {
+        let screen = crate::vehicle_screen::SCREEN_KEY;
+        let same = opens(asks, &[screen, Key::EndCall])?;
+        seen.push((asks, same, opens(asks, &[screen])?));
+    }
+    let wanted = [
+        (Asks::Nothing, true, true),
+        (Asks::Duel, false, true),
+        (Asks::Call, false, true),
+    ];
+    check(
+        seen == wanted,
+        format!(
+            "what is asked, whether the screen opens with the key that also refuses, and whether it opens with a key of its own: {seen:?}"
+        ),
+    )
+}
+
+/// A mod writes its words in a file with any letter. The galaxy map, the screen for a vehicle and
+/// the banner of a duel show each letter by its byte in the game's font. A line of the talk table
+/// stays as it is.
+fn words_of_mods() -> Result<String, String> {
+    const WORDS: &str = "Caf\u{e9} \u{2013} \u{201c}Fuel\u{201d}";
+    const BYTES: &[u8] = b"Caf\xe9 \x96 \x93Fuel\x94";
+    let line = |_| Some(BYTES.to_vec());
+    let own = vehicle_api::ShownText::Text(WORDS.into());
+    let read = [
+        crate::script_screens::words_or(&own, line),
+        crate::script_screens::words_or(&vehicle_api::ShownText::Line(1), line),
+        crate::vehicle_screen::words(WORDS),
+        crate::vehicle_screen::words(&fmt_odyssey::code_page(BYTES)),
+        ui::strings::bytes(&crate::party_calls::of_a_mod(WORDS)),
+        ui::strings::bytes(&crate::party_calls::of_a_mod(&fmt_odyssey::code_page(
+            BYTES,
+        ))),
+    ];
+    let wrong: Vec<_> = read.iter().filter(|read| *read != BYTES).collect();
+    check(
+        wrong.is_empty(),
+        format!(
+            "{} texts of {WORDS:?} were read, and these are wrong: {wrong:?}",
+            read.len()
         ),
     )
 }
@@ -1021,6 +1314,46 @@ fn crew_in_the_room() -> Result<String, String> {
     )
 }
 
+/// A fast courier has just come into another cell, so only the later one of the two snapshots has
+/// it. The room is where the ship is at each moment between the two, and somebody in the room
+/// still finds the ship around it.
+fn room_of_a_fast_ship() -> Result<String, String> {
+    const SPEED: f32 = 600.0;
+    const BETWEEN_MS: u64 = 16;
+    let mut drive = Drive::flying()?;
+    let (player, ship, class) = (drive.player(), drive.vehicle(), drive.body()?.class);
+    let level = drive.level().inside_of(class);
+    let level = level.ok_or("the ship has no room")?;
+    let mut later = drive.snapshot()?;
+    later.time_ms += BETWEEN_MS;
+    let at = later.crafts.binary_search_by_key(&ship, |(id, _)| *id);
+    let at = at.map_err(|_| "the ship is gone")?;
+    let body = later.crafts[at].1.body.as_mut();
+    let body = &mut body.ok_or("the ship has no body")?.body;
+    body.vel = [SPEED, 0.0, 0.0];
+    let end_m = body.pos.metres();
+    let mut earlier = later.clone();
+    earlier.crafts.remove(at);
+    earlier.time_ms -= BETWEEN_MS;
+    let [earlier, later] = [earlier, later].map(Arc::new);
+    let is_found = |alpha: f32| {
+        let left_m = f64::from(SPEED * (1.0 - alpha)) * BETWEEN_MS as f64 / 1_000.0;
+        let to_room = [left_m - end_m[0], -end_m[1], -end_m[2]];
+        let mut own = view_from_room(Arc::clone(&later), Arc::clone(&earlier), ship)?;
+        own.others[0].way = RigidXform::by_mm(to_room.map(|m| (m * 1_000.0).round() as i64));
+        own.others[0].shown =
+            sim::Presented::between(Arc::clone(&earlier), Arc::clone(&later), alpha);
+        Some(crate::ship_inside::guests(&own, &level) == [player])
+    };
+    let found = [0.0, 0.5, 1.0].map(is_found);
+    check(
+        found == [Some(true); 3],
+        format!(
+            "at {SPEED} m/s the ship was found at the beginning, in the middle and at the end between two snapshots: {found:?}"
+        ),
+    )
+}
+
 /// A companion in the seat beside the pilot, as somebody in the room of the ship sees them. The
 /// room knows from which record the companion was made. Neither the target key nor the pointer of a
 /// mod can choose the companion.
@@ -1202,6 +1535,14 @@ pub fn probes() -> Checks {
             "the camera in a cockpit leans with the vehicle",
             from_cockpit(),
         ),
+        (
+            "the camera on foot stays out of the hull of a ship",
+            camera_beside_a_ship(),
+        ),
+        (
+            "the default camera and the cameras of mods stay out of the hull of a ship",
+            crate::play_view::camera_at_a_hull(),
+        ),
         ("the camera around a vehicle does not steer it", around()),
         ("the camera on a path stays on it", on_rail()),
         ("a program has a camera of its own", own_cameras()),
@@ -1212,6 +1553,13 @@ pub fn probes() -> Checks {
             "the screen shows the crew, the squad and the parts",
             screen(),
         ),
+        ("the key that refuses a duel opens no screen", refusal()),
+        ("the key closes the screen only when it is on top", closes()),
+        (
+            "everybody who commands a ship gives orders to its squad",
+            commanders(),
+        ),
+        ("the words of mods keep their letters", words_of_mods()),
         ("the pilot can jump to generated systems", generated_goals()),
         (
             "the room of a ship knows generated systems",
@@ -1220,6 +1568,10 @@ pub fn probes() -> Checks {
         (
             "the room of a ship shows who sits in the seats",
             crew_in_the_room(),
+        ),
+        (
+            "the room of a fast ship finds the ship in a new cell",
+            room_of_a_fast_ship(),
         ),
         (
             "nobody in the room can choose a companion in a seat",

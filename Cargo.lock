@@ -622,6 +622,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "audit_log"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "sim",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5050,6 +5058,7 @@ version = "0.0.0"
 dependencies = [
  "asset_ja",
  "asset_odyssey",
+ "audit_log",
  "bevy",
  "blake3",
  "clap",
@@ -5127,7 +5136,9 @@ dependencies = [
 name = "kjk_server"
 version = "0.0.0"
 dependencies = [
+ "audit_log",
  "blake3",
+ "clap",
  "collision",
  "combat_builtin",
  "content_catalog",

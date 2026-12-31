@@ -23,7 +23,7 @@ use sim::{Command, Kind, Level, SimId, Snapshot, buttons};
 use sim_core::InternId;
 use sim_world::craft::AttachSlot;
 use sim_world::engine::Engine;
-use space_api::{SpacePlugins, Spot};
+use space_api::{SpacePlugins, Spot, UniverseCatalog};
 use vehicle_api::VehicleModels;
 
 use crate::probes::settings;
@@ -155,6 +155,32 @@ fn records(file: Option<&Path>) -> Result<ContentRecords, String> {
     own.with(&[("a_mod".to_string(), parse_record_toml(&text, "a_mod")?)])
 }
 
+/// A connection to `server`. `token` belongs to the place that the player had there before.
+fn client(
+    server: SocketAddr,
+    nonce: u64,
+    token: Option<u64>,
+    now: NetTime,
+) -> Result<Client, String> {
+    let credentials = Credentials {
+        build: "session-probe".to_string(),
+        rules_edition: rules::DEFAULTS.handshake_edition(),
+        combat_modes: combat_builtin::combat_modes().mode_versions(),
+        sync_capable: false,
+        games: Vec::new(),
+        name: "a player".to_string(),
+        reconnect: token,
+        client_mods: ClientModsSummary::default(),
+        target: PeerTarget::current(),
+    };
+    let config = ClientConfig {
+        rejoin_us: REJOIN_US,
+        ..ClientConfig::default()
+    };
+    let client = Client::connect(credentials, Peer::Addr(server), nonce, now, config);
+    client.map_err(|why| why.to_string())
+}
+
 struct GamePlayer {
     client: Client,
     udp: Udp,
@@ -177,6 +203,10 @@ struct GamePlayer {
     made: Vec<String>,
     /// What the server told the player.
     told: Vec<String>,
+    /// The star systems of its records, once it has made a port.
+    stars: Option<Arc<UniverseCatalog>>,
+    /// Whether the next order is to land ([`Self::lands`]).
+    is_near: bool,
 }
 
 impl GamePlayer {
@@ -187,9 +217,10 @@ impl GamePlayer {
         records: ContentRecords,
     ) -> Result<Self, String> {
         let now = clock();
+        let client = client(server, nonce, None, now)?;
         let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         Ok(Self {
-            client: Self::joins(server, now, nonce, None)?,
+            client,
             udp: Udp::bind(own, clock).map_err(|why| why.to_string())?,
             server,
             records,
@@ -203,50 +234,37 @@ impl GamePlayer {
             ended: None,
             made: Vec::new(),
             told: Vec::new(),
+            stars: None,
+            is_near: false,
         })
     }
 
-    /// A client that joins `server`. With the token `reconnect` it wants the seat that it had.
-    fn joins(
-        server: SocketAddr,
-        now: NetTime,
-        nonce: u64,
-        reconnect: Option<u64>,
-    ) -> Result<Client, String> {
-        let credentials = Credentials {
-            build: "session-probe".to_string(),
-            rules_edition: rules::DEFAULTS.handshake_edition(),
-            combat_modes: combat_builtin::combat_modes().mode_versions(),
-            sync_capable: false,
-            games: Vec::new(),
-            name: "a player".to_string(),
-            reconnect,
-            client_mods: ClientModsSummary::default(),
-            target: PeerTarget::current(),
-        };
-        let config = ClientConfig {
-            rejoin_us: REJOIN_US,
-            ..ClientConfig::default()
-        };
-        let client = Client::connect(credentials, Peer::Addr(server), nonce, now, config);
-        client.map_err(|why| why.to_string())
-    }
-
     /// Leaves the server, stays away for a while and joins again with the token of the seat.
-    fn comes_back(&mut self, clock: &Clock, nonce: u64) -> Result<(), String> {
+    fn stays_away(&mut self, clock: &Clock, nonce: u64) -> Result<(), String> {
         let token = self.client.token().ok_or("the player has no token")?;
         self.client.leave(clock(), Refusal::Left);
         self.turn(clock());
         std::thread::sleep(AWAY);
         // What came for the old connection is of no use for the new one.
         while Transport::recv(&mut self.udp).is_some() {}
-        self.client = Self::joins(self.server, clock(), nonce, Some(token))?;
+        self.client = client(self.server, nonce, Some(token), clock())?;
+        self.ended = None;
+        Ok(())
+    }
+
+    /// Connects to the server again, which has stopped and started. The answer comes from the
+    /// player's place on it.
+    fn comes_back(&mut self, clock: &Clock, nonce: u64) -> Result<(), String> {
+        let token = self.client.token();
+        self.client = client(self.server, nonce, token, clock())?;
+        self.made.clear();
         self.ended = None;
         Ok(())
     }
 
     fn port(&mut self, name: &str) -> Result<Level, String> {
         let content = server_port::Content {
+            game: vfs::Game::Kotor1,
             records: self.records.clone(),
             vehicles: &engine()
                 .registry::<VehicleModels>()
@@ -258,9 +276,12 @@ impl GamePlayer {
         self.made.push(name.to_string());
         let level = server_port::port_of(content, name, Arc::new(AnimTable::stand_in()));
         let level = level.map_err(|why| why.to_string())?;
+        self.stars = Some(Arc::clone(level.universe()));
         // The characters of this server have the items and the classes of the game.
         let level = match server_port::has_tables(name) {
-            true => level.with_tables_of(&MadeUp.level(&server_port::files::tables())?),
+            true => {
+                level.with_tables_of(&MadeUp.level(&server_port::files::tables(vfs::Game::Kotor1))?)
+            }
             false => level,
         };
         Ok(level
@@ -493,7 +514,7 @@ impl GamePlayer {
             Self::gets_up,
             Self::is_in_room,
         )?;
-        self.comes_back(clock, 3)?;
+        self.stays_away(clock, 3)?;
         let waits = |own: &mut Self, _| own.walks = false;
         self.until(("in the ship again", 30), clock, waits, Self::is_in_room)?;
         let over_ramp = |own: &mut Self, _| own.leaves_over_ramp();
@@ -572,6 +593,90 @@ impl GamePlayer {
             return Err(format!("the game never loaded the area {module}"));
         }
         Ok(begun.elapsed().as_secs_f64())
+    }
+
+    /// The star systems of the records and those that the charts of the ships around name. The
+    /// views of the game know the same ones.
+    fn charted(&self) -> Option<Arc<UniverseCatalog>> {
+        let stars = self.stars.as_ref()?;
+        let charted = stars.charted(self.world()?.charts().as_ref());
+        Some(charted.unwrap_or_else(|| Arc::clone(stars)))
+    }
+
+    /// The closest star system of a generator from `home` that has a planet with a port, the
+    /// planet, and the record of the port.
+    fn unknown_planet(&self, home: InternId) -> Option<[InternId; 3]> {
+        let (own, stars) = (self.stars.as_ref()?, self.charted()?);
+        let sites = stars.landable().filter_map(|site| {
+            let system = stars.place(site.of)?.system;
+            let is_new = own.system(system).is_none() && server_port::is_made(&site.area);
+            let far = stars.light_years(home, system).filter(|_| is_new)?;
+            Some((far, [system, site.of, site.id]))
+        });
+        let closest = sites.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        closest.map(|(_, goal)| goal)
+    }
+
+    /// Flies to the planet `body` in the same star system and lands at `site` there.
+    fn lands(&mut self, now: NetTime, body: InternId, site: InternId) {
+        if now < self.asked_at || self.is_going() {
+            return;
+        }
+        // Only a ship that is near the planet can land.
+        let goal = match self.is_near {
+            true => Goal::Land(site),
+            false => Goal::Cruise(Some(body)),
+        };
+        self.is_near = !self.is_near;
+        self.travels(now, goal);
+    }
+
+    /// Boards a ship, flies to a planet that a generator made, and lands there. The answer is the
+    /// name of the port, and what happened.
+    fn lands_on_an_unknown_planet(
+        &mut self,
+        clock: &Clock,
+        home: InternId,
+    ) -> Result<(String, String), String> {
+        let flies = |goal: Goal| move |own: &mut Self, now| own.travels(now, goal);
+        self.until(("in a ship", 30), clock, Self::boards, |own| {
+            own.ship().is_some()
+        })?;
+        self.until(("in space", 40), clock, flies(Goal::Launch), |own| {
+            own.character().is_some() && !own.is_in_port()
+        })?;
+        let knows = |own: &Self| own.unknown_planet(home).is_some();
+        self.until(("near unknown systems", 10), clock, |_, _| (), knows)?;
+        let goal = self.unknown_planet(home);
+        let [system, body, site] = goal.ok_or("no planet of a generator is near")?;
+        let is_there = |spot| matches!(spot, Spot::In { system: at, .. } if at == system);
+        self.until(
+            ("at the unknown star", 60),
+            clock,
+            flies(Goal::Jump(system)),
+            |own| own.spot.is_some_and(is_there) && own.ship().is_some() && !own.is_going(),
+        )?;
+        let landed = self.until(
+            ("in the port there", 180),
+            clock,
+            |own, now| own.lands(now, body, site),
+            |own| own.is_in_port() && own.ship().is_some(),
+        )?;
+        let name = self.made.last().cloned().ok_or("the game made no level")?;
+        let stars = self.charted().ok_or("the game has no star systems")?;
+        let is_right = stars.landable_in(&name).map(|own| own.id) == Some(site);
+        let of = |place: Option<&String>| place.cloned().unwrap_or_else(String::new);
+        let system = of(stars.system(system).map(|system| &system.name));
+        let body = of(stars.place(body).map(|place| &place.name));
+        match is_right && server_port::is_made(&name) {
+            true => Ok((
+                name,
+                format!("landed on {body} in the system {system} {landed:.1} s after the jump"),
+            )),
+            false => Err(format!(
+                "the ship is in {name} instead of the port of {body}"
+            )),
+        }
     }
 
     /// Stands up in flight, walks through the room inside of the ship, looks where the ship is
@@ -673,20 +778,7 @@ pub fn the_game_plays_on_a_server(folder: &Path) -> Result<String, String> {
     )?;
     let started = Instant::now();
     let clock: Clock = Arc::new(move || NetTime(started.elapsed().as_micros() as u64 + 1));
-    let stops = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let (settings, world, stops) = (&settings, &world, &stops);
-        let say = |what: &str| eprintln!("{what}");
-        let directory = scope.spawn(move || run::directory(settings, stops, &say));
-        let servers =
-            [0, 1].map(|nth| scope.spawn(move || run::universe(settings, world, nth, stops, &say)));
-        let played = plays(settings, &clock);
-        stops.store(true, Ordering::Relaxed);
-        for thread in servers.into_iter().chain([directory]) {
-            thread.join().map_err(|_| "a process panicked")??;
-        }
-        played
-    })
+    with_server(&settings, &world, || plays(&settings, &clock))
 }
 
 fn plays(settings: &Settings, clock: &Clock) -> Result<String, String> {
@@ -706,4 +798,83 @@ fn plays(settings: &Settings, clock: &Clock) -> Result<String, String> {
         Err(says) if says.contains(&why) => Ok(told),
         other => Err(format!("a game with other records: {other:?}")),
     }
+}
+
+/// A player flies from Halvane to a star system that a generator makes, and lands on a planet
+/// there. The game makes the same port as the server. The server stops and starts again, and the
+/// ship still stands there. It takes off again. The recordings replay.
+pub fn a_ship_lands_in_a_generated_system(folder: &Path) -> Result<String, String> {
+    let _ = settings(folder, 4)?;
+    let file = folder.join("server.toml");
+    let failed = |why: std::io::Error| why.to_string();
+    let text = std::fs::read_to_string(&file).map_err(failed)?;
+    let text = text
+        .replace("body/dantooine", "body/halvane_prime")
+        .replace("system/dantooine", "system/halvane");
+    std::fs::write(&file, text).map_err(failed)?;
+    let fast = r#"
+schema = 1
+record = "kjk.space:travel/hyperdrive"
+[fields]
+charge_s = 1
+light_years_per_s = 100000
+well_radii = 0.01
+cruise_charge_s = 1
+cruise_share_per_s = 1
+"#;
+    std::fs::write(folder.join("fast.rec.toml"), fast).map_err(failed)?;
+    let mut settings = Settings::read(&file)?;
+    settings.universes.truncate(1);
+    let world = Ports::new(&settings)?;
+    let started = Instant::now();
+    let clock: Clock = Arc::new(move || NetTime(started.elapsed().as_micros() as u64 + 1));
+    let server = settings.universes[0].address;
+    let own = records(settings.records.first().map(|file| &**file))?;
+    let mut player = GamePlayer::new(server, Arc::clone(&clock), 1, own)?;
+    let landed = with_server(&settings, &world, || {
+        player.lands_on_an_unknown_planet(&clock, InternId::of("kjk.space:system/halvane"))
+    })?;
+    let (port, told) = landed;
+    let before = (player.character(), player.ship());
+    let away = with_server(&settings, &world, || {
+        player.comes_back(&clock, 2)?;
+        let is_back = |own: &GamePlayer| own.character().is_some();
+        player.until(("back", 60), &clock, |_, _| (), is_back)?;
+        let after = (player.character(), player.ship());
+        if before != after || !player.made.contains(&port) {
+            let made = &player.made;
+            return Err(format!("{before:?} came back as {after:?} in {made:?}"));
+        }
+        let launch = |own: &mut GamePlayer, now| own.travels(now, Goal::Launch);
+        player.until(("in space again", 40), &clock, launch, |own| {
+            own.character().is_some() && !own.is_in_port()
+        })
+    })?;
+    let replayed = crate::probes::replay_all(&settings, &world)?;
+    Ok(format!(
+        "{told} in the port {port}, and was there after a new start. In space again after {away:.1} s. {replayed}"
+    ))
+}
+
+/// Runs all processes of the server as threads while `plays` runs.
+fn with_server<T>(
+    settings: &Settings,
+    world: &Ports,
+    plays: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let stops = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let stops = &stops;
+        let say = |what: &str| eprintln!("{what}");
+        let directory = scope.spawn(move || run::directory(settings, stops, &say));
+        let servers: Vec<_> = (0..settings.universes.len() as u16)
+            .map(|nth| scope.spawn(move || run::universe(settings, world, nth, stops, &say)))
+            .collect();
+        let played = plays();
+        stops.store(true, Ordering::Relaxed);
+        for thread in servers.into_iter().chain([directory]) {
+            thread.join().map_err(|_| "a process panicked")??;
+        }
+        played
+    })
 }

@@ -1,0 +1,16 @@
+[package]
+name = "audit_log"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The options of `kjk mod audit` and `kjk-server audit`, and the list that both write (docs/modding-sdk/event-log.md)."
+
+# `sim` has the log itself. The options are here, so that `sim` does not need `clap`.
+[dependencies]
+clap.workspace = true
+sim.workspace = true
+
+[lints]
+workspace = true

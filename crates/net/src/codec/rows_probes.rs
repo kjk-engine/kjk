@@ -7,6 +7,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use sim::components::ComponentSection;
+use sim::craft::Order;
 use sim::hooks::ComponentSize;
 use sim::{CellFrame, CellId, CellKind, Parts, SimId, SimRng, Snapshot};
 
@@ -261,6 +262,14 @@ fn hidden_entity(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
         ]
     });
     let expected = [picks.len(), 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
+    // The other ship, its order, and nothing about how its target flew.
+    let ship = without.as_ref().and_then(|(_, seen)| {
+        let [(_, craft)] = seen.crafts.as_slice() else {
+            return None;
+        };
+        let pilot = craft.pilot?;
+        Some((matches!(pilot.order, Order::Attack(_)), pilot.vel))
+    });
     let stranger = snapshot.redacted(&[SimId(RARE.0 - 1)].into(), &BTreeSet::new());
     let same = stranger.is_some_and(|told| {
         told.tail == state.parts.tail && told.tail_cold(&state.parts) == state.parts.tail_cold
@@ -274,9 +283,10 @@ fn hidden_entity(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
         counts[0].is_some_and(|count| count > 30)
             && counts[1] == Some(0)
             && kept == Some(expected)
+            && ship == Some((true, [0.0; 3]))
             && same
             && nobody,
-        format!("the number is there {:?} times without the filter and {:?} times with it, what stays: {kept:?}, a stranger changes nothing: {same}", counts[0], counts[1]),
+        format!("the number is there {:?} times without the filter and {:?} times with it, what stays: {kept:?}, the order of the other ship and how its target flew: {ship:?}, a stranger changes nothing: {same}", counts[0], counts[1]),
     );
 }
 

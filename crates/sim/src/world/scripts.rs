@@ -339,10 +339,9 @@ impl Scripts {
     }
 }
 
-/// The items in the party's goods and those `members` wear.
+/// The items in the goods of the party and of the players' groups, and those `members` wear.
 fn party_items<'a>(state: &'a State, members: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
-    [crate::inventory::PARTY]
-        .into_iter()
+    (state.shared_packs().into_iter())
         .chain(members.iter().copied())
         .flat_map(|holder| state.items.held_ids(holder))
 }
@@ -656,13 +655,19 @@ struct Body {
     sees_invisible: bool,
 }
 
-/// Whether a player of this game has something alone, or had it until now
-/// (`[session.belongs_to]`).
+/// Whether something of the players does not simply belong to the party, or did not until now
+/// (`[session.belongs_to]`, `set_group` of `kjk.faction@1`).
 fn shares_anything(state: &State, rules: &sim_core::campaign::SessionRules) -> bool {
-    script::mods::Shares::of(rules).any() || !state.mods.players.is_empty()
+    let none = script::mods::Shares::default();
+    let mods = &state.mods;
+    script::mods::Shares::of(rules) != none
+        || mods.own != none
+        || mods.apart
+        || !mods.players.is_empty()
+        || !mods.factions.groups.is_empty()
 }
 
-/// Gives each player what the rules of the project let a player have alone. `here` has the players
+/// Puts everything of the players where the rules of the project want it. `here` has the players
 /// of this area by their seats. `start` says how much experience a new character has, or `None`
 /// when this area cannot tell.
 fn share_out(
@@ -2754,9 +2759,7 @@ fn passes_on(
 fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed) {
     use crate::snapshot::{Feedback, Kill, Status};
     let xp = state.xp(state.first_learner());
-    let players = state.mods.players.values();
-    let players = players.filter(|_| state.mods.own.experience);
-    let learners: Vec<_> = players.map(|who| (*who, state.xp(who.own))).collect();
+    let learners = state.player_learners();
     let current = &progressed.0;
     let expired = current
         .kills

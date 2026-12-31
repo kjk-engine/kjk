@@ -964,7 +964,7 @@ fn show_parts(
         let classic_bar = Vec::new();
         let game = if swap
             .as_ref()
-            .and_then(|swap| swap.level.module())
+            .and_then(|swap| swap.level.script_module())
             .is_some_and(|module| module.game == "tsl")
         {
             sim::combat::passive::Game::Tsl

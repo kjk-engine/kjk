@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 
+use net::session::server::LEAST_RATE;
 use toml_edit::{DocumentMut, Item, TableLike};
 
 /// The most universes that a server can have.
@@ -43,7 +44,7 @@ pub struct Settings {
     /// Players have to know it.
     pub password: Option<String>,
     /// The most that each player is sent, in thousands of bytes per second. With 0 there is no
-    /// limit.
+    /// limit. The lowest limit is that of the network (`net::session::server::LEAST_RATE`).
     pub player_kb_s: u32,
     /// A player in space is sent only the ships that the sensors have found, and hears of the
     /// goods of a ship only after a scan.
@@ -90,7 +91,7 @@ impl Settings {
                 true => Some(all.text("password")?),
                 false => None,
             },
-            player_kb_s: all.number("player_kb_s", 0, 0..=100_000)?,
+            player_kb_s: all.rate("player_kb_s")?,
             hide_unknown_ships: all.flag("hide_unknown_ships", false)?,
             build: all.text_or("build", env!("KJK_GIT_SHA"))?,
             records: all.texts("records")?.into_iter().map(path).collect(),
@@ -215,6 +216,17 @@ impl<'a> Table<'a> {
         let number = number.filter(|number| allowed.contains(number));
         let number = number.and_then(|number| T::try_from(number).ok());
         let needs = format!("a number from {} to {}", allowed.start(), allowed.end());
+        number.ok_or_else(|| self.wrong(key, &needs))
+    }
+
+    /// How many thousands of bytes a player is sent in a second, or 0 for no limit.
+    fn rate(&mut self, key: &'static str) -> Result<u32, String> {
+        const LEAST: i64 = LEAST_RATE.div_ceil(1_000) as i64;
+        const MOST: i64 = 100_000;
+        let number = self.get(key).map_or(Some(0), Item::as_integer);
+        let number = number.filter(|number| *number == 0 || (LEAST..=MOST).contains(number));
+        let number = number.and_then(|number| u32::try_from(number).ok());
+        let needs = format!("0 or a number from {LEAST} to {MOST}");
         number.ok_or_else(|| self.wrong(key, &needs))
     }
 

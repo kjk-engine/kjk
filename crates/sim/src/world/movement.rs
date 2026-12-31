@@ -148,33 +148,26 @@ pub(super) fn restrict_seats(
         Res<scene::Held>,
         Res<remote::Remotes>,
     ),
-    (mut inputs, mut seat_inputs, mut pressed): (
-        ResMut<Inputs>,
-        ResMut<sim_world::SeatInputs>,
-        ResMut<super::craft_seats::Pressed>,
-    ),
+    (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
     avatars: Query<&Avatar>,
-    seated: Query<(&Id, Option<&Avatar>, &Attached)>,
+    riders: Query<(&Id, Option<&Avatar>, &Attached)>,
 ) {
-    if !pressed.0.is_empty() {
-        pressed.0.clear();
-    }
-    let lent = super::lent(&scripts.state.party);
-    let is_seated = |seat: Seat| {
-        (seated.iter())
-            .filter(|(_, _, on)| on.slot.seat().is_some())
-            .any(|(id, avatar, _)| {
-                keyed_by(avatar.map(|avatar| avatar.0), id.0, lent) == Some(seat)
-            })
-    };
+    let lent = lent(&scripts.state.party);
+    let in_vehicles: Vec<Seat> = (riders.iter())
+        .filter(|(.., on)| on.slot.seat().is_some())
+        .filter_map(|(id, avatar, _)| keyed_by(avatar.map(|avatar| avatar.0), id.0, lent))
+        .collect();
     // Strip buttons, holds, Force choice, roll and vertical axis replaced by
     // any active sim mode or ground-nav locomotion once at the top of the
     // step. A seat flying a remote droid steers the droid instead, so its
-    // commands pass untouched. A vehicle reads what its player pressed
-    // (`craft_stages::vehicle_controls`).
-    let strip_seats: Vec<Seat> = inputs
-        .0
-        .iter()
+    // commands pass untouched. The commands of a player in a vehicle steer the
+    // vehicle and fire its guns, and `craft_stages::vehicle_controls` strips what
+    // is left for the character. A player who presses the use key can be on foot
+    // later in this tick, so that command is stripped here.
+    let strip_seats: Vec<Seat> = (inputs.0.iter())
+        .filter(|(seat, command)| {
+            command.buttons & buttons::USE != 0 || !in_vehicles.contains(seat)
+        })
         .map(|(seat, _)| seat)
         .filter(|seat| !remotes.0.iter().any(|remote| remote.seat == *seat))
         .collect();
@@ -185,9 +178,6 @@ pub(super) fn restrict_seats(
             if command != before {
                 inputs.0.insert(seat, command);
                 seat_inputs.insert(seat, command);
-                if is_seated(seat) {
-                    pressed.0.insert(seat, before);
-                }
             }
         }
     }
@@ -199,25 +189,15 @@ pub(super) fn restrict_seats(
         let Some(command) = inputs.0.get(avatar.0).copied() else {
             continue;
         };
-        let restricted = restrict(&command);
+        let mut restricted = Command {
+            buttons: command.buttons & !RESTRICTED_BUTTONS,
+            up: 0,
+            ..command
+        };
+        restricted.drop_attacks();
         inputs.0.insert(avatar.0, restricted);
         seat_inputs.insert(avatar.0, restricted);
-        if let Some(command) = pressed.0.get_mut(&avatar.0) {
-            *command = restrict(command);
-        }
     }
-}
-
-/// What is left of a command while a script has the controls, or while the
-/// screen is black.
-fn restrict(command: &Command) -> Command {
-    let mut restricted = Command {
-        buttons: command.buttons & !RESTRICTED_BUTTONS,
-        up: 0,
-        ..*command
-    };
-    restricted.drop_attacks();
-    restricted
 }
 
 /// The buttons whose press uses something other than a readied grenade: the
@@ -687,11 +667,8 @@ pub(super) fn move_actors(
         .collect();
     sides.sort_by_key(|(id, _)| *id);
     let duels = level.0.friendly_fire != FriendlyFire::Off;
-    let walkers_push = level.0.module().is_none_or(|module| pushes_aside(module));
-    let standing = level
-        .0
-        .module()
-        .map(|module| module.repute.with(&scripts.state.reputation));
+    let walkers_push = (level.0.script_module()).is_none_or(|module| pushes_aside(module));
+    let standing = level.0.standing(&scripts.state.reputation);
     let side = |who: SimId| {
         sides
             .binary_search_by_key(&who, |(id, _)| *id)
@@ -1373,7 +1350,7 @@ pub(super) fn move_actors(
         // held.
         if let Some(throw) = kit.throw
             && command.buttons & (buttons::FORCE_POWER | buttons::ALT_ATTACK) != 0
-            && let Some(module) = level.0.module()
+            && let Some(module) = level.0.script_module()
         {
             let barred = module.power_barred(throw.row, actor_sheet.gear.force_items);
             let caster = crate::combat::effects::sheet_now_with_rules(

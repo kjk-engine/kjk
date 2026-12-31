@@ -1432,6 +1432,12 @@ impl Universe {
             .map_err(|broken| broken.to_string())
     }
 
+    /// Keeps `entry` with the stored cells. Its cell is not active.
+    pub(crate) fn keep_stored(&mut self, entry: StashedCellEntry) {
+        self.frames.insert(entry.cell_id, entry.frame);
+        self.stashed_cells.insert(entry);
+    }
+
     /// Takes the cell out of the active ones.
     fn take_out(&mut self, cell_id: CellId) {
         self.gather_events_of(cell_id);
@@ -1640,7 +1646,8 @@ impl Universe {
         // melee seam-band range) into the deterministic `portal.band_owner()` cell
         // BEFORE Step 2 runs, and pin them in `band_owner()` during Step 4!
         let (mut band_crossings, band_pinned) = self.enforce_single_authority_portal_band();
-        band_crossings.extend(self.seats_with_insides(input));
+        let seats = self.seats_with_insides(input);
+        band_crossings.extend(seats.went);
 
         // Handle universe-level Break / Resume / Solo actions ONCE (`B1` / `S12`).
         let cell_ids = self.active_cell_ids();
@@ -1677,6 +1684,11 @@ impl Universe {
             if gone_seats.contains(seat) && !is_universe && !is_of_host {
                 continue;
             }
+            if let Action::EnterSeat { vehicle, seat: nth } = act.bare()
+                && seats.answered.contains(&(*seat, *vehicle, *nth))
+            {
+                continue;
+            }
             match route {
                 ActionRoute::Universe => universe_actions.push((*seat, act.clone())),
                 ActionRoute::TargetCell(target_cell) => {
@@ -1706,7 +1718,8 @@ impl Universe {
                     self.campaign.paused_by = None;
                     self.campaign.mod_pause = None;
                 }
-                Action::Solo(on) => {
+                // The companions follow the first player, so nobody else turns this on or off.
+                Action::Solo(on) if *seat == crate::world::LEADER_SEAT => {
                     self.campaign.scripts.party.solo = *on;
                 }
                 Action::CellReady { cell, ready } => self.note_ready(*seat, *cell, *ready),
@@ -1823,7 +1836,7 @@ impl Universe {
             physics: (self.frames.values())
                 .map(|frame| (frame.id, CellPhysics::of(frame)))
                 .collect(),
-            insides: Insides::new(self.ships_with_insides(), self.ships_walked_in()),
+            insides: Insides::new(self.ships_with_insides(), self.decks_walked_in()),
             decks: self.decks().into_keys().collect(),
             repairs: FromInside::new(self.repairs_inside(input)),
             places: self.places_for_mods(),
@@ -1887,6 +1900,7 @@ impl Universe {
         // =====================================================================
         let mut crossings = band_crossings;
         crossings.extend(self.sit_after_checks());
+        crossings.extend(self.bring_back(&seats.seated));
         if !universe_paused {
             crossings.extend(self.collect_and_apply_crossings(&band_pinned));
             crossings.extend(self.change_modules());
@@ -2193,8 +2207,13 @@ impl Universe {
         for (seat, order) in orders {
             let home = match order {
                 Action::AnswerTrade { number, .. } => self.home_of_held(*number),
-                // Only the cell of the player knows who else is aboard the same craft.
-                Action::GiveUp => self.index.seats.get(seat).copied(),
+                // Only the cell of a craft knows who sits in it. The player can be in the room of a
+                // ship, which is another cell.
+                Action::GiveUp => self.seat_cell(*seat).map(|own| {
+                    let ship = self.decks().get(&own).copied();
+                    let home = ship.and_then(|ship| self.entity_cell(ship));
+                    home.unwrap_or(own)
+                }),
                 _ => None,
             };
             let home = home.filter(|cell| self.cells.contains_key(cell));

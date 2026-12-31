@@ -65,6 +65,14 @@ pub struct Descent {
     pub until_ms: u64,
 }
 
+impl Descent {
+    /// Whether the way down is over at `time_ms` and the ship still waits above the area. Its
+    /// pilot can stop the landing then.
+    pub fn waits(&self, time_ms: u64) -> bool {
+        !self.is_up && time_ms >= self.until_ms
+    }
+}
+
 /// The journey of a ship. A ship without this component flies in its cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
 pub enum Travel {
@@ -96,6 +104,10 @@ pub enum Refusal {
     NoDrive,
     /// Something in the ship's situation forbids it, such as a dock port that holds it.
     NotNow,
+    /// The area has no free place for the ship.
+    NoRoom,
+    /// The host cannot load the area.
+    NoArea,
 }
 
 impl Travel {

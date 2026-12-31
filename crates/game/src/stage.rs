@@ -745,7 +745,7 @@ impl Stage {
     }
 
     /// The port `name` of a server without game files (`crate::server_ports`). The characters
-    /// come from KOTOR 1, whose star systems the server has too.
+    /// come from the game whose star systems the server has.
     fn server_port(
         discovery: &Discovery,
         name: &str,
@@ -755,8 +755,9 @@ impl Stage {
         combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
         use crate::server_ports;
+        let game = server_port::game_of(name).unwrap_or(vfs::Game::Kotor1);
         let installer = Arc::new(
-            Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
+            Installer::open_with_profile(discovery, game, anims, true, profile)?
                 .with_combat_modes(combat_modes.clone())
                 .in_space(),
         );
@@ -785,8 +786,14 @@ impl Stage {
             None => (place, None),
         };
         let installer = Arc::new(
-            Installer::open_with_profile(discovery, vfs::Game::Kotor1, anims, true, profile)?
-                .with_combat_modes(combat_modes.clone()),
+            Installer::open_with_profile(
+                discovery,
+                space_game(discovery, profile),
+                anims,
+                true,
+                profile,
+            )?
+            .with_combat_modes(combat_modes.clone()),
         );
         let level = server_ports::on(&installer, planet)?;
         let galaxy_ms = match hour {

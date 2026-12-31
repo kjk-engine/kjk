@@ -72,6 +72,7 @@ pub fn begin(
     seats: u8,
     traffic: bool,
 ) -> Result<Universe, String> {
+    let home = space_arena::beside_in(level.universe());
     let mut universe = Universe::of_server(Beginning {
         share: IdShare { nth: 0, of: 1 },
         clock: (0, 0),
@@ -87,7 +88,7 @@ pub fn begin(
     })?;
     universe.set_space_lives(true);
     universe.set_space_traffic(traffic);
-    universe.set_home_in_space(Some(Origin::At(space_arena::beside())));
+    universe.set_home_in_space(Some(Origin::At(home)));
     Ok(universe)
 }
 
@@ -124,12 +125,19 @@ pub type Ports = Vec<(InternId, Level)>;
 /// The cells of the space stage. The pad always runs. The `ports` of the planets run while
 /// somebody is there or flies down to them.
 pub fn cells(sheet: Sheet, ports: &Ports) -> Box<dyn Cells> {
+    Box::new(port_cells(sheet, ports))
+}
+
+fn port_cells(
+    sheet: Sheet,
+    ports: &Ports,
+) -> PortCells<impl Fn(Seat) -> ([f32; 3], f32, Sheet) + Send + use<>> {
     let begins = move |seat: Seat| {
         let [x, y, z] = space_arena::SPAWN;
         let at = [x, y + f32::from(seat.0) * APART_M, z];
         (at, space_arena::YAW, sheet)
     };
-    Box::new(PortCells::new(space_arena::NAME, ports, begins))
+    PortCells::new(space_arena::NAME, ports, begins)
 }
 
 /// The cells of the space stage `stage` in a game with files. The ports of the planets are there,
@@ -139,12 +147,14 @@ pub fn cells_of(stage: &Stage) -> Box<dyn Cells> {
     let Some(installer) = &stage.installer else {
         return cells(stage.sheet, &Vec::new());
     };
-    let ports = server_ports::of_the_stage(installer).unwrap_or_else(|why| {
-        bevy::log::warn!("no ship can land on a planet: {why}");
-        Vec::new()
-    });
+    let ports: Box<dyn Cells> = match server_ports::of_the_stage(installer) {
+        Ok((ports, made)) => Box::new(port_cells(stage.sheet, &ports).with_made(made)),
+        Err(why) => {
+            bevy::log::warn!("no ship can land on a planet: {why}");
+            cells(stage.sheet, &Vec::new())
+        }
+    };
     let areas = stage_cells::areas(stage.level.universe(), space_arena::NAME);
-    let ports = cells(stage.sheet, &ports);
     Box::new(StageCells::new(ports, &areas, installer, stage.sheet))
 }
 

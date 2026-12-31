@@ -4,18 +4,19 @@
 //! attack two traders there, and one of the traders is out of action already.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sim::action::Goal;
 use sim::probe::{Checks, check};
 use sim::{Command, TravelStep, UniverseRecording};
-use sim_core::SimId;
+use sim_core::{InternId, SimId};
 use sim_world::craft::vehicle_buttons;
 use space_api::{EncounterEngine, EncounterProvider, HOUR_MS, Visit};
 use vehicle_api::records::EncounterGroup;
 
 use crate::traffic::{PORTS, away, catalogs, catalogs_with, id, place_of, put_at};
 use crate::travel::{self, Trip, level_for};
-use crate::{ahead, holding};
+use crate::{COURIER, ahead, holding};
 
 const BATTLE: &str = "probe.trade:poi/old_battle";
 const FIGHT: &str = "probe.trade:encounter/old_battle";
@@ -75,6 +76,76 @@ faction = 5
 after_s = 40
 "#;
 
+/// The place of the battle without the objects there.
+const PLACE: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.trade:poi/old_battle"
+[records.fields]
+name = "Old Battle"
+parent = "kjk.space:body/halvane_prime"
+what = "battle"
+orbit = { radius_km = 60_000, period_days = 2 }
+encounter = "probe.trade:encounter/old_battle"
+"#;
+
+/// Three raiders against a freighter and its escort.
+const CONVOY: &str = r#"
+[[records]]
+record = "probe.trade:encounter/old_battle"
+[records.fields.groups.a_freighter]
+ship = "kjk.vehicles:vehicle/freighter"
+pilot = "probe.trade:pilot/captain"
+at_m = [0, 0, 0]
+faction = 5
+[records.fields.groups.b_escort]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/regular"
+at_m = [0, 300, 0]
+faction = 5
+attacks = "c_raiders"
+[records.fields.groups.c_raiders]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/regular"
+count = 3
+at_m = [2_500, 0, 200]
+faction = 1
+attacks = "a_freighter"
+"#;
+
+/// The pilot of the freighter. The game goes on without this record.
+const CAPTAIN: &str = r#"
+[[records]]
+record = "probe.trade:pilot/captain"
+[records.fields]
+model = "fighter"
+"#;
+
+/// Three groups of twelve ships that are no enemies.
+const CROWD: &str = r#"
+[[records]]
+record = "probe.trade:encounter/old_battle"
+[records.fields.groups.a]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/trader"
+count = 12
+at_m = [0, 0, 0]
+faction = 5
+[records.fields.groups.b]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/trader"
+count = 12
+at_m = [0, 0, 800]
+faction = 5
+[records.fields.groups.c]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/trader"
+count = 12
+at_m = [0, 0, -800]
+faction = 5
+"#;
+
 fn near_battle(away_m: [f64; 3]) -> Result<Trip, String> {
     Trip::in_traffic(catalogs(TEXT)?, BATTLE, away_m)
 }
@@ -88,6 +159,7 @@ fn real(trip: &Trip) -> BTreeSet<SimId> {
 /// A ship of the battle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Found {
+    vehicle: InternId,
     at: [f64; 3],
     hull: i32,
     faction: Option<u8>,
@@ -101,6 +173,7 @@ fn found(trip: &mut Trip) -> Result<BTreeMap<SimId, Found>, String> {
             let at = place_of(trip, id)?;
             let craft = trip.drive.universe.craft(id).ok_or("no such ship")?;
             let found = Found {
+                vehicle: craft.body.map_or(InternId::NONE, |body| body.class),
                 at,
                 hull: craft.systems.map_or(0, |systems| systems.hull),
                 faction: craft.pilot.map(|pilot| pilot.faction),
@@ -200,6 +273,74 @@ fn goes_on() -> Result<String, String> {
             hulls[2],
             back.len(),
             before.len(),
+        ),
+    )
+}
+
+/// The game is saved while the ships fight without a player. It goes on with records in which the
+/// pilot of the freighter is missing, so that ship takes no part in the fight. What happened to
+/// its escort must not happen to the freighter.
+fn changed_fight() -> Result<String, String> {
+    let convoy = [PLACE, CONVOY, CAPTAIN].concat();
+    let mut trip = Trip::in_traffic(catalogs(&convoy)?, BATTLE, NEAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let first = found(&mut trip)?;
+    // The hull points of the freighter and of the courier beside it.
+    let hulls = |ships: &BTreeMap<SimId, Found>| -> [Option<i32>; 2] {
+        ["kjk.vehicles:vehicle/freighter", COURIER].map(|vehicle| {
+            let mut own = ships.values().filter(|ship| ship.faction != Some(1));
+            let ship = own.find(|ship| ship.vehicle == id(vehicle));
+            ship.map(|ship| ship.hull)
+        })
+    };
+    let before = hulls(&first);
+    put_at(&mut trip, FAR)?;
+    trip.fly(Command::default(), 2.1)?;
+    let gone = real(&trip).len();
+    // The catalog refuses an encounter that names a missing pilot. So the encounter names another
+    // one now, but the freighter in the save still has the old one.
+    let other = CONVOY.replacen("probe.trade:pilot/captain", "kjk.vehicles:pilot/regular", 1);
+    let (vehicles, universe) = catalogs(&[PLACE, other.as_str()].concat())?;
+    let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
+    trip.catalog = Arc::clone(&universe);
+    let level = trip.drive.level.clone();
+    trip.drive.level = level.with_vehicles(vehicles).with_universe(universe);
+    trip.reload()?;
+    let now = trip.drive.universe.galaxy_ms();
+    trip.drive.universe.set_galaxy_ms(now + HOUR_MS);
+    trip.fly(Command::default(), 1.1)?;
+    put_at(&mut trip, NEAR)?;
+    trip.fly(Command::default(), 1.1)?;
+    let after = found(&mut trip)?;
+    let points = hulls(&after);
+    check(
+        before == [Some(4_000), Some(1_800)]
+            && gone == 0
+            && points[0] == Some(4_000)
+            && points[1].is_none_or(|hull| hull < 1_800),
+        format!(
+            "the freighter and its escort had {before:?} hull points, and {gone} ships were real when the player had left. An hour after a load without the pilot of the freighter they had {points:?}, and {} of {} ships were there",
+            after.len(),
+            first.len()
+        ),
+    )
+}
+
+/// A place with more ships than one cell may have.
+fn crowded() -> Result<String, String> {
+    let catalogs = catalogs(&[PLACE, CROWD].concat())?;
+    let mut trip = Trip::in_traffic(catalogs, BATTLE, NEAR)?;
+    let most = rules::RuleBook::defaults().space.traffic.most as usize;
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        trip.fly(Command::default(), 1.0)?;
+        seen.push(real(&trip).len());
+    }
+    let all = trip.drive.universe.encounter_ships(id(BATTLE));
+    check(
+        all == Some(36) && seen.last() == Some(&most) && seen.iter().all(|real| *real <= most),
+        format!(
+            "{all:?} ships are at the place, and at most {most} may be real. In each of 6 seconds {seen:?} were real"
         ),
     )
 }
@@ -555,6 +696,8 @@ pub fn probes() -> Checks {
     vec![
         ("a fight that goes on already", goes_on()),
         ("a fight ends without a player", ends_alone()),
+        ("a fight that ends with other records", changed_fight()),
+        ("more ships at a place than a cell may have", crowded()),
         ("capsules at the place", capsules()),
         ("everything is there again", again()),
         ("a provider of another crate", provided()),

@@ -13,8 +13,8 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::query::Allow;
 use script_ncs::vm::ObjectId;
 use sim_core::campaign::{
-    Approval, Campaign, ClockRule, Good, Leg, MOST_CREATURES, MOST_LEGS, ModRequest, Owner,
-    PurseId, Request, Stack, Trade, Whereabouts, credits,
+    Approval, Campaign, ClockRule, Good, Leg, MOST_CREATURES, MOST_LEGS, MOST_QUESTS, ModRequest,
+    Owner, PurseId, Request, Stack, Trade, Whereabouts, credits,
 };
 use sim_core::cold_cx::{ColdCxBackend, DeferredModEvent, KvError, KvSync, KvValue, Moment};
 use sim_core::craft::CraftRequest;
@@ -35,11 +35,10 @@ use crate::components::ModComponentTables;
 use crate::events::{KeptEvents, Told, announce};
 use crate::hooks::Hooks;
 use crate::input::Seat;
-use crate::inventory::PARTY;
 use crate::kv::{DeferredModEvents, ModKvStore, WorldColdBackend, remove_row, set_row};
 use crate::module::{ObjectData, ObjectKind};
 use crate::notice::Notice;
-use crate::script::mods::{HeldTrade, Refusal, Reserved, Wait, holder_of, refusals};
+use crate::script::mods::{HeldTrade, Refusal, Reserved, Wait, refusals};
 use crate::script::{State, calls};
 
 /// The longest time that one request can skip, in seconds. It is 30 days.
@@ -165,10 +164,8 @@ impl<'a> Reader<'a> {
 
     /// Who carries the items of a character of the party.
     fn pack_of(&self, who: SimId) -> Owner {
-        match self.state().pack_of(who.0) {
-            PARTY => Owner::Group(0),
-            own => Owner::Holder(SimId(own)),
-        }
+        let state = self.state();
+        state.pack_owner(state.pack_of(who.0))
     }
 
     /// The same trade with the owners that its money and its items really belong to.
@@ -186,7 +183,8 @@ impl<'a> Reader<'a> {
             }),
             Owner::Holder(who) if self.row(who).is_none() => Err(refusals::HOLDER),
             Owner::Character(who) if who.entity().is_none() => Err(refusals::HOLDER),
-            owner if is_money || holder_of(owner).is_some() => Ok(owner),
+            owner if is_money => Ok(self.state().named(owner)),
+            owner if self.state().holder_of(owner).is_some() => Ok(owner),
             _ => Err(refusals::HOLDER),
         };
         let mut trade = trade.clone();
@@ -294,10 +292,8 @@ impl Campaign for Reader<'_> {
         if !self.is_party(who) {
             return Owner::Holder(who);
         }
-        match self.state().payer(who.0) {
-            PARTY => Owner::Group(0),
-            own => Owner::Holder(SimId(own)),
-        }
+        let state = self.state();
+        state.purse_owner(state.payer(who.0))
     }
 
     fn items(&self, owner: Owner) -> Vec<Stack> {
@@ -305,7 +301,7 @@ impl Campaign for Reader<'_> {
             Owner::Holder(who) if self.is_party(who) => self.pack_of(who),
             owner => owner,
         };
-        let Some(holder) = holder_of(owner) else {
+        let Some(holder) = self.state().holder_of(owner) else {
             return Vec::new();
         };
         let mut stacks: Vec<Stack> = Vec::new();
@@ -942,8 +938,12 @@ fn begin_trade(
         (trade, purse)
     };
     let now = world.resource::<Clock>().time_ms;
-    let reserved = reserve(world, &trade.legs)?;
     let approval_ms = world.resource::<Hooks>().session.approval_ms;
+    let mods = &world.resource::<Scripts>().state.mods;
+    if approval_ms.is_some() && !mods.has_room_for_trade(mod_id) {
+        return Err(refusals::FULL);
+    }
+    let reserved = reserve(world, &trade.legs)?;
     let state = &mut world.resource_mut::<Scripts>().state;
     if let Some(waits) = approval_ms {
         let next = state.mods.next_trade;
@@ -1203,6 +1203,12 @@ fn advance_quest(world: &mut World, quest: &str, stage: u32) -> Result<(), Refus
     let run = calls::queued(&[vec![int(stage), text(quest), call]]);
     let run = run.map_err(|_| refusals::NAME)?;
     with_library(world, |scripts, _| {
+        // A name that no journal has is a quest of its own too.
+        let journal = &scripts.state.journal;
+        let is_there = |(of, _): &(String, i32)| of.eq_ignore_ascii_case(quest);
+        if journal.len() >= MOST_QUESTS && !journal.iter().any(is_there) {
+            return Err(refusals::FULL);
+        }
         let pending = crate::script::Pending::new(&run, crate::script::MODULE);
         scripts.state.pending.push_back(pending);
         Ok(())

@@ -1559,7 +1559,7 @@ fn has_tools(program: &Path) -> bool {
 /// Atomically writes `bytes` to `path` via a temporary `.new` sibling file
 /// (finding 75).
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("creating {}: {err}", parent.display()))?;
     }

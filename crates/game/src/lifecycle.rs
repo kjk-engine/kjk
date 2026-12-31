@@ -642,7 +642,7 @@ impl Installer {
         if let Some(level) = self.port_tables.get() {
             return Ok(level);
         }
-        let request = crate::net_join::planned(&server_port::files::tables());
+        let request = crate::net_join::planned(&server_port::files::tables(self.game));
         let level = self.prepare(&request, false)?.plan.level;
         Ok(self.port_tables.get_or_init(|| level))
     }

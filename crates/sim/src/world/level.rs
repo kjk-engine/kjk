@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use sim_core::{CellFrame, CellId, CellKind, GravityField, InternId, Medium};
-use sim_world::object::Repute;
+use sim_world::object::{Adjustments, Repute, Standing};
 
 use super::*;
 
@@ -952,16 +952,29 @@ impl Level {
         ships.find(|ship| inside_name(*ship) == name)
     }
 
-    /// What the scripts read of the module: that of the level, or the
-    /// tables that open space has instead.
-    pub(crate) fn script_module(&self) -> Option<&Arc<ModuleData>> {
+    /// What the scripts and the rules read of the module: that of the level, or the
+    /// tables that open space and the room of a ship have instead.
+    pub fn script_module(&self) -> Option<&Arc<ModuleData>> {
         self.module.as_ref().or(self.space.as_ref())
+    }
+
+    /// The same where people walk, which is in an area and in the room of a ship. Nobody walks in
+    /// open space.
+    pub(crate) fn walked_module(&self) -> Option<&Arc<ModuleData>> {
+        let is_walked = self.module.is_some() || self.nav.is_some();
+        self.script_module().filter(|_| is_walked)
     }
 
     /// Which factions attack each other here, if the level knows.
     pub fn repute(&self) -> Option<&Repute> {
         let own = self.module.as_ref().map(|module| &module.repute);
         own.or(self.factions.as_deref())
+    }
+
+    /// The same after what the scripts `changed`. The rules of combat ask this and not the
+    /// module, because open space and the room of a ship have no module.
+    pub fn standing<'a>(&'a self, changed: &'a Adjustments) -> Option<Standing<'a>> {
+        self.repute().map(|repute| repute.with(changed))
     }
 
     /// This level with the table that says which factions attack each other. Open space
@@ -1049,7 +1062,7 @@ impl Level {
             ObjectKind::Creature => (self.companions.get(template).cloned())
                 .or_else(|| self.scripts()?.creature(template).cloned()),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
-                remains::bag_facts(self.module()?, template).map(Arc::new)
+                remains::bag_facts(self.script_module()?, template).map(Arc::new)
             }
             ObjectKind::Placeable => (self.scripts()?.placeable(template).cloned()).or_else(|| {
                 let terminal = self.arena.as_ref()?.terminal.as_ref()?;
@@ -1057,7 +1070,9 @@ impl Level {
             }),
             ObjectKind::Waypoint => self.scripts()?.waypoint(template).cloned(),
             ObjectKind::Store => self.scripts()?.store(template).cloned(),
-            ObjectKind::Trigger => crate::traps::laid_facts(self.module()?, template).map(Arc::new),
+            ObjectKind::Trigger => {
+                crate::traps::laid_facts(self.script_module()?, template).map(Arc::new)
+            }
             _ => None,
         }
     }
@@ -1069,7 +1084,7 @@ impl Level {
         TemplateSources {
             placed: Arc::downgrade(&self.placed),
             scripts: self.scripts.as_ref().map(Arc::downgrade),
-            module: self.module.as_ref().map(Arc::downgrade),
+            module: self.script_module().map(Arc::downgrade),
             companions: Arc::downgrade(&self.companions),
         }
     }

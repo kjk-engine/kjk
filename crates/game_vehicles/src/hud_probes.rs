@@ -3,15 +3,21 @@
 
 use std::sync::Arc;
 
+use bevy::camera::{CameraProjection, RenderTargetInfo};
 use bevy::ecs::system::RunSystemOnce;
+use kjk_game::hud_api::{CombatModeIds, DrawnCraft, PlayViewDrawn};
 use kjk_game::ship_inside::{view_from_room, view_in_area};
+use sim::hooks::SimModeSpec;
 use sim::probe::{Checks, check};
+use sim::target::Choice;
 use sim::{Command, CraftAtPort, Presented, RuleBook, Seat, notice::Notice};
+use ui::screens::combat_options::CONTROLS_PRESET_KEY;
 use vehicle_probes::Drive;
 use vehicle_probes::docks::{GAP_M, Voyage};
-use vehicle_probes::{forced, port_crews};
+use vehicle_probes::{forced, on_foot, port_crews};
 
 use super::*;
+use crate::VehicleHudPlugin;
 
 fn scene(level: Level) -> SceneSwap {
     SceneSwap {
@@ -27,8 +33,12 @@ fn scene(level: Level) -> SceneSwap {
 }
 
 /// The line at the bike that stands beside the player, and whether the simulation lets the player
-/// get on it, when characters reach vehicles that are `reach` metres away.
-fn at_the_bike(reach: f32) -> Result<(Option<String>, bool), String> {
+/// get on it, when characters reach vehicles that are `reach` metres away. `sees` puts what the
+/// player sees apart from the bike into the game.
+fn at_the_bike(
+    reach: f32,
+    sees: impl FnOnce(&mut World),
+) -> Result<(Option<String>, bool), String> {
     let mut drive = Drive::bike()?;
     let book = drive.change_rules(|book| book.vehicles.seats.reach_m = reach)?;
     drive.step(Command::default(), None);
@@ -40,6 +50,7 @@ fn at_the_bike(reach: f32) -> Result<(Option<String>, bool), String> {
     world.insert_resource(ActiveRules(book));
     world.insert_resource(scene(drive.level().clone()));
     world.spawn(Screen);
+    sees(&mut world);
     let done = world.run_system_once(enter);
     done.map_err(|error| error.to_string())?;
     let mut lines = world.query_filtered::<&Text, With<EnterLine>>();
@@ -56,12 +67,111 @@ fn at_the_bike(reach: f32) -> Result<(Option<String>, bool), String> {
 
 /// The line is there when the character can get on the bike, and only then.
 fn seat_in_reach() -> Result<String, String> {
-    let (near, gets_on) = at_the_bike(3.0)?;
-    let (far, still_gets_on) = at_the_bike(0.5)?;
+    let (near, gets_on) = at_the_bike(3.0, |_| ())?;
+    let (far, still_gets_on) = at_the_bike(0.5, |_| ())?;
     check(
         near.is_some() && gets_on && far.is_none() && !still_gets_on,
         format!(
             "with a reach of 3 m the line is {near:?}. With a reach of 0.5 m it is {far:?}, and the simulation refuses the bike"
+        ),
+    )
+}
+
+/// Somebody whom the player could talk to is the target. Under the crosshair, the use key talks
+/// to them. KOTOR's controls select somebody far away without the player, so the line about the
+/// bike has to be there all the same.
+fn seat_beside_a_target() -> Result<String, String> {
+    let line = |caps: ModeCaps| {
+        let (line, _) = at_the_bike(3.0, |world| {
+            let mode = SimModeSpec {
+                mod_index: 0,
+                caps,
+                ground_nav: false,
+                switchable: false,
+            };
+            let modes = ActiveModeCapabilities::of(&[mode], &[], &CombatModeIds::default());
+            world.insert_resource(modes);
+            let mut targeted = Targeted::default();
+            targeted.object = Some(0);
+            targeted.choices = vec![Choice::Talk];
+            world.insert_resource(targeted);
+        })?;
+        Ok::<_, String>(line)
+    };
+    let (crosshair, kotor) = (line(ModeCaps::default())?, line(ModeCaps::KOTOR_CONTROLS)?);
+    check(
+        crosshair.is_none() && kotor.is_some(),
+        format!(
+            "with somebody under the crosshair the line is {crosshair:?}. With somebody selected by KOTOR's controls it is {kotor:?}"
+        ),
+    )
+}
+
+/// What the use key does with KOTOR's controls beside a bike, while the game itself selects
+/// somebody whom the player can talk to and who stands `ahead_m` metres in front of the player.
+/// `preset` is the option for the controls of this mode. The line about the bike, whether somebody
+/// is selected, and what the key asks for.
+fn use_beside_somebody(
+    ahead_m: f32,
+    preset: &str,
+) -> Result<(Option<String>, bool, Vec<Action>), String> {
+    let mut drive = on_foot::beside_a_talker([ahead_m, 0.0, 0.0])?;
+    drive.step(Command::default(), None);
+    let now = Arc::new(drive.snapshot()?);
+    let mode = SimModeSpec {
+        mod_index: 0,
+        caps: ModeCaps::KOTOR_CONTROLS,
+        ground_nav: false,
+        switchable: false,
+    };
+    let modes = ActiveModeCapabilities::of(&[mode], &[], &CombatModeIds::default());
+    let mut app = App::new();
+    kjk_game::target_view::add_target_alone(&mut app);
+    app.insert_resource(PresentedSnapshot(Presented::shared(now), Vec::new()))
+        .insert_resource(OwnSeat(Seat(0)))
+        .insert_resource(scene(drive.level().clone()))
+        .insert_resource(modes)
+        .init_resource::<VehicleUse>()
+        .init_resource::<Actions>()
+        .add_systems(Update, enter);
+    app.world_mut().spawn(Screen);
+    let options = &mut app.world_mut().resource_mut::<Ui>().vm.settings;
+    options.insert(CONTROLS_PRESET_KEY.into(), preset.into());
+    // The first frame finds the target, and the line of the next one follows it.
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let mut lines = world.query_filtered::<(&Text, &Visibility), With<EnterLine>>();
+    let line = (lines.iter(world))
+        .find(|(_, shown)| **shown != Visibility::Hidden)
+        .map(|(text, _)| text.0.clone());
+    let is_selected = world.resource::<Targeted>().object.is_some();
+    world.resource_mut::<Actions>().set_pressed(KeyAction::Use);
+    app.update();
+    let asked = std::mem::take(&mut app.world_mut().resource_mut::<Outgoing>().0);
+    Ok((line, is_selected, asked))
+}
+
+/// With KOTOR's controls the use key talks to somebody who stands beside the player, also when a
+/// bike is within reach. When they stand too far away for a talk, the key gets the player on the
+/// bike. It also does so with the Classic KOTOR controls preset, where the key E of the keyboard
+/// only steps from target to target.
+fn target_in_reach() -> Result<String, String> {
+    let near = use_beside_somebody(1.2, "modern")?;
+    let far = use_beside_somebody(6.0, "modern")?;
+    let steps = use_beside_somebody(1.2, "classic")?;
+    let talks = |asked: &[Action]| {
+        let verb = sim::action::Verb::Talk;
+        matches!(asked, [Action::Use { verb: own, .. }] if *own == verb)
+    };
+    let rides = |asked: &[Action]| matches!(asked, [Action::EnterSeat { seat: 0, .. }]);
+    check(
+        near.0.is_none()
+            && talks(&near.2)
+            && [&far, &steps].map(|(line, _, asked)| line.is_some() && rides(asked)) == [true; 2]
+            && [near.1, far.1, steps.1] == [true; 3],
+        format!(
+            "(the line about the bike, whether somebody is selected, what the key asks for) with somebody 1.2 m away: {near:?}, with somebody 6 m away: {far:?}, with somebody 1.2 m away and the Classic KOTOR controls preset: {steps:?}"
         ),
     )
 }
@@ -197,10 +307,173 @@ fn way_to_station() -> Result<String, String> {
     )
 }
 
+/// The keys that choose where a ship flies to are the comma and the full stop. The line shows their
+/// names, because the marks alone look like the punctuation of the line.
+fn journey_keys() -> Result<String, String> {
+    let mut world = World::new();
+    let names = world
+        .run_system_once(|prompts: Prompts| TRIP_KEYS.map(|key| key_name(&prompts, key, "?")))
+        .map_err(|error| error.to_string())?;
+    check(
+        names == ["Comma", "Period", "Tab"],
+        format!("the keys for a journey are {names:?}"),
+    )
+}
+
+/// The line about ports and escape pods is in the same column as the lines that begin with the
+/// speed, and it comes before them. However many lines there are, it is above them.
+fn over_the_speed() -> Result<String, String> {
+    let mut world = World::new();
+    let failed = |error: bevy::ecs::system::RunSystemError| error.to_string();
+    // The lines are drawn over the picture of this camera.
+    world.spawn(Camera3d::default());
+    world.run_system_once(screen).map_err(failed)?;
+    let speed = |mut line: Line<SpeedLine>| {
+        let lines = vec!["one line"; 9].join("\n");
+        line.say(SpeedLine, Spot::In(Slot::Speed), Some(lines));
+    };
+    let dock = |mut line: Line<DockLine>| {
+        line.say(DockLine, Spot::In(Slot::Dock), Some("a pod".into()));
+    };
+    world.run_system_once(speed).map_err(failed)?;
+    world.run_system_once(dock).map_err(failed)?;
+    let slot = |entity: Entity, world: &World| {
+        let place = world.get::<ChildOf>(entity)?.parent();
+        let column = world.get::<ChildOf>(place)?.parent();
+        let nth = (world.get::<Children>(column)?.iter()).position(|child| child == place)?;
+        let runs_down = world.get::<Node>(column)?.flex_direction == FlexDirection::Column;
+        Some((column, nth, runs_down))
+    };
+    let speed = world
+        .query_filtered::<Entity, With<SpeedLine>>()
+        .single(&world);
+    let dock = world
+        .query_filtered::<Entity, With<DockLine>>()
+        .single(&world);
+    let (speed, dock) = speed.ok().zip(dock.ok()).ok_or("a line is missing")?;
+    let places = slot(speed, &world).zip(slot(dock, &world));
+    let ((below, last, runs_down), (above, first, _)) = places.ok_or("a line has no column")?;
+    check(
+        below == above && first < last && runs_down,
+        format!(
+            "one column: {}, the line about the pod is number {first} and the speed number {last}",
+            below == above
+        ),
+    )
+}
+
+/// How far the camera turns in each frame of [`marks_in_the_picture`], in degrees.
+const TURN_DEG: f32 = 4.0;
+
+/// How often the camera of [`marks_in_the_picture`] has turned, and where it is.
+#[derive(Resource)]
+struct Turning {
+    frames: u16,
+    at: DVec3,
+    ahead: Vec3,
+}
+
+/// Turns the camera at the moment when the game does it.
+fn turn(
+    mut turning: ResMut<Turning>,
+    origin: Res<RenderOrigin>,
+    mut camera: Single<&mut Transform, SceneCamera>,
+) {
+    turning.frames += 1;
+    let way = Quat::from_rotation_y((TURN_DEG * f32::from(turning.frames)).to_radians());
+    let at = to_bevy_exact(turning.at, Some(&origin));
+    **camera = Transform::from_translation(at).looking_to(way * turning.ahead, Vec3::Y);
+}
+
+/// The crosshair of a pilot while the camera turns. In every frame it is where the guns point in
+/// the picture of that frame. The same is true in the frame in which the picture gets another
+/// origin.
+fn marks_in_the_picture() -> Result<String, String> {
+    let mut drive = Drive::flying()?;
+    let now = Arc::new(drive.snapshot()?);
+    let used = VehicleUse::of(&now, drive.catalog(), drive.player());
+    let seated = used.seated.ok_or("the player sits in no ship")?;
+    let ship = DrawnCraft::around(&drive.body()?);
+    let along = ship.rot * Vec3::X;
+    let target = ship.exact + (along * AIM_M).as_dvec3();
+
+    let size = UVec2::new(1280, 720);
+    let lens = PerspectiveProjection {
+        aspect_ratio: size.x as f32 / size.y as f32,
+        ..default()
+    };
+    let mut camera = Camera::default();
+    camera.computed.clip_from_view = lens.get_clip_from_view();
+    camera.computed.target_info = Some(RenderTargetInfo {
+        physical_size: size,
+        scale_factor: 1.0,
+    });
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin, VehicleHudPlugin))
+        .insert_resource(PresentedSnapshot(Presented::shared(now), Vec::new()))
+        .insert_resource(scene(drive.level().clone()))
+        .insert_resource(used)
+        .insert_resource(RenderOrigin::default())
+        .insert_resource(Turning {
+            frames: 0,
+            at: ship.exact - (along * 40.0).as_dvec3() + DVec3::Z * 10.0,
+            ahead: game_to_bevy() * along,
+        })
+        .insert_resource(DrawnCrafts([(seated.vehicle, ship)].into()))
+        .add_systems(
+            PostUpdate,
+            turn.in_set(PlayViewDrawn)
+                .before(TransformSystems::Propagate),
+        );
+    app.world_mut().spawn((Camera3d::default(), camera));
+    // The first frames make the screen and the marks.
+    app.update();
+    app.update();
+    let (mut worst, mut moved) = (0.0f32, 0.0f32);
+    let mut last: Option<Vec2> = None;
+    for frame in 0..5 {
+        if frame == 3 {
+            let mut origin = app.world_mut().resource_mut::<RenderOrigin>();
+            origin.rebase_by_mm([72_000, -72_000, 24_000]);
+        }
+        app.update();
+        let world = app.world_mut();
+        let origin = *world.resource::<RenderOrigin>();
+        let mut cameras = world.query_filtered::<(&GlobalTransform, &Camera), SceneCamera>();
+        let (place, camera) = cameras.single(world).map_err(|error| error.to_string())?;
+        let at = to_bevy_exact(target, Some(&origin));
+        let wanted = (camera.world_to_viewport(place, at)).map_err(|error| error.to_string())?;
+        let mut marks = world.query::<(&Mark, &Node, &Visibility)>();
+        let mark = (marks.iter(world)).find(|(mark, ..)| mark.0 == 0);
+        let (_, node, _) = mark
+            .filter(|(.., shown)| **shown != Visibility::Hidden)
+            .ok_or_else(|| format!("there is no crosshair in frame {frame}"))?;
+        let (Val::Percent(left), Val::Percent(top)) = (node.left, node.top) else {
+            return Err("the place of the crosshair is no share of the screen".into());
+        };
+        let drawn = Vec2::new(left, top) / 100.0 * size.as_vec2();
+        worst = worst.max(drawn.distance(wanted));
+        moved = moved.max(last.map_or(0.0, |last| last.distance(wanted)));
+        last = Some(wanted);
+    }
+    check(
+        worst < 0.5 && moved > 20.0,
+        format!(
+            "the aim moves by up to {moved:.0} pixels in a frame, and the crosshair is up to {worst:.2} pixels from it"
+        ),
+    )
+}
+
 /// The probe group `keys of vehicles nearby`.
 pub fn probes() -> Checks {
     vec![
+        ("the crosshair fits to its picture", marks_in_the_picture()),
         ("the key for a seat follows the rule", seat_in_reach()),
+        ("the key for a seat beside a target", seat_beside_a_target()),
+        (
+            "with KOTOR's controls the use key goes to a target within reach",
+            target_in_reach(),
+        ),
         ("the key for docking follows the rule", port_in_reach()),
         (
             "the way to a port is along the axes of the ship",
@@ -208,5 +481,7 @@ pub fn probes() -> Checks {
         ),
         ("a boarder gets back into the pod", pod_at_the_port()),
         ("the key for a pod at an area", pod_at_an_area()),
+        ("the names of the keys for a journey", journey_keys()),
+        ("the line over the speed", over_the_speed()),
     ]
 }

@@ -2,6 +2,8 @@
 
 use rhai::Dynamic;
 
+use crate::binary::Binary;
+
 /// Maximum total Rhai operations allowed across one cold-hook invocation,
 /// including nested `call_fn` invocations, enforced by our shared `on_progress`
 /// counter (never Rhai's built-in `max_operations`, which resets per nested call).
@@ -79,61 +81,105 @@ pub const FORBIDDEN_HOT_HOOKS: &[&str] = &[
     "kjk_on_mode_change",
 ];
 
+/// The most bytes that one return value has, and that all values have together which the top level
+/// of a script leaves for its functions. A source of [`MAX_SCRIPT_SOURCE_BYTES`] cannot write as
+/// much without a loop or a copy of another value.
+pub const MAX_DATA_BYTES: usize = 4 * 1024 * 1024;
+
+/// What each value counts toward [`MAX_DATA_BYTES`], besides its text and its `binary` bytes. It is
+/// the same number on every computer, so that a script loads on all of them or on none.
+const BYTES_OF_VALUE: usize = 16;
+
 /// Recursively checks that a Rhai `Dynamic` value satisfies string, array, map,
-/// and total node-count caps (protects against nested OOM structures).
+/// total node-count and total byte caps (protects against nested OOM structures).
 pub fn check_data_size(value: &Dynamic) -> Result<(), String> {
-    let mut nodes = 0usize;
-    check_data_size_inner(value, 0, &mut nodes)
+    DataSize::default().add(value)
 }
 
-fn check_data_size_inner(value: &Dynamic, depth: usize, nodes: &mut usize) -> Result<(), String> {
-    if depth > MAX_EXPR_DEPTH {
-        return Err(format!("script data nesting exceeds {MAX_EXPR_DEPTH}"));
-    }
-    *nodes += 1;
-    if *nodes > MAX_RECURSIVE_DATA_NODES {
-        return Err(format!(
-            "script data total nodes exceed {MAX_RECURSIVE_DATA_NODES}"
-        ));
-    }
-    if let Some(s) = value.read_lock::<rhai::ImmutableString>() {
-        if s.len() > MAX_STRING_SIZE {
-            return Err(format!(
-                "script string length {} exceeds {MAX_STRING_SIZE}",
-                s.len()
-            ));
-        }
-        return Ok(());
-    }
-    if let Some(arr) = value.read_lock::<rhai::Array>() {
-        if arr.len() > MAX_ARRAY_SIZE {
-            return Err(format!(
-                "script array length {} exceeds {MAX_ARRAY_SIZE}",
-                arr.len()
-            ));
-        }
-        for item in arr.iter() {
-            check_data_size_inner(item, depth + 1, nodes)?;
-        }
-        return Ok(());
-    }
-    if let Some(map) = value.read_lock::<rhai::Map>() {
-        if map.len() > MAX_MAP_SIZE {
-            return Err(format!(
-                "script map length {} exceeds {MAX_MAP_SIZE}",
-                map.len()
-            ));
-        }
-        for (k, v) in map.iter() {
-            if k.len() > MAX_STRING_SIZE {
-                return Err(format!(
-                    "script map key length {} exceeds {MAX_STRING_SIZE}",
-                    k.len()
-                ));
-            }
-            check_data_size_inner(v, depth + 1, nodes)?;
-        }
-        return Ok(());
+/// Checks each of `values` like [`check_data_size`], and the bytes of all of them together.
+pub fn check_data_of_top<'a>(values: impl Iterator<Item = &'a Dynamic>) -> Result<(), String> {
+    let mut size = DataSize::default();
+    for value in values {
+        size.nodes = 0;
+        size.add(value)?;
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct DataSize {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl DataSize {
+    fn add(&mut self, value: &Dynamic) -> Result<(), String> {
+        self.add_inner(value, 0)
+    }
+
+    fn add_bytes(&mut self, bytes: usize) -> Result<(), String> {
+        self.bytes += bytes;
+        if self.bytes > MAX_DATA_BYTES {
+            return Err(format!(
+                "the values of the script need more than {MAX_DATA_BYTES} bytes together"
+            ));
+        }
+        Ok(())
+    }
+
+    fn add_inner(&mut self, value: &Dynamic, depth: usize) -> Result<(), String> {
+        if depth > MAX_EXPR_DEPTH {
+            return Err(format!("script data nesting exceeds {MAX_EXPR_DEPTH}"));
+        }
+        self.nodes += 1;
+        if self.nodes > MAX_RECURSIVE_DATA_NODES {
+            return Err(format!(
+                "script data total nodes exceed {MAX_RECURSIVE_DATA_NODES}"
+            ));
+        }
+        self.add_bytes(BYTES_OF_VALUE)?;
+        if let Some(bytes) = value.read_lock::<Binary>() {
+            return self.add_bytes(bytes.as_slice().len());
+        }
+        if let Some(s) = value.read_lock::<rhai::ImmutableString>() {
+            if s.len() > MAX_STRING_SIZE {
+                return Err(format!(
+                    "script string length {} exceeds {MAX_STRING_SIZE}",
+                    s.len()
+                ));
+            }
+            return self.add_bytes(s.len());
+        }
+        if let Some(arr) = value.read_lock::<rhai::Array>() {
+            if arr.len() > MAX_ARRAY_SIZE {
+                return Err(format!(
+                    "script array length {} exceeds {MAX_ARRAY_SIZE}",
+                    arr.len()
+                ));
+            }
+            for item in arr.iter() {
+                self.add_inner(item, depth + 1)?;
+            }
+            return Ok(());
+        }
+        if let Some(map) = value.read_lock::<rhai::Map>() {
+            if map.len() > MAX_MAP_SIZE {
+                return Err(format!(
+                    "script map length {} exceeds {MAX_MAP_SIZE}",
+                    map.len()
+                ));
+            }
+            for (k, v) in map.iter() {
+                if k.len() > MAX_STRING_SIZE {
+                    return Err(format!(
+                        "script map key length {} exceeds {MAX_STRING_SIZE}",
+                        k.len()
+                    ));
+                }
+                self.add_bytes(k.len())?;
+                self.add_inner(v, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
 }

@@ -661,6 +661,70 @@ fn fill(save: &mut Save, ground: &Level) {
     );
 }
 
+/// A craft that names `who` in every place that can name an entity. Every
+/// component is written here, so that nobody forgets a new one.
+fn craft_naming(who: crate::SimId) -> CraftState {
+    use sim_world::craft;
+    let mut body = CraftBody::new(InternId::NONE, InternId::NONE, RigidState::default());
+    body.contact = Contact::TouchedDown(who);
+    CraftState {
+        body: Some(body),
+        seats: Some(Seats(vec![SeatState {
+            occupant: Some(who),
+            lock: Some(who),
+            prey: Some(who),
+            ..SeatState::default()
+        }])),
+        systems: Some(CraftSystems {
+            felled_by: Some(who),
+            ..CraftSystems::default()
+        }),
+        // It names nobody, and neither do the journey and the charts.
+        stats: None,
+        attached: Some(Attached {
+            parent: who,
+            slot: AttachSlot::Interior,
+            local: RigidState::default(),
+        }),
+        pilot: Some(CraftPilot {
+            wing: Some(craft::Wing {
+                leader: who,
+                slot: 1,
+                formation: InternId::NONE,
+            }),
+            order: craft::Order::Attack(who),
+            planned: Some(craft::Order::Attack(who)),
+            target: Some(who),
+            vel: [1.0, 2.0, 3.0],
+            ..CraftPilot::default()
+        }),
+        missile: Some(craft::CraftMissile {
+            shooter: who,
+            gun: 0,
+            gunner: Some(who),
+            target: Some(who),
+            part: None,
+            start_ms: 1,
+        }),
+        helm: Some(craft::Helm {
+            course: craft::Course::Keep {
+                to: who,
+                side: craft::HelmSide::Front,
+                far_m: 1_000,
+            },
+            speed: 1,
+            is_let_go: false,
+        }),
+        travel: None,
+        object: Some(craft::SpaceObject {
+            until_ms: 1,
+            near: Some(who),
+        }),
+        charts: None,
+        tow: Some(craft::Tow { craft: who }),
+    }
+}
+
 /// Puts a second player's character with the number `who` in `snapshot`, and
 /// names it in every place of the tail, the goods and the progress that can
 /// name an entity (`Snapshot::redacted`). `who` is above every number there.
@@ -847,23 +911,11 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
         occupant: Some(occupant),
         ..SeatState::default()
     };
-    let mut touching = CraftBody::new(InternId::NONE, InternId::NONE, RigidState::default());
-    touching.contact = Contact::TouchedDown(who);
-    let carried = CraftState {
-        body: Some(touching),
-        seats: Some(Seats(vec![seat(who)])),
-        attached: Some(Attached {
-            parent: who,
-            slot: AttachSlot::Interior,
-            local: RigidState::default(),
-        }),
-        ..CraftState::default()
-    };
     let carrier = CraftState {
         seats: Some(Seats(vec![seat(other)])),
         ..CraftState::default()
     };
-    snapshot.crafts = vec![(other, carried), (who, carrier)];
+    snapshot.crafts = vec![(other, craft_naming(who)), (who, carrier)];
     snapshot.shots = [(who, other), (other, who)]
         .map(|(shooter, gunner)| CraftShot {
             kind: InternId::NONE,
@@ -1244,7 +1296,7 @@ fn quotes() -> crate::script::quotes::Quotes {
 
 /// Everything that mods can add to a campaign.
 fn mods() -> crate::script::mods::ModCampaign {
-    use sim_core::campaign::{Good, Leg, Owner, PurseId, Trade, credits};
+    use sim_core::campaign::{Belonging, Good, Leg, Owner, PurseId, Trade, credits};
     let own = Owner::Holder(crate::SimId(1));
     let guild = Owner::Faction(sim_core::InternId::of("fixture-mod:guild"));
     let money = Leg {
@@ -1284,10 +1336,11 @@ fn mods() -> crate::script::mods::ModCampaign {
         skipped_ms: 3_600_000,
         players: [(0, crate::script::mods::Purse { own: 1, acts: 2 })].into(),
         own: crate::script::mods::Shares {
-            credits: true,
-            items: true,
-            experience: false,
+            credits: Belonging::Character,
+            items: Belonging::Character,
+            experience: Belonging::Group,
         },
+        apart: false,
         money: [
             (PurseId::credits_of(own), 60),
             (PurseId::credits_of(guild), 0),

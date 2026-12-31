@@ -254,9 +254,14 @@ impl Universe {
         over
     }
 
-    /// The cell of the craft in which the player `seat` waits to sit down.
+    /// The craft in which the player `seat` waits to sit down.
+    pub(crate) fn craft_of_wish(&self, seat: Seat) -> Option<SimId> {
+        Some(self.waits.sitting.get(&seat)?.craft)
+    }
+
+    /// The cell of that craft.
     pub(crate) fn cell_of_wish(&self, seat: Seat) -> Option<CellId> {
-        self.entity_cell(self.waits.sitting.get(&seat)?.craft)
+        self.entity_cell(self.craft_of_wish(seat)?)
     }
 
     /// The players whose ship is in `cell` while their clients do not have it, because it did

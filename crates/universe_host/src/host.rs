@@ -103,6 +103,12 @@ pub enum CellChange {
 
 /// The cells of a game: what they are, and when they run.
 pub trait Cells: Send {
+    /// The host starts with `universe`. A saved one can have cells that the game made while it
+    /// ran before.
+    fn begins(&mut self, universe: &Universe) {
+        let _ = universe;
+    }
+
     /// What the players are told of `cell`. There is no answer for a cell that
     /// the game does not know, or not yet. The host then asks again.
     fn about(&mut self, cell: CellId) -> Option<CellAbout>;
@@ -117,10 +123,13 @@ pub trait Cells: Send {
     ) -> Vec<CellChange>;
 
     /// Ships fly down to these areas. Each is a record of the kind `site` with the name of its
-    /// area. The game loads them when it can. A ship waits above an area until then. This is said before each
-    /// `choose` as long as such a ship is there.
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
+    /// area. The game loads them when it can. A ship waits above an area until then. This is said
+    /// before each `choose` as long as such a ship is there. The answer is the areas that the game
+    /// cannot load. The crews of the ships are told, and the universe asks for these areas no
+    /// more.
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
         let _ = sites;
+        Vec::new()
     }
 
     /// Players wait for these modules, which are no active cells. The game loads them. This is
@@ -231,7 +240,8 @@ pub enum HostEvent {
     /// The disk with the ships on their way does not work. The host tries again.
     NoStore { error: String },
     /// Every seat had a player or was kept for one. The seat of the player who has been away the
-    /// longest is open for the next new player now, who gets the character in it.
+    /// longest is open now. The next new player gets it with the character in it. A player who
+    /// arrives with a ship gets it without this character.
     SeatOpened { seat: Seat },
 }
 
@@ -345,10 +355,11 @@ impl UniverseHost {
         now: NetTime,
         server: &mut Server,
         mut universe: Universe,
-        cells: Box<dyn Cells>,
+        mut cells: Box<dyn Cells>,
         added: AddedInterest,
     ) -> UniverseHost {
         universe.set_portals_wait(true);
+        cells.begins(&universe);
         let ids = universe.active_cell_ids();
         let snapshots: BTreeMap<_, _> = (ids.iter())
             .filter_map(|id| Some((*id, universe.cell_mut(*id)?.shared_snapshot())))
@@ -895,18 +906,20 @@ impl UniverseHost {
         }
         self.note_leaving(server, view.leaving);
         self.note_break(now, server, view.paused_by);
+        let mut missing = BTreeSet::new();
         if !view.wanted_sites.is_empty() {
-            self.cells.sites_wanted(&view.wanted_sites);
+            missing.extend(self.cells.sites_wanted(&view.wanted_sites));
         }
         if !view.wanted_modules.is_empty() {
-            for module in self.cells.modules_wanted(&view.wanted_modules) {
-                (self.stepper).queue_refuse_named_module(module.clone());
-                let waited = (view.waiting.iter())
-                    .filter(|(name, _)| name.eq_ignore_ascii_case(&module))
-                    .flat_map(|(_, seats)| seats.iter().copied());
-                let seats = waited.collect();
-                self.events.push_back(HostEvent::NoModule { module, seats });
-            }
+            missing.extend(self.cells.modules_wanted(&view.wanted_modules));
+        }
+        for module in missing {
+            (self.stepper).queue_refuse_named_module(module.clone());
+            let waited = (view.waiting.iter())
+                .filter(|(name, _)| name.eq_ignore_ascii_case(&module))
+                .flat_map(|(_, seats)| seats.iter().copied());
+            let seats = waited.collect();
+            self.events.push_back(HostEvent::NoModule { module, seats });
         }
         self.change_cells(server, moment.tick);
         self.welcome(server, &view.without);
@@ -915,8 +928,10 @@ impl UniverseHost {
             let is_of_host = |seat: &Seat| has_host && *seat == Seat(0);
             let guests = view.seated.into_iter().filter(|seat| !is_of_host(seat));
             server.keep_for_good(guests.collect());
-            if !has_host && let Some(seat) = server.open_longest_kept(now) {
-                self.events.push_back(HostEvent::SeatOpened { seat });
+            if !has_host {
+                let opened = server.open_longest_kept(now, 1).into_iter();
+                self.events
+                    .extend(opened.map(|seat| HostEvent::SeatOpened { seat }));
             }
         }
         self.let_leave(now, &view.departing);

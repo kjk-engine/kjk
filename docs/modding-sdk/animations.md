@@ -43,10 +43,10 @@ head_g = [
 
 | Field | Meaning |
 |---|---|
-| `length_s` | How long the movement is, in seconds. The most is 600. |
+| `length_s` | How long the movement is, in seconds. The most is 600. An animation with keys needs this field. |
 | `loops` | With `true` the animation starts again at its end. With `false`, the default, the character stays in the last pose until the move ends or until they leave the seat. |
 | `fade_s` | How long the character needs to go from their pose into the animation, and out of it again. The default is 0.25 seconds. The most is 5 seconds. |
-| `bones` | The bones that move, by their names. Each has a list of 1 to 1,024 keys in the order of their times. An animation can move up to 128 bones. |
+| `bones` | The bones that move, by their names. Each has a list of 1 to 1,024 keys in the order of their times. Two keys of a bone cannot have the same time. An animation can move up to 128 bones. |
 
 All other bones keep the pose that the character has. A character with a salute like the one above
 keeps standing or walking with their legs.
@@ -57,10 +57,10 @@ where the last key puts it.
 
 | Field of a key | Meaning |
 |---|---|
-| `at_s` | The moment, in seconds from the start of the animation. |
-| `points` | The direction from the joint of this bone to the next joint. |
+| `at_s` | The moment, in seconds from the start of the animation. It is needed, and it cannot be later than `length_s`. |
+| `points` | The direction from the joint of this bone to the next joint. At least one of the three numbers is different from 0. |
 | `turn_deg` | How far the bone turns away from its rest pose, in degrees. |
-| `move_m` | How far the bone moves away from its rest pose, in metres. |
+| `move_m` | How far the bone moves away from its rest pose, in metres. Each number is from -10 to 10. |
 
 A key needs at least one of `points`, `turn_deg` and `move_m`. All keys of one bone use either
 `points` or `turn_deg`.
@@ -143,7 +143,8 @@ leave `length_s` out.
 ## Where a mod uses an animation
 
 The id of the record is the name of the animation, for example `my-mod:anim/salute`. An animation of
-another mod works too, and then the other mod belongs in `[dependencies]`.
+another mod works too, and then the list `mods` under `[requires]` in `mod.toml` needs the id of
+the other mod.
 
 - **A move of two characters.** A script names it in `actor_animation` or `target_animation` of
   `begin_paired_action`. A module names it in `animations` of `interact::begin`. When there is no

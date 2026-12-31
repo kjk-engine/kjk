@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use collision::BoxWorld;
 use sim::action::{Action, HostOrder};
+use sim::interest::{AddedInterest, Doors};
 use sim::probe::{Checks, check};
 use sim::{
     Command, FIRST_OWN_CELL, Seat, StepReason, THROUGH_SPACE, TickInput, Universe, UniverseHead,
@@ -16,6 +17,7 @@ use sim_core::{SimId, SnapshotHash};
 use sim_world::craft::{CraftBody, vehicle_buttons};
 
 use crate::docks::{ABOARD, STATION, frame_of, level_at, level_of};
+use crate::far_ships::{secrets, snapshots};
 use crate::guns::{WHOLE, put};
 use crate::{
     CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, holding, soles, turning,
@@ -593,6 +595,46 @@ fn takes_the_inside() -> Result<String, String> {
     )
 }
 
+/// A player is sent the cell of another ship before the two cells meet. With the switch for the
+/// sensors, the ship in it stays unknown until they have found it.
+fn keeps_secrets() -> Result<String, String> {
+    let mut pair = Pair::new(true)?;
+    let fast = [away(); 2];
+    pair.until(fast, |far| far > PARTS_M + 500.0)?;
+    pair.fly(fast, 12.0)?;
+    pair.fly([turning(Command::default(), [0.0, 1.0, 0.0]); 2], 4.0)?;
+    pair.fly([Command::default(); 2], 1.0)?;
+    pair.drive.universe.set_portals_wait(true);
+    pair.until(fast, |far| far < MEETS_M + 3_000.0)?;
+    pair.fly([Command::default(); 2], 1.1)?;
+    let far = pair.apart()?;
+    let ships = pair.ships;
+    let universe = &mut pair.drive.universe;
+    let now = snapshots(universe);
+    let mut seen = Vec::new();
+    for seat in [FIRST, SECOND] {
+        let other = ships[1 - usize::from(seat.0)];
+        let home = universe.entity_cell(other).ok_or("a ship is gone")?;
+        let of = Doors::of(universe).interest(seat, &now, &AddedInterest::default());
+        let is_sent = of.cells.iter().any(|has| has.cell == home);
+        let hides = [false, true].map(|by_sensors| {
+            let [hidden, _] = secrets(universe, &now, (seat, by_sensors));
+            hidden.contains(&other)
+        });
+        seen.push((is_sent, hides));
+    }
+    let sent: Vec<_> = seen.iter().filter(|(is_sent, _)| *is_sent).collect();
+    check(
+        pair.cells.last() == Some(&2)
+            && !sent.is_empty()
+            && sent.iter().all(|(_, hides)| *hides == [false, true]),
+        format!(
+            "the ships are {far:.0} m apart in {:?} cells. For each player, whether the cell of the other ship is sent, and whether the ship is hidden without the switch and with it: {seen:?}",
+            pair.cells.last()
+        ),
+    )
+}
+
 /// Nothing happens in a game whose host did not ask for it.
 fn stays_off() -> Result<String, String> {
     let mut pair = Pair::new(false)?;
@@ -614,5 +656,6 @@ pub fn probes() -> Checks {
         ("the origin follows the ships", moves_the_origin()),
         ("the inside of a ship goes along", takes_the_inside()),
         ("a game that did not ask for it", stays_off()),
+        ("an unknown ship in a cell that comes near", keeps_secrets()),
     ]
 }

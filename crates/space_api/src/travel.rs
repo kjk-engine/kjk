@@ -184,6 +184,8 @@ pub struct Arrival<'a> {
     pub at: InternId,
     /// How many ships are where it would come out.
     pub ships_there: usize,
+    /// With so many ships there it waits by the rules of the game (`space.travel.most_ships`).
+    pub most_ships: usize,
 }
 
 /// Decides how the ships of a galaxy travel.

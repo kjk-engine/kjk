@@ -1573,11 +1573,16 @@ crates/mod_abi/src/campaign.rs LEG_BYTES  # a number of the interface for WASM m
 crates/mod_abi/src/campaign.rs MOST_BYTES  # a limit of the interface for WASM modules, the most bytes of a name
 crates/mod_abi/src/campaign.rs MOST_CREATURES  # a limit of the interface for WASM modules, the most living creatures that mods made in one area, and so the most of one encounter
 crates/mod_abi/src/campaign.rs MOST_ENCOUNTER_RANGE_M  # a limit of the interface for WASM modules, the farthest that a creature of an encounter can appear from the character, in metres
+crates/mod_abi/src/campaign.rs MOST_ITEMS  # a limit of the interface for WASM modules, the most items of a campaign with which mods can still make new ones
 crates/mod_abi/src/campaign.rs MOST_LEGS  # a limit of the interface for WASM modules, the most parts of one trade
+crates/mod_abi/src/campaign.rs MOST_NEW_ITEMS  # a limit of the interface for WASM modules, the most items that one part of a trade can make when these items do not stack
 crates/mod_abi/src/campaign.rs MOST_PRICES  # a limit of the interface for WASM modules, the most prices of one call of `kjk_price_quote`
+crates/mod_abi/src/campaign.rs MOST_PURSES  # a limit of the interface for WASM modules, the most purses that a campaign has beside those of KOTOR
+crates/mod_abi/src/campaign.rs MOST_QUESTS  # a limit of the interface for WASM modules, the most quests of the journal with which mods can still begin another one
 crates/mod_abi/src/campaign.rs MOST_TABLES  # a limit of the interface for WASM modules, the most tables of one mod
 crates/mod_abi/src/campaign.rs MOST_TABLE_BYTES_OF_MOD  # a limit of the interface for WASM modules, the most bytes that the tables of one mod can have, by what it declares
 crates/mod_abi/src/campaign.rs MOST_TABLE_VALUE_BYTES  # a limit of the interface for WASM modules, the most bytes of one row's value
+crates/mod_abi/src/campaign.rs MOST_WAITING_TRADES  # a limit of the interface for WASM modules, the most trades of one mod that wait for an answer at the same time
 crates/mod_abi/src/campaign.rs PRICE_FUEL  # a limit of the interface for WASM modules, the fuel of one call of `kjk_price_quote`
 crates/mod_abi/src/campaign.rs ROW_HEAD  # a number of the interface for WASM modules, the bytes that `table_scan` writes for a row before its key: the lengths of the key and of the value
 crates/mod_abi/src/campaign.rs SYSTEM_DONE  # a number of the interface for WASM modules, what `kjk_system_tick` and `kjk_on_time_advance` give when the work is done
@@ -1677,6 +1682,7 @@ crates/mod_abi/src/space.rs RISES  # a number of the interface for WASM modules,
 crates/mod_abi/src/space.rs STOP  # a number of the interface for WASM modules, it stops charging, or it returns from a fast flight to its usual speed
 crates/mod_abi/src/faction.rs ALL  # the list of the kinds of agreements
 crates/mod_abi/src/faction.rs MOST_AGREEMENTS  # a limit on how many agreements of mods the save keeps
+crates/mod_abi/src/faction.rs MOST_ENTRIES  # a limit of the interface for WASM modules, the most entries of each list that a campaign keeps about factions
 crates/mod_abi/src/faction.rs MOST_FACTION_NAME_BYTES  # a limit on the texts of a faction that a mod makes
 crates/mod_abi/src/faction.rs MOST_MEMBERSHIPS  # a limit on how many factions of a character the save keeps
 crates/mod_abi/src/faction.rs MOST_NEW_FACTIONS  # a limit on how many factions of mods the save keeps
@@ -1719,6 +1725,7 @@ crates/mod_abi/src/screens.rs MOST_PAGE_ROWS  # a limit on the pages that a mod 
 crates/mod_abi/src/screens.rs MOST_SCREEN_NAME_BYTES  # a limit on the names of screens
 crates/mod_abi/src/screens.rs MOST_TABLE_ROWS  # a limit on the tables of a screen
 crates/mod_abi/src/screens.rs MOST_TABLE_WRITES  # a limit on the work of a drawing module in a frame
+crates/mod_abi/src/screens.rs MOST_VIEW_TABLE_ROWS  # a limit of the interface for WASM modules, the most rows of a table that a view module fills
 crates/mod_abi/src/screens.rs VIEW_INVALID  # an error code of the interface for drawing modules
 crates/sim/src/world/mod_screens.rs MOST_BYTES_OF_TICK  # a limit on what the host sends to one player in a tick
 crates/sim/src/world/mod_screens.rs MOST_USES_OF_TICK  # a limit on what the host takes from one player in a tick
@@ -1866,10 +1873,15 @@ crates/sim/src/fight_trial.rs TICK_MS  # the length of a tick, as in the game
 crates/sim/src/handoff.rs FORMAT  # the format version of a ship that goes to another server
 crates/sim/src/inventory.rs HAS_MORE  # the bit of the gold that says that purses and offers follow at the end
 crates/sim/src/script/engine.rs VEHICLES  # the number of the vehicle functions among the groups of script functions
+crates/sim/src/script/mods.rs GROUPS_APART  # bit flag in a save: every group of players has things of its own
+crates/sim/src/script/mods.rs GROUP_HOLDERS  # the number after which the holders of the things of groups begin
 crates/sim/src/script/mods.rs HELD  # the holder of the items that trades without an answer took
 crates/sim/src/script/mods.rs OWN_EXPERIENCE  # bit flag in a save: the players have experience of their own
 crates/sim/src/script/mods.rs OWN_ITEMS  # bit flag in a save: the players have items of their own
 crates/sim/src/script/mods.rs SHARED_CREDITS  # bit flag in a save: the players share their credits
+crates/sim/src/script/mods.rs WORLD_CREDITS  # bit flag in a save: the credits belong to everybody
+crates/sim/src/script/mods.rs WORLD_EXPERIENCE  # bit flag in a save: the experience belongs to everybody
+crates/sim/src/script/mods.rs WORLD_ITEMS  # bit flag in a save: the items belong to everybody
 crates/sim/src/script/state.rs ENTER_SEAT  # `ActionEnterSeat`'s and `ActionLeaveVehicle`'s codes in a save
 crates/sim/src/script/state.rs LEAVE_SEAT  # the code of `ActionLeaveVehicle` in a save
 crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when nobody is in the vehicle (`VEHICLE_FACTION_NONE`)
@@ -1893,8 +1905,8 @@ crates/sim/src/universe_traffic.rs PAST_M  # a ship that leaves aims at a point 
 crates/sim/src/universe_traffic.rs THERE_M  # a ship has come to the end of its way when it is this close to it, in metres
 crates/sim/src/universe_travel.rs BESIDE_MM  # ships that arrive at the same place come out this far beside each other, in millimetres
 crates/sim/src/universe_travel.rs CLEARS_MM  # how much farther away from everything that way is, in millimetres
+crates/sim/src/universe_travel.rs IN_A_ROW  # ships that arrive at the same place come out in rows of so many
 crates/sim/src/universe_travel.rs MM_PER_KM  # unit conversion, millimetres in a kilometre
-crates/sim/src/universe_travel.rs MOST_BESIDE  # so many places beside each other are looked at for a ship that arrives
 crates/sim/src/universe_travel.rs ROW  # so many zones are beside each other along X, and as many along Y
 crates/sim/src/universe_travel.rs SHARED_MM  # a ship far from every planet comes out in the zone of an earlier one when it is at most this far away from its middle, in millimetres
 crates/sim/src/universe_travel.rs ZONE_MM  # how wide a zone is, in millimetres
@@ -2024,7 +2036,6 @@ crates/space_builtin/src/frontier.rs YEAR_AT  # A planet at this distance from a
 crates/space_builtin/src/lib.rs FILES  # The record files of this crate, each with its name
 crates/space_core/src/hyperdrive.rs KEYS  # model key schema table for the built-in hyperdrive travel model
 crates/space_core/src/hyperdrive.rs LEAST_DRIVE  # keeps the range of a very good drive finite
-crates/space_core/src/hyperdrive.rs MOST_SHIPS  # So many ships are the most that one place in space can have at full detail
 crates/space_core/src/hyperdrive.rs MOST_STAGES  # The most parts that a jump can have
 crates/space_core/src/market.rs KEYS  # model key schema table for the built-in market price model
 crates/space_kotor/src/lib.rs HAWK_IN_TSL  # the rooms of the Ebon Hawk that have another name in KOTOR 2
@@ -2120,10 +2131,13 @@ crates/vehicle_api/src/catalog.rs LEAST_SCALE  # How small the model of a part c
 crates/vehicle_api/src/catalog.rs MEDIA  # The number of media, and thus of tunings that a vehicle can have
 crates/vehicle_api/src/catalog.rs MOST_BUMPERS  # How many spheres stand in for one box of a hull along one side at most
 crates/vehicle_api/src/catalog.rs MOST_DAMAGE_TYPES  # The most damage types that the records of a game can have
+crates/vehicle_api/src/catalog.rs MOST_EXITS  # record validation bounds: the most places where a character can stand after leaving a seat
 crates/vehicle_api/src/catalog.rs MOST_HEAT_PER_S  # The most heat that one part can make in a second, in percent of what it can take
+crates/vehicle_api/src/catalog.rs MOST_HULL_BOXES  # record validation bounds: the most boxes that a hull can have, because each shot is tested against all of them
 crates/vehicle_api/src/catalog.rs MOST_JUMP  # record validation upper bound: maximum jump-drive speed factor
 crates/vehicle_api/src/catalog.rs MOST_POWER  # The most power that one part can make or use
 crates/vehicle_api/src/catalog.rs MOST_ROLLS  # how many modifiers of one part are rolled at most. A part keeps only its own number, and its modifiers are worked out from that number, so another limit would change the parts that players already have
+crates/vehicle_api/src/catalog.rs MOST_SHAPE_FILES  # record validation bounds: the most files with baked shapes that a vehicle can have
 crates/vehicle_api/src/catalog.rs MOST_SIZE  # The largest size of a part and of a hardpoint
 crates/vehicle_api/src/catalog.rs MOST_SPREAD  # record validation upper bound: how far a shot can stray
 crates/vehicle_api/src/catalog.rs SOUNDS  # The moments at which a part can make a sound
@@ -2132,6 +2146,7 @@ crates/vehicle_api/src/damage.rs MOST_SIDES  # The number of shields that a craf
 crates/vehicle_api/src/docking.rs DOORWAY_M  # Half the depth, the width and the height of the doorway in a port or a ramp whose record has no `half`, in metres
 crates/vehicle_api/src/docking.rs MOST_RAMPS  # How many ramps a vehicle can have
 crates/vehicle_api/src/encounter.rs LATEST_S  # How long after the beginning of a fight its last group can come, in seconds
+crates/vehicle_api/src/encounter.rs MOST_IN_FIGHT  # record validation bounds: the most ships that all groups of a fight can have together
 crates/vehicle_api/src/encounter.rs MOST_SHIPS  # The most ships that one group can have
 crates/vehicle_api/src/hull.rs LINES  # How many lines along each side of a hull say how large it is
 crates/vehicle_api/src/inside.rs CABIN_LAMP  # the look of the lamp in the cabin of a pod, which is only drawn
@@ -2142,8 +2157,11 @@ crates/vehicle_api/src/inside.rs FRAME_M  # the look of the frame around a doorw
 crates/vehicle_api/src/inside.rs FRAME_OUT_M  # the look of the frame around a doorway, which stops nobody
 crates/vehicle_api/src/inside.rs GREY  # the colour of stairs and frames that have none in the record
 crates/vehicle_api/src/inside.rs HEAD_M  # a check of a record for a warning: how high the head of somebody who stands in a room is
+crates/vehicle_api/src/inside.rs MOST_AREAS  # record validation bounds: the most areas of the game that one ship can have
 crates/vehicle_api/src/inside.rs MOST_BOXES  # record validation upper bound: how many boxes the rooms of a ship can have
 crates/vehicle_api/src/inside.rs MOST_HOLES  # record validation upper bound: how many doorways and windows a ship can have
+crates/vehicle_api/src/inside.rs MOST_IN_ALL  # record validation bounds: the most boxes and shapes of the insides of all ships together
+crates/vehicle_api/src/inside.rs MOST_IN_PIECE  # record validation bounds: the most shapes of one piece of furniture, and the most boxes that nobody gets through
 crates/vehicle_api/src/inside.rs MOST_ROOMS  # record validation upper bound: how many rooms a ship can have
 crates/vehicle_api/src/inside.rs MOST_SHAPES  # record validation upper bound: how many shapes the furniture of a ship can have
 crates/vehicle_api/src/inside.rs NEAR_FLOOR_M  # a check of a record for a warning: how close to the floor a place has to be
@@ -2165,12 +2183,15 @@ crates/vehicle_api/src/object.rs BREAKS_UP_MS  # How long an object is still the
 crates/vehicle_api/src/object.rs MOST_STAYS_S  # The longest time that an object can stay which does not stay for good. It is a month
 crates/vehicle_api/src/object.rs MOST_USE_M  # The farthest that a ship can be from an object that it uses, in metres
 crates/vehicle_api/src/on_parts.rs MOST_BOXES  # how many numbers one byte has
+crates/vehicle_api/src/on_parts.rs MOST_ON_PARTS  # record validation bounds: the most places on parts that one vehicle can have
+crates/vehicle_api/src/on_parts.rs MOST_ON_PARTS_IN_ALL  # record validation bounds: the most places on parts that all vehicles and creatures can have together
 crates/vehicle_api/src/on_parts.rs MOST_PLACES  # limit for a record, which keeps the list of a vehicle short
 crates/vehicle_api/src/on_parts.rs WAYS  # names of kinds
 crates/vehicle_api/src/outside.rs FAR_M  # record validation upper bound: how far from the middle of its vehicle a shape of the outside can be
 crates/vehicle_api/src/outside.rs MOST_SHAPES  # record validation upper bound: how many shapes the outside of a vehicle can have
 crates/vehicle_api/src/outside.rs WIDEST  # record validation upper bound: how many times wider or higher than its rear the front of a shape can be
 crates/vehicle_api/src/path.rs MOST_PLACES  # How many places the curve of a path has at most
+crates/vehicle_api/src/path.rs MOST_PLACES_IN_ALL  # record validation bounds: the most places that the curves of all paths have together
 crates/vehicle_api/src/path.rs MOST_STEPS  # Into how many steps the curve between two places of the record is cut at most
 crates/vehicle_api/src/path.rs STEP_M  # How far apart two places of the finished curve are at most, in metres
 crates/vehicle_api/src/power.rs ALL  # enum table: all four power Channel variants

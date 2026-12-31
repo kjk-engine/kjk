@@ -11,11 +11,18 @@
 //! made before them) and goes with the occupant, so a seat has a command
 //! every tick from its first until its connection ends: in the world, a
 //! seat with none has left (`sim::drivers`), not merely gone quiet, been
-//! held or still be loading. A command that comes after its
-//! tick was stepped without it is late: dropped and counted, its presses
-//! carried into the seat's next command. What `commands_for` returns is
-//! what the authority applied, substitutes and carried presses included:
-//! the recorder records exactly it.
+//! held or still be loading. A command that comes after the step of its
+//! tick began is late. It is counted, and the seat's next commands make up
+//! for it (`SeatState::take_late`): a button that was pressed in it is
+//! pressed in the next one, and it is the one that is repeated. So a press
+//! counts once, also when the button stays down over several late commands.
+//! Packets can change their order, so each late command is compared with the
+//! commands before and after it. What comes more than `PRESS_US` late is
+//! dropped, but only when it was on its way for so long too (`Link::age_us`).
+//! The clock of a slow PC can be seconds behind the host, and then every
+//! command is that late although the player made it just now. What
+//! `commands_for` returns is what the authority applied,
+//! substitutes and these presses included: the recorder records exactly it.
 //!
 //! **Slack and the clock (D9).** Each command's slack is how long before
 //! its tick was stepped it came, measured at the step (`stepped`); a late
@@ -85,8 +92,10 @@ use self::cells::{HostCells, SeatCells};
 use self::jobs::{Finished, Work};
 use self::throttle::Throttle;
 use self::view::SeatView;
+use super::PRESS_US;
 use super::cells_msg::CellCommands;
 use super::cells_rows::TooLarge;
+use super::clock::time_us;
 use super::contacts::SeatContacts;
 use super::msg::{
     ClockReport, CommandRun, Commands, FRAGMENT, Fragment, InstallRequest, LevelRequest,
@@ -105,6 +114,10 @@ use crate::{NetTime, Peer};
 
 /// Ticks a missing command is replaced by the seat's last one (128 ms).
 pub const SUBSTITUTE_TICKS: u32 = 16;
+/// The same for a seat whose commands come late (256 ms). The commands of one
+/// long frame come together, and the next ones only after the next frame. A
+/// button that stays down is down until then.
+const LATE_SUBSTITUTE_TICKS: u32 = 32;
 /// How long the seat of a player who timed out waits for its token.
 pub const RECONNECT_US: u64 = 60_000_000;
 /// How long a connection must have been quiet (nothing taken from it)
@@ -403,9 +416,10 @@ struct SeatState {
     occupant: Option<Peer>,
     /// Commands waiting, by tick modulo `SEAT_BUFFER`.
     waiting: Vec<Option<Waiting>>,
-    /// What was applied, by tick modulo `SEAT_BUFFER`: the command, and
-    /// whether the seat's own command was missing (a late one then counts).
+    /// The ticks that began, by tick modulo `SEAT_BUFFER`, and whether the
+    /// seat's own command was missing in them (a late one then counts).
     applied: Vec<Option<Applied>>,
+    /// The newest command of the seat's own, with its view lag.
     last: Option<(Command, u16)>,
     /// What the seat applies with no command of its own nor one to repeat
     /// (`Command::idle` of its last own one); kept across `clear`, gone
@@ -413,11 +427,55 @@ struct SeatState {
     idle: Option<Command>,
     /// Ticks in a row without the seat's own command.
     missing: u32,
+    /// The newest command of the seat came late.
+    is_late: bool,
     /// Presses of late commands, for the next command applied.
-    carry: u16,
-    /// Extra input presses (`Command::extra`) of late commands, for the next
-    /// command applied (Phase 2B.2).
-    carry_extra: u64,
+    pressed: Buttons,
+    /// What was down in each command that came, with its tick, by tick modulo
+    /// `SEAT_BUFFER`.
+    heard: Vec<Option<(u64, Buttons)>>,
+}
+
+/// What a late command changes (`SeatState::hear`).
+#[derive(Debug, Clone, Copy)]
+struct Late {
+    pressed: Buttons,
+    /// No command for a later tick came before it.
+    is_newest: bool,
+}
+
+/// The buttons that are down in a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Buttons {
+    buttons: u16,
+    holds: u16,
+    extra: u64,
+}
+
+impl Buttons {
+    /// How the player holds the weapon (`Command::idle`) is no button.
+    fn of(command: &Command) -> Buttons {
+        Buttons {
+            buttons: command.buttons,
+            holds: command.holds & !command.idle().holds,
+            extra: command.extra,
+        }
+    }
+
+    /// Those that are not down in `before`.
+    fn since(self, before: Buttons) -> Buttons {
+        Buttons {
+            buttons: self.buttons & !before.buttons,
+            holds: self.holds & !before.holds,
+            extra: self.extra & !before.extra,
+        }
+    }
+
+    fn press(&mut self, more: Buttons) {
+        self.buttons |= more.buttons;
+        self.holds |= more.holds;
+        self.extra |= more.extra;
+    }
 }
 
 /// A command waiting for its tick, with its view lag and when it came.
@@ -432,7 +490,6 @@ struct Waiting {
 #[derive(Debug, Clone, Copy)]
 struct Applied {
     tick: u64,
-    command: Option<Command>,
     missed: bool,
     /// When the seat's own command came, and when its tick was stepped.
     arrived: Option<NetTime>,
@@ -448,8 +505,9 @@ impl SeatState {
             last: None,
             idle: None,
             missing: 0,
-            carry: 0,
-            carry_extra: 0,
+            is_late: false,
+            pressed: Buttons::default(),
+            heard: vec![None; SEAT_BUFFER],
         }
     }
 
@@ -459,8 +517,62 @@ impl SeatState {
         self.applied.fill(None);
         self.last = None;
         self.missing = 0;
-        self.carry = 0;
-        self.carry_extra = 0;
+        self.is_late = false;
+        self.pressed = Buttons::default();
+        self.heard.fill(None);
+    }
+
+    /// Notes that the seat's command for `tick` came. No when it came before.
+    fn note(&mut self, tick: u64, command: &Command) -> bool {
+        let heard = &mut self.heard[(tick % SEAT_BUFFER as u64) as usize];
+        if heard.is_some_and(|(heard, _)| tick <= heard) {
+            return false;
+        }
+        *heard = Some((tick, Buttons::of(command)));
+        true
+    }
+
+    /// Notes a command that came after the step of its tick began. `None` when
+    /// it came before.
+    ///
+    /// What was pressed in it is down in it and not in the command before it.
+    /// Packets can change their order, so the command after it can be here
+    /// already. What is down there too was pressed when that one came.
+    fn hear(&mut self, tick: u64, command: &Command) -> Option<Late> {
+        if !self.note(tick, command) {
+            return None;
+        }
+        let down_in = |tick: u64| {
+            let heard = self.heard[(tick % SEAT_BUFFER as u64) as usize];
+            heard
+                .filter(|(heard, _)| *heard == tick)
+                .map(|(_, down)| down)
+        };
+        let span = SEAT_BUFFER as u64;
+        let before = (tick.saturating_sub(span - 1)..tick)
+            .rev()
+            .find_map(down_in);
+        let after = (tick + 1..tick + span).find_map(down_in);
+        let known = [before, after].map(|down| down.unwrap_or_else(Buttons::default));
+        Some(Late {
+            pressed: Buttons::of(command).since(known[0]).since(known[1]),
+            is_newest: after.is_none(),
+        })
+    }
+
+    /// Takes a command that came after the step of its tick began. The next
+    /// command applied has its presses too, also when a later one in the same
+    /// packet let the button go. Until a command comes in time, the newest late
+    /// one is repeated. So a button that stays down is down without a gap and is
+    /// not pressed a second time.
+    fn take_late(&mut self, command: &Command, lag: u16, late: Late) {
+        self.pressed.press(late.pressed);
+        if late.is_newest {
+            self.last = Some((*command, lag));
+            self.idle = Some(command.idle());
+            self.missing = 0;
+            self.is_late = true;
+        }
     }
 
     /// Forgets every command, the idle one too, for `occupant` (a new one,
@@ -1080,9 +1192,10 @@ impl Server {
         self.no_waits = true;
     }
 
-    /// From now on no player can do what only the host can: cheat, say who can cheat, and turn
-    /// mods on or off while the game runs. The simulation takes the player in the first seat for
-    /// the host. On a server without a host that is only the player who joined first.
+    /// From now on no player can do what only the host can: cheat, say who can cheat, turn
+    /// mods on or off while the game runs, and make others leave an area who are not ready. The
+    /// simulation takes the player in the first seat for the host. On a server without a host that
+    /// is only the player who joined first.
     pub fn without_host(&mut self) {
         self.no_host = true;
     }
@@ -1094,7 +1207,11 @@ impl Server {
         if self.no_waits && matches!(action, Action::SkipTime { .. }) {
             return Some(NO_WAITS);
         }
-        if self.no_host && matches!(action, Action::Cheat(_) | Action::SetModMode { .. }) {
+        let needs_host = matches!(
+            action,
+            Action::Cheat(_) | Action::SetModMode { .. } | Action::Force
+        );
+        if self.no_host && needs_host {
             return Some(NO_HOST);
         }
         let begins = *action == Action::Break;
@@ -1830,21 +1947,24 @@ impl Server {
         self.kept_for_good = seats;
     }
 
-    /// Makes room for a new player on a server whose seats all have a player or are kept for good.
-    /// The seat of the player who has been away the longest is open from now on. A player who left
-    /// less than `RECONNECT_US` ago keeps the seat. The answer is the seat.
-    pub fn open_longest_kept(&mut self, now: NetTime) -> Option<Seat> {
-        if !self.open_seats().is_empty() {
-            return None;
+    /// Makes room for `wanted` players on a server whose seats all have a player or are kept for
+    /// good. The seats of the players who have been away the longest are open from now on. A player
+    /// who left less than `RECONNECT_US` ago keeps the seat. The answer is these seats. There are
+    /// none when `wanted` seats are open already, and also when too few can be opened.
+    pub fn open_longest_kept(&mut self, now: NetTime, wanted: usize) -> Vec<Seat> {
+        let missing = wanted.saturating_sub(self.open_seats().len());
+        let away = self
+            .reserved
+            .iter()
+            .filter(|kept| kept.until == FOR_GOOD && now.since(kept.since) > RECONNECT_US);
+        let mut away: Vec<_> = away.map(|kept| (kept.since, kept.seat)).collect();
+        if away.len() < missing {
+            return Vec::new();
         }
-        let kept = self.reserved.iter().enumerate();
-        let kept = kept.filter(|(_, kept)| kept.until == FOR_GOOD);
-        let (nth, longest) = kept.min_by_key(|(_, kept)| kept.since)?;
-        let seat = longest.seat;
-        (now.since(longest.since) > RECONNECT_US).then(|| {
-            self.reserved.remove(nth);
-            seat
-        })
+        away.sort();
+        let seats: Vec<Seat> = away[..missing].iter().map(|(_, seat)| *seat).collect();
+        self.reserved.retain(|kept| !seats.contains(&kept.seat));
+        seats
     }
 
     /// Whether no player is the host ([`Self::without_host`]).
@@ -2362,24 +2482,41 @@ impl Server {
             return;
         }
         let stepped = last.map_or(0, |(tick, _)| tick);
+        let (rate, age_us) = (self.config.rate, connection.link.age_us());
+        // The player made the command for this tick at most `PRESS_US` ago,
+        // however late it is for the clock of the host.
+        let is_new = |tick: u64| {
+            let before = time_us(rate, commands.newest.saturating_sub(tick));
+            age_us.is_some_and(|age| age.saturating_add_signed(before) <= PRESS_US)
+        };
         for (tick, command, lag) in commands.iter() {
             let slot = (tick % SEAT_BUFFER as u64) as usize;
-            if tick <= stepped {
-                let Some(applied) = seat.applied[slot].as_mut().filter(|a| a.tick == tick) else {
-                    continue;
-                };
-                if applied.missed {
+            // The step of its tick is so long ago that the note of it is gone.
+            let is_long_ago = seat.applied[slot].is_some_and(|applied| applied.tick > tick);
+            // The host can still be stepping the tick beside the network.
+            let applied = seat.applied[slot].as_mut().filter(|a| a.tick == tick);
+            if tick <= stepped || applied.is_some() {
+                let missed = applied.filter(|applied| applied.missed).map(|applied| {
                     applied.missed = false;
-                    let had = applied.command.map_or(0, |command| command.buttons);
-                    seat.carry |= command.buttons & !had;
-                    let had_extra = applied.command.map_or(0, |command| command.extra);
-                    seat.carry_extra |= command.extra & !had_extra;
+                    applied.stepped_at
+                });
+                let late = seat.hear(tick, command);
+                if is_long_ago && let Some(late) = late.filter(|_| is_new(tick)) {
+                    seat.take_late(command, lag, late);
+                    connection.stats.late += 1;
+                    connection.report.late += 1;
+                }
+                if let Some(stepped_at) = missed {
+                    let late_us = stepped_at.map_or(0, |at| now.since(at));
+                    if let Some(late) = late.filter(|_| late_us <= PRESS_US || is_new(tick)) {
+                        seat.take_late(command, lag, late);
+                    }
                     connection.stats.late += 1;
                     connection.report.late += 1;
                     connection.report.miss = connection.report.miss.max(Some(tick));
                     connection.report_due = true;
                     // How late, by the step it missed.
-                    if let Some(at) = applied.stepped_at {
+                    if let Some(at) = stepped_at {
                         connection.report.take(tick, -(now.since(at) as i64));
                     }
                 }
@@ -2389,6 +2526,7 @@ impl Server {
                 connection.stats.dropped += 1;
                 continue;
             }
+            seat.note(tick, command);
             if seat.waiting[slot].is_some_and(|waiting| waiting.tick == tick) {
                 continue;
             }
@@ -2435,13 +2573,18 @@ impl Server {
                 Some(waiting) => {
                     let command = (waiting.command, waiting.lag);
                     seat.missing = 0;
+                    seat.is_late = false;
                     seat.last = Some(command);
                     seat.idle = Some(waiting.command.idle());
                     (Some(command), false)
                 }
                 None => {
                     seat.missing += 1;
-                    let repeat = seat.last.filter(|_| seat.missing <= SUBSTITUTE_TICKS);
+                    let most = match seat.is_late {
+                        true => LATE_SUBSTITUTE_TICKS,
+                        false => SUBSTITUTE_TICKS,
+                    };
+                    let repeat = seat.last.filter(|_| seat.missing <= most);
                     if repeat.is_some() {
                         connection.stats.substituted += 1;
                         connection.report.substituted += 1;
@@ -2453,19 +2596,17 @@ impl Server {
                     (repeat.or(seat.idle.map(|idle| (idle, 0))), true)
                 }
             };
-            let command = command.map(|(mut command, lag)| {
-                command.buttons |= std::mem::take(&mut seat.carry);
-                command.extra |= std::mem::take(&mut seat.carry_extra);
-                (command, lag)
-            });
             seat.applied[slot] = Some(Applied {
                 tick,
-                command: command.map(|(command, _)| command),
                 missed,
                 arrived,
                 stepped_at: None,
             });
-            if let Some((command, lag)) = command {
+            if let Some((mut command, lag)) = command {
+                let pressed = std::mem::take(&mut seat.pressed);
+                command.buttons |= pressed.buttons;
+                command.holds |= pressed.holds;
+                command.extra |= pressed.extra;
                 input.insert(Seat(index as u8), command);
                 // As the client saw it: 0 from a client in lockstep.
                 input.set_view_lag(Seat(index as u8), lag);

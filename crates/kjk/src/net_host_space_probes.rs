@@ -1,7 +1,7 @@
 //! Checks of the universe that `kjk net host-space` hosts. The level is the stage's own one
 //! without the parts that come from a game.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use sim::{
     CellId, CellKind, Command, InternId, Level, Origin, RuleBook, Seat, SimId, Snapshot,
     StepReason, TickInput, TravelStep, Universe, WorldConfig, buttons,
 };
+use universe_host::host::{CellChange, Cells};
 
 const PILOT: Seat = Seat(0);
 const COURIER: &str = "kjk.vehicles:vehicle/courier";
@@ -72,7 +73,11 @@ struct Stage {
 
 impl Stage {
     fn new() -> Result<Self, String> {
-        let level = level(&ports()?);
+        Self::among(&ports()?)
+    }
+
+    fn among(ports: &server_port::Ports) -> Result<Self, String> {
+        let level = level(ports);
         let sheet = Sheet::dev_jedi();
         let rules = Arc::new(RuleBook::defaults());
         let mut universe = begin((level, sheet), rules, 2, false)?;
@@ -203,6 +208,93 @@ fn there_and_back() -> Result<String, String> {
             "the courier stood at {parked:.2?}, came out in {home:?} at {space:?}, and stands at {at:.2?} in {back:?}, {off_m:.2} m beside its place. The pilot is back {came}, and the other player stayed {stayed}"
         ),
     )
+}
+
+/// The records of the sample project in the folder `$folder`.
+macro_rules! project {
+    ($folder:literal, $($file:literal),+) => {
+        [$(include_str!(concat!(
+            "../../../samples/projects/", $folder, "/records/", $file, ".rec.toml"
+        ))),+]
+    };
+}
+
+/// The star systems and ports of KOTOR 2 with the records `texts` of the project `project`.
+fn ports_of(project: &str, texts: &[&str]) -> Result<server_port::Ports, String> {
+    let engine = crate::engine();
+    let mut changes = Vec::new();
+    for text in texts {
+        changes.push((
+            project.to_string(),
+            record::parse_record_toml(text, project)?,
+        ));
+    }
+    let game = vfs::Game::Kotor2;
+    let records = content_catalog::records_of(engine, game)?;
+    installs::stage_ports_with(engine, game, records.with(&changes)?)
+}
+
+/// A ship takes off from the space stage with the star systems of KOTOR, and with those of
+/// KOTOR 2.
+fn leaves_in_both_games() -> Result<String, String> {
+    let engine = crate::engine();
+    let mut said = Vec::new();
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let records = content_catalog::records_of(engine, game)?;
+        let ports = installs::stage_ports_with(engine, game, records)
+            .map_err(|why| format!("{game:?}: {why}"))?;
+        let mut stage = Stage::among(&ports)?;
+        for _ in 0..125 {
+            stage.step(None);
+        }
+        let vehicle = stage.ship;
+        stage.step(Some(Action::EnterSeat { vehicle, seat: 0 }));
+        stage.goes(Goal::Launch)?;
+        let beside = space_arena::beside_in(ports.stars());
+        (stage.until(TravelStep::Risen(beside), 40)).map_err(|why| format!("{game:?}: {why}"))?;
+        said.push(format!("{game:?} with {} ports", ports.planets().len()));
+    }
+    Ok(format!("a ship took off in {}", said.join(" and in ")))
+}
+
+/// The galaxies of two sample projects replace the one of kjk. The stage is then beside the
+/// station where the players of the project begin. A ship takes off from it in Frontier, and it
+/// may jump to another star system of the project.
+fn in_a_project() -> Result<String, String> {
+    let frontier = project!("frontier", "stars", "ship", "trade");
+    let gate_lanes = project!("gatelanes", "sectors", "ships", "goods");
+    let gates = ports_of("gatelanes", &gate_lanes)?;
+    let stars = ports_of("frontier", &frontier)?;
+    let mut says = Vec::new();
+    for (ports, wanted) in [
+        (&gates, "gatelanes:station/ore_belt_factory"),
+        (&stars, "frontier:station/haven_dock"),
+    ] {
+        let beside = space_arena::station_in(ports.stars());
+        let of = space_arena::beside_in(ports.stars());
+        let has_sky = space_arena::in_the_sky(ports.stars()).is_some();
+        if beside != Some(wanted) || of != InternId::of(wanted) || !has_sky {
+            return Err(format!(
+                "the stage is beside {beside:?} and not beside {wanted}, sky {has_sky}"
+            ));
+        }
+        says.push(wanted);
+    }
+    let mut stage = Stage::among(&stars)?;
+    for _ in 0..125 {
+        stage.step(None);
+    }
+    let vehicle = stage.ship;
+    stage.step(Some(Action::EnterSeat { vehicle, seat: 0 }));
+    stage.goes(Goal::Launch)?;
+    let haven = InternId::of("frontier:station/haven_dock");
+    stage.until(TravelStep::Risen(haven), 40)?;
+    let forge = InternId::of("frontier:system/forge");
+    stage.goes(Goal::Jump(forge))?;
+    Ok(format!(
+        "the stage is beside {}. A ship takes off from it in Frontier and prepares for a jump to Forge",
+        says.join(" and ")
+    ))
 }
 
 /// A player gets into the courier beside the pad and leaves the seat again. The courier floats, and
@@ -505,6 +597,37 @@ fn alone(courtyard: bool) -> Result<String, String> {
     Err("no turn is left".to_string())
 }
 
+/// Somebody stands in the room of a ship at a port of a station. The stage, the space around the
+/// ship and the room run already, and the area behind the port gets a place too.
+fn area_for_who_stands() -> Result<String, String> {
+    let ports = ports()?;
+    let areas = stage_cells::areas(ports.stars(), space_arena::NAME);
+    let site = InternId::of(COURTYARD);
+    let area = areas.iter().find(|area| area.site == Some(site));
+    let area = area.ok_or("no area for the port")?.clone();
+    let loader = Fields {
+        level: level(&ports),
+        asked: Vec::new(),
+    };
+    let key = Box::new(|module: &str| CellKey::module(vfs::Game::Kotor1, module));
+    let own = own_host::cells(Sheet::dev_jedi(), &Vec::new());
+    let mut cells = StageCells::with_loader(own, &areas, ("k1", key), Box::new(loader));
+    let (used, active) = (BTreeMap::new(), BTreeSet::from([PAD]));
+    // The universe itself runs the space and the room.
+    let living = 2;
+    let begins = (1..=10).find(|tick| {
+        cells.active_budget(living, usize::from(sim::MAX_ACTIVE_CELLS));
+        cells.sites_wanted(&[(site, area.module.clone())]);
+        let changes = cells.choose(*tick, &used, &active);
+        let mut changes = changes.iter();
+        changes.any(|change| matches!(change, CellChange::Activate(new) if new.cell == area.cell))
+    });
+    check(
+        begins.is_some(),
+        format!("the area behind the port begins after this many ticks: {begins:?}"),
+    )
+}
+
 const MEDPAC: &str = "medpac";
 
 /// The space stage with a player who hosts it. The player has a character before anybody joins, with
@@ -733,4 +856,23 @@ pub fn probes() -> Checks {
         Err(why) => checks.push(("the records of the sky", Err(why))),
     }
     checks
+}
+
+/// The probe group `areas of the space stage`. An approved test counts the checks of the group
+/// `space stage`, so new checks of the stage go in here.
+pub fn areas() -> Checks {
+    vec![
+        (
+            "a ship leaves the space stage in both games",
+            leaves_in_both_games(),
+        ),
+        (
+            "the space stage in a project with a galaxy of its own",
+            in_a_project(),
+        ),
+        (
+            "an area behind a port for somebody who stands in the ship",
+            area_for_who_stands(),
+        ),
+    ]
 }

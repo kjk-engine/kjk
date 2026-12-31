@@ -43,7 +43,16 @@
 //! A mesh with another material is drawn whole or not at all, as its middle
 //! is seen or not. A material whose shader leaves out the points itself is
 //! marked with `CutsItself` and reads the openings from `Cuts`. The grass
-//! does that (`crates/game_grass`).
+//! does that (`crates/game_grass`), and so does everything in the sky of open
+//! space (`crates/game_space`).
+//!
+//! The suns, planets and far ships around a ship are no part of a scene. Each
+//! of them says to which sky it belongs (`InSky`). The rooms of two docked
+//! ships are at the same place in space. So the opening between them does not
+//! cut the sky of the shown cell, and the box with the stars of the other cell
+//! is left out. An area behind the port of a station has a sky of its own. Each
+//! of the two skies is then cut at the opening. A ship can have a doorway of
+//! each kind, and its sky is cut only at the second one.
 
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,6 +77,8 @@ use kjk_game::scene::{
     FlyCamera, RenderCell, RenderOrigin, RoomOf, RoomPart, cell_root_transform, to_bevy_world,
 };
 use kjk_game::shadows::OWNER_TAG;
+use kjk_game::space_bodies::SkyBodies;
+use kjk_game::teardown::SessionResources;
 use kjk_game::view_material::MaterialsSwapped;
 use kjk_game::viewer::LoadedScene;
 
@@ -99,12 +110,12 @@ pub struct DoorwayViewPlugin;
 
 impl Plugin for DoorwayViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SeenDoorways>()
+        app.init_session_resource::<SeenDoorways>()
             .init_resource::<View>()
             .init_resource::<Looks>()
             .init_resource::<Cuts>()
             .init_resource::<doors::Doors>()
-            .init_resource::<DrawnOpen>()
+            .init_session_resource::<DrawnOpen>()
             .init_resource::<ready::Ready>()
             .add_systems(First, put_back)
             .add_systems(
@@ -147,23 +158,52 @@ pub struct DoorwaysCut;
 /// is empty without a doorway. A buffer stays the same while the doorway is
 /// there, and only what is in it changes.
 #[derive(Resource, Default, Debug, PartialEq)]
-pub struct Cuts(BTreeMap<RenderCell, Handle<ShaderBuffer>>);
+pub struct Cuts {
+    cells: BTreeMap<RenderCell, Handle<ShaderBuffer>>,
+    /// The openings for the sky of the shown cell, and those for the far
+    /// ships in it. There are none while that sky is drawn whole.
+    sky: Option<[Handle<ShaderBuffer>; 2]>,
+}
 
 impl Cuts {
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.cells.is_empty()
     }
 
     /// The openings for a mesh of `cell`. There are none for a cell that
     /// has no doorway in the picture.
     pub fn of(&self, cell: RenderCell) -> Option<&Handle<ShaderBuffer>> {
-        self.0.get(&cell)
+        self.cells.get(&cell)
+    }
+
+    /// The openings for something in the sky `sky`. There are none when it is
+    /// drawn whole.
+    pub fn of_sky(&self, sky: InSky) -> Option<&Handle<ShaderBuffer>> {
+        let of_shown = self.sky.as_ref();
+        match sky {
+            InSky::Shown => of_shown.map(|[bodies, _]| bodies),
+            InSky::Ship => of_shown.map(|[_, ships]| ships),
+            InSky::Behind(cell) => self.cells.get(&cell),
+        }
     }
 }
 
 /// The shader of this mesh leaves out the points that a doorway hides.
 #[derive(Component)]
 pub struct CutsItself;
+
+/// This mesh is in the sky around the camera, and it is no part of a scene.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InSky {
+    /// It is in the sky of the shown cell.
+    Shown,
+    /// It is a ship that is too far away for its model. Like the hulls of the
+    /// other ships, it is there for the cell in which the camera is.
+    Ship,
+    /// It is in the sky of this cell behind a doorway. It is seen only while
+    /// that cell is.
+    Behind(RenderCell),
+}
 
 /// This mesh is left out exactly when that one is.
 #[derive(Component)]
@@ -195,6 +235,20 @@ pub(crate) struct View {
 struct Openings {
     through: Vec<Opening>,
     not_through: Vec<Opening>,
+}
+
+impl Openings {
+    fn is_empty(&self) -> bool {
+        self.through.is_empty() && self.not_through.is_empty()
+    }
+
+    /// The hull of a ship that is drawn is one that somebody in the cell of
+    /// the camera sees (`ship_inside::look_out`). So it is never seen through
+    /// an opening.
+    fn cut_of_hulls(&self) -> Cut {
+        let all = [&self.through[..], &self.not_through[..]].concat();
+        Cut::new(&[], &all).for_hulls()
+    }
 }
 
 /// An opening in the picture.
@@ -289,6 +343,18 @@ impl View {
     fn is_empty(&self) -> bool {
         self.others.is_empty()
     }
+
+    /// The openings that the sky of the shown cell is cut at. They are those
+    /// into the cells that `has_own_sky` names. The shown cell is cut at an
+    /// opening the other way round than the cell behind it.
+    fn around_sky(&self, has_own_sky: impl Fn(RenderCell) -> bool) -> Openings {
+        let mut sky = Openings::default();
+        for (_, other) in self.others.iter().filter(|(cell, _)| has_own_sky(**cell)) {
+            sky.through.extend(&other.openings.not_through);
+            sky.not_through.extend(&other.openings.through);
+        }
+        sky
+    }
 }
 
 /// It is neither the root of a scene nor a camera.
@@ -306,7 +372,10 @@ fn place(
     character: Option<Res<ControlledAt>>,
     mut roots: Query<(&CellSceneRoot, &mut Transform, &mut Visibility), Without<FlyCamera>>,
     mut rooms: Query<(&CellMember, &mut Visibility), (With<RoomOf>, Without<CellSceneRoot>)>,
-    mut skies: Query<(&CellMember, &mut Transform), (With<SkyBox>, NoRoot)>,
+    (bodies, mut skies): (
+        Option<Res<SkyBodies>>,
+        Query<(&CellMember, &Name, &mut Transform), (With<SkyBox>, NoRoot)>,
+    ),
 ) {
     if doorways.0.is_empty() && view.placed.is_empty() {
         return;
@@ -362,10 +431,16 @@ fn place(
             visibility.set_if_neq(Visibility::Inherited);
         }
     }
-    // A box with a sky is around the camera (`sky_box`).
-    for (member, mut transform) in &mut skies {
-        if let Some(other) = view.others.get(&member.0) {
-            transform.translation = other.root.to_cell_local_game(view.eye);
+    // A box with a sky is around the camera (`sky_box`). The one of a ship is
+    // turned against the ship.
+    for (member, name, mut transform) in &mut skies {
+        let Some(other) = view.others.get(&member.0) else {
+            continue;
+        };
+        transform.translation = other.root.to_cell_local_game(view.eye);
+        let turned = (bodies.as_ref()).and_then(|bodies| bodies.0.get(name.as_str()));
+        if let Some(turned) = turned {
+            transform.rotation = turned.rotation;
         }
     }
 }
@@ -379,6 +454,10 @@ enum Look {
     ShownPerson,
     /// It is the hull of a ship in the shown cell (`Hulls`).
     ShownHull,
+    /// It is in the sky of the shown cell.
+    ShownSky,
+    /// It is a far ship in that sky (`InSky::Ship`).
+    ShownFarShip,
     /// It belongs to this cell behind a doorway.
     Behind(RenderCell),
     /// It is a person of that cell, or something else that lives there
@@ -518,10 +597,15 @@ impl Looks {
         }
     }
 
-    /// Puts the openings of `view` into the buffers. The shown cell `shown`
-    /// is behind the doorway after a step, and gets its buffers for that
-    /// before.
-    fn write_cuts(&mut self, view: &View, shown: RenderCell, buffers: &mut Assets<ShaderBuffer>) {
+    /// Puts the openings of `view` into the buffers. The sky of the shown cell
+    /// is cut at those of `sky`. The shown cell `shown` is behind the doorway
+    /// after a step, and gets its buffers for that before.
+    fn write_cuts(
+        &mut self,
+        (view, sky): (&View, &Openings),
+        shown: RenderCell,
+        buffers: &mut Assets<ShaderBuffer>,
+    ) {
         let after = [Look::Behind(shown), Look::BehindPerson(shown)];
         let after = after.into_iter().filter(|_| !view.is_empty());
         for look in after
@@ -533,14 +617,14 @@ impl Looks {
             self.cuts.insert(look, (buffer, cut));
         }
         let shown = Cut::new(&view.shown.through, &view.shown.not_through);
-        // Those that are drawn are the ones that somebody in the cell of the camera sees
-        // (`ship_inside::look_out`). So they are never seen through an opening.
-        let all = [&view.shown.through[..], &view.shown.not_through[..]].concat();
-        let hulls = Cut::new(&[], &all).for_hulls();
         let mut now = vec![
             (Look::Shown, shown),
             (Look::ShownPerson, shown.for_people()),
-            (Look::ShownHull, hulls),
+            (Look::ShownHull, view.shown.cut_of_hulls()),
+            // They are there also while that sky is whole. The next step can
+            // lead into a cell whose sky is not.
+            (Look::ShownSky, Cut::new(&sky.through, &sky.not_through)),
+            (Look::ShownFarShip, sky.cut_of_hulls()),
         ];
         for (cell, other) in &view.others {
             let openings = &other.openings;
@@ -571,15 +655,19 @@ impl Looks {
     }
 
     /// The buffers for the meshes that cut themselves, while `shown` is the
-    /// shown cell.
-    fn buffers(&self, view: &View, shown: RenderCell) -> Cuts {
+    /// shown cell. With `is_sky_whole`, its sky is drawn whole.
+    fn buffers(&self, view: &View, shown: RenderCell, is_sky_whole: bool) -> Cuts {
         if view.is_empty() {
             return Cuts::default();
         }
         let behind = view.others.keys().map(|cell| (*cell, Look::Behind(*cell)));
         let all = behind.chain([(shown, Look::Shown)]);
-        let buffer = |(cell, look)| Some((cell, self.cuts.get(&look)?.0.clone()));
-        Cuts(all.filter_map(buffer).collect())
+        let buffer = |look| Some(self.cuts.get(&look)?.0.clone());
+        let sky = buffer(Look::ShownSky).zip(buffer(Look::ShownFarShip));
+        Cuts {
+            cells: (all.filter_map(|(cell, look)| Some((cell, buffer(look)?)))).collect(),
+            sky: sky.filter(|_| !is_sky_whole).map(<[_; 2]>::from),
+        }
     }
 
     /// The copy of the material `original` for `look`, for a mesh of
@@ -611,7 +699,11 @@ impl Looks {
         air: Option<&CellAir>,
     ) -> Option<OdysseyMaterial> {
         let own = match look {
-            Look::Shown | Look::ShownPerson | Look::ShownHull => None,
+            Look::Shown
+            | Look::ShownPerson
+            | Look::ShownHull
+            | Look::ShownSky
+            | Look::ShownFarShip => None,
             Look::Behind(cell) | Look::BehindPerson(cell) => {
                 Some(self.lit.get(&cell)?.light.clone())
             }
@@ -660,7 +752,11 @@ impl Looks {
         }
         self.structure = scenes.structure_rev();
         let is_there = |look: &Look| match look {
-            Look::Shown | Look::ShownPerson | Look::ShownHull => true,
+            Look::Shown
+            | Look::ShownPerson
+            | Look::ShownHull
+            | Look::ShownSky
+            | Look::ShownFarShip => true,
             Look::Behind(cell) | Look::BehindPerson(cell) => scenes.contains(*cell),
         };
         self.copies.retain(|(original, look), copied| {
@@ -717,6 +813,7 @@ type MeshRow = (
     Option<&'static mut MeshMaterial3d<OdysseyMaterial>>,
     Option<&'static RenderLayers>,
     (Has<NearCutMesh>, Has<CutsItself>, Has<OnBothSides>),
+    Option<&'static InSky>,
 );
 
 /// The proxies follow their meshes (`motion_proxy`), as `DrawnWith` does, and
@@ -738,9 +835,16 @@ struct Livers<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     scenes: Query<'w, 's, &'static CellSceneRoot>,
     cameras: Query<'w, 's, &'static Children, With<FlyCamera>>,
+    skies: Query<'w, 's, (Entity, &'static InSky)>,
 }
 
 impl Livers<'_, '_> {
+    /// Everything in the skies of the cells behind the doorways.
+    fn skies_behind(&self) -> impl Iterator<Item = Entity> {
+        let is_behind = |(_, sky): &(Entity, &InSky)| matches!(sky, InSky::Behind(_));
+        (self.skies.iter().filter(is_behind)).map(|(entity, _)| entity)
+    }
+
     /// Each entity at or below a `Behind`, with the number of the portal.
     fn all(&self) -> HashMap<Entity, u32> {
         let mut all = HashMap::default();
@@ -851,8 +955,9 @@ fn cut(
             (looks.copies).retain(|(own, _), _| !changed.contains(own) && !gone.contains(own));
             looks.drop_gone(&scenes, &materials);
         }
-        // Nobody sees those who live in another cell.
+        // Nobody sees those who live in another cell, or what is in its sky.
         looks.left_out.extend(livers.all().into_keys());
+        looks.left_out.extend(livers.skies_behind());
         return;
     }
     looks.unused = Duration::ZERO;
@@ -860,7 +965,7 @@ fn cut(
     let Some(shown) = scenes.primary_cell() else {
         // The meshes have their own materials again.
         for (mesh, _) in looks.swapped.drain() {
-            if let Ok((.., Some(mut material), _, _)) = meshes.get_mut(mesh) {
+            if let Ok((.., Some(mut material), _, _, _)) = meshes.get_mut(mesh) {
                 material.set_changed();
             }
         }
@@ -873,12 +978,10 @@ fn cut(
     let mut airs = BTreeMap::new();
     let mut picked: BTreeMap<RenderCell, Vec<bool>> = BTreeMap::new();
     let mut has_own_sky: BTreeMap<RenderCell, bool> = BTreeMap::new();
-    let is_windowed = |cell| scenes.get(cell).is_some_and(|scene| scene.windowed);
     for (cell, other, entry, area) in seen {
         looks.note_kinds(cell, &entry.scene);
         airs.insert(cell, CellAir::of(&entry.scene));
-        // Two ships in open space have the same stars around them.
-        has_own_sky.insert(cell, !(is_windowed(cell) && is_windowed(shown)));
+        has_own_sky.insert(cell, !surroundings.has_sky_of_shown(&entry.scene));
         let mut rooms = vec![false; entry.scene.rooms.len()];
         for at in &other.from {
             let at = other.root.to_cell_local_game(*at);
@@ -915,10 +1018,12 @@ fn cut(
         let all = view.in_picture.iter();
         walls_cut = (all.map(|seen| (!view.is_across).then(|| cut(seen)))).collect();
     }
-    looks.write_cuts(&view, shown, &mut buffers);
-    cuts.set_if_neq(looks.buffers(&view, shown));
+    let has_own_sky = |cell: RenderCell| has_own_sky.get(&cell).copied().unwrap_or(true);
+    let around_sky = view.around_sky(has_own_sky);
+    let is_sky_whole = around_sky.is_empty();
+    looks.write_cuts((&view, &around_sky), shown, &mut buffers);
+    cuts.set_if_neq(looks.buffers(&view, shown, is_sky_whole));
     looks.follow_originals(&Changes::read(&mut events), &airs, &mut materials);
-    let keeps_sky = has_own_sky.values().any(|has_own| !has_own);
 
     let behind = livers.all();
     let hulls = livers.hulls();
@@ -929,7 +1034,8 @@ fn cut(
     let mut swapped = std::mem::take(&mut looks.swapped);
     let mut still = HashMap::default();
     for row in &mut meshes {
-        let (entity, mesh, at, inherited, aabb, tag, member, part, material, layers, marks) = row;
+        let (entity, mesh, at, inherited, aabb, tag, member, part, material, layers, marks, sky) =
+            row;
         let (is_near_cut, cuts_itself, is_on_both_sides) = marks;
         let had = swapped.remove(&entity);
         let portal = behind.get(&entity);
@@ -941,9 +1047,17 @@ fn cut(
         let (model, room) = owner(tag);
         let room = part.map_or(room, |part| Some(part.0));
         let bounds = aabb.map(|aabb| box_of(aabb, at));
-        let cell = (member.map(|member| member.0))
-            .or_else(|| livers.cell_of(entity))
-            .unwrap_or(shown);
+        let cell = match sky {
+            Some(InSky::Behind(cell)) => *cell,
+            Some(InSky::Shown | InSky::Ship) => shown,
+            None => (member.map(|member| member.0))
+                .or_else(|| livers.cell_of(entity))
+                .unwrap_or(shown),
+        };
+        let kind = |looks: &Looks| match sky {
+            Some(_) => Kind::Sky,
+            None => looks.kind(cell, model),
+        };
         let (drawn, cell) = if !can_be_cut {
             (Drawn::Whole, cell)
         } else if let Some(portal) = portal {
@@ -962,12 +1076,11 @@ fn cut(
                 let rooms = picked.get(&cell);
                 rooms.is_none_or(|rooms| rooms.get(room).copied().unwrap_or(true))
             });
-            let kind = looks.kind(cell, model);
-            let is_there = match kind {
+            let is_there = match kind(looks) {
                 Kind::Thing => is_picked,
                 // The people who live there have `Behind`.
                 Kind::Person => false,
-                Kind::Sky => has_own_sky.get(&cell).copied().unwrap_or(true),
+                Kind::Sky => has_own_sky(cell),
             };
             let is_seen = view.is_across || shows(&other.in_picture, eye, bounds);
             let look = Drawn::As(Look::Behind(cell));
@@ -980,18 +1093,29 @@ fn cut(
                 cell,
             )
         } else if cell != shown {
-            // A hidden cell that is not seen, or not seen any more.
-            (Drawn::Whole, cell)
+            // A hidden cell that is not seen, or not seen any more. The root of
+            // its scene is hidden, and nothing in its sky is below that root.
+            let drawn = match sky {
+                Some(_) => Drawn::Not,
+                None => Drawn::Whole,
+            };
+            (drawn, cell)
         } else {
-            let kind = looks.kind(cell, model);
+            let kind = kind(looks);
             // The grass of a room is not among its walls.
             let of_room = || {
                 let room = room.filter(|_| part.is_none())?;
                 scenes.primary()?.rooms.get(room)?.model
             };
             let wall = model.or_else(of_room);
-            let is_hull = hulls.contains(&entity);
-            let is_cut = view.in_picture.iter().zip(&walls_cut).any(|(seen, walls)| {
+            let is_far_ship = sky == Some(&InSky::Ship);
+            let is_hull = hulls.contains(&entity) || is_far_ship;
+            let ends_at = |seen: &InPicture| {
+                let behind = view.portals.get(&seen.portal);
+                kind != Kind::Sky || behind.is_some_and(|cell| has_own_sky(*cell))
+            };
+            let all = view.in_picture.iter().zip(&walls_cut);
+            let is_cut = all.filter(|(seen, _)| ends_at(seen)).any(|(seen, walls)| {
                 let is_seen = wall.zip(walls.as_ref());
                 let is_seen = is_seen.and_then(|(wall, walls)| walls.get(&wall));
                 let opening = &seen.opening;
@@ -1002,12 +1126,14 @@ fn cut(
                     })
             });
             let look = match kind {
+                _ if is_far_ship => Look::ShownFarShip,
                 _ if is_hull => Look::ShownHull,
                 Kind::Person => Look::ShownPerson,
-                _ => Look::Shown,
+                Kind::Sky => Look::ShownSky,
+                Kind::Thing => Look::Shown,
             };
             let drawn = match kind {
-                Kind::Sky if keeps_sky => Drawn::Whole,
+                Kind::Sky if is_sky_whole => Drawn::Whole,
                 _ if is_near_cut => Drawn::Whole,
                 _ if is_cut => Drawn::As(look),
                 _ if is_hull => Drawn::Whole,

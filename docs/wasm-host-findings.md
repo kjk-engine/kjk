@@ -532,8 +532,6 @@ repeated after this change.
   code.
 - **The `wasm-power` template for `kjk mod new`.** Pull request 2A.3b left
   it out.
-- **`kjk mod test --verify-determinism`.** Pull request 2A.3b left it out.
-  It would check that a mod's hooks make the sim step alike on every run.
 - **Verified locally on this Mac.** Two headless processes (`kjk host
   --headless --profile` and `kjk join --headless --profile`) joined over
   UDP on `127.0.0.1` in KOTOR 2's `202tel` with both `sith-bleed` (WASM)

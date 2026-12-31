@@ -31,6 +31,8 @@ pub(super) fn every_notice() -> Vec<Notice> {
         sim::travel::Refusal::NoWay,
         sim::travel::Refusal::NoDrive,
         sim::travel::Refusal::NotNow,
+        sim::travel::Refusal::NoRoom,
+        sim::travel::Refusal::NoArea,
     ];
     let cheats = [
         CheatOutcome::Done,
@@ -104,6 +106,8 @@ pub(super) fn every_notice() -> Vec<Notice> {
         Notice::CannotUse,
         Notice::NotAMember,
         Notice::PortShut,
+        Notice::PortLocked,
+        Notice::StaysAboard,
         Notice::NoWorkshop,
         Notice::CannotWait,
         Notice::WantsToWait {

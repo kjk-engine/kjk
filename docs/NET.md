@@ -52,6 +52,25 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   100 ms RTT and 375 at 300; the sim rewinds at most 400, and holds blade hits
   on that seat for the defender's grace, at most 100). A missing one: the seat's last
   for 16 ticks, then its idle command (`Command::idle`, `COOP.md`).
+- A command that comes after the step of its tick began is late. The host can
+  still be stepping this tick on a thread beside the network. What the player
+  pressed in a late command is pressed in the next command of the seat, and the
+  late command is repeated until one comes in time. So a press counts once, also
+  when the key stays down over several late commands. Packets can change their
+  order, so the host compares a late command with the commands before and after
+  its tick, and not with the newest one. Two presses of the same key in one
+  late packet count as one.
+- A press does not count when the player made it more than 250 ms ago (`PRESS_US`)
+  and its command comes that late too. So a connection that was held up does not
+  carry out old presses. The host finds the age of a packet from the newest packet
+  of its own that the player had then (`Link::age_us`). The clock of the player's
+  game does not matter for this. On a slow PC it can be seconds behind the host, and
+  what the player presses there still counts. While commands come late, the last one
+  is repeated for up to 32 ticks and not 16, because a slow PC sends them only once
+  in a long frame.
+- When the clock of the player's game stands still, a frame makes no command. A key
+  that was down only in such frames is pressed in the next command. It is forgotten
+  after 250 ms when the host says nothing meanwhile.
 - Client lead: slack + loss margin; remote view D = interval + p95 jitter
   + 4 ms behind arriving snapshots. The host measures each command's slack
   when its tick is stepped (a late one's too, negative); the loss margin
@@ -315,6 +334,13 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
     hold, the threads killed mid-session, a KOTOR module) and from every
     snapshot as before. Every session checks that what a client shows of
     its own seat never goes back in time while its clocks run.
+- **A flood of datagrams**: a host reads its socket until nothing is there
+  and then plays its next tick. After `io::MAX_READS_IN_A_ROW` datagrams
+  `recv` answers once that nothing is there, also when more are waiting. So a
+  sender who never stops cannot keep the host from its tick. The datagrams
+  that are too long count too. What does not fit into the buffer of the
+  socket is lost, as on a bad line. This is the group "flood" of
+  `kjk net probes`.
 - **Through Steam** (`io::steam`, the `steam` feature, on by default):
   beside UDP, a host takes players through Steam's relayed messages
   (`ISteamNetworkingMessages`), so nobody forwards a port. The session's
@@ -571,12 +597,20 @@ the loop of a host. It steps the universe on a worker thread, passes each tick t
 the server (`Server::stepped_universe`) and tells it which cells each player
 needs (`Server::set_interest`).
 
+- How many cells: a universe runs at most 16 cells at once (`sim::MAX_ACTIVE_CELLS`),
+  or fewer when its host says so. The space around a ship is one of them, and the room of
+  a ship is one while somebody stands in it. The first area of the space stage always
+  runs. The host tells the game before each tick how many places the universe itself uses
+  (`Cells::active_budget`), and an area is loaded into one of the others
+  (`StreamPolicyConfig::for_host`).
 - Which cells: `sim::interest` finds them. A player is sent the cell of the
   character, the cell of the craft that carries the player, the inside of this
   craft, the cells that the host adds as windows, and the cells behind open
   portals that are at most 30 m from the character. There are at most 4, in this
-  order. A craft carries whoever sits in one of its seats and whoever is in its
-  inside. Only the cell for which the character waits goes before the windows,
+  order. After them comes the cell around a ship whose inside is behind such a
+  portal. The player sees that cell through the windows of the ship, and needs it as
+  soon as the character goes in. A craft carries whoever sits in one of its seats and
+  whoever is in its inside. Only the cell for which the character waits goes before the windows,
   because the character cannot go on without it. The character waits for a cell
   when it stands in the doorway to it, or has walked on behind that doorway. The
   host reads the cells every 8 ticks, after every crossing, and at once when the
@@ -622,7 +656,8 @@ needs (`Server::set_interest`).
   above works in the same way there. Only the space of 8 m behind the box does not count
   at the end in the area, because the area goes on behind the opening.
 - What an area behind a port adds: a player within 30 m of an open port is sent the people
-  in the area, as with the doorway between two ships. Each send then has up to 300 bytes for
+  in the area, as with the doorway between two ships. A player in the area is sent the docked ship
+  and the space around it in the same way. Each send then has up to 300 bytes for
   the people whose rows changed, 1 byte for each one that waits, and less than 100 bytes for
   the rest of the cell. The table is for 64 players in front of one doorway who are each sent
   the world 62 times in a second. It was measured with the session "64 players see a full
@@ -665,10 +700,14 @@ needs (`Server::set_interest`).
     sends a new keyframe. A client that loads a level slowly names the newest
     snapshot that it has, and not the first one.
 - Idle cells: a cell in which nothing has changed for 64 ticks goes in one of 8
-  sends. This is counted for each cell. In the classic form it is counted for the
-  one cell that those players see, and it changes nothing for a player in the
-  cell form. When the gates of a player change, that player's next 4 sends go
-  without this wait, because the gates are in the same datagram.
+  sends. This is counted for each cell. The cell with the player's own character
+  goes at least every 8 ticks. A client makes commands only for 50 ticks past the
+  newest snapshot of that cell, or for 62 ticks when the player steers a vehicle.
+  On a slow connection there are 8 ticks between two sends. One of 8 sends would
+  be too rare then, and the client would stop making commands. In the classic form
+  it is counted for the one cell that those players see, and it changes nothing for
+  a player in the cell form. When the gates of a player change, that player's next
+  4 sends go without this wait, because the gates are in the same datagram.
 - Too large cells: a cell with more than 200 creatures that can fight is sent to
   nobody (`ServerEvent::CellRefused`). The creatures are counted once, when the cell
   begins to run.
@@ -730,7 +769,8 @@ needs (`Server::set_interest`).
   A server without a host does this for every seat with a character. When all of its seats are
   taken or kept, `Server::open_longest_kept` opens the seat of the player who has been away the
   longest, but only after more than 60 seconds. The next new player gets the seat with its character
-  (`HostEvent::SeatOpened`).
+  (`HostEvent::SeatOpened`). When a ship with players arrives from another server and too few seats
+  are open, the host opens as many as these players need in the same way.
 - Words for a player: what became of an action is a `Notice`. A host that runs inside of the game
   puts it into words and sends the text (`Message::Notice`). `kjk-server` has no texts of the games,
   so it sends the notice itself (`Server::tell_notice`, message 36), and the player's game finds the
@@ -859,6 +899,14 @@ session in the classic form does not run this code.
   pipelines are missing then appear later. A player who comes through a doorway finds it
   open behind them. `game::doorways::DrawnOpen` names the doorways whose door was open in
   the last picture.
+- The sky behind a doorway (`game::space_view`, `SpaceSky::behind`): two docked ships are at the
+  same place in space, so both have the sky of the shown cell. The area at the port of a station
+  has a sky of its own or none. A docked ship that is seen from there has another sky around it,
+  and each of the two skies ends at the opening. When a ship is docked at a station and at
+  another ship, its sky ends only at the opening into the station. The host tells the place in
+  the galaxy only of the cell with the player's character. The game therefore keeps the last
+  place that it heard of each cell. For a ship in which the character has not been yet, it takes
+  the place for which the scene of the ship was made.
 - The scene of a cell behind a doorway that is at most 30 m away from the character is
   spawned before the scenes of other cells for which nobody waits. It also takes the place
   of such a scene (`NetCells::look_into`).
@@ -963,7 +1011,8 @@ are close to the character.
   mesh with `OnBothSides` has things of both cells and is drawn without a cut.
 - The hull of a ship ends in the plane of its port, and a part of it can stand out there. `Hulls` is
   on the entity above all hulls. The renderer can leave them out in the whole opening, so that the
-  hull of a docked ship is no wall in the doorway.
+  hull of a docked ship is no wall in the doorway. It also leaves out what stands out there when a
+  camera close to the doorway sees it past the edge of the opening.
 - The ship that is not drawn is the one that the camera is in. After a step the camera can be in
   the ship before for a moment. The ships outside of the windows keep their models at a step. They
   belong to the cell that is shown now (`left_scenes::join`), so the opening does not cut them as things
@@ -991,6 +1040,9 @@ the new one.
   clothes and weapons in the hidden scene in advance (`Expected`). At the step the body in the
   new scene takes over the pose of the one in the old scene, and `Twins` says which entity takes
   the place of which.
+- The bodies in a hidden scene are hidden, and the step shows them again (`InScene::reveal`). Somebody
+  in a disguise has two bodies in a scene, their own and that of the disguise. The same frame hides
+  their own body again, so the bodies are shown at once and not with a command, which would run later.
 - The camera can still be in the cell that the character has left. The doorway is then seen
   from its other side.
 - With the Classic controls, the body turns separately from the heading of the player's keys. The
@@ -1103,10 +1155,22 @@ not stop the game. One ship after the other leaves or comes:
    down. After that the first host sends the players to the other server. It remembers for a
    minute where they went.
 
-The other host can refuse the ship, for example when it has no free seat or does not know
-the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the ship
-down. The ship comes back to its players, who are still connected. After 5 seconds it can
+The other host can refuse the ship, for example when too many players are there or when it does
+not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the
+ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
+
+A seat whose player is gone still has the character of this player. The crew of a ship gets the
+seats without a character first. When these are not enough, a player of the crew gets a seat with
+such a character. `Universe::take_in` then stores this character in a cell of its own, with
+everything that it has. Nobody can play it again. A universe keeps as many of these characters as
+it has seats. When there is one more, the one that was stored first is removed for good.
+
+A ship cannot leave while somebody aboard fights, trades or talks, and it can be turned down again
+and again. The host counts from the first try. After `cells.leave_wait_ms` in
+`data/rules/space.toml` it ends the journey (`Universe::gives_up`). A ship in a jump comes out between
+the stars. A ship on its way down to an area flies up again, and one on its way up flies down again.
+The host reports this as `Passage::GaveUp`.
 
 The host changes its universe first, and the ferry writes the change afterwards. In between,
 the host does not copy the universe for the database, and no other ship leaves or comes. A
@@ -1115,7 +1179,13 @@ cannot be written comes back at once. The recording has every handoff.
 
 A server that starts again calls `Handoffs::recover` first. Then it keeps the seats of the
 players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
-the players whose ship came after the save.
+the players whose ship came after the save. Players whose ship was turned down and came back
+after the save are among them.
+
+The last save can have less room than the universe had when a ship came. For example, a port
+closed after the save, or another ship left. The ship is then on its way again, and its players
+are still on the server that they came from. The host lets the ship in or turns it down, as it
+does with every ship that comes.
 
 The save also lists the players who left with a ship and may not know it yet (`Gone` in
 `universe_host::storage`). Such a player connects to the old server again when it stopped

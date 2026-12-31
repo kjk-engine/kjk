@@ -9,14 +9,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sim_core::campaign::{Owner, PurseId};
-use sim_core::{CellId, CraftPos, DetQuat, IdMarks, IdShare, SimId};
+use sim_core::campaign::{Belonging, Owner, PurseId, credits};
+use sim_core::{CellId, CraftPos, DetQuat, IdMarks, IdShare, SimId, UniverseId};
 use sim_world::SharedSections;
 
 use crate::campaign::CampaignState;
 use crate::components::{self, ComponentSection};
 use crate::input::Seat;
+use crate::inventory::{Item, PARTY};
 use crate::persona::{self, Persona};
+use crate::script::mods::{ModCampaign, Purse, group_holder, group_of_holder, owner_by};
 use crate::script::{CampaignScriptState, CellScriptState, State};
 use crate::universe_stash::StashedCellEntry;
 use crate::wire::{DecodeError, Reader, Versions, Writer};
@@ -302,8 +304,12 @@ impl Handoff {
 }
 
 /// What the campaign of a universe keeps of those who go: their things, their money, their
-/// experience and their looks. What belongs to the whole party stays, such as its credits and what it
-/// carries together.
+/// experience and their looks.
+///
+/// What belongs to a group of players goes along with the last player of the group who leaves
+/// the universe. As long as another player of the group is here, also one who is away, it stays.
+/// The party is a group too. The experience is no thing that somebody else has less of, so it goes
+/// along with everybody. What belongs to the world stays.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Belongings {
     /// Nothing but what belongs to them is in here.
@@ -315,23 +321,20 @@ pub(crate) struct Belongings {
 }
 
 impl Belongings {
-    /// Takes what `campaign` keeps of `everybody`, among whom are the players `seats`.
+    /// Takes what `campaign` keeps of `everybody`, among whom are the players `seats`. `players`
+    /// has the own characters of all players of the universe by their seats. Without them, all
+    /// that belongs to groups stays.
     pub fn take(
         campaign: &mut CampaignState,
         everybody: &BTreeSet<SimId>,
         seats: &BTreeSet<Seat>,
+        players: &BTreeMap<u8, u32>,
     ) -> Self {
         let mut kept = Self::default();
         let (from, to) = (&mut campaign.scripts, &mut kept.scripts);
+        take_from_groups(from, to, everybody, players);
         for SimId(id) in everybody {
-            for item in from.items.ids_held_by(*id) {
-                let Some(thing) = from.items.remove(&item) else {
-                    continue;
-                };
-                let known = from.known.get(&thing.template);
-                (to.known).extend(known.map(|facts| (thing.template.clone(), facts.clone())));
-                to.items.insert(item, thing);
-            }
+            take_items(from, to, *id);
             macro_rules! by_id {
                 ($($map:ident).+) => {
                     if let Some(own) = from.$($map).+.remove(id) {
@@ -347,14 +350,18 @@ impl Belongings {
             by_id!(mods.made);
         }
         let goes = |id: u32| everybody.contains(&SimId(id));
-        // The credits of the party stay, but a player's own go along.
-        let players = &mut from.mods.players;
-        (to.mods.players).extend(players.extract_if(.., |_, player| goes(player.own)));
+        let known = &mut from.mods.players;
+        let known: BTreeMap<u8, Purse> =
+            known.extract_if(.., |_, player| goes(player.own)).collect();
+        let all = players.iter().filter(|(_, own)| goes(**own));
+        let all = all.map(|(seat, own)| (*seat, Purse::of(*own)));
+        to.mods.players.extend(all);
+        to.mods.players.extend(known);
         if !to.mods.players.is_empty() {
-            to.mods.own = from.mods.own;
+            (to.mods.own, to.mods.apart) = (from.mods.own, from.mods.apart);
         }
         if from.mods.players.is_empty() {
-            from.mods.own = Default::default();
+            from.mods.own = from.mods.own.without_players();
         }
         let purses = &mut from.mods.money;
         let own = purses.extract_if(.., |purse, _| match purse.owner {
@@ -384,37 +391,53 @@ impl Belongings {
         kept
     }
 
-    /// Puts it into `campaign`, where each player has the seat that `seats` says.
-    pub fn put(&self, campaign: &mut CampaignState, seats: &BTreeMap<Seat, Seat>) {
+    /// Puts it into `campaign`, where each player has the seat that `seats` says. `here` has the
+    /// own characters of all players of the universe by their seats.
+    pub fn put(
+        &self,
+        campaign: &mut CampaignState,
+        seats: &BTreeMap<Seat, Seat>,
+        here: &BTreeMap<u8, u32>,
+    ) {
         let to = &mut campaign.scripts;
+        self.put_players(&mut to.mods, seats, here);
         for (id, item) in &self.scripts.items {
-            to.items.insert(*id, item.clone());
+            let of = |mods: &ModCampaign| mods.own.items;
+            let holder = self.new_holder(&to.mods, of, item.holder);
+            let item = item.clone();
+            to.items.insert(*id, Item { holder, ..item });
         }
         for (template, facts) in &self.scripts.known {
             (to.known.entry(template.clone())).or_insert_with(|| facts.clone());
         }
         to.items.touch();
-        to.xp.extend(&self.scripts.xp);
-        to.hoards.extend(&self.scripts.hoards);
+        for (holder, xp) in &self.scripts.xp {
+            let of = |mods: &ModCampaign| mods.own.experience;
+            let holder = self.new_holder(&to.mods, of, *holder);
+            let own = to.xp.entry(holder).or_insert(*xp);
+            *own = (*own).max(*xp);
+        }
+        for (holder, (components, chemicals)) in &self.scripts.hoards {
+            if (*components, *chemicals) == (0, 0) {
+                continue;
+            }
+            let of = |mods: &ModCampaign| mods.own.items;
+            let [had_components, had_chemicals] =
+                stock_mut(to, self.new_holder(&to.mods, of, *holder));
+            *had_components = had_components.saturating_add(*components);
+            *had_chemicals = had_chemicals.saturating_add(*chemicals);
+        }
         to.careers.extend(self.scripts.careers.clone());
         to.unspent.extend(&self.scripts.unspent);
         (to.party.ai_styles).extend(&self.scripts.party.ai_styles);
         to.levelling.extend(self.scripts.levelling.iter().cloned());
-        let mods = &self.scripts.mods;
-        if to.mods.players.is_empty() {
-            to.mods.own = mods.own;
+        let money = self.scripts.mods.money.iter();
+        let is_empty =
+            |purse: &PurseId, amount: i64| amount == 0 && matches!(purse.owner, Owner::Group(_));
+        for (purse, amount) in money.filter(|(purse, amount)| !is_empty(purse, **amount)) {
+            self.put_money(to, *purse, *amount);
         }
-        for (seat, player) in &mods.players {
-            let seat = seats.get(&Seat(*seat)).map_or(*seat, |seat| seat.0);
-            to.mods.players.insert(seat, *player);
-        }
-        for (purse, amount) in &mods.money {
-            to.mods.add(*purse, *amount);
-        }
-        to.mods.made.extend(mods.made.clone());
-        if !mods.factions.is_blank() {
-            Arc::make_mut(&mut to.mods.factions).move_in(&mods.factions);
-        }
+        (to.mods.made).extend(self.scripts.mods.made.clone());
         if !self.personas.is_empty() {
             let all = Arc::make_mut(&mut campaign.personas);
             for own in &self.personas {
@@ -432,10 +455,144 @@ impl Belongings {
         put_rows(&mut campaign.game_components_authority, authority);
     }
 
-    /// Takes the things that are listed here out of `campaign`, whoever has them there.
-    pub fn take_things(&self, campaign: &mut CampaignState) {
+    /// The players come into the campaign with their groups.
+    fn put_players(
+        &self,
+        to: &mut ModCampaign,
+        seats: &BTreeMap<Seat, Seat>,
+        here: &BTreeMap<u8, u32>,
+    ) {
+        let mods = &self.scripts.mods;
+        if to.players.is_empty() && !mods.players.is_empty() {
+            to.own = mods.own;
+        }
+        // All players here were the party until now, and they keep what it has.
+        let has_groups = mods.apart || !mods.factions.groups.is_empty();
+        to.apart |= has_groups && to.factions.groups.is_empty();
+        if !mods.factions.is_blank() {
+            Arc::make_mut(&mut to.factions).move_in(&mods.factions);
+        }
+        if to.has_several_owners() {
+            for (seat, own) in here {
+                to.players.entry(*seat).or_insert(Purse::of(*own));
+            }
+            for (seat, player) in &mods.players {
+                let seat = seats.get(&Seat(*seat)).map_or(*seat, |seat| seat.0);
+                to.players.insert(seat, *player);
+            }
+        }
+    }
+
+    /// The player who brings what `holder` has. `of` says whom such things belong to.
+    fn bringer(&self, of: impl Fn(&ModCampaign) -> Belonging, holder: u32) -> Option<u32> {
+        group_of_holder(holder)?;
+        let mods = &self.scripts.mods;
+        let own = mods.players.values().map(|player| player.own);
+        let mut own = own.filter(|own| mods.holder_for(of(mods), *own) == holder);
+        own.next()
+    }
+
+    /// Who has in the campaign `to` what `holder` has here. What belongs to a group goes to those
+    /// whom it belongs to there.
+    fn new_holder(
+        &self,
+        to: &ModCampaign,
+        of: impl Fn(&ModCampaign) -> Belonging,
+        holder: u32,
+    ) -> u32 {
+        let player = self.bringer(&of, holder);
+        player.map_or(holder, |player| to.holder_for(of(to), player))
+    }
+
+    fn put_money(&self, to: &mut CampaignScriptState, purse: PurseId, amount: i64) {
+        let of = |mods: &ModCampaign| mods.own.credits;
+        let Owner::Group(group) = purse.owner else {
+            to.mods.add(purse, amount);
+            return;
+        };
+        let was = group_holder(group);
+        let holder = self.new_holder(&to.mods, of, was);
+        let owner = owner_by(of(&to.mods), holder);
+        let went = match (holder, purse.currency == credits()) {
+            (PARTY, true) => {
+                let had = to.gold;
+                to.gold = had.saturating_add(i32::try_from(amount).unwrap_or(i32::MAX));
+                i64::from(to.gold) - i64::from(had)
+            }
+            _ => to.mods.add(PurseId { owner, ..purse }, amount),
+        };
+        // What the purse has no room for waits for the player who brought it.
+        if let Some(player) = self.bringer(of, was).filter(|_| went < amount) {
+            let owner = Owner::Character(UniverseId::of(SimId(player)));
+            to.mods.add(PurseId { owner, ..purse }, amount - went);
+        }
+    }
+
+    /// Takes the things that are listed here out of `campaign`, whoever has them there. The campaign
+    /// is from a save that is older than the handoff, and `others` are the own characters of the
+    /// players who did not go.
+    ///
+    /// When the things of a group went along, the group has nothing in this campaign either. It
+    /// can still have players here who were in another group later. Then it keeps what the
+    /// handoff does not have. The group of the player who took the things along can be another one
+    /// here. The rest is taken from that one, so that no credit is in two universes.
+    pub fn take_things(&self, campaign: &mut CampaignState, others: &[u32]) {
+        let from = &mut campaign.scripts;
         for item in self.scripts.items.keys() {
-            campaign.scripts.items.remove(item);
+            from.items.remove(item);
+        }
+        // Who can have it here, and whether players who are here still use it.
+        type Of = fn(&ModCampaign) -> Belonging;
+        let holders = |mods: &ModCampaign, of: Of, holder: u32| {
+            let player = self.bringer(of, holder);
+            let now = player.map(|own| mods.holder_for(of(mods), own));
+            let now = now.filter(|now| *now != holder && group_of_holder(*now).is_some());
+            let is_used = |holder: u32| {
+                let mut others = others.iter();
+                others.any(|other| mods.holder_for(of(mods), *other) == holder)
+            };
+            let all = [Some(holder), now].into_iter().flatten();
+            all.map(|holder| (holder, is_used(holder)))
+                .collect::<Vec<(u32, bool)>>()
+        };
+        let of: Of = |mods| mods.own.credits;
+        for (purse, amount) in &self.scripts.mods.money {
+            let Owner::Group(group) = purse.owner else {
+                continue;
+            };
+            let mut left = *amount;
+            for (holder, is_used) in holders(&from.mods, of, group_holder(group)) {
+                let owner = owner_by(of(&from.mods), holder);
+                let most = if is_used { left } else { i64::MAX };
+                left -= match (holder, purse.currency == credits()) {
+                    (PARTY, true) => {
+                        let part = i32::try_from(most).unwrap_or(i32::MAX).min(from.gold);
+                        from.gold -= part;
+                        i64::from(part)
+                    }
+                    _ => -from.mods.add(PurseId { owner, ..*purse }, -most),
+                };
+                left = left.max(0);
+            }
+        }
+        let of: Of = |mods| mods.own.items;
+        for (holder, (components, chemicals)) in &self.scripts.hoards {
+            if group_of_holder(*holder).is_none() {
+                continue;
+            }
+            let mut left = [*components, *chemicals];
+            for (holder, is_used) in holders(&from.mods, of, *holder) {
+                for (has, left) in stock_mut(from, holder).into_iter().zip(&mut left) {
+                    let part = if is_used { (*left).min(*has) } else { *has };
+                    *has -= part;
+                    *left = (*left - part).max(0);
+                }
+                if !is_used {
+                    for item in from.items.ids_held_by(holder) {
+                        from.items.remove(&item);
+                    }
+                }
+            }
         }
     }
 
@@ -461,6 +618,75 @@ impl Belongings {
                 components::decode_sections(input)?,
             ],
         })
+    }
+}
+
+/// The components and the chemicals that `holder` has.
+fn stock_mut(of: &mut CampaignScriptState, holder: u32) -> [&mut i32; 2] {
+    if holder == PARTY {
+        return [&mut of.components, &mut of.chemicals];
+    }
+    let (components, chemicals) = of.hoards.entry(holder).or_default();
+    [components, chemicals]
+}
+
+/// Takes the items of `holder`, with what is known of them.
+fn take_items(from: &mut CampaignScriptState, to: &mut CampaignScriptState, holder: u32) {
+    for item in from.items.ids_held_by(holder) {
+        let Some(thing) = from.items.remove(&item) else {
+            continue;
+        };
+        let known = from.known.get(&thing.template);
+        (to.known).extend(known.map(|facts| (thing.template.clone(), facts.clone())));
+        to.items.insert(item, thing);
+    }
+}
+
+/// Takes what belongs to the groups of the players among `everybody`, when no other one of
+/// `players` is in the group ([`Belongings`]).
+fn take_from_groups(
+    from: &mut CampaignScriptState,
+    to: &mut CampaignScriptState,
+    everybody: &BTreeSet<SimId>,
+    players: &BTreeMap<u8, u32>,
+) {
+    let (go, stay): (Vec<u32>, Vec<u32>) =
+        (players.values()).partition(|own| everybody.contains(&SimId(**own)));
+    let own = from.mods.own;
+    for who in go {
+        // Who has it, when it goes along.
+        let goes = |mods: &ModCampaign, of: Belonging| {
+            let holder = mods.holder_for(of, who);
+            let mut others = stay.iter().map(|other| mods.holder_for(of, *other));
+            (of == Belonging::Group && others.all(|other| other != holder)).then_some(holder)
+        };
+        if own.experience != Belonging::Character {
+            let holder = from.mods.holder_for(own.experience, who);
+            if let Some(xp) = from.xp.get(&holder) {
+                to.xp.insert(holder, *xp);
+            }
+        }
+        if let Some(holder) = goes(&from.mods, own.credits) {
+            let owner = owner_by(own.credits, holder);
+            let is_its = |purse: &PurseId, _: &mut i64| purse.owner == owner;
+            to.mods.money.extend(from.mods.money.extract_if(.., is_its));
+            let gold = match holder {
+                PARTY => std::mem::take(&mut from.gold),
+                _ => 0,
+            };
+            // An empty purse goes along too. It says that the group has none left here.
+            to.mods.add(PurseId::credits_of(owner), i64::from(gold));
+        }
+        if let Some(holder) = goes(&from.mods, own.items) {
+            take_items(from, to, holder);
+            // It goes along without any components too, as the purse does.
+            let [components, chemicals] = stock_mut(from, holder).map(std::mem::take);
+            let stock = to.hoards.entry(holder).or_default();
+            *stock = (stock.0 + components, stock.1 + chemicals);
+            if holder != PARTY {
+                from.hoards.remove(&holder);
+            }
+        }
     }
 }
 

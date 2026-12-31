@@ -112,7 +112,7 @@ pub fn universe(
     let (mut universe, written) = match loaded {
         None => (world.begin(nth, clock)?, None),
         Some((head, written)) => {
-            let levels = SavedLevels::new(world, nth);
+            let levels = SavedLevels::new(world, nth, &head);
             let level = |cell| levels.of(cell, "");
             let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
             let mut universe = levels.end(loaded.map_err(text))?.universe;

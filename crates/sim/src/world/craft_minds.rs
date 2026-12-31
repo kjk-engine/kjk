@@ -427,7 +427,7 @@ pub(super) fn man_the_seats(world: &mut World, people: &[Person], vehicles: &[Ve
     let catalog = level.vehicles();
     let crafts = manned(world, catalog, people);
     let state = &world.resource::<Scripts>().state;
-    let standing = (level.module()).map(|module| module.repute.with(&state.reputation));
+    let standing = level.standing(&state.reputation);
     // The seats that somebody is on the way to already.
     let mut wanted: BTreeSet<(SimId, InternId)> = (state.actions.values().flatten())
         .filter_map(|queued| match queued.action {

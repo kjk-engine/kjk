@@ -1665,7 +1665,6 @@ fn populate_resources(
     world.insert_resource(history::crafts_of(snapshot));
     world.insert_resource(super::craft_seats::Insides::default());
     world.insert_resource(super::craft_seats::Late::default());
-    world.insert_resource(super::craft_seats::Pressed::default());
     world.insert_resource(super::craft_facts::CellPlace::default());
     world.insert_resource(super::craft_facts::OwnShip::default());
     world.insert_resource(super::craft_detail::SimpleCrafts::default());
@@ -2289,9 +2288,7 @@ fn settle_mods(world: &mut World) {
     if !requests.is_empty() || !super::mod_campaign::late(world).is_empty() {
         super::mod_campaign::settle(world);
     }
-    if super::mod_factions::has_work(world) {
-        super::mod_factions::finish(world);
-    }
+    super::mod_factions::finish(world);
 }
 
 /// Gives the events that wait to the mods.
@@ -2416,8 +2413,7 @@ pub fn combat_level(level: &Level) -> sim_world::CombatLevel {
         game: level.game(),
         repute: level.repute().cloned(),
         traps: level
-            .module
-            .as_ref()
+            .script_module()
             .map_or_else(|| Arc::from([]), |module| Arc::from(&module.traps[..])),
         styles: Arc::clone(&level.styles),
         style_unlocks: Arc::clone(&level.style_unlocks),
@@ -2427,11 +2423,11 @@ pub fn combat_level(level: &Level) -> sim_world::CombatLevel {
                 .as_ref()
                 .map_or_else(Default::default, |library| library.impact_rows()),
         ),
-        force_items: level.module.as_ref().map_or_else(
+        force_items: level.script_module().map_or_else(
             || Arc::from([]),
             |module| Arc::from(&module.force_items[..]),
         ),
-        force_costs: level.module.as_ref().map_or_else(
+        force_costs: level.script_module().map_or_else(
             || Arc::from([]),
             |module| Arc::from(&module.force_costs[..]),
         ),

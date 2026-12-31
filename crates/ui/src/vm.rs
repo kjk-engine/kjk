@@ -1327,12 +1327,16 @@ pub struct VehicleView {
     pub companions: Vec<VehicleCompanionView>,
     /// The ships of the squad that this vehicle leads.
     pub squad: Vec<SquadShipView>,
-    /// Whether this player sits in the pilot's seat and so gives orders to the squad.
+    /// Whether this player can give orders to the squad. Everybody can who flies the vehicle or
+    /// can give it orders.
     pub leads: bool,
     pub places: Vec<PartPlaceView>,
     pub credits: i32,
     /// Whether the vehicle is at a workshop, which changes its parts.
     pub workshop: bool,
+    /// Whether this player sits where one gives orders to the vehicle and so can change its
+    /// parts.
+    pub commands: bool,
     /// What the reactor cannot do with the parts that the vehicle has. It is empty when there is
     /// enough power.
     pub power: Vec<u8>,

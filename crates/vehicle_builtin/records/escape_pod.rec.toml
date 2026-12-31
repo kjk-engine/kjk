@@ -3,8 +3,7 @@ record = "kjk.vehicles:vehicle/escape_pod"
 
 # A capsule for one character. It has weak engines, a beacon that sensors find from far
 # away, and no guns. The collar on its nose docks at a station or at another ship. It breaks
-# up a while after its passenger got out. Neither game has a model of such a craft, so it is
-# drawn as the box of its hull.
+# up a while after its passenger got out.
 [fields]
 name = "Escape pod"
 mass_kg = 900

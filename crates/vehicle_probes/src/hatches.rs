@@ -13,6 +13,7 @@ use sim_core::math::{Vec3, length, sub};
 use sim_core::universe::frame_xform;
 use sim_core::{CellId, SimId};
 use sim_world::craft::CraftBody;
+use sim_world::notice::Notice;
 
 use crate::CELL as SPACE;
 use crate::docks::{ABOARD, DOCK_FRONT, Locks, port_of};
@@ -60,7 +61,7 @@ fn seen_from(universe: &mut Universe, craft: SimId) -> Result<Opening, String> {
 }
 
 /// The cells that the player `seat` is sent, each with the place that the player looks from.
-fn sent(universe: &mut Universe, seat: Seat) -> BTreeMap<CellId, Vec3> {
+pub(crate) fn sent(universe: &mut Universe, seat: Seat) -> BTreeMap<CellId, Vec3> {
     let mut snapshots: BTreeMap<CellId, Arc<Snapshot>> = BTreeMap::new();
     for cell in universe.active_cell_ids() {
         let world = universe.cell_mut(cell);
@@ -203,6 +204,48 @@ fn shut_by_a_mod() -> Result<String, String> {
     )
 }
 
+/// A port that a mod has shut lets nobody out of a pod and nobody into it. The player is told why
+/// each time.
+fn shut_for_both() -> Result<String, String> {
+    let text = [TEXT, LOCKED_POD].concat();
+    let place = (STATION, [400.0, 0.0, 0.0]);
+    let locked = |level: Level| level.with_mods(Some(Arc::new(Locks)));
+    let mut trip = Trip::flies_a(POD, catalogs(&text)?, place, locked)?;
+    let pod = trip.ship;
+    let station = trip.puts_before(pod, (STATION, DOCK_FRONT), (COLLAR, 180.0))?;
+    trip.docks(station)?;
+    trip.opens_hall()?;
+    let shuts = |trip: &mut Trip, state: u8| -> Result<(), String> {
+        let cell = trip.drive.universe.cell_mut(SPACE).ok_or("no space")?;
+        (cell.sim_mut().mod_components_mut()).set(0, pod, vec![state]);
+        trip.fly(Command::default(), 0.1)?;
+        trip.heard.clear();
+        Ok(())
+    };
+    let told = |trip: &mut Trip| std::mem::take(&mut trip.heard);
+    shuts(&mut trip, 1)?;
+    let stays = (trip.gets_out()?, told(&mut trip));
+    trip.is_steered()?;
+    shuts(&mut trip, 0)?;
+    let out = (trip.gets_out()?, told(&mut trip));
+    shuts(&mut trip, 1)?;
+    trip.pilot_sits_down()?;
+    let waits = (trip.pilot_cell()?, told(&mut trip));
+    shuts(&mut trip, 0)?;
+    trip.pilot_sits_down()?;
+    let back = (trip.pilot_cell()?, told(&mut trip));
+    let locked = vec![(PILOT, Notice::PortLocked)];
+    check(
+        stays == (SPACE, locked.clone())
+            && out == (HALL, vec![])
+            && waits == (HALL, locked)
+            && back == (SPACE, vec![]),
+        format!(
+            "at the shut port the player in the pod was in {stays:?}, and after the mod opened it in {out:?}. The player in the hall was in {waits:?} at the shut port, and then in {back:?}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         (
@@ -216,6 +259,10 @@ pub fn probes() -> Checks {
         (
             "nobody looks through a port that a mod has shut",
             shut_by_a_mod(),
+        ),
+        (
+            "nobody gets through a port that a mod has shut",
+            shut_for_both(),
         ),
     ]
 }

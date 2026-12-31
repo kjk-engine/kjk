@@ -82,6 +82,10 @@ pub const MOST_MEMBERSHIPS: usize = 8;
 pub const MOST_AGREEMENTS: usize = 1024;
 /// The most factions that mods make while the game runs.
 pub const MOST_NEW_FACTIONS: usize = 1024;
+/// The most entries of each list that a campaign keeps about factions. The lists are the
+/// reputations, the bounties, the relations, the members, the safe zones, the protected characters
+/// and the disguises.
+pub const MOST_ENTRIES: usize = 16_384;
 /// The most bytes of the id and of the title of a faction that a mod makes.
 pub const MOST_FACTION_NAME_BYTES: usize = 128;
 

@@ -5,6 +5,7 @@ pub mod air;
 pub mod baked;
 pub mod battle;
 pub mod boarding;
+pub mod captures;
 pub mod charts;
 pub mod choices;
 pub mod components;
@@ -20,6 +21,7 @@ pub mod detail;
 mod display;
 mod dock_pairs;
 pub mod docks;
+pub mod duels;
 pub mod dunes;
 pub mod editor;
 pub mod emplacements;
@@ -47,6 +49,8 @@ pub mod journeys;
 mod keys;
 pub mod landing;
 pub mod large_battles;
+pub mod liars;
+pub mod limits;
 pub mod locks;
 pub mod matchups;
 pub mod members;
@@ -792,6 +796,79 @@ fn assist_off() -> Result<String, String> {
     )
 }
 
+/// The player on foot next to a new `vehicle` at `at`, in KOTOR's combat mode.
+fn in_kotors_mode(vehicle: &str, at: [f64; 3], space: bool) -> Result<Drive, String> {
+    use sim::hooks::ModeCaps;
+    let caps = ModeCaps::COMBAT_ACTION | ModeCaps::FORCE_CAST | ModeCaps::ITEMS_COMBAT;
+    let level = run_over::as_in_kotor(level_on(ground(), vehicles()?)?, caps);
+    let mut drive = Drive::in_level(level, space)?.parked(vehicle, at, space)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    Ok(drive)
+}
+
+/// KOTOR's combat mode takes the keys for up, down and the attacks away from a character on
+/// foot. In the seat of a ship these keys belong to the ship.
+fn keys_in_kotors_mode() -> Result<String, String> {
+    let mut drive = in_kotors_mode(COURIER, [-6.5, -0.6, 1.0], true)?;
+    let mut heights = vec![drive.body()?.body.pos.metres_f32()[2]];
+    for up in [127, -127] {
+        let command = Command {
+            up,
+            ..Command::default()
+        };
+        drive.run(command, 1.0);
+        drive.run(Command::default(), 3.0);
+        heights.push(drive.body()?.body.pos.metres_f32()[2]);
+    }
+    let fire = Command {
+        buttons: buttons::ATTACK,
+        ..Command::default()
+    };
+    let mut most = 0;
+    for _ in 0..TICKS_A_SECOND {
+        drive.step(fire, None);
+        most = most.max(drive.snapshot()?.shots.len());
+    }
+    let (rises, sinks) = (heights[1] - heights[0], heights[1] - heights[2]);
+    check(
+        rises > 1.0 && sinks > 1.0 && most > 0,
+        format!(
+            "it rose by {rises:.1} m, sank by {sinks:.1} m and had up to {most} shots in the air"
+        ),
+    )
+}
+
+/// A rider in KOTOR's combat mode gets off a bike while the key for a jump is down. The
+/// character does not jump, because nobody jumps on foot in this mode.
+fn gets_off_in_kotors_mode() -> Result<String, String> {
+    let mut highest = Vec::new();
+    for up in [0, 127] {
+        let mut drive = in_kotors_mode(BIKE, [0.0, 2.0, 0.9], false)?;
+        let mut command = Command {
+            up,
+            buttons: buttons::USE,
+            ..Command::default()
+        };
+        let mut most = f32::MIN;
+        for _ in 0..2 * TICKS_A_SECOND {
+            drive.step(command, None);
+            if drive.seated(0).is_err() {
+                most = most.max(drive.character()?.origin[2] * UNIT);
+            }
+            command.buttons = 0;
+        }
+        if drive.seated(0).is_ok() {
+            return Err("the rider is still on the bike".into());
+        }
+        highest.push(most);
+    }
+    check(
+        (highest[0] - highest[1]).abs() < 0.01,
+        format!("the highest place was at {highest:.2?} m without and with the key"),
+    )
+}
+
 /// The pilot talks for 2 seconds. The ship flies on with the throttle that it had, or with its
 /// order. No key moves it in the meantime, and the use key does not get the pilot out of the seat.
 fn talks() -> Result<String, String> {
@@ -1108,6 +1185,36 @@ fn any_tick_of(catalog: &VehicleCatalog, vehicle: &str, medium: Medium) -> Resul
     )
 }
 
+/// The pilot of a ship is knocked out in open space. There is nothing to fall onto, so the
+/// character stays in the seat. The ship does nothing until the character gets up.
+fn faints_in_space() -> Result<String, String> {
+    // With ground below the ship, the character would fall out of the seat onto it.
+    let nothing = (BoxWorld::new(), vehicles()?);
+    let mut drive = Drive::with(COURIER, [-6.5, -0.6, 1.0], true, nothing)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    drive.run(ahead(1.0), 1.0);
+    let mut seen = vec![(drive.seat()?, drive.body()?.control.throttle)];
+    let player = drive.player;
+    let cell = drive.universe.cell_mut(CELL).ok_or("no cell")?;
+    if !cell.sim_mut().knock_out(player, 2_000) {
+        return Err("the player is gone".into());
+    }
+    for seconds in [1.0, 3.0] {
+        drive.run(ahead(1.0), seconds);
+        seen.push((drive.seat()?, drive.body()?.control.throttle));
+    }
+    let [before, during, after] = seen[..] else {
+        return Err("something is missing".into());
+    };
+    check(
+        before.0 == Some(0) && before.1 > 0 && during == (Some(0), 0) && after == before,
+        format!(
+            "the seat and the throttle were {before:?} before that, {during:?} while the pilot was knocked out and {after:?} after that"
+        ),
+    )
+}
+
 /// The probe group `seats`.
 pub fn seats() -> Checks {
     let mut checks: Checks = vec![
@@ -1120,6 +1227,7 @@ pub fn seats() -> Checks {
             "a character jumps off a moving bike",
             leaves_while_driving(),
         ),
+        ("a pilot is knocked out in open space", faints_in_space()),
     ];
     checks.extend(getting_in::probes());
     checks
@@ -1152,6 +1260,14 @@ pub fn ships() -> Checks {
         ("a ship flies along its nose", flies()),
         ("a ship drifts without its assist", assist_off()),
         ("a conversation during flight", talks()),
+        (
+            "the keys of a pilot in KOTOR's combat mode",
+            keys_in_kotors_mode(),
+        ),
+        (
+            "a rider gets off with the key for a jump down",
+            gets_off_in_kotors_mode(),
+        ),
         (
             "a ship handles the same with long ticks",
             any_tick(COURIER, Medium::Vacuum),

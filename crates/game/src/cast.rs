@@ -7580,7 +7580,7 @@ fn blasted(at: &Blended, ms: f64) -> Option<u64> {
 }
 
 /// Shows or hides `root` (a body's), if it is not so already.
-fn show(visibility: &mut Query<&mut Visibility>, root: Entity, shown: bool) {
+pub(crate) fn show(visibility: &mut Query<&mut Visibility>, root: Entity, shown: bool) {
     let wanted = if shown {
         Visibility::Inherited
     } else {
@@ -7676,13 +7676,13 @@ fn embattled<'a>(
     objects: impl FnOnce() -> &'a Instances,
 ) -> std::collections::BTreeSet<SimId> {
     use sim::party::{Combatant, Rules};
-    let module = level.module();
-    if module.is_some() && !snapshot.in_combat {
+    let repute = snapshot.standings_in(level);
+    if repute.is_some() && !snapshot.in_combat {
         return Default::default();
     }
     // A creature's sheet is its placed object's. Without a faction table
     // the sheets are not needed.
-    let objects = module.is_some().then(objects);
+    let objects = repute.is_some().then(objects);
     let characters: Vec<Combatant> = (snapshot.entities.iter())
         .filter_map(|entity| {
             let fighter = entity.fighter?;
@@ -7690,7 +7690,7 @@ fn embattled<'a>(
                 let facts = objects?.of_entity(entity)?;
                 facts.sheet
             });
-            if module.is_some() && sheet.is_none() {
+            if repute.is_some() && sheet.is_none() {
                 return None;
             }
             Some(Combatant {
@@ -7714,9 +7714,10 @@ fn embattled<'a>(
         })
         .collect();
     let rules = Rules {
-        repute: module.map(|module| snapshot.standings(module)),
+        repute,
         friendly_fire: level.friendly_fire(),
-        reach: module.map_or(Rules::REACH, |module| module.ranges.party_combat_m / UNIT),
+        reach: (level.script_module())
+            .map_or(Rules::REACH, |module| module.ranges.party_combat_m / UNIT),
     };
     near_fight(&characters, rules, (snapshot.in_combat, snapshot.time_ms))
 }

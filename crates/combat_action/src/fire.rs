@@ -543,8 +543,9 @@ pub fn fire(
                 ([0.0; 2], spec.spread, 0.0)
             } else {
                 let kick = bloom::kick_at_with_rules(&step_shooting, now, rulebook);
+                let on_ground = carried.map(|_| bloom::seated(ps));
                 let (cone, aim_sway) = bloom::shot_spread_and_sway_with_rules(
-                    ps,
+                    on_ground.as_ref().unwrap_or(ps),
                     &step_shooting,
                     blaster,
                     spec.shards,

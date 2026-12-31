@@ -22,6 +22,10 @@ import bevy_pbr::render::mesh_view_bindings::view;
 // The length of the list, as `doorway_cut.rs` has it.
 const OPENINGS: u32 = 4u;
 
+// The least distance from the camera to a point, along the way through an
+// opening, as `doorway_cut.rs` has it. Nothing is divided by 0 then.
+const AHEAD_M: f32 = 0.0001;
+
 // `at` along the axes of an opening. x is how far it is behind the opening.
 fn at_opening(o: DoorwayOpening, at: vec3<f32>) -> vec3<f32> {
     let place = vec4<f32>(at, 1.0);
@@ -42,17 +46,23 @@ fn hidden_by_doorway(position: vec3<f32>) -> bool {
         if abs(at.x) < o.half.z && all(abs(at.yz) <= o.half.xy + o.half.w) {
             return false;
         }
-        let through = abs(mix(eye.yz, at.yz, eye.x / (eye.x - at.x)));
-        // How far the point is behind the opening, as the camera sees it.
+        // How far the point is behind the opening, as the camera sees it, and
+        // how far it is from the camera in this direction. The camera sees no
+        // point through the opening that is beside it or behind it.
         let behind = select(-at.x, at.x, eye.x < 0.0);
+        let ahead = abs(eye.x) + behind;
+        let through = abs(mix(eye.yz, at.yz, abs(eye.x) / max(ahead, AHEAD_M)));
         // The hull of a ship can stand out of the opening, and there can be
         // a gap between the opening and the walls behind it.
         let stands_out = max(-o.half.z, 0.0);
         if i < doorway.counts.x {
-            is_drawn = is_drawn || (behind > stands_out && all(through <= o.half.xy));
+            is_drawn = is_drawn || (ahead > 0.0 && behind > stands_out && all(through <= o.half.xy));
         } else {
             let gap = select(0.0, o.half.w, stands_out > 0.0);
-            is_drawn = is_drawn && !(behind > -stands_out && all(through <= o.half.xy + gap));
+            // A camera close to the doorway sees what stands out of it past the edge of the opening.
+            let is_in_doorway = abs(at.x) < stands_out && all(abs(at.yz) <= o.half.xy + gap);
+            is_drawn = is_drawn && !is_in_doorway
+                && !(ahead > 0.0 && behind > -stands_out && all(through <= o.half.xy + gap));
         }
     }
     return !is_drawn;

@@ -7,12 +7,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sim_core::campaign::{
-    Approval, Belonging, ClockRule, Good, Leg, Owner, PurseId, Request, SessionRules, Trade,
-    TradeApprover, credits,
+    Approval, Belonging, ClockRule, Good, Leg, MOST_ITEMS, MOST_NEW_ITEMS, MOST_PURSES,
+    MOST_QUESTS, MOST_WAITING_TRADES, Owner, PurseId, Request, SessionRules, Trade, TradeApprover,
+    credits,
 };
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, KvNamespaceSpec, KvSync, KvValue};
 use sim_core::events::{EventSubscription, fact, topics};
-use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest, Membership, Regard};
+use sim_core::faction::{
+    Agreement, AgreementKind, Ends, FactionRequest, MOST_ENTRIES, Membership, Regard, Reputation,
+};
 use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, HookKey};
 use sim_core::math::fmin_f64;
 use sim_core::prices::{PriceAsk, PriceHook, PriceRow, PriceSource};
@@ -56,6 +59,10 @@ pub fn probes() -> Checks {
         ("a project approves trades", approved_trades()),
         ("a database that answers late", late_answers()),
         ("a purse that has no room", full_purse()),
+        ("a campaign with the most purses", most_purses()),
+        ("the most trades that wait", most_trades()),
+        ("the most new items and quests", most_items()),
+        ("the most entries about factions", most_entries()),
         ("one purse and six purses", purses()),
         (
             "purses in an area without scripts",
@@ -807,7 +814,7 @@ fn late_answers() -> Result<String, String> {
 fn purse_ranks() -> Result<String, String> {
     let run = |purse_rank: Option<i16>| -> Result<(Vec<String>, i64), String> {
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             purse_rank,
             ..SessionRules::default()
         };
@@ -911,12 +918,243 @@ fn full_purse() -> Result<String, String> {
     )
 }
 
+/// The answer to the trade `number` that moves money, after two ticks.
+fn pays(game: &mut Game, number: u32, legs: Vec<Leg>) -> String {
+    let actor = game.players[0];
+    game.desk.ask(Request::Trade(Trade {
+        number,
+        actor,
+        legs,
+    }));
+    game.steps(2);
+    outcome(&game.desk.heard(), number).unwrap_or_else(String::new)
+}
+
+/// A mod makes up groups and pays money to each of them. When the campaign has the most purses,
+/// only the purses that are there already get money. An empty purse leaves room for another one.
+fn most_purses() -> Result<String, String> {
+    let mut game = Game::new(1, SessionRules::default())?;
+    let group = |nth: u32| Some(Owner::Group(nth));
+    let mut state = game.world.script_state().clone();
+    for nth in 1..MOST_PURSES as u32 {
+        state.add_money(PurseId::credits_of(Owner::Group(nth)), 5);
+    }
+    game.world.set_script_state(state);
+    let next = MOST_PURSES as u32;
+    let count = |game: &Game| game.world.script_state().mods.money.len();
+    let said = [
+        // Two new purses are one too many, and one is not.
+        pays(
+            &mut game,
+            1,
+            vec![money(None, group(next), 5), money(None, group(next + 1), 5)],
+        ),
+        pays(&mut game, 2, vec![money(None, group(next), 5)]),
+        pays(&mut game, 3, vec![money(None, group(next + 1), 5)]),
+        pays(&mut game, 4, vec![money(None, group(7), 5)]),
+        // The group 7 spends everything, so another group can have a purse.
+        pays(&mut game, 5, vec![money(group(7), None, 10)]),
+        pays(&mut game, 6, vec![money(None, group(next + 1), 5)]),
+        // A purse without money is none.
+        pays(&mut game, 7, vec![money(group(8), None, 5)]),
+        pays(&mut game, 8, vec![money(None, group(next + 2), 0)]),
+    ];
+    let (full, yes) = (refusals::FULL, "yes");
+    let count = count(&game);
+    check(
+        said == [full, yes, full, yes, yes, yes, yes, yes] && count == MOST_PURSES - 1,
+        format!("the answers are {said:?}, and {count} purses are left"),
+    )
+}
+
+/// A mod asks for more trades than can wait for an answer. Those over the limit take nothing.
+fn most_trades() -> Result<String, String> {
+    let session = SessionRules {
+        approval_ms: Some(60_000),
+        ..SessionRules::default()
+    };
+    let mut game = Game::new(1, session)?;
+    let me = Some(Owner::Holder(game.players[0]));
+    let asked = MOST_WAITING_TRADES as u32 + 64;
+    for first in (0..asked).step_by(64) {
+        for number in first..first + 64 {
+            game.desk.ask(Request::Trade(Trade {
+                number,
+                actor: game.players[0],
+                legs: vec![money(me, None, 1)],
+            }));
+        }
+        game.steps(1);
+    }
+    game.steps(2);
+    let heard = game.desk.heard();
+    let refused = heard
+        .iter()
+        .filter(|(topic, facts)| topic == topics::TRADE_REFUSED && facts.ends_with("reason=full"));
+    let refused = refused.count();
+    let state = game.world.script_state();
+    let (waiting, gold) = (state.mods.trades.len(), state.gold);
+    check(
+        waiting == MOST_WAITING_TRADES && refused == 64 && gold == 1_000 - waiting as i32,
+        format!(
+            "of {asked} trades {waiting} wait and {refused} were refused. The party has {gold} of its 1000 credits left"
+        ),
+    )
+}
+
+/// A trade makes as many blades as one part can, but not one more, and none when the campaign
+/// has too many items. A quest with a new name does not begin when the journal is full.
+fn most_items() -> Result<String, String> {
+    let mut game = Game::new(1, SessionRules::default())?;
+    let shop = Some(Owner::Holder(game.store));
+    let most = MOST_NEW_ITEMS as u16;
+    let blades = |count| vec![items(None, shop, "blade", count)];
+    let said = [
+        pays(&mut game, 1, blades(u16::MAX)),
+        pays(&mut game, 2, blades(most + 1)),
+        pays(&mut game, 3, blades(most)),
+        // Gems stack, so these are only a few items.
+        pays(&mut game, 4, vec![items(None, shop, "gem", most + 1)]),
+    ];
+    let blades_there = game.count(game.store.0, "blade");
+    let mut state = game.world.script_state().clone();
+    let gem = state.items.values().find(|item| item.template == "gem");
+    let gem = gem.ok_or("the store has no gem")?.clone();
+    let first = 0x0100_0000;
+    for id in first..first + (MOST_ITEMS - state.items.len()) as u32 {
+        state.items.insert(id, gem.clone());
+    }
+    state.journal = (0..MOST_QUESTS)
+        .map(|nth| (format!("quest_{nth}"), 10))
+        .collect();
+    game.world.set_script_state(state);
+    let last = pays(&mut game, 5, blades(1));
+    for quest in ["another", "Quest_7"] {
+        let quest = quest.to_string();
+        game.desk.ask(Request::Quest { quest, stage: 20 });
+    }
+    game.steps(3);
+    let refused = game.desk.heard();
+    let refused = refused
+        .iter()
+        .filter(|(topic, _)| topic == topics::CHANGE_REFUSED);
+    let refused: Vec<&str> = refused.map(|(_, facts)| facts.as_str()).collect();
+    let state = game.world.script_state();
+    let stages = [state.quest("another"), state.quest("quest_7")];
+    let (full, yes) = (refusals::FULL, "yes");
+    check(
+        said == [full, full, yes, yes]
+            && blades_there == u32::from(most)
+            && last == full
+            && refused == [format!("mod={MOD} change=quest reason=full")]
+            && stages == [0, 20],
+        format!(
+            "the answers are {said:?}, and the store has {blades_there} blades. With {} items the answer is {last}. The journal refused {refused:?}, and the quests are at {stages:?}",
+            state.items.len()
+        ),
+    )
+}
+
+/// The lists about factions have the most entries that they can have. A new entry is refused,
+/// one that is there can change, and after one is gone there is room again.
+fn most_entries() -> Result<String, String> {
+    let records = Arc::clone(with_watch(shop()?)?.faction_records());
+    let rules = SessionRules::default();
+    let mut game = Game::asking(WorldConfig::one_seat(), rules, |level| {
+        level.with_faction_records(records)
+    })?;
+    let mut state = game.world.script_state().clone();
+    let ledger = Arc::make_mut(&mut state.mods.factions);
+    let most = MOST_ENTRIES as u32;
+    for nth in 1..=most {
+        let key = (Owner::Group(nth), WATCH);
+        ledger.wanted.insert(key, 10);
+        ledger
+            .reputations
+            .insert(key, Reputation { fame: 5, infamy: 0 });
+        let who = 0x0200_0000 + nth;
+        ledger.members.insert(
+            who,
+            vec![Membership {
+                faction: WATCH,
+                rank: 0,
+            }],
+        );
+        ledger.safe_zones.insert(who, 5);
+        ledger.protected.insert(who);
+        ledger.disguises.insert(who, WATCH);
+    }
+    game.world.set_script_state(state);
+    let me = game.players[0];
+    let wanted = |of, bounty| FactionRequest::Wanted {
+        of,
+        faction: WATCH,
+        bounty,
+    };
+    let fame = |of, fame| FactionRequest::Reputation {
+        of,
+        faction: WATCH,
+        fame,
+        infamy: 0,
+    };
+    let zone = |metres| FactionRequest::SafeZone { at: me, metres };
+    let [new, old] = [Owner::Group(most + 1), Owner::Group(7)];
+    // The answer to one request: nothing when it happened, or the reason.
+    let mut asks = |request: FactionRequest| -> String {
+        game.ask(Request::Faction(request));
+        game.steps(2);
+        let heard = game.heard();
+        let refused = heard
+            .iter()
+            .find(|(topic, _)| topic == topics::CHANGE_REFUSED);
+        let reason = refused.and_then(|(_, facts)| facts.rsplit_once("reason="));
+        reason.map_or_else(String::new, |(_, why)| why.to_string())
+    };
+    let said = [
+        asks(wanted(new, Some(10))),
+        asks(fame(new, 10)),
+        asks(FactionRequest::Join {
+            who: me,
+            faction: WATCH,
+            rank: 0,
+        }),
+        asks(zone(5)),
+        asks(FactionRequest::Protect { who: me, on: true }),
+        asks(FactionRequest::Disguise {
+            who: me,
+            faction: Some(WATCH),
+        }),
+    ];
+    let there = [
+        asks(wanted(old, Some(20))),
+        asks(fame(old, 10)),
+        // What is not there can still be taken away.
+        asks(zone(0)),
+        asks(FactionRequest::Protect { who: me, on: false }),
+        asks(wanted(old, None)),
+        asks(wanted(new, Some(10))),
+    ];
+    let nobody = Owner::Faction(InternId::of("city:faction/nobody"));
+    let unknown = [asks(wanted(nobody, Some(10))), asks(fame(nobody, 10))];
+    check(
+        said.iter().all(|why| why == refusals::FULL)
+            && there.iter().all(String::is_empty)
+            && unknown.iter().all(|why| why == refusals::NAME),
+        format!(
+            "new entries: {said:?}. Entries that are there: {there:?}. A faction that does not exist: {unknown:?}"
+        ),
+    )
+}
+
 /// Six players in the same shop. In the first game they share one purse, and in the second one
 /// each has their own.
 fn purses() -> Result<String, String> {
     let run = |own_credits: bool| -> Result<(Game, Vec<i32>, Vec<Notice>), String> {
         let session = SessionRules {
-            own_credits,
+            credits: match own_credits {
+                true => Belonging::Character,
+                false => Belonging::Group,
+            },
             ..SessionRules::default()
         };
         let mut game = Game::new(6, session)?;
@@ -1017,7 +1255,7 @@ fn purses_without_scripts() -> Result<String, String> {
     let desk = Arc::new(Desk::default());
     let of = Arc::clone(&desk);
     let session = SessionRules {
-        own_credits: true,
+        credits: Belonging::Character,
         items: Belonging::Character,
         experience: Belonging::Character,
         ..SessionRules::default()
@@ -1080,7 +1318,7 @@ fn purses_without_scripts() -> Result<String, String> {
 fn coins() -> Result<[[i64; 2]; 2], String> {
     let run = |items_of: Belonging| -> Result<[i64; 2], String> {
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             items: items_of,
             ..SessionRules::default()
         };
@@ -1205,7 +1443,7 @@ void GiveXPToCreature(object oCreature, int nGiveXPAmount);
 /// waits, and a save keeps it.
 fn permanent_owners() -> Result<String, String> {
     let session = SessionRules {
-        own_credits: true,
+        credits: Belonging::Character,
         ..SessionRules::default()
     };
     let mut game = Game::new(2, session)?;
@@ -1697,7 +1935,7 @@ fn two_areas() -> Result<String, String> {
         let desk = Arc::new(Desk::default());
         let of = Arc::clone(&desk);
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             ..SessionRules::default()
         };
         let hooks: MakesHooks = Arc::new(move || asking(&of, session));
@@ -1881,7 +2119,7 @@ fn late_in_another_area() -> Result<String, String> {
     let desk = Arc::new(Desk::default());
     let of = Arc::clone(&desk);
     let session = SessionRules {
-        own_credits: true,
+        credits: Belonging::Character,
         approval_ms: Some(WAITS_MS),
         ..SessionRules::default()
     };
@@ -2258,7 +2496,7 @@ fn store_away() -> Result<String, String> {
     type Has = (Option<i64>, i64, i64, [u32; 2]);
     let run = |answer: Option<bool>, is_saved: bool, order: bool| -> Result<_, String> {
         let session = SessionRules {
-            own_credits: true,
+            credits: Belonging::Character,
             approval_ms: Some(WAITS_MS),
             ..SessionRules::default()
         };
@@ -2515,6 +2753,23 @@ fn looked_for() -> Result<String, String> {
     let alone = look(&mut all)?;
     all.asks([wanted(Owner::Holder(players[0]), None)]);
     let over = look(&mut all)?;
+    // The event names a group by its number and a whole faction by its id.
+    let create = FactionRequest::Create {
+        id: GUILD.to_string(),
+        title: "Guild".to_string(),
+        like: WATCH,
+    };
+    all.asks([create]);
+    let guild = Owner::Faction(InternId::of(GUILD));
+    let said = all.asks([
+        wanted(Owner::Group(GROUP), Some(50)),
+        wanted(guild, Some(60)),
+    ]);
+    let said: Vec<String> = said.into_iter().map(|(_, facts)| facts).collect();
+    let named = [
+        "owner=group group=5 faction=city:faction/watch bounty=50 wanted=true reason=probe.trader",
+        "owner=faction owner_faction=probe.trader:faction/guild faction=city:faction/watch bounty=60 wanted=true reason=probe.trader",
+    ];
     let mark = Some(300);
     check(
         quiet == ([None; 3], [false; 2])
@@ -2522,9 +2777,10 @@ fn looked_for() -> Result<String, String> {
             && own == ([mark, Some(100), None], [true, false])
             && hidden == ([mark, None, None], [false; 2])
             && alone == ([None, Some(100), None], [true, false])
-            && over == quiet,
+            && over == quiet
+            && said == named,
         format!(
-            "The bounties of the group and of the two players, and whom the guards attack: {both:?} for the mark of the group. With an own mark, and the second player in no group: {own:?}. In disguise: {hidden:?}. With the own mark alone: {alone:?}. Without marks: {over:?}."
+            "The bounties of the group and of the two players, and whom the guards attack: {both:?} for the mark of the group. With an own mark, and the second player in no group: {own:?}. In disguise: {hidden:?}. With the own mark alone: {alone:?}. Without marks: {over:?}. The events of a group and of a faction: {said:?}."
         ),
     )
 }

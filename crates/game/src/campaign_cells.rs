@@ -156,7 +156,7 @@ impl CampaignCells {
             .collect();
         Self {
             cells: GameCells::new(
-                StreamPolicyConfig::default(),
+                StreamPolicyConfig::for_host(),
                 cells,
                 active,
                 Box::new(loader),
@@ -221,12 +221,9 @@ impl Cells for CampaignCells {
         self.cells.choose(tick, used, active)
     }
 
-    fn sites_wanted(&mut self, sites: &[(InternId, String)]) {
-        for (_, area) in sites {
-            if let Some(cell) = self.cell_of(area) {
-                self.cells.want(cell);
-            }
-        }
+    fn sites_wanted(&mut self, sites: &[(InternId, String)]) -> Vec<String> {
+        let areas: Vec<String> = sites.iter().map(|(_, area)| area.clone()).collect();
+        self.modules_wanted(&areas)
     }
 
     fn modules_wanted(&mut self, modules: &[String]) -> Vec<String> {

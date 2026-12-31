@@ -36,7 +36,7 @@ name = "Distance to Tell Clients"
 value = 14_000.0
 unit = "m"
 range = [100.0, 100000.0]
-summary = "In a session, the clients of the players get the other cell when two groups are within {space.cells.tell_m} of each other."
+summary = "In a session, the clients of the players get the other cell when two groups of small ships are within {space.cells.tell_m} of each other. This is earlier than the groups come into one cell, which happens at {space.cells.merge_m}. With a big ship the groups come into one cell at {space.cells.big_merge_m}, and the clients get the other cell the same distance earlier."
 source = "ours"
 see = "sim::universe_space"
 
@@ -69,6 +69,16 @@ range = [0, 300000]
 summary = "When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most {space.cells.handoff_wait_ms:s} and arrives then."
 source = "ours"
 see = "sim::universe_travel"
+
+[cells.leave_wait_ms]
+name = "Longest Try to Change the Server"
+type = "u64"
+value = 30_000
+unit = "ms"
+range = [0, 300000]
+summary = "A ship cannot change the server while somebody on board fights, trades, talks or plays pazaak. It cannot change it either when the other server has no room. It tries for {space.cells.leave_wait_ms:s}. Then it comes out of its jump, and a ship that was about to land or to take off turns around."
+source = "ours"
+see = "sim::universe_travel::Universe::gives_up"
 
 [cells.area_wait_ms]
 name = "Longest Wait for an Area"
@@ -304,11 +314,12 @@ source = "ours"
 see = "sim::universe_traffic"
 
 [travel]
-title = "Fast Flight"
+title = "Flights Between Places"
 summary = """
 A ship on a fast flight through a star system steers around planets, moons and stars
 that lie across its course, keeping at least {space.travel.clears_radii} radii clear of
-each body's centre.
+each body's centre. A ship waits before it comes out of a jump or rises from an area while
+{space.travel.most_ships} or more are already at that place.
 """
 
 [travel.clears_radii]
@@ -319,6 +330,18 @@ range = [1.0, 10.0]
 summary = "A ship on a fast flight clears any planet, moon or star along its way by at least {space.travel.clears_radii} body radii."
 source = "ours"
 see = "sim::universe_travel::way_to"
+
+[travel.most_ships]
+name = "Most Ships Where a Ship Arrives"
+type = "u32"
+value = 300
+unit = "ships"
+range = [1, 4096]
+summary = """
+A ship waits before it comes out of a jump or rises from an area while {space.travel.most_ships}
+or more are already within {space.cells.split_m} of that place. It asks again every second."""
+source = "ours"
+see = "space_api::TravelRules::waits"
 
 [campaign]
 title = "Campaign Clock"

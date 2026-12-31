@@ -305,6 +305,12 @@ area at a time. A mod turns this on in its `mod.toml`.
 flight = true
 ```
 
+The repository has two finished mods with this line, because a mod belongs to one game.
+`samples/mods/free-flight-k1` is for KOTOR, and `samples/mods/free-flight-tsl` is for KOTOR 2. To
+play with flights, open **Mods** in the kjk launcher, click **Add** and choose the folder for your
+game. The command `kjk mod add samples/mods/free-flight-k1` does the same. The mod works with a new
+game and with saves from before.
+
 Without this line in any mod, both games play as they always did. Two session rules also give
 a campaign several areas at a time, but no flights. They are `guests = "character"` and a
 `new_module` that does not move everybody (`docs/modding-sdk/campaign.md`).
@@ -337,8 +343,26 @@ the ships and open space. If the game cannot use this file, it goes on from the 
 says so. This happens when the file is damaged, or when the save was made with other records.
 
 The player can also save while the ship is in space, or from inside of the ship. The list of
-saves then shows the name of the planet nearby, such as "Dantooine - Space". The game makes
-autosaves only while the player is in an area.
+saves then shows the name of the planet nearby, such as "Dantooine - Space". Far away from every
+planet it shows the name of the star system.
+
+The game also makes autosaves in a flight. It makes one at each of these moments.
+
+- The ship has taken off and is in space.
+- The ship has arrived in another star system.
+- The ship has arrived at another planet or station after a fast flight.
+- The ship has docked at a station or at another ship.
+- The ship has landed, and the player is still in the same area as before the flight or in a ship.
+  A player who comes into another area gets the autosave of that area, as always.
+
+No autosave is made during a jump, while the ship takes off or lands, or in a fight. A fight means
+here that another ship attacks the player's ship or a ship that fights for the party, or that one
+of these ships attacks somebody. The autosave is then made as soon as this is over. The player can
+still save by hand. The session rule `save_every_min` works in space too. A player who turns the
+option "Autosave" off gets no autosave in a flight either.
+
+When the player loads an autosave, the ship is at the same place with the same speed, and everybody
+in it is where they were.
 
 A save that was made in space needs the mod that turns flights on. Without such a mod the game does
 not load it. The message says that the save was made in space and that the mod has to be turned on
@@ -357,7 +381,11 @@ landing place of the area. The crew stays in the ship all the time. The other sh
 squad stay in space, because each ship needs a landing place of its own.
 
 A ship waits above the area until the area is loaded and a landing place is free. So a
-ship that stands on the only landing place keeps others from landing.
+ship that stands on the only landing place keeps others from landing. The players on board read
+that there is no free place. When the area cannot be loaded, they read that. The
+pilot can then stop the landing with the keys for a flight or with `voyage stop` in the console.
+The ship comes out above the planet, on the side of its star, like a ship that took off there. A
+landing cannot be stopped before the ship has arrived above the area.
 
 A ship that stands in such an area can take off from any spot there. It prepares for 4
 seconds and comes out above the planet, on the side of its star.
@@ -488,7 +516,8 @@ without flights does not use the field.
 - The players can fly the ship anywhere. It stays there until the variable gets the number of
   another site, for example because the party chose a planet on the galaxy map. Then the ship is
   docked at that site. A ship in a jump arrives first. When a player sits in a ship that flies, the
-  ship goes to the site after the player has left the seat.
+  ship goes to the site after the player has left the seat. Other ships that fly fast together with
+  it do not go to the site. They stop where they are.
 - A ship that lands on the site where the story has it is docked there again. On every other site it
   lands on a landing place.
 - A flight does not change the variable, so the scripts of the game do not notice it. The door of
@@ -675,12 +704,17 @@ Only the field `model` is required. Its value is `hyperdrive` for the rules of t
 | `launch_charge_s` | 4 | How long a ship prepares before it takes off, in seconds. |
 | `arrive_km`, `arrive_radii` | 15, 0.1 | How far from a surface a ship comes out. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
 
-A ship waits before it comes out of a jump or rises from an area when 300 other ships are
-already close to that place. The rule `space.cells.split_m` says how close. The ship asks again every second and comes out as soon as there
-are fewer. The limit is a number of ships and not the time that the computer needs for them,
+A ship waits before it comes out of a jump or rises from an area while too many other ships are
+near that place. The rule `space.cells.split_m` says how close to the place they count. The ship
+asks again every second and comes out as soon as there are fewer. The rule
+`space.travel.most_ships` in `data/rules/space.toml` is the number of ships, and a project can
+change it. The limit is a number of ships and not the time that the computer needs for them,
 because a recording must have the same result on every computer. Rules of another crate can
-have another limit (`TravelRules::waits`), and a mod can change the answer. The check is `a ship
-waits for room at the end of its jump`.
+have another limit (`TravelRules::waits`), and a mod can change the answer. The checks are `a ship
+waits for room at the end of its jump` and `a project changes how many ships can arrive`.
+
+Ships that arrive at the same place come out 2 km beside each other. When 64 of them are in a row,
+the next ones come out in another row 2 km above it.
 
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
 `most_s`. A damaged drive takes longer, up to twice as long.
@@ -1019,6 +1053,13 @@ stays when the project writes its own galaxy into the field `galaxy` of that sys
 star system that stays to one that is left out is an error, and `kjk mod check` names it. The
 sample projects `samples/projects/frontier` and `samples/projects/gatelanes` have such a galaxy.
 
+`kjk play --stage space` starts beside a station of this galaxy. It is the waystation
+(`kjk.vehicles:vehicle/waystation`) whose star system is closest to the place `[0, 0, 0]` of the
+galaxy. So a project writes `galaxy_km = [0, 0, 0]` into the star system where its players begin,
+and puts a waystation into that system. When the galaxy has no waystation, the stage is beside the
+closest other station. The group `areas of the space stage` of `kjk sim probes` checks this with
+both sample projects.
+
 A galaxy has far more star systems than a computer can hold. The game therefore makes only
 those that a ship can reach. A ship with a player on board has charts. They name the sector
 of the star system in which the ship is. The game knows every star system in that sector and
@@ -1139,6 +1180,10 @@ the square.
   game runs.
 - **Belts.** A belt is one mesh with 3,600 rocks. No rock is smaller on the screen than about one pixel.
   Rocks that are very close to the camera fade away.
+- **Doorways.** Somebody at the port of a station can look into a docked ship and out of its windows.
+  The planets around the ship are then drawn only in the opening, and those of the area only beside it.
+  Two docked ships have one sky, and the opening between them does not cut it. The sky of a ship that
+  is docked at a station and at another ship is therefore cut only at the port of the station.
 - **Cost.** A scene without space has none of these meshes. At most 96 bodies and far ships are drawn at
   once, and the nearest ones come first.
 
@@ -1163,8 +1208,12 @@ group `space stage` compares the places of the bodies with a sky that is painted
   squad, and it rests in there. That cell is nowhere until the ship arrives.
 - When something else is in the ship's cell, the universe makes the cell for the journey as
   soon as the charge begins (a berth). The clients of the players on board have the time of
-  the charge to load it. The ship then waits for them. The rule `space.cells.journey_wait_ms` of
-  `data/rules/space.toml` says how long at most. The same wait is at the end of a journey. When it is over in open space and a player's computer still does not have the place,
+  the charge to load it. A player who comes on board during the charge counts too, and one who
+  gets out does not count any longer. The ship flies on during the charge. When it gets more than
+  131 km away from the new cell, this cell is moved to the ship before the ship goes into it. The
+  ship then waits for the clients. The rule `space.cells.journey_wait_ms` of
+  `data/rules/space.toml` says how long at most. The same wait is at the end of a journey. When it
+  is over in open space and a player's computer still does not have the place,
   the ship goes on without this player. Until the computer is ready, the ship does what it does
   for a player who lost the connection (`on_disconnect` in the record of the ship). With `ai` its
   own pilot flies it. Ships that only fly close to each other wait for a shorter time
@@ -1173,13 +1222,19 @@ group `space stage` compares the places of the bodies with a sky that is painted
   lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
   the host which areas are needed), the clients have it, and a landing place is free. Then
   the ship's cell is moved over that place, and the ship crosses into the area with
-  everybody on board. A ship that takes off gets a cell of open space with the vehicles and
+  everybody on board. The ship also waits while the area has too many visitors to take everybody
+  on board (`sim::visitors::MAX_VISITORS`). A ship that takes off gets a cell of open space with the vehicles and
   the star systems of the area.
 - Only the host asks the travel rules. The random numbers of a jump come from the seed of
   the universe, the number of the ship and the time. A replay gets the same ones.
 - `Universe::interrupt_travel` ends the journey of a ship in the next tick, whatever the
   travel rules say. A charge stops, a fast flight ends where the ship is, and a ship in a
-  jump comes out between the stars. A ship that is landing or taking off cannot be stopped.
+  jump comes out between the stars. It does nothing for a ship that is landing or taking off.
+- `Universe::refuse_module` says that the host cannot load an area. A ship can fly down to this
+  area all the same, because the order of a pilot must have the same result in every replay. It
+  waits above the area then, and its crew is told (`Refusal::NoArea`). When the landing places are
+  taken, the crew is told too (`Refusal::NoRoom`). The pilot stops the landing with the order
+  `TravelOrder::Stop`, and the ship then comes out like one that took off.
 - `Universe::last_travels` says what happened to travelling ships in the last tick.
 
 The checks are the groups `travel` and `landing` of `kjk sim probes`.
@@ -1219,6 +1274,12 @@ flights` of `kjk sim probes`, and the group `sessions with cells` of `kjk net pr
 The thread that writes saves (`crates/game/src/save_thread.rs`) also writes `universe.kjku`. It writes
 the save first, then this file with the hash of the save. The campaign's list of saves gets
 the new save only after both are on the disk (`campaign_view::tell`).
+
+`crates/game/src/flight_autosave.rs` has the rules for the autosaves in a flight. The player's own
+game asks its host once a second where the ship of the player is (`flight_autosave::look`), and
+`Flight::observe` compares this with the answers before. `flight_autosave::refusal` says when an
+autosave waits. `campaign_view::autosave` makes the save in the same way as one that the player asks
+for. The checks are the group `autosaves in flights` of `kjk sim probes`.
 
 ### Star systems of a generator in the simulation
 

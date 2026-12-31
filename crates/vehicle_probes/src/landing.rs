@@ -3,6 +3,7 @@
 //! The area is a flat field on Dantooine with two landing places. A courier stands on the
 //! first one from the beginning.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use collision::UNIT;
@@ -15,19 +16,22 @@ use sim::{
     Command, FIRST_OWN_CELL, Level, LevelCraft, RecordedCellLifecycle, SimId, SimWorld, StepReason,
     TickInput, TravelStep, Universe, UniverseRecording, WorldConfig,
 };
-use sim_core::campaign::{Owner, Request};
+use sim_core::campaign::{Owner, Request, SessionRules};
 use sim_core::cold_cx::ColdCx;
 use sim_core::events::topics;
 use sim_core::faction::{Agreement, AgreementKind, Ends, FactionRequest};
 use sim_core::systems::{Cadence, Called, Cursor, System, SystemHook, Work};
 use sim_core::universe::CellFrame;
-use sim_core::{CellId, InternId};
+use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId};
+use sim_world::craft::RigidState;
+use sim_world::notice::Notice;
 use sim_world::travel::{Refusal, Travel};
 use vehicle_api::apart;
 
 use crate::docks::{ABOARD, level_of};
 use crate::guns::put_as;
 use crate::news::Heard;
+use crate::pods::fill;
 use crate::travel::{
     DANTOOINE, DANTOOINE_KM, FIELD, GUEST, PILOT, START_KM, Trip, catalogs_with, id, level_for,
 };
@@ -186,6 +190,23 @@ pub fn in_space() -> Result<(Universe, CellId), String> {
     Ok((trip.drive.universe, home))
 }
 
+/// The ship of the player lands on the field, takes off again and flies to another star system.
+/// Pirates pull it out of its jump on the way. `look` sees the universe once in each second.
+pub fn on_a_journey(mut look: impl FnMut(&mut Universe) + 'static) -> Result<(), String> {
+    let mut trip = Trip::new(true)?;
+    let mut ticks = 0;
+    trip.after = Some(Box::new(move |universe, _| {
+        ticks += 1;
+        if ticks % TICKS_A_SECOND == 0 {
+            look(universe);
+        }
+        Ok(())
+    }));
+    trip.lands(|_| Ok(()))?;
+    trip.takes_off(|_| Ok(()))?;
+    trip.flies_to_tatooine()
+}
+
 struct Landing {
     /// Whether the ship waited for the area, and the host knew about it.
     waits: bool,
@@ -280,6 +301,186 @@ fn from_the_ground() -> Result<String, String> {
         format!(
             "the ship flew {flew_m:.0} m in the area, came out {high_km:.1} km above Dantooine in the cell {home:?} and landed at {at:.1?} with {speed:.3} m/s. The same after loads: {is_same}. The player inside of it moved by at most {:.2} mm",
             trip.moved * 1_000.0
+        ),
+    )
+}
+
+/// A pilot who orders the start and stops it without an end uses one cell more and not all of
+/// them. The ship can still take off after that.
+fn keeps_one_berth() -> Result<String, String> {
+    let mut trip = Trip::in_area("field")?;
+    let [before, most, after] = trip.changes_its_mind(Goal::Launch)?;
+    trip.takes_off(|_| Ok(()))?;
+    check(
+        most == before + 1 && after == before,
+        format!(
+            "{before} cells were active before the orders, at most {most} meanwhile, and {after} after them"
+        ),
+    )
+}
+
+/// The guest comes on board while the ship prepares to take off, or gets out then.
+fn waits_for_its_crew() -> Result<String, String> {
+    let of = |comes: bool| Trip::in_area("field")?.changes_its_crew(Goal::Launch, SPACE, comes);
+    Ok(format!("{}. {}", of(true)?, of(false)?))
+}
+
+/// A ship flies down to an area of another server that never takes it in. When the host ends the way
+/// down, the ship turns round and comes back into space.
+fn turns_round() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let (ship, site) = (trip.ship, id(SITE));
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(10.0, TravelStep::Descending(site))?;
+    let ends_here = trip.drive.universe.interrupt_travel(ship);
+    (trip.drive.universe).set_elsewhere(BTreeMap::from([(site, 1)]));
+    trip.fly(Command::default(), 5.0)?;
+    let waits = matches!(trip.travel()?, Some(Travel::Descent(_)));
+    let ends = trip.drive.universe.interrupt_travel(ship);
+    trip.until_told(5.0, TravelStep::Launched(site))?;
+    trip.until_told(15.0, TravelStep::Risen(id(DANTOOINE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    trip.is_steered()?;
+    let (high_km, nose_deg) = trip.above_planet()?;
+    let left = trip.travel()?;
+    check(
+        !ends_here && waits && ends && left.is_none(),
+        format!(
+            "the host could end the way down to an area of its own: {ends_here}, and to an area of another server: {ends}. The ship had waited there for 5 seconds: {waits}. It came out {high_km:.1} km above Dantooine with its nose {nose_deg:.1} degrees away from the sky, and then {left:?}"
+        ),
+    )
+}
+
+/// What the players were told about a landing that does not end, each with the seat.
+fn reasons(trip: &Trip) -> Vec<(u8, Refusal)> {
+    let reasons = trip.heard.iter().filter_map(|(seat, notice)| match notice {
+        Notice::CannotTravel(why @ (Refusal::NoRoom | Refusal::NoArea)) => Some((seat.0, *why)),
+        _ => None,
+    });
+    let mut reasons: Vec<(u8, Refusal)> = reasons.collect();
+    reasons.sort_by_key(|(seat, _)| *seat);
+    reasons
+}
+
+/// Both landing places are taken. The crew is told, and its pilot flies back into space. When one
+/// of the places is free again, the ship lands there.
+fn turns_back() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    trip.open_field()?;
+    let level = trip.drive.level.clone();
+    let courier = (level.vehicles().vehicle(id(COURIER))).ok_or("there is no courier")?;
+    let at = CraftPos::from_metres([FREE_AT[0], FREE_AT[1], 3.0]).ok_or("no such place")?;
+    let body = RigidState::at(at, DetQuat::IDENTITY);
+    let craft = (level.vehicles()).new_craft(courier, body, Medium::Air, PartInstanceId::default);
+    let universe = &mut trip.drive.universe;
+    let other = (universe.spawn_craft_in_cell(FIELD, &craft)).ok_or("no number is left")?;
+    let site = id(SITE);
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(15.0, TravelStep::Descending(site))?;
+    // The descent takes 1.5 seconds, and it goes on until then.
+    let early = trip.order(TravelOrder::Stop)?;
+    trip.fly(Command::default(), 6.0)?;
+    let is_down = matches!(trip.travel()?, Some(Travel::Descent(_)));
+    let told = reasons(&trip);
+    // A loaded game goes on in the same way.
+    trip.reload()?;
+    trip.fly(Command::default(), 2.0)?;
+    trip.refused.clear();
+    let late = trip.order(TravelOrder::Stop)?;
+    trip.until_told(3.0, TravelStep::Risen(id(DANTOOINE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    let (high_km, nose_deg) = trip.above_planet()?;
+    let is_free = trip.travel()?.is_none();
+    trip.is_steered()?;
+    // The other ship stands somewhere else now.
+    let away = CraftPos::from_metres([60.0, 0.0, 3.0]).ok_or("no such place")?;
+    let field = trip.drive.universe.cell_mut(FIELD).ok_or("no field")?;
+    field.sim_mut().change_craft(other, |craft| {
+        if let Some(body) = &mut craft.body {
+            body.body.pos = away;
+        }
+    });
+    trip.heard.clear();
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(20.0, TravelStep::Landed(site))?;
+    trip.fly(Command::default(), 1.0)?;
+    let (at, _) = trip.place()?;
+    let again = reasons(&trip);
+    let no_room = Refusal::NoRoom;
+    check(
+        early == Some(Refusal::NotNow)
+            && is_down
+            && told == [(0, no_room), (1, no_room)]
+            && late.is_none()
+            && is_free
+            && (high_km - DANTOOINE_KM / 10.0).abs() < 5.0
+            && nose_deg < 5.0
+            && again.is_empty()
+            && (at[0] - FREE_AT[0]).abs() < 0.5
+            && (at[1] - FREE_AT[1]).abs() < 0.5,
+        format!(
+            "a stop during the descent: {early:?}. The ship still waited 4 s later: {is_down}. The players were told {told:?}. A stop then: {late:?}. The ship came out {high_km:.1} km above Dantooine with its nose {nose_deg:.1} degrees away from the sky. When a place was free it stood at {at:.1?}, and the players were told {again:?}"
+        ),
+    )
+}
+
+/// The host cannot load the area. The crew is told, the host is not asked again, and the pilot
+/// flies back into space.
+fn broken_area() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let site = id(SITE);
+    trip.goes(Goal::Land(site))?;
+    let before = trip.drive.universe.wanted_sites() == [site];
+    let is_known = trip.drive.universe.refuse_module("FIELD");
+    let after = trip.drive.universe.wanted_sites();
+    trip.until_told(15.0, TravelStep::Descending(site))?;
+    trip.fly(Command::default(), 6.0)?;
+    let told = reasons(&trip);
+    let late = trip.order(TravelOrder::Stop)?;
+    trip.until_told(3.0, TravelStep::Risen(id(DANTOOINE)))?;
+    trip.fly(Command::default(), 1.0)?;
+    let is_free = trip.travel()?.is_none();
+    // Nobody waits for another area.
+    let other = trip.drive.universe.refuse_module("cave");
+    let no_area = Refusal::NoArea;
+    check(
+        before
+            && is_known
+            && after.is_empty()
+            && told == [(0, no_area), (1, no_area)]
+            && late.is_none()
+            && is_free
+            && !other,
+        format!(
+            "the host was asked for the area: {before}. It said no, and somebody waited for it: {is_known}. It was asked for {} areas after that. The players were told {told:?}. A stop: {late:?}. The ship was free again: {is_free}. Somebody waited for another area: {other}",
+            after.len()
+        ),
+    )
+}
+
+/// So many creatures are in the area that nobody else can come in. The ship waits above it with
+/// everybody on board, and the crew is told.
+fn full_area() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    trip.open_field()?;
+    let site = id(SITE);
+    trip.goes(Goal::Land(site))?;
+    trip.until_told(15.0, TravelStep::Descending(site))?;
+    // The creatures come shortly before the descent ends, because so many of them need much time.
+    trip.fly(Command::default(), 1.3)?;
+    let above = trip.cell()?;
+    fill(&mut trip.drive, FIELD)?;
+    trip.fly(Command::default(), 0.5)?;
+    let waits = matches!(trip.travel()?, Some(Travel::Descent(_)));
+    let is_told = (trip.told.iter()).any(|(_, what)| *what == TravelStep::Landed(site));
+    let stays = trip.cell()? == above;
+    let told = reasons(&trip);
+    let no_room = Refusal::NoRoom;
+    check(
+        waits && !is_told && stays && told == [(0, no_room), (1, no_room)],
+        format!(
+            "the ship waits in its own cell: {}. It was reported as landed: {is_told}. The players were told {told:?}",
+            waits && stays
         ),
     )
 }
@@ -520,15 +721,31 @@ fn repeats() -> Result<String, String> {
     )
 }
 
-/// The mod of [`pilot_answers`]. It asks once for the agreement that the check wants.
+/// A mod that asks once for the agreement that the check wants, in a project with these rules.
 #[derive(Clone, Default)]
-struct Duels(Arc<Mutex<Option<Agreement>>>);
+pub(crate) struct Duels {
+    pub(crate) wanted: Arc<Mutex<Option<Agreement>>>,
+    pub session: SessionRules,
+}
+
+impl Duels {
+    /// The mod asks for a duel between these two in its next tick.
+    pub(crate) fn ask(&self, sides: [SimId; 2]) {
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) = Some(Agreement {
+            number: 1,
+            kind: AgreementKind::Duel,
+            sides: sides.map(Owner::Holder),
+            ends: Ends::default(),
+        });
+    }
+}
 
 const DUELS: &str = "probe.duels";
 
 impl SystemHook for Duels {
     fn run(&self, _: Work, _: Cursor, _: u64, cx: &mut ColdCx<'_>) -> Called {
-        let wanted = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        let wanted = wanted.take();
         let start = |own| cx.request(Request::Faction(FactionRequest::Start(own)));
         Called {
             fuel: 1_000,
@@ -539,7 +756,10 @@ impl SystemHook for Duels {
 
 impl ModHooks for Duels {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks::default();
+        let mut hooks = Hooks {
+            session: self.session,
+            ..Hooks::default()
+        };
         hooks.mod_ids.insert(0, DUELS.to_string());
         hooks.systems.push(System {
             mod_index: 0,
@@ -570,13 +790,7 @@ fn pilot_answers() -> Result<String, String> {
     let cabin = trip.drive.universe.cell_mut(ABOARD).ok_or("no inside")?;
     let guest = cabin.snapshot().body(GUEST).ok_or("no second player")?.id;
     trip.drive.universe.keep_mod_events(true);
-    let sides = [trip.ship, guest].map(Owner::Holder);
-    *duels.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Agreement {
-        number: 1,
-        kind: AgreementKind::Duel,
-        sides,
-        ends: Ends::default(),
-    });
+    duels.ask([trip.ship, guest]);
     trip.fly(Command::default(), 0.1)?;
     let mut input = TickInput::default();
     input.insert(PILOT, Command::default());
@@ -728,6 +942,18 @@ pub fn probes() -> Checks {
             from_the_ground(),
         ),
         (
+            "starts that a pilot stops at once use one cell",
+            keeps_one_berth(),
+        ),
+        (
+            "a player who comes on board before the start",
+            waits_for_its_crew(),
+        ),
+        (
+            "a ship that no other server takes in turns round",
+            turns_round(),
+        ),
+        (
             "a player still has the items in space, in the ship and after a landing",
             keeps_the_items(),
         ),
@@ -736,6 +962,12 @@ pub fn probes() -> Checks {
             cheats_in_space(),
         ),
         ("ships that cannot land", refuses()),
+        ("a ship turns back when there is no place", turns_back()),
+        (
+            "a ship turns back from an area that is broken",
+            broken_area(),
+        ),
+        ("a ship waits above an area that is full", full_area()),
         (
             "a landing that is saved, turned round and replayed",
             repeats(),

@@ -1,4 +1,4 @@
-# Tier-3 mods: code in WebAssembly
+# Tier-3 mods
 
 A Tier-3 mod is a Tier-1 mod (`tier1-spec.md`) that also brings code. The
 code is a WebAssembly module that offers one or more of the sim's hooks,
@@ -132,7 +132,8 @@ hooks of version 7 work together with a mod's `[sim]` section, which needs
 mod whose `[sim]` section is switchable. `docs/WASM.md`, section "Engine API 0.3", describes
 them, their imports and their commands.
 
-A mod is a Tier-3 mod because it has a `[wasm]` section. `[mod].tier` stays 1 or is left out, because 1 is the only value `mod.toml` v0.1 accepts.
+A mod is a Tier-3 mod because it has a `[wasm]` section. `[mod].tier` can be 1, 2 or 3, or it can be
+left out. The number changes nothing.
 
 `capabilities.wasm = true` and the `[wasm]` section go together. A manifest
 with one and not the other is refused. `rules` and `rows` together may name
@@ -527,8 +528,9 @@ described in `tier2-spec.md`, section "Vehicles".
 ### Reading vehicles and giving orders
 
 A module with `kjk.vehicle@1` can also read every vehicle and ask for changes. It can do this in
-`kjk_part_tick`, `kjk_pilot_plan`, `kjk_on_event`, `kjk_on_action`, `kjk_system_tick` and
-`kjk_on_time_advance`.
+`kjk_part_tick`, `kjk_pilot_plan`, `kjk_actor_tick`, `kjk_on_event`, `kjk_on_action`,
+`kjk_system_tick` and `kjk_on_time_advance`. In `kjk_price_quote` and `kjk_service_call` it can only
+read.
 
 - It can read where a vehicle is, how fast it is, what is left of its hull and its shields, its
   parts, its seats and what its sensors have found.
@@ -601,7 +603,8 @@ in six of these decisions. All of these functions run only on the host, and they
 
 The section `[space]` itself has one key, and it needs no function and no interface. With
 `flight = true` ships can fly from planet to planet in a campaign with this mod
-(`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+(`docs/STAR-SYSTEMS.md`, "Flights in a campaign"). The samples `samples/mods/free-flight-k1` and
+`samples/mods/free-flight-tsl` have only this key.
 
 Several mods can want the same decision. Each section except the last one therefore has the key
 `way`, which says how the mod takes part.
@@ -672,7 +675,8 @@ A mod that needs the campaign, for example a quest that puts a ship at a place, 
 
 ### Generators of star systems
 
-A generator fills a galaxy with star systems. `[space.generators.<name>]` needs the list `versions`.
+A generator fills a galaxy with star systems. `[space.generators.<name>]` needs the list `versions`
+with whole numbers from 1 on. A mod can have 8 generators.
 
 ```toml
 [space.generators.spiral]
@@ -731,6 +735,7 @@ and never time, so every computer in co-op reaches them at the same point.
 | Systems (`kjk_system_tick`, `kjk_on_time_advance`) | 520,000 units of fuel | The call waits for the next tick. |
 | Events (`kjk_on_event`, `on_event` of scripts) | 400,000 units of fuel, and 1,024 events. Each mod can get 256 of them. | The event waits for the next tick. At most 1,024 events can wait, and the rest are dropped and counted. |
 | Parts and plans of AI pilots (`kjk_part_tick`, `kjk_pilot_plan`) | 400,000 units of fuel. Parts come first. | The part or the pilot is left out until its next regular turn. |
+| Characters (`kjk_actor_tick`) | 400,000 units of fuel | The characters that are left get no turn in this tick. Another mod is the first one in the next tick. |
 | Hits on vehicles (`kjk_on_craft_damage`) | 400,000 units of fuel, and 32 calls for each mod | The hit keeps the result that it has. |
 | Sensors (`kjk_space_sensors`) | 2,048 ships in a cell | The ship keeps the sensors that kjk worked out. The mods have equal shares. |
 | Detail (`kjk_space_detail`) | 1,168 ships in a cell | The ship keeps the detail that kjk chose. The mods have equal shares. |
@@ -805,7 +810,7 @@ A module in Rust:
 - exports `init_post_load` and each hook function with
   `#[unsafe(no_mangle)] pub extern "C"`.
 
-`samples/mods/sith-bleed/wasm/src/lib.rs` is a module of 178 lines that
+`samples/mods/sith-bleed/wasm/src/lib.rs` is a small module that
 does all of this. A sim module must not keep state between calls, must not
 recurse deeply, and may import only the functions that `docs/WASM.md` names.
 `samples/mods/bounty-prices/wasm/src/lib.rs` is a smaller module, which hears
@@ -814,7 +819,7 @@ events and answers other mods.
 ## Client-side presentation modules
 
 A mod with `capabilities.view_wasm = true` and a `[view_wasm]` section runs a
-stateful client-side WASM module (View ABI v1 to v3, `docs/WASM.md`) that
+stateful client-side WASM module (View ABI v1 to v4, `docs/WASM.md`) that
 can read frame snapshots, subscribed `all_peers` components, and reliable
 `ModNotice` events, and emit `UiDataBus` values, VFX, audio, declared
 `send_mod_input` actions, and clamped camera poses without affecting co-op join

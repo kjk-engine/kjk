@@ -1166,8 +1166,8 @@ unique mod IDs for discrete notices). A view mod receives only notices emitted
 by sim mods listed in its `[view_wasm].notices` array, and `ViewNoticeHeader::mod_index`
 is the 0-based position in that array rather than the profile's load-order
 `sim_mod_index`. `kjk mod check` validates `[view_wasm].notices` entries and
-warns on profile checks when a subscribed mod is missing or has no `[wasm]`
-section.
+warns on profile checks when a subscribed mod is missing or has no code that
+sends notices, which is a `[wasm]`, `[sim]` or `[scripts]` section.
 
 ### Exports, imports, and hostcalls
 

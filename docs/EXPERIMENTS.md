@@ -219,7 +219,8 @@ kjk sim probes --only "ship sounds"
   differ in a frame. These may be 1.5 times as many as without a move of the origin, and 0.1% of the
   picture more.
 - It films with MSAA, TAA, FSR, DLSS and ray-traced light. `--look taa` films with only one of them. A
-  kind that the computer does not have is left out, and the command says so.
+  kind that the computer does not have is left out, and the command says so. When no kind is left, the
+  command ends with an error.
 - It needs a graphics card, and DLSS needs one of NVIDIA. The three films take about 1.2 GB on the disk
   and are deleted afterwards.
 - Frame generation is not part of it, because the game makes these frames only in a window. Somebody has
@@ -367,6 +368,18 @@ kjk net cells --only hostile_cells --seed 1..200
 - Pass rule: no session stops, the hostile player gets nothing that an honest one could not get,
   and is told of nothing that is hidden. All recordings replay to the same hashes.
 - It needs nothing else. CI plays the first three seeds for a short time.
+
+The second part has three ships in open space. Each of the two players flies one of them, and the
+third one is too far away for the sensors of both. The host sends the players only the ships that
+their sensors have found, as a server with the setting `hide_unknown_ships` does
+([`SERVER.md`](SERVER.md)).
+
+```sh
+cargo run --release -p vehicle_probes --example vehicles -- "a hostile client in space"
+```
+
+- Pass rule: the same as above. The hostile player is also never told of the third ship, and the
+  honest player still sits in the first ship at the end.
 
 ## E23 Six players in six places
 

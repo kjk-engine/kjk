@@ -103,6 +103,25 @@ struct ActiveBridge {
 
 thread_local! {
     static ACTIVE: RefCell<Option<ActiveBridge>> = const { RefCell::new(None) };
+    /// The counter and the most operations of a script whose top level runs. There is no
+    /// [`ActiveBridge`] then.
+    static AT_TOP: RefCell<Option<(Arc<AtomicU64>, u64)>> = const { RefCell::new(None) };
+}
+
+/// While it lives, [`charge`] counts for the top level of a script.
+pub(crate) struct TopGuard;
+
+impl TopGuard {
+    pub(crate) fn enter(ops_counter: Arc<AtomicU64>, ops_budget: u64) -> Self {
+        AT_TOP.set(Some((ops_counter, ops_budget)));
+        Self
+    }
+}
+
+impl Drop for TopGuard {
+    fn drop(&mut self) {
+        AT_TOP.set(None);
+    }
 }
 
 /// RAII guard installing a `ColdCx` + optional RPC/record bridge for the
@@ -202,23 +221,33 @@ pub(crate) fn with_cx_mut<R>(
     })
 }
 
-/// Charges the running call for what a function read for it. Each number and each field of a row
-/// counts as one operation.
+/// Charges the running call, or the top level of a script, for what a function read or made for
+/// it. Each number and each field of a row counts as one operation.
 pub(crate) fn charge(fields: usize) -> Result<(), Box<EvalAltResult>> {
-    ACTIVE.with(|slot| {
-        let borrow = slot.borrow();
-        let Some(active) = borrow.as_ref() else {
-            return Ok(());
-        };
-        let before = active
-            .ops_counter
-            .fetch_add(fields as u64, Ordering::Relaxed);
-        if before.saturating_add(fields as u64) > active.ops_budget {
-            return Err(rhai_err(
-                "the script used up its operations while it read rows",
-            ));
+    let count = |ops_counter: &AtomicU64, most: u64, said: &str| {
+        let before = ops_counter.fetch_add(fields as u64, Ordering::Relaxed);
+        if before.saturating_add(fields as u64) > most {
+            return Err(rhai_err(said));
         }
         Ok(())
+    };
+    let of_call = ACTIVE.with_borrow(|active| {
+        active.as_ref().map(|active| {
+            let said = "the script used up its operations while it read rows or bytes";
+            count(&active.ops_counter, active.ops_budget, said)
+        })
+    });
+    of_call.unwrap_or_else(|| {
+        AT_TOP.with_borrow(|top| {
+            let Some((ops_counter, most)) = top else {
+                return Ok(());
+            };
+            let said = format!(
+                "the script used up its {most} operations outside of its functions while it made \
+                 `binary` values"
+            );
+            count(ops_counter, *most, &said)
+        })
     })
 }
 

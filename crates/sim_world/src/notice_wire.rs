@@ -130,6 +130,8 @@ impl Notice {
                 let nth = CHEAT_OUTCOMES.iter().position(|each| each == outcome);
                 out.u8(nth.map_or(u8::MAX, |nth| nth as u8));
             }
+            Self::PortLocked => out.u8(30),
+            Self::StaysAboard => out.u8(31),
         }
         Some(writer.0)
     }
@@ -200,6 +202,8 @@ impl Notice {
                 let outcome = CHEAT_OUTCOMES.get(usize::from(input.u8()?));
                 Self::Cheat(*outcome.ok_or_else(|| input.invalid("outcome of a cheat", at))?)
             }
+            30 => Self::PortLocked,
+            31 => Self::StaysAboard,
             _ => return Err(input.invalid("notice", at)),
         };
         reader.finish()?;
@@ -208,7 +212,7 @@ impl Notice {
 }
 
 /// The outcomes of a cheat by their numbers in the bytes.
-const CHEAT_OUTCOMES: [CheatOutcome; 10] = [
+const CHEAT_OUTCOMES: &[CheatOutcome] = &[
     CheatOutcome::Done,
     CheatOutcome::Off,
     CheatOutcome::HostOnly,
@@ -240,6 +244,8 @@ fn put_travel_refusal(why: Refusal, out: &mut Writer) {
         Refusal::NoWay => (3, InternId::NONE),
         Refusal::NoDrive => (4, InternId::NONE),
         Refusal::NotNow => (5, InternId::NONE),
+        Refusal::NoRoom => (6, InternId::NONE),
+        Refusal::NoArea => (7, InternId::NONE),
     };
     out.u8(kind);
     place.encode(out);
@@ -256,6 +262,8 @@ fn travel_refusal(input: &mut Reader<'_>) -> Result<Refusal, DecodeError> {
         3 => Refusal::NoWay,
         4 => Refusal::NoDrive,
         5 => Refusal::NotNow,
+        6 => Refusal::NoRoom,
+        7 => Refusal::NoArea,
         _ => return Err(input.invalid("reason why a ship stays", at)),
     })
 }

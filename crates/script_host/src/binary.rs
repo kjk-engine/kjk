@@ -106,6 +106,7 @@ fn of_numbers(numbers: Array) -> Answer<Binary> {
         let value = (value.as_int()).map_err(|_| rhai_err("the bytes are whole numbers"))?;
         byte(value)
     };
+    pay(numbers.len())?;
     let bytes = numbers
         .into_iter()
         .map(number)

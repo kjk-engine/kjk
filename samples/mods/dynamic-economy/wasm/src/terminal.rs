@@ -20,8 +20,6 @@ const TABLE: &str = "goods";
 /// The item that the terminal sells, and its kind of goods.
 const MEDPAC: &str = "g_i_medeqpmnt01";
 const MEDICINE: usize = 2;
-/// The number of the trade for a medpac.
-const SALE: u32 = 1;
 /// The bytes of a page with [`MOST_PAGE_ROWS`] rows.
 const PAGE: usize = 4_096;
 /// The players who can have the screen open at the same time.
@@ -146,7 +144,8 @@ fn say(who: u32, text: &str) -> Result<(), i32> {
     screens::set_value(who, "said", Value::Text(text))
 }
 
-/// The player pays for a medpac and gets it. Either both happen or none of them.
+/// The player pays for a medpac and gets it. Either both happen or none of them. The number of the
+/// trade is the character of the player ([`heard`]).
 fn buy(view: &View) -> Result<(), i32> {
     let Some(price) = price_of_medpac(view.here)? else {
         return say(view.who, "This terminal has no medpacs.");
@@ -170,7 +169,7 @@ fn buy(view: &View) -> Result<(), i32> {
             },
         },
     ];
-    economy::trade(SALE, view.who, &legs)
+    economy::trade(view.who, view.who, &legs)
 }
 
 /// The number of a fact, such as `first`.
@@ -203,7 +202,13 @@ fn pressed(event: &Event<'_>, view: View) -> Result<(), i32> {
 
 /// Hears what the player does on the screen, and whether a sale went well.
 pub fn heard(event: &Event<'_>) -> Result<(), i32> {
-    let [Some(who), _] = event.actors() else {
+    let who = if event.topic.starts_with("trade.") {
+        // The answer to a trade names no character, so the number of the trade says who buys.
+        fact(event.payload, "number").and_then(|number| number.parse().ok())
+    } else {
+        event.actors()[0]
+    };
+    let Some(who) = who else {
         return Ok(());
     };
     if event.topic == "screen.closed" {

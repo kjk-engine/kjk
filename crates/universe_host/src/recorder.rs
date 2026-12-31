@@ -55,10 +55,7 @@ impl Recorder {
                 while let Ok(job) = work.recv() {
                     match job {
                         Job::Begin(copy) => {
-                            let next = UniverseRecording {
-                                initial_head: copy.finish(),
-                                ticks: Vec::new(),
-                            };
+                            let next = UniverseRecording::from_head(copy.finish());
                             write(part.replace(next));
                         }
                         Job::Tick(tick) => {

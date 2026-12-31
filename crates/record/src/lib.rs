@@ -19,6 +19,8 @@ mod manifest;
 mod patch;
 pub mod pkg;
 mod powers;
+mod rule_files;
+mod same_mods;
 mod scripts;
 pub mod shown;
 mod solver;
@@ -70,6 +72,8 @@ pub use powers::{
     PowerShape, mod_power_shapes, mod_power_shapes_in, parse_power_toml, power_files,
     power_shapes_digest,
 };
+pub use rule_files::{ModRules, apply_rule_files, rules_of};
+pub use same_mods::SameMods;
 pub use scripts::{
     Compiler, ModScript, ScriptFile, compile_mod_scripts, compile_mod_scripts_in, is_entry,
     mod_scripts, mod_scripts_in, row_names,

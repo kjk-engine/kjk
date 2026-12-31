@@ -67,6 +67,7 @@ pub(super) mod pictures;
 
 use self::cells::{CellAudit, CellSet, MAX_TICK};
 pub use self::pictures::CellPicture;
+use super::PRESS_US;
 use super::cells_msg::CellPlace;
 use super::clock::{Clocks, Margins, tick_at, time_us};
 use super::msg::{
@@ -121,10 +122,6 @@ const LOGGED: usize = 64;
 /// The most actions a client holds while the host has not heard that it
 /// loaded (`Client::act`). Later ones are dropped.
 const HELD_ACTIONS: usize = 256;
-
-/// How long a key counts that was pressed in a frame that made no command. A
-/// game that was held for longer does not carry out what was pressed meanwhile.
-const UNMADE_US: u64 = 250_000;
 
 /// How long a client at least tries to join the server that it was sent to.
 const MOVE_US: u64 = 10_000_000;
@@ -798,8 +795,8 @@ struct Session {
     last_commands_made: Option<u64>,
     last_idle_cmd: Option<Command>,
     idle_cmds: u32,
-    /// What the player pressed in frames that made no command, and when the
-    /// first of these frames was (`predict`). Only the bits of the buttons
+    /// What the player pressed in frames that made no command, and when they
+    /// pressed the last key of these (`predict`). Only the bits of the buttons
     /// count. The next command has them.
     unmade: Option<(NetTime, Command)>,
     /// Every command up to this tick reached the host.
@@ -3709,9 +3706,17 @@ fn predict(session: &mut Session, now: NetTime, input: Command) -> u64 {
     let offset = session.clocks.predicted;
     let remote = session.clocks.remote_at(now);
     // A frame can be shorter than a tick, and the clock can stand still for a
-    // moment. A key that was down only in such a frame still counts.
-    let unmade = (session.unmade.take()).filter(|(since, _)| now.since(*since) <= UNMADE_US);
+    // moment. A key that was down only in such a frame still counts. On a slow
+    // PC the clock can stand still for longer. Then the press waits, unless the
+    // host says nothing.
+    let is_held_up = session.link.is_silent(now, PRESS_US);
+    let unmade =
+        (session.unmade.take()).filter(|(since, _)| !is_held_up || now.since(*since) <= PRESS_US);
     let (since, input) = unmade.map_or((now, input), |(since, unmade)| {
+        let is_more = input.buttons & !unmade.buttons != 0
+            || input.holds & !unmade.holds != 0
+            || input.extra & !unmade.extra != 0;
+        let since = if is_more { now } else { since };
         let input = Command {
             buttons: input.buttons | unmade.buttons,
             holds: input.holds | unmade.holds,

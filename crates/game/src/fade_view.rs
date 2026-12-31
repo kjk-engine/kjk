@@ -58,9 +58,6 @@ struct FadeLayer(Option<Layer>);
 
 /// Despawns the fade camera and quad on return to the main menu.
 pub(crate) fn uninstall(world: &mut World) {
-    if let Some(mut air) = world.get_resource_mut::<Air>() {
-        *air = Air::default();
-    }
     let layer = world
         .get_resource_mut::<FadeLayer>()
         .and_then(|mut res| res.0.take());

@@ -772,6 +772,85 @@ fn on_event(ctx) {
     ))
 }
 
+/// What a script makes at its top, outside of its functions, stays in memory for as long as the
+/// game runs. So the work and the bytes there have limits.
+fn top(scratch: &Scratch) -> Result<(bool, String), String> {
+    let manifest = "[scripts]\nentry = \"main.rhai\"\n";
+    let blocks = |count: usize| {
+        format!(
+            "let blocks = [];\nfor n in 0..{count} {{ blocks.push(binary(4096)); }}\nfn on_event(ctx) {{ kv_set(\"said\", blocks.len()); }}\n"
+        )
+    };
+    let copies = |count: usize| {
+        let copies: String = (0..count).map(|n| format!("let c{n} = all;\n")).collect();
+        format!(
+            "let all = [];\nfor n in 0..512 {{ all.push(n); }}\n{copies}fn on_event(ctx) {{ kv_set(\"said\", c1.len()); }}\n"
+        )
+    };
+    let mut said = Vec::new();
+    for (name, script) in [("blocks", blocks(100)), ("copies", copies(400))] {
+        let mut run = Run::new(&[scratch.script(name, manifest, &script)?])?;
+        run.tell(0, "test.any", b"", [None, None]);
+        said.push(run.int(name, "said"));
+    }
+    let work = refusal(&[scratch.script("many-blocks", manifest, &blocks(200))?])?;
+    let bytes = refusal(&[scratch.script("many-copies", manifest, &copies(600))?])?;
+    Ok((
+        said == [100, 512]
+            && work.contains("50000 operations outside of its functions")
+            && bytes.contains("more than 4194304 bytes together"),
+        format!(
+            "100 values of 4,096 bytes and 400 copies of a list stay, and the scripts read {said:?}. 200 such values: {work} | 600 copies: {bytes}"
+        ),
+    ))
+}
+
+/// `kjk mod test` plays a mod twice. A mod that remembers something outside of the game's state is
+/// not equal the second time, neither in a new world nor after the game went back.
+fn repeated(scratch: &Scratch) -> Result<(bool, String), String> {
+    use crate::mod_trials::{Compared, played_again, played_twice};
+    let honest = r#"
+fn on_event(ctx) {
+    let heard = kv_get("heard");
+    kv_set("heard", if heard == () { 1 } else { heard + 1 });
+    kv_set("random", rng_u32());
+}
+"#;
+    let forgetful = r#"
+let heard = 0;
+fn on_event(ctx) {
+    heard += 1;
+    kv_set("heard", heard);
+}
+"#;
+    let of_journal = r#"
+let heard = 0;
+fn on_event(ctx) {
+    heard += 1;
+    set_journal_stage("tale", heard);
+}
+"#;
+    let manifest = "[requires]\ninterfaces = [\"kjk.world@1\"]\n[scripts]\nentry = \"main.rhai\"\n[events.subscribe]\n\"test.*\" = {}\n";
+    let book = Arc::new(rules::RuleBook::defaults());
+    let played = |id: &str, script: &str| -> Result<[Compared; 2], String> {
+        let mods = Arc::new(opened(&[scratch.script(id, manifest, script)?])?);
+        Ok([played_twice(&mods, &book)?, played_again(&mods, &book)?])
+    };
+    let honest = played("honest", honest)?;
+    let forgetful = played("forgetful", forgetful)?;
+    // The journal is only in the state of the campaign, which no snapshot has.
+    let of_journal = played("of-journal", of_journal)?;
+    let is_called = |of: &Compared| of.calls > 10 && of.faults == 0;
+    Ok((
+        honest.iter().all(|of| of.differs_at.is_none())
+            && (forgetful.iter().chain(&of_journal)).all(|of| of.differs_at.is_some())
+            && (honest.iter().chain(&forgetful).chain(&of_journal)).all(is_called),
+        format!(
+            "A script that keeps its numbers in values: {honest:?}. One that keeps a number in a variable: {forgetful:?}. One that does the same for a quest: {of_journal:?}"
+        ),
+    ))
+}
+
 fn services(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let mut run = Run::new(&relays(scratch, &modules.relay, 5)?)?;
     let mut ask = |topic: &str, list: &str| {
@@ -1059,6 +1138,8 @@ pub fn probes(modules: &Modules) -> Checks {
     run("an event that many mods hear", &half_heard);
     run("a native host reads every event", &native);
     run("constants of a script", &constants);
+    run("limits at the top of a script", &top);
+    run("a mod that is played twice", &repeated);
     run("the functions of a module", &|scratch| {
         functions(scratch, modules)
     });

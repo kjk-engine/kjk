@@ -4042,9 +4042,9 @@ impl Step<'_> {
             .filter(|(_, held)| held.slot.is_none())
             .map(|(item, _)| item)
             .collect();
+        let pack = self.state.leaves_items_to(who.0);
         for item in carried {
-            self.state
-                .carry(self.out, ObjectId(item), crate::inventory::PARTY);
+            self.state.carry(self.out, ObjectId(item), pack);
         }
         if self.view.thing(who).is_some() {
             self.out.deleted.push(who);

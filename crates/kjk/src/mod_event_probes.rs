@@ -28,6 +28,7 @@ use sim::probe::mod_game::Game;
 use sim::probe::{Checks, check};
 
 use crate::cli_mod::{ModTemplate, OutputFormat, exec_check, exec_new};
+use crate::cli_mod_pkg::{PackCompression, exec_pack, exec_test};
 use crate::cli_mod_wasm::{build, cargo_build, target_dir, target_ready};
 
 const PRICES: &str = concat!(
@@ -167,6 +168,7 @@ pub fn campaigns() -> Checks {
     checks.extend(with_modules(session::campaign_probes::probes));
     checks.push(("the template of a script", script_template()));
     checks.push(("the template of a system", system_template()));
+    checks.push(("kjk mod test plays the mod", tested()));
     checks
 }
 
@@ -274,6 +276,55 @@ fn script_template() -> Result<String, String> {
     check(
         credits == [1_000, 900, 800, 700] && fault(&game).is_none(),
         format!("The party has {credits:?} credits. {:?}", fault(&game)),
+    )
+}
+
+/// `kjk mod test` plays the mod in a folder and in a package. It fails for a script that keeps a
+/// number in a variable, because a loaded save does not bring that number back, and for a script
+/// that the game cannot load.
+fn tested() -> Result<String, String> {
+    let new = NewMod::new(ModTemplate::Script)?;
+    let test = |path: &Path| -> Result<(bool, serde_json::Value), String> {
+        let (code, report) = exec_test(path, false, true, true, false, OutputFormat::Json);
+        let report = serde_json::from_str(&report).map_err(|why| why.to_string())?;
+        Ok((code == ExitCode::SUCCESS, report))
+    };
+    let is_called = |report: &serde_json::Value| {
+        let checks = report["checks"].as_array();
+        checks.is_some_and(|all| {
+            all.len() == 2 && all.iter().all(|check| check["calls"].as_u64() > Some(0))
+        })
+    };
+    let (is_good, good) = test(&new.0)?;
+    let package = new.0.with_extension("kjkmod");
+    let form = OutputFormat::Text;
+    let packed = match exec_pack(&new.0, Some(&package), PackCompression::Store, None, form) {
+        (ExitCode::SUCCESS, _) => test(&package),
+        (_, why) => Err(why),
+    };
+    let _ = std::fs::remove_file(&package);
+    let (is_packed_good, packed) = packed?;
+    let written = |script: &str| {
+        std::fs::write(new.0.join("scripts/main.rhai"), script).map_err(|why| why.to_string())?;
+        test(&new.0)
+    };
+    let (is_forgetful_good, forgetful) =
+        written("let heard = 0;\nfn on_event(ctx) { heard += 1; kv_set(\"heard\", heard); }\n")?;
+    let (is_broken_good, broken) = written("fn on_event(ctx) {")?;
+    let failed = |report: &serde_json::Value| report["diagnostics"].as_array().map(Vec::len);
+    check(
+        is_good
+            && is_called(&good)
+            && is_packed_good
+            && is_called(&packed)
+            && !is_forgetful_good
+            && failed(&forgetful) == Some(2)
+            && !is_broken_good
+            && failed(&broken) == Some(2),
+        format!(
+            "The template: {}. Packed: {}. A script that keeps a number in a variable: {}. A script with a mistake: {}",
+            good["checks"], packed["checks"], forgetful["diagnostics"], broken["diagnostics"]
+        ),
     )
 }
 
