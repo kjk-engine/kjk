@@ -44,6 +44,8 @@ pub enum Part {
     Stamina,
     /// The lines over the speed: ports, tow lines, objects nearby and escape pods.
     Dock,
+    /// What the player is told for some seconds, such as why a jump was refused.
+    Message,
     /// The free seat or the damaged part in front of a character on foot.
     Seat,
     /// The marks over the picture: where the guns point, and the names of ships.
@@ -51,7 +53,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Speed,
         Self::Journey,
         Self::Trip,
@@ -66,6 +68,7 @@ impl Part {
         Self::Jammed,
         Self::Stamina,
         Self::Dock,
+        Self::Message,
         Self::Seat,
         Self::Marks,
     ];
@@ -87,6 +90,7 @@ impl Part {
             Self::Jammed => "LBL_JAMMED",
             Self::Stamina => "LBL_STAMINA",
             Self::Dock => "LBL_DOCK",
+            Self::Message => "LBL_MESSAGE",
             Self::Seat => "LBL_SEAT",
             Self::Marks => "LBL_MARKS",
         }

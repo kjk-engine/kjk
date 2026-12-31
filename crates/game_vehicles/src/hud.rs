@@ -64,11 +64,17 @@ pub struct SpeedLine;
 #[derive(Component)]
 pub struct DockLine;
 
-/// A place in the column of lines for somebody in a seat. The column has one of each, and they never
+/// The lines that the player is told for some seconds, such as why a jump was refused.
+#[derive(Component)]
+pub struct MessageLine;
+
+/// A place in the column of lines over the lower edge. The column has one of each, and they never
 /// cover each other.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
-    /// The [`DockLine`], above the other one.
+    /// The [`MessageLine`], above the others.
+    Message,
+    /// The [`DockLine`], above the speed.
     Dock,
     /// The [`SpeedLine`].
     Speed,
@@ -242,7 +248,7 @@ pub fn screen(
             };
             let slot = |slot: Slot| {
                 let least = match slot {
-                    Slot::Dock => Val::Auto,
+                    Slot::Message | Slot::Dock => Val::Auto,
                     Slot::Speed => Val::Vh(SPEED_LINES),
                 };
                 let node = Node {
@@ -265,7 +271,10 @@ pub fn screen(
             };
             commands
                 .spawn((Screen, UiTargetCamera(camera), screen))
-                .with_child((column, children![slot(Slot::Dock), slot(Slot::Speed)]))
+                .with_child((
+                    column,
+                    children![slot(Slot::Message), slot(Slot::Dock), slot(Slot::Speed)],
+                ))
                 .with_child((around, children![(MovedFrame, frame)]));
         }
     }
@@ -505,6 +514,61 @@ fn free_seat<'c>(
     nearest.map(|(_, id, seat, vehicle)| (id, seat, vehicle))
 }
 
+/// Why the character `who` gets into no seat of the vehicle next to it, when there is one. The
+/// arguments are those of [`free_seat`], which has found nothing. The vehicle can be locked, its
+/// seats can be taken, or it is a creature that is an enemy.
+fn why_no_seat(
+    snapshot: &Snapshot,
+    around: Option<&(SimId, CraftState)>,
+    level: &Level,
+    (who, reach): (SimId, f32),
+    resolver: Option<&Resolver>,
+) -> Option<String> {
+    let catalog = level.vehicles();
+    let from = snapshot.get(who)?.player?.origin;
+    let from = from.map(|units| units * collision::UNIT);
+    let mut nearest: Option<(f64, String)> = None;
+    for (id, state) in nearby(snapshot, around) {
+        let (Some(craft), Some(seats)) = (&state.body, &state.seats) else {
+            continue;
+        };
+        if seats.of(who).is_some() {
+            return None;
+        }
+        let Some(vehicle) = catalog.vehicle(craft.class) else {
+            continue;
+        };
+        let is_inside = around.is_some_and(|(ship, _)| *ship == id);
+        let mut in_reach = (vehicle.seats.iter().zip(&seats.0).enumerate())
+            .filter(|(nth, _)| match is_inside {
+                true => vehicle.in_reach_inside(*nth, &craft.body, from, reach),
+                false => vehicle.in_reach(*nth, &craft.body, from, reach),
+            })
+            .map(|(_, seat)| seat)
+            .peekable();
+        if in_reach.peek().is_none() {
+            continue;
+        }
+        let name = name_of(vehicle, resolver);
+        let is_locked =
+            in_reach.any(|(seat, state)| state.occupant.is_none() && seat.is_locked(state));
+        let is_creature = catalog.mount(craft.class).is_some();
+        let words = if is_creature && is_enemy(snapshot, level, id, who) {
+            format!("The {name} is an enemy. You cannot ride it.")
+        } else if is_locked {
+            format!("The {name} is locked.")
+        } else {
+            format!("Every seat of the {name} is taken.")
+        };
+        let at = DVec3::from_array(craft.body.pos.metres());
+        let away = at.distance_squared(Vec3::from_array(from).as_dvec3());
+        if nearest.as_ref().is_none_or(|(least, _)| away < *least) {
+            nearest = Some((away, words));
+        }
+    }
+    nearest.map(|(_, words)| words)
+}
+
 /// The name of the button that `action` is on.
 pub fn key_name(prompts: &Prompts, action: KeyAction, other: &str) -> String {
     (prompts.bound_label(action))
@@ -586,18 +650,26 @@ pub fn enter(
         book.0.vehicles.seats.reach_m
     });
     let is_there = !ports.is_empty() || crafts().next().is_some();
-    let found = (seat.filter(|_| !busy && is_there))
-        .and_then(|seat| snapshot.standing(seat.0))
-        .and_then(|me| {
-            let ships = (around.as_ref(), &ports[..]);
-            free_seat(snapshot, ships, &swap.level, (me.id, reach))
-        });
+    let me = (seat.filter(|_| !busy && is_there)).and_then(|seat| snapshot.standing(seat.0));
+    let found = me.and_then(|me| {
+        let ships = (around.as_ref(), &ports[..]);
+        free_seat(snapshot, ships, &swap.level, (me.id, reach))
+    });
+    let is_pressed = actions.is_some_and(|actions| actions.pressed(KeyAction::Use));
     if let Some(used) = &mut used {
         used.offers = found.is_some();
+        if is_pressed && found.is_some() {
+            used.says.asks();
+        }
+        let why = (me.filter(|_| is_pressed && found.is_none())).and_then(|me| {
+            let who = (me.id, reach);
+            why_no_seat(snapshot, around.as_ref(), &swap.level, who, resolver)
+        });
+        if let Some(why) = why {
+            used.says.say(why);
+        }
     }
-    if let (Some((vehicle, seat, _)), Some(outgoing)) = (&found, &mut outgoing)
-        && actions.is_some_and(|actions| actions.pressed(KeyAction::Use))
-    {
+    if let (Some((vehicle, seat, _)), Some(outgoing), true) = (&found, &mut outgoing, is_pressed) {
         outgoing.0.push(Action::EnterSeat {
             vehicle: *vehicle,
             seat: *seat,
@@ -778,6 +850,19 @@ fn towed<'c>(
     let (other, _) = craft(tow?.craft)?;
     let way = Vec3::from_array(other.body.pos.minus(ship.body.pos));
     Some((catalog.vehicle(other.class)?, way.length()))
+}
+
+/// Shows what the player is told for some seconds ([`kjk_game::vehicle_says`]).
+pub fn messages(
+    used: Option<Res<VehicleUse>>,
+    (taken, photo): (Busy, Option<Res<PhotoMode>>),
+    (mut line, mut moved): (Line<MessageLine>, Moved),
+) {
+    let hidden = leader_busy(taken) || !photo_mode_off(photo);
+    let words = (used.filter(|_| !hidden)).and_then(|used| used.says.words());
+    let words = words.map(|words| (Part::Message, words));
+    let words = moved.rest(&[Part::Message], words.into_iter().collect());
+    line.say(MessageLine, Spot::In(Slot::Message), words);
 }
 
 /// The object in space that the pilot of the ship `own` can use now with [`OBJECT_KEY`]. The
@@ -1470,7 +1555,7 @@ pub fn speed(
             Some(lines)
         });
     // The other lines and the marks have systems of their own.
-    let others = [Part::Dock, Part::Seat, Part::Marks];
+    let others = [Part::Dock, Part::Message, Part::Seat, Part::Marks];
     let own: Vec<Part> = (Part::ALL.into_iter())
         .filter(|part| !others.contains(part))
         .collect();
@@ -1562,6 +1647,7 @@ type Shown = Or<(
     With<EnterLine>,
     With<SpeedLine>,
     With<DockLine>,
+    With<MessageLine>,
     With<MovedLine>,
     With<Mark>,
 )>;

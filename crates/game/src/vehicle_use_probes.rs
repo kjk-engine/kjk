@@ -258,6 +258,35 @@ fn aims() -> Result<String, String> {
     )
 }
 
+/// A pilot reads why a jump was refused, and somebody on foot reads why a vehicle does not let them in.
+/// The words are gone after some seconds. Somebody on foot who did not press the key at a vehicle reads
+/// nothing here, because the list of messages has it.
+fn refusals_are_read() -> Result<String, String> {
+    use sim::notice::Notice;
+    use sim::travel::Refusal;
+    let jump = Notice::CannotTravel(Refusal::NoDrive);
+    let door = Notice::NotAMember;
+    let mut pilot = crate::loot::told_in(VehicleUse::piloting(), &jump)?;
+    let read = pilot.says.words();
+    pilot.says.pass(4.0);
+    let stays = pilot.says.words() == read;
+    pilot.says.pass(4.0);
+    let gone = pilot.says.words().is_none();
+    let mut asks = VehicleUse::default();
+    asks.says.asks();
+    let at_door = crate::loot::told_in(asks, &door)?.says.words();
+    let walks = crate::loot::told_in(VehicleUse::default(), &door)?
+        .says
+        .words();
+    let wanted = |notice| Some(crate::loot::words(notice, None));
+    check(
+        read == wanted(&jump) && stays && gone && at_door == wanted(&door) && walks.is_none(),
+        format!(
+            "the pilot reads {read:?}. The words are there after 4 s: {stays}, and gone after 8 s: {gone}. At a vehicle the player reads {at_door:?}, and elsewhere {walks:?}"
+        ),
+    )
+}
+
 /// The press of the use key that got the character into the seat does not get
 /// it out again, and the next one does. The console's `seat leave` is such a press too.
 fn use_key() -> Result<String, String> {
@@ -1651,6 +1680,10 @@ pub fn probes() -> Checks {
         ("the console finds a seat and a camera", seat_command()),
         ("the use key leaves on its second press", use_key()),
         ("a key goes through the parts of the target", aims()),
+        (
+            "the player reads why something was refused",
+            refusals_are_read(),
+        ),
         (
             "the screen shows the crew, the squad and the parts",
             screen(),

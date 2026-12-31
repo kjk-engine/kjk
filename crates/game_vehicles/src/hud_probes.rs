@@ -77,6 +77,58 @@ fn seat_in_reach() -> Result<String, String> {
     )
 }
 
+/// Somebody presses the key at a bike whose seat is locked or taken. There is no line with a key, and
+/// the display says why. Nobody presses the key farther away, so nothing is said there.
+fn why_not() -> Result<String, String> {
+    let said = |shut: bool, reach: f32| {
+        let mut drive = Drive::bike()?;
+        let book = drive.change_rules(|book| book.vehicles.seats.reach_m = reach)?;
+        drive.step(Command::default(), None);
+        let mut now = drive.snapshot()?;
+        let seats = now
+            .crafts
+            .iter_mut()
+            .filter_map(|(_, bike)| bike.seats.as_mut());
+        for seat in seats.flat_map(|seats| &mut seats.0) {
+            match shut {
+                true => seat.shut = Some(true),
+                false => seat.occupant = Some(SimId(9_999)),
+            }
+        }
+        let mut world = World::new();
+        world.insert_resource(PresentedSnapshot(
+            Presented::shared(Arc::new(now)),
+            Vec::new(),
+        ));
+        world.insert_resource(OwnSeat(Seat(0)));
+        world.insert_resource(ActiveRules(book));
+        world.insert_resource(scene(drive.level().clone()));
+        world.init_resource::<VehicleUse>();
+        let mut keys = Actions::default();
+        keys.set_pressed(KeyAction::Use);
+        world.insert_resource(keys);
+        world.spawn((Screen, children![Slot::Message]));
+        let failed = |error: bevy::ecs::system::RunSystemError| error.to_string();
+        world.run_system_once(enter).map_err(failed)?;
+        world.run_system_once(messages).map_err(failed)?;
+        let mut keys = world.query_filtered::<&Text, With<EnterLine>>();
+        let mut lines = world.query_filtered::<&Text, With<MessageLine>>();
+        let key = keys.iter(&world).next().map(|text| text.0.clone());
+        let line = lines.iter(&world).next().map(|text| text.0.clone());
+        Ok::<_, String>((key, line))
+    };
+    let (locked, taken, far) = (said(true, 3.0)?, said(false, 3.0)?, said(true, 0.5)?);
+    let has = |(key, line): &(Option<String>, Option<String>), words: &str| {
+        key.is_none() && line.as_ref().is_some_and(|line| line.contains(words))
+    };
+    check(
+        has(&locked, "locked") && has(&taken, "taken") && far == (None, None),
+        format!(
+            "(the line with the key, what the display says) at a locked bike: {locked:?}, at a bike with a rider: {taken:?}, too far away: {far:?}"
+        ),
+    )
+}
+
 /// Somebody whom the player could talk to is the target. Under the crosshair, the use key talks
 /// to them. KOTOR's controls select somebody far away without the player, so the line about the
 /// bike has to be there all the same.
@@ -614,6 +666,7 @@ pub fn probes() -> Checks {
     vec![
         ("the crosshair fits to its picture", marks_in_the_picture()),
         ("the key for a seat follows the rule", seat_in_reach()),
+        ("the player reads why no seat is free", why_not()),
         ("the key for a seat beside a target", seat_beside_a_target()),
         (
             "with KOTOR's controls the use key goes to a target within reach",

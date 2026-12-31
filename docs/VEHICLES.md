@@ -2646,6 +2646,7 @@ bind_text = "core.vehicle.hull"
 | `LBL_JAMMED` | The line that says that an enemy jams the missile locks of the seat. |
 | `LBL_STAMINA` | The stamina of a creature that the player rides. |
 | `LBL_DOCK` | The lines above the speed. They are about ports, workshops, tow lines, objects nearby and escape pods. |
+| `LBL_MESSAGE` | What the player is told for 6 seconds, such as why a jump was refused, why nobody can enter a vehicle, or what was in a wreck. The lines are above those of `LBL_DOCK`. |
 | `LBL_SEAT` | The line about the free seat or the damaged part in front of a character on foot. |
 | `LBL_MARKS` | The marks over the picture. They show where the guns point and the names of the ships around. A mod can take them out, but it cannot move them. |
 

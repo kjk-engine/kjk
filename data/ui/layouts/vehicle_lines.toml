@@ -132,6 +132,15 @@ top = 462
 width = 800
 height = 20
 
+# What the player is told for some seconds, such as why a jump was refused.
+[[control]]
+tag = "LBL_MESSAGE"
+kind = "label"
+left = 0
+top = 462
+width = 800
+height = 20
+
 # The free seat or the damaged part in front of a character on foot.
 [[control]]
 tag = "LBL_SEAT"
