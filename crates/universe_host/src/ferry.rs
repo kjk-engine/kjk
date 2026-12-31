@@ -7,6 +7,9 @@
 //!
 //! The ferry also looks regularly for ships that come to its universe, and for the answers to
 //! those that left it. The other universe can be in another process that uses the same folder.
+//!
+//! A ship can have areas of the game inside. Before it leaves, the ferries of the two universes
+//! also exchange what the other server says about these areas ([`crate::handoff::HasArea`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -19,7 +22,7 @@ use net::session::SeatKey;
 use sim::Universe;
 use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks};
 
-use crate::handoff::{Crew, Failed, Handoffs, Store};
+use crate::handoff::{Crew, Failed, Handoffs, Modules, Said, Store};
 
 /// How often the ferry looks for ships and answers.
 const LOOKS_EVERY: Duration = Duration::from_millis(50);
@@ -43,6 +46,10 @@ enum Job {
     Back(HandoffId, Box<Arrival>),
     /// A save of the universe is in the database.
     Saved(Box<HandoffMarks>),
+    /// Ships with these areas are bound for this universe.
+    AskAreas(u16, Modules),
+    /// What the universe answers to the other one with this number.
+    SayAreas(u16, Said),
 }
 
 /// What the ferry tells the host.
@@ -60,6 +67,10 @@ pub enum News {
     Declined(Box<Handoff>, Crew),
     /// The disk does not work. The ferry tries again.
     Trouble(String),
+    /// The other universes ask about these areas now, each by its number.
+    AreasAsked(BTreeMap<u16, Modules>),
+    /// The universe with this number says this about the areas that it was asked about.
+    AreasSaid(u16, Said),
 }
 
 /// The thread with the disk.
@@ -71,16 +82,27 @@ pub struct Ferry {
     /// The players aboard the ships that had left and that no universe had taken when the thread
     /// started.
     under_way: BTreeSet<SeatKey>,
+    /// The areas inside of these ships.
+    areas_out: BTreeMap<HandoffId, Modules>,
+}
+
+/// The areas of the game inside of the ships of `handoff`. The universe makes the other insides by
+/// itself.
+pub(crate) fn areas_in(handoff: &Handoff) -> Modules {
+    let areas = handoff.insides().filter(|module| !sim::is_inside(module));
+    areas.map(str::to_ascii_lowercase).collect()
 }
 
 impl Ferry {
     /// Starts the thread for `universe`. If the universe was loaded, [`Handoffs::recover`] has
     /// to be called before.
     pub fn start<S: Store + Send + 'static>(
-        handoffs: Handoffs<S>,
+        mut handoffs: Handoffs<S>,
         universe: &Universe,
     ) -> Result<Self, Failed> {
         let own = universe.share().nth;
+        handoffs.end_areas(own)?;
+        let mut areas_out = BTreeMap::new();
         let mut sent = BTreeMap::new();
         let mut under_way = BTreeSet::new();
         for id in handoffs.all()? {
@@ -93,6 +115,7 @@ impl Ferry {
             if !everybody.any(|one| universe.entity_cell(*one).is_some()) {
                 if handoffs.is_taken_for_good(id)? != Some(true) {
                     under_way.extend(crew.values().copied());
+                    areas_out.insert(id, areas_in(&handoff));
                 }
                 sent.insert(id, crew);
             }
@@ -106,6 +129,10 @@ impl Ferry {
             marks: universe.handoffs().clone(),
             offered: BTreeSet::new(),
             sent,
+            asked: BTreeMap::new(),
+            asks: Board::default(),
+            says: Board::default(),
+            said: BTreeMap::new(),
             trouble: None,
             told,
             stops: Arc::clone(&stops),
@@ -120,6 +147,7 @@ impl Ferry {
             thread: Some(thread),
             stops,
             under_way,
+            areas_out,
         })
     }
 
@@ -127,6 +155,12 @@ impl Ferry {
     /// ship can still come back. The ferry tells later where they belong.
     pub const fn under_way(&self) -> &BTreeSet<SeatKey> {
         &self.under_way
+    }
+
+    /// The areas inside of the ships that were on their way when the ferry started and that can
+    /// still come back.
+    pub const fn areas_out(&self) -> &BTreeMap<HandoffId, Modules> {
+        &self.areas_out
     }
 
     fn give(&self, job: Job) {
@@ -167,6 +201,17 @@ impl Ferry {
         self.give(Job::Saved(Box::new(marks)));
     }
 
+    /// Asks the universe `to` about `modules`, because ships with these areas inside are bound for
+    /// it. Without modules nothing is asked any more.
+    pub fn ask_areas(&self, to: u16, modules: Modules) {
+        self.give(Job::AskAreas(to, modules));
+    }
+
+    /// Answers to what the universe `from` asked.
+    pub fn say_areas(&self, from: u16, said: Said) {
+        self.give(Job::SayAreas(from, said));
+    }
+
     /// The next news.
     pub fn poll(&self) -> Option<News> {
         self.news.try_recv().ok()
@@ -189,6 +234,42 @@ impl Drop for Ferry {
     }
 }
 
+/// Texts for the other universes: what should be on the disk, and what is there.
+struct Board<T> {
+    wants: BTreeMap<u16, T>,
+    wrote: BTreeMap<u16, T>,
+}
+
+impl<T> Default for Board<T> {
+    fn default() -> Self {
+        Self {
+            wants: BTreeMap::new(),
+            wrote: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T: Clone + Default + PartialEq> Board<T> {
+    /// Writes what is not on the disk yet. Nothing to say to a universe takes the file away.
+    fn write(&mut self, mut put: impl FnMut(u16, &T) -> Result<(), Failed>) -> Result<(), Failed> {
+        let nothing = T::default();
+        let all: BTreeSet<u16> = self
+            .wants
+            .keys()
+            .chain(self.wrote.keys())
+            .copied()
+            .collect();
+        for other in all {
+            let new = self.wants.get(&other).unwrap_or(&nothing);
+            if self.wrote.get(&other).unwrap_or(&nothing) != new {
+                put(other, new)?;
+                self.wrote.insert(other, new.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What the thread knows.
 struct Watch<S> {
     handoffs: Handoffs<S>,
@@ -200,6 +281,12 @@ struct Watch<S> {
     offered: BTreeSet<HandoffId>,
     /// The ships that left and that have no answer yet.
     sent: BTreeMap<HandoffId, Crew>,
+    /// What the other universes ask, as the host knows it.
+    asked: BTreeMap<u16, Modules>,
+    asks: Board<Modules>,
+    says: Board<Said>,
+    /// What the other universes answered, as the host knows it.
+    said: BTreeMap<u16, Said>,
     /// The last trouble, so that the host is told only once of each.
     trouble: Option<String>,
     told: Sender<News>,
@@ -286,11 +373,46 @@ impl<S: Store> Watch<S> {
                 let done = self.handoffs.saved(&marks);
                 self.note(done);
             }
+            // They are written with the next look.
+            Job::AskAreas(to, modules) => {
+                // The next answer is news again.
+                self.said.remove(&to);
+                self.asks.wants.insert(to, modules);
+            }
+            Job::SayAreas(from, said) => {
+                self.says.wants.insert(from, said);
+            }
         }
+    }
+
+    /// Exchanges with the other universes what is known of the areas inside of ships.
+    fn look_for_areas(&mut self) -> Result<(), Failed> {
+        let (own, handoffs) = (self.own, &mut self.handoffs);
+        (self.asks).write(|to, modules| handoffs.ask_areas((own, to), modules))?;
+        (self.says).write(|from, said| handoffs.say_areas((from, own), said))?;
+        let asked = self.handoffs.asked_areas(own)?;
+        if asked != self.asked {
+            self.asked.clone_from(&asked);
+            self.tell(News::AreasAsked(asked));
+        }
+        for (to, modules) in &self.asks.wants {
+            if modules.is_empty() {
+                continue;
+            }
+            let mut said = self.handoffs.said_areas((own, *to))?;
+            // It can still be the answer to something else.
+            said.retain(|module, _| modules.contains(module));
+            if !said.is_empty() && self.said.get(to) != Some(&said) {
+                self.said.insert(*to, said.clone());
+                self.tell(News::AreasSaid(*to, said));
+            }
+        }
+        Ok(())
     }
 
     /// Looks for ships that come and for answers.
     fn look(&mut self) -> Result<(), Failed> {
+        self.look_for_areas()?;
         let all = self.handoffs.all()?;
         self.offered.retain(|id| all.binary_search(id).is_ok());
         for id in &all {

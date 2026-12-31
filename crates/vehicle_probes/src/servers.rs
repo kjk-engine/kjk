@@ -21,13 +21,15 @@ use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, IdShare, Medium, SimId};
 use universe_host::ferry::Ferry;
 use universe_host::handoff::{Handoffs, Memory, Store};
-use universe_host::host::{CellChange, Cells, Used};
+use universe_host::host::{CellChange, Cells, InsideLevel, Used};
 use universe_host::keeper::{self, Keeper, Pace, Writer};
 use universe_host::probes::rig::{Begun, Levels, Rig};
+use universe_host::stepper::ForInside;
 use universe_host::storage::{Claim, Commit, Database, DatabaseError, InMemory};
 use universe_host::{HostEvent, Passage};
 
 use crate::docks::ABOARD;
+use crate::ship_areas::{DECK, HOLD, deck_named};
 use crate::travel::{DANTOOINE_SYSTEM, GUEST, PILOT, TATOO_SYSTEM, TATOOINE, Trip, id, level_for};
 use crate::{CELL as SPACE, crew};
 
@@ -105,7 +107,8 @@ impl Cells for Sky {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
         let place = match cell {
             SPACE => CellPlace::Space { like: None },
-            _ => CellPlace::Record(self.level_of("")?.name().into()),
+            _ if !self.knows_ships => return None,
+            _ => CellPlace::Record(level_in(cell, true, &self.space).name().into()),
         };
         Some(CellAbout { place, level: None })
     }
@@ -121,12 +124,24 @@ impl Cells for Sky {
         ports.map(|port| CellChange::Store(*port)).collect()
     }
 
-    fn level_of(&mut self, _: &str) -> Option<Level> {
-        self.knows_ships.then(|| level_for(ABOARD, &self.space))
+    /// The areas inside of the ships run already, or they come with a ship.
+    fn modules_wanted(&mut self, _: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn level_of(&mut self, module: &str) -> InsideLevel {
+        if !self.knows_ships {
+            return InsideLevel::Missing;
+        }
+        let cell = deck_named(module);
+        InsideLevel::Ready(Box::new(ForInside {
+            cell,
+            level: level_for(cell.unwrap_or(ABOARD), &self.space),
+        }))
     }
 
     fn ship_came(&mut self, frame: CellFrame, _: &str) {
-        let level = level_for(ABOARD, &self.space);
+        let level = level_in(frame.id, true, &self.space);
         if let Ok(mut came) = self.came.lock() {
             came.insert(frame.id, level);
         }
@@ -152,6 +167,17 @@ struct Servers {
     keeps_seats: bool,
 }
 
+/// The level of `cell`. An area of the game has a cell of its own, and all other insides of ships
+/// are the same.
+fn level_in(cell: CellId, is_inside: bool, space: &Level) -> Level {
+    let like = match cell {
+        DECK | HOLD => cell,
+        _ if is_inside => ABOARD,
+        _ => SPACE,
+    };
+    level_for(like, space)
+}
+
 /// The levels of all cells that `universe` runs.
 fn levels_of(universe: &Universe, space: &Level) -> Levels {
     // A universe from a save can have stored cells too.
@@ -160,7 +186,7 @@ fn levels_of(universe: &Universe, space: &Level) -> Levels {
     let level = |cell: CellId| {
         let is_inside =
             (universe.frames().get(&cell)).is_some_and(|frame| frame.kind == CellKind::Interior);
-        level_for(if is_inside { ABOARD } else { SPACE }, space)
+        level_in(cell, is_inside, space)
     };
     let levels = cells.map(|cell| (cell, level(cell)));
     // With two levels from the beginning, a session does not count as one with a single
@@ -329,7 +355,7 @@ impl Servers {
         let level = |cell| {
             let kind = head.frames.get(&cell).map(|frame| frame.kind);
             let is_inside = kind == Some(CellKind::Interior);
-            level_for(if is_inside { ABOARD } else { SPACE }, &space)
+            level_in(cell, is_inside, &space)
         };
         let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
         let mut universe = loaded.map_err(|why| why.to_string())?.universe;
@@ -338,8 +364,9 @@ impl Servers {
         universe.set_elsewhere(BTreeMap::from([(id(other), 1 - nth as u16)]));
         let lost = tick.saturating_sub(universe.campaign().clock.tick);
         let mut handoffs = Handoffs::new(Arc::clone(&self.disk));
-        // Only the inside of the ship comes with a handoff.
-        let mut levels = |_: CellId, _: &str| level_for(ABOARD, &space);
+        // Only the insides of the ship come with a handoff.
+        let mut levels =
+            |_: CellId, module: &str| level_for(deck_named(module).unwrap_or(ABOARD), &space);
         let stranded = handoffs.recover(&mut universe, &mut levels);
         if !stranded.map_err(|why| why.to_string())?.is_empty() {
             return Err("somebody was left behind".to_string());

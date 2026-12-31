@@ -4,7 +4,9 @@
 //! Everything that goes is moved into a cell of its own first. This cell and the inside of
 //! the ship are packed like stored cells, and with them what the campaign keeps of those
 //! who go. In the other universe the cells come back under new numbers, and the ship flies
-//! out of its cell into the one where it arrives. Every ship, person and thing keeps its
+//! out of its cell into the one where it arrives. The inside of a ship can also be one or more
+//! areas of the game (`crate::universe_insides`). An area keeps the number that the host has for
+//! it, because the players' games load it by this number. Every ship, person and thing keeps its
 //! number, because no two universes of a server give out the same one ([`IdShare`]).
 //!
 //! A ship that is on its way to another star system, or between space and an area, is in a
@@ -22,7 +24,7 @@ use bevy_ecs::query::Allow;
 use bevy_ecs::world::World;
 use collision::{UNIT, trig};
 use script_ncs::vm::ObjectId;
-use sim_core::universe::{CellFrame, FrameMotion};
+use sim_core::universe::{CellFrame, FrameMotion, frame_and_parents};
 use sim_core::{
     CellId, CellIds, CellKind, CraftPos, DetQuat, IdShare, LocalOwnerKey, SimId, UniverseMode,
 };
@@ -31,11 +33,14 @@ use sim_world::travel::Travel;
 use sim_world::{Absent, Avatar, Away, Benched, Clock, Fighting, Id, Object, Player};
 
 use crate::cell_world::{CellSources, CellState, CellWorld};
+use crate::fog;
 use crate::handoff::{
-    Arrival, Belongings, Handoff, HandoffId, HandoffMarks, HandoffRefused as Refused,
+    Areas, Arrival, Belongings, Handoff, HandoffId, HandoffMarks, HandoffRefused as Refused,
+    add_explored,
 };
 use crate::input::Seat;
 use crate::math;
+use crate::party::bit;
 use crate::script::actions::Action;
 use crate::snapshot::Kind;
 use crate::universe::{Universe, seam_engagement};
@@ -158,15 +163,7 @@ impl Universe {
         for id in &group {
             all.extend(self.with_riders(*id, from));
         }
-        let mut insides = self.insides();
-        insides.retain(|craft, _| all.contains(craft));
-        if insides
-            .keys()
-            .any(|craft| self.is_area_inside(*craft, from))
-        {
-            return Err(Refused::AreaInside);
-        }
-        let insides: Vec<CellId> = insides.into_values().collect();
+        let insides = self.insides_with_decks(&all);
         self.check_free((lead, travels), (from, &all), &insides)?;
         let (at, rot) = self.pose_of(lead, from).ok_or(Refused::Gone(lead))?;
 
@@ -201,10 +198,16 @@ impl Universe {
             cells: entries,
             everybody,
             seats,
+            floor,
         } = packed;
+        let modules = self.areas_aboard(&entries);
+        // The host is not asked any more for what has left.
+        self.space.areas.retain(|own| !modules.contains(own));
+        let areas = Areas { modules, floor };
         let mut kept = Belongings::default();
         self.change_campaign(|campaign| {
             kept = Belongings::take(campaign, &everybody, &seats, &players);
+            kept.take_areas(campaign, &areas);
         });
         self.space.journeys.forget(&all);
         let clock = self.campaign().clock;
@@ -232,8 +235,9 @@ impl Universe {
 
     /// Where the ship of `handoff` can come into this universe. The players keep the numbers
     /// of their seats when those are free here, and get others otherwise. The insides get new
-    /// numbers, and so does the cell of a ship that is on its way. Any other ship or character
-    /// would come to the cell and the place where it was, and the host changes these.
+    /// numbers, and so does the cell of a ship that is on its way. An inside that is an area of
+    /// the game keeps its number, and a host that has another number for this area changes it. Any
+    /// other ship or character would come to the cell and the place where it was, and the host changes these.
     pub fn arrival_of(&self, handoff: &Handoff) -> Result<Arrival, Refused> {
         let mut seats = BTreeMap::new();
         let mut taken = BTreeSet::new();
@@ -260,6 +264,7 @@ impl Universe {
     ) -> Result<Arrival, Refused> {
         let mut numbers = (self.space.next_number()..).map(CellId);
         let mut next = || numbers.next().ok_or(Refused::NoRoom);
+        let areas = self.areas_aboard(&handoff.cells);
         Ok(Arrival {
             cell: match handoff.travels {
                 true => next()?,
@@ -268,8 +273,11 @@ impl Universe {
             at: handoff.left.at,
             rot: handoff.left.rot,
             seats,
-            insides: (handoff.left.insides.iter())
-                .map(|_| next())
+            insides: (handoff.left.insides.iter().zip(handoff.insides()))
+                .map(|(old, module)| match areas.contains(&small(module)) {
+                    true => Ok(*old),
+                    false => next(),
+                })
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -306,6 +314,10 @@ impl Universe {
         if self.is_done(id) {
             return Ok(false);
         }
+        let areas = self.areas_aboard(&handoff.cells);
+        if let Some(taken) = areas.iter().find(|area| self.has_area(area)) {
+            return Err(Refused::AreaTaken(taken.clone()));
+        }
         self.check_arrival(handoff, arrival)?;
         let damaged = |why: String| Refused::Damaged(why);
         // A ship that is on its way stays in the cell that brings it.
@@ -321,11 +333,15 @@ impl Universe {
             .collect();
         let nothing = (self.open_level(like)).ok_or(Refused::NotActive(like))?;
         let held = self.campaign().seats_held;
-        let (mut worlds, mut rooms) = (Vec::new(), Vec::new());
+        let (mut worlds, mut rooms, mut maps) = (Vec::new(), Vec::new(), Vec::new());
         for (entry, new) in handoff.cells.iter().zip(&numbers) {
             let mut state = entry.decompress().map_err(|why| damaged(why.to_string()))?;
             rename(&mut state, (entry.cell_id, *new), &arrival.seats);
             state.snapshot.seats_held = held;
+            if areas.contains(&small(&entry.module_name)) {
+                let map = fog::of(&state.snapshot.explored, &entry.module_name);
+                maps.extend(map.cloned());
+            }
             let sources = CellSources {
                 ids: CellIds::EMPTY,
                 ..entry.sources
@@ -375,21 +391,38 @@ impl Universe {
         }
 
         let here = self.own_characters();
-        self.change_campaign(|campaign| handoff.kept.put(campaign, &arrival.seats, &here));
-        for ((world, new), entry) in worlds.zip(&arrival.insides).zip(&handoff.cells[1..]) {
-            let FrameMotion::Anchored { entity, .. } = entry.frame.motion else {
-                continue;
+        self.change_campaign(|campaign| {
+            handoff.kept.put(campaign, &arrival.seats, &here);
+            add_explored(&mut campaign.explored, &maps);
+        });
+        let insides = arrival.insides.iter().zip(&handoff.cells[1..]);
+        let renamed: BTreeMap<CellId, CellId> = (insides.clone())
+            .map(|(new, entry)| (entry.cell_id, *new))
+            .collect();
+        for (world, (new, entry)) in worlds.zip(insides) {
+            let (parent, motion) = match entry.frame.motion {
+                FrameMotion::Anchored { entity, .. } => {
+                    let cell = carrier;
+                    (cell, FrameMotion::Anchored { cell, entity })
+                }
+                // Another area of the ship is beside the first one (`Self::insides_with_decks`).
+                FrameMotion::Fixed => {
+                    let above = entry.frame.parent.and_then(|old| renamed.get(&old));
+                    (above.copied().unwrap_or(carrier), FrameMotion::Fixed)
+                }
             };
             let frame = CellFrame {
                 id: *new,
-                parent: Some(carrier),
-                motion: FrameMotion::Anchored {
-                    cell: carrier,
-                    entity,
-                },
+                parent: Some(parent),
+                motion,
                 ..entry.frame
             };
             self.insert_restored_cell(*new, frame, world);
+        }
+        for area in areas {
+            self.space.missing.remove(&area);
+            // The host keeps the area from now on.
+            self.space.areas.insert(area);
         }
         for new in &numbers {
             self.space.note_number(*new);
@@ -457,12 +490,17 @@ impl Universe {
         let others = players.filter(|own| !handoff.everybody.contains(&SimId(*own)));
         let others: Vec<u32> = others.collect();
         let mut stranded = Vec::new();
-        let insides: Vec<CellId> = (self.insides().into_iter())
-            .filter(|(craft, _)| handoff.everybody.contains(craft))
-            .map(|(_, inside)| inside)
+        let mut insides = self.insides_with_decks(&handoff.everybody);
+        // An area of the ship did not have to follow it yet at the time of the save.
+        let modules = self.areas_aboard(&handoff.cells);
+        let areas: Vec<CellId> = (self.cells_of(&modules))
+            .filter(|area| !insides.contains(area))
             .collect();
+        insides.extend(areas);
+        let mut floor = BTreeSet::new();
+        let mut lost = BTreeSet::new();
         for inside in &insides {
-            let ship = (self.frames().get(inside)).and_then(|frame| frame.parent);
+            let ship = self.cell_outside(*inside, &insides);
             for seat in self.seats_in(*inside) {
                 let Some(id) = self.body_of(seat, *inside) else {
                     continue;
@@ -472,6 +510,15 @@ impl Universe {
                     self.rehome_entity(id, *inside, ship);
                     stranded.push(id);
                 }
+            }
+            // Whoever is still in an area was gone when the ship left.
+            let state = match self.is_one_of(*inside, &modules) {
+                true => self.state_of(*inside),
+                false => None,
+            };
+            if let Some(state) = state {
+                floor.extend(state.scripts.floor.keys().copied());
+                lost.extend(state.snapshot.entities.iter().map(|one| one.id));
             }
         }
         for cell in self.active_cell_ids() {
@@ -490,12 +537,16 @@ impl Universe {
             }
         }
         self.space.journeys.forget(&handoff.everybody);
-        let everybody: BTreeSet<SimId> = handoff.everybody.iter().copied().collect();
+        self.space.areas.retain(|own| !modules.contains(own));
+        let areas = Areas { modules, floor };
+        let mut everybody: BTreeSet<SimId> = handoff.everybody.iter().copied().collect();
+        everybody.extend(lost);
         let seats: BTreeSet<Seat> = handoff.seats().collect();
         self.change_campaign(|campaign| {
             // The handoff says what of a group went along. It is taken while the groups are known.
             handoff.kept.take_things(campaign, &others);
-            Belongings::take(campaign, &everybody, &seats, &BTreeMap::new());
+            Belongings::take(campaign, &everybody, &seats, &BTreeMap::new())
+                .take_areas(campaign, &areas);
         });
         self.skip_numbers(&handoff.numbered)?;
         self.space.handoffs.write(id);
@@ -551,16 +602,145 @@ impl Universe {
         Some(craft_seats::person(self.cell_mut(cell)?.peek(), seat)?.id)
     }
 
-    /// Whether the record of `craft` in the cell `home` says that its inside is an area of the
-    /// game.
-    fn is_area_inside(&mut self, craft: SimId, home: CellId) -> bool {
-        let Some(cell) = self.cell_mut(home) else {
-            return false;
+    /// The insides of the ships among `crafts`. The other areas of a ship are among them, each
+    /// behind the one that it is beside.
+    fn insides_with_decks(&self, crafts: &[SimId]) -> Vec<CellId> {
+        let insides = self.insides().into_iter();
+        let mut found: Vec<CellId> = insides
+            .filter(|(craft, _)| crafts.contains(craft))
+            .map(|(_, inside)| inside)
+            .collect();
+        let mut next = 0;
+        while let Some(above) = found.get(next).copied() {
+            next += 1;
+            let decks = self.frames().values().filter(|frame| {
+                let is_deck =
+                    frame.kind == CellKind::Interior && frame.motion == FrameMotion::Fixed;
+                is_deck && frame.parent == Some(above) && !found.contains(&frame.id)
+            });
+            let decks: Vec<CellId> = decks.map(|frame| frame.id).collect();
+            found.extend(decks);
+        }
+        found
+    }
+
+    /// Those of `cells` that are areas of the game, by their modules in small letters. The first
+    /// one is the cell with the ships. The records of the ships say which areas are inside of
+    /// them.
+    fn areas_aboard(&self, cells: &[StashedCellEntry]) -> BTreeSet<String> {
+        let mut areas = BTreeSet::new();
+        let Some((ships, insides)) = cells.split_first() else {
+            return areas;
         };
-        let class = cell.craft_body(craft).map(|body| body.class);
-        let vehicles = cell.sim().level().vehicles();
-        let vehicle = class.and_then(|class| vehicles.vehicle(class));
-        vehicle.is_some_and(|vehicle| vehicle.inside_area().is_some())
+        let level = (self.active_cell_ids().first()).and_then(|cell| self.cell(*cell));
+        let Some(level) = level.map(|cell| cell.sim().level()) else {
+            return areas;
+        };
+        if insides.iter().all(|cell| is_inside(&cell.module_name)) {
+            return areas;
+        }
+        let ships = ships.decompress().map(|state| state.snapshot.crafts);
+        for (_, craft) in ships.unwrap_or_else(|_| Vec::new()) {
+            let class = craft.body.map(|body| body.class);
+            let ship = class.and_then(|class| level.vehicles().vehicle(class));
+            if let Some(area) = ship.and_then(|ship| ship.inside_area()) {
+                areas.extend(
+                    std::iter::once(&area.module)
+                        .chain(&area.more)
+                        .map(|m| small(m)),
+                );
+            }
+        }
+        areas.retain(|area| {
+            (insides.iter()).any(|cell| cell.module_name.eq_ignore_ascii_case(area))
+        });
+        areas
+    }
+
+    /// The active and the stored cells that have one of the `modules`.
+    fn cells_of(&self, modules: &BTreeSet<String>) -> impl Iterator<Item = CellId> {
+        let frames = self.frames().keys().copied();
+        frames.filter(|cell| self.is_one_of(*cell, modules))
+    }
+
+    /// Whether the cell `cell` has one of the `modules`. A cell in open space can have the level of
+    /// an area too, and it is none of them.
+    fn is_one_of(&self, cell: CellId, modules: &BTreeSet<String>) -> bool {
+        let frame = self.frames().get(&cell);
+        !modules.is_empty()
+            && frame.is_some_and(|frame| frame.kind != CellKind::Space)
+            && (self.module_of(cell)).is_some_and(|module| modules.contains(&module))
+    }
+
+    /// What an active or a stored cell has.
+    fn state_of(&mut self, cell: CellId) -> Option<CellState> {
+        if let Some(cell) = self.cell_mut(cell) {
+            return Some(cell.state());
+        }
+        self.stored(cell)?.decompress().ok()
+    }
+
+    /// The module of an active or a stored cell, in small letters.
+    pub(crate) fn module_of(&self, cell: CellId) -> Option<String> {
+        let active = self.cell(cell).map(|cell| small(cell.sim().level().name()));
+        active.or_else(|| Some(small(&self.stored(cell)?.module_name)))
+    }
+
+    /// Whether the universe has the area `module`, also when it is stored.
+    fn has_area(&self, module: &str) -> bool {
+        let modules = BTreeSet::from([module.to_string()]);
+        self.cells_of(&modules).next().is_some()
+    }
+
+    /// The active cell that is outside of `inside` and all the other `insides`. An area that is
+    /// inside of no ship yet has the first cell of the universe outside.
+    fn cell_outside(&self, inside: CellId, insides: &[CellId]) -> Option<CellId> {
+        let is_outside = |cell: &CellId| !insides.contains(cell) && self.cell(*cell).is_some();
+        let mut above = frame_and_parents(self.frames(), inside).map(|frame| frame.id);
+        let above = above.find(&is_outside);
+        above.or_else(|| self.active_cell_ids().into_iter().find(is_outside))
+    }
+
+    /// The ships whose insides are areas of the game and that go to another universe of the
+    /// server. They charge their drive for it, or they are on their way there. So the host has some
+    /// time to ask the other server whether it has these areas. When it does not, the host ends
+    /// the journey ([`Self::interrupt_travel`]).
+    pub fn areas_bound_elsewhere(&mut self) -> Vec<BoundAreas> {
+        let mut bound = Vec::new();
+        if self.space.elsewhere.is_empty() {
+            return bound;
+        }
+        for (ship, inside) in self.insides() {
+            if self.is_room(inside) {
+                continue;
+            }
+            let Some(home) = self.entity_cell(ship) else {
+                continue;
+            };
+            let lead = self.space.journeys.lead(home).unwrap_or(ship);
+            let class = (self.cell_mut(home))
+                .and_then(|cell| cell.craft_body(ship))
+                .map(|body| body.class);
+            let has_area = (class.and_then(|class| self.inside_of_ship(home, class)))
+                .is_some_and(|inside| inside.area.is_some());
+            let travel = self.craft(lead).and_then(|craft| craft.travel);
+            let to = (travel.zip(self.sky(home)))
+                .and_then(|(travel, sky)| self.heads_elsewhere(&travel, &sky));
+            let Some(to) = to.filter(|_| has_area) else {
+                continue;
+            };
+            let insides = self.insides_with_decks(&[ship]);
+            bound.push(BoundAreas {
+                lead,
+                to,
+                modules: insides
+                    .iter()
+                    .filter_map(|cell| self.module_of(*cell))
+                    .collect(),
+                crew: self.crew_of(home, ship),
+            });
+        }
+        bound
     }
 
     /// Whether `lead` and all who go with it can go. They are in the cell `from`. `travels`
@@ -594,6 +774,16 @@ impl Universe {
             if let Some(cell) = self.cell_mut(*inside) {
                 check_at_rest(cell.peek(), None, None)?;
             }
+        }
+        // They wait for another area here, and they do not go along then.
+        let (leaving, _) = self.seats_on_their_way();
+        let homes = self.seat_cells();
+        let is_aboard = |seat: &Seat| homes.get(seat).is_some_and(is_one);
+        let mut asked = self.module_transitions().iter();
+        if leaving.iter().any(is_aboard)
+            || asked.any(|asked| asked.cell.as_ref().is_some_and(is_one))
+        {
+            return Err(Refused::Busy);
         }
         Ok(())
     }
@@ -809,6 +999,7 @@ impl Universe {
             };
             let damaged = |why: String| Refused::Damaged(why);
             let state = entry.decompress().map_err(|why| damaged(why.to_string()))?;
+            packed.floor.extend(state.scripts.floor.keys().copied());
             for entity in &state.snapshot.entities {
                 packed.everybody.insert(entity.id);
                 if let Kind::Avatar(seat) = entity.kind {
@@ -847,6 +1038,27 @@ struct Packed {
     cells: Vec<StashedCellEntry>,
     everybody: BTreeSet<SimId>,
     seats: BTreeSet<Seat>,
+    /// The items on the floors.
+    floor: BTreeSet<u32>,
+}
+
+/// A ship that goes to another universe with areas of the game inside
+/// ([`Universe::areas_bound_elsewhere`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundAreas {
+    /// The ship, or the one that it follows on its journey.
+    pub lead: SimId,
+    /// The universe that it goes to.
+    pub to: u16,
+    /// The modules of the areas, in small letters.
+    pub modules: BTreeSet<String>,
+    /// The players on board.
+    pub crew: BTreeSet<Seat>,
+}
+
+/// The name of a module in small letters.
+fn small(module: &str) -> String {
+    module.to_ascii_lowercase()
 }
 
 /// The way from the axes of a body at `at` to those of the cell that it is in.
@@ -924,7 +1136,19 @@ fn rename(state: &mut CellState, (old, new): (CellId, CellId), seats: &BTreeMap<
         if let Kind::Avatar(seat) = &mut entity.kind {
             *seat = seat_of(*seat);
         }
+        // Companions follow the same player as before, and a chest stays open for the same one.
+        if let Some(leader) = (entity.fighter.as_mut()).and_then(|own| own.mind.leader.as_mut()) {
+            *leader = seat_of(*leader);
+        }
+        if let Some(object) = entity.object.as_mut().filter(|object| object.tenants != 0) {
+            let had = (0..crate::MAX_SEATS).filter(|seat| object.tenants & bit(Seat(*seat)) != 0);
+            object.tenants = had.fold(0, |all, seat| all | bit(seat_of(Seat(seat))));
+        }
     }
+    for absent in &mut state.snapshot.absent {
+        absent.seat = seat_of(absent.seat);
+    }
+    state.snapshot.absent.sort_by_key(|absent| absent.seat);
     if let Some(place) = &mut state.snapshot.place {
         place.cell = new;
     }

@@ -8,11 +8,10 @@ use std::sync::Arc;
 
 use record::parse_record_toml;
 use sim::action::Action;
-use sim::handoff::HandoffRefused;
 use sim::probe::{Checks, check};
 use sim::{Command, Level, Seat, TickInput, UniverseRecording, buttons};
 use sim_core::universe::{CellFrame, FrameMotion};
-use sim_core::{CellId, CellKind, IdShare, SimId};
+use sim_core::{CellId, CellKind, SimId};
 use vehicle_api::records::AreaDoor;
 
 use crate::boarding::stand_at;
@@ -65,6 +64,15 @@ const OUT_OF_HOLD: [f32; 2] = [11.0, 8.0];
 const SHIP_AT: [f32; 2] = [20.0, 0.0];
 const BESIDE_RAMP: [f32; 2] = [23.0, 9.0];
 const UP_RAMP: [f32; 2] = [23.0, 3.5];
+
+/// The cell of the area `module`, if it is one of the two.
+pub(crate) fn deck_named(module: &str) -> Option<CellId> {
+    match module {
+        "deck" => Some(DECK),
+        "hold" => Some(HOLD),
+        _ => None,
+    }
+}
 
 /// The level of the area `cell` of the ship.
 pub(crate) fn deck(space: &Level, cell: CellId) -> Level {
@@ -380,31 +388,6 @@ fn only_one() -> Result<String, String> {
     )
 }
 
-/// A ship with an area inside cannot go to another universe of a server. It stays as it was.
-fn stays_on_its_server() -> Result<String, String> {
-    let mut trip = Trip::in_seats()?;
-    let share = IdShare { nth: 0, of: 2 };
-    (trip.drive.universe.join_server(share)).map_err(|why| why.to_string())?;
-    trip.opens(DECK)?;
-    trip.fly(Command::default(), 1.5)?;
-    let up = trip.guest_stands_up()?;
-    let before = trip.drive.universe.to_head().encode();
-    let refused = trip.drive.universe.hand_off(trip.ship, 1).err();
-    let same = trip.drive.universe.to_head().encode() == before;
-    trip.fly(Command::default(), 1.0)?;
-    let after = trip.guest_place()?;
-    check(
-        refused == Some(HandoffRefused::AreaInside)
-            && same
-            && trip.leader(DECK) == Some(trip.ship)
-            && is_near(after, (DECK, AT_SEAT)),
-        format!(
-            "the answer is {refused:?}, and the universe is the same after it: {same}. The second player stood at {}",
-            said(&[up, after])
-        ),
-    )
-}
-
 /// The same walk is the same after loads, with the cells in the other order, and in a recording.
 fn repeats() -> Result<String, String> {
     let mut plain = Trip::on_ground()?;
@@ -548,10 +531,6 @@ pub fn probes() -> Checks {
             through_the_hold(),
         ),
         ("only one ship has an area", only_one()),
-        (
-            "a ship with an area inside stays on its server",
-            stays_on_its_server(),
-        ),
         (
             "a walk out of an area that is saved, turned round and replayed",
             repeats(),
