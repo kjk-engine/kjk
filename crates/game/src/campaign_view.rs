@@ -464,7 +464,10 @@ fn autosave(
     }
     let time_ms = presented.map_or(0, |presented| presented.0.current().time_ms);
     let every_ms = joined.level.session_rules().save_every_ms;
-    if own.due.wait(every_ms, time_ms, eligible) {
+    if !joined.loaded_look.is_shown() {
+        // This can still be the time of the world from before the load.
+        own.due.count_again();
+    } else if own.due.wait(every_ms, time_ms, eligible) {
         info!(target: "saves", ?every_ms, "autosave owed, as the project wants");
     }
     if std::mem::take(&mut asked.autosave) && eligible {
