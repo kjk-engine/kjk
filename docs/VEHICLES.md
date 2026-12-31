@@ -1798,7 +1798,10 @@ An object comes into the game in three ways.
 - A point of interest has it ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md), section "Points of interest").
 - A script or a module of a mod creates it with `create_object`. It then drifts on with the speed
   that the mod gave it.
-- The console command `vehicle` puts it in front of the player.
+- The console command `vehicle` puts it in front of the player. A mine and every other object with
+  `used_by = "near"` appears farther away than `use_m` from the ship of the player. Otherwise the ship
+  would set it off at once. The mine of kjk appears about 60 m in front of the ship, and it goes off when
+  the ship flies closer.
 
 After the key was pressed, the pilot reads for 6 seconds what was in the object. kjk compares the
 credits and the items of the pilot one second later with those from before. When the object is gone

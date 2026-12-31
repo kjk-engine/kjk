@@ -14,6 +14,7 @@ use sim_world::craft::{
     Seats, SpaceObject, Wing,
 };
 use space_api::records::LandingRecord;
+use vehicle_api::records::UsedBy;
 use vehicle_api::{VehicleCatalog, VehicleDef, heading_of, turned};
 
 use super::cheats::Outcome;
@@ -568,11 +569,18 @@ fn own_vehicle(world: &mut World, level: &Level, called: &Called) -> Option<(Vec
 /// Where the vehicle has room. It is looked for around the character first. A small vehicle or
 /// object there can be inside of the hull of the ship that the character sits in, so the places
 /// around this ship come next.
+///
+/// An object that ships set off when they come close, such as a mine, appears farther away than that
+/// from the ship that the character sits in. It would be gone at once otherwise.
 fn place(world: &mut World, called: &Called, vehicle: &VehicleDef) -> Option<RigidState> {
     let level = world.resource::<Static>().0.clone();
     let gap = world.resource::<RuleBookRes>().0.vehicles.console.gap_m;
     let own = own_vehicle(world, &level, called);
-    let from = std::iter::once((called.at, 0.0)).chain(own);
+    let object = vehicle.object.as_ref();
+    let goes_off = object.filter(|object| own.is_some() && object.used_by == UsedBy::Near);
+    let clear_m = goes_off.map_or(0.0, |object| object.use_m);
+    let from = std::iter::once((called.at, 0.0));
+    let from = from.filter(|_| goes_off.is_none()).chain(own);
     let hulls = hulls(world, &level);
     let people = on_foot(world);
     let mut objects = world.query::<&Object>();
@@ -582,7 +590,7 @@ fn place(world: &mut World, called: &Called, vehicle: &VehicleDef) -> Option<Rig
     level.with(states.as_deref(), |collision| {
         let mut ways = from.flat_map(|from| TURNS_DEG.map(|turn| (from, turn)));
         ways.find_map(|((at, wide), turn)| {
-            let away = wide + half_width(vehicle) + gap;
+            let away = wide + clear_m + half_width(vehicle) + gap;
             let (sin, cos) = sin_cos_deg(called.yaw + turn);
             let beside = add(at, [cos * away, sin * away, 0.0]);
             let ground = ground_at(collision, beside);

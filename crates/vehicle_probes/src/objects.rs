@@ -157,10 +157,24 @@ fn called() -> Result<String, String> {
     let level = drive.level.clone();
     let courier = (level.vehicles().vehicle(InternId::of(COURIER))).ok_or("no courier")?;
     let bow = courier.bounds.1[0];
+
+    // The mine of kjk goes off when a ship is closer than 60 m, and it is not there any more then.
+    drive.call("kjk.vehicles:object/mine")?;
+    drive.run(Command::default(), 2.0);
+    let all = objects(&drive.snapshot()?);
+    let mine = all.iter().find(|id| *id != buoy);
+    let far = match mine {
+        Some(mine) => {
+            let to = place(&mut drive, *mine)?.0;
+            length(std::array::from_fn(|axis| (to[axis] - from[axis]) as f32))
+        }
+        None => 0.0,
+    };
     check(
-        told.is_empty() && away > bow && away < bow + 10.0,
+        told.is_empty() && away > bow && away < bow + 10.0 && far > 60.0 && far < 60.0 + bow + 10.0,
         format!(
-            "a buoy from the console is {away:.1} m away from the middle of the pilot's ship, whose bow is {bow:.1} m away from there"
+            "a buoy from the console is {away:.1} m away from the middle of the pilot's ship, whose bow is {bow:.1} m away from there. A mine is there after 2 s: {}, and it is {far:.1} m away",
+            mine.is_some()
         ),
     )
 }
