@@ -14,7 +14,7 @@ use sim_world::craft::{
     triggers, vehicle_buttons,
 };
 use sim_world::{Clock, Id};
-use vehicle_api::{Channel, Effect, PartRules, Supply, VehicleCatalog, VehicleDef};
+use vehicle_api::{Channel, Effect, PartRules, SensorNumbers, Supply, VehicleCatalog, VehicleDef};
 
 use super::craft_fittings::Fittings;
 use super::{Object, PlayerSheet, RuleBookRes, Static, StepReason, Streams, craft_sky, sheet_of};

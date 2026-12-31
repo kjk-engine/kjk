@@ -190,7 +190,7 @@ pub(super) fn vehicle_pilots(
             })
             .collect();
         let rules = &sky.rulebook.0.vehicles.sensors;
-        let numbers = sensor_numbers(&sky.rulebook.0);
+        let numbers = super::craft_systems::sensor_numbers(&sky.rulebook.0);
         look_around(
             (&mut contacts, &mut news, &mut onlookers.tallies),
             &afloat,
