@@ -620,13 +620,32 @@ def tell(text: str) -> None:
 
 
 def queued(name: str, show: bool, always: bool) -> int:
-    """Takes one place in the job queue for all steps of a garment."""
-    todo = steps(name)
-    if show or "GPUQ_HELD" in os.environ or not (always or any(due(name, step) for step, _, _ in todo)):
+    """Takes a place in the job queue for the steps of a garment.
+
+    The steps up to `check`, the painting and the steps after it take separate places. A test of the cloth takes 20 minutes and needs little
+    memory, and another garment can paint during that time."""
+    if show or "GPUQ_HELD" in os.environ or not (always or any(due(name, step) for step, _, _ in steps(name))):
         return bool(one(name, show, always))
-    if UNTIL == "check" and not always and name not in weapons() and all(step == "check" or not due(name, step) for step, _, _ in todo):
+    if always:
+        return in_queue(name, UNTIL, True)
+    code = 0
+    for last in [x for x in ("check", "maps") if ORDER.index(x) < ORDER.index(UNTIL)] + [UNTIL]:
+        part = [step for step, _, _ in steps(name) if ORDER.index(step) <= ORDER.index(last)]
+        if not any(due(name, step) for step in part):
+            continue
+        code = in_queue(name, last, False)
+        if code and any(due(name, step) for step in part):         # a step failed, and not only a limit
+            return code
+    return code
+
+
+def in_queue(name: str, last: str, always: bool) -> int:
+    """Runs the steps of a garment up to the step `last` in one place of the job queue."""
+    todo = [x for x in steps(name) if ORDER.index(x[0]) <= ORDER.index(last)]
+    run = [sys.executable, str(HERE / "rebuild.py"), name, "--inside", "--until", last]
+    if last == "check" and not always and name not in weapons() and all(step == "check" or not due(name, step) for step, _, _ in todo):
         # The test alone needs 1 GB of memory and no graphics card, so it takes no place in the queue. `check.py` lets two run at once.
-        return subprocess.run([sys.executable, str(HERE / "rebuild.py"), name, "--inside", "--until", UNTIL], env=os.environ | {"PYTHONUTF8": "1", "CUDA_VISIBLE_DEVICES": "-1"}).returncode
+        return subprocess.run(run, env=os.environ | {"PYTHONUTF8": "1", "CUDA_VISIBLE_DEVICES": "-1"}).returncode
     hung = STAMPS / name / "opening"
     for _ in range(3):
         hung.unlink(missing_ok=True)
@@ -634,12 +653,12 @@ def queued(name: str, show: bool, always: bool) -> int:
         # `paint` and `maps` take up to 11 GB, and all others need 3 GB. Two garments that painted at once with a guess of 5 GB filled
         # the memory of the PC, and one texture then took 25 minutes in place of half a minute. The same happens when the memory of the
         # graphics card is full. These two steps use up to 8.5 GB of it, so only one garment may paint at a time.
-        paints = any(due(name, step) for step, _, _ in todo if step not in ("game", "cloth"))
-        ram = "11" if paints and ORDER.index(UNTIL) > ORDER.index("check") else "3"
-        video = 8.5 if ram == "11" else max(v for *_, v in todo)
+        paints = always or any(due(name, step) for step, _, _ in todo if step not in ("game", "cloth"))
+        ram = "11" if paints and ORDER.index(last) > ORDER.index("check") else "3"
+        video = 8.5 if ram == "11" else max(v for step, _, v in todo if paints or step in ("game", "cloth"))
         # The job gets a hidden console of its own. When somebody stops this program, the job goes on, but on Windows the console of this
         # program is gone then, and every program that the job starts after that would end at once with the exit code 0xc0000142.
-        code = subprocess.run([str(QUEUE), "--gb", str(video), "--ram", ram, "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else []), "--until", UNTIL],
+        code = subprocess.run([str(QUEUE), "--gb", str(video), "--ram", ram, "--", *run, *(["--all"] if always else [])],
                               env=os.environ | {"PYTHONUTF8": "1"}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
         if not (code and hung.is_file()):
             break
