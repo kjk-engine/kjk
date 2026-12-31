@@ -63,6 +63,11 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
   that a probe of `sim` stages, it takes the scene as an argument
   (`kjk_game::shot_fx::probes`). What the probes of several crates share is in
   `sim::probe` and `sim::trace`.
+  A check that needs a game says "skipped" and passes when the game is not
+  installed, as on CI. On a computer that has the games, use the switch
+  `--need-games`. Such a check fails then, for example because of a wrong path
+  in `.env`. `kjk sim probes` and the example `vehicles` of `vehicle_probes`
+  have this switch.
 - `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
   Studio, built on `game` and `game_render`.
 - `crates/launcher` (package `launcher`, the program `kjk`) and

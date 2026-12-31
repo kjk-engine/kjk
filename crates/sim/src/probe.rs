@@ -30,6 +30,18 @@ pub fn all_fit<N: AsRef<str>>(wanted: &[N], fits: impl Fn(&str) -> bool) -> Resu
     }
 }
 
+/// What becomes of a check with the switch `--need-games`. A check that was skipped, because a game
+/// or a module that it needs is missing, fails. A check says so with the word "skipped" at the
+/// start or at the end of its text.
+pub fn not_skipped(result: Result<String, String>) -> Result<String, String> {
+    match result {
+        Ok(said) if said.starts_with("skipped") || said.ends_with("skipped") => {
+            Err(format!("{said}, and --need-games does not allow that"))
+        }
+        other => other,
+    }
+}
+
 /// The checks `names`, each failed with the same `why`.
 pub fn failed<const N: usize>(names: [&'static str; N], why: String) -> Checks {
     names.map(|name| (name, Err(why.clone()))).into()
