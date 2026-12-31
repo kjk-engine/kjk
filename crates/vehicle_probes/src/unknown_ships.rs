@@ -335,7 +335,7 @@ fn meets(is_on: bool) -> Result<(Ahead, String), String> {
             // It gets there in 4 seconds.
             let on_its_way = std::array::from_fn(|axis| at[axis] + vel[axis] * 4.0);
             put_at(universe, droid, on_its_way, [0.0; 3])?;
-            let from = [at[0], at[1] - 2_000.0, at[2]];
+            let from = [at[0], at[1] - 900.0, at[2]];
             fire(universe, hunter, from, [vel[0], vel[1] + SHOT_M_S, vel[2]]);
             Ok(())
         })?;
@@ -383,9 +383,10 @@ fn meets(is_on: bool) -> Result<(Ahead, String), String> {
             }
             false
         });
-        // Out of sight, for longer than the host remembers it.
+        // Out of sight, for longer than the host remembers it, and until the ship has its full
+        // speed again. A shot misses a ship that still speeds up.
         rig.change(|universe| put_at(universe, droid, far(3_000.0), [0.0; 3]))?;
-        rig.run(4.0);
+        rig.run(10.0);
     }
     let after = rig.players[0].client.stats();
     ahead.corrections = after.corrections - before.corrections;
