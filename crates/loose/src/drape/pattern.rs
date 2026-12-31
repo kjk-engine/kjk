@@ -343,6 +343,17 @@ pub struct Pattern {
     pub(super) flock_size: Vec<f32>,
 }
 
+/// A number for a place that is close to the numbers of most places next to it.
+fn beside(p: Vec3A) -> u32 {
+    /// The size of a cell, in metres.
+    const CELL: f32 = 0.015;
+    let cells = ((p + 4.0) / CELL).to_array().map(|x| x as u32);
+    (0..10)
+        .flat_map(|bit| (0..3).map(move |axis| (bit, axis)))
+        .map(|(bit, axis)| ((cells[axis] >> bit) & 1) << (3 * bit + axis))
+        .sum()
+}
+
 impl Pattern {
     /// Whether a point of the skin lies above a skirt, where only the outer side of the cloth can
     /// meet it.
@@ -690,11 +701,18 @@ impl Pattern {
                 self.skin_firm[k] = self.skin.place[k].z < sole + FOOT;
             }
             let firm = own().filter(|&k| self.skin_firm[k]).map(|k| k as u16);
-            self.feet[limb - 3] = firm.collect();
-            self.foot_edges[limb - 3] = (self.feet[limb - 3].iter())
+            let place = |k: u16| self.skin.place[usize::from(k)];
+            let mut feet: Vec<u16> = firm.collect();
+            let mut edges: Vec<[u16; 2]> = (feet.iter())
                 .flat_map(|&a| cut.skin.near[usize::from(a)].map(|b| [a, b]))
                 .filter(|&[a, b]| b != NONE && a < b && self.skin_firm[usize::from(b)])
                 .collect();
+            // Four of them at a time are looked at together, so neighbours stand beside each
+            // other in the lists.
+            feet.sort_by_key(|&k| beside(place(k)));
+            edges.sort_by_key(|&[a, b]| beside(0.5 * (place(a) + place(b))));
+            self.feet[limb - 3] = feet;
+            self.foot_edges[limb - 3] = edges;
             self.find_corners(&cut, limb);
         }
         self.hem = (cut.hangs.iter().enumerate())

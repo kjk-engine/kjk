@@ -340,6 +340,7 @@ impl Drape {
             normals[usize::from(sample.main)] * cut.outward[usize::from(sample.guide)]
         };
         let mut near: Vec<[f32x4; 3]> = Vec::new();
+        let mut all: Vec<[f32x4; 3]> = Vec::new();
         let mut close: Vec<usize> = Vec::new();
         let mut stands: Vec<f32x4> = Vec::new();
         let mut hidden: Vec<Option<bool>> = Vec::new();
@@ -353,18 +354,21 @@ impl Drape {
                      stands: &mut [f32x4]| {
             let room = f32x4::splat(pattern.prime[at].room);
             let level = f32x4::splat((MIDDLE * cut.wide[at]).clamp(LEVEL[0], LEVEL[1]));
-            let over = (near.iter().zip(stands))
-                .map(|(q, stands)| {
-                    let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - own[k]);
-                    let high = dot(gap, *up);
-                    let beside = (dot(gap, gap) - high * high).fast_max(f32x4::ZERO);
-                    let falls = (beside.sqrt() - level).fast_max(f32x4::ZERO);
-                    let over = high - f32x4::splat(FALLS) * falls + room;
-                    *stands = stands.fast_max(over);
-                    over
-                })
-                .fold(f32x4::splat(f32::MIN), f32x4::fast_max);
-            over.to_array().into_iter().fold(f32::MIN, f32::max)
+            let mut most = f32x4::splat(f32::MIN);
+            for (q, stands) in near.iter().zip(stands) {
+                let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - own[k]);
+                let high = dot(gap, *up);
+                // Most corners are below the cloth, and then they do not stand over the place.
+                if (high + room).simd_le(f32x4::ZERO).all() {
+                    continue;
+                }
+                let beside = (dot(gap, gap) - high * high).fast_max(f32x4::ZERO);
+                let falls = (beside.sqrt() - level).fast_max(f32x4::ZERO);
+                let over = high - f32x4::splat(FALLS) * falls + room;
+                *stands = stands.fast_max(over);
+                most = most.fast_max(over);
+            }
+            most.to_array().into_iter().fold(f32::MIN, f32::max)
         };
         // Four corners of the foot at a time.
         let fours = |list: &mut dyn Iterator<Item = Vec3A>, near: &mut Vec<[f32x4; 3]>| {
@@ -402,6 +406,7 @@ impl Drape {
             }));
             hidden.clear();
             hidden.resize(foot.len(), None);
+            fours(&mut foot.iter().copied(), &mut all);
             for (s, &(start, end)) in cut.flocks.iter().enumerate() {
                 if start == end || !cut.skirt[usize::from(cut.samples[s].guide)] {
                     continue;
@@ -418,9 +423,16 @@ impl Drape {
                 }
                 let far = size + LEVEL[1] + 2.0 * OUT;
                 close.clear();
-                close.extend(
-                    (0..foot.len()).filter(|&k| foot[k].distance_squared(place) < far * far),
-                );
+                let from = place.to_array().map(f32x4::splat);
+                for (row, q) in all.iter().enumerate() {
+                    let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - from[k]);
+                    let mut bits = dot(gap, gap).simd_lt(f32x4::splat(far * far)).to_bitmask();
+                    while bits != 0 {
+                        let k = 4 * row + bits.trailing_zeros() as usize;
+                        close.extend((k < foot.len()).then_some(k));
+                        bits &= bits - 1;
+                    }
+                }
                 if close.is_empty() {
                     continue;
                 }
