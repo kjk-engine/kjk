@@ -434,7 +434,7 @@ impl Hips {
                 for &(at, p) in points.iter().flatten() {
                     add(p, [at, at], 0.0);
                 }
-                for face in mesh.indices.chunks_exact(3) {
+                for face in mesh.indices.as_chunks::<3>().0 {
                     let get = |k: usize| points.get(face[k % 3] as usize).copied().flatten();
                     for (a, b) in (0..3).filter_map(|k| Some((get(k)?, get(k + 1)?))) {
                         let parts = (a.1.distance(b.1) / APART).ceil() as u32;
