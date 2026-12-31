@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use script_ncs::catalog::Catalog as Routines;
 use script_ncs::vm::ObjectId;
-use sim_core::campaign::{Belonging, Good, Leg, Owner, PurseId, Request, SessionRules, Trade};
+use sim_core::campaign::{
+    AbsentRule, Belonging, Good, Leg, MOST_PURSES, Owner, PurseId, Request, SessionRules, Trade,
+};
 use sim_core::events::topics;
 use sim_core::faction::FactionRequest;
 use sim_core::{InternId, SimId};
@@ -300,7 +302,10 @@ fn groups() -> Result<String, String> {
 /// A player of a group is away while the other one leaves the group. The purse waits for the
 /// player.
 fn away() -> Result<String, String> {
-    let mut game = game(SessionRules::default())?;
+    let mut game = game(SessionRules {
+        absent: AbsentRule::Disappears,
+        ..SessionRules::default()
+    })?;
     for player in [1, 2] {
         joins(&mut game, player, REDS);
     }
@@ -326,7 +331,7 @@ fn away() -> Result<String, String> {
     check(
         is_away && (waits, loaded) == (300, 300) && credits == [1_000, 1_000, 300, 1_000],
         format!(
-            "the purse has {waits} credits while its last player is away, and {loaded} after a load. Then the players have {credits:?}"
+            "the player is away: {is_away}. The purse has {waits} credits while its last player is away, and {loaded} after a load. Then the players have {credits:?}"
         ),
     )
 }
@@ -354,7 +359,7 @@ void SetGlobalNumber(string sIdentifier, int nValue);
     object oPC = GetFirstPC();
     SetGlobalNumber("BEFORE", GetGold(oPC));
     GiveGoldToCreature(oPC, 100);
-    TakeGoldFromCreature(30, oPC, TRUE);
+    TakeGoldFromCreature(30, oPC, 1);
     SetGlobalNumber("AFTER", GetGold(oPC));
     CreateItemOnObject("gem", oPC, 4);
     GiveXPToCreature(oPC, 50);
@@ -413,8 +418,10 @@ void SetGlobalNumber(string sIdentifier, int nValue);
     let bet = all(&game);
 
     let party: Has = (1_000, 3, (10, 4), 1_000);
+    // What a script of the story gives as experience goes to each group once.
     let own = |credits, gems, xp| -> Vec<Has> {
         let first = (credits, gems, (0, 0), xp);
+        let party = (party.0, party.1, party.2, xp);
         vec![first, party, party, party]
     };
     check(
@@ -554,7 +561,8 @@ fn older_save() -> Result<String, String> {
 }
 
 /// The highest number of a group works, and a higher one is refused. Money for a group without
-/// players waits for the first one who joins it.
+/// players waits for the first one who joins it. When the campaign has the most purses, a new group
+/// gets no money, but one that has a purse does.
 fn made_up() -> Result<String, String> {
     let mut game = game(SessionRules::default())?;
     let refused = joins(&mut game, 1, LAST_GROUP + 1);
@@ -565,6 +573,15 @@ fn made_up() -> Result<String, String> {
     let waiting = all(&game);
     joins(&mut game, 2, BLUES);
     let joined = all(&game);
+    change(&mut game, |state| {
+        for nth in 1..=MOST_PURSES as u32 {
+            state.add_money(PurseId::credits_of(Owner::Group(1_000 + nth)), 5);
+        }
+    });
+    let paid = [500, 1_001].map(|group| {
+        pays(&mut game, Owner::Group(group), 80);
+        game.money(Owner::Group(group))
+    });
     let party: Has = (1_000, 3, (10, 4), 1_000);
     let alone: Has = (0, 0, (0, 0), 1_000);
     check(
@@ -572,9 +589,10 @@ fn made_up() -> Result<String, String> {
             && !split
             && taken.is_empty()
             && waiting == [party, alone, party, party]
-            && joined == [party, alone, (80, 1, (0, 0), 1_000), party],
+            && joined == [party, alone, (80, 1, (0, 0), 1_000), party]
+            && paid == [0, 85],
         format!(
-            "a number that is too high is refused with \"{refused}\". The players had {waiting:?}, and {joined:?} after one joined a group with 80 credits"
+            "a number that is too high is refused with \"{refused}\". The players had {waiting:?}, and {joined:?} after one joined a group with 80 credits. With the most purses, a new group and an old one have {paid:?} credits after both got 80"
         ),
     )
 }

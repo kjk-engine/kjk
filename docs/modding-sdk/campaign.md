@@ -351,8 +351,9 @@ the screens all use the things of the player's group.
 
 - **Experience.** It is never added up. When a player joins a group, the group has the experience of
   the old group or of the new one, whichever is higher. A new group therefore begins with the
-  experience that its first player had. When somebody gets experience, each group with a player in
-  the area gets all of it once.
+  experience that its first player had. When a player defeats an enemy or uses a skill, only the
+  group of that player gets the experience for it. Experience from a quest or from a script goes to
+  each group with a player in the area, and each of these groups gets all of it once.
 - **Companions.** A companion uses the things of the first player's group.
 - **Two players at the same time.** Two players of a group can spend from their purse in the same
   tick, also in different areas. When there is not enough for both, one of them pays and the other
