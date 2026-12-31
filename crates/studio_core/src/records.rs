@@ -28,6 +28,8 @@ use vehicle_api::records::{
 use vehicle_api::{PartRules, VehicleCatalog, VehicleModels};
 use vfs::Game;
 
+use crate::mod_files;
+
 /// The kinds of records that kjk Studio's vehicle editor lists, in this order, with the heading of
 /// each kind.
 pub const KINDS: [(&str, &str); 16] = [
@@ -1037,7 +1039,7 @@ impl ContentMod {
     }
 
     /// Writes the files with changes. A file that somebody else changed since then is
-    /// not written, and the message names it.
+    /// not written, and neither is one that is a link. The message names it.
     pub fn save(&mut self) -> Result<usize, String> {
         let mut written = 0;
         for file in &mut self.files {
@@ -1046,10 +1048,9 @@ impl ContentMod {
                 continue;
             }
             let path = self.folder.join(&file.name);
-            let on_disk = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(error) => return Err(format!("{}: {error}", file.name)),
+            let on_disk = match path.exists() {
+                true => mod_files::read_text(&self.folder, &path)?,
+                false => String::new(),
             };
             if on_disk != file.saved {
                 return Err(format!(
@@ -1057,8 +1058,7 @@ impl ContentMod {
                     file.name
                 ));
             }
-            store::write_atomically(&path, text.as_bytes())
-                .map_err(|error| format!("{}: {error}", file.name))?;
+            mod_files::write(&self.folder, &path, text.as_bytes())?;
             file.saved = text;
             written += 1;
         }
