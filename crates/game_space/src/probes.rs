@@ -1,6 +1,11 @@
 //! Checks of what is drawn in the sky of open space. They need no graphics card and no game data.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
 use bevy::math::{DQuat, DVec3, Quat, Vec3};
+use bevy::tasks::{TaskPoolBuilder, block_on};
 use kjk_game::hud_api::{DrawnCraft, DrawnCrafts};
 use kjk_game::space_bodies::{Far, MODELS_M, Shown};
 use kjk_game::space_sky::{Ball, Look, Point};
@@ -89,6 +94,39 @@ fn textures() -> Result<String, String> {
         format!(
             "in {count} directions the texture is {mean:.4} off on average and {worst:.3} at \
              most, {clouds} of them have clouds, and the sides have {levels:?} levels"
+        ),
+    )
+}
+
+/// A planet that is seen large is painted by the same threads that read the models of the ships.
+/// Other work that comes later does not wait until the painting is done.
+fn painting_waits() -> Result<String, String> {
+    const SIDE: u32 = 512;
+    let pool = TaskPoolBuilder::new().num_threads(1).build();
+    let ball = Arc::new(planet());
+    let done = Arc::new(AtomicBool::new(false));
+    let begun = Instant::now();
+    let painted = pool.spawn({
+        let (ball, done) = (Arc::clone(&ball), Arc::clone(&done));
+        async move {
+            let levels = surfaces::paint_beside(ball, 0, SIDE).await;
+            done.store(true, Ordering::Relaxed);
+            levels
+        }
+    });
+    let was_done = block_on(pool.spawn(async move { done.load(Ordering::Relaxed) }));
+    let waited = begun.elapsed();
+    let painted = block_on(painted);
+    let whole = begun.elapsed();
+    let is_same = painted == surfaces::paint(&ball, 0, SIDE);
+    check(
+        !was_done && is_same,
+        format!(
+            "other work waited {} ms for the only thread, and one side of a planet with {SIDE} \
+             texels along each edge was painted after {} ms. It is the same as without other work: \
+             {is_same}",
+            waited.as_millis(),
+            whole.as_millis()
         ),
     )
 }
@@ -191,6 +229,10 @@ pub fn probes() -> Checks {
         (
             "the texture of a planet has its ground everywhere",
             textures(),
+        ),
+        (
+            "ships do not wait for the painting of a planet",
+            painting_waits(),
         ),
         ("a nearer body is drawn in front of a farther one", order()),
         ("the square of a body faces the camera", squares()),

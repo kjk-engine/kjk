@@ -365,6 +365,12 @@ impl GamePlayer {
                     self.client.provide_level(now, level);
                 }
                 ClientEvent::NeedCell { cell, place, .. } => {
+                    // The universe makes only open space and the rooms of ships by itself. A drawn
+                    // game shows whatever the server says, also a port around the helm.
+                    let is_own = cell.0 >= sim::FIRST_OWN_CELL;
+                    if is_own && matches!(place, CellPlace::Record(_)) {
+                        self.ended = Some(format!("the server says that {cell:?} is {place:?}"));
+                    }
                     let level = self.level(&place);
                     self.client.provide_cell(now, cell, level);
                 }
@@ -575,6 +581,11 @@ impl GamePlayer {
         if !self.made.iter().any(|made| made == SEWERS) {
             return Err(format!("the player went to {:?}", self.made));
         }
+        // The undercity is stored with the ship and its room while nobody is there.
+        let came = Instant::now();
+        self.until(("a while in the sewers", 30), clock, waits, |_| {
+            came.elapsed() > AWAY
+        })?;
         self.until(("back in the undercity", 40), clock, ahead, |own| {
             own.character().is_some() && own.client.home_cell() == landed
         })?;

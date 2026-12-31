@@ -330,6 +330,8 @@ pub struct UniverseHost {
     over_areas: BTreeSet<CellId>,
     /// Those of them that are the room inside of a ship, each with the ship's record.
     rooms: BTreeMap<CellId, InternId>,
+    /// The stored rooms, each with the record of the ship and the cell that it is like.
+    stored_rooms: BTreeMap<CellId, (InternId, CellId)>,
     /// No module starts ([`Self::stay`]).
     stays: bool,
     /// The seats of the players who have a character are kept for good
@@ -410,6 +412,7 @@ impl UniverseHost {
             living: BTreeMap::new(),
             over_areas: BTreeSet::new(),
             rooms: BTreeMap::new(),
+            stored_rooms: BTreeMap::new(),
             stays: false,
             keeps_seats: false,
             is_held: false,
@@ -892,6 +895,7 @@ impl UniverseHost {
         self.living = view.living;
         self.over_areas = view.over_areas;
         self.rooms = view.rooms;
+        self.stored_rooms = view.stored_rooms;
         if let Some(interest) = &view.interest {
             self.need(server, interest, &view.inhabited);
         }
@@ -1006,8 +1010,12 @@ impl UniverseHost {
             if self.described.contains(cell) {
                 continue;
             }
-            let about = (self.cells).about(*self.living.get(cell).unwrap_or(cell));
-            let about = match (self.rooms.get(cell), self.over_areas.contains(cell)) {
+            // The game does not know the number of a room, also not while the room is stored.
+            let stored = self.stored_rooms.get(cell);
+            let like = (self.living.get(cell)).or(stored.map(|(_, like)| like));
+            let ship = (self.rooms.get(cell)).or(stored.map(|(ship, _)| ship));
+            let about = (self.cells).about(*like.unwrap_or(cell));
+            let about = match (ship, self.over_areas.contains(cell)) {
                 (Some(ship), _) => Some(room(*ship, about)),
                 (None, true) => Some(open_space(about)),
                 (None, false) => about,

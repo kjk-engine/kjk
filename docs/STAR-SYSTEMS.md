@@ -1219,7 +1219,9 @@ the square.
   first.
 - **Ground and clouds.** They are a cube texture that threads paint beside the game. A planet begins with
   one colour, and it gets a larger texture while it is seen larger. A side of the largest one has 1,024
-  texels. The shader adds small shapes when the camera is near.
+  texels. The shader adds small shapes when the camera is near. The same few threads read the models of
+  the ships. Painting a planet takes them seconds, so they do other work that waits after each line of the
+  picture. Without this the model of a ship can wait for seconds until a thread is free.
 - **Air.** The shader adds up the light that the air scatters at 10 points along the line of sight. For
   each point it works out how much air is between that point and the star with Chapman's approximation,
   which is a short formula. Other games store these numbers in a texture for each kind of air. kjk

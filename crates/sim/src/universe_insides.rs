@@ -9,9 +9,10 @@
 //!
 //! The room stays while the ship lands, because people leave the ship over its ramp. When no
 //! player is aboard any more, the cell ends. If somebody or something is still in it, it is
-//! stored instead, and the next player who comes aboard finds it as it was. A room that nobody
-//! is in is also stored when another cell needs its place, and it comes back when a place is
-//! free.
+//! stored instead, and the next player who comes aboard finds it as it was. The room of a ship
+//! that stands with its ramp down is stored too. It comes back when a player on foot comes near
+//! the ship, because there is no way in over the ramp without it. A room that nobody is in is
+//! also stored when another cell needs its place, and it comes back when a place is free.
 //!
 //! The record can name an area of the game instead of a room (`InsideArea`), such as `ebo_m12aa`
 //! for the Ebon Hawk. The host loads this area like one that players go to
@@ -73,6 +74,16 @@ impl Universe {
             .collect()
     }
 
+    /// The stored insides that the universe made, each with the record of its ship and the host's
+    /// cell that it is like. A player can come near such a ship before its room is active again.
+    pub fn stored_rooms(&self) -> BTreeMap<CellId, (InternId, CellId)> {
+        let rooms = self.space.rooms.iter();
+        rooms
+            .filter(|(cell, _)| self.cell(**cell).is_none())
+            .map(|(cell, class)| (*cell, (*class, self.space.like(*cell))))
+            .collect()
+    }
+
     /// The level of the room `cell`, when the game's level for this place is `level`. There
     /// is none when `cell` is no such room, or when the game has no such ship.
     pub(crate) fn room_level(&self, cell: CellId, level: &Level) -> Option<Level> {
@@ -105,7 +116,7 @@ impl Universe {
             }
             // A ship on the ground keeps its room, but it does not get one there.
             let flies = (self.frames().get(&home)).is_some_and(|frame| self.is_open(frame));
-            if !flies || !self.has_place_for_a_room() {
+            if !flies && known.is_none() || !self.has_place_for_a_room() {
                 continue;
             }
             let like = self.space.like(home);
@@ -259,9 +270,25 @@ impl Universe {
         (rooms as u64 + 1) * 1_000 <= most * share && active as u64 + 1 < most
     }
 
+    /// Whether people can come back into `room` over the ramp of its ship. The ship stands with its
+    /// ramp down, or it is stored together with the cell that it stands in.
+    fn is_behind_a_ramp(&mut self, room: CellId) -> bool {
+        let Some(frame) = self.frames().get(&room) else {
+            return false;
+        };
+        let FrameMotion::Anchored { cell, entity } = frame.motion else {
+            return false;
+        };
+        let is_known = self.frames().contains_key(&cell);
+        match self.cell_mut(cell) {
+            Some(home) => (ramps_down(home.peek()).iter()).any(|(ship, _)| *ship == entity),
+            None => is_known,
+        }
+    }
+
     /// The ships with a room in their record that a player is aboard of, and those that such
     /// a ship is docked to or that are docked to it. The ships at a port that leads into an area
-    /// with a player are among them too.
+    /// with a player are among them too, and so are those with a ramp down before a player.
     fn ships_with_players(&mut self) -> BTreeMap<SimId, Needs> {
         let homes = self.seat_cells();
         let mut crewed: BTreeSet<SimId> = BTreeSet::new();
@@ -271,17 +298,23 @@ impl Universe {
             }
         }
         let cells: BTreeSet<CellId> = homes.values().copied().collect();
+        let near_m = self.rules().space.insides.ramp_near_m;
+        let mut have = self.insides();
+        have.retain(|_, room| self.is_room(*room));
         for home in cells {
             let Some(cell) = self.cell_mut(home) else {
                 continue;
             };
             crewed.extend(crate::world::craft_seats::with_players(cell.peek()));
-            // People can walk into an area over the ramp of its ship.
+            // People can walk into an area over the ramp of its ship, and into the room of a ship
+            // that has one.
+            let near = crate::world::craft_seats::near_players(cell.peek(), near_m);
             for (ship, _) in ramps_down(cell.peek()) {
                 let class = cell.craft_body(ship).map(|body| body.class);
                 let vehicles = cell.sim().level().vehicles();
                 let vehicle = class.and_then(|class| vehicles.vehicle(class));
-                if vehicle.is_some_and(|vehicle| vehicle.inside_area().is_some()) {
+                let has_area = vehicle.is_some_and(|vehicle| vehicle.inside_area().is_some());
+                if has_area || have.contains_key(&ship) && near.contains(&ship) {
                     crewed.insert(ship);
                 }
             }
@@ -315,8 +348,8 @@ impl Universe {
         crewed.into_iter().filter_map(needs).collect()
     }
 
-    /// Ends the rooms of ships that are not in `needed`. One that has something in it is
-    /// stored after a while.
+    /// Ends the rooms of ships that are not in `needed`. One that has something in it, or that
+    /// people can come back into over a ramp, is stored after a while.
     fn leave_rooms(&mut self, needed: &BTreeMap<SimId, Needs>, now: u64) {
         let after = self.rules().space.cells.empty_after_ms;
         let homes: BTreeSet<CellId> = self.seat_cells().into_values().collect();
@@ -339,7 +372,7 @@ impl Universe {
                 continue;
             }
             let since = *self.space.unused.entry(room).or_insert(now);
-            if self.loose(room).is_empty() {
+            if self.loose(room).is_empty() && !self.is_behind_a_ramp(room) {
                 if !self.has_client(room) {
                     self.end_cell(room);
                 }

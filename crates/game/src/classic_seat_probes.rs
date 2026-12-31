@@ -19,7 +19,7 @@ use vehicle_probes::Drive;
 use super::*;
 use crate::pad::{Actions, ModActions, PadPresses, SticksPlugin};
 use crate::settings::{Action, ActiveModInputs, KeyMap, ModKeyMap, ModPadMap, mod_pad_chord};
-use crate::sim_host::{Look, OwnSeat, SceneSwap};
+use crate::sim_host::{Look, OwnSeat, PlayerInput, SceneSwap};
 use crate::view_mods::{HudEvents, ModCursor};
 
 const MODE: &str = "test.classic";
@@ -458,8 +458,55 @@ fn looks_to() -> Result<String, String> {
     )
 }
 
+/// Somebody sits down who looked to the side, and the view turns to the front of the vehicle. The
+/// character comes from the room of a ship into space on this way. The game begins with new views in
+/// the other cell, and then it sees the character sit down once more. The snapshot is still the old
+/// one at that moment, and the view may not turn again. The ship would follow it.
+fn turns_once() -> Result<String, String> {
+    const ASIDE_DEG: f32 = 24.0;
+    fn read(In(look): In<Look>, input: PlayerInput, presented: Res<PresentedSnapshot>) -> Vec2 {
+        let read = input.read(presented.0.current(), Seat(0), look);
+        read.turn.unwrap_or(Vec2::ZERO)
+    }
+    let mut desk = Desk::new();
+    let mut drive = Drive::riding()?;
+    desk.show(&mut drive)?;
+    let snapshot = drive.snapshot()?;
+    let own = snapshot.body(Seat(0)).and_then(|body| body.player.as_ref());
+    let own = own.ok_or("there is no character")?;
+    let [pitch, yaw] = [0, 1].map(|axis| sim::math::short_to_degrees(own.command_angles[axis]));
+    // The player has already looked further to the left, and the snapshot does not have it yet.
+    let mut look = Look {
+        pitch,
+        yaw: yaw + ASIDE_DEG,
+    };
+    let world = desk.app.world_mut();
+    let mut turns = [Vec2::ZERO; 2];
+    for turn in &mut turns {
+        world.insert_resource(VehicleUse::default());
+        let done = world.run_system_once(vehicle_use::take_keys);
+        done.map_err(|why| why.to_string())?;
+        *turn = (world.run_system_once_with(read, look)).map_err(|why| why.to_string())?;
+        look.turn(*turn, 0.0);
+    }
+    let [first, second] = turns;
+    let front = (world.resource::<VehicleUse>().front).ok_or("nobody sat down")?;
+    let old = vehicle_use::turn_to(&snapshot, Seat(0), front).ok_or("there is no view")?;
+    check(
+        (first.x - old.x - ASIDE_DEG).abs() < 0.5 && second.length() < 0.1,
+        format!(
+            "the front is {:.1} degrees to the right in the snapshot, and the player looked {ASIDE_DEG} degrees further to the left. The view turns by {:.1} degrees, and then by {:.1}",
+            old.x, first.x, second.x
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        (
+            "somebody who sits down looks to the front, also when the game sees it twice",
+            turns_once(),
+        ),
         (
             "in KOTOR's combat mode a run's `ui look to` counts from the camera",
             looks_to(),

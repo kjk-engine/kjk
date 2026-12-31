@@ -1184,12 +1184,13 @@ fn join_with(
             first.module.eq_ignore_ascii_case(&stage)
                 && Some(first.players) == players
                 && first.seats == seats
-        }) && has_sets == sets
+        }) && here.view.seats >= joining.seats
+            && has_sets == sets
             && here.sim.level.odyssey_only() != joining.ja_assets
     };
     let mut loaded = match begun.filter(is_begun) {
         Some(begun) => begun,
-        None => play::load_for(discovery, &options, Some(guest), sets)?,
+        None => play::load_joined(discovery, &options, Some(guest), sets, joining.seats)?,
     };
     if spec.made.is_some() || spec.bring.is_some() {
         let level = &loaded.sim.level;

@@ -483,6 +483,9 @@ const GROUPS: &[Group] = &[
     ("weapons view", crate::weapons::view_probes),
     ("hilt_stow", kjk_game::hilt_stow::probes),
     ("seat models", kjk_game::play::seat_probes),
+    ("bodies in a joined game", || {
+        kjk_game::play::joined_seat_probes(crate::builtin_combat_modes())
+    }),
     ("held states", kjk_game::held_probes::probes),
     ("up again", kjk_game::rise_probes::probes),
     ("cloth turns", kjk_game::loose_turn_probes::probes),

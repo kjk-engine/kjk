@@ -2202,8 +2202,16 @@ impl PlayerInput<'_, '_> {
             None => turn,
         };
         // The view of somebody who sits down turns to the front of the vehicle, also while the
-        // mouse only turns the camera.
-        let own = hand + self.vehicle().map_or(Vec2::ZERO, |used| used.turned);
+        // mouse only turns the camera. It turns from the look that goes to the host, because the
+        // view in the snapshot is older. On the way from a room into space the game can see the
+        // character sit down twice, and the second time there is nothing left to turn.
+        let vehicle = self.vehicle();
+        let front = vehicle.and_then(|used| {
+            let view = locked_view(snapshot, seat, look)?;
+            Some(crate::vehicle_use::turn_from(view, used.front?))
+        });
+        let own =
+            hand + vehicle.map_or(Vec2::ZERO, |used| used.turned) + front.unwrap_or(Vec2::ZERO);
         Read {
             turn: match (turn, own != Vec2::ZERO) {
                 (Some(turn), _) => Some(turn + own),

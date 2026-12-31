@@ -191,6 +191,10 @@ these rooms together have at most {space.insides.most_share:pct} of the cells th
 at the same time. A player in another ship cannot stand up from the seat until a room is
 free. People in such a room feel nothing of the flight, unless the record of the ship says that
 they do.
+
+The room stays when the ship lands. When nobody is aboard of the ship or near it, the game stores the
+room. It comes back when a player on foot is within {space.insides.ramp_near_m} of the ship, so
+that the player can walk in over the ramp.
 """
 
 [insides.most_share]
@@ -200,6 +204,15 @@ value = 500
 unit = "‰"
 range = [0, 1000]
 summary = "The rooms inside of ships have at most {space.insides.most_share:pct} of the active cells of a game."
+source = "ours"
+see = "sim::universe_insides"
+
+[insides.ramp_near_m]
+name = "Distance to Open a Landed Ship"
+value = 40.0
+unit = "m"
+range = [10.0, 1000.0]
+summary = "A ship that has landed with a room inside opens it for a player on foot who is within {space.insides.ramp_near_m} of its middle."
 source = "ours"
 see = "sim::universe_insides"
 

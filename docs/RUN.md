@@ -500,6 +500,12 @@ with the feature `probes` can also put a doorway into any stage by hand. The
 variable `KJK_DOORWAY` names the two places, and the comment of
 `crates/game_render/src/doorway_view/by_hand.rs` describes its form.
 
+`kjk server-trial` starts a `kjk-server` and plays the game on it with two players,
+without a window. The players fly, land, dock and walk through a door to another area,
+and they join again after the server has started again. It takes about 16 minutes on
+a PC with 4 processor cores.
+`docs/SERVER.md` describes it in "A trial with the whole game".
+
 `kjk compare-pictures` tells how far two pictures of one size differ. It
 prints the largest and the mean difference of a colour channel, in steps
 of 255, and how many pixels differ by more than 2 steps. `--out` writes a

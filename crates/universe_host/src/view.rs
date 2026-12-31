@@ -56,6 +56,9 @@ pub struct UniverseView {
     /// Those of them that are the room inside of a ship, each with the ship's record
     /// (`Universe::rooms`).
     pub rooms: BTreeMap<CellId, InternId>,
+    /// The stored rooms, each with the ship's record and the cell of the game that it is like
+    /// (`Universe::stored_rooms`). Players are told of a room before it is active again.
+    pub stored_rooms: BTreeMap<CellId, (InternId, CellId)>,
     /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
     ///
     /// Each has the name of its area ([`space_api::SiteDef::area`]).
@@ -258,6 +261,7 @@ impl Viewer {
                 .map(|(cell, _)| *cell)
                 .collect(),
             rooms: universe.rooms(),
+            stored_rooms: universe.stored_rooms(),
             living,
             wanted_sites,
             wanted_modules,

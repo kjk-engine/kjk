@@ -532,7 +532,45 @@ The names of checks can follow after `--`. Without a name all of them run.
 `kjk sim probes --only "areas of a server"` needs the files of both games. It loads every area of
 KOTOR 1 as the server does, and compares it with the area in the game.
 
-The example `proof` does more, with a process for each part of the server:
+### A trial with the whole game
+
+`kjk server-trial` plays the game on a running server. It needs the files of both games and a build
+of the game with the feature `probes`:
+
+```sh
+cargo build --release -p kjk_server
+cargo kjk-probes
+kjk server-trial
+```
+
+The command starts `kjk-server` as a directory and as two universes, each in a process of its own.
+Then it starts the game twice with `kjk join`, for the players Anna and Ben. Both games draw
+everything, but they open no window. The players use the keys of the game. They do the following:
+
+1. They arrive in the port, walk to a courier each and fly up. Anna flies to Ben's ship.
+2. The server stops and starts again. Both players join again and land on Dantooine. They walk out
+   of their ships and meet.
+3. They walk back into their ships and fly up. Anna jumps to Tatooine, which is in the universe of
+   the other process, and lands in the docking bay. Ben flies to a waystation.
+4. Anna talks to the officer in the docking bay and walks through the door to Anchorhead. Ben shoots
+   at the waystation, docks at it and walks in.
+5. The server stops and starts again. Both players join again, and Anna goes back through the door
+   to the docking bay. She walks into her ship over the ramp and sits down at the helm.
+
+Both players leave after each step and join again in the next one. The command then compares the name,
+the face, the seat and the place of each player with those from before. It also compares the places,
+the directions and the hulls of the ships that the player saw. It does the same after the server has
+started again. In the first two steps it also compares what the two games show of each other. In
+the third step it checks that both games have a model for every ship.
+
+The command prints a line for each check and fails when one of them fails. The pictures, the messages
+of the games and those of the server are in `kjk-artifacts/server-trial`. Look at the pictures too,
+because the command does not see what is wrong in them. `--server` names another program than the
+`kjk-server` beside the game, and `--size` sets the size of the pictures.
+
+### Many players and killed processes
+
+The example `proof` starts a process for each part of the server, and it needs no files of the games:
 
 ```sh
 cargo build --release -p kjk_server

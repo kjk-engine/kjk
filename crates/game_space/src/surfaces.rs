@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
 use bevy::prelude::*;
+use bevy::tasks::futures_lite::future::yield_now;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kjk_game::space_sky::Ball;
 use sim::InternId;
@@ -68,14 +69,36 @@ pub fn way(side: usize, across: f32, down: f32) -> Vec3 {
 
 /// One side of the cube with `texels` texels along each edge, and its smaller levels.
 pub fn paint(ball: &Ball, side: usize, texels: u32) -> Levels {
+    let lines = (0..texels).flat_map(|y| line(ball, side, (y, texels)));
+    with_smaller(lines.collect(), texels)
+}
+
+/// The same as [`paint`], for a thread beside the game. A large side takes long, and the game reads
+/// the models of its ships with the same few threads. So each line of the side makes room for the
+/// work that waits.
+pub async fn paint_beside(ball: Arc<Ball>, side: usize, texels: u32) -> Levels {
+    let mut level = Vec::with_capacity((texels * texels * 4) as usize);
+    for y in 0..texels {
+        level.extend(line(&ball, side, (y, texels)));
+        yield_now().await;
+    }
+    with_smaller(level, texels)
+}
+
+/// The line `y` of one side of the cube with `texels` lines, from the top.
+fn line(ball: &Ball, side: usize, (y, texels): (u32, u32)) -> Vec<u8> {
     let share = |texel: u32| (texel as f32 + 0.5) / texels as f32 * 2.0 - 1.0;
     let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    let mut level = Vec::with_capacity((texels * texels * 4) as usize);
-    for (y, x) in (0..texels).flat_map(|y| (0..texels).map(move |x| (y, x))) {
+    let texel = |x: u32| {
         let own = way(side, share(x), share(y));
-        level.extend(ball.land(own).to_array().map(byte));
-        level.push(byte(ball.cloud_cover(own)));
-    }
+        let [red, green, blue] = ball.land(own).to_array().map(byte);
+        [red, green, blue, byte(ball.cloud_cover(own))]
+    };
+    (0..texels).flat_map(texel).collect()
+}
+
+/// The largest level of a side with `texels` texels along each edge, and the smaller ones.
+fn with_smaller(level: Vec<u8>, texels: u32) -> Levels {
     let (mut levels, mut width) = (vec![level], texels as usize);
     while width > 1 {
         let smaller = halved(&levels[levels.len() - 1], width);
@@ -168,7 +191,7 @@ impl Surfaces {
         let ball = Arc::new(Ball::clone(ball));
         let face = |face: usize| {
             let ball = Arc::clone(&ball);
-            AsyncComputeTaskPool::get().spawn(async move { paint(&ball, face, side) })
+            AsyncComputeTaskPool::get().spawn(paint_beside(ball, face, side))
         };
         self.job = Some(Job {
             of: *id,

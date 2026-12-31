@@ -1591,6 +1591,7 @@ pub(crate) fn advance(
                     commands.insert_resource(OwnSeat(welcome.seat));
                 }
                 own.followed = None;
+                joined.loaded_look = LoadedLook::joined();
                 // The host tells them again.
                 (own.contacts, own.place) = (None, None);
                 info!(target: "net", seat = welcome.seat.0, "joined again");

@@ -58,7 +58,7 @@
 //! (`hatches`). The console command `seat` gets the character
 //! into a seat and chooses another camera ([`VehicleUse::ask`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -368,6 +368,10 @@ pub struct VehicleUse {
     /// How far the vehicle turns the player's view in this frame, in degrees to the right and
     /// down (`sim_host::PlayerInput::read`).
     pub(crate) turned: Vec2,
+    /// Where the view of a player looks from this frame on whose character has just sat down. This is
+    /// the front of the vehicle. Without it, a vehicle turns at once to where the player looked on
+    /// foot.
+    pub(crate) front: Option<[f32; 3]>,
     /// Whether the player looks through the port of a vehicle without an inside (`hatches`).
     pub(crate) looks_out: bool,
     /// How many notches of the mouse wheel closer the camera `orbit` is.
@@ -591,6 +595,11 @@ impl DrawnCraft {
 #[derive(Resource, Debug, Default)]
 pub struct DrawnCrafts(pub BTreeMap<SimId, DrawnCraft>);
 
+/// The crafts whose model is in the scene. A craft without one cannot be seen, because its model is
+/// still read. A dump names them.
+#[derive(Resource, Debug, Default)]
+pub struct CraftsWithModel(pub BTreeSet<SimId>);
+
 /// How many pieces of ships that broke up are drawn. A dump names the number.
 #[derive(Resource, Debug, Default)]
 pub struct DrawnPieces(pub usize);
@@ -604,6 +613,7 @@ impl Plugin for VehicleUsePlugin {
             .init_session_resource::<DrawnCrafts>()
             .init_session_resource::<DrawnShots>()
             .init_session_resource::<DrawnPieces>()
+            .init_session_resource::<CraftsWithModel>()
             .init_session_resource::<Cockpit>()
             .init_session_resource::<hatches::Turning>()
             .add_systems(
@@ -649,7 +659,7 @@ impl Plugin for VehicleUsePlugin {
 /// of it, every craft and shot that is drawn, and how many suns, planets and
 /// other bodies are in the sky.
 fn fact(
-    (used, crafts): (Res<VehicleUse>, Res<DrawnCrafts>),
+    (used, crafts, models): (Res<VehicleUse>, Res<DrawnCrafts>, Res<CraftsWithModel>),
     (shots, pieces): (Res<DrawnShots>, Res<DrawnPieces>),
     (presented, sky, swap): (
         Res<PresentedSnapshot>,
@@ -713,6 +723,7 @@ fn fact(
             "at": craft.at.to_array(),
             "turned": craft.rot.to_array(),
             "speed_m_s": craft.vel.length(),
+            "model": models.0.contains(id),
             "hull": state.and_then(|state| state.systems.as_ref()).map(|systems| systems.hull),
             "docked": state.and_then(|state| state.body.as_ref())
                 .is_some_and(|body| matches!(body.contact, sim::craft::Contact::Docked(..))),
@@ -946,19 +957,23 @@ fn repair<'a>(
 }
 
 /// How the view has to turn to look along the vehicle, in degrees to the right
-/// and down. It is for a player whose character has just sat down. Without it, a
-/// vehicle turns at once to where the player looked on foot.
+/// and down.
 fn turn_to_the_front(snapshot: &Snapshot, seat: sim::Seat, rot: DetQuat) -> Option<Vec2> {
     turn_to(snapshot, seat, rot.turn_f32([1.0, 0.0, 0.0]))
 }
 
 /// How the view has to turn to look along `front`, in degrees to the right and down.
 pub(crate) fn turn_to(snapshot: &Snapshot, seat: sim::Seat, front: [f32; 3]) -> Option<Vec2> {
+    let [pitch, yaw, _] = snapshot.body(seat)?.player?.view;
+    Some(turn_from(Vec2::new(pitch, yaw), front))
+}
+
+/// The same for a view with this pitch and this yaw, in degrees.
+pub(crate) fn turn_from(view: Vec2, front: [f32; 3]) -> Vec2 {
     use sim::combat::mind::turn;
-    let view = snapshot.body(seat)?.player?.view;
     let yaw = front[1].atan2(front[0]).to_degrees();
     let down = (-front[2]).atan2(front[0].hypot(front[1])).to_degrees();
-    Some(Vec2::new(turn(view[1], yaw), turn(down, view[0])))
+    Vec2::new(turn(view.y, yaw), turn(down, view.x))
 }
 
 /// How far the ship has turned by itself between two frames of a fast flight to a place, in
@@ -1054,12 +1069,11 @@ pub(crate) fn take_keys(
                 .flat_map(|seat| seat.channels().map(str::to_string)),
         );
     }
-    used.turned = Vec2::ZERO;
+    (used.turned, used.front) = (Vec2::ZERO, None);
     let vehicle = |seated: &Option<Seated>| seated.as_ref().map(|seated| seated.vehicle);
     if vehicle(&now) != vehicle(&used.seated) {
         (used.use_was_up, used.closer) = (false, 0.0);
-        let front = (now.as_ref()).and_then(|now| turn_to_the_front(snapshot, seat.0, now.rot));
-        used.turned += front.unwrap_or_else(Vec2::default);
+        used.front = (now.as_ref()).map(|now| now.rot.turn_f32([1.0, 0.0, 0.0]));
     }
     let turned = (used.seated.zip(now)).and_then(|(had, now)| turned_on_way(&had, &now));
     used.turned += turned.unwrap_or_else(Vec2::default);

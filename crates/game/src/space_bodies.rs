@@ -178,6 +178,14 @@ impl Bodies {
         }
     }
 
+    /// Turns all bodies by `turn` at once. Their cell has other axes now, and the stars turn at once
+    /// too.
+    pub fn lean(&mut self, turn: Quat) {
+        for body in self.0.values_mut() {
+            body.look = body.look.clone().leaning(turn);
+        }
+    }
+
     /// The bodies for a viewer who is turned by `turn`. The nearest one comes first.
     pub fn shown(&self, turn: Quat) -> Vec<Shown> {
         self.list(turn, |_| true)

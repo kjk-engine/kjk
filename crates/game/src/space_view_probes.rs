@@ -123,6 +123,46 @@ fn steps_out(universe: &Arc<UniverseCatalog>) -> Result<String, String> {
     )
 }
 
+/// The cell of a ship gets other axes when the ship has risen from an area. The bodies turn with
+/// the stars in the same frame. They do not glide to their new places.
+fn turns_with_the_stars(universe: &Arc<UniverseCatalog>) -> Result<String, String> {
+    let first = beside_a_station(universe)?;
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let second = InGalaxy {
+        rot: DetQuat::about([0.0, 0.0, 1.0], half, half),
+        ..first
+    };
+    let (scenes, cell) = hidden(universe, &first, true);
+    let entry = scenes.entry(cell).ok_or("the room is gone")?;
+    let mut images = Assets::<Image>::default();
+    let mut sky = CellSky::of(entry);
+    let mut ways = [first, second].map(|at| {
+        sky.follow((entry, "room"), universe, (at, false, FRAME), &mut images);
+        let shown = sky.bodies.shown(Quat::IDENTITY);
+        let ways = shown.iter().map(|body| (body.id, body.look.place().0));
+        ways.collect::<BTreeMap<_, _>>()
+    });
+    let wanted: BTreeMap<_, _> = (space_bodies::seen(universe, &second).iter())
+        .map(|body| (body.id, body.look.place().0))
+        .collect();
+    let mut most = |nth: usize| {
+        let ways = std::mem::take(&mut ways[nth]);
+        let off = wanted.iter().map(|(id, way)| {
+            let is = ways.get(id);
+            is.map_or(f32::INFINITY, |is| is.distance(*way))
+        });
+        off.fold(0.0, f32::max)
+    };
+    let (before, after) = (most(0), most(1));
+    check(
+        wanted.len() > 1 && before > 0.5 && after < 1e-3,
+        format!(
+            "{} bodies are off by {before:.3} at most before the turn, and by {after:.6} in the frame after it",
+            wanted.len()
+        ),
+    )
+}
+
 /// An area behind a doorway has its own sky, and no body of space is around it.
 fn no_space_around_an_area(universe: &Arc<UniverseCatalog>) -> Result<String, String> {
     let at = beside_a_station(universe)?;
@@ -173,6 +213,10 @@ pub fn probes() -> Checks {
         (
             "the sky outside of a docked ship stays when the player steps out",
             of(steps_out),
+        ),
+        (
+            "the bodies in the sky turn together with the stars",
+            of(turns_with_the_stars),
         ),
         (
             "an area behind a doorway has no space around it",

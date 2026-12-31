@@ -605,8 +605,10 @@ The room exists while a player is aboard and the ship is in open space, and it s
 the ship has landed. A ship that stands on the ground or beside a pad and has not flown yet has no
 room. A player who leaves the seat there gets out beside the ship. All of these rooms together can
 use only a share of the cells that a game runs at once. The rule `space.insides.most_share` sets this
-share. When an area or a group of ships in space needs a cell, the game stores a room that nobody is
-in. The room comes back later. A player
+share. When all players have gone away from a ship that stands on the ground, the game stores its
+room. The ramp comes down again when a player on foot is near the ship. The rule
+`space.insides.ramp_near_m` says how near. When an area or a group of ships in space needs a cell,
+the game stores a room that nobody is in. The room comes back later. A player
 whose ship has no room at the moment stays in the seat.
 
 In such a room and in open space, only a limited number of characters act in every tick of the game.

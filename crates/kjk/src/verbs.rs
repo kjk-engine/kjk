@@ -265,6 +265,19 @@ pub(crate) enum Verb {
         #[arg(long)]
         only: Option<String>,
     },
+    /// Two players play the whole game on a running `kjk-server`, which the
+    /// verb starts with two universes in two processes and with the files of
+    /// both games. They fly to each other and to the universe of the other
+    /// process, land, walk through a door, dock at a station, and join
+    /// again after the server has stopped and started. The pictures are in
+    /// `kjk-artifacts/server-trial`. It takes about 16 minutes.
+    /// `docs/SERVER.md` describes it. `--size` sets the size of the
+    /// pictures, which is 960x540 without it
+    ServerTrial {
+        /// The program of the server, or the `kjk-server` beside this program
+        #[arg(long)]
+        server: Option<std::path::PathBuf>,
+    },
     /// Films three scenes in space without a window and compares the frames
     /// (the experiments E12, E13 and E14 in `docs/EXPERIMENTS.md`). The
     /// pictures that show the most are kept in
@@ -643,6 +656,10 @@ pub(crate) fn run(
                 size: size.unwrap_or((960, 540)),
             })
         }
+        Verb::ServerTrial { server } => server_trial::run(&server_trial::Options {
+            server,
+            size: size.unwrap_or((960, 540)),
+        }),
         Verb::SpacePictures { only, look, keep } => {
             space_pictures::run(&space_pictures::Options {
                 only,

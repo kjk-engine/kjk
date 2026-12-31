@@ -215,9 +215,9 @@ pub use crate::ui_view::UiIntents;
 pub use crate::vehicle_screen::{SCREEN_KEY, is_at_workshop, place_name};
 pub use crate::vehicle_shots::{DrawnShot, DrawnShots, ShotKey};
 pub use crate::vehicle_use::{
-    AIM_KEY, Chase, Cockpit, DrawnCraft, DrawnCrafts, EJECT_KEY, HELM_KEYS, OBJECT_KEY, PART_KEYS,
-    POWER_KEYS, Repair, SeatLook, Seated, TRIP_KEYS, VehicleCamera, VehicleCameraPlugin,
-    VehicleUse, WING_KEYS, known, nearby, seat_camera, text_of,
+    AIM_KEY, Chase, Cockpit, CraftsWithModel, DrawnCraft, DrawnCrafts, EJECT_KEY, HELM_KEYS,
+    OBJECT_KEY, PART_KEYS, POWER_KEYS, Repair, SeatLook, Seated, TRIP_KEYS, VehicleCamera,
+    VehicleCameraPlugin, VehicleUse, WING_KEYS, known, nearby, seat_camera, text_of,
 };
 pub use crate::weapons::armed as weapon_armed;
 pub use session::view_vehicles::{Known, is_enemy as is_enemy_craft, is_jammed, lock_of};

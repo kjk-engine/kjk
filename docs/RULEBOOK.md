@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `3d48209258d93029`.
+Edition `4fe8aa5dbf4c1fe8`.
 
 ## Contents
 
@@ -14790,9 +14790,19 @@ at the same time. A player in another ship cannot stand up from the seat until a
 free. People in such a room feel nothing of the flight, unless the record of the ship says that
 they do.
 
+The room stays when the ship lands. When nobody is aboard of the ship or near it, the game stores the
+room. It comes back when a player on foot is within 40 m of the ship, so
+that the player can walk in over the ramp.
+
 <a id="space-insides-most-share"></a>**Most Cells for Rooms** = **50%** (`500 ‰`) · `space.insides.most_share`
 
 The rooms inside of ships have at most 50% of the active cells of a game.
+
+<sub>Source: ours. Code: `sim::universe_insides`.</sub>
+
+<a id="space-insides-ramp-near-m"></a>**Distance to Open a Landed Ship** = **40 m** · `space.insides.ramp_near_m`
+
+A ship that has landed with a room inside opens it for a player on foot who is within 40 m of its middle.
 
 <sub>Source: ours. Code: `sim::universe_insides`.</sub>
 
