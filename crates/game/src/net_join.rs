@@ -982,6 +982,8 @@ pub(crate) struct Joined {
     pub(crate) level: Level,
     driver: Driver,
     look: Look,
+    /// Whether `look` began at the view of the player's character (`Look::joined`).
+    has_looked: bool,
     controls: Controls,
     pub(crate) lifecycle: Option<Lifecycle>,
     job: Option<Job>,
@@ -1122,6 +1124,7 @@ pub fn install(
             pitch: 0.0,
             yaw: 0.0,
         },
+        has_looked: false,
         controls: Controls::default(),
         lifecycle,
         job: None,
@@ -1571,6 +1574,7 @@ pub(crate) fn advance(
                     commands.insert_resource(OwnSeat(welcome.seat));
                 }
                 own.followed = None;
+                joined.has_looked = false;
                 // The host tells them again.
                 (own.contacts, own.place) = (None, None);
                 info!(target: "net", seat = welcome.seat.0, "joined again");
@@ -1719,6 +1723,13 @@ pub(crate) fn advance(
     let shown_loading = loading.active && (joined.job.is_some() || !running || waiting);
     states.0.insert("loading".into(), shown_loading);
     states.0.insert("world".into(), !shown_loading);
+
+    if !joined.has_looked {
+        let seat = joined.joining.seat;
+        let look = (joined.joining.client().authority()).and_then(|now| Look::joined(now, seat));
+        joined.has_looked = look.is_some();
+        joined.look = look.unwrap_or(joined.look);
+    }
 
     // The player's command for the ticks this frame predicts: held, as the
     // host's, while a movie the host plays for everyone is up.

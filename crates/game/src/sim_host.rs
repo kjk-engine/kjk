@@ -797,6 +797,15 @@ impl Look {
         }
     }
 
+    /// The first look of a player who joined a host, from the first `snapshot` of the host. There
+    /// is none until the seat plays a body. A player who comes back looks where the character
+    /// looked before. A pilot who comes back to a flying ship needs this, because the ship turns
+    /// to where its pilot looks.
+    pub fn joined(snapshot: &Snapshot, seat: Seat) -> Option<Look> {
+        snapshot.body(seat)?.player.as_ref()?;
+        Some(Look::resumed(snapshot, seat, 0.0))
+    }
+
     /// The look after a module came into play as `snapshot`. A save that is loaded during play
     /// (`from_save`) brings its own view, as a load from the menu does. A vehicle steers to where
     /// its pilot looks, so with the view from before the load it would leave its course.
@@ -1047,6 +1056,10 @@ pub fn look_probes() -> sim::probe::Checks {
         "a save loaded during play brings its view",
         view_after_load(world.snapshot()),
     ));
+    checks.push((
+        "a player who comes back looks where the character looked",
+        view_after_join(world.snapshot()),
+    ));
     checks
 }
 
@@ -1102,6 +1115,30 @@ fn view_after_load(mut snapshot: Snapshot) -> Result<String, String> {
     sim::probe::check(
         is_near(loaded, [-10.0, 170.0]) && walked == [5.0, 90.0],
         format!("pitch and yaw after a load {loaded:?}, and after a door {walked:?}"),
+    )
+}
+
+/// A player who comes back to a host looks where the character looked before. A seat that plays no
+/// body yet has no look, so the game asks again in the next frame.
+#[cfg(feature = "probes")]
+fn view_after_join(mut snapshot: Snapshot) -> Result<String, String> {
+    let host = (snapshot.entities.iter_mut())
+        .find(|entity| entity.kind == sim::Kind::Avatar(Seat(0)))
+        .and_then(|entity| entity.player.as_mut())
+        .ok_or("no host")?;
+    host.command_angles = view_angles(12.0, -114.0);
+    let [own, empty] = [Seat(0), Seat(7)].map(|seat| Look::joined(&snapshot, seat));
+    let is_near = own.is_some_and(|look| {
+        let turned = |from, to| sim::combat::mind::turn(from, to).abs();
+        turned(look.pitch, 12.0) < 0.1 && turned(look.yaw, -114.0) < 0.1
+    });
+    sim::probe::check(
+        is_near && empty.is_none(),
+        format!(
+            "pitch and yaw {:?}, and without a body {:?}",
+            own.map(|look| [look.pitch, look.yaw]),
+            empty.map(|look| [look.pitch, look.yaw])
+        ),
     )
 }
 
@@ -2198,8 +2235,16 @@ impl PlayerInput<'_, '_> {
             None => turn,
         };
         // The view of somebody who sits down turns to the front of the vehicle, also while the
-        // mouse only turns the camera.
-        let own = hand + self.vehicle().map_or(Vec2::ZERO, |used| used.turned);
+        // mouse only turns the camera. It turns from the look that goes to the host, because the
+        // view in the snapshot is older. On the way from a room into space the game can see the
+        // character sit down twice, and the second time there is nothing left to turn.
+        let vehicle = self.vehicle();
+        let front = vehicle.and_then(|used| {
+            let view = locked_view(snapshot, seat, look)?;
+            Some(crate::vehicle_use::turn_from(view, used.front?))
+        });
+        let own =
+            hand + vehicle.map_or(Vec2::ZERO, |used| used.turned) + front.unwrap_or(Vec2::ZERO);
         Read {
             turn: match (turn, own != Vec2::ZERO) {
                 (Some(turn), _) => Some(turn + own),
