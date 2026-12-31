@@ -74,6 +74,16 @@ impl Universe {
             .collect()
     }
 
+    /// The stored insides that the universe made, each with the record of its ship and the host's
+    /// cell that it is like. A player can come near such a ship before its room is active again.
+    pub fn stored_rooms(&self) -> BTreeMap<CellId, (InternId, CellId)> {
+        let rooms = self.space.rooms.iter();
+        rooms
+            .filter(|(cell, _)| self.cell(**cell).is_none())
+            .map(|(cell, class)| (*cell, (*class, self.space.like(*cell))))
+            .collect()
+    }
+
     /// The level of the room `cell`, when the game's level for this place is `level`. There
     /// is none when `cell` is no such room, or when the game has no such ship.
     pub(crate) fn room_level(&self, cell: CellId, level: &Level) -> Option<Level> {

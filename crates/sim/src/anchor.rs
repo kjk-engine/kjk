@@ -28,14 +28,26 @@ type Cells = BTreeMap<CellId, CellWorld>;
 /// The origin is measured from the cell that the anchor is in, so it does not
 /// matter which of the cells comes first. The portals between the two cells
 /// move along. A cell without an anchor stays where it is from now on.
+///
+/// An anchor can be stored together with its area. The cell stays anchored to it then, so that the
+/// room of a ship that stands there is still the room of this ship when the area is back. Open space
+/// remembers this in another way, because its ships also bring it back (`Asleep::followers`).
 pub(crate) fn follow(
     frames: &mut Frames,
     portals: &mut [Portal],
     cells: &mut Cells,
     homes: &BTreeMap<SimId, CellId>,
 ) {
+    let is_stored = |frame: &CellFrame, entity: SimId| {
+        let FrameMotion::Anchored { cell, .. } = frame.motion else {
+            return false;
+        };
+        let is_area = (frames.get(&cell)).is_some_and(|home| home.kind != CellKind::Space);
+        is_area && !cells.contains_key(&cell) && !homes.contains_key(&entity)
+    };
     let anchored: Vec<(CellFrame, SimId)> = (frames.values())
         .filter_map(|frame| Some((*frame, anchor(frame)?)))
+        .filter(|(frame, entity)| !is_stored(frame, *entity))
         .collect();
     for (frame, entity) in anchored {
         let there = (homes.get(&entity))
