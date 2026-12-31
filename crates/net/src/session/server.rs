@@ -1107,6 +1107,8 @@ pub struct Server {
     newest_whole: Option<Arc<Snapshot>>,
     /// `set_highest_rate`.
     highest_rates: BTreeMap<Seat, u64>,
+    /// Players are sent only what their sensors know (`Server::set_by_sensors`).
+    by_sensors: bool,
     /// What each player may not know of (`Server::set_hidden`).
     hidden: BTreeMap<Seat, view::Hidden>,
 }
@@ -1163,6 +1165,7 @@ impl Server {
             is_outside: false,
             newest_whole: None,
             highest_rates: BTreeMap::new(),
+            by_sensors: false,
             hidden: BTreeMap::new(),
         }
     }

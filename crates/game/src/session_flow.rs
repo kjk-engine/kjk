@@ -784,6 +784,7 @@ fn space(
             relay: false,
             relay_url: None,
             allow_client_mods: None,
+            hides_ships: crate::own_host::hides_ships(),
         },
     };
     // The one active profile says which game it is, as for the arena. With a profile for each game

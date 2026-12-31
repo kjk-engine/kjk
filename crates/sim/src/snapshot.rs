@@ -35,9 +35,12 @@ use crate::wire::{DecodeError, Reader, Stored, Versions, Writer, read_fixed, wri
 mod redact;
 
 use redact::Named;
-pub use redact::Redacted;
+pub use redact::{NOBODY, Redacted, Unknown};
 
 const MAGIC: &[u8; 4] = b"KJKS";
+/// How many entities a client can make by itself in a cell where it is not told the next free
+/// number (`Snapshot::encode_head_unknown`).
+const NUMBERS_OF_CLIENT: u32 = 1 << 16;
 /// Bump when the encoding changes: old snapshots then refuse to decode
 /// instead of decoding wrong. 2: avatars carry their movement state (I13).
 /// 3: the module, its objects, the transition asked for, the modules left
@@ -2873,20 +2876,40 @@ impl Snapshot {
     fn encode_head(&self, out: &mut Writer) {
         out.bytes(MAGIC);
         out.u32(VERSION);
-        self.encode_head_body(false, out);
+        self.encode_head_body(false, (&self.authority, &self.ids), out);
+    }
+
+    /// The head for a player who may not know what else is in the cell. The dice of the host and
+    /// the next free number would tell that a craft was made or that a pilot did something. A
+    /// client rolls no dice of the host, and what it makes itself is there only until the host
+    /// tells of it.
+    fn encode_head_unknown(&self, out: &mut Writer) {
+        let end = sim_core::id_space::ENTITY_ID_LIMIT;
+        let ids = sim_world::NextId {
+            shared_end: Some(end),
+            ..sim_world::NextId::alone(end - NUMBERS_OF_CLIENT)
+        };
+        out.bytes(MAGIC);
+        out.u32(VERSION);
+        self.encode_head_body(false, (&SimRng::new(0, 0), &ids), out);
     }
 
     fn encode_head_first_party(&self, out: &mut Writer) {
         out.bytes(MAGIC);
-        self.encode_head_body(true, out);
+        self.encode_head_body(true, (&self.authority, &self.ids), out);
     }
 
-    fn encode_head_body(&self, first_party: bool, out: &mut Writer) {
+    fn encode_head_body(
+        &self,
+        first_party: bool,
+        (authority, ids): (&SimRng, &sim_world::NextId),
+        out: &mut Writer,
+    ) {
         out.u64(self.tick);
         out.u64(self.time_ms);
         self.shared.encode(out);
-        self.authority.encode(out);
-        self.ids.encode(out);
+        authority.encode(out);
+        ids.encode(out);
         if !first_party {
             out.u32(self.next_cell);
             out.u16(self.active_sim_modes.len() as u16);
@@ -4070,16 +4093,17 @@ fn share_rows(now: &mut [EntityPart], before: &[EntityPart]) {
 /// The rows of crafts (`Parts::crafts`).
 fn craft_rows(crafts: &[(SimId, sim_world::craft::CraftState)]) -> Vec<EntityPart> {
     (crafts.iter().take(sim_world::craft::MAX_CRAFTS))
-        .map(|(id, craft)| EntityPart {
-            id: *id,
-            hot: with_scratch(
-                |out| craft.encode_moving(*id, out),
-                |bytes| Arc::from(bytes),
-            ),
-            cold: with_scratch(|out| craft.encode_rest(out), |bytes| Arc::from(bytes)),
-            mods: crate::components::empty_entity_mods(),
-        })
+        .map(|(id, craft)| craft_row(*id, craft))
         .collect()
+}
+
+fn craft_row(id: SimId, craft: &sim_world::craft::CraftState) -> EntityPart {
+    EntityPart {
+        id,
+        hot: with_scratch(|out| craft.encode_moving(id, out), |bytes| Arc::from(bytes)),
+        cold: with_scratch(|out| craft.encode_rest(out), |bytes| Arc::from(bytes)),
+        mods: crate::components::empty_entity_mods(),
+    }
 }
 
 /// What `read` makes of the bytes that `write` wrote. The memory they are

@@ -728,9 +728,14 @@ needs (`Server::set_interest`).
   and the explosions of hidden entities are not sent. A screen that a script opens
   for a player, and the notices of a mod, are sent as they are.
 - What the sensors do not know: with `AddedInterest::by_sensors` the table hides the ships
-  that the sensors of a player's ship have not found. It also names the ships whose goods they have
-  not scanned (`SeatInterest::sealed`), and these ships are sent without a word about goods.
-  A server has the setting `hide_unknown_ships` for it (`docs/SERVER.md`).
+  that no sensors of a player's side have found, with their shots and missiles. It also names the
+  ships whose goods nobody has scanned (`SeatInterest::sealed`), and these ships are sent without a
+  word about goods. `CellInterest::by_sensors` marks the cells in space. In their snapshots the
+  dice of the host and the next free number are always the same (`sim::Unknown`), and a crossing of a
+  hidden ship that is still listed names nobody. `Server::set_by_sensors` is told before a player
+  joins. Until the first table comes, that player is sent no ship but the own one. This is on for a
+  server (the setting `hide_unknown_ships`, `docs/SERVER.md`) and for a co-op host with other
+  players. It is off for a player who is alone.
 - Commands: with more than 4 seats a player gets only the own command back.
 - Highest rate: `Server::set_highest_rate` limits the bytes per second for one
   player. The lowest limit is 10,000. The bytes of the UDP and IP headers are not

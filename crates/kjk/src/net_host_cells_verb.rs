@@ -386,7 +386,11 @@ fn play(
     // The recording begins with the universe as the host's first tick finds it.
     universe.set_portals_wait(true);
     let recording = UniverseRecording::start(&mut universe);
-    let (cells, added) = (Box::new(cells), AddedInterest::default());
+    let added = AddedInterest {
+        by_sensors: true,
+        ..AddedInterest::default()
+    };
+    let cells = Box::new(cells);
     let mut host = UniverseHost::start(solo::now(), &mut server, universe, cells, added);
     let yaw = doorway.yaw;
     let mut kept = Kept::new(&folder, recording, doorway).map_err(text)?;

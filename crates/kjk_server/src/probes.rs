@@ -682,9 +682,11 @@ listen = "127.0.0.1:7401"
     assert_eq!((settings.seats, settings.cells), (32, 16));
     assert_eq!(settings.player_kb_s, 0, "no limit without the setting");
     assert!(
-        !settings.hide_unknown_ships,
-        "every ship without the setting"
+        settings.hide_unknown_ships,
+        "only the ships that the sensors found, without the setting"
     );
+    let shows = read(&format!("hide_unknown_ships = false\n{right}")).expect("the setting");
+    assert!(!shows.hide_unknown_ships, "a server can send every ship");
     assert_eq!(settings.universes[0].address, settings.universes[0].listen);
     let world = Ports::new(&settings).expect("the world of the right settings");
     let port = world.level_of(0, FIRST, None, "").expect("the first port");

@@ -386,6 +386,7 @@ impl UniverseHost {
             snapshots: &snapshots,
             crossings: &[],
         };
+        server.set_by_sensors(added.by_sensors);
         server.set_hidden(added.hidden.clone());
         let asks = Arc::new(Asks {
             seats: seats_of(server),
@@ -522,8 +523,14 @@ impl UniverseHost {
         self.after_break.len()
     }
 
+    /// What the host adds to the interest of its players.
+    pub fn added_interest(&self) -> AddedInterest {
+        AddedInterest::clone(&self.asks.added)
+    }
+
     /// Changes what the host adds to the interest of its players.
     pub fn add_interest(&mut self, server: &mut Server, added: AddedInterest) {
+        server.set_by_sensors(added.by_sensors);
         server.set_hidden(added.hidden.clone());
         Arc::make_mut(&mut self.asks).added = Arc::new(added);
         self.asks_now = true;
