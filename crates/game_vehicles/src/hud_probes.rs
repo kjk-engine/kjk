@@ -394,6 +394,119 @@ fn over_the_speed() -> Result<String, String> {
     )
 }
 
+/// What a mod changes about the display.
+const CHANGES: &str = r##"
+override = "vehicle_lines"
+
+[[control]]
+tag = "LBL_HULL"
+remove = true
+
+[[control]]
+tag = "LBL_POWER"
+left = 40
+top = 300
+text_size = 1.5
+text_color = "#ff0000"
+
+[[control]]
+tag = "LBL_MY_HULL"
+kind = "label"
+left = 40
+top = 330
+width = 200
+height = 20
+bind_text = "core.vehicle.hull"
+"##;
+
+/// The assets of a game without files, with a mod that has `layout` as its `ui/vehicle_lines.toml`.
+fn assets(layout: Option<&str>) -> Result<ui::assets::GuiAssets, String> {
+    use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
+    use vfs::{DirIndex, Game, resolver::TextureQuality};
+    let nth = u8::from(layout.is_some());
+    let folder = std::env::temp_dir().join(format!("kjk-lines-{}-{nth}", std::process::id()));
+    let (game, own) = (folder.join("tsl"), folder.join("lines/ui"));
+    let failed = |error: std::io::Error| error.to_string();
+    std::fs::create_dir_all(&game).map_err(failed)?;
+    std::fs::create_dir_all(&own).map_err(failed)?;
+    let mut key = vec![0_u8; 64];
+    key[..8].copy_from_slice(b"KEY V1  ");
+    key[16..20].copy_from_slice(&64_u32.to_le_bytes());
+    key[20..24].copy_from_slice(&64_u32.to_le_bytes());
+    std::fs::write(game.join("chitin.key"), &key).map_err(failed)?;
+    if let Some(layout) = layout {
+        std::fs::write(own.join("vehicle_lines.toml"), layout).map_err(failed)?;
+    }
+    let profile = Profile {
+        schema_version: 1,
+        name: "lines".into(),
+        game: Game::Kotor2,
+        layers: vec![ProfileLayer {
+            kind: LayerKind::ModFolder,
+            enabled: true,
+            path: Some("lines".into()),
+            name: "lines".into(),
+            namespace: None,
+            hidden_files: Vec::new(),
+        }],
+        rules_override: None,
+        foundation: Default::default(),
+        manager: Default::default(),
+    };
+    let index = Arc::new(DirIndex::build(&game).map_err(|error| error.to_string())?);
+    let mount = ProfileMount::stage(profile, Some(&folder), &game, None);
+    let mount = mount.map_err(|error| error.to_string())?;
+    let quality = TextureQuality::High;
+    let base = Resolver::base_with_profile(Game::Kotor2, &index, quality, &mount);
+    let base = base.map_err(|error| error.to_string())?;
+    let assets = ui::assets::GuiAssets::with(Game::Kotor2, index, base.clone());
+    Ok(assets.with_skin(Game::Kotor2, base))
+}
+
+/// A mod takes one part out of the display, moves another one and adds a control. The other parts
+/// stay one below the other. Without a mod every part has the place that the game gives it.
+fn parts_of_mods() -> Result<String, String> {
+    let plain = assets(None)?.vehicle_lines()?;
+    let is_plain = plain == VehicleLines::default();
+    let lines = assets(Some(CHANGES))?.vehicle_lines()?;
+    let added = (lines.added.as_ref()).map_or(0, |gui| gui.controls.len());
+    let mut world = World::new();
+    let failed = |error: bevy::ecs::system::RunSystemError| error.to_string();
+    world.spawn(Camera3d::default());
+    world.insert_resource(HudLayout { read: None, lines });
+    world.run_system_once(screen).map_err(failed)?;
+    let own = [Part::Speed, Part::Hull, Part::Power, Part::Squad];
+    let shows = move |mut moved: Moved| {
+        let lines = own.map(|part| (part, format!("{part:?}")));
+        moved.rest(&own, lines.to_vec())
+    };
+    let column = world.run_system_once(shows).map_err(failed)?;
+    let mut moved = world.query::<(&MovedLine, &Text, &Node, &TextFont, &TextColor)>();
+    let moved: Vec<_> = (moved.iter(&world))
+        .map(|(part, text, node, font, color)| {
+            let is_red = color.0 == Color::srgb(1.0, 0.0, 0.0);
+            let is_there = (node.left, node.top) == (percent(5), percent(50));
+            let is_large = font.font_size == TextFont::from_font_size(30.0).font_size;
+            (part.0, text.0.clone(), [is_red, is_there, is_large])
+        })
+        .collect();
+    // The part has nothing to say any more.
+    let empty = |mut moved: Moved| moved.rest(&[Part::Power], Vec::new());
+    world.run_system_once(empty).map_err(failed)?;
+    let mut left = world.query_filtered::<&Visibility, With<MovedLine>>();
+    let is_hidden = left.iter(&world).all(|shown| *shown == Visibility::Hidden);
+    check(
+        is_plain
+            && added == 1
+            && column.as_deref() == Some("Speed\nSquad")
+            && moved == [(Part::Power, "Power".to_string(), [true; 3])]
+            && is_hidden,
+        format!(
+            "without a mod the display is that of the game: {is_plain}. With the mod the column is {column:?}, {moved:?} is moved, and {added} control is new"
+        ),
+    )
+}
+
 /// How far the camera turns in each frame of [`marks_in_the_picture`], in degrees.
 const TURN_DEG: f32 = 4.0;
 
@@ -516,5 +629,6 @@ pub fn probes() -> Checks {
         ("the names of the keys for a journey", journey_keys()),
         ("the line for a single journey", one_journey()),
         ("the line over the speed", over_the_speed()),
+        ("a mod changes parts of the display", parts_of_mods()),
     ]
 }

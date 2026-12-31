@@ -33,6 +33,7 @@ use sim::hooks::ModeCaps;
 use sim::travel::{Goal, Travel};
 use sim::{Instances, InternId, Level, SimId, Snapshot};
 use ui::bus::VehicleValues;
+use ui::vehicle_lines::{Part, Place, VehicleLines};
 use vehicle_api::records::UsedBy;
 use vehicle_api::{HardpointDef, MOST_SIDES, PartRules, Riding, VehicleCatalog, VehicleDef};
 use vfs::resolver::Resolver;
@@ -84,6 +85,48 @@ enum Spot {
 #[derive(Component)]
 pub struct Mark(usize);
 
+/// The parts of the display as the mods have them.
+#[derive(Resource, Default)]
+pub struct HudLayout {
+    /// Which version of the mods' layouts this is (`GuiAssets::layout_generation`).
+    read: Option<u64>,
+    lines: VehicleLines,
+}
+
+/// The box for the parts that a mod has moved. It has the shape of a layout and is in the middle of
+/// the screen, where the layouts of mods are too.
+#[derive(Component)]
+pub struct MovedFrame;
+
+/// The words of a part that a mod has moved.
+#[derive(Component)]
+pub struct MovedLine(Part);
+
+/// Reads the layout of the display when the mods or their files have changed.
+pub fn read_layout(
+    ui: Option<Res<Ui>>,
+    mut layout: ResMut<HudLayout>,
+    screens: Query<Entity, With<Screen>>,
+    mut commands: Commands,
+) {
+    let Some(assets) = ui.as_ref().and_then(|ui| ui.assets.as_ref()) else {
+        return;
+    };
+    let now = Some(assets.layout_generation());
+    if layout.read == now {
+        return;
+    }
+    let lines = assets.vehicle_lines().unwrap_or_else(|why| {
+        warn!("the display of vehicles stays as the game has it: {why}");
+        VehicleLines::default()
+    });
+    // The lines are made again at their new places.
+    if lines != layout.lines {
+        (screens.iter()).for_each(|screen| commands.entity(screen).despawn());
+    }
+    *layout = HudLayout { read: now, lines };
+}
+
 /// Where the lines are over the lower edge, in percent of the height. The bars and the items of
 /// the character are at the lower left, and they reach up to 10 percent.
 const OVER_BARS: i32 = 11;
@@ -116,6 +159,9 @@ const MARKED_M: [f32; 2] = [40.0, 10_000.0];
 /// How far over the middle of a ship its name is, as a share of how far the ship
 /// reaches.
 const LABEL_AT: f32 = 0.6;
+
+/// The size of the letters of a line, in points.
+const LINE_FONT: f32 = 20.0;
 
 /// The size of the letters of a name, and about how much room one letter and one line
 /// take, in points.
@@ -207,17 +253,101 @@ pub fn screen(
                 };
                 (slot, node)
             };
+            let around = Node {
+                justify_content: JustifyContent::Center,
+                ..screen.clone()
+            };
+            let frame = Node {
+                height: percent(100),
+                aspect_ratio: Some(4.0 / 3.0),
+                flex_shrink: 0.0,
+                ..default()
+            };
             commands
                 .spawn((Screen, UiTargetCamera(camera), screen))
-                .with_child((column, children![slot(Slot::Dock), slot(Slot::Speed)]));
+                .with_child((column, children![slot(Slot::Dock), slot(Slot::Speed)]))
+                .with_child((around, children![(MovedFrame, frame)]));
         }
+    }
+}
+
+type OnlyLine<T> = (With<T>, Without<MovedLine>);
+
+/// The parts that a mod has moved, and which these are.
+#[derive(SystemParam)]
+pub struct Moved<'w, 's> {
+    layout: Option<Res<'w, HudLayout>>,
+    texts: Query<
+        'w,
+        's,
+        (
+            &'static MovedLine,
+            &'static mut Text,
+            &'static mut Visibility,
+        ),
+    >,
+    frames: Query<'w, 's, Entity, With<MovedFrame>>,
+    commands: Commands<'w, 's>,
+}
+
+impl Moved<'_, '_> {
+    /// Shows those of `lines` that a mod has moved. Those that stay where the game has them are the
+    /// answer, one below the other. `parts` are all parts that `lines` can have.
+    fn rest(&mut self, parts: &[Part], lines: Vec<(Part, String)>) -> Option<String> {
+        let words = |wanted: &dyn Fn(Part) -> bool| {
+            let own = lines.iter().filter(|(part, _)| wanted(*part));
+            let own: Vec<&str> = own.map(|(_, words)| words.as_str()).collect();
+            (!own.is_empty()).then(|| own.join("\n"))
+        };
+        let Some(layout) = &self.layout else {
+            return words(&|_| true);
+        };
+        for part in parts {
+            let Place::At(spot) = layout.lines.place(*part) else {
+                continue;
+            };
+            let words = words(&|own| own == *part);
+            let mut made = self.texts.iter_mut();
+            if let Some((_, mut text, mut shown)) = made.find(|(own, ..)| own.0 == *part) {
+                shown.set_if_neq(match words.is_some() {
+                    true => Visibility::Inherited,
+                    false => Visibility::Hidden,
+                });
+                if let Some(words) = words.filter(|words| *words != text.0) {
+                    text.0 = words;
+                }
+                continue;
+            }
+            if let (Some(words), Some(frame)) = (words, self.frames.iter().next()) {
+                let color = spot
+                    .color
+                    .map(|[red, green, blue]| Color::srgb(red, green, blue));
+                self.commands.spawn((
+                    MovedLine(*part),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: percent(spot.at[0] * 100.0),
+                        top: percent(spot.at[1] * 100.0),
+                        ..default()
+                    },
+                    Text::new(words),
+                    TextFont::from_font_size(LINE_FONT * spot.size),
+                    TextLayout::new(Justify::Left, LineBreak::NoWrap),
+                    TextColor(color.unwrap_or(PLAIN)),
+                    TextShadow::default(),
+                    Visibility::Inherited,
+                    ChildOf(frame),
+                ));
+            }
+        }
+        words(&|part| layout.lines.place(part) == Place::Column)
     }
 }
 
 /// The line of the kind `T`.
 #[derive(SystemParam)]
 pub struct Line<'w, 's, T: Component> {
-    texts: Query<'w, 's, (&'static mut Text, &'static mut Visibility), With<T>>,
+    texts: Query<'w, 's, (&'static mut Text, &'static mut Visibility), OnlyLine<T>>,
     screens: Query<'w, 's, Entity, With<Screen>>,
     slots: Query<'w, 's, (Entity, &'static Slot)>,
     commands: Commands<'w, 's>,
@@ -265,7 +395,7 @@ impl<T: Component> Line<'_, '_, T> {
         self.commands.spawn((
             mark,
             Text::new(words),
-            TextFont::from_font_size(20.0),
+            TextFont::from_font_size(LINE_FONT),
             TextColor(PLAIN),
             TextShadow::default(),
             Visibility::Inherited,
@@ -425,7 +555,7 @@ pub fn enter(
     (prompts, actions): (Prompts, Option<Res<Actions>>),
     (taken, photo, mut used): (Busy, Option<Res<PhotoMode>>, Option<ResMut<VehicleUse>>),
     mut outgoing: Option<ResMut<Outgoing>>,
-    mut line: Line<EnterLine>,
+    (mut line, mut moved): (Line<EnterLine>, Moved),
 ) {
     let snapshot = presented.0.current();
     let has_crosshair = modes.is_none_or(|modes| !modes.has(ModeCaps::KOTOR_CONTROLS));
@@ -445,7 +575,8 @@ pub fn enter(
     if let Some((part, left)) = damage {
         let key = key_name(&prompts, KeyAction::Use, "Use");
         let words = format!("Hold {key}: Repair the {part} ({left}%)");
-        line.say(EnterLine, Spot::Over(percent(AT_SEAT)), Some(words));
+        let words = moved.rest(&[Part::Seat], vec![(Part::Seat, words)]);
+        line.say(EnterLine, Spot::Over(percent(AT_SEAT)), words);
         if let Some(used) = &mut used {
             used.offers = true;
         }
@@ -482,8 +613,9 @@ pub fn enter(
             (false, true) => "Sit down in",
             (false, false) => "Enter",
         };
-        format!("{key}: {does} the {name}")
+        (Part::Seat, format!("{key}: {does} the {name}"))
     });
+    let words = moved.rest(&[Part::Seat], words.into_iter().collect());
     line.say(EnterLine, Spot::Over(percent(AT_SEAT)), words);
 }
 
@@ -701,7 +833,7 @@ pub fn dock(
     ),
     (used, prompts): (Option<Res<VehicleUse>>, Prompts),
     (taken, photo): (Busy, Option<Res<PhotoMode>>),
-    mut line: Line<DockLine>,
+    (mut line, mut moved): (Line<DockLine>, Moved),
 ) {
     let hidden = leader_busy(taken) || !photo_mode_off(photo);
     let words = (used.filter(|_| !hidden))
@@ -760,8 +892,9 @@ pub fn dock(
             });
             let lines = [port, screen, tow, object, pods].into_iter().flatten();
             let lines: Vec<String> = lines.collect();
-            (!lines.is_empty()).then(|| lines.join("\n"))
+            (!lines.is_empty()).then(|| (Part::Dock, lines.join("\n")))
         });
+    let words = moved.rest(&[Part::Dock], words.into_iter().collect());
     line.say(DockLine, Spot::In(Slot::Dock), words);
 }
 
@@ -824,7 +957,7 @@ fn apart(mut labels: Vec<Label>, screen: Vec2) -> Vec<(Vec2, String, Color, bool
 pub fn marks(
     (presented, swap, joined): (Res<PresentedSnapshot>, Res<SceneSwap>, Option<Res<OwnView>>),
     (used, crafts): (Option<Res<VehicleUse>>, Res<DrawnCrafts>),
-    (taken, photo): (Busy, Option<Res<PhotoMode>>),
+    (taken, photo, layout): (Busy, Option<Res<PhotoMode>>, Option<Res<HudLayout>>),
     (origin, book): (Option<Res<RenderOrigin>>, Option<Res<ActiveRules>>),
     cameras: Query<(&GlobalTransform, &Camera), SceneCamera>,
     mut shown: Query<(&Mark, &mut Node, &mut Visibility, &Children)>,
@@ -832,7 +965,9 @@ pub fn marks(
     screens: Query<Entity, With<Screen>>,
     mut commands: Commands,
 ) {
-    let hidden = leader_busy(taken) || !photo_mode_off(photo);
+    let hidden = leader_busy(taken)
+        || !photo_mode_off(photo)
+        || layout.is_some_and(|layout| layout.lines.place(Part::Marks) == Place::Hidden);
     let seated = (used.filter(|_| !hidden)).and_then(|used| used.seated);
     // The place on the screen, the words, their colour, and whether they are above
     // the place and not around it.
@@ -1227,7 +1362,7 @@ pub fn speed(
     (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
     (taken, photo): (Busy, Option<Res<PhotoMode>>),
     (prompts, book): (Prompts, Option<Res<ActiveRules>>),
-    mut line: Line<SpeedLine>,
+    (mut line, mut moved): (Line<SpeedLine>, Moved),
 ) {
     // A mod can have a layout of its own for these lines.
     let replaced = (taken.0.as_ref()).is_some_and(|ui| ui.replaces_vehicle_hud());
@@ -1264,13 +1399,15 @@ pub fn speed(
             let travels = (seated.travel)
                 .map(|travel| travel_line(&travel, presented.0.current().time_ms, place_name));
             // A ship on its way rests in its cell, so its own speed says nothing.
-            let mut words = match travels {
-                Some(line) if seated.travel.is_some_and(|travel| travel.is_on_way()) => line,
-                Some(line) => format!("{own_speed}\n{line}"),
-                None => own_speed,
-            };
+            let mut lines = vec![(Part::Speed, own_speed)];
+            if let Some(line) = travels {
+                if seated.travel.is_some_and(|travel| travel.is_on_way()) {
+                    lines.clear();
+                }
+                lines.push((Part::Journey, line));
+            }
             if let Some(line) = trip_line(used, &prompts, place_name) {
-                words += &format!("\n{line}");
+                lines.push((Part::Trip, line));
             }
             let whole = vehicle.record.hull_points;
             let crafts = &presented.0.current().crafts;
@@ -1287,18 +1424,16 @@ pub fn speed(
                         Some(format!("{side} {percent}%"))
                     })
                     .collect();
-                words += &format!("\nShields {}", sides.join(", "));
+                lines.push((Part::Shields, format!("Shields {}", sides.join(", "))));
             }
             let left = systems.map(|now| now.hull);
             if let Some(left) = left.filter(|left| *left < whole) {
-                words += &format!("\nHull {left} of {whole}");
+                lines.push((Part::Hull, format!("Hull {left} of {whole}")));
             }
             if let Some(systems) = systems {
                 let resolver = swap.resolver.as_deref();
                 let own = (catalog.as_ref(), vehicle);
-                for line in hud_parts::lines(own, systems, &rules, &prompts, resolver) {
-                    words += &format!("\n{line}");
-                }
+                lines.extend(hud_parts::lines(own, systems, &rules, &prompts, resolver));
             }
             let snapshot = presented.0.current();
             let name = |id| {
@@ -1309,34 +1444,37 @@ pub fn speed(
             let wing = (seated.commands)
                 .then(|| wing_line(snapshot, seated.vehicle, &prompts, name))
                 .flatten();
-            if let Some(line) = wing {
-                words += &format!("\n{line}");
-            }
+            lines.extend(wing.map(|line| (Part::Squad, line)));
             let far =
                 |id| Some((crafts_at.get(&id)?.exact).distance(crafts_at.get(&own)?.exact) as f32);
             let has_helm = vehicle.seats.iter().any(|seat| seat.controls("helm"));
-            if let Some(line) = helm_line(&seated, has_helm, &prompts, (name, far)) {
-                words += &format!("\n{line}");
-            }
-            match *followers(snapshot, seated.vehicle) {
-                [] => {}
-                [far] => words += &format!("\nA missile follows you, {far:.0} m away"),
-                [far, ..] => {
-                    words += &format!("\nMissiles follow you, the nearest {far:.0} m away")
-                }
-            }
+            let helm = helm_line(&seated, has_helm, &prompts, (name, far));
+            lines.extend(helm.map(|line| (Part::Helm, line)));
+            let missiles = match *followers(snapshot, seated.vehicle) {
+                [] => None,
+                [far] => Some(format!("A missile follows you, {far:.0} m away")),
+                [far, ..] => Some(format!("Missiles follow you, the nearest {far:.0} m away")),
+            };
+            lines.extend(missiles.map(|line| (Part::Missiles, line)));
             let state = craft.map(|(_, craft)| craft);
             if state
                 .is_some_and(|craft| is_blinded((snapshot, &swap.level), craft, &seated, &rules))
             {
-                words += "\nAn enemy jams your missile locks";
+                let words = "An enemy jams your missile locks";
+                lines.push((Part::Jammed, words.to_string()));
             }
             let body = craft.and_then(|(_, craft)| craft.body.as_ref());
             if let Some(left) = body.and_then(|body| stamina_of(catalog, body)) {
-                words += &format!("\nStamina {:.0}%", left * 100.0);
+                lines.push((Part::Stamina, format!("Stamina {:.0}%", left * 100.0)));
             }
-            Some(words)
+            Some(lines)
         });
+    // The other lines and the marks have systems of their own.
+    let others = [Part::Dock, Part::Seat, Part::Marks];
+    let own: Vec<Part> = (Part::ALL.into_iter())
+        .filter(|part| !others.contains(part))
+        .collect();
+    let words = moved.rest(&own, words.unwrap_or_else(Vec::new));
     line.say(SpeedLine, Spot::In(Slot::Speed), words);
 }
 
@@ -1420,7 +1558,13 @@ pub fn values(
 }
 
 /// Everything of this file on the screen.
-type Shown = Or<(With<EnterLine>, With<SpeedLine>, With<DockLine>, With<Mark>)>;
+type Shown = Or<(
+    With<EnterLine>,
+    With<SpeedLine>,
+    With<DockLine>,
+    With<MovedLine>,
+    With<Mark>,
+)>;
 
 /// Takes the [`Screen`] and its camera away when the game goes back to the main
 /// menu. The menu looks for a 2D camera, and it must not find this one.

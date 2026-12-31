@@ -110,24 +110,30 @@ pub struct VehicleHudPlugin;
 impl Plugin for VehicleHudPlugin {
     fn build(&self, app: &mut App) {
         teardown::add(app, teardown::Step::Fights, hud::uninstall);
-        app.add_systems(
-            Update,
-            (hud::enter, hud::dock, hud::speed).run_if(resource_exists::<PresentedSnapshot>),
-        )
-        .add_systems(
-            PostUpdate,
-            // The camera and the ships now have their places in the picture of this frame. The
-            // marks are put over them, and the layout of the screen comes after that.
-            (hud::marks, hud::screen)
-                .chain()
-                .run_if(resource_exists::<PresentedSnapshot>)
-                .after(TransformSystems::Propagate)
-                .after(CameraUpdateSystems)
-                .before(UiSystems::Prepare),
-        )
-        .add_systems(
-            Update,
-            hud::clear.run_if(not(resource_exists::<PresentedSnapshot>)),
-        );
+        app.init_resource::<hud::HudLayout>()
+            .add_systems(
+                Update,
+                (
+                    hud::read_layout,
+                    (hud::enter, hud::dock, hud::speed)
+                        .run_if(resource_exists::<PresentedSnapshot>),
+                )
+                    .chain(),
+            )
+            .add_systems(
+                PostUpdate,
+                // The camera and the ships now have their places in the picture of this frame. The
+                // marks are put over them, and the layout of the screen comes after that.
+                (hud::marks, hud::screen)
+                    .chain()
+                    .run_if(resource_exists::<PresentedSnapshot>)
+                    .after(TransformSystems::Propagate)
+                    .after(CameraUpdateSystems)
+                    .before(UiSystems::Prepare),
+            )
+            .add_systems(
+                Update,
+                hud::clear.run_if(not(resource_exists::<PresentedSnapshot>)),
+            );
     }
 }

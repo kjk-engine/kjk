@@ -122,7 +122,6 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | 5.8 | Shots and sensors use grids. | Ships are in a list that is sorted along one axis. |
 | 5.8 | An AI pilot's delay reads an older place of the target from the `History` ring. | The pilot keeps what it saw at its last look. The delay is the same. |
 | 5.8 | A mod adds data to each level of a contact. | A mod puts a component with `sync = "all_peers"` on the ship that was found. |
-| 5.9 | kjk's own vehicle HUD is a layout file. | kjk draws it in code. A mod can replace all of it with a layout file. |
 | 5.11 | The mount record has `creature = "<id>"`. | It has `creatures`, a list of `.utc` names, because the games' creatures have no record. |
 | 12, decision 31 | Lag compensation goes back up to 1,000 ms. | The rule `sabers.lag.rewind_ms` starts at 400 and can be set up to 1,000. |
 
