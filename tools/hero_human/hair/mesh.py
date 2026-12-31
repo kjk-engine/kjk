@@ -1,6 +1,7 @@
 """Cut, subdivide and fit existing MakeHuman OBJ meshes. Work in millimetres."""
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -15,8 +16,10 @@ from atlas import BANDS, SIZE
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import common as c
 
-ROOT = c.HERO / 'hair'
-SOURCE = c.WORK / 'mpfb_user_data/hair'
+# A trial writes into a folder of its own, so that nobody else's build sees half a style.
+ROOT = Path(os.environ.get('HAIR_ROOT', c.HERO / 'hair'))
+SOURCE = Path(os.environ.get('HAIR_SOURCE', c.WORK / 'mpfb_user_data/hair'))
+COUNT = None  # the most triangles of a style whose recipe names no number
 AUTHORS = ['Data Collection AB', 'Joel Palmius', 'Jonas Hauquier']
 
 
@@ -171,11 +174,17 @@ class Surface(c.Surface):
         self.tree = Tree
 
 
+# Hair that the game moves. It makes one strand of all the cards of a ponytail, and a strand of its own of each lock that hangs in front of it.
+TAIL, LOCK = 1, 2
+
+
 class Hair:
     def __init__(self, name, gender, base, origin):
         self.name, self.gender = name, gender
         self.origin = np.array(origin, float)
         self.items = []
+        self.tress = 0  # What the added cards belong to: 0 for hair on the head, `TAIL` or `LOCK`.
+        self.care = 1.  # How much the added cards count when `fewer` takes some of them out.
         self.face = dict(np.load(base/'hd_face.npz'))
         self.face['v'] = self.face['v']*1000-self.origin
         self.skin = Surface(self.face['v'], self.face['f'])
@@ -206,15 +215,18 @@ class Hair:
         vals = dict(v=v, uv=uv.reshape(-1, 2), n=n, part=np.full(len(f), part, np.uint8), f=f)
         for name, value in [('depth', depth), ('strand', strand), ('swing', swing)]:
             vals[name] = sat(np.broadcast_to(np.asarray(value).ravel(), len(v)))
+        vals['tress'] = np.full(len(v), self.tress, np.uint8)
+        vals['care'] = self.care
+        vals['grid'] = None  # The rows and places of a strip (`layers.add`).
         self.items.append(vals)
 
     def combine(self):
         items = []
         start = 0
         for item in self.items:
-            items.append(dict(item, f=item['f']+start))
+            items.append(dict(item, f=item['f']+start, tress=item.get('tress', np.zeros(len(item['v']), np.uint8))))
             start += len(item['v'])
-        return {key: np.concatenate([a[key] for a in items]) for key in items[0]}
+        return {key: np.concatenate([a[key] for a in items]) for key in items[0] if key not in ('care', 'grid', 'cards')}
 
     def depth(self, v, body=False):
         """Like `closest`, but right at the neck, where the head and the body are open.
@@ -291,14 +303,28 @@ class Hair:
                 mask = here & np.isin(f,ids).any(1)
         mesh['v'] = ((v+self.origin)*.001).astype(np.float32)
 
-    def export(self, sources, label, head, changes, lower=None):
+    def fewer(self, mesh, count):
+        """The same look with at most `count` triangles. It needs the style's picture `hair.png`."""
+        import fewer
+
+        alpha = cv2.imread(str(ROOT/self.name/'hair.png'), cv2.IMREAD_UNCHANGED)[..., 3]
+        alpha = cv2.resize(alpha, (2048, 2048), interpolation=cv2.INTER_AREA)
+        # One item can hold many equal cards, and each of them counts as a strip.
+        many = [i.get('cards', 1) for i in self.items]
+        size = np.repeat([len(i['v'])//k for i, k in zip(self.items, many)], many)
+        return fewer.fewer(mesh, size, self.origin, alpha, (self.face['v'], self.face['f']), count,
+                           weight=np.repeat([i.get('care', 1.) for i in self.items], many))[0]
+
+    def export(self, sources, label, head, changes, lower=None, count=None):
+        """Writes the style. With `count` it has at most that many triangles, and `hair_full.npz` holds all of them."""
+        count = count or COUNT
         folder = ROOT / self.name
         folder.mkdir(exist_ok=True)
         mesh = self.combine()
         self.clear(mesh)
         mesh['v'] = (mesh['v']+self.origin)*.001
         for key in mesh:
-            if key != 'part':
+            if key not in ('part', 'tress'):
                 mesh[key] = mesh[key].astype(np.int32 if key == 'f' else np.float32)
             assert np.isfinite(mesh[key]).all()
         assert len(mesh['f']) <= 45000 and np.sum(mesh['part'] == 1) <= 12000, (len(mesh['f']), np.sum(mesh['part'] == 1))
@@ -306,6 +332,11 @@ class Hair:
         self.clear_faces(mesh)
         lower = lower(mesh) if lower else simplify(mesh)
         self.clear_faces(lower)
+        (folder/'hair_full.npz').unlink(missing_ok=True)
+        if count:
+            np.savez_compressed(folder/'hair_full.npz', **mesh)
+            mesh = self.fewer(mesh, count)
+            self.clear_faces(mesh)
         np.savez_compressed(folder/'hair.npz', **mesh)
         np.savez_compressed(folder/'hair_lod1.npz', **lower)
         data = dict(name=self.name, label=label, gender=self.gender, head=head,

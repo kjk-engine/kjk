@@ -17,6 +17,7 @@ use crate::cost::{Costs, Watch};
 use crate::draw::Piece;
 use crate::seen::{DOT, Eyes, LIMIT, Look, Paper, Weapon};
 use crate::surface::{Skin, Surface};
+use crate::torn::Copies;
 
 /// The clothes and the body that the measurements need, worked out once.
 pub struct Stage<'a> {
@@ -52,6 +53,7 @@ pub struct Stage<'a> {
     /// Only how the skirts hang is found.
     pub quick: bool,
     eyes: Eyes,
+    copies: Copies,
     names: Vec<String>,
 }
 
@@ -192,6 +194,10 @@ pub struct Report {
     pub floor_mm: f32,
     pub seen: Seen,
     pub layers: Layers,
+    /// The largest distance between two copies of one point of the cloth in millimetres, and its
+    /// time (`Copies`). It does not decide anything.
+    pub torn_mm: f32,
+    pub torn_time: f32,
     /// The share of the frames in which the line through the bones of an arm
     /// or a leg goes through the cloth, in percent, and the time of the
     /// first one.
@@ -328,6 +334,7 @@ impl<'a> Stage<'a> {
         let mut stage = Stage {
             cast,
             eyes,
+            copies: Copies::new(cast),
             arms: None,
             mixes: false,
             gust: Vec3::ZERO,
@@ -719,6 +726,10 @@ impl<'a> Stage<'a> {
                 for (p, _) in drape.drawn(k) {
                     report.floor_mm = report.floor_mm.max((floor - p.z) * 1000.0);
                 }
+            }
+            let torn = self.copies.apart(&posed) * 1000.0;
+            if torn > report.torn_mm {
+                (report.torn_mm, report.torn_time) = (torn, time as f32);
             }
             // What a player sees.
             let weapons: Vec<Weapon> = (carried.iter().chain(&belt))

@@ -36,11 +36,18 @@ def folder_of(style: str) -> Path:
 
 
 @lru_cache(2)
+def skin_weights(gender: str) -> np.ndarray:
+    import build_head
+
+    return build_head.point_weights(build_head.Head(gender))
+
+
+@lru_cache(2)
 def face_bones(gender: str) -> tuple[list[str], np.ndarray, np.ndarray]:
     """The names of the head's bones, and for every point of the head model its four strongest bones and their shares."""
     import build_head
 
-    w = build_head.point_weights(build_head.Head(gender))
+    w = skin_weights(gender)
     names = ["necklwr_g", "neck_g", "head_g", "eyela", "eyera"] + [f"fx_{b:02d}" for b in range(1, w.shape[1] - 4)]
     return names, *build_head.four(w)
 
@@ -114,7 +121,7 @@ def write(style: Path, out: Path) -> int:
             weight = weight / weight.sum(1, keepdims=True)
             bones = {"joint": add(joint, "<u2"), "weight": add(weight, "<f4")}
         else:
-            bones = {"bones": add(hair_fit.bone_shares(fit), "<f4")}
+            bones = {"bones": add(hair_fit.bone_shares(fit, skin_weights(meta["gender"])), "<f4")}
         parts, order = [], []
         for k, n in enumerate(hair_fit.PARTS):
             tris = np.nonzero(d["part"] == k)[0]

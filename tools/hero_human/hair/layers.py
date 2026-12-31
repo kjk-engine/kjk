@@ -12,6 +12,8 @@ from scipy.ndimage import gaussian_filter1d, map_coordinates
 import strands
 from mesh import c, project, quads, tris, unit
 
+ALWAYS = 1000.0  # how much a layer counts that `fewer` never takes out
+
 
 def ramp(a, b, x):
     return c.smoothstep(a, b, np.asarray(x, float))
@@ -66,6 +68,12 @@ class Sheet:
         new = Sheet(self.at(a, t), self.first, lambda g: self.normal(a, t), self.step)
         return new
 
+    def part(self, lo: float, hi: float) -> "Sheet":
+        """The rows from `lo` to `hi` as a sheet of their own."""
+        i, j = round((lo - self.first) / self.step), round((hi - self.first) / self.step) + 1
+        n = self.n[i:j]
+        return Sheet(self.p[i:j], lo, lambda g: n, self.step)
+
     def spacing(self, a, t) -> float:
         """The distance between two rows in millimetres."""
         return float(np.maximum(self._read(self.wide, a, t), 0.5).mean())
@@ -107,6 +115,7 @@ def normals(p: np.ndarray, like: np.ndarray, share=0.8) -> np.ndarray:
 def add(hair, p, n, uv, strand, *, swing=0.0, part=0, depth=0.9) -> None:
     f = tris(quads(np.arange(p.shape[0] * p.shape[1]).reshape(p.shape[:2])))
     hair.add(p, f, uv, n, depth, strand, swing, part)
+    hair.items[-1]["grid"] = p.shape[:2]
 
 
 def shell(hair, s: Sheet, lo: float, hi: float, card: str, *, across: int, along: int, drop=1.0, sink=0.09, flip=False, start=0.0, end=1.0, bunch=1.3) -> None:
@@ -117,6 +126,8 @@ def shell(hair, s: Sheet, lo: float, hi: float, card: str, *, across: int, along
     p = s.at(a, t) - n * (drop * ramp(0, sink, t))[..., None]
     u = (a - lo) / (hi - lo)
     add(hair, p, n, strands.place(card, 1 - u if flip else u, t), t, depth=0.45)
+    # `fewer` keeps this layer whole. Without it, skin shows between the locks as soon as they move.
+    hair.items[-1]["care"] = ALWAYS
 
 
 def lock(hair, s: Sheet, a: float, width: float, t0: float, t1: float, card: str, rng, *, across=2, along=12, lift=2.0, dome=1.2,
@@ -248,13 +259,14 @@ class Hairline:
         return unit(self.p[k] - self.p[k - 1]) * np.sign(a or 1)
 
 
-def hairline(hair, line: Hairline, rng, *, slant=15.0, over=True, thin=1.0) -> None:
-    """The fading edge of the hair in three rows: a few thin hairs far in front, short fine hairs, and longer ones that run into the hair."""
-    fringe(hair, line, rng, gap=2.0, width=7, before=(1, 10), reach=(3, 9), height=0.7, slant=1.6 * slant, turn=22, points=5, cards=("baby",), thin=thin)
-    fringe(hair, line, rng, gap=1.5, width=5, before=(-3, 4), reach=(5, 13), height=0.8 if over else 0.45, slant=slant, turn=17, points=5, thin=thin)
+def hairline(hair, line: Hairline, rng, *, slant=15.0, over=True, thin=1.0, keep=None) -> None:
+    """The fading edge of the hair in three rows: a few thin hairs far in front, short fine hairs, and longer ones that run into the hair.
+    `keep` gives the share of hairs to keep for each row."""
+    fringe(hair, line, rng, gap=2.0, width=7, before=(1, 10), reach=(3, 9), height=0.7, slant=1.6 * slant, turn=22, points=5, cards=("baby",), thin=thin, keep=keep)
+    fringe(hair, line, rng, gap=1.5, width=5, before=(-3, 4), reach=(5, 13), height=0.8 if over else 0.45, slant=slant, turn=17, points=5, thin=thin, keep=keep)
     if over:
         fringe(hair, line, rng, gap=2.6, width=9, before=(-4, 3), reach=(28, 50), height=2.6, slant=0.4 * slant, turn=6, points=8, over=True,
-               cards=("lock1",), span=(0.0, 0.5))
+               cards=("lock1",), span=(0.0, 0.5), keep=keep)
 
 
 def rim(hair, line: Hairline, rng, *, gap=2.0, inside=(5.0, 11.0), beyond=(2.0, 8.0), lift=(0.4, 1.4), width=8.0, points=5, turn=12.0) -> None:

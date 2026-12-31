@@ -16,6 +16,7 @@ mod seen;
 mod settled;
 mod sheets;
 mod surface;
+mod torn;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -517,7 +518,10 @@ fn run(cli: &Cli) -> Result<(), String> {
                 )
             } else {
                 String::new()
-            },
+            } + &format!(
+                "  torn {:.1} mm at {:.2} s",
+                report.torn_mm, report.torn_time
+            ),
         );
         let mut row = serde_json::to_value(report).map_err(|why| why.to_string())?;
         row["difference_mean_mm"] = json!(mean * 1e3);

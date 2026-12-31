@@ -138,6 +138,14 @@ STYLES: list[BrowStyle] = [
         len_min_mm=4.8, len_max_mm=8.8, thick_min_mm=0.052, thick_max_mm=0.072,
         bright_lo=0.36, bright_hi=0.62, root_darken=0.74, tidy=0.84, head_soft=0.34,
     ),
+    BrowStyle(
+        # For Bastila 2.0: a full, groomed brow that rises to a clear arch and ends in a fine tail
+        name="brow_lifted", seed=911, n_hairs=640, n_vellus=40,
+        u_start=0.11, u_end=0.91, arch_u=0.61, arch_lift_mm=5.2, tail_drop_mm=2.9,
+        head_y_mm=11.4, body_half_h_mm=3.8, head_half_h_mm=3.8, tail_half_h_mm=0.50,
+        len_min_mm=5.0, len_max_mm=9.2, thick_min_mm=0.054, thick_max_mm=0.074,
+        bright_lo=0.40, bright_hi=0.66, root_darken=0.78, tidy=0.92, head_soft=0.27,
+    ),
 ]
 
 

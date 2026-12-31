@@ -27,12 +27,15 @@ from stage import LOOSE_FROM
 mhr = c.exporter()
 
 # The loose strands and the metal of a hair style have pictures of their own (`stage.hair_textures`).
-HAIR_TEXTURE = {"hair": "", "loose": "l", "gold": "g"}
+HAIR_TEXTURE = {"hair": "", "loose": "l", "gold": "g", "tress": "", "tress_lock": "", "tress_metal": "g"}
 STEM = {"female": "p_bastilah", "male": "p_carthh"}
 
 
 class Head:
     """One head on one body: every point, bone and matrix that the game needs."""
+
+    # How much of the pull of the brows to the nose and down in the game's clips reaches the face, see `drivers.calm_brows` and `drivers.limits`.
+    brow_pull = 1.0
 
     def __init__(self, gender: str, identity=None, placed=None, joints=None) -> None:
         self.gender = gender
@@ -131,12 +134,17 @@ def hair_parts(h: Head, style: Path, texture: str, level: int = 0, weights: np.n
     fit = hair_fit.HairFit(style, level)
     d = fit.d
     beard = "source" in d
-    share = weights[d["source"]] if beard else hair_fit.bone_shares(fit)
+    share = weights[d["source"]] if beard else hair_fit.bone_shares(fit, weights)
     kind, start = ("beard", "br") if beard else ("", "hr")
     v = fit.moved(h.full)
     out = []
-    for k, name in enumerate(hair_fit.PARTS):
-        f = d["f"][d["part"] == k]
+    # The hair that hangs free, the hair that gives way a little with it, and the metal around it are meshes of their own. The game moves them as strands.
+    # The locks in front of the ears and behind them are apart from the ponytails, so that each swings on its own.
+    free = d["tress"][d["f"]].max(1) if "tress" in d else np.zeros(len(d["f"]), int)
+    metal = d["part"] == hair_fit.PARTS.index("gold")
+    groups = [(name, (d["part"] == k) & (free == 0)) for k, name in enumerate(hair_fit.PARTS)] + [("tress", (free == 1) & ~metal), ("tress_lock", (free == 2) & ~metal), ("tress_metal", (free > 0) & metal)]
+    for name, mask in groups:
+        f = d["f"][mask]
         if not len(f):
             continue
         ids, f = np.unique(f, return_inverse=True)
@@ -303,13 +311,13 @@ def write_face_file(h: Head, path: Path, names, at, world, lashes: dict | None =
     face = ex.mean_face()
     m = np.concatenate([h.matrices, h.meet], 2)
     ctrl = bone_rows(h, np.concatenate([m, lashes["m"]]) if lashes else m, world[at["head_g"]])
-    mix = dr.control_mix(h.gender, face)
+    mix = dr.calm_brows(dr.control_mix(h.gender, face), h.brow_pull)
     follow = ctrl[:, : len(rig.names)] @ mix
     apart = np.r_[lip_tuck.opens(h), np.zeros(ctrl.shape[1] - len(rig.names))]
     data = {
         "version": 1,
         "drivers": dr.DRIVERS,
-        "limits": dr.limits(),
+        "limits": dr.limits(h.brow_pull),
         "bones": names,
         "follow": short(follow),
         "controls": rig.names + lids_meet.NAMES,

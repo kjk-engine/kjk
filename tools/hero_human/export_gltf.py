@@ -320,7 +320,7 @@ def export(mod: Path, body_name: str, head_name: str, out: Path, level: int = 0)
         if "bare" not in m["name"]:
             groups.setdefault(("Body", m["material"]), []).append(m)
     for m in head.meshes:
-        groups.setdefault(("Hair" if m["name"].startswith(("hd_hair", "hd_loose", "hd_gold")) else "Face", m["material"]), []).append(m)
+        groups.setdefault(("Hair" if m["name"].startswith(("hd_hair", "hd_tress", "hd_loose", "hd_gold")) else "Face", m["material"]), []).append(m)
     face = json.loads((mod / "models" / f"{head_name}.kjkface").read_text(encoding="utf-8"))
     shapes = list(arkit())
     materials, found, meshes = [], {}, {}

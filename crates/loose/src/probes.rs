@@ -246,6 +246,7 @@ fn figure() -> Body {
     let rest = Frame::new(HIPS, Quat::IDENTITY);
     let leg = |x: f32| [Vec3::new(x, 0.0, 0.95), Vec3::new(x, 0.0, 0.1)];
     Body {
+        reliefs: Vec::new(),
         parts: vec![
             part(
                 TRUNK,
@@ -513,6 +514,7 @@ fn hard_cases() -> Vec<Probe> {
 /// A body of one capsule on the free node, `ends` in the free node's frame.
 fn on_free(ends: [Vec3; 2], radius: f32) -> Body {
     Body {
+        reliefs: Vec::new(),
         parts: vec![Part {
             node: FREE,
             ends,
@@ -613,6 +615,7 @@ fn swing() -> Probe {
 fn start_inside() -> Probe {
     let garment = chain(0.03);
     let fat = Body {
+        reliefs: Vec::new(),
         parts: vec![part(
             TRUNK,
             upright(),
@@ -1080,6 +1083,7 @@ fn tress_run(motion: Motion, seconds: f32) -> (f32, f32, f32, bool) {
         triangles,
         freedom,
         solid: false,
+        bundle: 0.0,
     };
     let skeleton = Skeleton {
         parents: vec![None, Some(ROOT), Some(ROOT)],

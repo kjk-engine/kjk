@@ -123,13 +123,26 @@ def control_mix(gender: str, face: ex.Face, log=False) -> np.ndarray:
     return out.reshape(len(face.names), -1)
 
 
-def limits() -> list:
-    """The lowest and highest allowed state of each driver."""
+def calm_brows(mix: np.ndarray, pull: float) -> np.ndarray:
+    """`control_mix` with only a share of the sideways movement of the two brow bones.
+
+    The clips of Bastila's head hold her brow bones 3 to 7 mm nearer to the nose than at rest, for as long as she stands, listens or talks, and up to
+    3.5 mm lower. On the new faces this is the movement of a frown, so she looked stern all the time. `limits` takes care of the height.
+    """
+    out = mix.copy()
+    out[:, [6 * DRIVERS.index(n) for n in ("f_lbrw_g", "f_rbrw_g")]] *= pull
+    return out
+
+
+def limits(brow_pull: float = 1.0) -> list:
+    """The lowest and highest allowed state of each driver. `brow_pull` is how far the clips may push the brows below their place at rest."""
     out = []
     for n in DRIVERS:
         lo, hi = [-MOST_MOVE] * 3 + [-MOST_TURN] * 3, [MOST_MOVE] * 3 + [MOST_TURN] * 3
         if n in ("eyellid", "eyerlid"):
             lo[3], hi[3] = -np.radians(LID_CLOSED), np.radians(8)
+        if n in ("f_lbrw_g", "f_rbrw_g", "f_mdbrw_g"):
+            lo[2] = lo[2] * brow_pull + 0.0
         if n == "f_jaw_g":
             lo[3], hi[3] = -np.radians(24), np.radians(1.5)
         out.append([lo, hi])

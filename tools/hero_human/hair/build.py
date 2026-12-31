@@ -7,6 +7,7 @@ import subprocess
 import numpy as np
 from PIL import Image
 
+import mesh
 from mesh import Hair, ROOT, c
 
 BLENDER = Path('C:/Program Files/Blender Foundation/Blender 5.2/blender.exe')
@@ -51,8 +52,9 @@ def validate(name, base):
             assert len(f)<=45000 and len(loose)<=12000
         else:
             assert len(f)<12000
-            original = {tuple(p) for p in near['uv']}
-            # The far version of the buzz cut is planted anew, and the others are the near version with fewer triangles.
+            full = folder/'hair_full.npz'
+            original = {tuple(p) for p in (np.load(full) if full.exists() else near)['uv']}
+            # The far version of the buzz cut is planted anew, and the others are the full version with fewer triangles.
             assert name.startswith('buzz') or all(tuple(p) in original for p in d['uv'])
         a,b,d0 = v[f].transpose(1,0,2)
         assert np.linalg.norm(np.cross(a-b,a-d0),axis=1).min()>1e-6
@@ -74,6 +76,8 @@ def validate(name, base):
 
 # The colour of Bastila's hair, measured from her target picture. The other styles are a neutral brown that Studio colours.
 TINTS = {'bastila': (.803,.737,.640)}
+# How much the small locks differ in brightness and shine (`strands.make`). Her hair has clear dark and light streaks.
+STREAKS = {'bastila': 1.}
 
 
 def pictures(folder):
@@ -86,7 +90,7 @@ def pictures(folder):
         buzz.pictures(folder)
     else:
         import strands
-        strands.make(folder, TINTS.get(folder.name,(1.,1.,1.)))
+        strands.make(folder, TINTS.get(folder.name,(1.,1.,1.)), streak=STREAKS.get(folder.name,0.))
 
 
 def separate(folder):
@@ -144,5 +148,7 @@ if __name__ == '__main__':
     parser.add_argument('style')
     parser.add_argument('--cached',action='store_true',help='Reuse the cached head and the texture sheet.')
     parser.add_argument('--no-render',action='store_true')
+    parser.add_argument('--count',type=int,help='At most this many triangles. It needs the texture sheet of an earlier build.')
     args = parser.parse_args()
+    mesh.COUNT = args.count
     build(args.style,not args.cached,not args.no_render)
