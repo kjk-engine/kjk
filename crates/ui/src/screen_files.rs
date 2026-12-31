@@ -3,8 +3,9 @@
 //! how the game shows the screen.
 
 use toml_edit::{DocumentMut, Item, Table, value};
+use vfs::mod_layer::ModLayer;
 
-use crate::layout_files::{self, File, Tokens, Words};
+use crate::layout_files::{self, File, LayoutError, Tokens, Words};
 
 /// The folder of the files in a mod.
 pub const FOLDER: &str = "ui/screens/";
@@ -203,4 +204,59 @@ pub fn parse(
         id,
         layout,
     })
+}
+
+/// Reads the screen `name` of the mod `owner`, whose files are in `layer`.
+fn read(
+    layer: &ModLayer,
+    (owner, name): (&str, &str),
+    tokens: &Tokens,
+) -> Result<ScreenFile, String> {
+    let file = format!("{FOLDER}{name}.toml");
+    let label = format!("{owner}/{file}");
+    let (entry, _) = (layer.get(&file)).ok_or_else(|| format!("{label}: no such file"))?;
+    let bytes = entry.read().map_err(|why| format!("{label}: {why}"))?;
+    let text = String::from_utf8(bytes).map_err(|why| format!("{label}: {why}"))?;
+    parse((owner, name), &label, &text, tokens)
+}
+
+/// The screens of the mods in `layers`, in the order of the mods, and what is wrong with the
+/// files that do not read. A screen belongs to the id of its mod. The name of the layer in the
+/// profile does not matter.
+pub fn of_layers(layers: &[ModLayer], tokens: &Tokens) -> (Vec<ScreenFile>, Vec<LayoutError>) {
+    let (mut found, mut faults) = (Vec::new(), Vec::new());
+    for layer in layers {
+        let mut names: Vec<String> = (layer.files().iter())
+            .filter_map(|(path, _, _)| name_of_file(path))
+            .map(str::to_string)
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        names.sort();
+        let owner = layer.mod_id();
+        for name in names {
+            match read(layer, (&owner, &name), tokens) {
+                Ok(screen) => found.push(screen),
+                Err(message) => faults.push(LayoutError {
+                    mod_id: owner.clone(),
+                    file: format!("{owner}/{FOLDER}{name}.toml"),
+                    control: None,
+                    message,
+                }),
+            }
+        }
+    }
+    (found, faults)
+}
+
+/// The screen `name` of the mod `owner`, which is in one of `layers`.
+pub fn of_mod(
+    layers: &[ModLayer],
+    (owner, name): (&str, &str),
+    tokens: &Tokens,
+) -> Result<ScreenFile, String> {
+    let layer = (layers.iter().find(|layer| layer.mod_id() == owner))
+        .ok_or_else(|| format!("the mod {owner:?} is not on"))?;
+    read(layer, (owner, name), tokens)
 }
