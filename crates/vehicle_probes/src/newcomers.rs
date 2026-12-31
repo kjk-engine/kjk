@@ -24,15 +24,19 @@ const AREA: CellId = CellId(0);
 const APART_M: f32 = 2.0;
 /// The name that every player of these sessions has.
 const NAME: &str = "cells";
+/// The name that the game gives to the third character.
+const OWN_NAME: &str = "Ordo Venn";
 
-/// What the character of a new player looks like. The host adds the name.
+/// What the character of a new player looks like. The third one has a name from the game. The
+/// others have none, so the host gives them the names of their players.
 fn face(seat: Seat) -> Persona {
+    let name = if seat == Seat(2) { OWN_NAME } else { "" };
     Persona {
         seat,
         appearance: 100 + u16::from(seat.0),
         gender: 0,
         portrait: 20 + u16::from(seat.0),
-        name: String::new(),
+        name: name.to_string(),
     }
 }
 
@@ -144,9 +148,13 @@ fn new_players() -> Result<String, String> {
     rig.run(1.0);
     let is_same = before.is_some() && before == id(&rig);
     let after = characters(&rig);
-    let named = |seat: Seat| Persona {
-        name: NAME.to_string(),
-        ..face(seat)
+    // Who has no name gets the one with which the player joined.
+    let named = |seat: Seat| {
+        let mut one = face(seat);
+        if one.name.is_empty() {
+            one.name = NAME.to_string();
+        }
+        one
     };
     let faces: Vec<Persona> = (0..3).map(Seat).map(named).collect();
     let have_faces = (rig.world(AREA)).is_some_and(|world| *world.personas == faces);

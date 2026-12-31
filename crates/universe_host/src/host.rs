@@ -166,7 +166,8 @@ pub trait Cells: Send {
 
     /// Where the character of a new player begins, and what it is. This is asked again after
     /// each tick until there is an answer, for example because the cell does not run yet. In a
-    /// game whose characters are all there from the beginning there is none.
+    /// game whose characters are all there from the beginning there is none. A character
+    /// without a name gets the name with which the player joined.
     fn new_character(&mut self, _seat: Seat, _active: &BTreeSet<CellId>) -> Option<NewCharacter> {
         None
     }
@@ -974,7 +975,8 @@ impl UniverseHost {
                 let Some(mut new) = self.cells.new_character(seat, &self.active) else {
                     continue;
                 };
-                if let Some((persona, name)) = new.persona.as_mut().zip(server.name_in(seat)) {
+                let nameless = (new.persona.as_mut()).filter(|persona| persona.name.is_empty());
+                if let Some((persona, name)) = nameless.zip(server.name_in(seat)) {
                     persona.name = name.to_string();
                 }
                 self.stepper.queue_add_character(seat, new);

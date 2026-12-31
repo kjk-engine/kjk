@@ -666,7 +666,8 @@ A port works only at a station that the game itself puts into space. It does thi
 with flights and in the space stage.
 
 These stations of the games have a hull and a port. The hulls consist of simple shapes, because the
-games have no model of the stations. Shots do not damage them.
+games have no model of the stations. Shots damage them, but never below a quarter of their hull
+points.
 
 | Game | Station | The port leads to | Place of the airlock | People come out |
 |---|---|---|---|---|
