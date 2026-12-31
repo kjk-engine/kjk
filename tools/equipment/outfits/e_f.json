@@ -20,10 +20,10 @@
   {"name": "shoulder", "joint": null, "hang": {"lbicep_g": 0.978, "lcollar_g": 0.022}, "outline": [[-5.4, -2.6], [-5, -1], [-4.3, 0.7], [-3.5, 1.7], [-1.6, 2.05], [1, 1.75], [2.4, 1.95], [4, 2.05], [5.7, 1.6], [7, 0.3], [7.9, -1.4], [7.6, -2.6], [6, -3.8], [4, -4.6], [2, -5.5], [0.6, -6.1], [-1, -6.3], [-2.4, -6.1], [-3.6, -5.2], [-4.7, -3.9]], "lift": 3, "thick": 5}
  ],
  "looks": [
-  {"name": "k1_01", "label": "White", "items": [["k1", 1]], "texture": "pfbe01",
+  {"name": "k1_01", "label": "White", "items": [["k1", 1], ["tsl", 1]], "texture": "pfbe01",
    "always": ["hip_strap_back"], "materials": {
     "plate": {"colour": [0.74, 0.745, 0.735], "rough": 0.42, "wear": 0.45, "stained": 1.0},
-    "bare": {"like": "plate", "colour": [0.58, 0.61, 0.615], "rough": 0.46, "wear": 0.5, "stained": 1.0},
+    "bare": {"like": "plate", "colour": [0.77, 0.765, 0.755], "rough": 0.46, "wear": 0.5, "stained": 1.0},
     "dirty": {"like": "plate", "colour": [0.52, 0.52, 0.5], "rough": 0.5, "wear": 0.5, "stained": 1.0},
     "paint": {"colour": [0.565, 0.64, 0.6], "rough": 0.4, "wear": 0.6, "stained": 0.8},
     "teal": {"like": "plate", "colour": [0.56, 0.665, 0.665], "rough": 0.5, "wear": 0.25, "stained": 0.3},

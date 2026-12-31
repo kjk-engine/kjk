@@ -18,15 +18,20 @@ lines there. The painted pictures stay as they are.
 
 The file `redrawn/<garment>.json` says which plates belong together, and which points of the original lie on which points of ours. All points are
 those of a front picture with 2048 dots, on the left half of the picture. The right half is its mirror image. With `"black": true` the lamps and
-the thin lines of the painter stay, and they lie on one black plate.
+the thin lines of the painter stay, and they lie on one black plate. `"inside": [[598, 455], [745, 422], ...]` is an outline in the same picture, on
+the left half too. Only the paint inside it is drawn again, for one part of a pattern that the painter did not see, such as the end of a flap.
+With `"half": "left"` both sides get the left half of the original. It helps when the two halves of the original are not the same.
 
 A painter can also draw no more than a thin frame along the edge of a raised plate that the look does not have. Then `"heal": ["back_panel"]`
 names this plate, and the paint from both sides of its edge goes on over the edge. `plates` names it too, and the plates around it. Nothing of
-the original is needed.
+the original is needed. `"wide": 14` is for a wider frame or a ragged edge: so many dots to both sides of the edge get new paint, and two different
+colours still meet at the edge.
 
 And a painter can give a plate another tint than the original has. `"hue": ["shoulder"]` gives the paint of these plates the hue of the original:
 the bright places get the hue of its bright places there, and the dark ones that of its dark ones. The paint keeps its brightness. It is
-for plates of one metal or one colour, because two paints of the same brightness would become one.
+for plates of one metal or one colour, because two paints of the same brightness would become one. With `"dark": 0.12` only the dark lines and
+fields change: those that are darker than this share of the bright places. They also get as dark as in the original, and faint marks on them get
+weaker. A painter often draws dark places in a grey or brown black.
 
 `overpaint.py` also takes away what runs along the edge of a plate, because a painter draws a dark or a bright line there. A lamp that runs along
 the edge of a strap then gets thin or goes away. When a look has no such strap, `"around": ["back_strap"]` names it: this step works only on the
@@ -66,6 +71,7 @@ HEAL = 8                # So many dots to both sides of an edge get their paint 
 UNDER = 0.001           # A dot that lies this far below a raised plate, in metres, is hidden by it.
 TINTS = 24              # `hue` compares the plates in so many steps from dark to bright.
 OWN = 0.04              # As a logarithm. So much of its own hue a dot keeps at most.
+CALM = 0.5              # With `dark`, the brightness of dark paint differs only by this power from place to place.
 AROUND = 24             # So many dots around a plate that `around` names this step works too.
 LINE = 0.10, 0.22       # From which contrast on something in the original is a line with sharp borders, and from which on it is one for sure.
 
@@ -287,10 +293,15 @@ def pattern(name: str, o: dict, look: dict, how: dict, c: Plates, paint: np.ndar
     gy, gx = np.mgrid[box[0] : box[1], box[2] : box[3]] + 0.5
     other = gx > FRAME / 2
     to = spline(pairs[:, :2], pairs[:, 2:], np.c_[np.where(other, FRAME - gx, gx).ravel(), gy.ravel()]).reshape(*gx.shape, 2).astype(np.float32)
-    to[..., 0] = np.where(other, FRAME - to[..., 0], to[..., 0])
+    if how.get("half") != "left":
+        to[..., 0] = np.where(other, FRAME - to[..., 0], to[..., 0])
     laid = light(cv2.remap(theirs, to[..., 0] - 0.5, to[..., 1] - 0.5, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE))
     sharp, line = crisp(laid)
     laid = soft(laid, 3.0) * (1 - line[..., None]) + sharp * line[..., None]
+    if "inside" in how:
+        # The place is too small to compare it with the painting. The painter has mixed the colours after the same original.
+        say(f"    {look['name']}: the original is laid onto one part of the plates")
+        return laid * np.exp(grain(paint, good))
     # The painting tells how bright the plates are. The hue lies between the original and the painting, because the plates beside them have the
     # painter's hue. A place where the painter has another pattern does not count.
     on = (good > 0.5) & (line < 0.5)
@@ -307,7 +318,8 @@ def pattern(name: str, o: dict, look: dict, how: dict, c: Plates, paint: np.ndar
 class Paint:
     """The painted numbers of a look on the dots of the texture, as `overpaint.lay_whole` reads them."""
 
-    def __init__(self, name: str, look: dict, plates: set) -> None:
+    def __init__(self, name: str, look: dict, plates: set, exact: bool = False) -> None:
+        self.exact = exact
         self.path = overpaint.detail_file(name, look)
         with np.load(self.path) as z:
             self.whole, self.sure, self.before = z["whole"].astype(np.float32), z["sure"].astype(np.float32), z[MARK] if MARK in z.files else None
@@ -326,7 +338,12 @@ class Paint:
     def read(self, i: np.ndarray) -> np.ndarray:
         """The painted colour of these dots."""
         w = self.whole[tuple(a[i] for a in self.at)]
-        return w[:, 3:6] + w[:, 12:15]
+        paint = w[:, 3:6] + w[:, 12:15]
+        if not self.exact:
+            return paint
+        # The factor and the added light do not agree on every dark place. The maps then show the darker one, as `overpaint.lay_whole` does.
+        by = w[:, 12:15] * np.exp(w[:, :3])
+        return np.where(w[:, 3:6] > 0, np.maximum(by, paint), np.maximum(np.minimum(by, paint), 0.5 * by))
 
     def put(self, i: np.ndarray, new: np.ndarray, share: np.ndarray) -> None:
         """Another colour for these dots: a factor on the plain colour, and the added light. `share` tells how much of it each dot takes."""
@@ -341,8 +358,8 @@ class Paint:
         save(self.path, True, whole=whole, sure=sure, **{MARK: self.before})
 
 
-def tint(p: Paint, o: dict, look: dict, plates: list) -> None:
-    """Gives the paint of some plates the hue of the original."""
+def tint(p: Paint, o: dict, look: dict, plates: list, dark: float | None = None) -> None:
+    """Gives the paint of some plates the hue of the original. With `dark`, only places darker than this share of the bright ones get it."""
     mesh = overpaint.original(o, o["side"], look["texture"], look.get("game"))
     rng, tri = np.random.default_rng(1), mesh.v[mesh.f].astype(float)
     size = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
@@ -370,13 +387,20 @@ def tint(p: Paint, o: dict, look: dict, plates: list) -> None:
         goal, was = usual(there), usual(old[sure > 0.5])
         new = np.exp(goal + np.clip(hues(old) - was, -OWN, OWN))
         new *= (grey(old) / grey(new))[:, None]
-        p.put(i, new.astype(np.float32), (sure > 0).astype(np.float32))
-        say(f"    {look['name']}: {n} gets the hue of the original, {', '.join(f'{x:.2f}' for x in new.mean(0) / old.mean(0))} times as much red, green and blue")
+        share = np.ones(len(i))
+        if dark is not None:
+            # The dark places also get as dark as in the original, and their faint marks get half as strong.
+            much, deep = (g / np.quantile(g, 0.9) / dark for g in (grey(old), grey(there)))
+            black, middle = np.median(grey(there)[deep < 1]), np.median(grey(old)[much < 1])
+            new *= (black / middle * (grey(old) / middle) ** (CALM - 1))[:, None]
+            share = ramp(-much, -1.3, -0.7)
+        p.put(i, new.astype(np.float32), ((sure > 0) * share).astype(np.float32))
+        say(f"    {look['name']}: {n} gets the hue of the original, {', '.join(f'{x:.2f}' for x in (new * share[:, None]).mean(0) / (old * share[:, None]).mean(0))} times as much red, green and blue")
 
 
 def heal(p: Paint, look: dict, how: dict, c: Plates) -> None:
     """Lets the paint of the dots go on over the edges of some plates."""
-    i = p.of(set(how["plates"]))
+    i, wide = p.of(set(how["plates"])), how.get("wide", HEAL)
     pos, nor = p.dots.pos.cpu().numpy()[i].astype(float), p.dots.nor.cpu().numpy()[i]
     paint = p.read(i)
     raised = np.isin(i, p.of(set(how["heal"])))
@@ -396,14 +420,15 @@ def heal(p: Paint, look: dict, how: dict, c: Plates) -> None:
     these = cv2.medianBlur(raised[on][k[:, 0]].reshape(gx.shape).astype(np.uint8), 5)
     # How far a dot lies from the edge: more than 0 on the raised plate, and less than 0 around it.
     far = cv2.distanceTransform(these, cv2.DIST_L2, 5) - cv2.distanceTransform(1 - these, cv2.DIST_L2, 5)
-    hole = (np.abs(far) < HEAL) & (cv2.distanceTransform(c.every, cv2.DIST_L2, 5) > 2 * HEAL)          # The rim of the plate has paint on one side only.
+    hole = (np.abs(far) < wide) & (cv2.distanceTransform(c.every, cv2.DIST_L2, 5) > 2 * wide)          # The rim of the plate has paint on one side only.
     dx, dy = (cv2.Sobel(soft(far, 2.0), cv2.CV_32F, *k) for k in ((1, 0), (0, 1)))
     dx, dy = dx / np.hypot(dx, dy).clip(1e-6), dy / np.hypot(dx, dy).clip(1e-6)
     # Straight across the edge from the paint on one side to that on the other. So a stripe that crosses the edge stays sharp.
     x, y = (gx - box[2] - 0.5).astype(np.float32), (gy - box[0] - 0.5).astype(np.float32)
     beyond = lambda to: cv2.remap(seen, x + (to - far) * dx, y + (to - far) * dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)  # noqa: E731
-    much = ((far + HEAL) / (2 * HEAL)).clip(0, 1)[..., None]
-    new = beyond(-HEAL) * (1 - much) + beyond(HEAL) * much
+    over = 2 if "wide" in how else HEAL
+    much = ((far + over) / (2 * over)).clip(0, 1)[..., None]
+    new = beyond(-wide) * (1 - much) + beyond(wide) * much
     c.share = soft(hole.astype(np.float32), 0.8) * c.every
     say(f"    {look['name']}: the paint goes on over the edges of {', '.join(how['heal'])}")
     lay(p, c, i, new.astype(np.float32))
@@ -411,7 +436,7 @@ def heal(p: Paint, look: dict, how: dict, c: Plates) -> None:
 
 def redraw(name: str, o: dict, look: dict, how: dict, p: Paint) -> None:
     if "hue" in how:
-        return tint(p, o, look, how["hue"])
+        return tint(p, o, look, how["hue"], how.get("dark"))
     at, names = overpaint.folder(name, look), set(how["plates"])
     c = Plates(at, how.get("view", VIEW), 0, names)
     if "heal" in how:
@@ -428,6 +453,11 @@ def redraw(name: str, o: dict, look: dict, how: dict, p: Paint) -> None:
     lines = np.abs(np.log((soft(paint, 1.2) + 0.01) / (over_holes(paint, c.inner, 14.0) + 0.01))).max(2)          # and borders between two colours
     drawn = cv2.dilate((lines > 0.22).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
     good = soft(cv2.erode((c.inner & ~drawn).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.float32), 1.0) * c.inner
+    if "inside" in how:
+        half = np.array(how["inside"], float)
+        area = cv2.fillPoly(np.zeros((FRAME, FRAME), np.uint8), [np.round(x).astype(np.int32) for x in (half, half * (-1, 1) + (FRAME, 0))], 1)
+        area = soft(area[c.box[0] : c.box[1], c.box[2] : c.box[3]].astype(np.float32), 3.0)
+        c.share = c.share * area
 
     if how.get("black"):
         # The plate of the original is black without any shades. The painter drew the lamps and lines right across the pads, so they stay.
@@ -462,7 +492,7 @@ def main(name: str, only: str | None = None) -> None:
     for l in dict.fromkeys(l for how in work for l in how["looks"]):
         if only in (None, l):
             look, mine = maps.look_of(o, l), [how for how in work if l in how["looks"]]
-            p = Paint(name, look, {n for how in mine for n in how.get("plates", []) + how.get("hue", [])})
+            p = Paint(name, look, {n for how in mine for n in how.get("plates", []) + how.get("hue", [])}, any("dark" in how or "wide" in how for how in mine))
             for how in mine:
                 redraw(name, o, look, how, p)
             p.save()
