@@ -130,9 +130,11 @@ pub(super) fn call_in(world: &mut World, called: &Called) {
 
 /// Creates the vehicle that a mod asked for, and returns its number. It stands still.
 ///
-/// In space it appears at the place that the mod named, or a little above it when another
-/// vehicle is there. On a planet it stands on the ground under or over that place. When there is
-/// no ground near, only a vehicle that flies can appear there.
+/// Near a vehicle in space it appears at the place that the mod named, or a little above it when
+/// another vehicle is there. On a planet, and near a character who stands on a landing pad in
+/// space, it stands on the ground under or over that place. When there is no ground near, only a
+/// vehicle that flies can appear there. The mod hears when the place is not free. A character on
+/// foot would not see a ship that appears far above.
 pub(super) fn create(world: &mut World, new: &NewCraft) -> Result<SimId, Refusal> {
     let level = world.resource::<Static>().0.clone();
     let medium = world.resource::<CellPhysics>().medium;
@@ -148,10 +150,12 @@ pub(super) fn create(world: &mut World, new: &NewCraft) -> Result<SimId, Refusal
         return Err(refusals::FULL);
     }
     let is_in_space = world.resource::<CellPhysics>().is_open_space();
+    let mut is_by_foot = false;
     let mut body = if let Some(exact) = new.exact {
         RigidState::at(exact.at, exact.turn)
     } else {
-        let mut from = near(world, new.near).ok_or(refusals::VEHICLE)?;
+        let (mut from, is_on_foot) = near(world, new.near).ok_or(refusals::VEHICLE)?;
+        is_by_foot = is_on_foot;
         if !is_in_space {
             from.rot = turned([heading_of(from.rot), 0.0, 0.0]);
         }
@@ -160,10 +164,13 @@ pub(super) fn create(world: &mut World, new: &NewCraft) -> Result<SimId, Refusal
         let pos = from.pos.past(from.rot.turn(at_m)).ok_or(refusals::ROOM)?;
         RigidState::at(pos, from.rot.after(turn))
     };
-    if is_in_space {
+    let place = if is_in_space && !is_by_foot {
         body = super::ship_fight::with_room(world, &level, vehicle, body);
-    }
-    let body = clear(world, vehicle, body, medium).ok_or(refusals::ROOM)?;
+        Place::InSpace
+    } else {
+        Place::OnGround
+    };
+    let body = clear(world, vehicle, body, (medium, place)).ok_or(refusals::ROOM)?;
     let id = number(world, new.exact)?;
     let mut craft = catalog.craft_with((vehicle, parts), body, medium, PartInstanceId::default);
     craft.pilot = new.pilot.map(|(pilot, camp)| hired(pilot, camp));
@@ -210,7 +217,8 @@ pub(super) fn restore(world: &mut World, mut state: CraftState) -> Result<SimId,
         return Err(refusals::FULL);
     }
     let body = craft.body;
-    craft.body = clear(world, vehicle, body, medium).ok_or(refusals::ROOM)?;
+    let place = Place::of(world);
+    craft.body = clear(world, vehicle, body, (medium, place)).ok_or(refusals::ROOM)?;
     let id = number(world, None)?;
     crafts::put(&mut world.spawn(Id(id)), Some(&state));
     Ok(id)
@@ -235,7 +243,7 @@ pub(super) fn create_object(world: &mut World, new: &NewObject) -> Result<SimId,
     let mut body = if let Some(exact) = new.exact {
         RigidState::at(exact.at, exact.turn)
     } else {
-        let from = near(world, new.near).ok_or(refusals::VEHICLE)?;
+        let (from, _) = near(world, new.near).ok_or(refusals::VEHICLE)?;
         let at_m = new.at_cm.map(|part| f64::from(part) / 100.0);
         let pos = from.pos.past(from.rot.turn(at_m)).ok_or(refusals::ROOM)?;
         let turn = turned(new.turn.map(|part| part as f32 / 100.0));
@@ -244,7 +252,8 @@ pub(super) fn create_object(world: &mut World, new: &NewObject) -> Result<SimId,
     if object.is_solid() {
         let body = &mut body;
         *body = super::ship_fight::with_room(world, &level, object, *body);
-        *body = clear(world, object, *body, medium).ok_or(refusals::ROOM)?;
+        let place = (medium, Place::InSpace);
+        *body = clear(world, object, *body, place).ok_or(refusals::ROOM)?;
     }
     body.vel = new.vel_cm_s.map(|part| part as f32 / 100.0);
     let id = number(world, new.exact)?;
@@ -276,9 +285,9 @@ pub(super) fn hired(pilot: InternId, camp: Camp) -> CraftPilot {
     }
 }
 
-/// Where the craft or the character `id` is and where it looks. For a character that sits in a
-/// craft, it is the craft.
-fn near(world: &mut World, id: SimId) -> Option<RigidState> {
+/// Where the craft or the character `id` is and where it looks, and whether it is a character on
+/// foot. For a character that sits in a craft, it is the craft.
+fn near(world: &mut World, id: SimId) -> Option<(RigidState, bool)> {
     let mut people = world.query::<(&Id, &Player, Option<&Attached>)>();
     let person = people.iter(world).find(|(own, ..)| own.0 == id);
     let stands = person.map(|(_, player, on)| {
@@ -293,25 +302,44 @@ fn near(world: &mut World, id: SimId) -> Option<RigidState> {
     };
     let mut crafts = world.query::<(&Id, &CraftBody)>();
     if let Some((_, craft)) = crafts.iter(world).find(|(own, _)| own.0 == craft) {
-        return Some(craft.body);
+        return Some((craft.body, false));
     }
     let (at, yaw, _) = stands?;
     let pos = CraftPos::from_metres(at.map(f64::from))?;
-    Some(RigidState::at(pos, turned([yaw, 0.0, 0.0])))
+    Some((RigidState::at(pos, turned([yaw, 0.0, 0.0])), true))
 }
 
-/// `body` where the vehicle has room, on the ground if it is on a planet. `None` when something
-/// is in its way.
+/// Whether a new vehicle looks for the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    /// It is at exactly the place that was named.
+    InSpace,
+    /// It stands on the ground when there is ground near.
+    OnGround,
+}
+
+impl Place {
+    /// What is usual in this cell.
+    fn of(world: &World) -> Self {
+        if world.resource::<CellPhysics>().is_open_space() {
+            Self::InSpace
+        } else {
+            Self::OnGround
+        }
+    }
+}
+
+/// `body` where the vehicle has room, on the ground if `place` says so. `None` when something is
+/// in its way.
 fn clear(
     world: &mut World,
     vehicle: &VehicleDef,
     body: RigidState,
-    medium: Medium,
+    (medium, place): (Medium, Place),
 ) -> Option<RigidState> {
     let level = world.resource::<Static>().0.clone();
     let tuning = level.vehicles().tuning(vehicle.tuning(medium));
     let flies = vehicle.is_fixed() || tuning.is_some_and(|tuning| tuning.model.flies());
-    let is_in_space = world.resource::<CellPhysics>().is_open_space();
     let hulls = hulls(world, &level);
     let people = on_foot(world);
     let mut objects = world.query::<&Object>();
@@ -325,7 +353,7 @@ fn clear(
                 && !people.iter().any(|(low, high)| hull.is_in(*low, *high));
             free.then_some(body)
         };
-        if is_in_space {
+        if place == Place::InSpace {
             return is_free(body);
         }
         let at = body.pos.metres_f32();

@@ -33,6 +33,12 @@ key = "u64"
 value = "var:24"
 max_rows = 1_024
 
+# The place that a ship tries at the moment, for each character who has called one.
+[tables.calls]
+key = "u64"
+value = "var:1"
+max_rows = 1_024
+
 # The wrecks that somebody has entered already.
 [tables.wrecks]
 key = "u64"

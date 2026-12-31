@@ -372,7 +372,13 @@ create_craft(#{
 | `x`, `y`, `z` | How far from there it appears, in metres to the front, to the left and up. Without them each is 0. |
 | `turn_deg` | How far it is turned to the left from the direction of `near`. |
 | `pilot`, `faction` | The record of its AI pilot, and the side on which the pilot is. |
-| `key` | A whole number that the mod chooses. The event `vehicle.created` repeats it. |
+| `key` | A whole number that the mod chooses. The events `vehicle.created` and `change.refused` repeat it. |
+
+When `near` is a character on foot, the vehicle stands on the ground at that place. This is so on a
+planet and on a landing pad in space. When something is in the way, the mod hears `change.refused` with
+the reason `room`, and it can try another place. The sample project Wayfarers tries five places around
+the character. When `near` is a vehicle in open space, the new vehicle appears higher up if another
+vehicle is in the way.
 
 An item can call a vehicle. The list `items` in the section `[scripts]` of `mod.toml` names the item, as
 in `items = ["my_remote"]`, and the script has this function.

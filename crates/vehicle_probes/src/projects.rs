@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use collision::BoxWorld;
+use collision::{BoxWorld, Solid};
 use sim::action::{Action, Goal, ScreenUse, TableRow, TravelOrder};
 use sim::inventory::Catalog;
 use sim::probe::{Checks, check};
@@ -683,6 +683,37 @@ fn wayfarers(rules: &str, host: Host) -> Result<(Play, Vec<SimId>), String> {
     Ok((play, ships))
 }
 
+/// A player on foot calls the own ship on a landing pad in space, where a ship is in front of the
+/// player already. The new ship stands on the pad beside the player.
+fn wayfarers_pad() -> Result<String, String> {
+    let pad = BoxWorld::new().with(Solid::level([-10.0, -40.0, -1.5], [60.0, 40.0, 0.0]));
+    let project = Project::among(&["wayfarers", "wayfarers/rules/alone"], pad)?;
+    let mut play = Play::begin(&project, LANTERN_HOUSE, Host::Game(1))?;
+    play.put(COURIER, ([16.0, 0.0, 3.0], 0.0), |_, _| {})?;
+    play.opens(0, "wayfarers:garage")?;
+    play.presses(0, "BTN_CALL", None)?;
+    play.until("the ship comes", 5, |play| {
+        play.heard_of(topics::VEHICLE_CREATED) == 1
+    })?;
+    let came = |event: &&DeferredModEvent| event.topic == topics::VEHICLE_CREATED;
+    let ship = play
+        .heard
+        .iter()
+        .find(came)
+        .and_then(|event| event.actors[0]);
+    let ship = ship.ok_or("the event has no ship")?;
+    let body = play.craft(ship)?.body.ok_or("the ship has no body")?.body;
+    let [x, y, z] = body.pos.metres_f32();
+    if x.abs() > 1.0 || (y - 20.0).abs() > 1.0 || !(1.0..4.0).contains(&z) || play.fault.is_some() {
+        return Err(play.failed(&format!(
+            "the ship came to {x:.1}, {y:.1}, {z:.1} and not to the pad on the left"
+        )));
+    }
+    Ok(format!(
+        "a ship was in front of the player, so the own ship stands on the pad {y:.0} m to the left, with its middle {z:.1} m above the pad"
+    ))
+}
+
 /// One player goes from place to place. The credits belong to the group.
 fn wayfarers_alone() -> Result<String, String> {
     let (mut play, ships) = wayfarers("alone", Host::Game(1))?;
@@ -1038,9 +1069,10 @@ fn ships_dock() -> Result<String, String> {
 /// The checks whose names have one of the words in `only`, or all of them without a word.
 pub fn probes(only: &[String]) -> Checks {
     type Run = fn() -> Result<String, String>;
-    let all: [(&'static str, Run); 12] = [
+    let all: [(&'static str, Run); 13] = [
         ("frontier jobs", frontier_jobs),
         ("frontier bounty", frontier_bounty),
+        ("wayfarers on a landing pad", wayfarers_pad),
         ("wayfarers alone", wayfarers_alone),
         ("wayfarers with six players", || {
             wayfarers_apart("together", Host::Game(6))
