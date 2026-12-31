@@ -321,6 +321,9 @@ pub struct Cut {
     pub(super) longs: Vec<(u32, u32)>,
     /// The longest edge of these triangles at each point, in metres.
     pub(super) wide: Vec<f32>,
+    /// The other ends of the long edges at each prime point: a range of `span`.
+    pub(super) spans: Vec<(u32, u32)>,
+    pub(super) span: Vec<u32>,
     /// The prime points of each sample are a range of `prime`.
     pub(super) flocks: Vec<(u32, u32)>,
     /// The leading points of each sample, at the start of its range in `flocks`.
@@ -801,6 +804,7 @@ impl Cut {
         self.find_faces(dress);
         self.prime.extend(seams);
         self.wide.resize(self.prime.len(), 0.0);
+        self.spans.resize(self.prime.len(), (0, 0));
         self.join(dress);
         self.mix(dress);
         Ok(())
@@ -809,7 +813,11 @@ impl Cut {
     /// Finds the triangles between the prime points. Both sides of the cloth have the same
     /// ones, so each of them counts once.
     fn find_faces(&mut self, dress: &Dress) {
+        /// The middle of a shorter edge is at most 2.5 mm deep in a round thigh when both of its
+        /// ends lie on the skin, in metres.
+        const LONG: f32 = 0.04;
         let mut known = HashSet::new();
+        let mut spans: Vec<(u32, u32)> = Vec::new();
         self.wide = vec![0.0; self.prime.len()];
         for (number, (fine, drawn)) in dress.fine.iter().zip(&self.drawn).enumerate() {
             let mut of = vec![NONE_AT_ALL; fine.mesh.points.len()];
@@ -842,12 +850,27 @@ impl Cut {
                 let longest = p.distance(q).max(q.distance(r)).max(r.distance(p));
                 self.long.push((own.map(|k| k as u32), longest));
                 for (k, (at, next)) in [(p, q), (q, r), (r, p)].into_iter().enumerate() {
-                    for own in [own[k], own[(k + 1) % 3]] {
-                        self.wide[own] = self.wide[own].max(at.distance(next));
+                    let (ends, long) = ([own[k], own[(k + 1) % 3]], at.distance(next));
+                    for own in ends {
+                        self.wide[own] = self.wide[own].max(long);
+                    }
+                    if long > LONG {
+                        let [a, b] = ends.map(|k| k as u32);
+                        spans.extend([(a, b), (b, a)]);
                     }
                 }
             }
         }
+        // Two triangles share most edges.
+        spans.sort_unstable();
+        spans.dedup();
+        self.span = spans.iter().map(|(_, end)| *end).collect();
+        self.spans = (0..self.prime.len())
+            .map(|k| {
+                let to = |k| spans.partition_point(|(start, _)| (*start as usize) < k) as u32;
+                (to(k), to(k + 1))
+            })
+            .collect();
         // Each triangle comes once for each sample that it has a corner of.
         let of = |k: u32| self.prime[k as usize].sample;
         let mut all: Vec<(u16, ([u32; 3], f32))> = Vec::new();

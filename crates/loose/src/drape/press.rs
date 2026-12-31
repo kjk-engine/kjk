@@ -55,7 +55,7 @@ const CLEAR: f32 = 0.0012;
 
 /// Two sheets of cloth below an arm lie this far apart beyond half of their thickness, in
 /// metres.
-const SHEET: f32 = 0.003;
+pub(super) const SHEET: f32 = 0.003;
 
 /// A straight piece of an arm, or a weapon.
 pub(super) struct Rod {
@@ -127,6 +127,20 @@ impl Rod {
             far,
             high,
             beside: (far - high * high).max(0.0).sqrt(),
+        }
+    }
+
+    /// How much of a push a place may follow before its cloth comes to the rod, from 0 to 1.
+    /// `above` is how thick the cloth is above the place. A place in the rod does not move.
+    pub(super) fn lets(&self, p: Vec3A, push: Vec3A, above: f32) -> f32 {
+        let far = |p: Vec3A| p.distance(on_line(p, self.ends)) - self.radius - CLEAR - above;
+        let (from, to) = (far(p), far(p + push));
+        if from <= 0.0 {
+            0.0
+        } else if to >= 0.0 {
+            1.0
+        } else {
+            from / (from - to)
         }
     }
 
@@ -600,19 +614,23 @@ impl Drape {
     }
 
     /// Puts the drawn cloth of a skirt below the arms and the weapons. `normals` are those of the
-    /// guide points.
+    /// guide points. `pressed` gets the points that came closer to a leg, with the skin below them.
     pub(super) fn press(
         &self,
         pattern: &Pattern,
         (skin, rods, normals): (&Field, &[Rod], &[Vec3A]),
         prime: &mut [Placed],
         found: &mut [[Found; LIMBS]],
+        pressed: &mut Vec<(u32, u16)>,
     ) {
         /// The way over the valley grows at most this much faster than the way between two
         /// places. The body turns a little from sample to sample, which adds the second number,
         /// in metres.
         const STEEP: f32 = 1.5;
         const TURNS: f32 = 0.02;
+        /// A point that goes down by more than this may take a long triangle into a leg.
+        const FAR: f32 = 0.002;
+        pressed.clear();
         if rods.is_empty() {
             return;
         }
@@ -734,6 +752,7 @@ impl Drape {
                 // The planes of the samples lie above a round thigh between them. So the skin
                 // below the point counts.
                 let around = |k: usize| Patch::of(skin, &cut.skin.patch[k], cut.skin.reach[k]);
+                let mut leg = NONE;
                 if ground.point != NONE {
                     let (mut own, mut normal, aside) =
                         patch.get_or_insert_with(|| around(below)).measure(p);
@@ -744,6 +763,9 @@ impl Drape {
                     }
                     if normal.dot(up) > 0.5 && cut.encloses(guide, usize::from(cut.skin.limb[k])) {
                         far = own + pattern.belt(skin, guide, k, p);
+                        if cut.skin.limb[k] > 2 {
+                            leg = k as u16;
+                        }
                     }
                 }
                 // The heights go into the layer below the valley, and none of them changes
@@ -796,6 +818,9 @@ impl Drape {
                     drop = drop.max(goes * counts);
                 }
                 placed.place -= up * (drop * rest.share);
+                if leg != NONE && drop * rest.share > FAR {
+                    pressed.push((at as u32, leg));
+                }
             }
         }
     }

@@ -15,6 +15,7 @@ use super::cut::{Hangs, LIMBS, NONE};
 use super::gown::keeps_out;
 use super::limb::smooth;
 use super::pattern::{Carried, Pattern, RAISED, RESTS, Rest, SOFT, walk};
+use super::press::{Rod, SHEET};
 use super::relax::{LAST, LONGEST, UNDER, strain};
 use super::skin::{
     Field, Found, Patch, Seen, Wide, at_least, bend, dot, measure, out, spread, unit, widen,
@@ -134,6 +135,8 @@ pub(super) struct Shown {
     raised: Vec<Vec3A>,
     /// For each prime point that went a long way, the skin that pushed it.
     pushed_by: Vec<u16>,
+    /// The points that an arm or a weapon pressed closer to a leg, with the skin below them.
+    pressed: Vec<(u32, u16)>,
     /// The samples with long triangles that have a boot close by, and the skin next to them.
     close: Vec<(u16, [u16; LIMBS + 1])>,
     /// The way from the drawn middle of each sample to its place in the solver.
@@ -363,6 +366,77 @@ fn clear_long(
     }
 }
 
+/// Looks at the long edges that go from a place that an arm presses down to one beside it. The
+/// pressed end lies on the leg, and a straight edge from there cuts into a round thigh or a knee.
+/// Its other end goes out until the middle of the edge is clear, or until it comes to an arm or a
+/// weapon. An end that lies inside an arm already stays there, because it would cover a part of
+/// the arm.
+fn clear_pressed(
+    pattern: &Pattern,
+    (pressed, rods): (&[(u32, u16)], &[Rod]),
+    by: &mut Vec<u16>,
+    prime: &mut [Placed],
+    skin: &Field,
+) {
+    /// How far the middle of an edge has to be above the skin, in metres.
+    const NEED: f32 = 0.002;
+    /// A deeper place is not looked at, in metres. It may be on the far side of the leg.
+    const SHALLOW: f32 = 0.02;
+    /// An end goes at most this far, in metres.
+    const MOST: f32 = 0.03;
+    if pressed.is_empty() {
+        return;
+    }
+    let cut = &pattern.cut;
+    by.resize(prime.len(), NONE);
+    for &(k, below) in pressed {
+        by[k as usize] = below;
+    }
+    let mut pushes: Vec<(u32, Vec3A)> = Vec::new();
+    for &(k, below) in pressed {
+        let (from, to) = cut.spans[k as usize];
+        let start = prime[k as usize].place;
+        let (ground, up) = (
+            skin.place[usize::from(below)],
+            skin.normal[usize::from(below)],
+        );
+        for &end in &cut.span[from as usize..to as usize] {
+            let middle = 0.5 * (start + prime[end as usize].place);
+            // A leg is round, so what lies above the skin of the pressed end is clear.
+            if by[end as usize] != NONE || (middle - ground).dot(up) > NEED {
+                continue;
+            }
+            let near = usize::from(walk(&cut.skin.near, &skin.place, below, middle, 12));
+            if cut.skin.limb[near] <= 2 || pattern.skin_firm[near] {
+                continue;
+            }
+            let (patch, reach) = (&cut.skin.patch[near], cut.skin.reach[near]);
+            let (height, way, aside) = Patch::of(skin, patch, reach).measure(middle);
+            let lacks = NEED - height;
+            if lacks > 0.0 && lacks < SHALLOW && aside <= BESIDE * reach {
+                // The middle goes half as far as the end.
+                pushes.push((end, way * (2.0 * lacks).min(MOST)));
+            }
+        }
+    }
+    for &(k, _) in pressed {
+        by[k as usize] = NONE;
+    }
+    pushes.sort_by_key(|push| push.0);
+    for same in pushes.chunk_by(|a, b| a.0 == b.0) {
+        let most =
+            (same.iter()).max_by(|a, b| a.1.length_squared().total_cmp(&b.1.length_squared()));
+        if let Some(&(k, push)) = most {
+            let push = push * pattern.prime[k as usize].share;
+            let place = &mut prime[k as usize].place;
+            let sample = &cut.samples[cut.prime[k as usize].sample as usize];
+            let above = cut.above(usize::from(sample.guide), SHEET);
+            let lets = rods.iter().map(|rod| rod.lets(*place, push, above));
+            *place += push * lets.fold(1.0, f32::min);
+        }
+    }
+}
+
 /// Moves the points between two surfaces on after the first push. A surface is not flat, and a
 /// heel is so small that a point soon comes past its end. So each point looks at the surfaces
 /// again from its new place.
@@ -588,6 +662,7 @@ impl Shown {
             open: Vec::new(),
             raised: vec![Vec3A::ZERO; pattern.prime.len()],
             pushed_by: Vec::new(),
+            pressed: Vec::new(),
             close: Vec::new(),
             gaps: Vec::new(),
             tucked: Vec::new(),
@@ -1361,7 +1436,8 @@ impl Drape {
         // This comes after `raise`, because the points there go up together with their
         // neighbours, and also those below an arm.
         let below = (skin, &rods[..], &shown.normal[..]);
-        self.press(pattern, below, &mut shown.prime, &mut shown.found);
+        let near = (&mut shown.found, &mut shown.pressed);
+        self.press(pattern, below, &mut shown.prime, near.0, near.1);
         self.tent(pattern, (&rods, &shown.normal), &mut shown.prime);
         shown.follow(pattern, false);
         if !cut.covers.is_empty() {
@@ -1378,8 +1454,9 @@ impl Drape {
         let skin = if moves { &shown.skin } else { &self.skin };
         keep_out(pattern, &shown.open, &mut shown.prime, skin);
         self.cover_feet(pattern, skin, &shown.normal, &mut shown.prime);
-        let went = (&shown.hits[..], &shown.raised[..]);
         let by = &mut shown.pushed_by;
+        clear_pressed(pattern, (&shown.pressed, &rods), by, &mut shown.prime, skin);
+        let went = (&shown.hits[..], &shown.raised[..]);
         clear_long(pattern, &shown.close, went, by, &mut shown.prime, skin);
         for (s, &(start, end)) in cut.flocks.iter().enumerate() {
             let guide = usize::from(cut.samples[s].guide);
