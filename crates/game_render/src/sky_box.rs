@@ -30,7 +30,7 @@ use kjk_game::sim_host::SceneSwap;
 use kjk_game::space_bodies::SkyBodies;
 use kjk_game::viewer::LoadedScene;
 
-/// How far a room reaches at least from the place of the turret to each of its six sides, in
+/// How far a room reaches at least from the start of the ship to each of its six sides, in
 /// metres, when it is the sky of a turret fight. The smallest distance in the games is 580 m.
 const BACKDROP_REACH: f32 = 300.0;
 
@@ -82,9 +82,9 @@ type Skies<'w, 's> = Query<
     (With<SkyBox>, Without<Camera3d>, Without<DormantCell>),
 >;
 
-/// The rooms of `scene` that are the sky around the place where the player enters, and that place.
-fn backdrops(scene: &LoadedScene) -> Option<(Vec3, Vec<usize>)> {
-    let from = Vec3::from_array(scene.entry?.0);
+/// The rooms of `scene` that are the sky around the place `from`. The scene that is played has no
+/// entry of its own ([`LoadedScene::entry`]), so whoever asks has to know the place.
+fn backdrops(scene: &LoadedScene, from: Vec3) -> Vec<usize> {
     let surrounds = |model: usize| {
         let placed = scene.models.get(model).map(std::slice::from_ref);
         placed.and_then(bounds).is_some_and(|(low, high)| {
@@ -94,28 +94,33 @@ fn backdrops(scene: &LoadedScene) -> Option<(Vec3, Vec<usize>)> {
     };
     let rooms = scene.rooms.iter().enumerate();
     let skies = rooms.filter(|(_, room)| room.model.is_some_and(surrounds));
-    Some((from, skies.map(|(nth, _)| nth).collect()))
+    skies.map(|(nth, _)| nth).collect()
+}
+
+/// Where the ship of the players starts when `level` has a fight between ships.
+fn starts_at(level: &sim::Level) -> Option<Vec3> {
+    let body = level.ship_fight()?.start()?;
+    Some(Vec3::from_array(body.pos.metres_f32()))
 }
 
 /// Has the sky of a turret fight follow the camera when ships fight there. It looks at the rooms
-/// once after a scene was spawned.
+/// when a scene was shown and when a room was spawned.
 fn mark_backdrops(
     mut commands: Commands,
     (swap, primary): (Option<Res<SceneSwap>>, PrimaryScene),
     rooms: Query<(Entity, &RoomOf, &SceneModel, &Transform), Without<SkyBox>>,
+    spawned: Query<(), Added<RoomOf>>,
     mut looked_at: Local<u64>,
 ) {
-    let is_new = *looked_at != primary.rev();
+    let is_new = *looked_at != primary.rev() || !spawned.is_empty();
     let Some(swap) = swap.filter(|_| is_new && !rooms.is_empty()) else {
         return;
     };
     *looked_at = primary.rev();
-    if swap.level.ship_fight().is_none() {
-        return;
-    }
-    let Some((seen_from, skies)) = primary.get().and_then(backdrops) else {
+    let (Some(seen_from), Some(scene)) = (starts_at(&swap.level), primary.get()) else {
         return;
     };
+    let skies = backdrops(scene, seen_from);
     for (room, nth, model, transform) in &rooms {
         if Some(model.cell) == primary.cell() && skies.contains(&nth.0) {
             let place = transform.translation;
@@ -167,7 +172,8 @@ pub fn probes() -> sim::probe::Checks {
 }
 
 /// A turret fight has a room with the stars around the turret, and a room with buildings beside
-/// it. The first one is the sky. It stays round the camera when the ship is 5 km away.
+/// it. The first one is the sky. It stays round the camera when the ship is 5 km away. The scene
+/// has no entry, as in the game.
 #[cfg(feature = "probes")]
 fn follows_a_ship() -> Result<String, String> {
     use bevy::ecs::system::RunSystemOnce;
@@ -181,7 +187,7 @@ fn follows_a_ship() -> Result<String, String> {
         Some(model(200.0)),
         Vec::new(),
         Default::default(),
-        Some(([3.0, 3.0, 0.0], [0.0, 1.0])),
+        None,
         Vec::new(),
     );
     scene.rooms = (0..scene.models.len())
@@ -194,7 +200,8 @@ fn follows_a_ship() -> Result<String, String> {
             floor_error: None,
         })
         .collect();
-    let (seen_from, skies) = backdrops(&scene).ok_or("the scene has no entry")?;
+    let seen_from = Vec3::new(3.0, 3.0, 0.0);
+    let skies = backdrops(&scene, seen_from);
 
     let mut world = World::new();
     let ship = Vec3::new(5_000.0, -300.0, 40.0);
