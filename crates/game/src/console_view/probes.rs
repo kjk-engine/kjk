@@ -108,7 +108,9 @@ pub fn asks_its_own_host(
     start: sim::Snapshot,
 ) -> Result<String, String> {
     let mut world = world(true);
-    world.insert_resource(console::RunFolder(std::env::temp_dir()));
+    // The host records its stage in there.
+    let folder = std::env::temp_dir().join(format!("kjk-own-host-{}", std::process::id()));
+    world.insert_resource(console::RunFolder(folder.clone()));
     world.init_resource::<crate::loot::Outgoing>();
     world.init_resource::<super::WarpMark>();
     let driver = crate::sim_host::Driver::Player(None);
@@ -125,6 +127,7 @@ pub fn asks_its_own_host(
         .take();
     let guest = asks(&mut world)?;
     drop(host);
+    let _ = std::fs::remove_dir_all(&folder);
     let told = tells_why(&mut world);
     let wanted = [Action::Cheat(CheatOrder::Policy(sim::cheats::Rule::Host))];
     sim::probe::check(
@@ -143,6 +146,7 @@ fn tells_why(world: &mut World) -> Vec<String> {
     let (host, asked) = OwnHost::that_told(vec![refused]);
     let mut joined = world.resource_mut::<crate::net_join::Joined>();
     joined.joining.own_host = Some(host);
+    world.init_resource::<crate::campaign_view::Writes>();
     world.init_resource::<crate::campaign_view::Asked>();
     let mut frame = Schedule::default();
     frame.add_systems(crate::campaign_view::systems());

@@ -143,8 +143,8 @@ A mod names an owner in one of these ways.
 |---|---|---|
 | A character, a store or a chest | its number | `Owner::Holder(number)` |
 | The same by its permanent number | `"character:" + permanent_id(who)` | `Owner::Character(permanent_id)` |
-| The party | `"party"` | `Owner::PARTY` |
-| Another group of characters | `"group:2"` | `Owner::Group(2)` |
+| The party, which is group 0 | `"party"` | `Owner::PARTY` |
+| Another group of players | `"group:2"` | `Owner::Group(2)` |
 | A faction or a guild | `"faction:exchange"` | `Owner::Faction(name_number("exchange"))` |
 | Everybody | `"world"` | `Owner::World` |
 
@@ -153,11 +153,13 @@ A faction that has a record is written with its whole id, such as `"faction:city
 Each owner has a purse for each currency. The game's own money has the name `credits`. A mod can
 use other names, and a purse that nobody used is empty.
 
-Only characters, stores, chests and the party can have items.
+Characters, stores, chests and the party can have items. Another group can have items when the
+items of the project belong to groups and a mod made a group before. Everybody (`"world"`) can have
+items when they belong to the world.
 
-A character of the party stands for the right purse. The credits belong to the party, or to the
-character of each player when the project says so (see "The rules of a project"). A mod that
-names the character of the buyer works in both kinds of games.
+A character of a player stands for the right purse and for the right pack. The credits can belong to
+the group of the player, to the character or to everybody, as the project says (see "The rules of
+a project"). A mod that names the character of the buyer works in all of these games.
 
 ### Who can take money
 
@@ -289,8 +291,8 @@ quests = "world"
 |---|---|---|
 | `clock` | `"free"`, `"agreed"` or `"fixed"` | With `"free"` the clock moves forward when somebody in each place with players wants to wait. With `"agreed"` somebody in each group of players has to want it, and a player without a group counts as a group. With `"fixed"` nobody can move the clock forward. |
 | `trade_approval_s` | 1 to 600 | The project approves the trades of mods itself, and a trade waits this many seconds for the answer. |
-| `credits` | `"group"` or `"character"` | With `"character"` each player has credits of their own. |
-| `items`, `experience` | `"group"` or `"character"` | With `"character"` each player's character keeps the items and the experience that it gets. |
+| `credits` | `"group"`, `"character"` or `"world"` | With `"group"` the players of a group share one purse. With `"character"` each player has credits of their own. With `"world"` everybody in the universe shares one purse. The default is `"group"`. |
+| `items`, `experience` | `"group"`, `"character"` or `"world"` | The same for the items and for the experience. The default is `"group"`. |
 | `reputation` | `"group"`, `"character"` or `"world"` | Whose fame and infamy count for a player's character. `factions.md` describes it, together with the keys `players` and `attack_mark_s`. |
 | `quests` | `"world"` | There is no other choice yet. |
 | `seats` | 1 to 64 | The most players in one world. Without this key it is 3, or 6 with `guests = "character"`. |
@@ -319,13 +321,75 @@ credits = 500
 | `items` | With `true` the character brings what it wears and carries. Things that belong to a story stay behind. Without this key it brings nothing. |
 | `credits` | The most credits that the character brings, from 0 to 1,000,000,000. Without this key it brings none. |
 
-Without this section the party shares its credits as in KOTOR, and the game approves each trade
-that is possible. Two mods with `[session]` cannot be in one profile, and the message names both.
+Without this section the party shares its credits, its items and its experience as in KOTOR, and
+the game approves each trade that is possible. Two mods with `[session]` cannot be in one profile,
+and the message names both.
 
 When the credits belong to the characters, each new player begins with nothing, and the first
 player keeps what the party had. The credits belong to the player's seat. Another player who
 takes the seat later also gets its credits. All of this is the same in space and in other areas
 without scripts of a game.
+
+### Things of a group
+
+With `"group"` the players of one group share a purse, a pack or their experience. All players are
+in group 0 at first, which is the party. So they share everything until a mod puts somebody into
+another group with `set_group` (`factions.md`, "Groups of players"). From then on each group has
+its own things. The components and the chemicals for the workbench are in the pack of the group.
+
+The stores, the workbench, pazaak, the containers, the scripts of the game, the trades of mods and
+the screens all use the things of the player's group.
+
+| What happens | What becomes of the things |
+|---|---|
+| A player is in no other group. | The player is in group 0 and uses the things of the party. |
+| A player joins a group. | The player brings nothing along, and uses the things of the group from then on. |
+| A player leaves a group, and another player is still in it. | The player takes nothing along. |
+| The last player leaves a group. | The player takes all money, items, components and chemicals of the group along into the new group. This is also true for the party. |
+| A player leaves the game. | The player stays in the group. The things of the group stay too, also when nobody else is in the group. The player finds them again. |
+| Somebody pays money to a group without players. | The money waits until somebody joins the group. Items wait in the same way. |
+
+- **Experience.** It is never added up. When a player joins a group, the group has the experience of
+  the old group or of the new one, whichever is higher. A new group therefore begins with the
+  experience that its first player had. When a player defeats an enemy or uses a skill, only the
+  group of that player gets the experience for it. Experience from a quest or from a script goes to
+  each group with a player in the area, and each of these groups gets all of it once.
+- **Companions.** A companion uses the things of the first player's group.
+- **Two players at the same time.** Two players of a group can spend from their purse in the same
+  tick, also in different areas. When there is not enough for both, one of them pays and the other
+  one is told that the credits are missing.
+- **Another universe.** When a player goes to another universe of a server, the same rule counts as
+  for leaving a group. The last player of the group in the old universe takes its things along. They
+  go to the group with the same number in the new universe. When other players are in that group,
+  both groups then share everything.
+- **An older save.** A save can have groups from a time when all players still shared one purse. The
+  purse, the pack, the components and the chemicals then go to the group of the first player. Every
+  group keeps the experience that the party had.
+
+A mod that wants to divide the money of a group does so with a trade before a player leaves. A
+trade can move money from `"group:2"` to `"party"`, for example.
+
+### Things of everybody
+
+With `"world"` all players of the universe share a purse, a pack or their experience, whatever their
+groups are. A mod can call the owner `"world"` or `"party"`, and both are the same purse then. When
+a player goes to another universe, the things stay. The experience of the other universe rises to
+that of the player when it was lower.
+
+### Another rule for an older save
+
+A project can change these rules later. When the save is loaded, everything goes to the new owners.
+
+| The old rule | The new rule | Who gets the things |
+|---|---|---|
+| `"world"`, or the party before there were groups | `"group"` | The group of the first player |
+| `"world"` or the party | `"character"` | The first player |
+| `"group"` | `"character"` | The first player of each group |
+| `"character"` | `"group"` | The group of each character |
+| `"group"` or `"character"` | `"world"` | Everybody together |
+
+The first player is the one with the lowest seat. Money and items are added up. Of the experience,
+the highest number counts.
 
 ### Items and experience of each character
 
@@ -340,9 +404,6 @@ without scripts of a game.
   in the area gets all of it.
 - **Companions.** A companion that nobody plays uses the pack, the credits and the experience of
   the first player. Only the first player can change what such a companion wears.
-- **An older save.** When a project begins to use these rules, the first player gets what the
-  party had. When it stops using them, the party gets what all players had, and the most
-  experience that one of them had.
 
 ### Characters of the guests
 

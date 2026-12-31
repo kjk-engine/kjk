@@ -50,13 +50,13 @@ fn changed(text: &str) -> Result<VehicleCatalog, String> {
 }
 
 /// A freighter in open space with the player in the seat `seat`.
-fn freighter(catalog: VehicleCatalog, seat: u8) -> Result<Fight, String> {
+pub(crate) fn freighter(catalog: VehicleCatalog, seat: u8) -> Result<Fight, String> {
     aboard_of(Drive::on_foot(BoxWorld::new(), catalog, true)?, seat, 0.0)
 }
 
 /// Gives the parts in some hardpoints of the player's ship so many thousandths of their
 /// strength.
-fn damage(fight: &mut Fight, parts: &[(&str, u16)]) -> Result<(), String> {
+pub(crate) fn damage(fight: &mut Fight, parts: &[(&str, u16)]) -> Result<(), String> {
     let own = fight.drive.craft;
     change_of(fight, own, |systems| set(systems, parts))
 }
@@ -80,7 +80,7 @@ fn strength(systems: &CraftSystems, at: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("there is nothing in {at}"))
 }
 
-fn strengths<const COUNT: usize>(
+pub(crate) fn strengths<const COUNT: usize>(
     fight: &mut Fight,
     at: [&str; COUNT],
 ) -> Result<[u16; COUNT], String> {
@@ -375,22 +375,23 @@ pub(crate) fn with_gunner() -> Result<Drive, String> {
     Drive::in_level(level, true)
 }
 
-/// Puts the only creature of the level into the seat of the top turret.
-pub(crate) fn sit_down(fight: &mut Fight) -> Result<SimId, String> {
+/// Puts the only creature of the level into the seat `seat` of the freighter.
+pub(crate) fn sit_down(fight: &mut Fight, seat: u8) -> Result<SimId, String> {
     let (own, player) = (fight.drive.craft, fight.drive.player);
     let now = fight.drive.snapshot()?;
     let who = (now.entities.iter())
         .find(|entity| entity.id != player && entity.fighter.is_some())
         .ok_or("the creature is gone")?
         .id;
-    let seat = {
+    let nth = usize::from(seat);
+    let place = {
         let vehicle = (fight.drive.catalog().vehicle(InternId::of(FREIGHTER))).ok_or("none")?;
-        vehicle.seats[TOP].record.at
+        vehicle.seats[nth].record.at
     };
-    let at = sim_core::CraftPos::from_metres(seat.map(f64::from)).ok_or("no place")?;
+    let at = sim_core::CraftPos::from_metres(place.map(f64::from)).ok_or("no place")?;
     let on = Attached {
         parent: own,
-        slot: AttachSlot::Seat(TOP as u8),
+        slot: AttachSlot::Seat(seat),
         local: RigidState::at(at, sim_core::DetQuat::IDENTITY),
     };
     change_world(&mut fight.drive.universe, CELL, |world| {
@@ -403,7 +404,7 @@ pub(crate) fn sit_down(fight: &mut Fight) -> Result<SimId, String> {
         world.crafts.sort_unstable_by_key(|(id, _)| *id);
         for (id, craft) in &mut world.crafts {
             if let (true, Some(seats)) = (*id == own, &mut craft.seats) {
-                seats.0[TOP].occupant = Some(who);
+                seats.0[nth].occupant = Some(who);
             }
         }
     });
@@ -449,7 +450,7 @@ crew_skill = {points}
     };
     let (usual, good, best) = (with_skill(0)?, with_skill(10)?, with_skill(40)?);
     let mut fight = aboard_of(with_gunner()?, PILOT, 0.0)?;
-    let who = sit_down(&mut fight)?;
+    let who = sit_down(&mut fight, TOP as u8)?;
     let companion = mistake(&mut fight)?;
     let seats = fight.drive.state()?.seats.ok_or("no seats")?;
     let near = |found: f32, most: f32| found <= most + 0.01 && found > most * 0.8;

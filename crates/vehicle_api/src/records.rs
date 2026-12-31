@@ -105,6 +105,10 @@ record! {
         path: Option<String> = None,
         /// How much damage the hull takes. A vehicle with 0 cannot be damaged.
         hull_points: i32 = 0,
+        /// Damage never leaves the hull with fewer points than this, so a vehicle with such a
+        /// number is never destroyed. It is for places that the story of a game needs. Its
+        /// parts can still break.
+        least_hull_points: i32 = 0,
         /// How strong the hull is. Each kind of damage says how much it does to
         /// each class.
         armour: ArmourClass = ArmourClass::Medium,
@@ -194,6 +198,8 @@ record! {
         model_turn_deg: [f32; 3] = [0.0; 3],
         /// The boxes that shots and ships hit.
         hull: Vec<HullBox> = Vec::new(),
+        /// The shapes that are drawn when the game does not have the model, as for a vehicle.
+        outside: Vec<OuterShape> = Vec::new(),
         /// The exact shape of a large object, such as an asteroid, from files that `kjk bake
         /// collision` made. Shots and ships then meet this shape, and not the boxes in `hull`.
         collision: Vec<String> = Vec::new(),

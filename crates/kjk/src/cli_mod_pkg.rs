@@ -878,6 +878,17 @@ fn played(
             "Keep everything that the mod remembers in its values, tables and components. A variable outside of the functions is not a part of the game's state.",
         ));
     }
+    if compared.has_failed() {
+        let why = (compared.last_fault.as_deref()).unwrap_or("the game has no reason for it");
+        let message = format!(
+            "{} of {} calls of the mod's functions failed: {why}",
+            compared.faults, compared.calls
+        );
+        return Err(failed(
+            message,
+            "The game undoes what a failed call did, so two failed calls are always equal. The events of this test have no facts, so a function for events has to check that a fact is there before it uses it.",
+        ));
+    }
     let mut done = json!({
         "check": check,
         "ok": true,
@@ -1030,7 +1041,19 @@ pub fn exec_test(
         .to_string(),
         OutputFormat::Text => {
             if ok {
-                format!("PASS {} ({} checks passed)", manifest.id, checks.len())
+                let is_faulty = |check: &&Value| check["failed_calls"].as_u64() > Some(0);
+                let faulty = checks.iter().find(is_faulty).map(|check| {
+                    format!(
+                        "\n{} of {} calls for events failed. The events of this test have no facts. The last reason: {}",
+                        check["failed_calls"], check["calls"], check["last_fault"]
+                    )
+                });
+                format!(
+                    "PASS {} ({} checks passed){}",
+                    manifest.id,
+                    checks.len(),
+                    faulty.unwrap_or_else(String::new)
+                )
             } else {
                 format!(
                     "FAIL {} ({} passed, {} failed): {}",

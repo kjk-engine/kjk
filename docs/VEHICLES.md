@@ -66,9 +66,11 @@ sits in a vehicle, all of these belong to the vehicle, and the screen of the cla
 hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot, the
 use key gets the character into the vehicle that the screen offers, or repairs it. While the mode
 has a target selected and the character is close enough to use it, the use key uses this target
-instead, and the screen offers no vehicle. With the controls preset "Classic KOTOR", the key E
-picks the next target. When the screen offers a vehicle or a repair there, E does that instead,
-and a click uses the target.
+instead, and the screen offers no vehicle. A companion who follows the player is an exception.
+Beside a vehicle, the use key gets the character into the vehicle also while such a companion is
+selected, and a click on the companion begins the talk. With the controls preset "Classic KOTOR",
+the key E picks the next target. When the screen offers a vehicle or a repair there, E does that
+instead, and a click uses the target.
 
 On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
 key Z does this ("Pause" in the options), also after the game has paused by itself because an
@@ -142,7 +144,8 @@ The stage has the ships, the scripts and the creatures of one game. It is the ga
 that `--profile` names, and otherwise KOTOR, or KOTOR 2 when only KOTOR 2 is installed.
 
 A host runs inside of the player's program for this (`kjk_game::own_host`), and the player's
-own game joins it. The stage cannot be saved. The options of `kjk play` for scripts, such as
+own game joins it. The stage cannot be saved. The run folder gets recordings of the last hour
+([`RUN.md`](RUN.md), "The run folder"). The options of `kjk play` for scripts, such as
 `--moves`, `--aim`, `--at`, `--hostile`, `--ally` and `--replay`, start the stage without such a
 host. No ship can leave it then.
 
@@ -160,7 +163,8 @@ While nothing is chosen, this key still switches the leader.
 - A ship in space can land at the nearest planet or station. It can fly fast to every planet,
   moon and station of the star system, or straight ahead. It can jump to
   the 20 nearest star systems.
-- Every planet, moon and station without a ship's hull has a landing port in this game. A port
+- Every planet, moon and station without a ship's hull has a landing port in this game. The planets
+  and moons of the generated star systems have one too. A port
   is a flat field with 16 landing places. The ports are those of `kjk-server`
   (`docs/SERVER.md`). A port on a planet or a moon has day and night.
 - A ship can also land in the areas of the game whose records have landing places
@@ -342,6 +346,7 @@ Every vehicle needs `name` and `mass_kg`. All other fields can be missing.
 | `collision` | A list with the baked shapes of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
 | `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. The area around it says which medium there is ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md#landing-and-taking-off)). |
 | `hull_points` | How much damage the hull takes. It is 0 when the record does not say, and then nothing can damage the vehicle. |
+| `least_hull_points` | Damage never leaves the hull with fewer points than this, so a vehicle with this field is never destroyed. Its parts can still break. It is for places that the story of a game needs, such as its stations. It cannot be used together with `disabled_by = "parts"`. It is 0 without this field. |
 | `armour` | How strong the hull is: `light`, `medium`, `heavy` or `capital`. Each kind of damage says how much it does to each of them. The default is `medium`. |
 | `shield_sides` | With `front_rear` the vehicle has a shield at the front and one at the rear. With `quadrants` it has four, with one at the left and one at the right as well. The default is `front_rear`. |
 | `disabled_by` | What puts the vehicle out of action. With `hull` it is a hull without points. With `parts` it is the loss of every part in a hardpoint that has `required = true`. Each of these hardpoints then needs the field `half`. The default is `hull`. |
@@ -756,6 +761,7 @@ has such a seat for a distance of at most 80 m.
 - The character cannot walk or fight in the meantime. Enemies see it where it stands and can hit it
   there.
 - When the vehicle goes to another area or to another part of space, the character stays behind.
+- Nobody can send the vehicle on a journey from this seat, or change its parts.
 - The seat has no `enter_ms`, no `leave_ms` and no `open`.
 - A vehicle with an `inside` cannot have such a seat. The game refuses its record and names the field.
 
@@ -836,7 +842,9 @@ something to stand on. When no place is free, the character stays in the seat.
 - A character that walks through a dock port plays no animation of a seat.
 - A character that is knocked out or dead falls out of the vehicle, or into the room of a ship. In
   open space, a character in a vehicle without a room stays in the seat. The vehicle gets no commands
-  from this seat until the character gets up.
+  from this seat until the character gets up. Until then the character also gives no orders to the
+  squad, begins no journey, buys no parts, turns and fires no guns and repairs nothing. A knocked out
+  character of somebody else in the seat of the pilot does not keep an AI pilot flying either.
 
 The speeder bike of kjk has all of these fields. Its driver needs 0.9 s to get on and 0.8 s to get
 off.
@@ -1743,6 +1751,7 @@ Only `name` is required.
 |---|---|
 | `name` | The name that the player reads. |
 | `model`, `model_at`, `model_turn_deg` | The model and where it is. Without a model kjk draws the boxes of the hull. |
+| `outside` | The shapes that are drawn when the game does not have the model ("The outside of a ship without a model"). |
 | `hull` | The boxes that shots and ships hit. |
 | `collision` | The exact shape of a large object, as for a ship (section "The shape of a large ship"). |
 | `solid` | Whether ships run into the object. With `false` they fly through it, but shots still hit it. It is `true` without this field. |
@@ -1761,6 +1770,19 @@ Only `name` is required.
 | `towable` | Whether a ship can take the object in tow with a tow line. It is `true` without this field. |
 | `mass_kg` | How heavy the object is for a ship that tows it, in kilograms. It is 1,000 without this field. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) for the events `used`, `damaged`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
+
+kjk has these objects. A mod can use them as they are, or change them with a record of the same name.
+
+| Object | What it is |
+|---|---|
+| `kjk.vehicles:object/cargo_capsule` | A container. A pilot takes it on board with the key. |
+| `kjk.vehicles:object/mine` | A mine that a ship sets off when it comes closer than 60 m. It is hard for sensors to find, and one shot destroys it. |
+| `kjk.vehicles:object/buoy` | A buoy that marks a place. Sensors find it from four times as far away as a normal ship. |
+| `kjk.vehicles:object/wreck` | The broken hull of a small ship. A pilot searches it once with the key. |
+
+kjk itself does not say what happens when a ship uses one of them. The mine therefore does no damage
+until a mod hears the event `space.object.interacted` and damages the ship. The sample mod
+`samples/mods/salvage` shows how.
 
 An object comes into the game in three ways.
 
@@ -2179,6 +2201,10 @@ These numbers are in the records of one model.
 which values a number can have. No speed can be higher than the rule for the model in the section
 "Speed Limits" of [`RULEBOOK.md`](RULEBOOK.md).
 
+The sample mod `samples/mods/desert-machines` has a vehicle for each of the last two models. One is a
+droid on four legs that a character steers from a distance. The other one is a tram that follows a
+round track through the Dune Sea.
+
 A mod can add handling models of its own. A native crate implements the trait
 `HandlingModel` and registers it with `EngineBuilder`.
 [`modding-sdk/native/README.md`](modding-sdk/native/README.md) explains how a project builds a
@@ -2275,7 +2301,8 @@ character cannot hurt. A mod changes the numbers with records of the same names.
 
 A ship has touched down when its belly is on the ground, the ground is not too steep, and the ship
 does not sink too fast. The rules `vehicles.landing.slope_deg` and `vehicles.landing.sink_m_s` set
-these limits. Rays under the four corners of the hull look for the ground.
+these limits. Rays under the four corners of the hull look for the ground. On uneven ground a ship
+also stands when only a part of its hull is on the ground, because it can sink no further.
 
 In air every ship can do this. In space a ship needs landing gear, which is the field
 `hover_height_m` of its handling record. The courier, the freighter and the boarding pod have it.

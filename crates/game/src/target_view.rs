@@ -76,7 +76,9 @@ pub struct Targeted {
     pub selected: usize,
     /// Whether the use key does the selected choice at once, because the character stands close
     /// enough to the target. With KOTOR's controls such a target goes before a vehicle. It is
-    /// false when the use key only steps to the next target (`combat_modes::use_key_steps`).
+    /// false when the use key only steps to the next target (`combat_modes::use_key_steps`), and
+    /// for a talk with a companion who follows the player. Companions nearly always stand close
+    /// enough, and would keep the player out of every vehicle. A click still talks to them.
     pub takes_use_key: bool,
     /// The object an Open was asked of while it offered Security (a lock
     /// the body could pick): once it is the target again, the choice moves
@@ -3032,9 +3034,14 @@ fn target(
     }
     let device = (actions.as_ref()).map_or_else(Default::default, |actions| actions.device);
     let steps = crate::combat_modes::use_key_steps(&ui.vm, keymap.as_deref(), device);
+    let follows = entity_of(index)
+        .zip(own.as_ref())
+        .is_some_and(|(entity, own)| snapshot.follows(entity, own.0));
     targeted.takes_use_key = !steps
-        && (choices.get(targeted.selected))
-            .is_some_and(|choice| Walk::near_on_level(level, &ps, spot(*choice), book));
+        && (choices.get(targeted.selected)).is_some_and(|choice| {
+            let is_companion = follows && *choice == Choice::Talk;
+            !is_companion && Walk::near_on_level(level, &ps, spot(*choice), book)
+        });
     step_walk(
         &mut targeted,
         &mut autopilot,

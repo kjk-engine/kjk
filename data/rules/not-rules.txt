@@ -1982,6 +1982,7 @@ crates/space_api/src/orbit.rs MM_PER_KM  # unit conversion: millimetres in a kil
 crates/space_api/src/orbit.rs MS_PER_HOUR  # time conversion: milliseconds in an hour
 crates/space_api/src/orbit.rs TURN  # geometry: radians in a full turn (2*pi)
 crates/space_api/src/settle.rs SHARES  # A number that keeps the random numbers of the shares apart from all others
+crates/space_api/src/traffic.rs EMPTY  # a bit of the saved number for the hull that says that the ship has no cargo
 crates/space_api/src/traffic.rs GAP_HOURS  # In the steps of a gap, all trips that begin in so many hours are the same
 crates/space_api/src/traffic.rs LONGEST_AGAIN_S  # The longest time until a new group comes, in seconds
 crates/space_api/src/traffic.rs LONGEST_REPAIR_H  # The longest time that the repair of a ship takes, in hours

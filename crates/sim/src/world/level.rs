@@ -1321,6 +1321,20 @@ impl Level {
         }
     }
 
+    /// Traces like `with` through what stops a craft and its shots. A fight between ships is in
+    /// open space ([`Level::ship_fight`]). The area of the turret fight in whose place it is has a
+    /// dome of stars around it and a wide floor that nobody sees. Neither of them stops a ship.
+    pub(crate) fn with_for_crafts<R>(
+        &self,
+        states: Option<&[u8]>,
+        run: impl FnOnce(&dyn CollisionWorld) -> R,
+    ) -> R {
+        match self.ship_fight() {
+            Some(_) => run(&collision::BoxWorld::new()),
+            None => self.with(states, run),
+        }
+    }
+
     /// Traces like `with`, but the level does not remember the answers
     /// (`collision::Stated::unremembered`). The view traces this way. The
     /// answers are the same as `with` gives.

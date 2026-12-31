@@ -138,6 +138,8 @@ impl Autosaves {
 pub(crate) struct Asked {
     pub(crate) autosave: bool,
     is_loaded: bool,
+    /// Another thread reads a save. The area of the save can be here before the campaign is.
+    loads: bool,
 }
 
 /// The save of the campaign that another thread writes now. The next one waits for it, and so
@@ -228,7 +230,10 @@ fn load(
         match done {
             Ok((campaign, then)) => {
                 info!(target: "saves", id, "the campaign goes on from the save");
+                let in_space = campaign.begins_outside();
                 host.load(campaign);
+                joined.cells.begin_from_save(in_space);
+                joined.loaded_look.awaits_save();
                 asked.is_loaded = true;
                 if let Some(mut played) = played {
                     *played = Played::from(then);
@@ -240,6 +245,7 @@ fn load(
             }
         }
     }
+    asked.loads = kept.loads.is_some();
     if let Some(why) = refused {
         warn!(target: "saves", "not loaded: {why}");
         if let Some(mut ui) = ui {
@@ -420,7 +426,7 @@ fn autosave(
     if is_new {
         *own = Autosaves::default();
     }
-    if !joined.is_playing() {
+    if !joined.is_playing() || asked.loads {
         return;
     }
     let own = &mut *own;
@@ -458,7 +464,10 @@ fn autosave(
     }
     let time_ms = presented.map_or(0, |presented| presented.0.current().time_ms);
     let every_ms = joined.level.session_rules().save_every_ms;
-    if own.due.wait(every_ms, time_ms, eligible) {
+    if !joined.loaded_look.is_shown() {
+        // This can still be the time of the world from before the load.
+        own.due.count_again();
+    } else if own.due.wait(every_ms, time_ms, eligible) {
         info!(target: "saves", ?every_ms, "autosave owed, as the project wants");
     }
     if std::mem::take(&mut asked.autosave) && eligible {

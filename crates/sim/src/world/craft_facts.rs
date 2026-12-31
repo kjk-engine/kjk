@@ -1316,7 +1316,8 @@ fn change_systems(
             if most == 0 {
                 return Err(refusals::VEHICLE);
             }
-            systems.hull = systems.hull.saturating_add(points).clamp(0, most);
+            let least = vehicle.record.least_hull_points;
+            systems.hull = systems.hull.saturating_add(points).clamp(least, most);
             Ok(())
         }
         CraftRequest::Part {

@@ -136,8 +136,8 @@ pub struct Player {
     /// The player has no level for this cell.
     pub lacks: Option<CellId>,
     loads: BTreeMap<CellId, Load>,
-    /// The first cell of the module that the host installs.
-    pub installs: Option<CellId>,
+    /// The level of the module that the host installs.
+    pub installs: Option<Level>,
     pub events: Vec<(NetTime, ClientEvent)>,
     pub ended: Option<Refusal>,
     frame_at: NetTime,
@@ -292,9 +292,8 @@ impl Player {
             self.events.push((now, event));
         }
         if self.client.awaits_level()
-            && let Some(cell) = self.installs.take()
+            && let Some(level) = self.installs.take()
         {
-            let level = self.levels[&cell].clone();
             self.client.provide_level(now, Ok(level));
         }
         for (cell, load) in &mut self.loads {

@@ -1,0 +1,18 @@
+# The settings of a server without a window for a group of friends (docs/SERVER.md). This command
+# starts it:
+#
+#   kjk-server run samples/projects/wayfarers/server.toml
+#
+# The players join with `kjk join <address of this computer>:9301`. Their profiles need the same two
+# mods.
+mods = [".", "rules/server"]
+folder = "../wayfarers-saves"
+# Change it before others can reach the server.
+secret = "write your own words here"
+directory = "127.0.0.1:9300"
+
+[[universes]]
+planet = "wayfarers:body/wick"
+listen = "0.0.0.0:9301"
+# A server with one universe sends nobody to another address, so this one can stay as it is.
+address = "127.0.0.1:9301"

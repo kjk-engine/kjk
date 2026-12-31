@@ -82,7 +82,7 @@ fn pilot_of(ship) {
 
 fn pays(who, credits, why) {
     request_trade(credits, who, [#{ to: who, credits: credits }]);
-    emit_event("wayfarers.earned", `why=${why}\ncredits=${credits}`, who, ());
+    emit_event("wayfarers.earned", `why=${why}` + "\n" + `credits=${credits}`, who, ());
 }
 
 // Each place counts once in a world, for the character who gets there first.

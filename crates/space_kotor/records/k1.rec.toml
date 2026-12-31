@@ -701,3 +701,7 @@ record = "kjk.space:site/yavin_station"
 [records.fields]
 name = { strref = 49084 }
 module = "liv_m99aa"
+# The Ebon Hawk is docked here while the story is at the station. Yavin Station is a trading post,
+# so other ships can dock at any time.
+story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "K_CURRENT_PLANET", is = 55 }]
+port_stays_open = true

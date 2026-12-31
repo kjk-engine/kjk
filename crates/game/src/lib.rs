@@ -186,6 +186,7 @@ pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lights;
 pub mod limbs;
+mod loaded_look;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
@@ -232,6 +233,8 @@ mod net_thread;
 pub mod odyssey_anim;
 pub mod own_character;
 pub mod own_host;
+#[cfg(feature = "probes")]
+pub mod own_host_probes;
 pub mod pad;
 mod party_calls;
 pub mod passes;
@@ -1036,7 +1039,25 @@ fn join_with(
         }
         profiles.push(lists);
     }
-    let ways = net_join::join_ways(&profiles, data);
+    let mut ways = net_join::join_ways(&profiles, data);
+    // A server without the files of a game compares only the mods.
+    for way in &mut ways {
+        let Some(loaded) = &way.profile else {
+            continue;
+        };
+        let game = loaded.profile.game;
+        if discovery.get(game).is_none() {
+            continue;
+        }
+        let install = installs::open_with_profile(discovery, game, loaded, None)?;
+        if let Some(mods) = install.same_mods()? {
+            way.data.push(net::handshake::GameFingerprint {
+                game: net::wire::SERVER_MODS.to_string(),
+                digest: mods.digest(),
+                groups: Vec::new(),
+            });
+        }
+    }
     let credentials = |way: &net_join::JoinWay| {
         let own = solo::credentials_with_rules_and_client_mods(
             spec.name,

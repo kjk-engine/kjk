@@ -524,6 +524,83 @@ fn purses(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String
     ))
 }
 
+/// A script that makes two groups out of three players and then reads what each of them can use.
+/// It writes the credits and the gems of the three players down, and then those of the group 2,
+/// of the party and of the world.
+const GROUPS: &str = r#"
+fn gems(owner) {
+    let sum = 0;
+    for entry in query_inventory(owner) {
+        if entry.item == "gem" { sum += entry.count; }
+    }
+    sum
+}
+
+fn on_event(ctx) {
+    if ctx.topic == "test.split" {
+        set_group(ctx.actors[0], 2);
+        set_group(ctx.actors[1], 2);
+        return;
+    }
+    if ctx.topic == "test.pay" {
+        request_trade(1, ctx.actors[0], [
+            #{ to: ctx.actors[0], credits: 300 },
+            #{ to: ctx.actors[0], item: "gem", count: 2 },
+        ]);
+        return;
+    }
+    let text = "";
+    for owner in [ctx.actors[0], ctx.actors[1], "group:2", "party", "world"] {
+        text += read_purse(owner, "credits") + " " + gems(owner) + ", ";
+    }
+    kv_set("seen", text);
+}
+"#;
+
+/// The three words of `[session.belongs_to]` for credits and items, with a script that makes a
+/// group. The two players of the group get 300 credits and 2 gems, and the party has 1,000
+/// credits and one gem.
+fn owners(scratch: &Scratch) -> Result<(bool, String), String> {
+    let mut lines = Vec::new();
+    let mut is_right = true;
+    // The two players, the group 2, the party and the world, each with credits and gems.
+    let cases = [
+        ("group", "300 2, 300 2, 300 2, 1000 1, 0 0, "),
+        // The first player had the things of the party. The group has a purse beside them.
+        ("character", "300 2, 0 0, 0 0, 0 0, 0 0, "),
+        ("world", "1300 3, 1300 3, 0 0, 1300 3, 1300 3, "),
+    ];
+    for (word, wanted) in cases {
+        let manifest = format!(
+            "[requires]\ninterfaces = [\"kjk.faction@1\", \"kjk.economy@1\"]\n[scripts]\nentry = \"main.rhai\"\n[session.belongs_to]\ncredits = \"{word}\"\nitems = \"{word}\"\nexperience = \"{word}\"\n[events.subscribe]\n\"test.*\" = true\n"
+        );
+        let id = format!("owners-{word}");
+        let root = scratch.script(&id, &manifest, GROUPS)?;
+        let mut game = game(3, std::slice::from_ref(&root))?;
+        let pack = game.world.script_state().pack_of(game.players[0].0);
+        game.give(pack, "gem", 1, false)?;
+        game.steps(2);
+        let who = [Some(game.players[1]), Some(game.players[2])];
+        for topic in ["test.split", "test.pay", "test.look"] {
+            tell(&mut game, topic, who);
+            game.steps(3);
+        }
+        let seen = match value(&game, &id, "seen") {
+            Some(KvValue::Str(text)) => text,
+            _ => fault(&game, &id),
+        };
+        let shown = [0, 1, 2].map(|seat| game.credits(seat));
+        let screens = match word {
+            "group" => [1_000, 300, 300],
+            "character" => [1_000, 300, 0],
+            _ => [1_300; 3],
+        };
+        is_right &= seen == wanted && shown == screens;
+        lines.push(format!("{word}: {seen}the screens show {shown:?}"));
+    }
+    Ok((is_right, lines.join(". ")))
+}
+
 /// Wrong manifests, each with a word that the message has to contain.
 fn manifests(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), String> {
     let script = "[scripts]\nentry = \"main.rhai\"\n";
@@ -551,6 +628,7 @@ fn manifests(scratch: &Scratch, modules: &Modules) -> Result<(bool, String), Str
         ("[encounters.a]\ncreatures = { thug = 33 }\n", "thug"),
         ("[encounters.a]\nrange_m = 5\n", "creatures"),
         ("[session]\nclock = \"slow\"\n", "\"agreed\" or \"fixed\""),
+        ("[session.belongs_to]\ncredits = \"faction\"\n", "\"world\""),
         (
             "[session.belongs_to]\nquests = \"character\"\n",
             "\"world\"",
@@ -832,6 +910,7 @@ pub fn probes(modules: &Modules) -> Checks {
     run("one shop with one purse and with six", &|scratch| {
         purses(scratch, modules)
     });
+    run("whom credits and items belong to", &owners);
     run("rows that a module has no room for", &|scratch| {
         rows_without_room(scratch, modules)
     });

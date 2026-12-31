@@ -119,7 +119,7 @@ pub(crate) struct Person {
     /// The player who moves the character now.
     pub seat: Option<Seat>,
     /// Alive, and not knocked out.
-    able: bool,
+    pub able: bool,
     /// Holds somebody in a finisher, or is held in one.
     grapples: bool,
     talks: bool,

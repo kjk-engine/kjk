@@ -72,8 +72,23 @@ outside = [
     { at = [459.0, 0.0, 0.0], half = [11.0, 2.0, 2.0], color = [0.27, 0.3, 0.35] },
     { at = [410.0, 6.05, 1.0], half = [32.0, 0.2, 0.6], glows = true, color = [1.0, 0.88, 0.62], both_sides = true },
     { at = [469.6, 0.0, 0.0], half = [0.45, 2.06, 2.06], color = [0.53, 0.55, 0.58] },
+    # The shield generators and the reactor.
+    { at = [0.0, 160.0, 118.0], half = [12.0, 12.0, 8.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [0.0, 160.0, 121.2], half = [12.3, 12.3, 0.96], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [0.0, -160.0, 118.0], half = [12.0, 12.0, 8.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [0.0, -160.0, 121.2], half = [12.3, 12.3, 0.96], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [0.0, 0.0, -356.0], half = [20.0, 20.0, 8.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [226.0, 226.0, 20.0], half = [5.0, 5.0, 6.4], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [226.0, -226.0, 20.0], half = [5.0, 5.0, 6.4], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-226.0, 226.0, -20.0], half = [5.0, 5.0, 6.4], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-226.0, -226.0, -20.0], half = [5.0, 5.0, 6.4], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
 ]
 # Nobody can damage a station of the story.
+# The story needs the station, so its hull never has less than a quarter of its points.
+hull_points = 400000
+least_hull_points = 100000
+armour = "capital"
+shield_sides = "quadrants"
 spared = true
 sensors_m = 14000.0
 # The docks repair every ship.
@@ -88,6 +103,115 @@ at = [470.0, 0.0, 0.25]
 half = [0.5, 0.8, 1.25]
 
 # The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
+
+[records.fields.hardpoints.shield_left]
+name = "Left shield generator"
+order = 1
+kinds = ["shield"]
+size = 4
+at = [0.0, 160.0, 118.0]
+half = [12.0, 12.0, 8.0]
+
+[records.fields.hardpoints.shield_right]
+name = "Right shield generator"
+order = 2
+kinds = ["shield"]
+size = 4
+at = [0.0, -160.0, 118.0]
+half = [12.0, 12.0, 8.0]
+
+[records.fields.hardpoints.reactor]
+name = "Reactor"
+order = 3
+kinds = ["reactor"]
+size = 5
+at = [0.0, 0.0, -356.0]
+half = [20.0, 20.0, 8.0]
+
+# The security force of Telos guards the station with two turrets above and two below.
+[records.fields.hardpoints.turret_top_left]
+name = "Top left turret"
+order = 4
+kinds = ["weapon"]
+size = 4
+at = [226.0, 226.0, 28.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.turret_top_right]
+name = "Top right turret"
+order = 5
+kinds = ["weapon"]
+size = 4
+at = [226.0, -226.0, 28.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.turret_bottom_left]
+name = "Bottom left turret"
+order = 6
+kinds = ["weapon"]
+size = 4
+at = [-226.0, 226.0, -28.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-85.0, 5.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.hardpoints.turret_bottom_right]
+name = "Bottom right turret"
+order = 7
+kinds = ["weapon"]
+size = 4
+at = [-226.0, -226.0, -28.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-85.0, 5.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.loadout]
+shield_left = "kjk.vehicles:part/heavy_shield"
+shield_right = "kjk.vehicles:part/heavy_shield"
+reactor = "kjk.vehicles:part/large_reactor"
+turret_top_left = "kjk.vehicles:part/heavy_laser_turret"
+turret_top_right = "kjk.vehicles:part/heavy_laser_turret"
+turret_bottom_left = "kjk.vehicles:part/heavy_laser_turret"
+turret_bottom_right = "kjk.vehicles:part/heavy_laser_turret"
+
+# A crew member without a body repairs the parts.
+[records.fields.seats.engineer]
+order = 0
+kind = "engineer"
+at = [0.0, 0.0, 0.0]
+channels = ["repair"]
+crew_skill = 8
+locked = true
+exits = [[0.0, 0.0, 0.0]]
+
+[records.fields.seats.gunner_top]
+name = "Top turrets"
+order = 1
+kind = "gunner"
+at = [0.0, 0.0, 0.0]
+channels = ["turret", "weapon.1"]
+crew = "kjk.vehicles:gunner/regular"
+crew_skill = 8
+locked = true
+camera = "turret"
+exits = [[0.0, 0.0, 0.0]]
+
+[records.fields.seats.gunner_bottom]
+name = "Bottom turrets"
+order = 2
+kind = "gunner"
+at = [0.0, 0.0, 0.0]
+channels = ["turret", "weapon.2"]
+crew = "kjk.vehicles:gunner/regular"
+crew_skill = 8
+locked = true
+camera = "turret"
+exits = [[0.0, 0.0, 0.0]]
+
 [[records]]
 record = "kjk.space:port/citadel_station_dock"
 [records.fields]

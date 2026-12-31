@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use net::io::{Clock, Udp};
@@ -21,7 +20,8 @@ use sim_core::{CellKind, InternId};
 use sim_world::craft::AttachSlot;
 use universe_host::recorder::recordings;
 
-use crate::{Ports, Settings, World as _, replay, run};
+use crate::game_probes::with_server;
+use crate::{Ports, Settings, World as _, replay};
 
 /// The time between two frames of a player's game.
 const FRAME_US: u64 = 8_000;
@@ -495,22 +495,9 @@ pub fn a_crew_flies_to_another_server(folder: &Path) -> Result<String, String> {
     let mut players = Players::default();
     let mut told = Vec::new();
     for part in 0..2 {
-        let stops = AtomicBool::new(false);
-        let done = std::thread::scope(|scope| {
-            let (settings, world, stops) = (&settings, &world, &stops);
-            let say = |what: &str| eprintln!("{what}");
-            let directory = scope.spawn(move || run::directory(settings, stops, &say));
-            let servers = [0, 1]
-                .map(|nth| scope.spawn(move || run::universe(settings, world, nth, stops, &say)));
-            let played = match part {
-                0 => fly_and_land(&mut players, settings),
-                _ => come_back(&mut players),
-            };
-            stops.store(true, Ordering::Relaxed);
-            for thread in servers.into_iter().chain([directory]) {
-                thread.join().map_err(|_| "a process panicked")??;
-            }
-            played
+        let done = with_server(&settings, &world, || match part {
+            0 => fly_and_land(&mut players, &settings),
+            _ => come_back(&mut players),
         })?;
         told.push(done);
     }

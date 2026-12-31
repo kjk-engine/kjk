@@ -5393,8 +5393,8 @@ pub(crate) fn camera_at_a_hull() -> Result<String, String> {
     let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;
     let level = ceiling_level(None).with_vehicles(std::sync::Arc::clone(catalog));
     let mut far = 0.0;
-    while vehicle.holds([0.0, far, 0.0], 0.1) {
-        far += 0.05;
+    while vehicle.holds([0.0, far, 0.0], 0.01) {
+        far += 0.01;
     }
     let middle = Vec3::new(10.0, -20.0, shoulder_aim()? * UNIT);
     let craft = crate::vehicle_use::DrawnCraft {

@@ -154,7 +154,9 @@ also do everything that a script can, run at a fixed rate, and change the
 prices of merchants. For vehicles it can bring a new way to drive or to fly, change
 what hits do, do the work of a new kind of part, and decide what AI pilots, AI gunners and
 missiles do. The sample mods
-`samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this. For
+`samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this.
+Vehicles that need no code of their own are records. `samples/mods/desert-machines` has a droid that
+walks and a tram that follows a track. For
 characters, `samples/mods/stealth-takedown` lets a player in stealth surprise an enemy.
 `docs/modding-sdk/factions.md` and `docs/modding-sdk/interactions.md` are the guides for them.
 A mod can also have screens of its own, such as the market of `samples/mods/dynamic-economy` and
@@ -270,7 +272,7 @@ channel = "sensors"
 - Any other name is a channel of the mod itself. The channel of the example is
   `my_mod:sensors` when the ID of the mod is `my_mod`. A seat gets it with
   `channels = ["my_mod:sensors"]` in the record of the vehicle
-  ([`VEHICLES.md`](VEHICLES.md), section "Fields of a seat").
+  (`docs/VEHICLES.md`, section "Fields of a seat").
 - A key can also belong to a channel of another mod. It then names the channel
   with the ID of that mod, for example `other_mod:sensors`.
 - Keys of the kinds `held` and `cast` cannot have a channel.
@@ -279,7 +281,7 @@ channel = "sensors"
 The host checks the seat again when the action arrives. An action from a player
 who does not sit in such a seat is dropped. The function `kjk_on_action` gets the
 vehicle and the seat together with the action
-([`modding-sdk/tier3-spec.md`](modding-sdk/tier3-spec.md), section "Keys for a
+([the guide for WebAssembly](modding-sdk/tier3-spec.md), section "Keys for a
 seat").
 
 `kjk mod check` warns when a key belongs to a channel of the mod that no seat has.
@@ -823,7 +825,7 @@ A mod can override UI tokens (`ui/tokens.json`), layer or replace UI layouts
 (`ui/<layout>.toml`), bind controls to the runtime `UiDataBus` (`core.*` and
 `mod:<mod_id>:<key>`), trigger declared sim mod action inputs (`on_press`), replace
 the stock HUD (`replaces = ["ui.hud"]` with `ui/hud.toml`) or the lines about the vehicle
-(`replaces = ["ui.vehicle_hud"]` with `ui/vehicle_hud.toml`, [`VEHICLES.md`](VEHICLES.md)), and run a
+(`replaces = ["ui.vehicle_hud"]` with `ui/vehicle_hud.toml`, `docs/VEHICLES.md`), and run a
 client-side presentation WASM module (`capabilities.view_wasm = true`,
 `[view_wasm]`). View mods subscribe to discrete sim notices by listing sim mod
 IDs in `[view_wasm].notices` and receive them numbered from 0 in that list's

@@ -6670,6 +6670,7 @@ impl Cast {
             drawn,
             sighted,
             full,
+            riding,
             posed,
             ..
         } in placing
@@ -6690,6 +6691,7 @@ impl Cast {
                         .map(|floor| floor.z)
                         .filter(|&z| at.state.ground.is_some() || z <= soles_z),
                     player: seat_bodies.contains(&id),
+                    rides: riding.is_some(),
                     id,
                 });
             }
@@ -10338,10 +10340,16 @@ fn place<T: Transforms>(
         .fighter
         .as_ref()
         .and_then(|f| drawn_acting(f, moving, ms, ja_body));
-    // It sits as long as nothing else plays on it.
-    let sits = |acting: Option<Acting>, bound: &acting::Bound| {
-        acting.or_else(|| riding.map(|riding| riding.acting(bound)))
+    let wield = figure.breath.wield;
+    let sits = |acting: Option<Acting>, bound: &acting::Bound| match riding {
+        Some(riding) => {
+            let seat = riding.acting(bound);
+            Some(acting::in_seat(acting, seat, bound, (wield, ms)))
+        }
+        None => acting,
     };
+    // The moves of a fight are those of somebody who stands.
+    let paired = paired.filter(|_| riding.is_none());
     // A speaker talks standing (`acting::or_talk`); a character has none.
     let talk = talking.filter(|_| !moving && at.alive && at.fighter.is_some());
     let still = held.is_some()
@@ -10436,7 +10444,7 @@ fn place<T: Transforms>(
                 draw.shown(acted, ms, acting::draw_of(wield))
                     .into_iter()
                     .chain(flinch.shown(acted, ms, wield))
-                    .filter(|_| at.alive),
+                    .filter(|_| at.alive && riding.is_none()),
             );
             // Out of a fight, its own clips (`gait`), layered underneath
             // scripts' clips (`shows`) so gestures and dialogue never drop
@@ -11233,8 +11241,9 @@ fn place<T: Transforms>(
             clips
                 .shows
                 .follow(acting, (still, moving, at.alive, world_held), ms);
-            clips.flinch.follow(at.fighter.as_ref(), false, true);
-            clips.attack.follow(at.fighter.as_ref(), odyssey_native);
+            let on_foot = at.fighter.as_ref().filter(|_| riding.is_none());
+            clips.flinch.follow(on_foot, false, true);
+            clips.attack.follow(on_foot, odyssey_native);
             clips.throw.follow(at.fighter.as_ref(), figure.launcher);
             // Its scripted clips show and sound as a retargeted body's do,
             // whether or not a conversation holds the world.

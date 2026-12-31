@@ -984,6 +984,12 @@ impl Client {
         matches!(self.state, State::Ended(_))
     }
 
+    /// The epoch of the world that this side has. Every install begins a new one,
+    /// and so does a save that the host loads.
+    pub fn epoch(&self) -> Option<u16> {
+        self.session().map(|session| session.epoch)
+    }
+
     /// The tick the next command will be for, while playing.
     pub fn next_tick(&self) -> Option<u64> {
         let play = self.session()?.play.as_ref()?;

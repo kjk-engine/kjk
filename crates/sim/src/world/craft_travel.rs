@@ -12,7 +12,7 @@ use sim_world::craft::{
     Helm, RigidState,
 };
 use sim_world::travel::Travel;
-use sim_world::{Avatar, Id};
+use sim_world::{Avatar, Fighting, Id};
 use vehicle_api::SeatDef;
 
 use super::scripts::Scripts;
@@ -84,15 +84,17 @@ pub(crate) fn travelling(world: &mut World) -> Vec<(SimId, Travel)> {
     found
 }
 
-/// The ship in whose seat the player `seat` gives orders.
+/// The ship in whose seat the player `seat` gives orders. Somebody who is knocked out gives none.
 pub(crate) fn commanded(world: &mut World, seat: Seat) -> Option<SimId> {
-    (commanding(world).into_iter()).find_map(|(by, ship)| (by == seat).then_some(ship))
+    let mut all = commanding(world).into_iter();
+    all.find_map(|(by, ship, is_able)| (by == seat && is_able).then_some(ship))
 }
 
-/// The players who give orders to `ship`, by rising number.
+/// The players who give orders to `ship`, by rising number. Those who are knocked out are among
+/// them, because they still hear what happens to the ship.
 pub(crate) fn commanders(world: &mut World, ship: SimId) -> Vec<Seat> {
     let mut all: Vec<Seat> = (commanding(world).into_iter())
-        .filter_map(|(by, own)| (own == ship).then_some(by))
+        .filter_map(|(by, own, _)| (own == ship).then_some(by))
         .collect();
     all.sort_unstable();
     all
@@ -118,27 +120,28 @@ pub(super) fn is_in_command(world: &mut World, on: &Attached) -> bool {
         .is_some_and(SeatDef::commands)
 }
 
-/// The players who sit where one gives orders to a ship that flies, each with the ship.
-fn commanding(world: &mut World) -> Vec<(Seat, SimId)> {
+/// The players who sit where one gives orders to a ship that flies, each with the ship and whether
+/// the character is awake.
+fn commanding(world: &mut World) -> Vec<(Seat, SimId, bool)> {
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
     let lent = super::lent(&world.resource::<Scripts>().state.party);
-    let mut people = world.query::<(&Id, Option<&Avatar>, &Attached)>();
-    let seated: Vec<(Seat, SimId, u8)> = (people.iter(world))
-        .filter_map(|(id, avatar, on)| {
+    let mut people = world.query::<(&Id, Option<&Avatar>, &Fighting, &Attached)>();
+    let seated: Vec<(Seat, (SimId, u8), bool)> = (people.iter(world))
+        .filter_map(|(id, avatar, fighting, on)| {
             let by = super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent)?;
             match on.slot {
-                AttachSlot::Seat(nth) => Some((by, on.parent, nth)),
+                AttachSlot::Seat(nth) => Some((by, (on.parent, nth), fighting.0.alive())),
                 _ => None,
             }
         })
         .collect();
     let mut crafts = world.query::<(&Id, &CraftBody)>();
     (seated.into_iter())
-        .filter_map(|(by, ship, nth)| {
+        .filter_map(|(by, (ship, nth), is_able)| {
             let (_, craft) = (crafts.iter(world)).find(|(id, _)| id.0 == ship)?;
             let seat = (catalog.vehicle(craft.class)?.seats).get(usize::from(nth))?;
-            (seat.commands() && catalog.flies(craft)).then_some((by, ship))
+            (seat.commands() && catalog.flies(craft)).then_some((by, ship, is_able))
         })
         .collect()
 }

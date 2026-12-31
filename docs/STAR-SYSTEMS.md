@@ -31,7 +31,7 @@ crates" on, is for people who work on kjk.
   other star system.
 - Citadel Station, the mine of Peragus, Yavin Station and the Star Forge have a hull in space. A
   ship can dock at them, and the port leads into an area of the game ("Ports that lead into an
-  area").
+  area"). Shots damage the stations, and Citadel Station has turrets ("Stations that fight").
 - `kjk mod check` checks every record and names each mistake.
 
 "What is not built yet" at the end of this page says what is missing.
@@ -152,6 +152,7 @@ are those of a body.
 | `name` | The name that the player reads. |
 | `parent` | The body that the station goes around. |
 | `vehicle` | The record of the vehicle that the station is in space. Nobody can see or reach a station without this field in space. |
+| `faction` | The faction that the crew of the station fights for. It is the number of a row in the game's table of factions (`repute.2da`). The guns of a station without this field fire at nobody. See "Stations that fight". |
 | `space_radius_km` | A ship within this distance moves along with the station, in kilometres. It is 100 without this field. |
 | `turn_deg` | How the station is turned, as yaw, pitch and roll in degrees. |
 
@@ -172,6 +173,43 @@ No field of a `spin` is required.
 | `period_h` | How long one turn takes, in hours. With 0 the body does not turn. |
 | `tilt_deg` | How far the axis leans, in degrees. |
 | `phase_deg` | How far the body has turned at the start, in degrees. |
+
+### Stations that fight
+
+A station can have guns, shields, a reactor and other parts. It uses the same record as a ship, which
+is a record of the kind `vehicle` ([`VEHICLES.md`](VEHICLES.md)). It has no handling record, so
+nothing moves it.
+
+- Its parts are in `hardpoints` and `loadout`, as in a ship. A shot that hits the box of a part
+  damages the part.
+- Its turrets need a seat with the field `crew`, because nobody else fires them. A crew member
+  without a body then does. Give the seat `locked = true`, so that no player can sit down in it.
+- The record of the station names the side of the crew in the field `faction`. The turrets fire at
+  every ship of a faction that is hostile to it.
+- A seat with the channel `repair` and the field `crew_skill` has a crew member who repairs the
+  broken parts. Nobody repairs the hull.
+
+A station of a mod can be destroyed when its record has `hull_points` and does not have
+`least_hull_points`. AI pilots attack it when their faction is hostile to it. A station without hull
+points left is out of action. With `breaks_up_ms` it breaks up after that time, and it never comes
+back in this game. A station with rooms (`inside`) does not break up.
+
+The four stations of the games have shield generators and a reactor, and shots damage their hulls. The
+story needs these places. Their records therefore have `least_hull_points`, so a hull never has less
+than a quarter of its points, and nothing puts the station out of action. They also have
+`spared = true`. AI pilots do not attack them, because such a fight would never end.
+
+| Station | Hull points | Lowest number | Points of each shield | Turrets |
+|---|---|---|---|---|
+| Citadel Station | 400,000 | 100,000 | 5,000 | 4 heavy laser turrets, two above and two below |
+| The mine of Peragus | 200,000 | 50,000 | 2,500 | none |
+| Yavin Station | 60,000 | 15,000 | 2,500 | none |
+| The Star Forge | 2,000,000 | 500,000 | 7,500 | none |
+
+Only Citadel Station has turrets. The security force of Telos guards it, and its turrets fire at
+raiders. The mine of Peragus and the trading post at Yavin have no soldiers. The fleet of the Sith
+guards the Star Forge. Turrets there would also fire at the Ebon Hawk when the story brings the party
+to the Star Forge.
 
 ### Belts and rings
 
@@ -210,7 +248,8 @@ look = "my.mod:look/orsk_ring"
 ### How a body looks from space
 
 A record of the kind `look` describes a body or the sky of a system. None of its fields is required.
-Each colour is a list of red, green and blue, from 0 to 1.
+Each colour is a list of red, green and blue, from 0 to 1. A planet or a moon without a `look` is
+grey rock.
 
 | Field of a `look` | Without the field | Meaning |
 |---|---|---|
@@ -361,8 +400,9 @@ of these ships attacks somebody. The autosave is then made as soon as this is ov
 still save by hand. The session rule `save_every_min` works in space too. A player who turns the
 option "Autosave" off gets no autosave in a flight either.
 
-When the player loads an autosave, the ship is at the same place with the same speed, and everybody
-in it is where they were.
+When the player loads a save that was made in a flight, the ship is at the same place with the same
+speed, and everybody in it is where they were. The camera looks in the same direction as before. A
+ship that does not fly by itself then slows down as always, until the pilot presses the key W.
 
 A save that was made in space needs the mod that turns flights on. Without such a mod the game does
 not load it. The message says that the save was made in space and that the mod has to be turned on
@@ -425,6 +465,7 @@ landings = [
 | `copy` | A short name of 1 to 32 letters, digits and underscores. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
 | `at_deg` | Where the site is on the body, as its latitude and its longitude in degrees. The landing ports of a server use it for the time of day. It is `[0, 0]` without this field. |
 | `story_ships` | The ships that the story has at the site ("The ships of the story"). |
+| `port_stays_open` | With `true` the port of a station into this site stays open while the ships of the story are somewhere else ("Ports that lead into an area"). It is `false` without this field. |
 | `galaxy_map` | How the galaxy map offers the site ("Adding a planet to the galaxy map"). |
 | `gravity` | How strong the gravity of the area is, from 0.1 to 3. The default is 1, which is the gravity of the KOTOR games. |
 | `medium` | What the area is filled with. It is `air` (the default), `vacuum` for a moon without air, or `water` for the bottom of a sea. |
@@ -529,7 +570,7 @@ These sites have the Ebon Hawk.
 
 | Game | Sites |
 |---|---|
-| KOTOR | The landing pad at the Jedi Enclave, the landing port on Kashyyyk, the docking bays on Manaan and Tatooine, Dreshdae on Korriban, the first deck of the Star Forge |
+| KOTOR | The landing pad at the Jedi Enclave, the landing port on Kashyyyk, the docking bays on Manaan and Tatooine, Dreshdae on Korriban, Yavin Station, the first deck of the Star Forge |
 | KOTOR 2 | The docks of Citadel Station, the secret academy on Telos, the landing pad on Nar Shaddaa, the landing site on Dxun, the Khoonda plains on Dantooine, the Valley of the Dark Lords on Korriban |
 
 The Ebon Hawk is not docked on the Unknown World and on Malachor V. It has crashed there, and its
@@ -641,16 +682,18 @@ mod (`areas/<module>.toml`). A mod can replace a part of an airlock with an entr
 crate of a project adds files for areas in the same way (`record::SpaceAreas`).
 
 The story can keep a port shut. The rule uses the two fields of the site that also decide about
-landings and about the ships of the story.
+landings and about the ships of the story, and the field `port_stays_open`.
 
 | The site has | The port is open |
 |---|---|
 | no `story_ships` | always |
 | `story_ships` and `landings` | always, because a ship can land there at any time too |
-| `story_ships` and no `landings` | while a variable of the scripts says that one of these ships is there |
+| `story_ships` and `port_stays_open = true` | always |
+| `story_ships`, no `landings` and no `port_stays_open` | while a variable of the scripts says that one of these ships is there |
 
 Of the four stations only the Star Forge is of the last kind. Its port is open while the story has
-the Ebon Hawk there. A ship can dock at a shut port, but the game does not load the area, and the
+the Ebon Hawk there. Yavin Station has the Ebon Hawk too, but it is a trading post. Its record has
+`port_stays_open = true`, so other ships can dock there while the Ebon Hawk is away. A ship can dock at a shut port, but the game does not load the area, and the
 people stay in the ship. A player who comes within 1.5 m of the port inside of the ship reads that
 the port opens only while the story is at this station. The player in a pod reads it when the pod
 docks. Everybody reads it once, and again after they were 3 m away from the port.
@@ -1075,8 +1118,12 @@ works with every generator, and it changes nothing in the systems that a person 
 
 In kjk's galaxy every generated station has a market. A quarter of the planets have one too, and
 so do 15% of the moons. Six traders and a patrol of two ships fly in every sector that has two or more
-markets. Two raiders fly in every sector that has at least one market. The galaxy has no landing areas, because kjk brings no area of its own. A mod can
-add them. This record puts the area `my_mine` on half of the planets and moons.
+markets. Two raiders fly in every sector that has at least one market. The records of the galaxy have no
+landing areas, because kjk brings no area of its own. The space stage of the game and `kjk-server` add
+a port to each planet and each moon. A port is a flat field with 16 landing places (`docs/SERVER.md`,
+"The world"). In a campaign there are no such ports.
+
+A mod can add areas of its own. This record puts the area `my_mine` on half of the planets and moons.
 
 ```toml
 [[records]]

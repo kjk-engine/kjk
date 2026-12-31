@@ -212,6 +212,11 @@ does not load ends the run with exit code 1 and why.
 - screenshots and dumps the script asked for, and `record`'s videos.
 - `audio.wav` from a headless `kjk play`: its sound on the game's clock
   (`SOUND.md`).
+- `inputs.kjkr`: the recording of a session (`docs/SIM.md`). The space stage writes the folder
+  `recordings` instead. It has one file for each minute of the last hour, and the name of a file
+  is its first tick. A file has the whole universe at its beginning and all that the players did.
+  `kjk` has no command yet that plays such a file again. A campaign with flights writes no
+  recording.
 - `trace.json` with `KJK_PERF=1`: Chrome trace format, with a span per Bevy
   system per frame. Open it at <https://ui.perfetto.dev>. It is large (about
   15 MB per second of running), so it is opt-in.

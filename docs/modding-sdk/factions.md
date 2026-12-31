@@ -113,7 +113,7 @@ and a `reason` (`campaign.md`, "A mod asks and the game decides").
 | `end_agreement(number)` | `end(number)` | Ends an agreement of this mod. |
 | `set_wanted(owner, faction, bounty)` | `set_wanted(...)` | The members of the faction attack the owner. |
 | `clear_wanted(owner, faction)` | `clear_wanted(...)` | They no longer look for the owner. |
-| `set_group(who, group)` | `set_group(...)` | Puts a player's character into a group. Group 0 is the party. |
+| `set_group(who, group)` | `set_group(...)` | Puts a player's character into a group. Group 0 is the party. The highest number is 16,777,214. The reason is `group` when the number is higher. |
 | `set_safe_zone(who, metres)` | `set_safe_zone(...)` | Nobody can hurt anybody within this distance of a character, a thing or a vehicle. With 0 metres the safe zone ends. |
 | `set_protected(who, on)` | `set_protected(...)` | The story protects a character or a vehicle. Nobody can hurt it, and it can hurt nobody. With `false` that ends. |
 | `set_disguise(who, faction)` | `set_disguise(...)` | Others take a character for a member of this faction. |
@@ -164,6 +164,7 @@ These are the reasons that only this interface has.
 | `reputation` | The fame of the character is too low for the rank, or the infamy is too high. |
 | `member` | The character is no member, or is one already. |
 | `number` | The mod has an agreement with this number already, or it has none. |
+| `group` | The number of the group is too high. |
 
 ## Agreements
 
@@ -262,6 +263,11 @@ reputation = "character"
 
 `"neutral"` means that players in different groups do not count as enemies, but their attacks do
 damage. With `"friends"` their attacks do no damage.
+
+A group also has its own purse, its own pack and its own experience, as long as these belong to the
+group (`[session.belongs_to]`). A player who joins a group brings nothing along. The last player who
+leaves a group takes everything along. `campaign.md` has the complete rules under "Things of a
+group".
 
 These keys belong to the section `[session]`, which only one mod of a profile can have
 (`campaign.md`, "The rules of a project").

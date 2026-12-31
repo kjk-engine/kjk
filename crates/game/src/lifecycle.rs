@@ -428,6 +428,11 @@ impl Installer {
         }
     }
 
+    /// Whether the planned levels are those of a world with flights.
+    pub fn is_in_space(&self) -> bool {
+        self.in_space
+    }
+
     /// Every level planned by this installer has the star systems `stars`. The areas of the
     /// game then know the ports and the stage that a world has beside them.
     pub fn with_stars(self, stars: Arc<space_api::UniverseCatalog>) -> Self {

@@ -1,0 +1,41 @@
+wait world
+await /launch/marks/4/ms > 0 120s
+await /cheats/rule == host 60s
+setglobal 003EBO_RETURN_DEST 1
+wait 4s
+screenshot 1-in-the-ebon-hawk
+dump 1-in-the-ebon-hawk
+seat pilot
+await /vehicles/seated/seat == 0 20s
+wait 2s
+screenshot 2-at-the-docks
+dump 2-at-the-docks
+voyage launch
+wait 5s
+screenshot 3-takes-off
+await /vehicles/seated/travel == null 90s
+wait 1s
+screenshot 4-in-space
+dump 4-in-space
+voyage cruise telos
+wait 8s
+screenshot 5-flies-fast
+dump 5-flies-fast
+voyage stop
+await /vehicles/seated/travel == null 30s
+wait 3s
+voyage jump nar_shaddaa
+wait 14s
+screenshot 6-in-hyperspace
+dump 6-in-hyperspace
+await /vehicles/seated/travel == null 120s
+wait 3s
+screenshot 7-in-another-star-system
+dump 7-in-another-star-system
+voyage land nar_shaddaa_landing_pad
+wait 4s
+await /vehicles/seated/travel == null 120s
+wait 4s
+screenshot 8-has-landed
+dump 8-has-landed
+quit

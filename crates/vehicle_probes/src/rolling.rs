@@ -11,6 +11,7 @@ use sim_world::craft::{Contact, CraftBody, RigidState, vehicle_buttons};
 use vehicle_api::{MountDef, VehicleCatalog};
 use vehicle_handling::{rail, walker, wheeled};
 
+use crate::travel::catalogs_with;
 use crate::{
     CELL, Drive, TICKS_A_SECOND, ahead, any_tick_of, checked, heading, holding, length, level_on,
     turning,
@@ -713,6 +714,78 @@ vacuum = "probe.wheels:handling/walker"
     )
 }
 
+/// The sample mod `desert-machines`: its droid walks in whole steps while a character steers it from
+/// a distance, and its tram goes around on its track with the driver in it.
+fn sample() -> Result<String, String> {
+    const DROID: &str = "desert-machines:vehicle/spider_droid";
+    const TRAM: &str = "desert-machines:vehicle/tram";
+    const FILES: [(&str, &str); 2] = [
+        (
+            "walker.rec.toml",
+            include_str!("../../../samples/mods/desert-machines/records/walker.rec.toml"),
+        ),
+        (
+            "tram.rec.toml",
+            include_str!("../../../samples/mods/desert-machines/records/tram.rec.toml"),
+        ),
+    ];
+    let vehicles = || Ok::<_, String>(catalogs_with("desert-machines", &FILES)?.0);
+    let mut drive = Drive::with(
+        DROID,
+        [3.0, 0.0, 1.3],
+        false,
+        (crate::ground(), vehicles()?),
+    )?;
+    drive.run(Command::default(), 1.0);
+    drive.enter(0);
+    // The player stays on foot and has the droid from there.
+    let from = place(&drive.body()?)[0];
+    let (mut strides, mut before) = (0.0_f32, walker::stride(&drive.body()?));
+    for _ in 0..5 * TICKS_A_SECOND {
+        drive.step(ahead(1.0), None);
+        let now = walker::stride(&drive.body()?);
+        strides += (now - before).rem_euclid(1.0);
+        before = now;
+    }
+    let droid = place(&drive.body()?);
+    let stride = (droid[0] - from) / strides;
+
+    // The track is high over the ground of this check.
+    let start = [274.0, 224.0, 93.4];
+    let mut drive = Drive::with(TRAM, start, false, (crate::ground(), vehicles()?))?;
+    drive.run(Command::default(), 1.0);
+    let [x, y, z] = place(&drive.body()?);
+    crate::rooms::put_player(&mut drive, [x, y + 2.0, z])?;
+    drive.enter(0);
+    drive.seated(0)?;
+    let (mut off, mut turned, mut before) = (0.0_f32, 0.0_f32, None::<f32>);
+    for _ in 0..30 * TICKS_A_SECOND {
+        drive.step(ahead(1.0), None);
+        let at = place(&drive.body()?);
+        let out = [at[0] - 229.0, at[1] - 224.0];
+        off = off.max((out[0].hypot(out[1]) - 45.0).abs());
+        let angle = out[1].atan2(out[0]).to_degrees();
+        if let Some(before) = before {
+            turned += (angle - before + 540.0_f32).rem_euclid(360.0) - 180.0;
+        }
+        before = Some(angle);
+    }
+    let speed = length(drive.body()?.body.vel);
+    check(
+        (stride - 1.6).abs() < 0.05
+            && (droid[2] - 1.3).abs() < 0.1
+            && droid[0] - from > 10.0
+            && turned.abs() > 360.0
+            && off < 1.5
+            && (speed - 18.0).abs() < 1.0,
+        format!(
+            "two steps bring the droid {stride:.2} m ahead, and its middle is {:.2} m over the ground. The tram went {:.0} degrees around at {speed:.1} m/s and was {off:.2} m off its round track at most",
+            droid[2],
+            turned.abs()
+        ),
+    )
+}
+
 /// The probe group `wheels and legs`.
 pub fn probes() -> Checks {
     vec![
@@ -732,6 +805,7 @@ pub fn probes() -> Checks {
             through_doorways(),
         ),
         ("a racer stays on its track", races()),
+        ("the walker and the tram of the sample mod", sample()),
         (
             "a walker stands on a moon without air",
             stands_without_air(),

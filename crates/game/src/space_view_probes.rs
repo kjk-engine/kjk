@@ -8,6 +8,7 @@ use super::*;
 use crate::active_scenes::CellRenderState;
 use crate::doorways::SeenDoorway;
 use crate::space_sky::Look;
+use space_api::records::BodyKind;
 
 /// The cell of the ship's room.
 const ROOM: CellId = CellId(7);
@@ -180,6 +181,30 @@ fn no_space_around_an_area(universe: &Arc<UniverseCatalog>) -> Result<String, St
     )
 }
 
+/// A planet and a moon whose records name no look are darker than white, because white ground in
+/// the light of a star is too bright. A star without a look stays white.
+fn plain_bodies(universe: &Arc<UniverseCatalog>) -> Result<String, String> {
+    let brightest = |kind| {
+        let mut bodies = universe
+            .places()
+            .filter_map(|place| universe.body(place.id));
+        let body = bodies.find(|body| body.record.kind == kind);
+        let mut record = body.ok_or("a kind of body is missing")?.record.clone();
+        record.look = None;
+        let look = crate::space_sky::look_of_body(universe, &record);
+        let colors = look.color.into_iter().chain(look.second_color);
+        Ok::<f32, String>(colors.fold(0.0, f32::max))
+    };
+    let [planet, moon] = [brightest(BodyKind::Planet)?, brightest(BodyKind::Moon)?];
+    let star = brightest(BodyKind::Star)?;
+    check(
+        planet < 0.6 && moon < 0.6 && star == 1.0,
+        format!(
+            "the brightest colour of a planet is {planet}, of a moon {moon} and of a star {star}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     let of = |probe: fn(&Arc<UniverseCatalog>) -> Result<String, String>| {
         probe(&Arc::new(vehicle_probes::systems::kotor()?))
@@ -197,5 +222,6 @@ pub fn probes() -> Checks {
             "an area behind a doorway has no space around it",
             of(no_space_around_an_area),
         ),
+        ("a planet without a look is grey rock", of(plain_bodies)),
     ]
 }

@@ -1073,7 +1073,12 @@ fn trip_line(
         Some(TravelOrder::Go(Goal::Cruise(Some(to)))) => format!("Fly fast to {}", name(to)),
         Some(TravelOrder::Go(Goal::Cruise(None))) => "Fly fast straight ahead".to_string(),
     };
-    Some(format!("{go}: {does}   {back} and {on}: Choose another"))
+    let order = format!("{go}: {does}");
+    // A ship on the ground can only take off, and one that prepares can only stop.
+    Some(match used.trips {
+        1 => order,
+        _ => format!("{order}   {back} and {on}: Choose another"),
+    })
 }
 
 /// What somebody in a ship reads that travels through the galaxy. `name` gives the name of

@@ -12,6 +12,7 @@
 //! ends ([`OwnHost`] is dropped).
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,6 +35,7 @@ use sim::{
 };
 use sim_core::campaign::GuestPlays;
 use universe_host::host::{Cells, HostEvent, UniverseHost};
+use universe_host::recorder::Recorder;
 use vfs::{Discovery, Game};
 
 use crate::by_hand::Outfit;
@@ -59,6 +61,10 @@ const LOAD_WAIT_US: u64 = 30_000_000;
 const OWN_SEAT_US: u64 = 600_000_000;
 /// The game waits at most so long for an answer of the host's thread.
 const LOOK_WAIT: Duration = Duration::from_secs(5);
+/// The folder in the run folder that has the recordings of a stage.
+pub const RECORDINGS: &str = "recordings";
+/// The ticks of one recording, and how many recordings are kept.
+pub const RECORDING: (u64, usize) = (60 * 125, 60);
 
 /// Whether ships leave the stage `name` when a host with several cells plays it.
 pub fn has_travel(name: &str) -> bool {
@@ -228,6 +234,9 @@ pub enum Order {
     Abandon,
     /// The game goes on in this campaign.
     Load(Box<Campaign>),
+    /// Records the stage into this folder. A campaign is not recorded. The game looks into its
+    /// universe about once in a second ([`Order::Look`]), and each look ends a recording.
+    Record(PathBuf),
 }
 
 /// What the host tells the player's own game.
@@ -740,6 +749,7 @@ struct Line {
 fn steps(mut host: UniverseHost, server: &mut Server, transport: &mut Netem<Socket>, game: &Line) {
     // The connection of the player whose program this is.
     let mut own = None;
+    let mut recorder = None;
     while !game.stops.load(Ordering::Relaxed) && !host.is_over() {
         let now = solo::now();
         transport.poll(now);
@@ -758,9 +768,15 @@ fn steps(mut host: UniverseHost, server: &mut Server, transport: &mut Netem<Sock
         };
         game.players.store(there.len() as u8, Ordering::Relaxed);
         while let Ok(order) = game.orders.try_recv() {
-            host = obey(host, server, order, own);
+            host = obey(host, server, order, (own, &mut recorder));
         }
-        host.turn(now, server);
+        let landed = host.turn(now, server);
+        if let Some(recorder) = &mut recorder {
+            recorder.follow(landed, now, (&mut host, server));
+            while let Some(why) = recorder.poll_trouble() {
+                bevy::log::warn!(target: "session", "a recording was not written: {why}");
+            }
+        }
         game.answers.store(host.answers(), Ordering::Relaxed);
         send(server, transport);
         while server.poll_event().is_some() {}
@@ -777,7 +793,10 @@ fn steps(mut host: UniverseHost, server: &mut Server, transport: &mut Netem<Sock
         }
         transport.inner().wait(WAIT);
     }
-    host.stop(solo::now(), server);
+    let (_, landed) = host.stop(solo::now(), server);
+    if let Some(recorder) = &mut recorder {
+        recorder.note(landed);
+    }
     server.shutdown(solo::now());
     send(server, transport);
 }
@@ -787,13 +806,27 @@ fn obey(
     mut host: UniverseHost,
     server: &mut Server,
     order: Order,
-    own: Option<Peer>,
+    (own, recorder): (Option<Peer>, &mut Option<Recorder>),
 ) -> UniverseHost {
     let now = solo::now();
     match order {
         Order::Hold(holds) => host.hold(now, server, holds),
         Order::Look(look) => {
-            host.with_universe(now, server, look);
+            let (_, landed) = host.with_universe(now, server, look);
+            if let Some(recorder) = recorder {
+                // The next recording begins with what the look changed.
+                recorder.begin_again();
+                recorder.follow(landed, now, (&mut host, server));
+            }
+        }
+        Order::Record(folder) => {
+            let (ticks, keeps) = RECORDING;
+            match Recorder::start(folder, ticks, keeps) {
+                Ok(new) => *recorder = Some(new),
+                Err(why) => {
+                    bevy::log::warn!(target: "session", "the stage is not recorded: {why}");
+                }
+            }
         }
         Order::Say(seat, text) => server.notice(seat, &text),
         Order::Copy(copy) => {
@@ -812,8 +845,12 @@ fn obey(
         Order::Abandon => server.abandon_install(now),
         Order::Load(campaign) => {
             host.stop(now, server);
+            let is_outside = campaign.begins_outside();
             let (announced, after) = campaign.first;
-            server.reloaded(now, announced, &after);
+            match is_outside {
+                true => server.reloaded_outside(now, announced, &after),
+                false => server.reloaded(now, announced, &after),
+            }
             keep(server, &campaign.keys);
             let (cells, added) = (Box::new(campaign.cells), AddedInterest::default());
             let keeps = keeps_seats(&campaign.universe);

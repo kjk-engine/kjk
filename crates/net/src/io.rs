@@ -265,7 +265,7 @@ impl Socket {
     }
 
     fn recv_udp(&mut self) -> Option<Datagram> {
-        self.udp.as_mut()?.recv()
+        self.udp.as_mut()?.read_next()
     }
 
     #[cfg(feature = "steam")]

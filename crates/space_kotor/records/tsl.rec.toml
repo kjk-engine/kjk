@@ -200,6 +200,8 @@ story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_D
 [[records]]
 record = "kjk.space:station/citadel_station"
 [records.fields]
+# The turrets fire at ships of the factions that are hostile to friends of the party.
+faction = 2
 name = { strref = 125862 }
 vehicle = "kjk.space:vehicle/citadel_station"
 parent = "kjk.space:body/telos"
@@ -526,7 +528,7 @@ landings = [
     { at = [339, 193, 7.96], facing_deg = 225 },
     { at = [312, 191, 7.96], facing_deg = 60 },
     { at = [308, 223, 8.1], facing_deg = 270 },
-    { at = [338, 166, 7.95], facing_deg = 150 },
+    { at = [340, 162, 7.95], facing_deg = 135 },
 ]
 story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_DEST", is = 5 }]
 
@@ -687,7 +689,7 @@ least_ms = 8_000
 landings = [
     { at = [32, -185, 40.95], facing_deg = 120 },
     { at = [-3, -122, 35.3], facing_deg = 315 },
-    { at = [2, -152, 38], facing_deg = 225 },
+    { at = [4, -152, 38.15], facing_deg = 210 },
 ]
 
 [[records]]

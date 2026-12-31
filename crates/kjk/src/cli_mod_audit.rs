@@ -15,7 +15,7 @@ use crate::levels::Installers;
 #[derive(Debug, Clone, clap::Args)]
 pub struct AuditArgs {
     /// One or more recordings (`.kjkf` or `.kjkr`), in the order in which they were made.
-    #[arg(required = true)]
+    #[arg(id = "path", value_name = "FILES", required = true)]
     files: Vec<PathBuf>,
     #[command(flatten)]
     log: LogArgs,

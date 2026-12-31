@@ -425,6 +425,14 @@ impl UniverseHost {
         host.stepper.check_in(&mut host.slot);
         if server.newest_tick() < Some(moment.tick) {
             host.tell(now, server, &TickInput::default(), &moment, view);
+        } else {
+            // The players begin in their cells with the next tick, and the server has to know by
+            // then what these cells are.
+            let interest = view.interest.as_deref().unwrap_or(&[]);
+            host.active = ids.into_iter().collect();
+            (host.living, host.over_areas) = (view.living, view.over_areas);
+            host.rooms = view.rooms;
+            host.need(server, interest, &view.inhabited);
         }
         host
     }
@@ -931,7 +939,11 @@ impl UniverseHost {
             let has_host = !server.has_no_host();
             let is_of_host = |seat: &Seat| has_host && *seat == Seat(0);
             let guests = view.seated.into_iter().filter(|seat| !is_of_host(seat));
-            server.keep_for_good(guests.collect());
+            let guests = guests.collect();
+            match &mut self.harbour {
+                Some(harbour) => harbour.keep_guests(guests, server),
+                None => server.keep_for_good(guests),
+            }
             if !has_host {
                 let opened = server.open_longest_kept(now, 1).into_iter();
                 self.events

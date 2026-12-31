@@ -380,6 +380,9 @@ pub struct OwnView {
     /// Where the cell that is shown is in the galaxy. Only the host knows it. For the room
     /// inside of a ship it is where the cell is in which the ship flies.
     pub place: Option<PlaceTold>,
+    /// Whether ships can fly from an area into space in this game. The host tells no `place`
+    /// before the first take-off, so the pilot of a ship on the ground needs this.
+    pub has_flights: bool,
     /// The crafts at the ports of a station that lead into the cell that is shown. The host tells
     /// them, because the snapshots of this cell do not have them.
     pub ports: Arc<[sim::CraftAtPort]>,
@@ -797,15 +800,6 @@ impl Look {
         }
     }
 
-    /// The first look of a player who joined a host, from the first `snapshot` of the host. There
-    /// is none until the seat plays a body. A player who comes back looks where the character
-    /// looked before. A pilot who comes back to a flying ship needs this, because the ship turns
-    /// to where its pilot looks.
-    pub fn joined(snapshot: &Snapshot, seat: Seat) -> Option<Look> {
-        snapshot.body(seat)?.player.as_ref()?;
-        Some(Look::resumed(snapshot, seat, 0.0))
-    }
-
     /// The look after a module came into play as `snapshot`. A save that is loaded during play
     /// (`from_save`) brings its own view, as a load from the menu does. A vehicle steers to where
     /// its pilot looks, so with the view from before the load it would leave its course.
@@ -1056,10 +1050,7 @@ pub fn look_probes() -> sim::probe::Checks {
         "a save loaded during play brings its view",
         view_after_load(world.snapshot()),
     ));
-    checks.push((
-        "a player who comes back looks where the character looked",
-        view_after_join(world.snapshot()),
-    ));
+    checks.extend(crate::loaded_look::probes());
     checks
 }
 
@@ -1115,30 +1106,6 @@ fn view_after_load(mut snapshot: Snapshot) -> Result<String, String> {
     sim::probe::check(
         is_near(loaded, [-10.0, 170.0]) && walked == [5.0, 90.0],
         format!("pitch and yaw after a load {loaded:?}, and after a door {walked:?}"),
-    )
-}
-
-/// A player who comes back to a host looks where the character looked before. A seat that plays no
-/// body yet has no look, so the game asks again in the next frame.
-#[cfg(feature = "probes")]
-fn view_after_join(mut snapshot: Snapshot) -> Result<String, String> {
-    let host = (snapshot.entities.iter_mut())
-        .find(|entity| entity.kind == sim::Kind::Avatar(Seat(0)))
-        .and_then(|entity| entity.player.as_mut())
-        .ok_or("no host")?;
-    host.command_angles = view_angles(12.0, -114.0);
-    let [own, empty] = [Seat(0), Seat(7)].map(|seat| Look::joined(&snapshot, seat));
-    let is_near = own.is_some_and(|look| {
-        let turned = |from, to| sim::combat::mind::turn(from, to).abs();
-        turned(look.pitch, 12.0) < 0.1 && turned(look.yaw, -114.0) < 0.1
-    });
-    sim::probe::check(
-        is_near && empty.is_none(),
-        format!(
-            "pitch and yaw {:?}, and without a body {:?}",
-            own.map(|look| [look.pitch, look.yaw]),
-            empty.map(|look| [look.pitch, look.yaw])
-        ),
     )
 }
 
@@ -3419,6 +3386,11 @@ impl AutosaveDue {
         true
     }
 
+    /// The time of play for `wait` counts from its next call on, because a save comes into play.
+    pub(crate) fn count_again(&mut self) {
+        self.since_ms = None;
+    }
+
     /// An autosave was made at `time_ms`.
     pub(crate) fn made(&mut self, time_ms: u64) {
         self.owed = false;
@@ -3855,15 +3827,22 @@ pub fn autosave_probes() -> sim::probe::Checks {
         timed.wait(minute, 9_000, true),
         timed.wait(minute, 69_000, true),
     ];
+    timed.made(69_000);
+    timed.count_again();
+    let later = [
+        timed.wait(minute, 500_000, true),
+        timed.wait(minute, 560_000, true),
+    ];
     vec![
         (
             "autosave_owed_as_often_as_the_project_wants",
             sim::probe::check(
                 waits == [false, false, true]
                     && next == [false, false, false, true]
-                    && earlier == [false, true],
+                    && earlier == [false, true]
+                    && later == [false, true],
                 format!(
-                    "after the start {waits:?}, after an autosave {next:?}, after an older save was loaded {earlier:?}"
+                    "after the start {waits:?}, after an autosave {next:?}, after an older save was loaded {earlier:?}, after a newer save was loaded {later:?}"
                 ),
             ),
         ),

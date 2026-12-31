@@ -42,9 +42,11 @@ use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::doorways::{self, SeenDoorways, ShutDoorways};
 use crate::hatches::Hatch;
+use crate::loaded_look::LoadedLook;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
 use crate::own_character::Turn;
+use crate::own_host::{Order, RECORDINGS};
 use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
@@ -982,8 +984,8 @@ pub(crate) struct Joined {
     pub(crate) level: Level,
     driver: Driver,
     look: Look,
-    /// Whether `look` began at the view of the player's character (`Look::joined`).
-    has_looked: bool,
+    /// What the look of a world that comes into play still waits for.
+    pub(crate) loaded_look: LoadedLook,
     controls: Controls,
     pub(crate) lifecycle: Option<Lifecycle>,
     job: Option<Job>,
@@ -1032,6 +1034,13 @@ pub fn install(
         .then(|| std::fs::File::create(folder.join("rebuilt.txt")).ok())
         .flatten()
         .map(std::io::BufWriter::new);
+    if let Some(host) = joining
+        .own_host
+        .as_ref()
+        .filter(|own| own.about().is_none())
+    {
+        host.order(Order::Record(folder.join(RECORDINGS)));
+    }
     app.insert_resource(crate::sim_host::LiveRules(joining.client().rules()));
     // Until the host's snapshots come, the stage's own start is shown.
     let first = Presented::new(start);
@@ -1068,6 +1077,7 @@ pub fn install(
         followed: None,
         contacts: None,
         place: None,
+        has_flights: has_flights(&level, lifecycle.as_ref()),
         ports: Arc::default(),
         others: Vec::new(),
         moved: None,
@@ -1124,7 +1134,7 @@ pub fn install(
             pitch: 0.0,
             yaw: 0.0,
         },
-        has_looked: false,
+        loaded_look: LoadedLook::joined(),
         controls: Controls::default(),
         lifecycle,
         job: None,
@@ -1146,6 +1156,13 @@ pub fn install(
         #[cfg(feature = "steam")]
         steam_info: None,
     });
+}
+
+/// Whether ships can fly from the areas of the game into space. They can in the space stage, and
+/// in a world whose areas were planned for flights.
+fn has_flights(level: &Level, lifecycle: Option<&Lifecycle>) -> bool {
+    crate::own_host::has_travel(level.name())
+        || lifecycle.is_some_and(|lifecycle| lifecycle.installer.is_in_space())
 }
 
 /// The loading screen a player sees from joining until the host's world
@@ -1574,7 +1591,7 @@ pub(crate) fn advance(
                     commands.insert_resource(OwnSeat(welcome.seat));
                 }
                 own.followed = None;
-                joined.has_looked = false;
+                joined.loaded_look = LoadedLook::joined();
                 // The host tells them again.
                 (own.contacts, own.place) = (None, None);
                 info!(target: "net", seat = welcome.seat.0, "joined again");
@@ -1724,13 +1741,6 @@ pub(crate) fn advance(
     states.0.insert("loading".into(), shown_loading);
     states.0.insert("world".into(), !shown_loading);
 
-    if !joined.has_looked {
-        let seat = joined.joining.seat;
-        let look = (joined.joining.client().authority()).and_then(|now| Look::joined(now, seat));
-        joined.has_looked = look.is_some();
-        joined.look = look.unwrap_or(joined.look);
-    }
-
     // The player's command for the ticks this frame predicts: held, as the
     // host's, while a movie the host plays for everyone is up.
     let Read { actions, turn } =
@@ -1765,6 +1775,7 @@ pub(crate) fn advance(
                 .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0));
     if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver)
         && !suppress_look
+        && joined.loaded_look.turns()
     {
         let held = crate::sim_host::held_pitch(own.presented.current(), joined.joining.seat);
         joined.look.turn(degrees, held);
@@ -1863,6 +1874,13 @@ pub(crate) fn advance(
     // waits); the client steps no world in it (issue 229).
     let perf_lock = crate::perf::enabled().then(Instant::now);
     let mut client = lock(&joined.joining.client);
+    // The first command for the world of a save looks where the save does.
+    let is_guest = joined.joining.own_host.is_none();
+    joined.loaded_look.begin_frame(client.epoch(), is_guest);
+    let host_has = (client.authority(), joined.joining.seat);
+    let looked = (joined.loaded_look).command(&mut joined.look, host_has, command);
+    let has_own_look = matches!(joined.driver, Driver::Player(None)) && !autopilot_active;
+    let command = if has_own_look { looked } else { command };
     let dialog_woke = dialog_action.is_some();
     if let Some(action) = dialog_action {
         client.act(action);
@@ -1902,6 +1920,7 @@ pub(crate) fn advance(
         let catalog: &vehicle_api::VehicleCatalog = swap.level.vehicles();
         let doorways = &mut *doorways;
         hatch.show((&*own, &*presented), seated, (catalog, doorways));
+        joined.loaded_look.shown();
     }
     if let Some(snap) = client.authority_arc().filter(|_| shows) {
         authority.0 = snap;

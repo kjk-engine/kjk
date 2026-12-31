@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use net::session::server::LEAST_RATE;
 use toml_edit::{DocumentMut, Item, TableLike};
 
+use crate::ModList;
+
 /// The most universes that a server can have.
 const MOST_UNIVERSES: usize = 64;
 
@@ -53,6 +55,8 @@ pub struct Settings {
     pub build: String,
     /// Record files that change the star systems and the vehicles.
     pub records: Vec<PathBuf>,
+    /// The mods of the server. The players need the same ones.
+    pub mods: Option<ModList>,
     /// The folders of KOTOR 1 and KOTOR 2. With them ships can land in the areas of KOTOR 1.
     pub games: Option<[PathBuf; 2]>,
     /// A universe is saved after so many seconds in any case.
@@ -95,6 +99,17 @@ impl Settings {
             hide_unknown_ships: all.flag("hide_unknown_ships", false)?,
             build: all.text_or("build", env!("KJK_GIT_SHA"))?,
             records: all.texts("records")?.into_iter().map(path).collect(),
+            mods: match (all.has("profile"), all.has("mods")) {
+                (false, false) => None,
+                (true, false) => Some(ModList::Profile(path(all.text("profile")?))),
+                (false, true) => {
+                    let folders = all.texts("mods")?.into_iter().map(path);
+                    Some(ModList::Folders(folders.collect()))
+                }
+                (true, true) => {
+                    return Err("a server has a `profile` or a list of `mods`, and not both".into());
+                }
+            },
             games: match (all.has("kotor1"), all.has("kotor2")) {
                 (false, false) => None,
                 // The Force powers of KOTOR 2 are in KOTOR 1 too.
@@ -113,6 +128,12 @@ impl Settings {
         const LEAST_SECRET: usize = 16;
         if self.secret.len() < LEAST_SECRET {
             return Err(format!("`secret` needs at least {LEAST_SECRET} letters"));
+        }
+        if self.mods.is_some() && !self.records.is_empty() {
+            return Err(
+                "`records` and mods do not work together. Put the records into a mod, because the players need them too"
+                    .to_string(),
+            );
         }
         if self.universes.is_empty() || self.universes.len() > MOST_UNIVERSES {
             return Err(format!("a server has 1 to {MOST_UNIVERSES} `universes`"));

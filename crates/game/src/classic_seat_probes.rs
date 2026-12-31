@@ -448,7 +448,7 @@ fn looks_to() -> Result<String, String> {
     let body = presented.0.current().body(Seat(0));
     let own = body.and_then(|body| body.player.as_ref());
     let own_deg = own.ok_or("there is no character")?.view[1];
-    // The view turns by degrees to the right, and the angle of a direction grows to the left.
+    // A look to the right is above 0, and it makes the angle smaller.
     let is_near = |turn: f32, from: f32| (turn - (from - 90.0)).abs() < 0.1;
     check(
         !is_near(on_foot, own_deg) && is_near(on_foot, CAMERA_DEG) && is_near(seated, own_deg),

@@ -25,8 +25,8 @@ use sim::{
     buttons, port_in_area,
 };
 use sim_core::universe::{CellFrame, FrameMotion, PortalSpec};
-use sim_core::{CellId, InternId, SimId};
-use sim_world::craft::{Contact, vehicle_buttons};
+use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
+use sim_world::craft::{Contact, RigidState, vehicle_buttons};
 use space_api::UniverseCatalog;
 use universe_host::probes::rig::{Begun, Rig, Saved};
 use vehicle_api::VehicleCatalog;
@@ -40,7 +40,7 @@ use crate::ports::{COLLAR, HALL, SITE, STATION, TEXT, Waypoint, area};
 use crate::traffic::catalogs;
 use crate::travel::{GUEST, PILOT, Trip, id};
 use crate::travellers::Planet;
-use crate::{CELL as SPACE, COURIER, TICKS_A_SECOND, holding, length};
+use crate::{BIKE, CELL as SPACE, COURIER, TICKS_A_SECOND, holding, length};
 
 const BOARDING_POD: &str = "kjk.vehicles:vehicle/boarding_pod";
 
@@ -405,6 +405,7 @@ impl Party {
         let cells = areas(&self.space);
         self.rig().load(Saved {
             head,
+            area: None,
             levels,
             cells,
             added: AddedInterest::default(),
@@ -651,6 +652,51 @@ fn waits_without_sensors() -> Result<String, String> {
         is_sent && is_near && hides == [[false; 2], [false, true]],
         format!(
             "the player on foot is sent the cell of the pod: {is_sent}. Whether the pod and the far ship are hidden, without the switch and with it: {hides:?}"
+        ),
+    )
+}
+
+/// A player in the hall, where a bike stands, asks for the seat of the pod at the port before the
+/// player's computer has the space around the station. The player waits and hears no refusal, and
+/// sits down as soon as the computer has that cell.
+fn waits_in_silence() -> Result<String, String> {
+    let mut trip = in_hall(BOARDING_POD)?;
+    let pod = trip.ship;
+    // An area without any vehicle never answers a wish for a seat, so a bike stands there too.
+    let catalog = Arc::clone(trip.drive.level.vehicles());
+    let bike = (catalog.vehicle(InternId::of(BIKE))).ok_or("there is no bike")?;
+    let at = CraftPos::from_metres([3.0, 3.0, 1.0]).ok_or("too far")?;
+    let body = RigidState::at(at, DetQuat::IDENTITY);
+    let bike = catalog.new_craft(bike, body, Medium::Air, PartInstanceId::default);
+    (trip.drive.universe.spawn_craft_in_cell(HALL, &bike)).ok_or("no number is left")?;
+    trip.drive.universe.set_portals_wait(true);
+    trip.heard.clear();
+    let mut input = TickInput::default();
+    // As the client of a session with several cells sends it.
+    let wish = Action::EnterSeat {
+        vehicle: pod,
+        seat: 0,
+    };
+    let action = Box::new(wish);
+    input.act(PILOT, Action::InCell { cell: HALL, action });
+    trip.tick(&input)?;
+    for _ in 0..TICKS_A_SECOND / 2 {
+        trip.tick(&TickInput::default())?;
+    }
+    let heard = std::mem::take(&mut trip.heard);
+    let waited = trip.drive.universe.seat_cell(PILOT) == Some(HALL);
+    let cell = (trip.drive.universe.entity_cell(pod)).ok_or("the pod is gone")?;
+    let mut input = TickInput::default();
+    input.act(PILOT, Action::CellReady { cell, ready: true });
+    trip.tick(&input)?;
+    for _ in 0..TICKS_A_SECOND / 2 {
+        trip.tick(&TickInput::default())?;
+    }
+    let sits = trip.drive.universe.seat_cell(PILOT) == Some(cell);
+    check(
+        waited && heard.is_empty() && sits,
+        format!(
+            "the player waited in the hall for half a second: {waited}, and heard {heard:?} meanwhile. The player sits in the pod after the computer has the cell: {sits}"
         ),
     )
 }
@@ -973,6 +1019,10 @@ pub fn probes() -> Checks {
         (
             "a player who waits for a seat knows only what is close",
             waits_without_sensors(),
+        ),
+        (
+            "a player who waits for a seat hears no refusal",
+            waits_in_silence(),
         ),
         ("the host tells of every port", nothing_is_left_out()),
         (

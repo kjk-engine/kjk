@@ -49,6 +49,12 @@ use crate::wire::{Reader, Writer};
 use crate::{CellFrame, Level, Snapshot, StepReason, TickInput, Universe, WorldConfig};
 
 pub fn probes() -> Checks {
+    let mut all = campaigns();
+    all.extend(super::group_probes::probes());
+    all
+}
+
+fn campaigns() -> Checks {
     vec![
         ("tables keep their rows in order", tables()),
         ("two cells change one table", merged_tables()),

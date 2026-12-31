@@ -265,6 +265,30 @@ pub struct Relay {
 }
 
 impl Relay {
+    /// A room that no signaling server knows, for a check. `engine` has its guests already.
+    #[cfg(feature = "probes")]
+    pub(crate) fn without_server(engine: RelayEngine, clock: Clock) -> io::Result<Self> {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            code: String::new(),
+            local: Peer::Local(0),
+            socket,
+            clock,
+            engine,
+            recv_buf: vec![0u8; RECV_BUF_LEN],
+            send_buf: Vec::with_capacity(MAX_RELAY_UDP),
+            lan_ip: None,
+            published: Vec::new(),
+            new_guests: None,
+            candidate_updates: None,
+            host_public: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            room_alive: Arc::new(AtomicBool::new(true)),
+            _room: DeleteOnDrop(None),
+        })
+    }
+
     /// Opens a hosted join-code room, discovers STUN/LAN UDP candidates,
     /// publishes them to the signaling Worker, and opens the WebSocket over
     /// which the Worker sends each guest. A failure after the room was made

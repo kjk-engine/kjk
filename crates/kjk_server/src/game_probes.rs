@@ -12,10 +12,13 @@ use net::handshake::{ClientModsSummary, Credentials, PeerTarget, Refusal};
 use net::io::{Clock, Udp};
 use net::session::cells_msg::CellPlace;
 use net::session::{Client, ClientConfig, ClientEvent, InstallRequest, LevelRequest};
+use net::wire::GameFingerprint;
 use net::{NetTime, Peer, Transport};
 use record::{ContentRecords, parse_record_toml};
+use rules::RuleBook;
 use server_port::files::AreaFiles;
 use sim::action::{Action, Goal, TravelOrder};
+use sim::hooks::ModHooks;
 use sim::module::{Link, ModuleData, ObjectData, ObjectKind, Placement};
 use sim::motion::AnimTable;
 use sim::moves::view_angles;
@@ -28,6 +31,10 @@ use vehicle_api::VehicleModels;
 
 use crate::probes::settings;
 use crate::{Mods, Ports, Settings, run};
+
+mod mods;
+
+pub use mods::{a_server_has_the_mods_of_its_settings, friends_play_a_sample_project};
 
 /// The time between two frames of a player's game.
 const FRAME_US: u64 = 8_000;
@@ -155,19 +162,41 @@ fn records(file: Option<&Path>) -> Result<ContentRecords, String> {
     own.with(&[("a_mod".to_string(), parse_record_toml(&text, "a_mod")?)])
 }
 
+/// The mods of a player's game beside their records.
+#[derive(Clone)]
+struct OwnMods {
+    game: vfs::Game,
+    hooks: Option<Arc<dyn ModHooks>>,
+    rules: Arc<RuleBook>,
+    /// What the game says about them when it connects.
+    says: Vec<GameFingerprint>,
+}
+
+impl Default for OwnMods {
+    fn default() -> Self {
+        Self {
+            game: vfs::Game::Kotor1,
+            hooks: None,
+            rules: Arc::new(RuleBook::defaults()),
+            says: Vec::new(),
+        }
+    }
+}
+
 /// A connection to `server`. `token` belongs to the place that the player had there before.
 fn client(
     server: SocketAddr,
     nonce: u64,
     token: Option<u64>,
+    mods: &OwnMods,
     now: NetTime,
 ) -> Result<Client, String> {
     let credentials = Credentials {
         build: "session-probe".to_string(),
-        rules_edition: rules::DEFAULTS.handshake_edition(),
+        rules_edition: mods.rules.handshake_edition(),
         combat_modes: combat_builtin::combat_modes().mode_versions(),
         sync_capable: false,
-        games: Vec::new(),
+        games: mods.says.clone(),
         name: "a player".to_string(),
         reconnect: token,
         client_mods: ClientModsSummary::default(),
@@ -175,6 +204,7 @@ fn client(
     };
     let config = ClientConfig {
         rejoin_us: REJOIN_US,
+        rules: Arc::clone(&mods.rules),
         ..ClientConfig::default()
     };
     let client = Client::connect(credentials, Peer::Addr(server), nonce, now, config);
@@ -186,6 +216,7 @@ struct GamePlayer {
     udp: Udp,
     server: SocketAddr,
     records: ContentRecords,
+    mods: OwnMods,
     frame_at: NetTime,
     asked_at: NetTime,
     walks: bool,
@@ -216,14 +247,24 @@ impl GamePlayer {
         nonce: u64,
         records: ContentRecords,
     ) -> Result<Self, String> {
+        Self::with_mods(server, clock, nonce, (records, OwnMods::default()))
+    }
+
+    fn with_mods(
+        server: SocketAddr,
+        clock: Clock,
+        nonce: u64,
+        (records, mods): (ContentRecords, OwnMods),
+    ) -> Result<Self, String> {
         let now = clock();
-        let client = client(server, nonce, None, now)?;
+        let client = client(server, nonce, None, &mods, now)?;
         let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         Ok(Self {
             client,
             udp: Udp::bind(own, clock).map_err(|why| why.to_string())?,
             server,
             records,
+            mods,
             frame_at: now,
             asked_at: now,
             walks: false,
@@ -247,7 +288,7 @@ impl GamePlayer {
         std::thread::sleep(AWAY);
         // What came for the old connection is of no use for the new one.
         while Transport::recv(&mut self.udp).is_some() {}
-        self.client = client(self.server, nonce, Some(token), clock())?;
+        self.client = client(self.server, nonce, Some(token), &self.mods, clock())?;
         self.ended = None;
         Ok(())
     }
@@ -256,7 +297,7 @@ impl GamePlayer {
     /// player's place on it.
     fn comes_back(&mut self, clock: &Clock, nonce: u64) -> Result<(), String> {
         let token = self.client.token();
-        self.client = client(self.server, nonce, token, clock())?;
+        self.client = client(self.server, nonce, token, &self.mods, clock())?;
         self.made.clear();
         self.ended = None;
         Ok(())
@@ -264,7 +305,7 @@ impl GamePlayer {
 
     fn port(&mut self, name: &str) -> Result<Level, String> {
         let content = server_port::Content {
-            game: vfs::Game::Kotor1,
+            game: self.mods.game,
             records: self.records.clone(),
             vehicles: &engine()
                 .registry::<VehicleModels>()
@@ -280,14 +321,15 @@ impl GamePlayer {
         // The characters of this server have the items and the classes of the game.
         let level = match server_port::has_tables(name) {
             true => {
-                level.with_tables_of(&MadeUp.level(&server_port::files::tables(vfs::Game::Kotor1))?)
+                level.with_tables_of(&MadeUp.level(&server_port::files::tables(self.mods.game))?)
             }
             false => level,
         };
         Ok(level
             .with_combat_modes(combat_builtin::combat_modes())
             .with_stage_plugins(combat_builtin::stage_plugins())
-            .with_odyssey_only(true))
+            .with_odyssey_only(true)
+            .with_mods(self.mods.hooks.clone()))
     }
 
     fn level(&mut self, place: &CellPlace) -> Result<Level, String> {
@@ -299,7 +341,8 @@ impl GamePlayer {
                 Ok(level
                     .with_combat_modes(combat_builtin::combat_modes())
                     .with_stage_plugins(combat_builtin::stage_plugins())
-                    .with_odyssey_only(true))
+                    .with_odyssey_only(true)
+                    .with_mods(self.mods.hooks.clone()))
             }
             CellPlace::Space { like: Some(like) } => Ok(self.level(like)?.as_open_space()),
             CellPlace::Inside {
@@ -867,25 +910,18 @@ cruise_share_per_s = 1
     ))
 }
 
-/// Runs all processes of the server as threads while `plays` runs.
-fn with_server<T>(
+/// Runs the whole server while `plays` runs.
+pub(crate) fn with_server<T>(
     settings: &Settings,
     world: &Ports,
     plays: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     let stops = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let stops = &stops;
-        let say = |what: &str| eprintln!("{what}");
-        let directory = scope.spawn(move || run::directory(settings, stops, &say));
-        let servers: Vec<_> = (0..settings.universes.len() as u16)
-            .map(|nth| scope.spawn(move || run::universe(settings, world, nth, stops, &say)))
-            .collect();
+        let server = scope.spawn(|| run::all(settings, world, &stops, &|what| eprintln!("{what}")));
         let played = plays();
         stops.store(true, Ordering::Relaxed);
-        for thread in servers.into_iter().chain([directory]) {
-            thread.join().map_err(|_| "a process panicked")??;
-        }
+        server.join().map_err(|_| "the server panicked")??;
         played
     })
 }
