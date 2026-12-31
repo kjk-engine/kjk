@@ -12,7 +12,7 @@ use sim_core::quat;
 use sim_core::universe::{
     CellFrame, FrameForces, FrameMotion, MOST_FRAMES_ABOVE, Portal, RigidXform, frame_and_parents,
 };
-use sim_core::{CellId, CellKind, DetQuat, SimId};
+use sim_core::{CellId, CellKind, DetQuat, InternId, SimId};
 use sim_world::craft::RigidState;
 
 use crate::cell_world::CellWorld;
@@ -29,21 +29,24 @@ type Cells = BTreeMap<CellId, CellWorld>;
 /// matter which of the cells comes first. The portals between the two cells
 /// move along. A cell without an anchor stays where it is from now on.
 ///
-/// An anchor can be stored together with its area. The cell stays anchored to it then, so that the
-/// room of a ship that stands there is still the room of this ship when the area is back. Open space
-/// remembers this in another way, because its ships also bring it back (`Asleep::followers`).
+/// A ship can be stored together with the area that it stands in. Its room is one of `rooms`, the
+/// cells that the universe made for the insides of ships. Such a room stays anchored then, so that it
+/// is still the room of this ship when the area is back. Open space remembers this in another way,
+/// because its ships also bring it back (`Asleep::followers`).
 pub(crate) fn follow(
     frames: &mut Frames,
     portals: &mut [Portal],
     cells: &mut Cells,
     homes: &BTreeMap<SimId, CellId>,
+    rooms: &BTreeMap<CellId, InternId>,
 ) {
     let is_stored = |frame: &CellFrame, entity: SimId| {
         let FrameMotion::Anchored { cell, .. } = frame.motion else {
             return false;
         };
         let is_area = (frames.get(&cell)).is_some_and(|home| home.kind != CellKind::Space);
-        is_area && !cells.contains_key(&cell) && !homes.contains_key(&entity)
+        let is_away = is_area && !cells.contains_key(&cell) && !homes.contains_key(&entity);
+        is_away && rooms.contains_key(&frame.id)
     };
     let anchored: Vec<(CellFrame, SimId)> = (frames.values())
         .filter_map(|frame| Some((*frame, anchor(frame)?)))

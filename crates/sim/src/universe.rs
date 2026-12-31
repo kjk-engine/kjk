@@ -2745,7 +2745,8 @@ impl Universe {
     /// is now.
     pub(crate) fn follow_anchors(&mut self) {
         let (cells, homes) = (&mut self.cells, &self.index.entities);
-        anchor::follow(&mut self.frames, &mut self.portals, cells, homes);
+        let rooms = &self.space.rooms;
+        anchor::follow(&mut self.frames, &mut self.portals, cells, homes, rooms);
     }
 
     /// What a tick of `seconds` does with the frames of the cells, and the search for those
