@@ -1302,9 +1302,11 @@ impl Drape {
                     let belt = pattern.belt(skin, guide, k, placed.place);
                     let sag = if limb > 0 { rest.sag } else { 0.0 };
                     let deep = keeps_out(rest.room, laps[guide]) + sag + SOFT - far - belt - gives;
-                    // The room for a flat triangle says nothing about the side of the limb on
-                    // which the point lies. With a long triangle, it is several centimetres.
-                    let depths = depths.map(|depth| depth + sag);
+                    // The room for a flat triangle says nothing about the side of a boot on which
+                    // the point lies. With a long triangle, it is several centimetres. In a thigh,
+                    // cloth that deep stays, or it would come out over the hands in the lap.
+                    let more = if pattern.skin_firm[k] { sag } else { 0.0 };
+                    let depths = depths.map(|depth| depth + more);
                     if deep <= 0.0 || deep > depths[1] {
                         continue;
                     }
