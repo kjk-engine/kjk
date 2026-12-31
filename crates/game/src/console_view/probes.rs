@@ -146,6 +146,8 @@ fn tells_why(world: &mut World) -> Vec<String> {
     let (host, asked) = OwnHost::that_told(vec![refused]);
     let mut joined = world.resource_mut::<crate::net_join::Joined>();
     joined.joining.own_host = Some(host);
+    world.init_resource::<crate::campaign_view::Writes>();
+    world.init_resource::<crate::campaign_view::Asked>();
     let mut frame = Schedule::default();
     frame.add_systems(crate::campaign_view::systems());
     // The first frame makes the list of what was asked for.
