@@ -167,7 +167,30 @@ The checks of mods need the modules of the samples first. The step "Events, serv
 
 ## What was checked
 
-RESULTS
+These checks ran on 31 December 2026 and 1 January 2027 on computers with Linux. One of these computers has a graphics card and both KOTOR games. None of them has Jedi Academy. The commits after the ones in the table only correct what the checks and a last review found.
+
+| What ran | Commit | Result |
+|---|---|---|
+| All approved tests with the features `rig`, `wasm` and `script-mods` | `83e4fa344` | 1,878 passed and 34 failed. The list below explains these failures. |
+| 150 approved tests of kjk Studio and its tools, on the computer with the graphics card | `2b3a2f3e3` | 149 passed and 1 failed. That test fails because of a change in `main`. |
+| 117 approved tests of the mod tools, with both KOTOR games | `ccc7d9c78` | All passed. |
+| All checks inside the game (`kjk sim probes`, `kjk net probes` and `kjk gui probes`) | `83e4fa344` | 3,989 checks in 368 groups ran, and 22 of them failed. The same 22 checks fail in `main`. The next section lists them. |
+| The six trials in `samples/trials`, in the real game | `83e4fa344` | All reached their goal. The trial `salvage` had to be corrected first and then ran again, because the console places a mine farther away than before. |
+| `kjk mod check` for six sample mods | `83e4fa344` | No mistakes were found. |
+| 92 of the 146 groups of vehicles, sessions and the network | `98a048aa9` | 446 checks passed and 1 failed. The check `what 5,000 fleets cost` allows 0.15 ms for one question, and this computer needed 0.28 ms. |
+| The checks of `kjk-server` (examples `checks`, `proof` and `endurance`) | `ccc7d9c78` | All passed. In `proof`, 64 players were on two server processes. One process was killed, and its players played again after 5.8 seconds. In `endurance`, server processes were killed or stopped 14 times, and no ship, player or credit was lost or doubled. It ran for its usual 60 seconds. |
+| Compiler and clippy for the whole workspace | `2b3a2f3e3` | No findings. |
+
+The 34 approved tests that failed in the complete run:
+
+- 27 tests start kjk Studio. The program was missing on that computer, and the computer has no graphics card. They passed on the other computer.
+- Two tests found faults of this branch. The faults are corrected, and the tests pass now. `kept_places_move` missed an entry in `data/rules/not-places.txt`. `studio_uses_the_files_of_a_mod_in_one_place` found that the vehicle editor of kjk Studio saved a file without looking for links first.
+- Two tests need something that was missing on that computer. `a_new_mod_of_every_template_passes_the_check` needs a KOTOR install, and `mod_build_checks_before_writing` needs the usual build folder. Both passed on the other computer.
+- Three tests fail because of changes in `main`. The next section names them.
+
+The checks of GitHub run the approved tests without the feature `rig`, all groups of vehicles, sessions and the network, the sample projects and the examples of the modding guide. So these did not run again here on the last commit.
+
+`kjk server-trial` plays a trial with two real games on a real server. It passed all 38 of its checks on 31 December, before the last merges of that day. On `3eed610ae` the first two stages passed. The third stage, travel, stopped because the script of the trial steered a character past the ramp of a ship. The travel of two players has not been repeated since then.
 
 ### Failures that `main` has too
 
