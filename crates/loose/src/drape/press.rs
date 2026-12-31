@@ -130,30 +130,19 @@ impl Rod {
         }
     }
 
-    /// Whether each of four places lies in the valley or less than `LAYER` below it, one bit for
-    /// each. `up` is as in `sees`, for each of them.
-    #[inline]
-    fn takes(&self, p: &[f32x4; 3], up: &[f32x4; 3], clear: f32) -> u32 {
-        let same = f32x4::splat;
-        let from = self.ends[0].to_array();
-        let whole = (self.ends[1] - self.ends[0]).to_array();
-        let per = 1.0 / (self.ends[1] - self.ends[0]).length_squared().max(1e-12);
-        let gap: [f32x4; 3] = std::array::from_fn(|k| p[k] - same(from[k]));
-        let at = (dot(gap, whole.map(same)) * same(per))
-            .fast_max(f32x4::ZERO)
-            .fast_min(f32x4::ONE);
-        let way: [f32x4; 3] = std::array::from_fn(|k| gap[k] - same(whole[k]) * at);
-        let high = dot(way, *up);
-        let beside = (dot(way, way) - high * high).fast_max(f32x4::ZERO);
-        // The round part of the valley, and its slope. The valley is the lower one of the two.
+    /// The rod for `Valley::takes`, with cloth on it that has its middle `clear` above it.
+    fn valley(&self, clear: f32) -> Valley {
+        let whole = self.ends[1] - self.ends[0];
         let radius = self.radius + clear;
-        let [_, cosine, tangent] = SLOPE;
-        let slope = beside.sqrt() * same(tangent) - same(radius / cosine);
-        let round = same(radius * radius) - beside;
-        let inside = beside.simd_lt(same((radius * SLOPE[0]) * (radius * SLOPE[0])));
-        let valley = inside.select(-round.fast_max(f32x4::ZERO).sqrt(), slope);
-        let near = beside.simd_lt(same((radius + WIDE) * (radius + WIDE)));
-        (near & (high - valley).simd_gt(same(-LAYER))).to_bitmask()
+        Valley {
+            from: self.ends[0].to_array().map(f32x4::splat),
+            whole: whole.to_array().map(f32x4::splat),
+            per: f32x4::splat(1.0 / whole.length_squared().max(1e-12)),
+            low: f32x4::splat(radius / SLOPE[1]),
+            round: f32x4::splat(radius * radius),
+            inside: f32x4::splat((radius * SLOPE[0]) * (radius * SLOPE[0])),
+            near: f32x4::splat((radius + WIDE) * (radius + WIDE)),
+        }
     }
 
     /// How much the valley counts at a place, when `radius` is the distance from the middle of
@@ -166,6 +155,45 @@ impl Rod {
         smooth((radius + WIDE - seat.beside) / FADES)
             * smooth((WIDE - apart) / FADES)
             * smooth((0.9 - self.along.dot(up).abs()) / 0.3)
+    }
+}
+
+/// The valley of a rod, for four places at a time.
+struct Valley {
+    from: [f32x4; 3],
+    whole: [f32x4; 3],
+    /// One over the square of the length of the rod.
+    per: f32x4,
+    /// How deep the slope would go below the middle of the rod.
+    low: f32x4,
+    /// The squares of the distance from the middle of the rod to the cloth on it, of the width
+    /// of the round part, and of the width of the whole valley.
+    round: f32x4,
+    inside: f32x4,
+    near: f32x4,
+}
+
+impl Valley {
+    /// Whether each of four places lies in the valley or less than `LAYER` below it, one bit for
+    /// each. `up` is as in `Rod::sees`, for each of them.
+    #[inline]
+    fn takes(&self, p: &[f32x4; 3], up: &[f32x4; 3]) -> u32 {
+        let gap: [f32x4; 3] = std::array::from_fn(|k| p[k] - self.from[k]);
+        let at = (dot(gap, self.whole) * self.per)
+            .fast_max(f32x4::ZERO)
+            .fast_min(f32x4::ONE);
+        let way: [f32x4; 3] = std::array::from_fn(|k| gap[k] - self.whole[k] * at);
+        let high = dot(way, *up);
+        let beside = (dot(way, way) - high * high).fast_max(f32x4::ZERO);
+        let near = beside.simd_lt(self.near);
+        if near.none() {
+            return 0;
+        }
+        // The round part of the valley, and its slope. The valley is the lower one of the two.
+        let slope = beside.sqrt() * f32x4::splat(SLOPE[2]) - self.low;
+        let round = (self.round - beside).fast_max(f32x4::ZERO).sqrt();
+        let valley = beside.simd_lt(self.inside).select(-round, slope);
+        (near & (high - valley).simd_gt(f32x4::splat(-LAYER))).to_bitmask()
     }
 }
 
@@ -340,6 +368,7 @@ impl Drape {
             normals[usize::from(sample.main)] * cut.outward[usize::from(sample.guide)]
         };
         let mut near: Vec<[f32x4; 3]> = Vec::new();
+        let mut all: Vec<[f32x4; 3]> = Vec::new();
         let mut close: Vec<usize> = Vec::new();
         let mut stands: Vec<f32x4> = Vec::new();
         let mut hidden: Vec<Option<bool>> = Vec::new();
@@ -353,18 +382,21 @@ impl Drape {
                      stands: &mut [f32x4]| {
             let room = f32x4::splat(pattern.prime[at].room);
             let level = f32x4::splat((MIDDLE * cut.wide[at]).clamp(LEVEL[0], LEVEL[1]));
-            let over = (near.iter().zip(stands))
-                .map(|(q, stands)| {
-                    let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - own[k]);
-                    let high = dot(gap, *up);
-                    let beside = (dot(gap, gap) - high * high).fast_max(f32x4::ZERO);
-                    let falls = (beside.sqrt() - level).fast_max(f32x4::ZERO);
-                    let over = high - f32x4::splat(FALLS) * falls + room;
-                    *stands = stands.fast_max(over);
-                    over
-                })
-                .fold(f32x4::splat(f32::MIN), f32x4::fast_max);
-            over.to_array().into_iter().fold(f32::MIN, f32::max)
+            let mut most = f32x4::splat(f32::MIN);
+            for (q, stands) in near.iter().zip(stands) {
+                let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - own[k]);
+                let high = dot(gap, *up);
+                // Most corners are below the cloth, and then they do not stand over the place.
+                if (high + room).simd_le(f32x4::ZERO).all() {
+                    continue;
+                }
+                let beside = (dot(gap, gap) - high * high).fast_max(f32x4::ZERO);
+                let falls = (beside.sqrt() - level).fast_max(f32x4::ZERO);
+                let over = high - f32x4::splat(FALLS) * falls + room;
+                *stands = stands.fast_max(over);
+                most = most.fast_max(over);
+            }
+            most.to_array().into_iter().fold(f32::MIN, f32::max)
         };
         // Four corners of the foot at a time.
         let fours = |list: &mut dyn Iterator<Item = Vec3A>, near: &mut Vec<[f32x4; 3]>| {
@@ -402,6 +434,7 @@ impl Drape {
             }));
             hidden.clear();
             hidden.resize(foot.len(), None);
+            fours(&mut foot.iter().copied(), &mut all);
             for (s, &(start, end)) in cut.flocks.iter().enumerate() {
                 if start == end || !cut.skirt[usize::from(cut.samples[s].guide)] {
                     continue;
@@ -418,9 +451,16 @@ impl Drape {
                 }
                 let far = size + LEVEL[1] + 2.0 * OUT;
                 close.clear();
-                close.extend(
-                    (0..foot.len()).filter(|&k| foot[k].distance_squared(place) < far * far),
-                );
+                let from = place.to_array().map(f32x4::splat);
+                for (row, q) in all.iter().enumerate() {
+                    let gap: [f32x4; 3] = std::array::from_fn(|k| q[k] - from[k]);
+                    let mut bits = dot(gap, gap).simd_lt(f32x4::splat(far * far)).to_bitmask();
+                    while bits != 0 {
+                        let k = 4 * row + bits.trailing_zeros() as usize;
+                        close.extend((k < foot.len()).then_some(k));
+                        bits &= bits - 1;
+                    }
+                }
                 if close.is_empty() {
                     continue;
                 }
@@ -584,15 +624,26 @@ impl Drape {
         let mut seats: Vec<(&Rod, Seat)> = Vec::with_capacity(rods.len());
         let mut close: Vec<&Rod> = Vec::with_capacity(rods.len());
         let fours: Vec<Rods> = rods.chunks(4).map(Rods::of).collect();
-        // The points that a rod may take down, with the plane of the body below each of them.
-        let mut low: Vec<(usize, Vec4, f32)> = Vec::new();
+        // The points that a rod may take down, with the plane of the body below each of them and
+        // one bit for each of the close rods that do it.
+        let mut low: Vec<(usize, Vec4, f32, u32)> = Vec::new();
+        let mut valleys: Vec<Valley> = Vec::with_capacity(rods.len());
         let laps = self.laps(pattern);
+        // The room below and above the cloth of a guide. The samples of a guide follow each other.
+        let mut rooms = (usize::MAX, 0.0, 0.0);
         for (s, &(start, end)) in cut.leads.iter().enumerate() {
             let guide = usize::from(cut.samples[s].guide);
             if start == end || !cut.skirt[guide] {
                 continue;
             }
-            let (below_it, clear) = (cut.below(guide, SHEET), CLEAR + cut.above(guide, SHEET));
+            if rooms.0 != guide {
+                rooms = (
+                    guide,
+                    cut.below(guide, SHEET),
+                    CLEAR + cut.above(guide, SHEET),
+                );
+            }
+            let (_, below_it, clear) = rooms;
             let (middle, size) = (middles[s], pattern.flock_size[s]);
             close.clear();
             for (own, four) in rods.chunks(4).zip(&fours) {
@@ -624,6 +675,8 @@ impl Drape {
             if close.is_empty() {
                 continue;
             }
+            valleys.clear();
+            valleys.extend(close.iter().map(|rod| rod.valley(clear)));
             let below = usize::from(ground.point);
             let mut patch = None;
             let mut arms = [const { None }; 2];
@@ -652,20 +705,27 @@ impl Drape {
                     let p = prime[(first + k).min(end as usize - 1)].place;
                     f32x4::new(p.extend(0.0).to_array())
                 }));
-                let takes = close.iter().map(|rod| rod.takes(&[x, y, z], &up, clear));
-                let any = takes.fold(0, |all, own| all | own);
+                let mut by = [0u32; 4];
+                for (own, valley) in valleys.iter().enumerate() {
+                    let mut bits = valley.takes(&[x, y, z], &up);
+                    while bits != 0 {
+                        by[bits.trailing_zeros() as usize] |= 1 << own;
+                        bits &= bits - 1;
+                    }
+                }
                 low.extend((0..count).filter_map(|k| {
                     let (plane, sum) = planes[k];
-                    (any & (1 << k) != 0 && sum > 0.0).then_some((first + k, plane, sum))
+                    (by[k] != 0 && sum > 0.0).then_some((first + k, plane, sum, by[k]))
                 }));
             }
-            for &(at, plane, sum) in &low {
+            for &(at, plane, sum, by) in &low {
                 let (placed, rest) = (&mut prime[at], &pattern.prime[at]);
                 let p = placed.place;
                 let (up, mut far) = (Vec3A::from_vec4(plane), plane.dot(p.extend(1.0)) / sum);
                 let up = up.normalize_or(Vec3A::Z);
                 seats.clear();
-                seats.extend(close.iter().filter_map(|&rod| {
+                let by = close.iter().enumerate().filter(|(k, _)| by & (1 << k) != 0);
+                seats.extend(by.filter_map(|(_, &rod)| {
                     let seat = rod.sees(p, up);
                     let radius = rod.radius + clear;
                     (seat.beside < radius + WIDE && seat.over(radius) > -LAYER)
@@ -727,9 +787,13 @@ impl Drape {
                         radius = (seat.far.sqrt() - far).clamp(0.01, rod.most);
                     }
                     let over = seat.over(radius + clear);
+                    let goes = into(over + LAYER, 0.5 * LAYER).min(most);
+                    if goes <= drop {
+                        continue;
+                    }
                     let tent = self.lies_over(pattern, guide, at, rod);
                     let counts = rod.counts(seat, up, radius + clear) * (1.0 - tent);
-                    drop = drop.max(into(over + LAYER, 0.5 * LAYER).min(most) * counts);
+                    drop = drop.max(goes * counts);
                 }
                 placed.place -= up * (drop * rest.share);
             }

@@ -187,6 +187,26 @@ impl Carried {
         (get(usize::from(a)) * w[0] + get(usize::from(b)) * w[1])
             + (get(usize::from(c)) * w[2] + get(usize::from(d)) * w[3])
     }
+
+    /// How the guide points turn this point, each by its weight, and the sum of their ways.
+    /// `turns` has the turn and the way of each guide point.
+    #[inline]
+    pub(super) fn turned<T>(
+        &self,
+        turns: &[T],
+        get: impl Fn(&T) -> (&Mat3A, Vec3A),
+    ) -> (Mat3A, Vec3A) {
+        let [(a, p), (b, q), (c, r), (d, s)] = self.links.map(|k| get(&turns[usize::from(k)]));
+        let w = &self.carry;
+        let sum =
+            |a: Vec3A, b: Vec3A, c: Vec3A, d: Vec3A| (a * w[0] + b * w[1]) + (c * w[2] + d * w[3]);
+        let turn = Mat3A::from_cols(
+            sum(a.x_axis, b.x_axis, c.x_axis, d.x_axis),
+            sum(a.y_axis, b.y_axis, c.y_axis, d.y_axis),
+            sum(a.z_axis, b.z_axis, c.z_axis, d.z_axis),
+        );
+        (turn, sum(p, q, r, s))
+    }
 }
 
 /// Rules that help some skirts and harm others, so each garment asks for them itself. Without
@@ -208,6 +228,10 @@ pub struct Rules {
     /// columns of guide points comes through itself there otherwise. Under a coat, or in stiff
     /// leather, this can hold a skirt on the wrong side of a leg.
     pub spread: bool,
+    /// Cloth in front of the legs does not get behind them between the two legs, and cloth
+    /// behind them does not get in front. The front flaps of an open coat would blow back there
+    /// otherwise, and a leg would come down on their outer side.
+    pub web: bool,
 }
 
 /// The cloth of a dressed body: made once for each setting of the sliders,
@@ -341,6 +365,17 @@ pub struct Pattern {
     pub(super) straight: Vec<f32>,
     /// How far the prime points of a sample lie from it, in metres.
     pub(super) flock_size: Vec<f32>,
+}
+
+/// A number for a place that is close to the numbers of most places next to it.
+fn beside(p: Vec3A) -> u32 {
+    /// The size of a cell, in metres.
+    const CELL: f32 = 0.015;
+    let cells = ((p + 4.0) / CELL).to_array().map(|x| x as u32);
+    (0..10)
+        .flat_map(|bit| (0..3).map(move |axis| (bit, axis)))
+        .map(|(bit, axis)| ((cells[axis] >> bit) & 1) << (3 * bit + axis))
+        .sum()
 }
 
 impl Pattern {
@@ -690,11 +725,18 @@ impl Pattern {
                 self.skin_firm[k] = self.skin.place[k].z < sole + FOOT;
             }
             let firm = own().filter(|&k| self.skin_firm[k]).map(|k| k as u16);
-            self.feet[limb - 3] = firm.collect();
-            self.foot_edges[limb - 3] = (self.feet[limb - 3].iter())
+            let place = |k: u16| self.skin.place[usize::from(k)];
+            let mut feet: Vec<u16> = firm.collect();
+            let mut edges: Vec<[u16; 2]> = (feet.iter())
                 .flat_map(|&a| cut.skin.near[usize::from(a)].map(|b| [a, b]))
                 .filter(|&[a, b]| b != NONE && a < b && self.skin_firm[usize::from(b)])
                 .collect();
+            // Four of them at a time are looked at together, so neighbours stand beside each
+            // other in the lists.
+            feet.sort_by_key(|&k| beside(place(k)));
+            edges.sort_by_key(|&[a, b]| beside(0.5 * (place(a) + place(b))));
+            self.feet[limb - 3] = feet;
+            self.foot_edges[limb - 3] = edges;
             self.find_corners(&cut, limb);
         }
         self.hem = (cut.hangs.iter().enumerate())

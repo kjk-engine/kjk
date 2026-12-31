@@ -16,6 +16,7 @@ use super::skin::{
     EXACT, Field, Found, QUICK, Seen, Trust, at_least, bend, dot, far_squared, measure, on_line,
     out, spread, unit, widen,
 };
+use super::web::{self, Web};
 use super::{Drape, TICK, orthogonal};
 use crate::Frame;
 
@@ -68,6 +69,10 @@ const STARTS: f32 = 0.1;
 /// How freely the skirt moves at the start of its way back, as `Drape::stirred`. A body that
 /// only breathes would otherwise leave it stiff.
 const WAKES: f32 = 0.75;
+
+/// The latest time after the last fast movement of a body that then stands perfectly still at
+/// which the cloth rests, in seconds, also when a skirt has to go back to its pose.
+const LATEST: f32 = 1.9;
 
 const UPRIGHT: f32 = 0.7;
 
@@ -601,7 +606,12 @@ impl Drape {
             } else if stay > MANY * count && (self.stirs || self.stirred > WAKES * 0.7) {
                 // The cloth of a body that stands perfectly still comes to rest, and nothing
                 // wakes it up again.
-                self.stirred = self.stirred.max(WAKES);
+                let wakes = if self.stirs {
+                    WAKES
+                } else {
+                    WAKES.min((LATEST - self.caught) / CALMS)
+                };
+                self.stirred = self.stirred.max(wakes);
                 self.folded[own].fill(0.0);
                 back = Back {
                     left: FALLS,
@@ -844,12 +854,8 @@ impl Drape {
     #[inline]
     pub(super) fn hold(&self, pattern: &Pattern, s: usize) -> (Vec3A, Vec3A) {
         let own = &pattern.sample_rest[s];
-        let turn = Mat3A::from_cols(
-            own.sum(|k| self.spin[k].0.x_axis),
-            own.sum(|k| self.spin[k].0.y_axis),
-            own.sum(|k| self.spin[k].0.z_axis),
-        );
-        let offset = turn * own.hung + own.sum(|k| self.spin[k].1);
+        let (turn, way) = own.turned(&self.spin, |(turn, way)| (turn, *way));
+        let offset = turn * own.hung + way;
         (
             offset + held_on(own, &pattern.cut.sample_seam[s], &self.seams),
             turn * own.normal,
@@ -882,12 +888,23 @@ impl Drape {
         }
         let (trust, quick) = (self.trust(), self.is_quick());
         let rules = pattern.rules[usize::from(part.guide)];
+        let web = if skirt && rules.web {
+            if self.caught > web::STAYS {
+                self.near_web[part.samples.clone()].fill(web::Near::NOTHING);
+                None
+            } else {
+                Web::of(&self.lines)
+            }
+        } else {
+            None
+        };
         if skirt && rules.arm && !quick {
             self.turned[usize::from(part.guide)] = self.is_turned(pattern, part);
         }
         if skirt && rules.hilt && !rods.is_empty() {
             self.find_over(pattern, part, &rods);
         }
+        let props = self.props_of(pattern, usize::from(part.guide));
         let mut arms = std::mem::take(&mut self.kept_arms[usize::from(part.guide)]);
         if quick {
             arms.iter_mut().for_each(|arm| {
@@ -954,6 +971,10 @@ impl Drape {
                 firm: false,
                 eases: 0.0,
             };
+            if let Some(web) = &web {
+                let front = cut.front[usize::from(sample.main)];
+                self.touch_web(web, (s, thick, front), (was, p), &base);
+            }
             let first = self.contacts.len();
             self.ceded[s] = [0.0; LIMBS];
             self.gave[s] = Vec3A::ZERO;
@@ -977,17 +998,23 @@ impl Drape {
                 _ => p,
             };
             self.sample_free[s] = p;
+            // The limbs that are too far away, one bit for each.
+            let (rooms, slack) = (&pattern.sample_room[s], self.slack[s]);
+            let mut far_away = 0u32;
+            for (limb, (own, room)) in self.room[main].iter().zip(rooms).enumerate() {
+                far_away |= u32::from(own.gap > room + slack) << limb;
+            }
             for (limb, &middle) in near.iter().enumerate() {
                 if middle == NONE || !self.wool.on_body {
                     self.seeds[s][limb] = NONE;
                     self.ways[s][limb] = Vec3::ZERO;
                     continue;
                 }
-                let touches = pattern.sample_room[s][limb] + self.slack[s];
-                if self.room[main][limb].gap > touches {
+                if far_away & (1 << limb) != 0 {
                     self.ways[s][limb] = Vec3::ZERO;
                     continue;
                 }
+                let touches = rooms[limb] + slack;
                 let found = self.found[s][limb];
                 let mut seen = found.seen_with(&self.skin, p, touches, &trust);
                 let presses = self.presses(pattern, guide, limb);
@@ -1134,7 +1161,7 @@ impl Drape {
                     .any(|c| matches!(c.limb, 1 | 2));
             if !self.capsules.is_empty() {
                 let before = self.contacts.len();
-                self.touch_props(pattern, (s, thick), (&rods, was, p), &base);
+                self.touch_props(pattern, (s, &props), (&rods, was, p), &base);
                 pinched |= skirt && self.contacts.len() > before;
             }
             if pinched {
@@ -1968,27 +1995,45 @@ impl Drape {
         }
     }
 
+    /// What all samples of a guide have in common when they meet a weapon.
+    fn props_of(&self, pattern: &Pattern, guide: usize) -> Props {
+        let (cut, count) = (&pattern.cut, self.capsules.len());
+        let above = cut.above(guide, super::pattern::LAYER);
+        let thick = cut.thickness[guide] + 0.004 + above;
+        let skirt = cut.skirt[guide];
+        Props {
+            thick,
+            below: thick - above + cut.below(guide, super::pattern::LAYER),
+            under: skirt && count > 0 && self.under[guide * count..][..count].contains(&true),
+        }
+    }
+
     /// Finds the weapons that a sample meets.
     fn touch_props(
         &mut self,
         pattern: &Pattern,
-        (s, thick): (usize, f32),
+        (
+            s,
+            &Props {
+                thick,
+                below,
+                under,
+            },
+        ): (usize, &Props),
         (rods, was, p): (&[Rods], Vec3A, Vec3A),
         base: &Contact,
     ) {
         let guide = usize::from(pattern.cut.samples[s].guide);
         let skirt = pattern.cut.skirt[guide];
         let mut bed = None;
-        let thick = thick + 0.004 + pattern.cut.above(guide, super::pattern::LAYER);
         let count = self.capsules.len();
-        let below = thick - pattern.cut.above(guide, super::pattern::LAYER)
-            + pattern.cut.below(guide, super::pattern::LAYER);
+        let any_under = under;
         let (mut near, mut wide) = (0, 0);
         for at in 0..count {
             let under = skirt && self.over[s * count + at] > 0;
             if at % 4 == 0 {
                 near = rods[at / 4].near(p, p - was, thick + SLACK);
-                wide = if skirt && self.under[guide * count..][..count].contains(&true) {
+                wide = if any_under {
                     rods[at / 4].near(p, p - was, TELLS)
                 } else {
                     0
@@ -2004,6 +2049,7 @@ impl Drape {
                 was: old,
                 now: new,
                 radius,
+                ..
             } = self.capsules[at];
             let room = radius + if under { below } else { thick };
             let a = on_line(p, new);
@@ -2523,13 +2569,41 @@ impl Ride {
     }
 }
 
-/// A weapon in motion: where its two ends were in the last step, and where
-/// they are now.
+/// A weapon in motion: where the cloth met its two ends in the last step, and where it meets
+/// them now.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Capsule {
     pub was: [Vec3A; 2],
     pub now: [Vec3A; 2],
+    /// Where the ends really are.
+    pub at: [Vec3A; 2],
     pub radius: f32,
+}
+
+impl Capsule {
+    /// Where the cloth meets the weapon when its ends go to `at` in this step.
+    ///
+    /// A picture shows the weapon where it is at that time, which is up to one step after the
+    /// last step here, and a blade goes up to 10 cm in one step. So the cloth makes way for a
+    /// fast weapon one step early.
+    pub(super) fn ahead(&self, at: [Vec3A; 2]) -> [Vec3A; 2] {
+        /// A weapon runs ahead from the first number on, and all of its way from the second one
+        /// on. In metres for each step.
+        const FAST: [f32; 2] = [0.02, 0.04];
+        let ways = [0, 1].map(|end| at[end] - self.at[end]);
+        let most = ways[0].length().max(ways[1].length());
+        let share = smooth((most - FAST[0]) / (FAST[1] - FAST[0]));
+        [0, 1].map(|end| at[end] + ways[end] * share)
+    }
+}
+
+/// What all samples of a guide have in common when they meet a weapon.
+struct Props {
+    /// The room that the cloth of the guide takes over a weapon, and below one, in metres.
+    thick: f32,
+    below: f32,
+    /// Whether a part of the skirt lies over a weapon.
+    under: bool,
 }
 
 /// Four weapons side by side, to find the ones that a sample may meet.

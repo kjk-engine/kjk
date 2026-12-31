@@ -50,6 +50,7 @@ mod relax;
 mod skin;
 mod solve;
 mod tuck;
+mod web;
 
 use std::sync::Arc;
 
@@ -287,6 +288,8 @@ pub struct Drape {
     axes: [Vec<Vec3A>; LIMBS - 1],
     /// The pieces of these lines and how they moved in this step.
     lines: [Vec<limb::Piece>; LIMBS - 1],
+    /// What each sample knows about the skin between the legs.
+    near_web: Vec<web::Near>,
     /// The inner sides of the two elbows.
     creases: [limb::Crease; 2],
     // The guide points.
@@ -347,6 +350,8 @@ pub struct Drape {
     /// How each triangle of the present guide moves before the passes, and the limbs that
     /// it may meet.
     moves: Vec<limb::Moves>,
+    /// The way of each guide point in the present step besides the way of the whole body.
+    goes: Vec<Vec3A>,
     /// How the limbs moved in the last step, and how they move in this one.
     swings: [limb::Swing; 2],
     /// For each sample and each weapon, the way out in the last step.
@@ -473,6 +478,7 @@ impl Drape {
             capsules: Vec::new(),
             axes: Default::default(),
             lines: Default::default(),
+            near_web: vec![web::Near::NOTHING; samples],
             creases: Default::default(),
             place: pattern.guide.clone(),
             speed: vec![Vec3A::ZERO; count],
@@ -514,6 +520,7 @@ impl Drape {
             ride: solve::Ride::default(),
             strayed: vec![Vec3A::ZERO; count],
             moves: Vec::new(),
+            goes: Vec::new(),
             swings: Default::default(),
             below,
             aside: Vec::new(),
@@ -930,6 +937,7 @@ impl Drape {
         for capsule in &mut self.capsules {
             move_all(&mut capsule.was);
             move_all(&mut capsule.now);
+            move_all(&mut capsule.at);
         }
         self.turn.iter_mut().for_each(|q| *q = way.rotation * *q);
         self.forget();
@@ -1028,6 +1036,7 @@ impl Drape {
         self.found_below.fill(Found::NOTHING);
         self.found_above.fill(Found::NOTHING);
         self.beneath.fill(false);
+        self.near_web.fill(web::Near::NOTHING);
         self.layers.clear();
         self.shown.forget();
     }
@@ -1133,15 +1142,18 @@ impl Drape {
             let own = mix(was.hung[k], now.hung[k]);
             let frame = self.world[usize::from(hung.above)].then(own);
             let ends = [0, 1].map(|end| hung.before[end].lerp(hung.prop.ends[end], done));
-            let now = solve::ends(frame, ends);
+            let at = solve::ends(frame, ends);
             let radius = hung.prop.radius;
             match self.capsules.get_mut(k) {
                 Some(capsule) => {
-                    (capsule.was, capsule.now, capsule.radius) = (capsule.now, now, radius);
+                    let now = if hung.on_belt { at } else { capsule.ahead(at) };
+                    (capsule.was, capsule.now, capsule.at) = (capsule.now, now, at);
+                    capsule.radius = radius;
                 }
                 None => self.capsules.push(solve::Capsule {
-                    was: now,
-                    now,
+                    was: at,
+                    now: at,
+                    at,
                     radius,
                 }),
             }

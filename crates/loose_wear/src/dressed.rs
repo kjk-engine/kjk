@@ -296,6 +296,7 @@ impl BodySurface {
                 crease,
                 hilt,
                 spread,
+                web,
                 ..
             } = &*worn.guide;
             let rules = Rules {
@@ -303,6 +304,7 @@ impl BodySurface {
                 crease,
                 hilt,
                 spread,
+                web,
             };
             pattern.follow(at, rules);
         }

@@ -286,6 +286,9 @@ pub struct Cut {
     /// The held point closest to each point along the edges. A point without one, and a held
     /// point, has itself here.
     pub(super) root: Vec<u16>,
+    /// 1 for a point of a skirt that hangs in front of the legs at rest, and -1 for one behind
+    /// them. The line between the two goes through the middle of all skirts.
+    pub(super) front: Vec<f32>,
     /// The neighbours of each point: a range of `ring`.
     pub(super) rings: Vec<(u32, u32)>,
     pub(super) ring: Vec<u16>,
@@ -309,6 +312,10 @@ pub struct Cut {
     /// The drawn triangles between three prime points. A corner has the sign -1 when its
     /// prime point lies on the other side of the cloth than the triangle.
     pub(super) faces: Vec<([u32; 3], [f32; 3])>,
+    /// The same triangles by the samples of their corners, with the length of their longest edge
+    /// at rest. The ones of a sample are a range of `long`.
+    pub(super) long: Vec<([u32; 3], f32)>,
+    pub(super) longs: Vec<(u32, u32)>,
     /// The longest edge of these triangles at each point, in metres.
     pub(super) wide: Vec<f32>,
     /// The prime points of each sample are a range of `prime`.
@@ -546,6 +553,19 @@ impl Cut {
         let points: Vec<Vec3> = (dress.guides.iter())
             .flat_map(|g| g.sheet.points.iter().copied())
             .collect();
+        let skirts = (points.iter().zip(&self.of))
+            .filter(|(_, guide)| self.hangs[usize::from(**guide)] == Hangs::Skirt);
+        let (back, front) = skirts.fold((f32::MAX, f32::MIN), |(back, front), (p, _)| {
+            (back.min(p.y), front.max(p.y))
+        });
+        let ahead = |p: &Vec3| {
+            if p.y > 0.5 * (back + front) {
+                1.0
+            } else {
+                -1.0
+            }
+        };
+        self.front = points.iter().map(ahead).collect();
         let held: Vec<u16> = (0..self.of.len() as u16)
             .filter(|&k| self.held[usize::from(k)] >= 1.0)
             .collect();
@@ -816,6 +836,8 @@ impl Cut {
                     if same != turned { 1.0 } else { -1.0 }
                 });
                 self.faces.push((own.map(|k| k as u32), side));
+                let longest = p.distance(q).max(q.distance(r)).max(r.distance(p));
+                self.long.push((own.map(|k| k as u32), longest));
                 for (k, (at, next)) in [(p, q), (q, r), (r, p)].into_iter().enumerate() {
                     for own in [own[k], own[(k + 1) % 3]] {
                         self.wide[own] = self.wide[own].max(at.distance(next));
@@ -823,6 +845,26 @@ impl Cut {
                 }
             }
         }
+        // Each triangle comes once for each sample that it has a corner of.
+        let of = |k: u32| self.prime[k as usize].sample;
+        let mut all: Vec<(u16, ([u32; 3], f32))> = Vec::new();
+        for &(face, rest) in &self.long {
+            let mut samples = face.map(of);
+            samples.sort_unstable();
+            all.extend(
+                samples
+                    .chunk_by(|a, b| a == b)
+                    .map(|s| (s[0], (face, rest))),
+            );
+        }
+        all.sort_by_key(|(sample, _)| *sample);
+        self.long = all.iter().map(|(_, face)| *face).collect();
+        self.longs = (0..self.samples.len())
+            .map(|s| {
+                let to = |s| all.partition_point(|(sample, _)| usize::from(*sample) < s) as u32;
+                (to(s), to(s + 1))
+            })
+            .collect();
     }
 
     /// Adds the way out of each face to its corners, with its area as the weight.
