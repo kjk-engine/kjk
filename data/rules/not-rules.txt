@@ -450,12 +450,14 @@ crates/sim/src/install.rs VERSION  # format version
 crates/sim/src/install.rs VOICE_AND_ANIM_PARTS_SINCE  # format version threshold: install version that added split animation digests and voice lengths
 crates/sim/src/install.rs WALKER_HALF_WIDTH_M  # jump placement: the tested column (KOTOR's walker is a point)
 crates/sim/src/install.rs WIDE_TOP_BUMP_M  # jump placement: how far a drawn floor's top may stray from its plane under a body's edge
+crates/sim/src/interest.rs COMING_S  # what a co-op client is sent, not what happens: in how many seconds a ship that no sensors have found could be at the own one, so that it goes to the player
 crates/sim/src/interest.rs FAR_M  # what a co-op client is sent, not what happens: from how far away a ship goes less often
 crates/sim/src/interest.rs MAX_ALWAYS  # what a co-op client is sent, not what happens: the most entities of one cell whose changes always go
 crates/sim/src/interest.rs MAX_SEEN_CELLS  # what a co-op client is sent, not what happens: the most cells for one player
 crates/sim/src/interest.rs MOST_TOUCHING  # what a co-op client is sent, not what happens: the most ships that go as they are because they are near
 crates/sim/src/interest.rs PORTAL_M  # what a co-op client is sent, not what happens: how near a portal is when the cell behind it goes to the player's client
 crates/sim/src/interest.rs SEEN_RADII  # what a co-op client is sent, not what happens: from how many of its radii away a player sees a ship without sensors
+crates/sim/src/interest.rs SHOT_SEEN_M  # what a co-op client is sent, not what happens: from how far away a player sees a shot, and with it the ship that fired it
 crates/sim/src/interest.rs TOUCH_S  # what a co-op client is sent, not what happens: in how many seconds a ship that goes as it is could touch the own one
 crates/sim/src/instance.rs KEPT_LEVELS  # a buffer's size: of how many levels a thread keeps instance tables
 crates/sim/src/instance.rs KEPT_TABLES  # a buffer's size: the instance tables of one level that a thread keeps
@@ -1885,6 +1887,7 @@ crates/sim/src/script/state.rs LEAVE_SEAT  # the code of `ActionLeaveVehicle` in
 crates/sim/src/script/vehicles.rs NOBODY  # what `GetVehicleFaction` gives when nobody is in the vehicle (`VEHICLE_FACTION_NONE`)
 crates/sim/src/script/vehicles.rs PARTY  # the number of the party among the factions (`VEHICLE_FACTION_PARTY`)
 crates/sim/src/snapshot.rs HAS_BOARDINGS  # set in the number of standings when the boardings follow them
+crates/sim/src/snapshot.rs NUMBERS_OF_CLIENT  # what a co-op client is sent, not what happens: room for what the client makes by itself
 crates/sim/src/universe_boarding.rs BEHIND_M  # where somebody comes out behind a port: how far behind it and how far to the side, in metres
 crates/sim/src/universe_ports.rs BELOW_M  # how far the opening of a port in an area reaches below the floor, in metres
 crates/sim/src/universe_ports.rs LIFTS_MM  # how much higher somebody comes out of an opening when something low is in the way, in millimetres

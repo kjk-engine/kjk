@@ -68,6 +68,9 @@ pub struct ClientCell {
     /// The tick of the state in which each entity was drawn last.
     drawn: BTreeMap<SimId, u64>,
     told_loaded: bool,
+    /// The newest snapshot that came and was not rebuilt, and which of the 8 before it came
+    /// (`ClientCells::only_confirms`).
+    came: Option<(u64, u8)>,
 }
 
 impl ClientCell {
@@ -76,6 +79,18 @@ impl ClientCell {
     fn newest(&self, now: NetTime, rebuild_us: u64) -> Option<&CellRebuilt> {
         let rebuilds = (self.first_at).is_some_and(|at| now.since(at) < rebuild_us);
         self.ring.newest().filter(|_| !rebuilds)
+    }
+
+    /// Notes that the snapshot of `tick` came.
+    fn note(&mut self, tick: u64) {
+        let rebuilt = || self.ring.newest().map(|made| (made.state.tick, 0));
+        let (newest, mask) = self.came.or_else(rebuilt).unwrap_or((tick, 0));
+        // The bit of the newest one is the lowest here.
+        let all = (u32::from(mask) << 1) | 1;
+        self.came = Some(match tick.checked_sub(newest) {
+            Some(by) => (tick, ((all << by.min(16)) >> 1) as u8),
+            None => (newest, ((all | (1 << (newest - tick).min(16))) >> 1) as u8),
+        });
     }
 
     /// Rebuilds a snapshot, and puts the crafts that the player only sees at their `places`
@@ -128,6 +143,10 @@ pub struct ClientCells {
     pub oldest_drawn: u64,
     /// The tick that was drawn last.
     drawn: u64,
+    /// The client rebuilds the first snapshot of each cell and only confirms the later ones. For a
+    /// probe that measures a host with many players: a client that rebuilds needs more time and
+    /// memory than the host needs for it.
+    pub only_confirms: bool,
 }
 
 impl ClientCells {
@@ -160,6 +179,7 @@ impl ClientCells {
             longest_wait_us: 0,
             drawn: BTreeMap::new(),
             told_loaded: told.adopt,
+            came: None,
         };
         self.cells.insert(told.cell, cell);
     }
@@ -210,6 +230,10 @@ impl ClientCells {
         if cell.ring.epoch() != epoch {
             return None;
         }
+        if self.only_confirms && cell.first_at.is_some() {
+            cell.note(tick);
+            return None;
+        }
         let Ok(payload) = Payload::read_cell(epoch, tick, bytes) else {
             self.error("snapshot not read");
             return None;
@@ -258,6 +282,9 @@ impl ClientCells {
     /// Finds where every entity is drawn from, a little behind the newest
     /// snapshot.
     pub fn draw(&mut self) {
+        if self.only_confirms {
+            return;
+        }
         let newest = |cell: &ClientCell| Some(cell.ring.newest()?.state.tick);
         let Some(tick) = self.cells.values().filter_map(newest).max() else {
             return;
@@ -301,12 +328,16 @@ impl ClientCells {
     fn confirms(&self, now: NetTime, rebuild_us: u64) -> Vec<CellConfirm> {
         (self.cells.iter())
             .map(|(id, cell)| {
-                let tick = cell.newest(now, rebuild_us).map(|made| made.state.tick);
+                let rebuilt = || {
+                    let tick = cell.newest(now, rebuild_us)?.state.tick;
+                    Some((tick, confirmed_mask(&cell.ring, Some(tick))))
+                };
+                let newest = cell.came.or_else(rebuilt);
                 CellConfirm {
                     cell: *id,
                     epoch: cell.ring.epoch(),
-                    tick,
-                    mask: confirmed_mask(&cell.ring, tick),
+                    tick: newest.map(|(tick, _)| tick),
+                    mask: newest.map_or(0, |(_, mask)| mask),
                 }
             })
             .collect()
@@ -712,6 +743,7 @@ impl CellClient {
             Message::Installed { epoch, .. } => {
                 self.cells = ClientCells {
                     errors: std::mem::take(&mut self.cells.errors),
+                    only_confirms: self.cells.only_confirms,
                     ..ClientCells::default()
                 };
                 self.switched = false;

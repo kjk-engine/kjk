@@ -1189,6 +1189,19 @@ impl Universe {
         self.space.elsewhere.get(&place).copied()
     }
 
+    /// The same for a ship that still charges for the journey.
+    pub(crate) fn heads_elsewhere(&self, travel: &Travel, sky: &Sky) -> Option<u16> {
+        let place = match travel {
+            Travel::Charging { goal, .. } => match goal {
+                Goal::Jump(to) => sky.catalog.place(*to)?.system,
+                Goal::Land(site) => *site,
+                Goal::Cruise(_) | Goal::Launch => return None,
+            },
+            travel => return self.ends_elsewhere(travel, sky),
+        };
+        self.space.elsewhere.get(&place).copied()
+    }
+
     /// A tick of a ship that charges.
     fn charge(
         &mut self,

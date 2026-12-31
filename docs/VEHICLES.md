@@ -710,6 +710,9 @@ These rules apply to such a ship.
   enough. Until the area runs, nobody can stand up.
 - A game has each area only once, so only one ship at a time has it. A second ship with the same
   area has no inside until the first ship is gone.
+- On a server the ship takes its areas along to a star system that another process runs. It stays when
+  the other process does not have these areas, or when another ship has them there already. The
+  players on board then read why ([`SERVER.md`](SERVER.md), "Limits").
 - The doors, the people and the scripts of the area work as they do in the game. A script or a
   door that leads out of the area still leads to the place that the game wrote there.
 - The game draws the ships and the shots outside of the windows only while the ship is in open
@@ -1385,9 +1388,10 @@ change what the sensors find, for all vehicles or only for some
 (`docs/modding-sdk/tier3-spec.md`, section "Decisions about space").
 
 The list exists only on the host. The host sends each player who joined the list of that player's
-own ship, up to five times a second. The ships that are not in the list are sent too, because the
-game draws them. A server can hold them back (the setting `hide_unknown_ships` in
-[`SERVER.md`](SERVER.md)).
+own ship, up to five times a second. A ship that is in no list of the player's side is not sent, and
+the game does not draw it. The section "Ships that the sensors have not found" of
+[`SERVER.md`](SERVER.md) says which ships are sent all the same, and how a host switches this off. A
+player who plays alone is sent every ship.
 
 ### Guided missiles
 
@@ -2734,7 +2738,7 @@ vehicle, because the main screen is hidden there.
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ships that are taken`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `duels between ships`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `limits of records`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ships that are taken`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `duels between ships`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `limits of records`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `unknown ships`, `hosts of unknown ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 The crate `kjk` has the groups `space stage` and `areas of the space stage` of `kjk sim probes`
 (`crates/kjk/src/net_host_space_probes.rs`). The approved test `space_stage` expects exactly 14
@@ -2884,10 +2888,8 @@ the first one. The origin of an area is not the middle of the ship. `VehicleDef:
 where the ship is for somebody in the area, and `VehicleDef::body_of_inside` says where the area is
 for everybody outside. The checks are the group `areas inside of ships` of `kjk sim probes`.
 
-Only a campaign asks its host for the areas inside of ships, and a campaign runs in one process. A
-ship whose inside is an area cannot go to another universe of a server
-(`HandoffRefused::AreaInside`), because each universe has an area only once. The ships of a server
-have rooms, and those go along.
+The areas go along when the ship flies to another universe of a server (`docs/NET.md`, "Areas inside
+of ships").
 
 The computer of the player who steers predicts the vehicle, so the controls
 answer at once. The host sends the exact state, and the prediction starts again

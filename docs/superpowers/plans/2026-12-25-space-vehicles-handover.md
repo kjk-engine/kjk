@@ -102,8 +102,7 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | 4.8, 4.10 | The private data of a player is the third section of the part of a cell. | The contacts of a player are a message of their own. The third section is reserved and empty. |
 | 4.8, 8 | A ship that a player only sees is guessed for at most 100 ms. | It is guessed for up to 1.5 s, because far ships are in every twelfth packet. |
 | 4.8, 8 | A correction is at most 25 cm on a poor connection. | This is so when single packets are lost. On some rides a correction is larger when two packets in a row are lost at 150 to 250 ms. A bike was over the limit on 11 of 96 rides, and the courier on 3 and 5 of 16. |
-| 4.8, 27.2 | Ships that the sensors have not found are never sent. | This is the setting `hide_unknown_ships` of the server, and it is off by default. Such a ship is still sent when it is very near, is a missile, is about to touch the player's ship, belongs to the player's group, or when the list of 64 contacts is full. Otherwise players would hit invisible ships. |
-| 4.8 | Every ship can move to another server. | A ship with an area of a game inside stays on its server. The other server does not have the state of that area. |
+| 4.8, 27.2 | Ships that the sensors have not found are never sent. | They are sent while the player can see them or one of their shots without sensors, and when they could touch the player's ship within 1.5 seconds. Otherwise players would hit invisible ships. The section "Ships that the sensors have not found" of `docs/SERVER.md` has the whole list. |
 | 8 | The final hash of the ship's run is pinned. | `sim-determinism` compares four computers with each other instead. A pinned hash would change with every change of the flight. |
 | 26.3 | A tick with two cells that change the same global is done once. | It is done a second time. The header of `crates/sim/src/campaign_merge.rs` gives the reason. |
 
@@ -129,7 +128,7 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 
 | Section | The design | The code, and why |
 |---|---|---|
-| 9, Tier 1 | Orders are data records. | An order is one of five fixed words with a target or a place. A record would only repeat the word. |
+| 9, Tier 1 | Orders are data records. | An order is one of six fixed words with a target or a place. A record would only repeat the word. |
 | 18.1 | All mods together have 1,000,000 units of fuel in a tick. | They have 520,000, because experiment E11 measured 0.36 ms for that. |
 | 18.4, 19.3 | The names `read_actor_lock`, `read_life_state`, `read_stealth_state` and `combat.killed`. | They are `read_actor_hold`, `read_actor_state` and `character.died`. |
 | 22 | The times of the event bus, of `relation()` and of a screen. | The limits in the checks are four times those of the design, because the computers of CI are slow. |

@@ -4,6 +4,7 @@
 //! The hosts do all of this by themselves (`UniverseHost::sail_with`). The checks only play,
 //! and connect a player whom a server sent away to the other server.
 
+mod areas;
 mod crowded;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,13 +22,15 @@ use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, IdShare, Medium, SimId};
 use universe_host::ferry::Ferry;
 use universe_host::handoff::{Handoffs, Memory, Store};
-use universe_host::host::{CellChange, Cells, Used};
+use universe_host::host::{CellChange, Cells, InsideLevel, Used};
 use universe_host::keeper::{self, Keeper, Pace, Writer};
 use universe_host::probes::rig::{Begun, Levels, Rig};
+use universe_host::stepper::ForInside;
 use universe_host::storage::{Claim, Commit, Database, DatabaseError, InMemory};
 use universe_host::{HostEvent, Passage};
 
 use crate::docks::ABOARD;
+use crate::ship_areas::{DECK, HOLD, deck_named};
 use crate::travel::{DANTOOINE_SYSTEM, GUEST, PILOT, TATOO_SYSTEM, TATOOINE, Trip, id, level_for};
 use crate::{CELL as SPACE, crew};
 
@@ -105,7 +108,8 @@ impl Cells for Sky {
     fn about(&mut self, cell: CellId) -> Option<CellAbout> {
         let place = match cell {
             SPACE => CellPlace::Space { like: None },
-            _ => CellPlace::Record(self.level_of("")?.name().into()),
+            _ if !self.knows_ships => return None,
+            _ => CellPlace::Record(level_in(cell, true, &self.space).name().into()),
         };
         Some(CellAbout { place, level: None })
     }
@@ -121,12 +125,24 @@ impl Cells for Sky {
         ports.map(|port| CellChange::Store(*port)).collect()
     }
 
-    fn level_of(&mut self, _: &str) -> Option<Level> {
-        self.knows_ships.then(|| level_for(ABOARD, &self.space))
+    /// The areas inside of the ships run already, or they come with a ship.
+    fn modules_wanted(&mut self, _: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn level_of(&mut self, module: &str) -> InsideLevel {
+        if !self.knows_ships {
+            return InsideLevel::Missing;
+        }
+        let cell = deck_named(module);
+        InsideLevel::Ready(Box::new(ForInside {
+            cell,
+            level: level_for(cell.unwrap_or(ABOARD), &self.space),
+        }))
     }
 
     fn ship_came(&mut self, frame: CellFrame, _: &str) {
-        let level = level_for(ABOARD, &self.space);
+        let level = level_in(frame.id, true, &self.space);
         if let Ok(mut came) = self.came.lock() {
             came.insert(frame.id, level);
         }
@@ -150,6 +166,19 @@ struct Servers {
     knows_ships: bool,
     /// Whether the characters belong to their players for good.
     keeps_seats: bool,
+    /// Whether the inside of the ship is made of areas of the game.
+    has_areas: bool,
+}
+
+/// The level of `cell`. An area of the game has a cell of its own, and all other insides of ships
+/// are the same.
+fn level_in(cell: CellId, is_inside: bool, space: &Level) -> Level {
+    let like = match cell {
+        DECK | HOLD => cell,
+        _ if is_inside => ABOARD,
+        _ => SPACE,
+    };
+    level_for(like, space)
 }
 
 /// The levels of all cells that `universe` runs.
@@ -160,7 +189,7 @@ fn levels_of(universe: &Universe, space: &Level) -> Levels {
     let level = |cell: CellId| {
         let is_inside =
             (universe.frames().get(&cell)).is_some_and(|frame| frame.kind == CellKind::Interior);
-        level_for(if is_inside { ABOARD } else { SPACE }, space)
+        level_in(cell, is_inside, space)
     };
     let levels = cells.map(|cell| (cell, level(cell)));
     // With two levels from the beginning, a session does not count as one with a single
@@ -208,14 +237,24 @@ impl Servers {
     /// The same. `keeps_seats` says whether the characters belong to their players for good, as
     /// on `kjk-server`. With `has_ports` the ports take all places of the second server.
     fn begin_with(knows_ships: bool, keeps_seats: bool, has_ports: bool) -> Result<Self, String> {
-        let mut trip = Trip::new(true)?;
+        let trip = Trip::new(true)?;
+        let other = |first: &Universe, level: &Level| other_universe(first, level, has_ports);
+        Self::begin_from(trip, (knows_ships, keeps_seats, false), other)
+    }
+
+    /// The same with the ship of `trip`. `other` makes the universe of the second server.
+    fn begin_from(
+        mut trip: Trip,
+        (knows_ships, keeps_seats, has_areas): (bool, bool, bool),
+        other: impl FnOnce(&Universe, &Level) -> Result<Universe, String>,
+    ) -> Result<Self, String> {
         trip.leaves_well()?;
         let (ship, level) = (trip.ship, trip.drive.level.clone());
         let mut own = trip.drive.universe;
         let share = IdShare { nth: 0, of: 2 };
         own.join_server(share).map_err(|why| why.to_string())?;
         own.set_elsewhere(BTreeMap::from([(id(TATOO_SYSTEM), 1)]));
-        let other = other_universe(&own, &level, has_ports)?;
+        let other = other(&own, &level)?;
 
         let mut servers = Self {
             rigs: Vec::new(),
@@ -228,6 +267,7 @@ impl Servers {
             space: level,
             knows_ships,
             keeps_seats,
+            has_areas,
         };
         for (nth, universe) in [own, other].into_iter().enumerate() {
             let saved = universe.characters();
@@ -236,9 +276,14 @@ impl Servers {
         }
         servers.rigs[0].gather(2);
         servers.rigs[0].wait_for("everybody has the ship", |rig| {
-            [PILOT, GUEST]
-                .iter()
-                .all(|seat| rig.is_live(seat.0, ABOARD))
+            // The player who flies a ship with areas inside is not in any of them.
+            let inside = |seat: Seat| match has_areas {
+                true => rig.home(seat.0),
+                false => Some(ABOARD),
+            };
+            let has_inside =
+                |seat: &Seat| inside(*seat).is_some_and(|inside| rig.is_live(seat.0, inside));
+            [PILOT, GUEST].iter().all(has_inside)
         });
         // The second server had to wait meanwhile.
         let late_us = servers.rigs[0].now.since(servers.rigs[1].now);
@@ -255,6 +300,7 @@ impl Servers {
         saved: &BTreeMap<Seat, SimId>,
     ) -> Result<Rig, String> {
         universe.set_portals_wait(true);
+        universe.set_moves_players(self.has_areas);
         let handoffs = Handoffs::new(Arc::clone(&self.disk));
         let mut database = Faulty {
             database: Arc::clone(&self.databases[nth]),
@@ -329,7 +375,7 @@ impl Servers {
         let level = |cell| {
             let kind = head.frames.get(&cell).map(|frame| frame.kind);
             let is_inside = kind == Some(CellKind::Interior);
-            level_for(if is_inside { ABOARD } else { SPACE }, &space)
+            level_in(cell, is_inside, &space)
         };
         let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
         let mut universe = loaded.map_err(|why| why.to_string())?.universe;
@@ -338,8 +384,9 @@ impl Servers {
         universe.set_elsewhere(BTreeMap::from([(id(other), 1 - nth as u16)]));
         let lost = tick.saturating_sub(universe.campaign().clock.tick);
         let mut handoffs = Handoffs::new(Arc::clone(&self.disk));
-        // Only the inside of the ship comes with a handoff.
-        let mut levels = |_: CellId, _: &str| level_for(ABOARD, &space);
+        // Only the insides of the ship come with a handoff.
+        let mut levels =
+            |_: CellId, module: &str| level_for(deck_named(module).unwrap_or(ABOARD), &space);
         let stranded = handoffs.recover(&mut universe, &mut levels);
         if !stranded.map_err(|why| why.to_string())?.is_empty() {
             return Err("somebody was left behind".to_string());
@@ -452,9 +499,11 @@ impl Servers {
         ships.next().map(|ship| ship.travel.is_some())
     }
 
+    /// How many files of ships are on the disk. The questions about areas are not among them.
     fn files(&self) -> usize {
         let names = self.disk.names();
-        names.map_or(usize::MAX, |names| names.len())
+        let is_ship = |name: &&String| !name.ends_with(".asks") && !name.ends_with(".says");
+        names.map_or(usize::MAX, |names| names.iter().filter(is_ship).count())
     }
 
     /// Whether a file of a handoff has this ending.
@@ -658,8 +707,7 @@ fn a_broken_disk() -> Result<String, String> {
 
 /// The second server stops when the ship has just arrived. With `is_answered`, its answer is
 /// on the disk already.
-fn a_server_that_stops(is_answered: bool) -> Result<String, String> {
-    let mut servers = Servers::begin(true)?;
+fn a_server_that_stops(mut servers: Servers, is_answered: bool) -> Result<String, String> {
     servers.jump();
     servers.until("the ship leaves", 30.0, |servers| {
         !servers.passages(0).is_empty()
@@ -711,8 +759,7 @@ fn a_server_that_stops(is_answered: bool) -> Result<String, String> {
 
 /// The first server stops when the ship has just left and no save knows it yet. Then the ship
 /// has never left, and it does so once more.
-fn a_stop_before_the_save() -> Result<String, String> {
-    let mut servers = Servers::begin(true)?;
+fn a_stop_before_the_save(mut servers: Servers) -> Result<String, String> {
     servers.jump();
     servers.until("the ship waits for the save", 30.0, |servers| {
         servers.has_file(".held")
@@ -888,7 +935,7 @@ pub fn stops() -> Checks {
     vec![
         (
             "two servers and a stop before the save",
-            a_stop_before_the_save(),
+            Servers::begin(true).and_then(a_stop_before_the_save),
         ),
         (
             "two servers and a stop before the players know",
@@ -896,11 +943,11 @@ pub fn stops() -> Checks {
         ),
         (
             "two servers and a stop after the answer",
-            a_server_that_stops(true),
+            Servers::begin(true).and_then(|servers| a_server_that_stops(servers, true)),
         ),
         (
             "two servers and a stop before the answer",
-            a_server_that_stops(false),
+            Servers::begin(true).and_then(|servers| a_server_that_stops(servers, false)),
         ),
         (
             "two servers and an answer without a save",
@@ -936,5 +983,6 @@ pub fn probes() -> Checks {
         ),
     ]);
     checks.extend(crowded::probes());
+    checks.extend(areas::probes());
     checks
 }

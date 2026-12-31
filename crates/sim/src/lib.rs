@@ -166,17 +166,17 @@ pub use sim_world::{
 pub use sim_world::{Engine, EngineBuilder, EngineError, NativePlugin, Register};
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
-    Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
-    Progress, ReadyCheck, Redacted, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash,
-    Stashed, Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look,
-    pin, places, room_key, sound, trap,
+    Feedback, Going, Kill, Kind, ModPause, NOBODY, ObjectState, Parts, Place, Presented,
+    PresentedEntity, Progress, ReadyCheck, Redacted, RequestWait, RoomAnim, Screens, Snapshot,
+    Spawned, Stash, Stashed, Status, StatusKind, Track, Transit, Transition, Unknown, WorldFadeIn,
+    cannot_equip, lock, look, pin, places, room_key, sound, trap,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use trade_desk::{TradeDesk, set_trade_approver};
 pub use universe::{StashedCell, Universe, UniverseStep};
 pub use universe_alone::CellAlone;
 pub use universe_checkpoint::{Checkpoint, RowChange, RowKey, Rows, Written};
-pub use universe_handoff::{Beginning, upright};
+pub use universe_handoff::{Beginning, BoundAreas, upright};
 pub use universe_io::{
     CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
     UNIVERSE_REC_FORMAT, UniverseHead, UniverseLoadError, UniverseLoadOutcome, UniverseLoadPolicy,
@@ -214,6 +214,7 @@ pub use world::craft_sky::side_attacks;
 #[cfg(feature = "probes")]
 pub use world::craft_spawn::{LandingRoom, landing_room};
 pub use world::craft_systems::part_rules;
+pub(crate) use world::craft_systems::sensor_numbers;
 pub use world::drivers;
 pub use world::event_log;
 pub use world::falls;

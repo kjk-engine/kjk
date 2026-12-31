@@ -26,6 +26,27 @@ use sim::{
 
 use crate::view::{Asks, UniverseView, Viewer};
 
+/// The level for an inside that comes with a ship.
+pub struct ForInside {
+    /// The number that the game has for the cell of this area. Without one the area keeps the
+    /// number that it has.
+    pub cell: Option<CellId>,
+    pub level: Level,
+}
+
+/// Why a ship cannot go to another universe with the area that is inside of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoArea {
+    /// The universe that it wants to go to.
+    pub to: u16,
+    /// The module of the area.
+    pub module: String,
+    /// The other universe has the area already. Otherwise its server does not have it at all.
+    pub is_taken: bool,
+    /// The players on board.
+    pub crew: Vec<Seat>,
+}
+
 /// What the worker does with ships that go to another universe or come from one, between
 /// two ticks.
 pub enum Sail {
@@ -51,15 +72,18 @@ pub enum Sail {
         handoff: Arc<Handoff>,
         seats: BTreeMap<Seat, Seat>,
         left: BTreeSet<Seat>,
-        levels: Vec<Option<Level>>,
+        levels: Vec<Option<ForInside>>,
     },
     /// The ship comes back to the universe that it left.
     Return {
         handoff: Arc<Handoff>,
-        levels: Vec<Option<Level>>,
+        levels: Vec<Option<ForInside>>,
     },
     /// The universe does not take the ship (`Universe::turn_down`).
     TurnDown(HandoffId),
+    /// The journey of the ship `lead` to another universe ends here (`Universe::interrupt_travel`),
+    /// because that universe cannot take the area inside of it.
+    Stop { lead: SimId, why: Box<NoArea> },
 }
 
 /// What became of a [`Sail`].
@@ -92,6 +116,11 @@ pub enum Sailed {
         seated: Vec<Seat>,
     },
     TurnedDown(HandoffId),
+    /// The journey ended ([`Sail::Stop`]). Without a reason the ship was on no journey any more.
+    Stopped {
+        lead: SimId,
+        why: Option<Box<NoArea>>,
+    },
 }
 
 /// Multi-cell authority world slot (`PR 4.2` upgrade of `WorldSlot`).
@@ -708,6 +737,14 @@ fn sail_on(
             lifecycle.push(RecordedCellLifecycle::TurnDown { handoff });
             Sailed::TurnedDown(handoff)
         }
+        Sail::Stop { lead, why } => {
+            let ends = universe.interrupt_travel(lead);
+            if ends {
+                lifecycle.push(RecordedCellLifecycle::InterruptTravel { ship: lead });
+            }
+            let why = ends.then_some(why);
+            Sailed::Stopped { lead, why }
+        }
     }
 }
 
@@ -716,21 +753,25 @@ fn come_in(
     universe: &mut Universe,
     handoff: &Handoff,
     arrival: Result<Arrival, HandoffRefused>,
-    levels: Vec<Option<Level>>,
+    levels: Vec<Option<ForInside>>,
     events: &Sender<UniverseWorkerEvent>,
     lifecycle: &mut Vec<RecordedCellLifecycle>,
 ) -> Sailed {
     let id = handoff.id;
-    let came = arrival.and_then(|arrival| {
+    let came = arrival.and_then(|mut arrival| {
         if levels.len() != arrival.insides.len() {
             return Err(HandoffRefused::Damaged(
                 "the ship has another number of insides".to_string(),
             ));
         }
-        let levels: BTreeMap<CellId, Level> = (arrival.insides.iter().copied())
-            .zip(levels)
-            .filter_map(|(cell, level)| Some((cell, level?)))
-            .collect();
+        let mut known: BTreeMap<CellId, Level> = BTreeMap::new();
+        for (cell, own) in arrival.insides.iter_mut().zip(levels) {
+            if let Some(own) = own {
+                *cell = own.cell.unwrap_or(*cell);
+                known.insert(*cell, own.level);
+            }
+        }
+        let levels = known;
         universe.take_in(handoff, &arrival, |cell| levels[&cell].clone())?;
         Ok((arrival, levels))
     });

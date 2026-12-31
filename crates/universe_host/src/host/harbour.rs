@@ -12,6 +12,11 @@
 //!    (`Server::send_player_away`). If the other universe turned the ship down, it comes back
 //!    to its players.
 //!
+//! The inside of a ship can be areas of the game, and the other server can lack them, for example
+//! because it has other mods. So the first host asks for them as soon as the ship charges its
+//! drive ([`UniverseHost::ask_for_areas`]). The other host loads them and says so. When it does not
+//! have one of them, the journey ends before the ship leaves ([`Passage::NoArea`]).
+//!
 //! From the moment when a ship leaves or comes until this is on the disk, the universe is not
 //! copied for the database, and no other ship leaves or comes. When the universe has a database,
 //! the other host sees a ship only after the next save of the universe that it left
@@ -30,12 +35,12 @@ use net::NetTime;
 use net::session::SeatKey;
 use net::session::server::{FOR_GOOD, RECONNECT_US, SENT_AWAY_US, Server};
 use sim::handoff::{Arrival, Handoff, HandoffId, HandoffMarks, HandoffRefused};
-use sim::{CellFrame, Level, Seat, SimId};
+use sim::{BoundAreas, CellFrame, Seat, SimId};
 
-use super::{HostEvent, Landed, State, UniverseHost};
-use crate::ferry::{Ferry, News};
-use crate::handoff::Crew;
-use crate::stepper::{Sail, Sailed};
+use super::{HostEvent, InsideLevel, Landed, State, UniverseHost};
+use crate::ferry::{Ferry, News, areas_in};
+use crate::handoff::{Crew, HasArea, Modules, Said};
+use crate::stepper::{ForInside, NoArea, Sail, Sailed};
 use crate::storage::{Gone, Reason};
 
 /// A ship that could not come is tried again for so long. Then it is turned down.
@@ -47,6 +52,9 @@ const TRIES_EVERY_US: u64 = 100_000;
 const MOST_AWAY: usize = 1_024;
 /// A ship that could not leave, or that came back, stays for so long at least.
 const RESTS_US: u64 = 5_000_000;
+/// A ship waits in its jump for so long until the other server has loaded the areas inside of it.
+/// Then it leaves nevertheless, and the other server decides.
+const AREAS_WITHIN_US: u64 = 10_000_000;
 /// When the caller needs the universe, the host waits for the disk for so long.
 const SETTLES_WITHIN: Duration = Duration::from_secs(5);
 
@@ -69,6 +77,8 @@ pub enum Passage {
     NoAddress { to: u16 },
     /// It could not leave for the universe `to` for too long, so its journey ends here.
     GaveUp { to: u16 },
+    /// It did not leave, because the other universe cannot take the area inside of it.
+    NoArea(NoArea),
 }
 
 /// A ship that wants to come into the universe.
@@ -139,11 +149,53 @@ pub(super) struct Harbour {
     /// The ships that may not leave before this time.
     rests: BTreeMap<SimId, NetTime>,
     tries: BTreeMap<SimId, Tries>,
+    /// The ships with areas inside that are bound for other universes.
+    bound: Vec<BoundAreas>,
+    /// The areas that the other universes were asked about, and what they said.
+    asks: BTreeMap<u16, Modules>,
+    said: BTreeMap<u16, Said>,
+    /// What the other universes ask, and the last answer to each.
+    asked: BTreeMap<u16, Modules>,
+    answers: BTreeMap<u16, Said>,
+    /// The areas inside of ships that left and can still come back.
+    out: BTreeMap<HandoffId, Modules>,
     /// The caller needs the universe, so nothing new begins.
     is_closed: bool,
 }
 
 impl Harbour {
+    /// Whether the area `module` is inside of a ship that left and can still come back. The
+    /// universe must not get the area a second time then.
+    pub fn is_out(&self, module: &str) -> bool {
+        let mut out = self.out.values().flatten();
+        out.any(|own| own.eq_ignore_ascii_case(module))
+    }
+
+    /// The first of the areas inside of the ship that the other universe cannot take.
+    fn refused_area(&self, ship: &BoundAreas) -> Option<NoArea> {
+        let said = self.said.get(&ship.to)?;
+        let (module, has) = (said.iter())
+            .find(|(module, has)| **has != HasArea::Ready && ship.modules.contains(*module))?;
+        Some(NoArea {
+            to: ship.to,
+            module: module.clone(),
+            is_taken: *has == HasArea::Taken,
+            crew: ship.crew.iter().copied().collect(),
+        })
+    }
+
+    /// Whether the other universe has loaded all areas inside of the ships that go with `lead`.
+    fn are_areas_ready(&self, lead: SimId) -> bool {
+        let is_ready = |ship: &BoundAreas| {
+            let said = self.said.get(&ship.to);
+            let has = |module| said.and_then(|said| said.get(module));
+            let mut modules = ship.modules.iter();
+            modules.all(|module| has(module) == Some(&HasArea::Ready))
+        };
+        let mut with = self.bound.iter().filter(|ship| ship.lead == lead);
+        with.all(is_ready)
+    }
+
     /// The database has a save of the universe, which remembers `marks` of its handoffs.
     pub fn saved(&self, marks: HandoffMarks) {
         self.ferry.saved(marks);
@@ -226,6 +278,12 @@ impl UniverseHost {
     /// another server.
     pub fn sail_with(&mut self, ferry: Ferry, addresses: BTreeMap<u16, SocketAddr>) {
         self.harbour = Some(Harbour {
+            bound: Vec::new(),
+            asks: BTreeMap::new(),
+            said: BTreeMap::new(),
+            asked: BTreeMap::new(),
+            answers: BTreeMap::new(),
+            out: ferry.areas_out().clone(),
             ferry,
             addresses,
             homes: BTreeMap::new(),
@@ -321,7 +379,71 @@ impl UniverseHost {
         self.events.push_back(HostEvent::Ship { ship, what });
     }
 
-    /// The first of the ships `departing` that can leave does so.
+    /// Asks the other universes about the areas inside of the ships `bound`, which will go there.
+    pub(super) fn ask_for_areas(&mut self, bound: Vec<BoundAreas>) {
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        let mut asks: BTreeMap<u16, Modules> = BTreeMap::new();
+        for ship in &bound {
+            let modules = ship.modules.iter().cloned();
+            asks.entry(ship.to).or_default().extend(modules);
+        }
+        harbour.bound = bound;
+        if asks == harbour.asks {
+            return;
+        }
+        let known: BTreeSet<u16> = (harbour.asks.keys().chain(asks.keys())).copied().collect();
+        for to in known {
+            let new = asks.get(&to);
+            if new != harbour.asks.get(&to) {
+                harbour.said.remove(&to);
+                let new = new.cloned().unwrap_or_else(Modules::new);
+                harbour.ferry.ask_areas(to, new);
+            }
+        }
+        harbour.asks = asks;
+    }
+
+    /// Answers to the other universes that ask about areas. The game loads these meanwhile. This is
+    /// repeated as long as somebody asks, so that the game keeps them.
+    fn answer_for_areas(&mut self) {
+        let Some(harbour) = &mut self.harbour else {
+            return;
+        };
+        let mut answers = BTreeMap::new();
+        for (from, modules) in &harbour.asked {
+            let mut said = Said::new();
+            for module in modules {
+                let has = match self.cells.level_of(module) {
+                    InsideLevel::Loads => continue,
+                    InsideLevel::Missing => HasArea::Missing,
+                    InsideLevel::Ready(own) => {
+                        let runs =
+                            |cell| self.active.contains(&cell) || self.stored_areas.contains(&cell);
+                        match own.cell.is_some_and(runs) {
+                            true => HasArea::Taken,
+                            false => HasArea::Ready,
+                        }
+                    }
+                };
+                said.insert(module.clone(), has);
+            }
+            answers.insert(*from, said);
+        }
+        let known = harbour.answers.keys().chain(answers.keys()).copied();
+        for from in known.collect::<BTreeSet<u16>>() {
+            let new = answers.get(&from);
+            if new != harbour.answers.get(&from) {
+                let new = new.cloned().unwrap_or_else(Said::new);
+                harbour.ferry.say_areas(from, new);
+            }
+        }
+        harbour.answers = answers;
+    }
+
+    /// The first of the ships `departing` that can leave does so. A ship whose area the other
+    /// universe cannot take ends its journey.
     pub(super) fn let_leave(&mut self, now: NetTime, departing: &[(SimId, u16)]) {
         let Some(harbour) = &mut self.harbour else {
             return;
@@ -332,16 +454,31 @@ impl UniverseHost {
         if harbour.unsettled.is_some() || harbour.is_closed || self.state != State::Running {
             return;
         }
+        let refused = harbour.bound.iter().find_map(|ship| {
+            let is_new = !harbour.rests.contains_key(&ship.lead);
+            let why = harbour.refused_area(ship).filter(|_| is_new)?;
+            Some((ship.lead, Box::new(why)))
+        });
+        if let Some((lead, why)) = refused {
+            if self.stepper.queue_sail(Sail::Stop { lead, why }) {
+                harbour.unsettled = Some(Unsettled::Leaving);
+            }
+            return;
+        }
         for (lead, to) in departing.iter().copied() {
             if harbour.rests.contains_key(&lead) {
                 continue;
             }
+            let is_ready = harbour.are_areas_ready(lead);
             let tries = harbour.tries.entry(lead).or_insert(Tries {
                 since: now,
                 left: None,
             });
             let waited_ms = now.since(tries.since) / 1_000;
             let is_there = harbour.addresses.contains_key(&to);
+            if is_there && !is_ready && now.since(tries.since) < AREAS_WITHIN_US {
+                continue;
+            }
             // The time counts also when the other server does not run. Otherwise the ship would
             // wait for ever.
             let sail = match is_there {
@@ -383,6 +520,7 @@ impl UniverseHost {
         if let Some(harbour) = &mut self.harbour {
             harbour.tell_away(now, server);
         }
+        self.answer_for_areas();
         self.let_come(now, server);
     }
 
@@ -416,6 +554,7 @@ impl UniverseHost {
                     tries.left = Some(handoff.id);
                 }
                 harbour.unsettled = Some(Unsettled::Writing);
+                harbour.out.insert(handoff.id, areas_in(&handoff));
                 harbour.ferry.send(handoff, crew, self.keeper.is_some());
                 self.note_ship(ship, Passage::Left { to, seats });
                 // The ship goes on when the universe is saved.
@@ -435,6 +574,14 @@ impl UniverseHost {
                 harbour.tries.remove(&lead);
                 harbour.rests.insert(lead, now.plus(TRIES_EVERY_US));
                 self.note_ship(lead, Passage::GaveUp { to });
+            }
+            // The universe needs a moment until the journey is over.
+            (Sailed::Stopped { lead, why }, _) => {
+                harbour.rests.insert(lead, now.plus(TRIES_EVERY_US));
+                if let Some(why) = why {
+                    harbour.tries.remove(&lead);
+                    self.note_ship(lead, Passage::NoArea(*why));
+                }
             }
             (
                 Sailed::Came {
@@ -478,6 +625,7 @@ impl UniverseHost {
         }
         let seats = arrival.seats.values().copied().collect();
         if coming.is_back {
+            harbour.out.remove(&handoff.id);
             harbour.rests.insert(handoff.lead, now.plus(RESTS_US));
             if let Some(tries) = harbour.tries.get_mut(&handoff.lead) {
                 tries.left = None;
@@ -521,7 +669,10 @@ impl UniverseHost {
         }
         coming.seated = seated.into_iter().collect();
         coming.next = now.plus(TRIES_EVERY_US);
-        let is_hopeless = matches!(why, HandoffRefused::Damaged(_));
+        let is_hopeless = matches!(
+            why,
+            HandoffRefused::Damaged(_) | HandoffRefused::NoArea(_) | HandoffRefused::AreaTaken(_)
+        );
         let is_over = is_hopeless || now.since(coming.since) > PATIENCE_US;
         let Some(harbour) = &mut self.harbour else {
             return;
@@ -568,6 +719,13 @@ impl UniverseHost {
             }
             News::Taken(id, crew) => self.send_players(now, server, id, &crew),
             News::Trouble(error) => self.events.push_back(HostEvent::NoStore { error }),
+            News::AreasAsked(asked) => harbour.asked = asked,
+            // The answer can be older than what is asked now.
+            News::AreasSaid(to, said) => {
+                if harbour.asks.contains_key(&to) {
+                    harbour.said.insert(to, said);
+                }
+            }
         }
     }
 
@@ -575,6 +733,7 @@ impl UniverseHost {
     fn send_players(&mut self, now: NetTime, server: &mut Server, id: HandoffId, crew: &Crew) {
         if let Some(harbour) = &mut self.harbour {
             harbour.tries.retain(|_, tries| tries.left != Some(id));
+            harbour.out.remove(&id);
             for (seat, key) in crew {
                 let away = Away {
                     seat: *seat,
@@ -627,10 +786,14 @@ impl UniverseHost {
         };
         let insides = coming.handoff.insides();
         // The universe makes the rooms of its ships by itself.
-        let levels: Option<Vec<Option<Level>>> = insides
+        let levels: Result<Vec<Option<ForInside>>, HandoffRefused> = insides
             .map(|module| match sim::is_inside(module) {
-                true => Some(None),
-                false => self.cells.level_of(module).map(Some),
+                true => Ok(None),
+                false => match self.cells.level_of(module) {
+                    InsideLevel::Ready(own) => Ok(Some(*own)),
+                    InsideLevel::Loads => Err(HandoffRefused::NoRoom),
+                    InsideLevel::Missing => Err(HandoffRefused::NoArea(module.to_string())),
+                },
             })
             .collect();
         let seats = match coming.is_back {
@@ -646,9 +809,13 @@ impl UniverseHost {
             }
         };
         let left = coming.seated.clone();
-        let (Some(levels), Some(seats)) = (levels, seats) else {
-            let seated = left.into_iter().collect();
-            return self.has_not_come(now, server, coming, HandoffRefused::NoRoom, seated);
+        let both = levels.and_then(|levels| Ok((levels, seats.ok_or(HandoffRefused::NoRoom)?)));
+        let (levels, seats) = match both {
+            Ok(both) => both,
+            Err(why) => {
+                let seated = left.into_iter().collect();
+                return self.has_not_come(now, server, coming, why, seated);
+            }
         };
         let handoff = Arc::clone(&coming.handoff);
         let sail = match coming.is_back {

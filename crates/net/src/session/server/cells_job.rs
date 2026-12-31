@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 use sim::interest::Drawn;
 use sim::{
     CellFrame, CellId, EntityPart, FramePos, Kind as EntityKind, Redacted, Seat, SimId, Snapshot,
-    TickInput,
+    TickInput, Unknown,
 };
 
 use super::super::cells_msg::{CellChange, UniversePart, datagrams};
@@ -162,6 +162,8 @@ pub(super) struct TargetCell {
     pub with_idle: bool,
     /// The crafts that the player only sees.
     pub drawn: Vec<Drawn>,
+    /// The player is sent only what the sensors know (`sim::Unknown::by_sensors`).
+    pub by_sensors: bool,
     pub skips: Skips,
     pub turns: Turns,
 }
@@ -407,24 +409,31 @@ fn finish(
     }
 }
 
-/// The tails for players who may not know of some entities, by the place of the
-/// cell and the two sets of entities. Players often have the same sets.
+/// The tails for players who may not know of some entities. Players often have
+/// the same sets of entities.
 #[derive(Default)]
-struct Told(HashMap<(usize, [*const BTreeSet<SimId>; 2]), Option<Redacted>>);
+struct Told(HashMap<ToldTo, Option<Redacted>>);
+
+/// The place of a cell, the two sets of entities, and whether the player is sent
+/// only what the sensors know.
+type ToldTo = (usize, [*const BTreeSet<SimId>; 2], bool);
 
 impl Told {
-    /// The tail of the cell at `at` without what `target` may not know of. None when nothing is
+    /// The tail of `cell` without what `target` may not know of. None when nothing is
     /// hidden.
-    fn of(&mut self, cells: &[CellNow], at: usize, target: &Target) -> Option<&Redacted> {
-        let sets = [&target.hidden, &target.sealed];
-        if sets.iter().all(|set| set.is_empty()) {
+    fn of(&mut self, cells: &[CellNow], cell: &TargetCell, target: &Target) -> Option<&Redacted> {
+        let unknown = Unknown {
+            hidden: &target.hidden,
+            sealed: &target.sealed,
+            by_sensors: cell.by_sensors,
+        };
+        if unknown.is_nothing() {
             return None;
         }
-        let redacted = || {
-            let told = cells[at].snapshot.redacted(&target.hidden, &target.sealed);
-            told.map(|told| told.sharing(&cells[at].made().state.parts))
-        };
-        (self.0.entry((at, sets.map(Arc::as_ptr))))
+        let now = &cells[cell.now];
+        let redacted = || (now.snapshot).without(unknown, Some(&now.made().state.parts));
+        let sets = [&target.hidden, &target.sealed].map(Arc::as_ptr);
+        (self.0.entry((cell.now, sets, cell.by_sensors)))
             .or_insert_with(redacted)
             .as_ref()
     }
@@ -458,7 +467,7 @@ impl<'a> Choice<'a> {
             .map(|(at, (cell, (skips, turns)))| {
                 let now = &self.cells[cell.now].made().state;
                 let base = cell.base.as_ref().map(|base| &base.state);
-                let redacted = told.of(self.cells, cell.now, target);
+                let redacted = told.of(self.cells, cell, target);
                 let shown = redacted.map_or(&now.parts.crafts, |told| &told.crafts);
                 // The kept bodies are places in the frame of the base.
                 let same_frame = base.is_some_and(|base| {
@@ -471,7 +480,8 @@ impl<'a> Choice<'a> {
                     now: shown,
                     base: base.filter(|_| same_frame && cell.goal == Goal::Send),
                     drawn: &cell.drawn,
-                    shots: &self.cells[cell.now].snapshot.shots,
+                    shots: redacted
+                        .map_or(&self.cells[cell.now].snapshot.shots, |told| &told.flying),
                     time_ms: self.cells[cell.now].snapshot.time_ms,
                     turns,
                 };
@@ -489,7 +499,7 @@ impl<'a> Choice<'a> {
         let picks = choose_rows(&mut rows, target.own_bytes, estimates);
         let views = (rows.iter().zip(sent).zip(&picks)).map(|((row, (at, crafts)), picks)| {
             let cell = &target.cells[at];
-            let redacted = told.of(self.cells, cell.now, target);
+            let redacted = told.of(self.cells, cell, target);
             let known = |wish: &&Wish| **wish != Wish::Hidden;
             let new = |pick: &Pick| matches!(pick, Pick::Now(_));
             let some = (&crafts.picks[..], crafts.shots.as_deref());
