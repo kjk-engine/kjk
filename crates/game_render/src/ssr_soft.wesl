@@ -119,10 +119,10 @@ struct PreviousViewUniforms {
 // How many frames the average holds at most, and how many the quick one
 // does, which tells when the light in a reflection has changed.
 const FRAMES: f32 = 32.0;
-const QUICK: f32 = 5.0;
-// How far the average may lie from the quick averages round it, in their
-// standard deviations.
-const CLAMP_WIDTH: f32 = 1.5;
+const QUICK: f32 = 4.0;
+// How far apart the two averages may lie, in standard errors of the quick
+// one.
+const NOISE_WIDTH: f32 = 1.5;
 
 struct Accumulated {
     @location(0) light: vec4<f32>,
@@ -247,15 +247,18 @@ fn accumulate(in: FullscreenVertexOutput) -> Accumulated {
         return Accumulated(light, pack_surface(now));
     }
 
-    // The quick averages round the pixel say what the reflection shows now.
+    // The long and the quick averages of the same pixels round this one. Each
+    // pixel's own rays are too few to tell a change from noise.
+    var long = 0.0;
     var sum = 0.0;
     var squares = 0.0;
     var count = 0.0;
-    let middle = vec2<i32>(from_uv * size);
-    for (var i = 0; i < 25; i++) {
-        let tap = clamp(middle + (vec2<i32>(i % 5, i / 5) - 2) * 2, vec2<i32>(0), last);
+    let middle = vec2<i32>(floor(from_uv * size));
+    for (var i = 0; i < 16; i++) {
+        let tap = clamp(middle + (vec2<i32>(i % 4, i / 4) * 2 - 3), vec2<i32>(0), last);
         let s = unpack_surface(textureLoad(old_surface_tex, tap, 0i).rg);
         if s.bin > 0.0 && abs(s.distance - now.distance) < 0.1 * now.distance && dot(s.normal, normal) > 0.9 {
+            long += luma(sanitize(textureLoad(old_light_tex, tap, 0i)).rgb);
             sum += s.quick;
             squares += s.quick * s.quick;
             count += 1.0;
@@ -264,12 +267,15 @@ fn accumulate(in: FullscreenVertexOutput) -> Accumulated {
     var frames = min(old.frames + 1.0, FRAMES);
     var kept = old.light;
     if count > 3.0 {
+        let was = long / count;
         let mean = sum / count;
-        let spread = sqrt(max(squares / count - mean * mean, 0.0)) * CLAMP_WIDTH;
-        let was = luma(kept.rgb);
-        let held = clamp(was, mean - spread, mean + spread + 0.01);
-        kept *= held / max(was, 1e-4);
-        frames = mix(frames, min(frames, QUICK), clamp(abs(held - was) / (was + 0.02), 0.0, 1.0));
+        let noise = sqrt(max(squares / count - mean * mean, 0.0) / count);
+        // 0 while the two agree within the noise, 1 once they are clearly
+        // apart: the light has changed, and the old light goes.
+        let apart = max(abs(was - mean) - NOISE_WIDTH * noise - 0.005, 0.0);
+        let changed = clamp(3.0 * apart / (max(was, mean) + 0.01), 0.0, 1.0);
+        kept *= mix(1.0, clamp(mean / max(was, 1e-3), 0.0, 4.0), changed);
+        frames = mix(frames, min(frames, QUICK), changed);
     }
     now.frames = max(frames, 1.0);
     now.quick = mix(old.quick, bright, 1.0 / min(old.frames + 1.0, QUICK));
@@ -338,7 +344,8 @@ fn soften(px: vec2<i32>, size: vec2<f32>, facts: vec4<f32>) -> vec4<f32> {
         }
         let there = view_ray(view.clip_from_view, (vec2<f32>(tap) + 0.5) / size) * s.distance;
         let off = abs(dot(there - point, flat_normal)) / (0.01 + 0.003 * own.distance);
-        let w = exp(-off * off) * normal_weight(s.normal, own.normal, tilt);
+        let rougher = (s.bin - own.bin) * 15.0;
+        let w = exp(-off * off - 0.7 * rougher * rougher) * normal_weight(s.normal, own.normal, tilt);
         sum += textureLoad(light_tex, tap, 0i) * w;
         weights += w;
     }
