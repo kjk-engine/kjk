@@ -280,8 +280,8 @@ fn script_template() -> Result<String, String> {
 }
 
 /// `kjk mod test` plays the mod in a folder and in a package. It fails for a script that keeps a
-/// number in a variable, because a loaded save does not bring that number back, and for a script
-/// that the game cannot load.
+/// number in a variable, because a loaded save does not bring that number back, for a script
+/// that the game cannot load, and for one whose calls all fail.
 fn tested() -> Result<String, String> {
     let new = NewMod::new(ModTemplate::Script)?;
     let test = |path: &Path| -> Result<(bool, serde_json::Value), String> {
@@ -311,6 +311,13 @@ fn tested() -> Result<String, String> {
     let (is_forgetful_good, forgetful) =
         written("let heard = 0;\nfn on_event(ctx) { heard += 1; kv_set(\"heard\", heard); }\n")?;
     let (is_broken_good, broken) = written("fn on_event(ctx) {")?;
+    // Every call fails in the same way, so the states are equal.
+    let (is_failing_good, failing) = written("fn on_event(ctx) { throw \"no\"; }\n")?;
+    // Only some of the calls for events fail, for example those that need a fact.
+    let (is_partly_good, partly) = written(
+        "fn on_event(ctx) {\n    let heard = kv_get(\"heard\");\n    kv_set(\"heard\", if heard == () { 1 } else { heard + 1 });\n    if ctx.tick % 20 == 0 { throw \"no\"; }\n}\n",
+    )?;
+    let has_faults = partly["checks"][0]["failed_calls"].as_u64() > Some(0);
     let failed = |report: &serde_json::Value| report["diagnostics"].as_array().map(Vec::len);
     check(
         is_good
@@ -320,10 +327,19 @@ fn tested() -> Result<String, String> {
             && !is_forgetful_good
             && failed(&forgetful) == Some(2)
             && !is_broken_good
-            && failed(&broken) == Some(2),
+            && failed(&broken) == Some(2)
+            && !is_failing_good
+            && failed(&failing) == Some(2)
+            && is_partly_good
+            && has_faults,
         format!(
-            "The template: {}. Packed: {}. A script that keeps a number in a variable: {}. A script with a mistake: {}",
-            good["checks"], packed["checks"], forgetful["diagnostics"], broken["diagnostics"]
+            "The template: {}. Packed: {}. A script that keeps a number in a variable: {}. A script with a mistake: {}. A script that always fails: {}. A script that fails for some events: {}",
+            good["checks"],
+            packed["checks"],
+            forgetful["diagnostics"],
+            broken["diagnostics"],
+            failing["diagnostics"],
+            partly["checks"]
         ),
     )
 }

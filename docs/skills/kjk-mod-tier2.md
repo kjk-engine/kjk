@@ -23,4 +23,4 @@ kjk mod check ./my-quest-mod --json
 kjk mod test ./my-quest-mod --verify-determinism --verify-rollback --json
 kjk save inspect ./saves/0001 --json
 ```
-- `kjk mod test` plays a short fight with the mod and compares two games (`--verify-determinism`) or the same moment before and after a rewind (`--verify-rollback`). It fails when they differ or when the mod cannot be loaded. `calls` in the report is the number of calls of the mod's functions. With 0 calls, nothing of the mod was tested.
+- `kjk mod test` plays a short fight with the mod and compares two games (`--verify-determinism`) or the same moment before and after a rewind (`--verify-rollback`). It fails when they differ, when the mod cannot be loaded, when no call succeeded, or when a call that was not for an event failed. `calls` in the report is the number of calls of the mod's functions. With 0 calls, nothing of the mod was tested.

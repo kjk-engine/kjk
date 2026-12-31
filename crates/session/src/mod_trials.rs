@@ -175,7 +175,19 @@ pub struct Compared {
     /// calls failed. `last_fault` says why.
     pub calls: u64,
     pub faults: u64,
+    /// How many of the calls that failed were for an event. The events of a trial have no facts,
+    /// so such a call can also fail in a mod that is right.
+    pub event_faults: u64,
     pub last_fault: Option<String>,
+}
+
+impl Compared {
+    /// Whether the mod failed so that the comparison says nothing about it: a call that was not
+    /// for an event failed, or no call at all succeeded. What a failed call did is undone, so the
+    /// states are equal even when every call fails.
+    pub fn has_failed(&self) -> bool {
+        self.faults > self.event_faults || (self.faults > 0 && self.faults >= self.calls)
+    }
 }
 
 /// A player and an enemy on the proving ground, with mods. Everything that happens there follows
@@ -280,7 +292,12 @@ impl Play {
         let differs_at = first.iter().zip(second).position(|(a, b)| a != b);
         let costs = self.world.mod_costs();
         let fault = |cost: &sim::events::ModCost| {
-            let own = [&cost.events.last_fault, &cost.system.last_fault];
+            let own = [
+                &cost.system.last_fault,
+                &cost.characters.last_fault,
+                &cost.vehicles.last_fault,
+                &cost.events.last_fault,
+            ];
             own.into_iter().flatten().next().cloned()
         };
         let [hash, authority_hash, campaign_hash] = first[first.len() - 1];
@@ -292,6 +309,7 @@ impl Play {
             differs_at: differs_at.map(|nth| from + 1 + nth as u64),
             calls: costs.iter().map(|cost| cost.cost.calls).sum(),
             faults: costs.iter().map(|cost| cost.cost.faults).sum(),
+            event_faults: costs.iter().map(|cost| cost.events.faults).sum(),
             last_fault: costs.iter().find_map(fault),
         }
     }
