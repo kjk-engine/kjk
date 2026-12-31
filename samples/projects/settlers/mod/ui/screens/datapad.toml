@@ -26,17 +26,19 @@ part = "optionsmain:LBL_BAR2"
 [[control]]
 tag = "LBL_CREDITS"
 part = "optsound:LBL_MUSIC"
-left = 78
-top = 120
-width = 120
+left = 90
+top = 134
+width = 110
+align = "left middle"
 text = "Credits"
 
 [[control]]
 tag = "LBL_PURSE"
 part = "optsound:LBL_MUSIC"
 left = 200
-top = 120
-width = 200
+top = 134
+width = 138
+align = "right middle"
 bind_text = "mod:settlers:credits"
 
 [[control]]
