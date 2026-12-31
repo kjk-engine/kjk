@@ -20,7 +20,7 @@ const HP: u16 = 1_000;
 /// How far ahead of the bike the person stands, in metres.
 const AHEAD_M: f32 = 30.0;
 
-/// The setting `KOTOR` for how characters walk.
+/// The setting `KOTOR` for how characters walk, or the whole of KOTOR's combat mode.
 struct Walks([SimModeSpec; 1]);
 
 impl ModHooks for Walks {
@@ -67,16 +67,21 @@ fn level(walks: bool, person: Option<([f32; 3], u8)>) -> Result<Level, String> {
     .with_module(module)
     .with_scripts(library)
     .with_vehicles(Arc::new(vehicles()?));
-    if !walks {
-        return Ok(level);
+    match walks {
+        true => Ok(as_in_kotor(level, ModeCaps::NONE)),
+        false => Ok(level),
     }
+}
+
+/// `level` in a mode in which characters walk as in KOTOR and that replaces `caps`.
+pub(crate) fn as_in_kotor(level: Level, caps: ModeCaps) -> Level {
     let mode = SimModeSpec {
         mod_index: 0,
-        caps: ModeCaps::NONE,
+        caps,
         ground_nav: true,
         switchable: false,
     };
-    Ok(level.with_mods(Some(Arc::new(Walks([mode])))))
+    level.with_mods(Some(Arc::new(Walks([mode]))))
 }
 
 /// The player on a bike, and somebody on foot.
