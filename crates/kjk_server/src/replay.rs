@@ -22,7 +22,7 @@ fn read(file: &Path) -> Result<UniverseRecording, String> {
 /// Replays a recording of the universe `nth`. The answer is how many ticks it has. It is an
 /// error when the universe is not the same after each of them.
 pub fn whole(world: &dyn World, nth: u16, file: &Path) -> Result<usize, String> {
-    let recording = read(file)?;
+    let recording = read(file)?.with_rules(world.rules());
     let levels = SavedLevels::of_recording(world, nth, &recording);
     levels.end(recording.replay(|cell| levels.of(cell, "")))?;
     Ok(recording.ticks.len())
@@ -37,7 +37,7 @@ pub fn audit(
     filter: &LogFilter,
     each: &mut dyn FnMut(LogEntry),
 ) -> Result<usize, String> {
-    let recording = read(file)?;
+    let recording = read(file)?.with_rules(world.rules());
     let levels = SavedLevels::of_recording(world, nth, &recording);
     levels.end(recording.log_events(|cell| levels.of(cell, ""), filter, each))?;
     Ok(recording.ticks.len())
@@ -75,7 +75,7 @@ pub fn cell(
     cell: CellId,
     into: &Path,
 ) -> Result<Cut, String> {
-    let recording = read(file)?;
+    let recording = read(file)?.with_rules(world.rules());
     let levels = SavedLevels::of_recording(world, nth, &recording);
     let alone = levels.end(recording.alone(cell, |cell| levels.of(cell, "")))?;
     let failed = |why: std::io::Error| format!("{}: {why}", into.display());

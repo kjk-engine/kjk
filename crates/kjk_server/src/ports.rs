@@ -4,16 +4,19 @@
 //! only run while somebody is there or flies down to them.
 //!
 //! A server needs no files of a game. When the settings name the folders of KOTOR, ships can
-//! also land in the areas of KOTOR 1.
+//! also land in the areas of KOTOR 1. With mods for KOTOR 2 they land in those of KOTOR 2.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use net::session::InstallRequest;
+use net::wire::GameFingerprint;
 use record::{RecordPatch, parse_record_toml};
+use rules::RuleBook;
 use server_port::Content;
 use server_port::cells::{self, Area, FIRST as PORT, GameAreas, Made, PortCells};
-use server_port::files::{AreaFiles, Kotor};
+use server_port::files::{AreaFiles, GameFiles};
 use sim::hooks::ModHooks;
 use sim::motion::AnimTable;
 use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
@@ -26,7 +29,7 @@ use universe_host::host::Cells;
 use vehicle_api::VehicleModels;
 use vfs::Game;
 
-use crate::{Program, Settings, World};
+use crate::{Profiled, Program, Settings, World, mods};
 
 /// The owner of the records in the files that the settings name.
 const OWNER: &str = "kjk.settings";
@@ -40,7 +43,12 @@ const TO_SHIPS_M: f32 = 14.0;
 /// The middle of a ship is so high above the ground. It then settles on it.
 const SHIP_HIGH_M: f32 = 3.0;
 
-/// What the mods of a project add to its server. The game of each player needs the same mods.
+/// What happens when nobody of a group stands any more and no mod says anything else. No player
+/// can load a save of a server, so the players wake up where the area begins.
+pub(crate) const DEFEAT: DefeatRule = DefeatRule::SafePlace;
+
+/// What mods add to a server. The game of each player needs the same mods. [`Self::of`] reads the
+/// mods that the settings name, and a program of a project can make them by itself.
 #[derive(Default)]
 pub struct Mods {
     /// Their code and the rules of the session.
@@ -56,6 +64,19 @@ pub struct Mods {
     /// The rules for travel and trade, and the generators of galaxies. Without them there are
     /// only those of the engine.
     pub space: Option<SpacePlugins>,
+    /// What else the mods of the settings bring. Only [`Self::of`] makes it.
+    pub profile: Option<Profiled>,
+}
+
+impl Mods {
+    /// Whether the server has nothing that the game `kjk` does not have.
+    fn is_none(&self) -> bool {
+        self.hooks.is_none()
+            && self.records.is_empty()
+            && self.engine.is_none()
+            && self.vehicles.is_none()
+            && self.space.is_none()
+    }
 }
 
 /// What a server consists of: the crates of kjk, which the game `kjk` has as well, and then
@@ -75,7 +96,12 @@ pub fn engine(parts: &[Register]) -> Result<Engine, EngineError> {
 /// changes of the mods and of the settings.
 pub struct Ports {
     settings: Settings,
-    /// The areas of KOTOR 1 where ships can land, and what reads them.
+    /// The game whose star systems and areas are in the world.
+    game: Game,
+    rules: Arc<RuleBook>,
+    /// What the players' games are asked for ([`World::mods`]).
+    asks: Option<GameFingerprint>,
+    /// The areas of the game where ships can land, and what reads them.
     areas: Vec<Area>,
     files: Option<Arc<dyn AreaFiles>>,
     /// Where the new players of each universe begin.
@@ -94,11 +120,10 @@ type MakesProgram = dyn Fn(u16) -> Result<Box<dyn Program>, String> + Send + Syn
 type Opens<'a> = &'a dyn Fn(&server_port::Ports, &Engine) -> Result<Arc<dyn AreaFiles>, String>;
 
 /// The area or the port `level` with the mods of the server. Nobody has files of Jedi Academy
-/// here, so all fights are those of KOTOR. No player can load a save of a server. Without a
-/// project the players of a defeated group therefore wake up where the area begins.
+/// here, so all fights are those of KOTOR.
 fn of_server(level: Level, hooks: &Option<Arc<dyn ModHooks>>, engine: &Engine) -> Level {
     let rules = SessionRules {
-        defeat: DefeatRule::SafePlace,
+        defeat: DEFEAT,
         ..SessionRules::default()
     };
     level
@@ -130,18 +155,24 @@ impl AreaFiles for WorldAreas {
 }
 
 impl Ports {
+    /// The world with the mods that the settings name.
     pub fn new(settings: &Settings) -> Result<Self, String> {
-        Self::with_mods(settings, Mods::default())
+        Self::with_mods(settings, Mods::of(settings, None)?)
     }
 
     /// The same for a server with the mods of a project.
-    pub fn with_mods(settings: &Settings, mods: Mods) -> Result<Self, String> {
+    pub fn with_mods(settings: &Settings, mut mods: Mods) -> Result<Self, String> {
+        let opened = mods.profile.as_mut().and_then(|own| own.files.take());
+        let opened = RefCell::new(opened);
         let open = settings.games.as_ref().map(|[one, two]| {
             move |ports: &server_port::Ports,
                   engine: &Engine|
                   -> Result<Arc<dyn AreaFiles>, String> {
-                let kotor = Kotor::open([one, two], ports)?;
-                Ok(Arc::new(kotor.with_areas(engine.registry())))
+                let files = match opened.take() {
+                    Some(files) => files,
+                    None => GameFiles::open(Game::Kotor1, [one, two], None)?,
+                };
+                Ok(Arc::new(files.areas(ports)?.with_areas(engine.registry())))
             }
         });
         let open = open.as_ref().map(|open| open as Opens<'_>);
@@ -154,12 +185,33 @@ impl Ports {
         mods: Mods,
         open: Option<Opens<'_>>,
     ) -> Result<Self, String> {
+        let is_plain = mods.is_none() && settings.records.is_empty();
+        let profile = mods.profile;
+        if settings.mods.is_some() && profile.is_none() {
+            return Err(
+                "the settings name mods. The program has to read them with `Mods::of`".into(),
+            );
+        }
+        let asks = match &profile {
+            Some(own) => Some(mods::entry(own.same.as_ref())),
+            None => is_plain.then(|| mods::entry(None)),
+        };
         let engine = match mods.engine {
             Some(engine) => engine,
             None => engine(&[]).map_err(|error| error.to_string())?,
         };
         engine.check_several_cells()?;
-        let records = content_catalog::records_of(&engine, Game::Kotor1)?;
+        // What reads an area of KOTOR makes its level with the parts of the program. They are
+        // not known otherwise, and the area then does not load.
+        sim::set_default_stage_plugins(engine.stages());
+        let (game, rules, records) = match profile {
+            Some(own) => (own.game, own.rules, own.records),
+            None => (
+                Game::Kotor1,
+                Arc::new(RuleBook::defaults()),
+                content_catalog::records_of(&engine, Game::Kotor1)?,
+            ),
+        };
         let mut own = Vec::new();
         for file in &settings.records {
             let name = file.display().to_string();
@@ -174,7 +226,7 @@ impl Ports {
             .unwrap_or_else(VehicleModels::default);
         let space = mods.space.unwrap_or_else(|| SpacePlugins::of(&engine));
         let content = Content {
-            game: Game::Kotor1,
+            game,
             records,
             vehicles: &vehicles,
             space: &space,
@@ -200,7 +252,7 @@ impl Ports {
         if let Some(files) = &files {
             areas = cells::areas(made.stars(), "");
             if let Some(gone) = areas.iter().find(|area| !files.has(&area.module)) {
-                return Err(format!("KOTOR 1 has no area `{}`", gone.module));
+                return Err(format!("{} has no area `{}`", title(game), gone.module));
             }
         }
         let port = |planet: &str| of_server(made.level(planet), &hooks, &engine);
@@ -214,6 +266,9 @@ impl Ports {
         let made = move |name: &str| Some(of_server(made.made(name)?, &hooks, &engine));
         Ok(Self {
             settings: settings.clone(),
+            game,
+            rules,
+            asks,
             ports,
             others,
             made: Made::of(&stars, made),
@@ -234,7 +289,12 @@ impl Ports {
         self
     }
 
-    /// Loads every area of KOTOR 1 where ships can land, and says why one does not load. The
+    /// The name of the game whose star systems and areas are in the world.
+    pub fn game(&self) -> &'static str {
+        title(self.game)
+    }
+
+    /// Loads every area of the game where ships can land, and says why one does not load. The
     /// answer is how many there are.
     pub fn check_areas(&self) -> Result<usize, String> {
         for area in &self.areas {
@@ -250,7 +310,7 @@ impl Ports {
                 area.module
             )
         })?;
-        files.level(&area.request(Game::Kotor1.key()))
+        files.level(&area.request(self.game.key()))
     }
 
     /// Puts the ships into the first port of a new universe. They are not a part of its level,
@@ -292,6 +352,13 @@ impl Ports {
             .collect();
         all.retain(|_, owner| *owner != nth);
         all
+    }
+}
+
+fn title(game: Game) -> &'static str {
+    match game {
+        Game::Kotor2 => "KOTOR 2",
+        _ => "KOTOR 1",
     }
 }
 
@@ -358,7 +425,7 @@ impl World for Ports {
             root: CellFrame::root(PORT),
             level: self.port(nth).clone(),
             config: WorldConfig::one_seat(),
-            rules: Arc::new(rules::RuleBook::defaults()),
+            rules: Arc::clone(&self.rules),
         })?;
         self.add_ships(&mut universe)?;
         universe.set_space_lives(true);
@@ -398,10 +465,10 @@ impl World for Ports {
     fn cells(&self, nth: u16) -> Box<dyn Cells> {
         let begins = |seat| (player_at(seat), 90.0, WorldConfig::one_seat().sheet);
         let first = self.port(nth).name();
-        let areas = self.files.as_ref().map(|files| {
-            let game = Game::Kotor1.key();
-            GameAreas::new(game, Arc::clone(files), &self.areas)
-        });
+        let areas = self
+            .files
+            .as_ref()
+            .map(|files| GameAreas::new(self.game.key(), Arc::clone(files), &self.areas));
         let cells = PortCells::new(first, &self.others, begins).with_areas(areas);
         Box::new(cells.with_made(self.made.clone()))
     }
@@ -409,6 +476,14 @@ impl World for Ports {
     fn settle(&self, nth: u16, universe: &mut Universe) {
         universe.set_elsewhere(self.elsewhere(nth));
         universe.set_space_traffic(self.settings.traffic);
+    }
+
+    fn rules(&self) -> Arc<RuleBook> {
+        Arc::clone(&self.rules)
+    }
+
+    fn mods(&self) -> Option<GameFingerprint> {
+        self.asks.clone()
     }
 
     fn program(&self, nth: u16) -> Result<Option<Box<dyn Program>>, String> {

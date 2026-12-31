@@ -8,6 +8,7 @@ use std::sync::Arc;
 use asset_odyssey::module::{Source, StyleRow};
 use fmt_odyssey::ResType;
 use fmt_odyssey::tlk::Tlk;
+use level_data::AreaFile;
 use net::session::InstallRequest;
 use record::{ModSources, RecordDB, SaberStyle, SolvedMod, SpaceAreas, TalkLine};
 use session::{AreaAdditions, AreaCache, Overrides, Request};
@@ -15,8 +16,8 @@ use sim::Level;
 use sim::motion::AnimTable;
 use sim_core::campaign::files_of_area;
 use vfs::profile::{Profile, ProfileMount};
-use vfs::resolver::{ModNames, Resolver, TextureQuality};
-use vfs::{DirIndex, Game};
+use vfs::resolver::{ModNames, Resolver, StockTxiLookup, TextureQuality};
+use vfs::{DirIndex, Game, Install};
 
 use crate::Ports;
 
@@ -144,6 +145,30 @@ pub struct FileMods {
     pub sources: ModSources,
     /// The templates of the creatures that the mods can bring into an area.
     pub creatures: Vec<String>,
+    /// What the mods put into the areas, by the name of the area.
+    pub areas: BTreeMap<String, AreaFile>,
+}
+
+/// The settings of the textures that `game` has without the mods of kjk. A mod that only repeats
+/// them does not change the simulation. `folders` are those of KOTOR 1 and of KOTOR 2.
+pub fn stock_textures(
+    game: Game,
+    folders: [&Path; 2],
+    profile: &Profile,
+) -> Result<StockTxiLookup, String> {
+    let install = install_of(game, folders)?;
+    let index = DirIndex::of_install_for(&install, profile);
+    let index = index.map_err(|why| format!("{}: {why}", install.data_root.display()))?;
+    Ok(StockTxiLookup::from_index(game, &index))
+}
+
+/// The folder of `game` among those of KOTOR 1 and of KOTOR 2.
+fn install_of(game: Game, [one, two]: [&Path; 2]) -> Result<Install, String> {
+    let folder = match game {
+        Game::Kotor2 => two,
+        _ => one,
+    };
+    vfs::install_at(game, folder).map_err(|why| format!("{}: {why}", folder.display()))
 }
 
 /// The files of a KOTOR game with the changes of mods, before a program has a world.
@@ -155,19 +180,15 @@ pub struct GameFiles {
     lender: Option<Resolver>,
     records: Option<RecordDB>,
     creatures: Vec<String>,
+    areas: BTreeMap<String, AreaFile>,
 }
 
 impl GameFiles {
     /// Opens `game`. `folders` are those of KOTOR 1 and of KOTOR 2. Without `mods` only the mods in
     /// the folder `Override` count.
     pub fn open(game: Game, folders: [&Path; 2], mods: Option<&FileMods>) -> Result<Self, String> {
-        let [one, two] = folders;
-        let folder = match game {
-            Game::Kotor2 => two,
-            _ => one,
-        };
-        let named = |why: String| format!("{}: {why}", folder.display());
-        let install = vfs::install_at(game, folder).map_err(named)?;
+        let install = install_of(game, folders)?;
+        let named = |why: String| format!("{}: {why}", install.data_root.display());
         let (index, mut base, mut records) = match mods {
             None => {
                 let index = DirIndex::of_install(&install).map_err(|why| named(why.to_string()))?;
@@ -233,6 +254,7 @@ impl GameFiles {
             lender,
             records,
             creatures: mods.map_or_else(Vec::new, |mods| mods.creatures.clone()),
+            areas: mods.map_or_else(BTreeMap::new, |mods| mods.areas.clone()),
         })
     }
 
@@ -273,9 +295,18 @@ impl GameFiles {
             records: self.records,
             anims: Arc::clone(&ports.anims),
             areas: AreaCache::default(),
-            more: BTreeMap::new(),
+            more: self.areas.into_iter().map(added).collect(),
         })
     }
+}
+
+/// What a file puts into the area with the name `module`.
+fn added((module, area): (String, AreaFile)) -> (String, AreaAdditions) {
+    let additions = AreaAdditions {
+        area: Some(Arc::new(area)),
+        ja_prop_triangles: Vec::new(),
+    };
+    (module.to_ascii_lowercase(), additions)
 }
 
 /// The areas of KOTOR 1 or KOTOR 2. The Force powers and the feats of KOTOR 2 are in KOTOR 1 too,
@@ -288,7 +319,7 @@ pub struct Kotor {
     modules: BTreeSet<String>,
     anims: Arc<AnimTable>,
     areas: AreaCache,
-    /// What the crates of the program put into an area, by the name of the area.
+    /// What the mods and the crates of the program put into an area, by the name of the area.
     more: BTreeMap<String, AreaAdditions>,
 }
 
@@ -300,20 +331,17 @@ impl Kotor {
     }
 
     /// The same with what the crates of the program put into the areas of a world with flights. The
-    /// games of the players have it too.
-    pub fn with_areas(self, areas: Option<&SpaceAreas>) -> Self {
-        let areas = areas.into_iter().flat_map(|areas| areas.of(self.game));
-        let more = areas.map(|area| {
-            let additions = AreaAdditions {
-                area: Some(Arc::new(area.clone())),
-                ja_prop_triangles: Vec::new(),
-            };
-            (area.module.clone(), additions)
-        });
-        Self {
-            more: more.collect(),
-            ..self
+    /// games of the players have it too. What the mods put there comes after it.
+    pub fn with_areas(mut self, areas: Option<&SpaceAreas>) -> Self {
+        for area in areas.into_iter().flat_map(|areas| areas.of(self.game)) {
+            let name = area.module.to_ascii_lowercase();
+            let of_mods = self.more.get(&name).and_then(|more| more.area.clone());
+            let of_mods = of_mods.as_deref().map(|area| ("the mods", area));
+            let layers = std::iter::once(("kjk", area)).chain(of_mods);
+            let merged = level_data::merge_areas(layers).map(|merged| merged.value);
+            self.more.extend(merged.map(|area| added((name, area))));
         }
+        self
     }
 }
 

@@ -48,7 +48,7 @@ pub use engine::{ENGINE_INTERFACES, EngineInterfaces, is_engine_interface};
 pub use id::{
     CustomRecordPack, RecordId, TagId, gff_file_type, is_gff_restype, tag_id, validate_interface_id,
 };
-pub use level::{check_level_files, mod_level_files};
+pub use level::{AreaLayers, area_layers, check_level_files, mod_level_files};
 pub use manifest::{
     ActionPausePolicy, AnimDriver, BUILTIN_MULTI_CELL_MODES, ClientCapability, EngineApi,
     EventSpec, HudSlotKind, LEVEL_DATA_ENGINE_API, LocomotionMode, MAX_MOD_SETTINGS,

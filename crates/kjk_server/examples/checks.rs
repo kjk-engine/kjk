@@ -7,15 +7,20 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use kjk_server::game_probes::{a_ship_lands_in_a_generated_system, the_game_plays_on_a_server};
+use kjk_server::game_probes::{
+    a_server_has_the_mods_of_its_settings, a_ship_lands_in_a_generated_system,
+    friends_play_a_sample_project, the_game_plays_on_a_server,
+};
 use kjk_server::probes::a_crew_flies_to_another_server;
 
 type Check = fn(&Path) -> Result<String, String>;
 
-const CHECKS: [(&str, Check); 3] = [
+const CHECKS: [(&str, Check); 5] = [
     ("crew", a_crew_flies_to_another_server),
     ("game", the_game_plays_on_a_server),
     ("generated", a_ship_lands_in_a_generated_system),
+    ("mods", a_server_has_the_mods_of_its_settings),
+    ("friends", friends_play_a_sample_project),
 ];
 
 fn main() -> ExitCode {

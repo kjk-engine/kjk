@@ -288,11 +288,18 @@ fn the_lobby_hears_which_client_only_mods_a_guest_plays() {
 }
 
 /// A guest with profiles of both games sends three lists of mods beside its
-/// own. They fit the packet that asks to join.
+/// own, and the mods that a server without files of a game compares. They fit
+/// the packet that asks to join.
 #[test]
 fn the_two_lists_fit_the_join_packet() {
     let mut guest = credentials("guest", WITH, None);
-    let names = ["k1", "tsl", "ja", net::wire::STANCE_GAME];
+    let names = [
+        "k1",
+        "tsl",
+        "ja",
+        net::wire::STANCE_GAME,
+        net::wire::SERVER_MODS,
+    ];
     guest.games = (names.iter())
         .map(|name| GameFingerprint {
             game: (*name).into(),

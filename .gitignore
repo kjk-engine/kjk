@@ -31,6 +31,8 @@ dlss_*.so
 /crates/wasm_host/guests/target/
 /samples/mods/*/wasm/target/
 /samples/trials/my-ship/
+# What the server of a sample project saves.
+/samples/projects/wayfarers-saves/
 
 # A look-dev build's spare slots (docs/MAIN-SHADER.md, "Spare slots").
 /crates/game/src/lookdev.toml
