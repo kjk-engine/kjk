@@ -839,11 +839,18 @@ impl ModTemplate {
             ModTemplate::Mount => Spec {
                 description: "Lets characters ride banthas.",
                 capabilities: "records = true",
-                files: vec![(
-                    "records/bantha.rec.toml",
-                    "The creatures, how fast they go and where the riders sit.",
-                    text!("mount/records/bantha.rec.toml"),
-                )],
+                files: vec![
+                    (
+                        "records/bantha.rec.toml",
+                        "The creatures, how fast they go and where the riders sit.",
+                        text!("mount/records/bantha.rec.toml"),
+                    ),
+                    (
+                        "records/ride_bantha.rec.toml",
+                        "The pose of the riders.",
+                        text!("mount/records/ride_bantha.rec.toml"),
+                    ),
+                ],
                 ..PLAIN
             },
             ModTemplate::Ship => Spec {

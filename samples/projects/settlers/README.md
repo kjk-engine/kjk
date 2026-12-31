@@ -9,6 +9,11 @@ a project makes a server program of its own, and how that program approves the t
 | `server.toml` | The settings of the server. [`docs/SERVER.md`](../../../docs/SERVER.md) describes them. |
 | `host/` | The program `settlers-server` in Rust. |
 
+This project needs its own server program, `settlers-server`. In a game that starts without it, the
+stars, the speeder and the bantha work, but no trade does. Nobody then gets the first 1,000 credits,
+an engine or the thanks of the town. The datapad shows after 10 seconds that no answer came. The
+section "The program" says how to start the server.
+
 - **Two universes.** The star systems Farhold and Brine each have a process of their own. When one
   of them stops, the players in the other one play on.
 - **The ferry** has ten seats and a room inside. It jumps from one star system to the other, and all

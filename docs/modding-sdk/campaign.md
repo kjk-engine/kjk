@@ -132,7 +132,7 @@ highest number of `[mod].schema_version` and of its tables.
 are there again when the mod comes back. `kjk save inspect` lists the tables of a save.
 
 **A server with several universes.** The tables and the values of a mod stay in their universe
-when a character flies to another one ([`SERVER.md`](../SERVER.md)). Store what has to go with the
+when a character flies to another one ([`docs/SERVER.md`](../SERVER.md)). Store what has to go with the
 character in a component with `lifetime = "game"` ([`MODS.md`](../MODS.md)).
 
 ## Owners

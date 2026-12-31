@@ -40,6 +40,8 @@ pub use lanes::stuck_probes;
 pub use legacy_blend::probes as legacy_blend_probes;
 #[cfg(feature = "probes")]
 pub use mesh_shapes::probes as mesh_shapes_probes;
+#[cfg(feature = "probes")]
+pub use sky_box::probes as sky_box_probes;
 mod long_spans;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;

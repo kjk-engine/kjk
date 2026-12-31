@@ -4,7 +4,8 @@
 //! The pad is an area of the station that the stage is beside. A host whose universe has
 //! open space lets ships take off from it and land on its field (`kjk net host-space`).
 //!
-//! The player stands on the pad beside a courier. A waystation with two dock
+//! The player stands on the pad beside a courier, or beside the ship that the records of the
+//! station name ([`crafts_in`]). A waystation with two dock
 //! ports is 600 m away. The console's `vehicle` command calls more ships, and
 //! enemies when it names a pilot. The stage runs as the arena does (`arena`): its
 //! Jedi, its keys, and the same rules for who goes down.
@@ -152,6 +153,20 @@ pub fn crafts() -> Vec<LevelCraft> {
         craft("kjk.vehicles:vehicle/courier", COURIER, 0.0),
         craft(WAYSTATION, STATION, 135.0),
     ]
+}
+
+/// The same in the galaxy `stars`. The station that the stage is beside can name another ship than
+/// the courier (`first_ship`), so a project chooses the ship in which its players begin.
+pub fn crafts_in(stars: &UniverseCatalog, vehicles: &VehicleCatalog) -> Vec<LevelCraft> {
+    let mut crafts = crafts();
+    let station = stars.station(beside_in(stars));
+    let ship = station
+        .and_then(|station| station.record.first_ship.as_deref())
+        .and_then(|ship| vehicles.vehicle(InternId::of(ship)));
+    if let Some(ship) = ship {
+        crafts[0] = whole(ship);
+    }
+    crafts
 }
 
 /// How long the wreck of [`wreck`] stays, in milliseconds.

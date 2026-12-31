@@ -44,7 +44,7 @@ macro_rules! document {
     };
 }
 
-static TOPICS: [Topic; 17] = [
+static TOPICS: [Topic; 23] = [
     document!(
         "skill",
         "The rules and the way of working for an AI that changes or makes mods",
@@ -89,6 +89,36 @@ static TOPICS: [Topic; 17] = [
         "campaign",
         "Tables that a mod keeps in the save, trades, the clock of the game, and new creatures",
         "docs/modding-sdk/campaign.md"
+    ),
+    document!(
+        "factions",
+        "Factions with ranks, fame and infamy, duels, wars, bounties and safe zones",
+        "docs/modding-sdk/factions.md"
+    ),
+    document!(
+        "interactions",
+        "Moves of two characters, unconscious characters, stealth and noises",
+        "docs/modding-sdk/interactions.md"
+    ),
+    document!(
+        "screens",
+        "Screens of a mod with tables and buttons",
+        "docs/modding-sdk/screens.md"
+    ),
+    document!(
+        "animations",
+        "Animations for moves of two characters and for the seats of vehicles",
+        "docs/modding-sdk/animations.md"
+    ),
+    document!(
+        "vehicle-scripts",
+        "The functions for vehicles and ships in the NWScript files of KOTOR mods",
+        "docs/modding-sdk/vehicle-scripts.md"
+    ),
+    document!(
+        "event-log",
+        "How to list everything that happened in a recorded game",
+        "docs/modding-sdk/event-log.md"
     ),
     Topic {
         name: "rules",

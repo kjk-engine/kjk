@@ -27,52 +27,55 @@ part = "optionsmain:LBL_BAR2"
 [[control]]
 tag = "LBL_HERE"
 part = "optsound:LBL_MUSIC"
-left = 78
+left = 105
 top = 84
-width = 300
+width = 280
+align = "left middle"
 bind_text = "mod:dynamic-economy:here"
 
 [[control]]
 tag = "LBL_SHOWN"
 part = "optsound:LBL_MUSIC"
-left = 440
+left = 397
 top = 84
 width = 270
-align = "right"
+align = "right middle"
 bind_text = "mod:dynamic-economy:shown"
 
 [[control]]
 tag = "LBL_PLACE"
 part = "optsound:LBL_MUSIC"
-left = 108
-top = 108
-width = 180
+left = 130
+top = 103
+width = 170
+align = "left middle"
 text = "Place"
 
 [[control]]
 tag = "LBL_GOODS"
 part = "optsound:LBL_MUSIC"
-left = 320
-top = 108
-width = 160
+left = 311
+top = 103
+width = 150
+align = "left middle"
 text = "Goods"
 
 [[control]]
 tag = "LBL_STOCK"
 part = "optsound:LBL_MUSIC"
-left = 490
-top = 108
+left = 465
+top = 103
 width = 100
-align = "right"
+align = "right middle"
 text = "Stock %"
 
 [[control]]
 tag = "LBL_PRICE"
 part = "optsound:LBL_MUSIC"
-left = 600
-top = 108
+left = 567
+top = 103
 width = 100
-align = "right"
+align = "right middle"
 text = "Price %"
 
 [[control]]

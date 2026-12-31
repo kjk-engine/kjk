@@ -145,7 +145,7 @@ that `--profile` names, and otherwise KOTOR, or KOTOR 2 when only KOTOR 2 is ins
 
 A host runs inside of the player's program for this (`kjk_game::own_host`), and the player's
 own game joins it. The stage cannot be saved. The run folder gets recordings of the last hour
-([`RUN.md`](RUN.md), "The run folder"). The options of `kjk play` for scripts, such as
+([`docs/RUN.md`](RUN.md), "The run folder"). The options of `kjk play` for scripts, such as
 `--moves`, `--aim`, `--at`, `--hostile`, `--ally` and `--replay`, start the stage without such a
 host. No ship can leave it then.
 
@@ -1390,7 +1390,7 @@ change what the sensors find, for all vehicles or only for some
 The list exists only on the host. The host sends each player who joined the list of that player's
 own ship, up to five times a second. A ship that is in no list of the player's side is not sent, and
 the game does not draw it. The section "Ships that the sensors have not found" of
-[`SERVER.md`](SERVER.md) says which ships are sent all the same, and how a host switches this off. A
+[`docs/SERVER.md`](SERVER.md) says which ships are sent all the same, and how a host switches this off. A
 player who plays alone is sent every ship.
 
 ### Guided missiles
@@ -1478,7 +1478,7 @@ such a port stands in the area, and gets back into the pod from there with the k
 While two ships are docked, people walk through the doorway between their insides. The player sees
 the rooms and the people of the other ship through it, hears the people, and can aim at them. A door
 of two halves is in the opening until those rooms can be drawn. The camera, the animations and the
-sounds go on when the player's character walks through ([`NET.md`](NET.md), "People behind a
+sounds go on when the player's character walks through ([`docs/NET.md`](NET.md), "People behind a
 doorway").
 
 A mod can shut this doorway. Its record names one of its components in the field `shut_by` of the
@@ -2055,9 +2055,10 @@ from the X axis of the star system. `after_s` counts from the moment when the fi
 player comes there. The section "Points of interest" in
 [STAR-SYSTEMS.md](STAR-SYSTEMS.md) has an example.
 
-The fight is in open space, so nothing of the area stops a ship or a shot. In `m12ab` that is the
-dome with the picture of the stars, which is about 700 m away from the ship of the players. In
-`505ond` the ships also fly through the ground and the buildings.
+The fight is in open space, so nothing of the area stops a ship or a shot. The sky of the area
+stays around the camera, so no ship reaches it. In `m12ab` it has the stars, the planets and the
+large ship in the distance. In `505ond` it has the clouds and the hills on the horizon. The ships
+fly through the ground and the buildings there.
 
 The first player gets the seat in `seat`. The other players and the companions who
 follow get the other seats, and seats with turrets come first. A companion never gets a
@@ -2228,7 +2229,7 @@ round track through the Dune Sea.
 
 A mod can add handling models of its own. A native crate implements the trait
 `HandlingModel` and registers it with `EngineBuilder`.
-[`modding-sdk/native/README.md`](modding-sdk/native/README.md) explains how a project builds a
+[`docs/modding-sdk/native/README.md`](modding-sdk/native/README.md) explains how a project builds a
 program with such a crate. A `.kjkmod` declares the model in
 `[vehicle.handling.<name>]` of its `mod.toml`, and its WASM module works out the
 accelerations. A record then says `model = "<mod id>:<name>"`. The sample
@@ -2385,7 +2386,7 @@ notes above 1,400 Hz. Sounds from outside of the ship have 50% of their loudness
 
 **Walls and echo.** On the ground a wall muffles the sound of a vehicle behind it, and the sound can
 come through an open doorway instead. Vehicles far away lose some of their high notes. Open space has
-no walls and no echo. `SOUND.md` describes this under "Ships and vehicles".
+no walls and no echo. `docs/SOUND.md` describes this under "Ships and vehicles".
 
 **Sound in space.** The page Options > Sound > Advanced Sound has the button "Sound in Space" with
 three choices. The setting is `sound.space`. It changes only what is heard of ships in space.
@@ -2737,7 +2738,7 @@ vehicle, because the main screen is hidden there.
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `server_port` | The ports of a server and of the space stage, and which of them run. The server and the game make the same port from its name. It also reads the areas of KOTOR for a server that has the files of the games (`docs/SERVER.md`). |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of vehicles that is made from them. |
-| `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
+| `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, and the values above (`VehicleDrawingPlugin`). The lines and marks on the screen are a second plugin (`VehicleHudPlugin`). The cameras are a third one, and it is in `kjk_game::vehicle_use` (`VehicleCameraPlugin`). A project can leave out each of them ([`docs/modding-sdk/native/README.md`](modding-sdk/native/README.md)). |
 | `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `run over`, `people and vehicles`, `vehicle orders`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `tow lines`, `escape pods`, `a raid`, `ships that are taken`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `duels between ships`, `decks`, `six travellers`, `two universes`, `money between universes`, `jumps between servers`, `new players`, `sleeping players`, `saved universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `star systems`, `generated systems`, `ports into areas`, `areas inside of ships`, `ships of the story`, `vehicle guns`, `fair hits`, `shields and armour`, `vehicle events`, `part functions`, `vehicles of mods`, `components of mods`, `space objects`, `seats and ports of factions`, `locked seats`, `scripts and vehicles`, `mods and AI pilots`, `mods and space`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `limits of records`, `vehicle pilots`, `choices of pilots`, `simple detail`, `quick fights`, `large battles`, `engine parts`, `turrets`, `fixed guns and droids`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group`, `six pilots`, `far ships`, `unknown ships`, `hosts of unknown ships`, `rooms in ships` and `mod vehicles` of `kjk sim probes`. |
 
 The crate `kjk` has the groups `space stage` and `areas of the space stage` of `kjk sim probes`
@@ -2970,7 +2971,7 @@ A ship with simple detail differs from the others in three ways.
 
 The simulation chooses these ships anew in every tick, and no saved game contains the
 choice. A project can change these rules, for example to a lower `vehicles.detail.crafts` for a small
-server. [`EXPERIMENTS.md`](EXPERIMENTS.md#e9-300-ships-on-a-small-server) has a command that measures
+server. [`docs/EXPERIMENTS.md`](EXPERIMENTS.md#e9-300-ships-on-a-small-server) has a command that measures
 how long a tick takes with many ships. A Rust
 crate can choose the ships in another way with the trait `DetailPolicy`, and a mod with a WASM module
 can do it with `[space.detail]`.

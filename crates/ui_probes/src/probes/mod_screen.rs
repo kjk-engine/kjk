@@ -1,9 +1,12 @@
 //! The screens of mods (`screens::mod_screen`): a table that is longer than what the player's
 //! game has of it, its columns, what the mod hears, and the files of such screens.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fmt_odyssey::gui::{Component, Control, Gui, Kind};
+use vfs::DirIndex;
+use vfs::mod_layer::ModLayer;
 
 use super::menus::{keys, root};
 use super::paint::{Fake, button};
@@ -31,6 +34,7 @@ pub fn all() -> Vec<Check> {
         check("mod_screen_presses", presses()),
         check("mod_screen_back", back()),
         check("mod_screen_files", files()),
+        check("mod_screen_layer", layer()),
         check("mod_screen_title", title()),
         check("mod_screen_no_value_yet", no_value_yet()),
         check("mod_screen_time", time()),
@@ -384,6 +388,43 @@ options = { table = "goods", columns = [{ width = 2 }, { width = 1.5, align = "r
             && names == [Some("market"), None, None],
     )
     .map(|()| faults.join("; "))
+}
+
+/// A screen belongs to its mod when the profile calls the layer of the mod by another name, as
+/// the program of a modder does with `mod`. The input of the mod finds it by the id of the mod.
+fn layer() -> Result<String, String> {
+    let root = std::env::temp_dir().join(format!("kjk-mod-screen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let read = || -> std::io::Result<ModLayer> {
+        std::fs::create_dir_all(root.join(screen_files::FOLDER))?;
+        std::fs::write(root.join("mod.toml"), "[mod]\nid = \"my-mod\"\n")?;
+        let screen = "[screen]\nid = \"my-mod:market\"\nopen_input = \"open_market\"\n";
+        std::fs::write(root.join("ui/screens/market.toml"), screen)?;
+        Ok(ModLayer::Folder {
+            name: "mod".to_string(),
+            files: Arc::new(DirIndex::of_mod_folder(&root)?),
+        })
+    };
+    let made = read().map_err(|why| why.to_string());
+    let tokens = Tokens::read()?;
+    let found = made.map(|layer| {
+        let layers = [layer];
+        let (screens, faults) = screen_files::of_layers(&layers, &tokens);
+        let opened = screen_files::of_mod(&layers, ("my-mod", "market"), &tokens);
+        (screens, faults, opened)
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    let (screens, faults, opened) = found?;
+    let owners: Vec<&str> = screens.iter().map(|screen| screen.owner()).collect();
+    let said = format!(
+        "owners {owners:?}, faults {faults:?}, opened {:?}",
+        opened.is_ok()
+    );
+    expect(
+        &said,
+        owners == ["my-mod"] && faults.is_empty() && opened.is_ok(),
+    )
+    .map(|()| said)
 }
 
 /// The title of the file stands in the label `LBL_TITLE`, also when the label is a copy of one of

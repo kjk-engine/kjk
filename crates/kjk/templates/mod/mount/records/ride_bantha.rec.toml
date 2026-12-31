@@ -1,0 +1,36 @@
+# How somebody sits on the broad back of a bantha: upright, with the thighs far apart and the
+# feet at the sides of the animal.
+#
+# `points` is the direction in which a bone points: to the right, forward and up. `turn_deg` leans
+# a bone forward when its first number is negative. `move_m` on `rootdummy` lowers the whole body.
+#
+# The characters of the games stand with their hips turned a little, so the numbers of the right leg
+# are not the same as those of the left leg.
+schema = 1
+record = "{{ID}}:anim/ride_bantha"
+
+[fields]
+length_s = 4.0
+loops = true
+fade_s = 0.2
+
+[fields.bones]
+rootdummy = [
+    { at_s = 0.0, move_m = [0, 0, -0.42] },
+    { at_s = 2.0, move_m = [0, 0, -0.41] },
+    { at_s = 4.0, move_m = [0, 0, -0.42] },
+]
+torso_g = [
+    { at_s = 0.0, turn_deg = [-8, 0, 0] },
+    { at_s = 2.0, turn_deg = [-6, 0, 0] },
+    { at_s = 4.0, turn_deg = [-8, 0, 0] },
+]
+head_g = [{ at_s = 0.0, turn_deg = [6, 0, 0] }]
+rbicep_g = [{ at_s = 0.0, points = [0.25, 0.45, -0.85] }]
+rforearm_g = [{ at_s = 0.0, points = [-0.15, 0.95, -0.15] }]
+lbicep_g = [{ at_s = 0.0, points = [-0.25, 0.45, -0.85] }]
+lforearm_g = [{ at_s = 0.0, points = [0.15, 0.95, -0.15] }]
+rthigh_g = [{ at_s = 0.0, points = [0.90, 0.45, -0.10] }]
+rshin_g = [{ at_s = 0.0, points = [0.60, -0.10, -0.80] }]
+lthigh_g = [{ at_s = 0.0, points = [-0.85, 0.45, -0.30] }]
+lshin_g = [{ at_s = 0.0, points = [-0.40, -0.10, -0.90] }]

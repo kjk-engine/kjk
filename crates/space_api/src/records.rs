@@ -239,6 +239,9 @@ record! {
         /// The record of the vehicle that the station is. A station without one
         /// cannot be seen or reached in space.
         vehicle: Option<String> = None,
+        /// The ship that waits for players who begin a game at this station: a record of the kind
+        /// `vehicle`. Without it a courier waits there.
+        first_ship: Option<String> = None,
         /// The faction that the crew of the station fights for: a row of the game's
         /// `repute.2da`. The guns of a station without one fire at nobody.
         faction: Option<u8> = None,
@@ -491,6 +494,10 @@ record! {
         /// A ship that is closer than this is there, and it moves along with the place.
         /// The distance is in kilometres.
         radius_km: f64 = 50.0,
+        /// How far from the place a flight or a jump to it ends, in kilometres. Without this
+        /// number the travel rules of the galaxy decide. Small things are too far away to be
+        /// there yet at the usual distance.
+        arrive_km: Option<f64> = None,
         /// The ships that are there: a record of the kind `encounter` that takes the place
         /// of no fight in a module. What happens to them stays that way.
         encounter: Option<String> = None,

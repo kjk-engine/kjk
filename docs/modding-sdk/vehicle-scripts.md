@@ -55,7 +55,7 @@ vehicle at once.
 
 A change that is not possible does not happen, and the script goes on. The log of the scripts then
 has a line that says why, for example `vehicle 214: seat refused. There is no such seat, or it is
-not free.` The command `kjk try-script` prints this log ([`SCRIPTS.md`](../SCRIPTS.md)).
+not free.` The command `kjk try-script` prints this log ([`docs/SCRIPTS.md`](../SCRIPTS.md)).
 
 A script can create at most 8 vehicles and 16 objects in one step.
 

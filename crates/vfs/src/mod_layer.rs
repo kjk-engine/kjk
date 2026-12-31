@@ -6,6 +6,8 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use toml_edit::DocumentMut;
+
 use crate::DirIndex;
 use crate::kjkm::{KjkmArchive, MAX_ENTRY_UNCOMPRESSED};
 use crate::resolver::Location;
@@ -47,6 +49,19 @@ impl ModLayer {
         match self {
             ModLayer::Folder { name, .. } | ModLayer::Archive { name, .. } => name,
         }
+    }
+
+    /// The id of the mod in the layer (`id` in the table `[mod]` of its `mod.toml`). A profile
+    /// can call the layer by another name. A layer without an id that reads has its own name.
+    pub fn mod_id(&self) -> String {
+        let read = || {
+            let (file, _) = self.get("mod.toml")?;
+            let text = String::from_utf8(file.read().ok()?).ok()?;
+            let manifest: DocumentMut = text.parse().ok()?;
+            let id = manifest.get("mod")?.get("id")?.as_str()?;
+            Some(id.to_string())
+        };
+        read().unwrap_or_else(|| self.name().to_string())
     }
 
     /// The label of the layer's resolver layers, `mod/<name>/`.

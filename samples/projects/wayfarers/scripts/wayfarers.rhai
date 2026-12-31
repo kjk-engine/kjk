@@ -14,6 +14,15 @@ const FOR_RAIDER = 250;
 // What a party that goes aboard a wreck finds there.
 const FOR_WRECK = 600;
 const FIRST_SHIP = "wayfarers:loadout/first_ship";
+// Where the ship comes down, in metres to the front and to the left of the character. The first
+// place that is free counts.
+const BESIDE = [
+    #{ x: 16, y: 0, words: "16 metres in front of you" },
+    #{ x: 0, y: 20, words: "20 metres to your left" },
+    #{ x: 0, y: -20, words: "20 metres to your right" },
+    #{ x: -20, y: 0, words: "20 metres behind you" },
+    #{ x: 35, y: 0, words: "35 metres in front of you" },
+];
 
 fn on_event(ctx) {
     switch ctx.topic {
@@ -54,22 +63,40 @@ fn calls_ship(who) {
     let own = permanent_id(who);
     if table_get("ships", own) != () { return; }
     table_set("ships", own, "0");
-    create_craft(#{ vehicle: FIRST_SHIP, near: who, x: 16, z: 3, key: who });
+    comes_down(who, 0);
+}
+
+// The ship tries the place with this number in the list BESIDE.
+fn comes_down(who, number) {
+    table_set("calls", permanent_id(who), "" + number);
+    let place = BESIDE[number];
+    create_craft(#{ vehicle: FIRST_SHIP, near: who, x: place.x, y: place.y, z: 3, key: who });
 }
 
 // The new ship belongs to the character whose number is the key.
 fn gets_ship(ctx) {
     if ctx.data["mod"] != "wayfarers" { return; }
     let who = parse_int(ctx.data["key"]);
-    table_set("ships", permanent_id(who), "" + permanent_id(ctx.actors[0]));
-    tells_of_ship(who);
+    let own = permanent_id(who);
+    table_set("ships", own, "" + permanent_id(ctx.actors[0]));
+    let place = BESIDE[parse_int(table_get("calls", own))];
+    table_remove("calls", own);
+    set_screen_value(who, "ship", `Your ship has come. It is ${place.words}.`);
 }
 
-// The ship cannot come down here. The character can call it again.
+// Something is in the way of the ship, so it tries the next place. When no place is free, the
+// character can call it again somewhere else.
 fn gets_no_ship(ctx) {
     let who = parse_int(ctx.data["key"]);
-    table_remove("ships", permanent_id(who));
-    set_screen_value(who, "ship", "Your ship cannot come down here.");
+    let own = permanent_id(who);
+    let next = parse_int(table_get("calls", own)) + 1;
+    if ctx.data["reason"] == "room" && next < BESIDE.len() {
+        comes_down(who, next);
+        return;
+    }
+    table_remove("calls", own);
+    table_remove("ships", own);
+    set_screen_value(who, "ship", "Your ship cannot come down here. Try it where more space is free.");
 }
 
 // The character of a player who steers the ship, or `()`.

@@ -79,7 +79,9 @@ vehicle = "kjk.vehicles:vehicle/waystation"
 space_radius_km = 100
 orbit = { radius_km = 21_000, period_days = 0.45, phase_deg = 30 }
 
-# Three places to find. The script pays for each of them once.
+# Three places to find. The script pays for each of them once. A flight usually ends 15 km away from
+# a place, and ships and objects appear within 9 km. `arrive_km` brings the pilot closer. A fast flight
+# stops within about 3 km of any place, so the freighter keeps enough room for a pilot who flies on.
 [[records]]
 record = "wayfarers:poi/silent_freighter"
 [records.fields]
@@ -87,6 +89,7 @@ name = "Silent Freighter"
 parent = "wayfarers:body/wick"
 what = "wreck"
 orbit = { radius_km = 34_000, period_days = 1.1, phase_deg = 130 }
+arrive_km = 7
 encounter = "wayfarers:encounter/silent_freighter"
 again_h = 72
 
@@ -107,11 +110,12 @@ name = "Drifting Cargo"
 parent = "wayfarers:body/lantern_sun"
 what = "cargo"
 orbit = { radius_km = 146_000_000, period_days = 372, phase_deg = 60 }
+arrive_km = 4
 again_h = 48
 [records.fields.objects.capsules]
 object = "kjk.vehicles:object/cargo_capsule"
 count = 4
-spread_m = 400
+spread_m = 100
 
 # Nobody flies this ship any more. A ship can dock at its port, and people can go inside.
 [[records]]

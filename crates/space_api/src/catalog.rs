@@ -1002,6 +1002,12 @@ impl UniverseCatalog {
             if poi.record.again_h.is_some_and(|hours| hours <= 0.0) {
                 faults.add(&poi.name, "again_h", "expected more than 0 hours");
             }
+            let most_km = poi.record.radius_km;
+            let is_right = |km: f64| km > 0.0 && km <= most_km;
+            if !poi.record.arrive_km.is_none_or(is_right) {
+                let says = "expected more than 0 km and at most `radius_km`";
+                faults.add(&poi.name, "arrive_km", says);
+            }
             if let Err(found) = poi.record.check_objects() {
                 faults.add(&poi.name, &found.path, found.says);
             }
@@ -1161,6 +1167,10 @@ impl UniverseCatalog {
                 let found = faults.find(&station.name, "vehicle", vehicle, &[VEHICLE], known);
                 let vehicle = found.and_then(|id| vehicles.vehicle(id));
                 station.reach_m = vehicle.map_or(0.0, |vehicle| vehicle.reach);
+            }
+            if let Some(ship) = &station.record.first_ship {
+                let known = |id: InternId| vehicles.vehicle(id).is_some();
+                faults.find(&station.name, "first_ship", ship, &[VEHICLE], known);
             }
         }
         for site in self.sites.values() {

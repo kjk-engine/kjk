@@ -1297,53 +1297,20 @@ impl GuiAssets {
     /// the mods. A file with a fault is left out, and `layout_errors` tells
     /// of it.
     pub fn mod_screens(&self) -> Vec<screen_files::ScreenFile> {
-        let mut found = Vec::new();
-        for layer in &self.base.mod_layers {
-            let mut names: Vec<String> = (layer.files().iter())
-                .filter_map(|(path, _, _)| screen_files::name_of_file(path))
-                .map(str::to_string)
-                .collect();
-            names.sort();
-            for name in names {
-                let read = self.read_mod_screen(layer, &name);
-                match read {
-                    Ok(screen) => found.push(screen),
-                    Err(message) => self.record_layout_error(layout_files::LayoutError {
-                        mod_id: layer.name().to_string(),
-                        file: format!("{}/{}{name}.toml", layer.name(), screen_files::FOLDER),
-                        control: None,
-                        message,
-                    }),
-                }
-            }
-        }
-        found
-    }
-
-    fn read_mod_screen(
-        &self,
-        layer: &vfs::mod_layer::ModLayer,
-        name: &str,
-    ) -> Result<screen_files::ScreenFile, String> {
-        let owner = layer.name();
-        let file = format!("{}{name}.toml", screen_files::FOLDER);
-        let label = format!("{owner}/{file}");
-        let (entry, _) = (layer.get(&file)).ok_or_else(|| format!("{label}: no such file"))?;
-        let bytes = entry.read().map_err(|why| format!("{label}: {why}"))?;
-        let text = String::from_utf8(bytes).map_err(|why| format!("{label}: {why}"))?;
         let tokens = self.tokens.as_layout_tokens();
-        screen_files::parse((owner, name), &label, &text, &tokens)
+        let (screens, faults) = screen_files::of_layers(&self.base.mod_layers, &tokens);
+        for fault in faults {
+            self.record_layout_error(fault);
+        }
+        screens
     }
 
     /// The layout of the screen `id` of a mod, such as `my-mod:market`.
     fn mod_screen_layout(&self, id: &str) -> Result<Gui, String> {
         let (owner, name) = id.split_once(':').ok_or("the screen has no mod")?;
-        let mut layers = self.base.mod_layers.iter();
-        let layer = (layers.find(|layer| layer.name() == owner))
-            .ok_or_else(|| format!("the mod {owner:?} is not on"))?;
-        let screen = self.read_mod_screen(layer, name)?;
-        let label = format!("{owner}/{}{name}.toml", screen_files::FOLDER);
         let tokens = self.tokens.as_layout_tokens();
+        let screen = screen_files::of_mod(&self.base.mod_layers, (owner, name), &tokens)?;
+        let label = format!("{owner}/{}{name}.toml", screen_files::FOLDER);
         let gui = layout_files::standalone_gui(&label, &screen.layout, &tokens, &mut |part| {
             self.skin_layout(part)
         })?;

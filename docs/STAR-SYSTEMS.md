@@ -154,6 +154,7 @@ are those of a body.
 | `name` | The name that the player reads. |
 | `parent` | The body that the station goes around. |
 | `vehicle` | The record of the vehicle that the station is in space. Nobody can see or reach a station without this field in space. |
+| `first_ship` | The record of the vehicle that waits beside the landing pad when players begin a game at this station (`kjk play --stage space`). A courier waits there without this field. |
 | `faction` | The faction that the crew of the station fights for. It is the number of a row in the game's table of factions (`repute.2da`). The guns of a station without this field fire at nobody. See "Stations that fight". |
 | `space_radius_km` | A ship within this distance moves along with the station, in kilometres. It is 100 without this field. |
 | `turn_deg` | How the station is turned, as yaw, pitch and roll in degrees. |
@@ -629,7 +630,7 @@ that is seen through the opening of the port, so it is not seen through the wind
 door of two halves is in the opening until the area is loaded.
 A player in the ship sees and hears the people of the area through the airlock, and a player in the
 area sees and hears those in the ship. The step through the port is no cut in the picture
-([`NET.md`](NET.md), "People behind a doorway").
+([`docs/NET.md`](NET.md), "People behind a doorway").
 
 People walk through this doorway in both directions as through the one between two docked ships. A
 character comes out as far to the side as it went in. It keeps its speed, and it walks and looks
@@ -1004,6 +1005,7 @@ A `poi` needs the fields `name` and `parent`.
 | `name` | The name that the player reads. |
 | `parent`, `orbit`, `at_km` | Where the place is, as for a station. |
 | `radius_km` | A ship within this distance is at the place and moves along with it. It is 50 without this field. |
+| `arrive_km` | How far from the place a fast flight or a jump to it ends, in kilometres. It has to be more than 0 and at most `radius_km`. Without this field the travel rules decide, and that is 15 kilometres with kjk's rules. Ships and objects appear only within `space.traffic.near_m`, which is 9 kilometres. So a place with small objects needs a number below that. With kjk's rules a fast flight ends in any case about 3.3 kilometres away from a place, because the ship is too slow for it from there on. That is also true for a ship that only flies past. So a number below 7 makes it likely that a pilot who flies on from here in a new direction is stopped once more. |
 | `what` | A word for what the place is. A crate that decides who comes to the place can look for it (`space_api::EncounterProvider`). |
 | `encounter` | The ships: a record of the kind `encounter` without `ship` and without `replaces`. [`VEHICLES.md`](VEHICLES.md) has all of its fields. |
 | `objects` | The objects, in groups that each have a name of their own. The next table has the fields of a group. |
@@ -1307,7 +1309,7 @@ a port shut. A stored cell keeps the names of these areas
 (`universe_space::Asleep`), and it comes back when a player is in one of them.
 
 A craft without an inside gets no portal. `Universe::crafts_at_ports` lists these crafts for the
-players in the area, and message 35 tells them ([`NET.md`](NET.md), "Several active cells"). It also lists
+players in the area, and message 35 tells them ([`docs/NET.md`](NET.md), "Several active cells"). It also lists
 the crafts with a player for the cell that they are in, each with the way through its port
 (`CraftAtPort::hatch`). `crates/game/src/hatches.rs` makes a doorway of it. A player who
 takes a seat from the area waits in `PortalWaits::sitting` until the player's computer has the cell
@@ -1321,7 +1323,7 @@ the universe asks the host for this area first (`Universe::wanted_modules`). The
 group `ships of the story` of `kjk sim probes`.
 
 `crates/sim/src/universe_modules.rs` brings players to another module without an install. The host
-allows it with `Universe::set_moves_players`. [`NET.md`](NET.md) describes the messages.
+allows it with `Universe::set_moves_players`. [`docs/NET.md`](NET.md) describes the messages.
 
 `crates/game/src/campaign_host.rs` starts the host of a campaign with several areas, and
 `crates/game/src/campaign_cells.rs` gives each module its cell. `crates/game/src/landing_view.rs`

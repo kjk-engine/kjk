@@ -508,12 +508,13 @@ impl Stage {
         let world = space_arena::collision();
         let scene = space_arena::scene(&world, &universe);
         let base = &prepared.plan.level;
+        let crafts = space_arena::crafts_in(&universe, base.vehicles());
         let floor = (world, space_arena::nav());
         let level = arena::on_floor(base, anims, space_arena::NAME, floor, space_arena::entry())?
             .with_arena(space_arena::rules())
             .with_kind(sim::CellKind::Space)
             .with_universe(universe)
-            .with_crafts(space_arena::crafts());
+            .with_crafts(crafts);
         Ok(Stage {
             name: space_arena::NAME.into(),
             model: None,

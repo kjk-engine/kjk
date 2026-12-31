@@ -171,7 +171,7 @@ pub struct NewCraft {
     /// How far it is turned to the left from the direction of `near`, in degrees.
     pub turn_deg: f32,
     /// Where it appears, in metres from `near` and along its axes: forward, to the left and up. On
-    /// a planet it stands on the ground there.
+    /// a planet it stands on the ground there. Near a character on foot it does so in space too.
     pub at: [f32; 3],
     pub reserved: u32,
 }

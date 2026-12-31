@@ -27,26 +27,28 @@ part = "optionsmain:LBL_BAR2"
 [[control]]
 tag = "LBL_NAME"
 part = "optsound:LBL_MUSIC"
-left = 78
-top = 100
-width = 250
+left = 105
+top = 103
+width = 220
+align = "left middle"
 text = "Part"
 
 [[control]]
 tag = "LBL_PLACE"
 part = "optsound:LBL_MUSIC"
-left = 338
-top = 100
-width = 150
+left = 335
+top = 103
+width = 130
+align = "left middle"
 text = "Goes to"
 
 [[control]]
 tag = "LBL_PRICE"
 part = "optsound:LBL_MUSIC"
-left = 490
-top = 100
+left = 461
+top = 103
 width = 100
-align = "right"
+align = "right middle"
 text = "Price"
 
 [[control]]

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use collision::BoxWorld;
+use collision::{BoxWorld, Solid};
 use sim::action::{Action, Goal, ScreenUse, TableRow, TravelOrder};
 use sim::inventory::Catalog;
 use sim::probe::{Checks, check};
@@ -422,6 +422,29 @@ impl Play {
         self.until(&what, 300, |play| play.is_at(ship, id(place)))
     }
 
+    /// How many objects are at the point of interest `place`, and how far the nearest one is from
+    /// `ship`, in metres.
+    fn capsules(&mut self, ship: SimId, place: &str) -> Result<(usize, f64), String> {
+        let there = self.drive.universe.encounter_objects();
+        let objects: Vec<SimId> = there
+            .filter(|(at, _)| *at == id(place))
+            .map(|(_, object)| object)
+            .collect();
+        let own = self.craft(ship)?.body.ok_or("the ship has no body")?;
+        let own = own.body.pos.metres();
+        let mut nearest = f64::INFINITY;
+        for object in &objects {
+            let body = self.craft(*object)?.body.ok_or("an object has no body")?;
+            let at = body.body.pos.metres();
+            let far = (0..3)
+                .map(|axis| (at[axis] - own[axis]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            nearest = nearest.min(far);
+        }
+        Ok((objects.len(), nearest))
+    }
+
     /// The ship of the player `seat` jumps to `goal` and comes out at `place`. When something
     /// pulls it out of its jump on the way, the pilot jumps again.
     fn jumps(&mut self, seat: u8, ship: SimId, (goal, place): (&str, &str)) -> Result<(), String> {
@@ -640,6 +663,9 @@ const FINDS: [(&str, i64); 3] = [
     ("wayfarers:poi/drifting_cargo", 200),
 ];
 
+/// The capsules are at most this far away when a flight to them ends, in metres.
+const SEEN_M: f64 = 5_000.0;
+
 /// Wayfarers with the session rules in `rules`. Every player has called the own ship and sits in
 /// it.
 fn wayfarers(rules: &str, host: Host) -> Result<(Play, Vec<SimId>), String> {
@@ -683,6 +709,37 @@ fn wayfarers(rules: &str, host: Host) -> Result<(Play, Vec<SimId>), String> {
     Ok((play, ships))
 }
 
+/// A player on foot calls the own ship on a landing pad in space, where a ship is in front of the
+/// player already. The new ship stands on the pad beside the player.
+fn wayfarers_pad() -> Result<String, String> {
+    let pad = BoxWorld::new().with(Solid::level([-10.0, -40.0, -1.5], [60.0, 40.0, 0.0]));
+    let project = Project::among(&["wayfarers", "wayfarers/rules/alone"], pad)?;
+    let mut play = Play::begin(&project, LANTERN_HOUSE, Host::Game(1))?;
+    play.put(COURIER, ([16.0, 0.0, 3.0], 0.0), |_, _| {})?;
+    play.opens(0, "wayfarers:garage")?;
+    play.presses(0, "BTN_CALL", None)?;
+    play.until("the ship comes", 5, |play| {
+        play.heard_of(topics::VEHICLE_CREATED) == 1
+    })?;
+    let came = |event: &&DeferredModEvent| event.topic == topics::VEHICLE_CREATED;
+    let ship = play
+        .heard
+        .iter()
+        .find(came)
+        .and_then(|event| event.actors[0]);
+    let ship = ship.ok_or("the event has no ship")?;
+    let body = play.craft(ship)?.body.ok_or("the ship has no body")?.body;
+    let [x, y, z] = body.pos.metres_f32();
+    if x.abs() > 1.0 || (y - 20.0).abs() > 1.0 || !(1.0..4.0).contains(&z) || play.fault.is_some() {
+        return Err(play.failed(&format!(
+            "the ship came to {x:.1}, {y:.1}, {z:.1} and not to the pad on the left"
+        )));
+    }
+    Ok(format!(
+        "a ship was in front of the player, so the own ship stands on the pad {y:.0} m to the left, with its middle {z:.1} m above the pad"
+    ))
+}
+
 /// One player goes from place to place. The credits belong to the group.
 fn wayfarers_alone() -> Result<String, String> {
     let (mut play, ships) = wayfarers("alone", Host::Game(1))?;
@@ -693,6 +750,12 @@ fn wayfarers_alone() -> Result<String, String> {
         play.cruises(0, ships[0], place)?;
         play.wait(1.0);
     }
+    let (count, nearest_m) = play.capsules(ships[0], cargo)?;
+    if count != 4 || nearest_m > SEEN_M {
+        return Err(play.failed(&format!(
+            "{count} capsules are at the Drifting Cargo and not 4, and the nearest is {nearest_m:.0} m away"
+        )));
+    }
     let (group, own) = play.credits()?;
     if group != 1_000 || own != [0] {
         return Err(play.failed(&format!(
@@ -700,7 +763,7 @@ fn wayfarers_alone() -> Result<String, String> {
         )));
     }
     Ok(format!(
-        "the player found three places, and the group has {group} credits. {}",
+        "the player found three places, the nearest of four capsules was {nearest_m:.0} m away, and the group has {group} credits. {}",
         play.repeats()?
     ))
 }
@@ -1038,9 +1101,10 @@ fn ships_dock() -> Result<String, String> {
 /// The checks whose names have one of the words in `only`, or all of them without a word.
 pub fn probes(only: &[String]) -> Checks {
     type Run = fn() -> Result<String, String>;
-    let all: [(&'static str, Run); 12] = [
+    let all: [(&'static str, Run); 13] = [
         ("frontier jobs", frontier_jobs),
         ("frontier bounty", frontier_bounty),
+        ("wayfarers on a landing pad", wayfarers_pad),
         ("wayfarers alone", wayfarers_alone),
         ("wayfarers with six players", || {
             wayfarers_apart("together", Host::Game(6))

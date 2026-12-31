@@ -46,8 +46,8 @@ turn_deg_s = 40.0
 [fields.seats.rider]
 order = 0
 kind = "pilot"
-at = [0.3, 0.0, 2.4]
-pose = "kjk.vehicles:anim/ride_upright"
+at = [0.3, 0.0, 2.55]
+pose = "{{ID}}:anim/ride_bantha"
 # This seat steers the creature.
 channels = ["flight"]
 open = true
@@ -55,6 +55,6 @@ open = true
 [fields.seats.passenger]
 order = 1
 kind = "passenger"
-at = [-0.6, 0.0, 2.4]
-pose = "kjk.vehicles:anim/ride_upright"
+at = [-0.6, 0.0, 2.45]
+pose = "{{ID}}:anim/ride_bantha"
 open = true
