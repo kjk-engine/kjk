@@ -87,6 +87,7 @@ pub mod sky_haze;
 pub mod spawn;
 pub mod split_light;
 pub mod ssr;
+mod ssr_soft;
 mod substitute;
 mod view_materials;
 pub mod volumetrics;

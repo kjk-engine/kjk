@@ -85,6 +85,8 @@ pub const SSR: SystemShader = system_shader!(checked_by_build_script "ssr.wesl",
 /// `kjk::ssr_march`, the reflections' march through the depth pyramid, which
 /// the reflection pass and see-through water share.
 pub const SSR_MARCH: SystemShader = system_shader!(checked_by_build_script "ssr_march.wesl");
+/// The average and the blur of satin surfaces' reflections (`ssr_soft.rs`).
+pub const SSR_SOFT: SystemShader = system_shader!(checked_by_build_script "ssr_soft.wesl");
 /// The depth pyramid the march skips through (`hiz.rs`).
 pub const HIZ: SystemShader = system_shader!(checked_by_build_script "hiz.wesl");
 pub const RT_DIRECT: SystemShader = system_shader!(checked_by_build_script

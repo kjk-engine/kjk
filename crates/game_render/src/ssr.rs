@@ -9,6 +9,10 @@
 //! where no surface wrote one), blends Fresnel reflections into `ViewTarget`,
 //! and restores `alpha = 1.0`.
 //!
+//! In a view that blends its frames, the full-size trace writes the
+//! reflections apart from the frame, and `ssr_soft` makes those of satin
+//! surfaces soft before it lays them over it.
+//!
 //! Controlled via `KJK_SSR=off` (or `KJK_PHASE5=off`) and `KJK_SSR_DEBUG=1`.
 
 use std::collections::HashMap;
@@ -17,7 +21,9 @@ use std::sync::OnceLock;
 
 use bevy::camera::{Hdr, MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
-use bevy::core_pipeline::prepass::ViewPrepassTextures;
+use bevy::core_pipeline::prepass::{
+    MotionVectorPrepass, PreviousViewUniformOffset, PreviousViewUniforms, ViewPrepassTextures,
+};
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
@@ -49,6 +55,7 @@ use bevy::shader::ShaderDefVal;
 
 use crate::ray_structures::RayStructures;
 use crate::rt_gi::RtGiResources;
+use crate::ssr_soft::{self, SoftInputs, SoftPipelines, SoftTargets};
 use kjk_game::detail_normals::{MainOpaquePass, ViewDetailNormals};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::{AREA_LIGHTS, LightList};
@@ -70,8 +77,8 @@ struct SsrParams {
     surroundings_sphere: Vec4,
     /// x: how much the area's reflections are water's
     /// (`AreaSurroundings::water_fresnel`). y: how many times their light
-    /// the probes' pictures hold (`AreaSurroundings::probe_exposure`). zw:
-    /// unused.
+    /// the probes' pictures hold (`AreaSurroundings::probe_exposure`). z: 1
+    /// when the frame before left a history for `ssr_soft`. w: unused.
     area: Vec4,
     /// xyz: the sky the area's bake lit it with, w: its horizon gain
     /// (`AreaSurroundings::sky`), or zero.
@@ -114,6 +121,7 @@ impl Plugin for SsrPlugin {
     fn build(&self, app: &mut App) {
         crate::shaders::SSR.load(app);
         crate::shaders::SSR_MARCH.load(app);
+        crate::shaders::SSR_SOFT.load(app);
         app.add_plugins((
             ExtractComponentPlugin::<SsrEnabled>::default(),
             crate::hiz::HizPlugin,
@@ -146,7 +154,13 @@ fn mark(
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     mut needs: ResMut<PrepassNeeds>,
     cameras: Query<
-        (Entity, Has<Hdr>, &Msaa, Has<SsrEnabled>),
+        (
+            Entity,
+            Has<Hdr>,
+            &Msaa,
+            Has<SsrEnabled>,
+            Has<TemporalJitter>,
+        ),
         (SceneCamera, With<DerivedPrepasses>),
     >,
     mut commands: Commands,
@@ -158,7 +172,7 @@ fn mark(
             .map_or_else(kjk_game::render_options::ssr_enabled, |v| {
                 v.ssr_quality != kjk_game::visual_settings::SsrQuality::Off
             });
-    for (camera, hdr, msaa, has_ssr) in &cameras {
+    for (camera, hdr, msaa, has_ssr, jittered) in &cameras {
         let on = enabled && hdr && *msaa == Msaa::Off;
         if on {
             needs.declare(
@@ -166,7 +180,7 @@ fn mark(
                 Need {
                     depth: DepthCoverage::Full,
                     normals: true,
-                    motion: false,
+                    motion: jittered,
                 },
             );
         }
@@ -204,14 +218,18 @@ struct Pipeline {
     /// The trace pipelines (`TraceKey`).
     trace_ids: HashMap<TraceKey, CachedRenderPipelineId>,
     half_composite_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
+    soft: SoftPipelines,
 }
 
 /// What a trace pipeline is built for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct TraceKey {
     /// The view's format for a full-size trace, which writes the frame.
-    /// None for a half-size trace, which writes `ssr_half`.
+    /// None for a trace that writes targets of its own: `ssr_half`, or
+    /// `ssr_soft`'s with `soft`.
     format: Option<TextureFormat>,
+    /// Whether a full-size trace writes `ssr_soft`'s targets.
+    soft: bool,
     /// Whether the reflections that miss are ray traced.
     rt: bool,
     /// Whether the area has its one picture of the surroundings
@@ -229,6 +247,8 @@ struct PipelineId {
     full: Option<CachedRenderPipelineId>,
     half_trace: Option<CachedRenderPipelineId>,
     half_composite: Option<CachedRenderPipelineId>,
+    /// `ssr_soft`'s two pipelines, when `full` writes its targets.
+    soft: Option<(CachedRenderPipelineId, CachedRenderPipelineId)>,
 }
 
 /// The frame's, depth's, normals' and waves' views, the view uniform, the
@@ -259,6 +279,7 @@ struct ViewSsrCache {
     param_buf: Buffer,
     probe_buf: Buffer,
     half_target: Option<(Texture, TextureView, UVec2)>,
+    soft: Option<SoftTargets>,
     trace_bind_groups: Vec<(SsrTraceBindKey, BindGroup)>,
     comp_bind_groups: Vec<(SsrCompBindKey, BindGroup)>,
     surface_bind_group: Option<(SsrSurfaceBindKey, BindGroup)>,
@@ -417,6 +438,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         fullscreen: fullscreen.clone(),
         trace_ids: HashMap::new(),
         half_composite_ids: HashMap::new(),
+        soft: SoftPipelines::new(PARAMS_BYTES as u64),
     });
 }
 
@@ -452,8 +474,20 @@ fn trace_pipeline(
     if ss_opt {
         shader_defs.push(ShaderDefVal::from("SS_OPT"));
     }
-    let (label, entry_point, format) = match key.format {
-        Some(format) => (if key.rt { "ssr_rt" } else { "ssr" }, None, format),
+    let (label, entry_point, formats) = match key.format {
+        Some(format) => (if key.rt { "ssr_rt" } else { "ssr" }, None, vec![format]),
+        None if key.soft => {
+            shader_defs.push(ShaderDefVal::from("SSR_SOFT"));
+            (
+                if key.rt {
+                    "ssr_soft_trace_rt"
+                } else {
+                    "ssr_soft_trace"
+                },
+                Some("trace_soft".into()),
+                vec![ssr_soft::TRACED, ssr_soft::FACTS],
+            )
+        }
         None => {
             shader_defs.push(ShaderDefVal::from("SSR_HALF_TRACE"));
             (
@@ -463,7 +497,7 @@ fn trace_pipeline(
                     "ssr_half_trace"
                 },
                 Some("trace_half".into()),
-                TextureFormat::Rgba16Float,
+                vec![TextureFormat::Rgba16Float],
             )
         }
     };
@@ -476,11 +510,7 @@ fn trace_pipeline(
             shader: SHADER,
             shader_defs,
             entry_point,
-            targets: vec![Some(ColorTargetState {
-                format,
-                blend: None,
-                write_mask: ColorWrites::ALL,
-            })],
+            targets: formats.into_iter().map(ssr_soft::target).collect(),
         }),
         ..default()
     });
@@ -523,7 +553,16 @@ fn prepare(
     ),
     gpu_images: Res<RenderAssets<GpuImage>>,
     mut pipeline: ResMut<Pipeline>,
-    views: Query<(Entity, &ExtractedView, Option<&PipelineId>), With<SsrEnabled>>,
+    views: Query<
+        (
+            Entity,
+            &ExtractedView,
+            Option<&PipelineId>,
+            Has<TemporalJitter>,
+            Has<MotionVectorPrepass>,
+        ),
+        With<SsrEnabled>,
+    >,
 ) {
     let pipeline = &mut *pipeline;
     let env = surroundings_on_gpu(surroundings.as_deref(), &gpu_images).is_some();
@@ -538,8 +577,10 @@ fn prepare(
     // In an area with rain, the puddles' reflections bend with it
     // (`RAIN_RINGS`). Every other area keeps the shader without it.
     let rings = rain.is_some_and(|rain| rain.0);
-    for (entity, view, existing) in &views {
+    for (entity, view, existing, jittered, motion) in &views {
         let format = view.target_format;
+        let soft = !half_mode && jittered && motion && ssr_soft::enabled();
+        let own_format = (!half_mode && !soft).then_some(format);
         // Pre-compile the RT trace pipeline during `q.held` without selecting
         // it for active rendering (preserving bind-group compatibility until
         // the TLAS is ready).
@@ -548,7 +589,8 @@ fn prepare(
                 pipeline,
                 &cache,
                 TraceKey {
-                    format: (!half_mode).then_some(format),
+                    format: own_format,
+                    soft,
                     rt: true,
                     surroundings: env,
                     probes,
@@ -561,7 +603,8 @@ fn prepare(
                     pipeline,
                     &cache,
                     TraceKey {
-                        format: (!half_mode).then_some(format),
+                        format: own_format,
+                        soft,
                         rt: true,
                         surroundings: true,
                         probes,
@@ -572,7 +615,8 @@ fn prepare(
             }
         }
         let trace = TraceKey {
-            format: (!half_mode).then_some(format),
+            format: own_format,
+            soft,
             rt: use_rt,
             surroundings: env,
             probes,
@@ -610,12 +654,14 @@ fn prepare(
                 full: None,
                 half_trace: Some(trace),
                 half_composite: Some(half_composite),
+                soft: None,
             }
         } else {
             PipelineId {
                 full: Some(trace),
                 half_trace: None,
                 half_composite: None,
+                soft: soft.then(|| pipeline.soft.queue(&cache, &pipeline.fullscreen, format)),
             }
         };
         if existing != Some(&next) {
@@ -634,6 +680,7 @@ type SsrView = (
     &'static PipelineId,
     &'static ViewDetailNormals,
     Has<TemporalJitter>,
+    Option<&'static PreviousViewUniformOffset>,
 );
 
 type SsrRtRes<'w> = (
@@ -654,7 +701,7 @@ fn pass(
     view: ViewQuery<SsrView, With<SsrEnabled>>,
     pipeline: Option<Res<Pipeline>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
-    view_uniforms: Res<ViewUniforms>,
+    (view_uniforms, previous_uniforms): (Res<ViewUniforms>, Res<PreviousViewUniforms>),
     frame: Res<FrameCount>,
     time: Res<Time>,
     gpu_images: Res<RenderAssets<GpuImage>>,
@@ -675,8 +722,18 @@ fn pass(
     mut ctx: RenderContext,
 ) {
     kjk_game::view_cache::prune(&mut view_cache, live_views.as_deref());
-    let (extracted, camera, target, view_offset, prepass, resolution, id, detail_normals, jittered) =
-        view.into_inner();
+    let (
+        extracted,
+        camera,
+        target,
+        view_offset,
+        prepass,
+        resolution,
+        id,
+        detail_normals,
+        jittered,
+        previous_offset,
+    ) = view.into_inner();
     if kjk_game::render_options::overdraw_debug() != 0 {
         return;
     }
@@ -696,6 +753,31 @@ fn pass(
             return;
         };
         (Some(fr), None, None)
+    };
+    let soft_inputs = match id.soft {
+        None => None,
+        Some((accumulate, resolve)) => {
+            let (
+                Some(accumulate),
+                Some(resolve),
+                Some(motion),
+                Some(previous),
+                Some(previous_buf),
+                Some(offset),
+            ) = (
+                render(Some(accumulate)),
+                render(Some(resolve)),
+                &prepass.motion_vectors,
+                previous_uniforms.uniforms.binding(),
+                previous_uniforms.uniforms.buffer(),
+                previous_offset,
+            )
+            else {
+                return;
+            };
+            let previous = (previous, previous_buf.id(), offset.offset);
+            Some(((accumulate, resolve), motion, previous))
+        }
     };
     let (
         Some(pipeline),
@@ -736,7 +818,8 @@ fn pass(
         (Some(area), None) => (None, area.strength, Vec4::ZERO),
         _ => (None, 0.0, Vec4::ZERO),
     };
-    let probes_view = probes_on_gpu(surroundings.as_deref(), &gpu_images).map(|gpu| &gpu.texture_view);
+    let probes_view =
+        probes_on_gpu(surroundings.as_deref(), &gpu_images).map(|gpu| &gpu.texture_view);
     let mut probe_bytes = [0u8; PROBES_BYTES];
     if probes_view.is_some()
         && let Some(area) = surroundings.as_deref()
@@ -762,6 +845,14 @@ fn pass(
         ),
         None => UVec4::new(0, 0, tex_size.width, tex_size.height),
     };
+    let size = UVec2::new(
+        bounds.z.saturating_sub(bounds.x).max(1),
+        bounds.w.saturating_sub(bounds.y).max(1),
+    );
+    let follows = view_cache
+        .get(&extracted.retained_view_entity)
+        .and_then(|entry| entry.soft.as_ref())
+        .is_some_and(|soft| soft.fits(size) && soft.follows(frame.0));
     let params = SsrParams {
         bounds,
         frame_debug: UVec4::new(
@@ -792,15 +883,26 @@ fn pass(
         ),
         surroundings_sphere,
         area: Vec4::new(
-            surroundings.as_deref().map_or(0.0, |area| area.water_fresnel),
-            surroundings.as_deref().map_or(1.0, |area| area.probe_exposure),
-            0.0,
+            surroundings
+                .as_deref()
+                .map_or(0.0, |area| area.water_fresnel),
+            surroundings
+                .as_deref()
+                .map_or(1.0, |area| area.probe_exposure),
+            if follows { 1.0 } else { 0.0 },
             0.0,
         ),
         sky: surroundings.as_deref().map_or(Vec4::ZERO, |area| area.sky),
-        pools: surroundings.as_deref().map_or(Vec4::new(0.0, 1.0, 0.0, 0.0), |area| {
-            Vec4::new(area.pools.mirror_above, area.pools.gain, area.pools.mist, 0.0)
-        }),
+        pools: surroundings
+            .as_deref()
+            .map_or(Vec4::new(0.0, 1.0, 0.0, 0.0), |area| {
+                Vec4::new(
+                    area.pools.mirror_above,
+                    area.pools.gain,
+                    area.pools.mist,
+                    0.0,
+                )
+            }),
     };
     let mut param_bytes = [0u8; PARAMS_BYTES];
     for (idx, word) in (params.bounds.to_array())
@@ -832,6 +934,7 @@ fn pass(
                 mapped_at_creation: false,
             }),
             half_target: None,
+            soft: None,
             trace_bind_groups: Vec::with_capacity(4),
             comp_bind_groups: Vec::with_capacity(4),
             surface_bind_group: None,
@@ -842,9 +945,7 @@ fn pass(
     }
 
     if half_mode {
-        let vp_w = bounds.z.saturating_sub(bounds.x).max(1);
-        let vp_h = bounds.w.saturating_sub(bounds.y).max(1);
-        let half_size = half_target_size(vp_w, vp_h, ss_opt);
+        let half_size = half_target_size(size.x, size.y, ss_opt);
         if entry
             .half_target
             .as_ref()
@@ -852,6 +953,12 @@ fn pass(
         {
             entry.half_target = Some(create_half_target(&device, half_size));
         }
+    }
+
+    if soft_inputs.is_none() {
+        entry.soft = None;
+    } else if entry.soft.as_ref().is_none_or(|soft| !soft.fits(size)) {
+        entry.soft = Some(SoftTargets::new(&device, size));
     }
 
     let post = target.post_process_write();
@@ -866,13 +973,16 @@ fn pass(
         view_buf_id,
         lights_buf.map(|b| b.buffer.id()),
         rt_refl_on,
-        structures.as_deref().filter(|_| rt_refl_on).map(|structures| {
-            [
-                structures.room_geoms().id(),
-                structures.room_tris().id(),
-                structures.room_tri_light().id(),
-            ]
-        }),
+        structures
+            .as_deref()
+            .filter(|_| rt_refl_on)
+            .map(|structures| {
+                [
+                    structures.room_geoms().id(),
+                    structures.room_tris().id(),
+                    structures.room_tri_light().id(),
+                ]
+            }),
     );
     if let Some(pos) = entry
         .trace_bind_groups
@@ -1068,6 +1178,38 @@ fn pass(
             pass.set_bind_group(0, comp_bindings, &[]);
             pass.draw(0..3, 0..1);
         }
+    } else if let (Some(render), Some((pipelines, motion, previous)), Some(soft)) =
+        (full_render, soft_inputs, entry.soft.as_mut())
+    {
+        ssr_soft::draw_over(
+            ctx.command_encoder(),
+            "ssr_soft_trace",
+            &soft.trace_targets(),
+            render,
+            &[
+                (trace_bindings, &[view_offset.offset]),
+                (surface_bindings, &[]),
+            ],
+        );
+        soft.draw(
+            &device,
+            &cache,
+            &pipeline.soft,
+            pipelines,
+            SoftInputs {
+                scene: post.source,
+                depth: &depth.texture.default_view,
+                normal: &normal.texture.default_view,
+                detail_normal: normals_view,
+                motion: &motion.texture.default_view,
+                view: (view_binding, view_buf_id, view_offset.offset),
+                previous,
+                params: &entry.param_buf,
+            },
+            frame.0,
+            post.destination,
+            ctx.command_encoder(),
+        );
     } else if let Some(render) = full_render {
         let mut pass = ctx
             .command_encoder()

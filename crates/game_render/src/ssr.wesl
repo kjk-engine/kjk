@@ -38,7 +38,8 @@ struct SsrParams {
     surroundings_sphere: vec4<f32>,
     // x: how much the area's reflections are water's (`surroundings.rs`'s
     // `water_fresnel`). y: how many times their light the probes' pictures
-    // hold (`exposure`). zw: unused.
+    // hold (`exposure`). z: 1 when the frame before left a history for
+    // `ssr_soft.wesl`. w: unused.
     area: vec4<f32>,
     // xyz: the sky the area's bake lit it with, the light a level surface
     // under the whole sky takes; w: its brightness at the horizon over
@@ -169,6 +170,18 @@ struct ProbeList {
 }
 
 @group(1) @binding(4) var<uniform> probe_list: ProbeList;
+}
+
+@if(SSR_SOFT) {
+// What `ssr_soft.wesl` needs to know of a satin surface's reflection.
+// `soft_bin` is 0 for every other surface, which is drawn as it was traced.
+var<private> soft_bin: u32 = 0u;
+var<private> soft_weight: f32 = 0.0;
+// How far the ray went, or 0 when it found nothing.
+var<private> soft_reach: f32 = 0.0;
+
+// Below this roughness bin the cone is narrower than two degrees.
+const SATIN_BIN: u32 = 3u;
 }
 
 fn decode_detail_normal(e: vec2<f32>) -> vec3<f32> {
@@ -567,6 +580,9 @@ fn rt_reflection_fallback(
         }
     }
 
+@if(SSR_SOFT) {
+    soft_reach = select(hit_t, 600.0, sky_seen);
+}
     hit_col = pool_light(hit_col, roofed);
     let hit_luma = dot(hit_col, vec3<f32>(0.299, 0.587, 0.114));
     // A dark hit is not a guess: it is the dark wall the ray met, and it
@@ -880,7 +896,10 @@ fn ssr_miss(src: vec4<f32>, half_mode: bool) -> vec4<f32> {
     return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
 }
 
-fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f32> {
+// With `half_mode` the reflection is given apart from the frame: its colour,
+// and in alpha how much of the frame's own light it takes away. `coarse`
+// marches fewer steps and less far.
+fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool, coarse: bool) -> vec4<f32> {
     let tex_size_i = vec2<i32>(textureDimensions(scene_tex));
     let pixel_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), tex_size_i - vec2<i32>(1));
     let src = textureLoad(scene_tex, pixel_i, 0i);
@@ -999,6 +1018,29 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         surf_n = normalize(surf_n + vec3<f32>(rip.x, 0.0, rip.y));
     }
 }
+    // A puddle (`ssr.pools`) is a level floor that asks for a mirror
+    // sharper than a roughness of about 0.09, or a full sheet on a slope.
+    // One that the
+    // main pass finds open to the sky (`sky_level`: the rain map's
+    // openness straight above, or else the bake's share of the sun) turns
+    // its ray up toward the zenith, so it mirrors the sky over it rather than
+    // a bank or a cliff in front of it, as a puddle seen from higher up
+    // would. One under a roof keeps its ray, and mirrors what is around it,
+    // brighter or with a sheen as `pool_light` makes it.
+    var pool_open = -1.0;
+    if ssr.pools.x > 0.0 || ssr.pools.y != 1.0 || ssr.pools.z > 0.0 {
+        // Carry the local reflection through the rougher wet film at
+        // the waterline in areas using water's Fresnel response.
+        let film = ssr.area.x > 0.0 && r_bin <= 6u && s_bin >= 6u;
+        let pooled = r_bin <= 2u || (r_bin <= 4u && s_bin > 9u) || film;
+        if !is_water_ssr && pooled && s_bin < 15u && surf_n.y > 0.85 && sky_level > 0u {
+            pool_open = f32(sky_level - 1u) / 5.0;
+        }
+    }
+@if(SSR_SOFT) {
+    var satin = !is_water_ssr && pool_open < 0.0 && r_bin >= SATIN_BIN && ssr.frame_debug.y <= 1u;
+    @if(RAIN_RINGS) { satin = satin && !puddle_tag; }
+}
     // A glossy but not mirror-smooth surface reflects a cone, not a line.
     // In a view that blends its frames, a new random tilt of its normal
     // every frame, as wide as its roughness makes the microfacets, averages
@@ -1016,8 +1058,22 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         h = (h ^ (h >> 15u)) * 2246822519u;
         h = (h ^ (h >> 13u)) * 3266489917u;
         h = h ^ (h >> 16u);
-        let radius = sqrt(f32(h & 65535u) / 65535.0);
-        let angle = f32(h >> 16u) / 65536.0 * 6.2831853;
+        var radius = sqrt(f32(h & 65535u) / 65535.0);
+        var angle = f32(h >> 16u) / 65536.0 * 6.2831853;
+@if(SSR_SOFT) {
+        // Each satin pixel walks through its own shifted copy of the R2
+        // sequence, whose points cover the disk evenly after a few frames.
+        if satin {
+            var g = pixel_u.x * 1973u + pixel_u.y * 9277u;
+            g = (g ^ (g >> 15u)) * 2246822519u;
+            g = (g ^ (g >> 13u)) * 3266489917u;
+            g = g ^ (g >> 16u);
+            let u = (g & 0xffff0000u) + ssr.frame_debug.x * 3242174889u;
+            let v = (g << 16u) + ssr.frame_debug.x * 2447445414u;
+            radius = sqrt(f32(u >> 8u) / 16777216.0);
+            angle = f32(v >> 8u) / 16777216.0 * 6.2831853;
+        }
+}
         let up = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(base_n.y) < 0.99);
         let tangent = normalize(cross(up, base_n));
         let bitangent = cross(base_n, tangent);
@@ -1028,25 +1084,6 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
         }
         if dot(tilted, base_n) > 0.02 {
             refl_dir = tilted;
-        }
-    }
-    // A puddle (`ssr.pools`) is a level floor that asks for a mirror
-    // sharper than a roughness of about 0.09, or a full sheet on a slope.
-    // One that the
-    // main pass finds open to the sky (`sky_level`: the rain map's
-    // openness straight above, or else the bake's share of the sun) turns
-    // its ray up toward the zenith, so it mirrors the sky over it rather than
-    // a bank or a cliff in front of it, as a puddle seen from higher up
-    // would. One under a roof keeps its ray, and mirrors what is around it,
-    // brighter or with a sheen as `pool_light` makes it.
-    var pool_open = -1.0;
-    if ssr.pools.x > 0.0 || ssr.pools.y != 1.0 || ssr.pools.z > 0.0 {
-        // Carry the local reflection through the rougher wet film at
-        // the waterline in areas using water's Fresnel response.
-        let film = ssr.area.x > 0.0 && r_bin <= 6u && s_bin >= 6u;
-        let pooled = r_bin <= 2u || (r_bin <= 4u && s_bin > 9u) || film;
-        if !is_water_ssr && pooled && s_bin < 15u && base_n.y > 0.85 && sky_level > 0u {
-            pool_open = f32(sky_level - 1u) / 5.0;
         }
     }
     if pool_open >= 0.0 && ssr.pools.x > 0.0 {
@@ -1079,6 +1116,12 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     if !is_water_ssr && max_weight < least_weight {
         return ssr_miss(src, half_mode);
     }
+@if(SSR_SOFT) {
+    if satin {
+        soft_bin = r_bin;
+        soft_weight = max_weight;
+    }
+}
 
     // Reject reflections pointing predominantly back into the camera off grazing walls cleanly,
     // while keeping grazing floor/wall reflections sharp.
@@ -1094,8 +1137,8 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
 @if(RAY_QUERIES) {
     rays_for_water = is_water_ssr && ssr.surroundings.y > 0.5 && ssr.frame_debug.z != 0u;
 }
-    let max_steps = select(select(64u, 40u, half_mode), select(72u, 48u, half_mode), is_water_ssr);
-    let max_dist = select(select(18.0, 12.0, half_mode), 140.0, is_water_ssr);
+    let max_steps = select(select(64u, 40u, coarse), select(72u, 48u, coarse), is_water_ssr);
+    let max_dist = select(select(18.0, 12.0, coarse), 140.0, is_water_ssr);
     let space = MarchView(
         view.clip_from_world,
         vec4<f32>(
@@ -1134,6 +1177,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
     }
     let hit_uv = marched.uv;
     let hi_t = marched.t;
+@if(SSR_SOFT) {
+    if found {
+        soft_reach = hi_t;
+    }
+}
 @if(SSR_SURROUNDINGS || SSR_PROBES) {
     // The ray passed behind something drawn in front of it, so it cannot
     // see the area's one picture of its surroundings, which shows the sky
@@ -1193,6 +1241,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, half_mode: bool) -> vec4<f3
                 max_weight,
                 is_water_ssr,
             ) * sky_vis;
+@if(SSR_SOFT) {
+            soft_reach = 600.0;
+}
             if ssr.frame_debug.y == 3u {
                 return vec4<f32>(0.0, 0.0, clamp(0.25 + surroundings_weight * 3.0, 0.0, 1.0), 1.0);
             }
@@ -1295,13 +1346,38 @@ fn trace_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let full_px = clamp(ssr.bounds.xy + half_u * 2u, ssr.bounds.xy, max_px);
 }
     let pixel_f = vec2<f32>(full_px) + vec2<f32>(0.5);
-    return trace_ssr(full_px, pixel_f, true);
+    return trace_ssr(full_px, pixel_f, true, true);
+}
+} @elif(SSR_SOFT) {
+struct SoftTrace {
+    // As `trace_ssr` gives it apart from the frame. A satin surface's is
+    // divided by its weight, so that its neighbours can share it.
+    @location(0) light: vec4<f32>,
+    // x: the ray's length `t` as t / (t + 4), 0 when it found nothing.
+    // y: the root of half the weight. z: the roughness bin over 15, 0 for
+    // a surface that is drawn as traced.
+    @location(1) facts: vec4<f32>,
+}
+
+@fragment
+fn trace_soft(in: FullscreenVertexOutput) -> SoftTrace {
+    let pixel_u = ssr.bounds.xy + vec2<u32>(in.position.xy);
+    let light = trace_ssr(pixel_u, vec2<f32>(pixel_u) + 0.5, true, false);
+    if soft_bin == 0u {
+        return SoftTrace(light, vec4<f32>(0.0));
+    }
+    // Rounded as the target stores it, so that `ssr_soft.wesl` multiplies
+    // by exactly what is divided here.
+    let root = max(round(sqrt(clamp(soft_weight * 0.5, 0.0, 1.0)) * 1023.0), 1.0) / 1023.0;
+    let weight = 2.0 * root * root;
+    let reach = soft_reach / (soft_reach + 4.0);
+    return SoftTrace(light / weight, vec4<f32>(reach, root, f32(soft_bin) / 15.0, 0.0));
 }
 } @else {
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel_u = vec2<u32>(in.position.xy);
-    return trace_ssr(pixel_u, in.position.xy, false);
+    return trace_ssr(pixel_u, in.position.xy, false, false);
 }
 }
 }

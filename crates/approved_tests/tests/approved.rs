@@ -11359,7 +11359,7 @@ const PREPASS_READERS: [(&str, &str); 37] = [
     ),
     (
         "ssr.rs",
-        "SSR reads full depth and normals. `ssr::mark` declares `ssr` (`PrepassNeeds`) for it.",
+        "SSR reads full depth and normals, and the motion in a view that blends its frames, for the soft reflections (`ssr_soft`). `ssr::mark` declares `ssr` (`PrepassNeeds`) for them.",
     ),
     (
         "volumetrics.rs",
