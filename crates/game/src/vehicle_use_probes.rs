@@ -596,12 +596,13 @@ fn screen() -> Result<String, String> {
     let seat = seat.ok_or("the player sits in no vehicle")?;
     // Another companion stands in the room of the ship. Only the level of the room has the name.
     let (room, inside) = {
-        let name = "Mission";
+        // A library has its templates under small letters.
+        let template = "mission";
         let record = sim::module::ObjectData {
-            name: name.into(),
+            name: "Mission".into(),
             ..sim::module::ObjectData::creature(
-                name,
-                name,
+                template,
+                template,
                 [0.0; 3],
                 sim::combat::Sheet::commoner(),
             )
@@ -621,7 +622,7 @@ fn screen() -> Result<String, String> {
         inside.visitors = Default::default();
         inside.spawned = Arc::new(vec![sim::snapshot::Spawned {
             kind: sim::module::ObjectKind::Creature,
-            template: name.into(),
+            template: template.into(),
             yaw: 0.0,
             holds: Vec::new(),
         }]);
