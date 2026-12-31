@@ -13,6 +13,7 @@ use sim::Snapshot;
 use sim::combat::items::Shelf;
 
 use crate::pad::Actions;
+use crate::scripted_walk::{Step, Walk};
 use crate::settings::{Action as KeyAction, BAR};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 
@@ -168,6 +169,16 @@ enum LookAt {
     Angles { yaw: f32, pitch: f32 },
 }
 
+/// Which way the camera behind the character looks. KOTOR's camera has a direction of its own, and a
+/// character who has just walked can look elsewhere. In a seat the view belongs to the vehicle.
+fn camera_deg(
+    rig: Option<&crate::combat_modes::HostCameraRig>,
+    used: Option<&crate::vehicle_use::VehicleUse>,
+) -> Option<f32> {
+    rig.filter(|_| used.is_none_or(|used| used.seated.is_none()))?
+        .yaw_deg()
+}
+
 fn look_toward(
     snapshot: &Snapshot,
     seat: sim::Seat,
@@ -218,6 +229,7 @@ pub struct ScriptedPlayInput {
     looked_by_script: f32,
     snap_taken: f32,
     look_at: Option<LookAt>,
+    walk: Option<Walk>,
     keys_scripted: bool,
     /// Each item shelf's bar key, updated from the controlled body's action bar.
     pub shelf_keys: [Option<KeyAction>; SHELVES],
@@ -291,6 +303,13 @@ impl ScriptedPlayInput {
                 }
                 _ => return false,
             },
+            ["walk", "to", x, y] => match (x.parse::<f32>(), y.parse::<f32>()) {
+                (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
+                    self.walk = Some(Walk::to(Vec2::new(x, y)));
+                }
+                _ => return false,
+            },
+            ["walk", "off"] => self.walk = None,
             ["stick", right, up] => match (right.parse::<f32>(), up.parse::<f32>()) {
                 (Ok(right), Ok(up)) if right.is_finite() && up.is_finite() => {
                     let stick = Vec2::new(right, up).clamp_length_max(1.0);
@@ -357,9 +376,10 @@ pub(crate) fn apply_scripted_play(
         Option<Res<crate::vehicle_use::VehicleUse>>,
     ),
     mut scripted: ResMut<ScriptedPlayInput>,
-    (time, look_turn): (
+    (time, look_turn, mut facts): (
         Res<Time<Real>>,
         Option<ResMut<crate::target_view::LookTurn>>,
+        Option<ResMut<console::DumpFacts>>,
     ),
     (motion, cursors, feel): (
         Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>,
@@ -369,10 +389,7 @@ pub(crate) fn apply_scripted_play(
 ) {
     let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
     if let Some(at) = scripted.look_at.take() {
-        // KOTOR's camera has a direction of its own, and a character who has just walked can look
-        // elsewhere. In a seat the view belongs to the vehicle.
-        let camera_yaw = (rig.filter(|_| used.is_none_or(|used| used.seated.is_none())))
-            .and_then(|rig| rig.yaw_deg());
+        let camera_yaw = camera_deg(rig.as_deref(), used.as_deref());
         let toward = (presented
             .as_deref()
             .zip(own.as_deref())
@@ -397,11 +414,43 @@ pub(crate) fn apply_scripted_play(
                 .map(|slot| BAR[slot])
         });
     }
+    let push = match (presented.as_deref(), own.as_deref(), swap.as_deref()) {
+        (Some(presented), Some(own), Some(swap)) if !busy => {
+            let me = presented
+                .0
+                .current()
+                .body(own.0)
+                .and_then(|body| body.player);
+            me.zip(scripted.walk.as_mut()).map(|(me, walk)| {
+                let camera = camera_deg(rig.as_deref(), used.as_deref()).unwrap_or(me.view[1]);
+                let push = walk.step(Step {
+                    at: crate::cast::soles(me.origin).truncate(),
+                    scene: (swap.generation, swap.cell_rev),
+                    camera_deg: camera,
+                    seconds: time.delta_secs(),
+                });
+                let turn = |yaw| sim::combat::mind::turn(camera, yaw);
+                (push.stick, push.faces_deg.map_or(0.0, turn))
+            })
+        }
+        _ => None,
+    };
+    if let (Some(facts), Some(walk)) = (facts.as_mut(), &scripted.walk)
+        && facts.wanted()
+    {
+        facts.0.insert("walks_to".into(), walk.facts());
+    }
+    if let Some((_, turn)) = push {
+        scripted.look_by_script.x += turn;
+    }
     let Some(mut actions) = actions else {
         (scripted.wheel_this_frame, scripted.look_this_frame) = (0.0, Vec2::ZERO);
         return;
     };
     scripted.wheel_this_frame = scripted.apply_to(&mut actions);
+    if let Some((stick, _)) = push.filter(|(stick, _)| *stick != Vec2::ZERO) {
+        actions.stick = stick;
+    }
     let Some(mut look_turn) = look_turn else {
         return;
     };

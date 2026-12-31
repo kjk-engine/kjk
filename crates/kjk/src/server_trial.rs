@@ -40,9 +40,20 @@ const SPACE: u32 = sim::FIRST_OWN_CELL;
 /// Where the players walk to in the port, in metres. Two couriers stand there with their bows
 /// close to these places.
 const HELMS: [[f64; 2]; 2] = [[0.0, 9.2], [28.0, 9.2]];
-/// The helm of a courier is at 6.5 m on the first axis of its room. The character walks to this
-/// place and can sit down from there.
-const NEAR_HELM_M: f64 = 4.6;
+/// Places in the axes of a courier, in metres. Its room has the same axes. The airlock is on the left
+/// side, and its doorway is at 3 m on the second axis.
+///
+/// The character stands here in front of the ramp, and nothing of the ship is in its way.
+const BEFORE_RAMP: [f64; 2] = [3.0, 7.0];
+/// On the way to this place the character goes through the doorway.
+const IN_AIRLOCK: [f64; 2] = [3.0, 2.0];
+/// The way through the airlock begins here, in the room of the ship.
+const BEFORE_AIRLOCK: [f64; 2] = [3.0, 0.5];
+/// The character can sit down at the helm from here.
+const NEAR_HELM: [f64; 2] = [4.6, 0.5];
+/// Ben walks to this place in the passage of the waystation, in metres from its middle. The passage
+/// on the other side is the same.
+const IN_PASSAGE_M: f64 = 15.0;
 /// Anna's ship is at 0 on the second axis after the start, and Ben's is 2 km away. The pilot lets
 /// go of the key here, in metres, and then the ship flies on for [`FLIES_ON_M`].
 const BESIDE: f64 = -1_300.0;
@@ -269,15 +280,15 @@ impl Script {
             .then(format!("screenshot {name}"))
     }
 
-    /// The character walks from `from` to a place in front of `door`. The player looks at the door
-    /// there.
+    /// The character comes from `from` and walks to a place in front of `door`. The player looks at
+    /// the door there.
     fn walks_to_door(self, from: [f64; 3], door: &Door) -> Self {
         let way = [0, 1].map(|axis| door.at[axis] - from[axis]);
-        let share = CLICKS_FROM_M / way[0].hypot(way[1]);
-        let before = [0, 1].map(|axis| door.at[axis] - share * way[axis]);
+        let part = CLICKS_FROM_M / way[0].hypot(way[1]);
+        let before = [0, 1].map(|axis| door.at[axis] - part * way[axis]);
         // A click needs the door in the picture, and the camera turns only with the character.
-        self.faces(way[1].atan2(way[0]).to_degrees())
-            .walks([from[0], from[1]], before)
+        self.goes_to(before)
+            .faces(way[1].atan2(way[0]).to_degrees())
     }
 
     /// The player clicks `door`, and the character goes through it into `area`.
@@ -306,18 +317,14 @@ impl Script {
             .then(format!("ui keys up {key}"))
     }
 
-    /// The character walks from `from` to `to`, both in metres.
-    fn walks(self, from: [f64; 2], to: [f64; 2]) -> Self {
-        let way = [to[0] - from[0], to[1] - from[1]];
-        let axis = usize::from(way[1].abs() > way[0].abs());
-        let limit = match way[axis] > 0.0 {
-            true => Limit::AtLeast(to[axis]),
-            false => Limit::AtMost(to[axis]),
-        };
-        let yaw = way[1].atan2(way[0]).to_degrees();
-        self.then(format!("ui look to {yaw:.2} 0"))
-            .then("wait 1s")
-            .holds("KeyW", &format!("/play/soles_m/{axis}"), limit)
+    /// The character walks to `to`, in metres. The game corrects the way in each frame, so it does
+    /// not matter where the character stands before. The walk is also over when the character has gone
+    /// through a doorway into another cell.
+    fn goes_to(self, [x, y]: [f64; 2]) -> Self {
+        self.then(format!("ui walk to {x:.2} {y:.2}"))
+            // Until then the game can still say that the walk before this one is over.
+            .then("wait 500ms")
+            .then("await /walks_to/over == true 60s")
             .then("wait 1s")
     }
 
@@ -647,12 +654,6 @@ fn between(before: [f64; 4], now: [f64; 4]) -> f64 {
     2.0 * dot.abs().min(1.0).acos().to_degrees()
 }
 
-/// Which way a ship with the rotation `turn` looks, in degrees from the first axis.
-fn heading(turn: [f64; 4]) -> f64 {
-    let [x, y, _] = turned(turn, [1.0, 0.0, 0.0]);
-    y.atan2(x).to_degrees()
-}
-
 /// Waits until the character has gone from the room of a ship into the cell around it.
 const IS_OUTSIDE: &str = "await /net/cells_here/0/scene == shown";
 
@@ -717,56 +718,46 @@ impl Script {
     }
 
     /// The pilot stands up, walks to the airlock of the courier and leaves it over the ramp or
-    /// through the dock port. The helm is in front of the airlock, and the airlock is on the left.
-    /// Somebody of the area can stand at the foot of the ramp. The character then steps back, waits
-    /// and walks on a little to the side.
+    /// through the dock port.
     fn gets_out(self) -> Self {
-        let mut script = self
-            .then("seat leave")
+        self.then("seat leave")
             .then("wait 4s")
-            .faces(180.0)
-            .holds("KeyW", "/play/soles_m/0", Limit::AtMost(3.5))
-            .then("wait 1s")
-            .faces(90.0)
-            .then("ui keys hold KeyW");
-        for side in ["KeyA", "KeyD", "KeyD", "KeyA"] {
-            let [hold, up] = ["hold", "up"].map(|way| format!("{way} {side}"));
-            // Outside, each of these is over at once and presses nothing.
-            for (limit, keys) in [
-                ("4s", "up KeyW"),
-                ("100ms", "hold KeyS"),
-                ("500ms", "up KeyS"),
-                ("2s", "hold KeyW"),
-                ("100ms", hold.as_str()),
-                ("500ms", up.as_str()),
-            ] {
-                script = script.then(format!("{IS_OUTSIDE} {limit} or ui keys {keys}"));
-            }
-        }
-        script
+            .goes_to(BEFORE_AIRLOCK)
+            .goes_to(BEFORE_RAMP)
             .then(format!("{IS_OUTSIDE} 15s"))
-            .then("ui keys up KeyA KeyD KeyS")
-            .then("wait 500ms")
-            .then("ui keys up KeyW")
             .then("wait 3s")
     }
 
-    /// The character stands outside of the airlock of a courier that looks along `yaw`. It walks
-    /// up the ramp and to the helm.
-    fn gets_in(self, yaw: f64) -> Self {
-        self.faces(yaw - 90.0)
-            .then("ui keys hold KeyW")
+    /// The character walks to the ramp of the courier `ship`, up into the ship and to the helm.
+    fn gets_in(self, ship: &Parked) -> Self {
+        self.goes_to(ship.place(BEFORE_RAMP))
+            .goes_to(ship.place(IN_AIRLOCK))
             // The room of a ship is not a part of the area.
             .then("await /net/area == null 20s")
-            .then("ui keys up KeyW")
             .then("wait 2s")
-            .faces(-90.0)
-            .holds("KeyW", "/play/soles_m/1", Limit::AtMost(1.0))
-            .then("wait 1s")
-            .faces(0.0)
-            .holds("KeyW", "/play/soles_m/0", Limit::AtLeast(NEAR_HELM_M))
-            .then("wait 1s")
+            .goes_to(BEFORE_AIRLOCK)
+            .goes_to(NEAR_HELM)
             .sits_down()
+    }
+}
+
+/// Where a ship stands, in metres, and its rotation.
+struct Parked {
+    at: [f64; 3],
+    turn: [f64; 4],
+}
+
+impl Parked {
+    fn of(seen: &Seen, ship: u64) -> Result<Self, String> {
+        let found = seen.craft(ship).zip(seen.turned(ship));
+        let ((_, at), turn) = found.ok_or("a player does not see the own ship")?;
+        Ok(Self { at, turn })
+    }
+
+    /// The place `[x, y]` in the axes of the ship, seen from the area around it.
+    fn place(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let [x, y, _] = moved(self.at, turned(self.turn, [x, y, 0.0]), 1.0);
+        [x, y]
     }
 }
 
@@ -778,8 +769,6 @@ struct Trial {
     last: Option<[Seen; 2]>,
     /// The numbers of the players' ships.
     ships: [u64; 2],
-    /// Where Anna walked out of her ship in the docking bay, in metres.
-    foot: Option<[f64; 3]>,
 }
 
 impl Trial {
@@ -829,10 +818,9 @@ impl Trial {
     /// Both players arrive, walk to a ship each and fly up. Anna flies to Ben's ship.
     fn arrive(&mut self) -> Result<(), String> {
         let both = "await /net/players/1/seat >= 0 240s";
-        let [[_, helm], _] = HELMS;
         let begins = || Script::joins().then(both).then("wait 3s").note("1-port");
         let anna = begins()
-            .walks([0.0, 0.0], HELMS[0])
+            .goes_to(HELMS[0])
             .sits_down()
             .note("2-helm")
             .takes_off()
@@ -842,8 +830,9 @@ impl Trial {
             .then("wait 25s")
             .note("3-both");
         let ben = begins()
-            .walks([1.5, 0.0], [HELMS[1][0], 0.0])
-            .walks([HELMS[1][0], 0.0], [HELMS[1][0], helm])
+            // Ben walks past the ship of Anna first.
+            .goes_to([HELMS[1][0], 0.0])
+            .goes_to(HELMS[1])
             .sits_down()
             .note("2-helm")
             .takes_off()
@@ -943,12 +932,10 @@ impl Trial {
     /// lands there. Ben jumps to a station.
     fn travel(&mut self) -> Result<(), String> {
         let [first, second] = self.last.as_ref().ok_or("no stage was played before")?;
-        let turns = first
-            .turned(self.ships[0])
-            .zip(second.turned(self.ships[1]));
-        let (anna, ben) = turns.ok_or("a player does not see the own ship")?;
-        let up = |turn| {
-            let script = Script::joins().note("1-back").gets_in(heading(turn));
+        let anna = Parked::of(first, self.ships[0])?;
+        let ben = Parked::of(second, self.ships[1])?;
+        let up = |ship: Parked| {
+            let script = Script::joins().note("1-back").gets_in(&ship);
             script.note("2-helm").takes_off().note("3-up")
         };
         let anna = up(anna)
@@ -987,7 +974,6 @@ impl Trial {
             format!("Anna flew to the universe of the other process, landed and walked out into the area {area:?}"),
         );
         let is_there = |player: &(u64, String, u64)| player.1 == PLAYERS[0];
-        self.foot = bay.soles();
         let here = bay.players().iter().any(is_there);
         let gone = !games[1].seen("5-turned")?.players().iter().any(is_there);
         self.check(
@@ -1070,6 +1056,16 @@ impl Trial {
         let games = self.play("closer", [(1, waits()), (0, closer)])?;
         self.ends(&games, ["1-back", "2-closer"])?;
 
+        let side = {
+            let [_, space] = self.last.as_ref().ok_or("no stage was played before")?;
+            let own = Parked::of(space, self.ships[1])?.at;
+            let (station, _) = space.station(self.ships[1]).ok_or("Ben sees no station")?;
+            let station = Parked::of(space, station)?;
+            let ahead = station.place([1.0, 0.0]);
+            let front = [0, 1]
+                .map(|axis| (ahead[axis] - station.at[axis]) * (own[axis] - station.at[axis]));
+            (front[0] + front[1]).signum()
+        };
         let docks = waits()
             .pushes(ways(self, 1.5)?)
             .note("2-close")
@@ -1077,10 +1073,7 @@ impl Trial {
             .then("wait 8s")
             .note("3-docked")
             .gets_out()
-            .then("ui keys hold KeyW")
-            .then("wait 4s")
-            .then("ui keys up KeyW")
-            .then("wait 3s")
+            .goes_to([side * IN_PASSAGE_M, 0.0])
             .note("4-station");
         let games = self.play("dock", [(1, waits()), (0, docks)])?;
         let docked = games[1].seen("3-docked")?;
@@ -1129,16 +1122,12 @@ impl Trial {
     /// she was in Anchorhead, and the server has started again since then.
     fn board(&mut self) -> Result<(), String> {
         let [bay, _] = self.last.as_ref().ok_or("no stage was played before")?;
-        let from = bay.soles().ok_or("Anna has no place in the docking bay")?;
-        let turned = bay.turned(self.ships[0]);
-        let yaw = heading(turned.ok_or("Anna does not see her ship")?);
-        let foot = self.foot.ok_or("Anna did not walk out of her ship")?;
+        let ship = Parked::of(bay, self.ships[0])?;
         let anna = Script::joins()
             .note("1-back")
-            .faces((foot[1] - from[1]).atan2(foot[0] - from[0]).to_degrees())
-            .walks([from[0], from[1]], [foot[0], foot[1]])
+            .goes_to(ship.place(BEFORE_RAMP))
             .note("2-ramp")
-            .gets_in(yaw)
+            .gets_in(&ship)
             .note("3-helm");
         let ben = Script::joins().note("1-back").then("wait 5s");
         let games = self.play("board", [(1, anna), (0, ben)])?;
@@ -1348,6 +1337,5 @@ fn prepared(options: &Options, report: Report) -> Result<Trial, String> {
         report,
         last: None,
         ships: [0, 0],
-        foot: None,
     })
 }
