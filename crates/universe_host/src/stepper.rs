@@ -36,6 +36,13 @@ pub enum Sail {
         to: u16,
         waited_ms: u64,
     },
+    /// The ship `lead` cannot leave for the universe `to` now, because the server of that universe
+    /// does not run. Like `Leave` it gives up when it has waited for too long.
+    Wait {
+        lead: SimId,
+        to: u16,
+        waited_ms: u64,
+    },
     /// The ship comes from another universe (`Universe::take_in`). Its players get the seats
     /// `seats`, by those that they had. Of these, only the seats `left` can have a character.
     /// Their players are gone. `levels` are those of its insides.
@@ -65,6 +72,8 @@ pub enum Sailed {
         lead: SimId,
         why: HandoffRefused,
     },
+    /// The ship goes on waiting ([`Sail::Wait`]).
+    Waits,
     /// The ship has tried for too long. Its journey ends in this universe.
     GaveUp {
         lead: SimId,
@@ -644,10 +653,16 @@ fn sail_on(
             lead,
             to,
             waited_ms,
+        }
+        | Sail::Wait {
+            lead,
+            to,
+            waited_ms,
         } if universe.gives_up(lead, waited_ms) => {
             lifecycle.push(RecordedCellLifecycle::InterruptTravel { ship: lead });
             Sailed::GaveUp { lead, to }
         }
+        Sail::Wait { .. } => Sailed::Waits,
         Sail::Leave { lead, to, .. } => match universe.hand_off(lead, to) {
             Ok(handoff) => {
                 for inside in &handoff.left.insides {

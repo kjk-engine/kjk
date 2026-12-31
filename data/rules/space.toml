@@ -76,7 +76,7 @@ type = "u64"
 value = 30_000
 unit = "ms"
 range = [0, 300000]
-summary = "A ship cannot change the server while somebody on board fights, trades, talks or plays pazaak. It cannot change it either when the other server has no room. It tries for {space.cells.leave_wait_ms:s}. Then it comes out of its jump, and a ship that was about to land or to take off turns around."
+summary = "A ship cannot change the server while somebody on board fights, trades, talks or plays pazaak. It cannot change it either when the other server has no room or does not run. It tries for {space.cells.leave_wait_ms:s}. Then it comes out of its jump, and a ship that was about to land or to take off turns around."
 source = "ours"
 see = "sim::universe_travel::Universe::gives_up"
 

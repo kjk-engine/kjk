@@ -1582,6 +1582,10 @@ pub fn probes() -> Checks {
             "characters whose seats a crew gets",
             left_characters::are_stored(),
         ),
+        (
+            "a universe that has room for one character of two",
+            left_characters::both_or_none(),
+        ),
         ("a start without room for a ship", no_room_after_a_start()),
         ("handoffs in a folder", in_a_folder()),
         ("handoffs that are saved and replayed", repeats()),

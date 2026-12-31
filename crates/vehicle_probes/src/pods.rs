@@ -569,7 +569,7 @@ fn ai_crews_leave() -> Result<String, String> {
 /// The crew stays with a player who is aboard a wreck, and leaves after the player did.
 fn crews_wait_for_players() -> Result<String, String> {
     let mut fight = aboard_of(with_gunner()?, 0, 0.0)?;
-    let gunner = sit_down(&mut fight)?;
+    let gunner = sit_down(&mut fight, 2)?;
     let ship = fight.drive.craft;
     let cell = fight.drive.universe.cell_mut(SPACE).ok_or("no cell")?;
     cell.sim_mut().change_craft(ship, wreck);

@@ -935,7 +935,11 @@ impl UniverseHost {
             let has_host = !server.has_no_host();
             let is_of_host = |seat: &Seat| has_host && *seat == Seat(0);
             let guests = view.seated.into_iter().filter(|seat| !is_of_host(seat));
-            server.keep_for_good(guests.collect());
+            let guests = guests.collect();
+            match &mut self.harbour {
+                Some(harbour) => harbour.keep_guests(guests, server),
+                None => server.keep_for_good(guests),
+            }
             if !has_host {
                 let opened = server.open_longest_kept(now, 1).into_iter();
                 self.events

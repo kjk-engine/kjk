@@ -230,7 +230,8 @@ impl Servers {
             keeps_seats,
         };
         for (nth, universe) in [own, other].into_iter().enumerate() {
-            let rig = servers.start(nth, universe)?;
+            let saved = universe.characters();
+            let rig = servers.start(nth, universe, &saved)?;
             servers.rigs.push(rig);
         }
         servers.rigs[0].gather(2);
@@ -245,21 +246,23 @@ impl Servers {
         Ok(servers)
     }
 
-    /// Starts the server `nth` with `universe`. The seats of its players are kept.
-    fn start(&self, nth: usize, mut universe: Universe) -> Result<Rig, String> {
+    /// Starts the server `nth` with `universe`. The seats of its players are kept. `saved` are
+    /// the characters of the seats in the last save.
+    fn start(
+        &self,
+        nth: usize,
+        mut universe: Universe,
+        saved: &BTreeMap<Seat, SimId>,
+    ) -> Result<Rig, String> {
         universe.set_portals_wait(true);
         let handoffs = Handoffs::new(Arc::clone(&self.disk));
-        let mut kept = Vec::new();
         let mut database = Faulty {
             database: Arc::clone(&self.databases[nth]),
             is_broken: Arc::clone(&self.broken[nth]),
         };
         let claim = database.claim(nth as u16).map_err(|why| why.to_string())?;
-        // Those who left with a ship have no character here.
-        let guests = claim.guests.iter();
-        let guests = guests.filter(|guest| universe.seat_cell(guest.seat).is_some());
-        kept.extend(guests.map(|guest| (guest.seat, guest.key)));
-        kept.extend(handoffs.arrived(&universe).map_err(|why| why.to_string())?);
+        let kept = handoffs.kept_seats(&universe, saved, &claim.guests);
+        let kept = kept.map_err(|why| why.to_string())?;
         let ferry = Ferry::start(handoffs, &universe).map_err(|why| why.to_string())?;
         let mut rig = Rig::begin(Begun {
             seats: 2,
@@ -330,6 +333,7 @@ impl Servers {
         };
         let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
         let mut universe = loaded.map_err(|why| why.to_string())?.universe;
+        let saved = universe.characters();
         let other = [TATOO_SYSTEM, DANTOOINE_SYSTEM][nth];
         universe.set_elsewhere(BTreeMap::from([(id(other), 1 - nth as u16)]));
         let lost = tick.saturating_sub(universe.campaign().clock.tick);
@@ -340,7 +344,7 @@ impl Servers {
         if !stranded.map_err(|why| why.to_string())?.is_empty() {
             return Err("somebody was left behind".to_string());
         }
-        let rig = self.start(nth, universe)?;
+        let rig = self.start(nth, universe, &saved)?;
         self.rigs.insert(nth, rig);
         Ok((lost, tokens))
     }

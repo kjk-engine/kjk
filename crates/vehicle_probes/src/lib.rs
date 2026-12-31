@@ -27,6 +27,7 @@ pub mod editor;
 pub mod emplacements;
 pub mod encounters;
 pub mod engine_parts;
+pub mod faints;
 pub mod fair;
 pub mod far_ships;
 pub mod forced;
@@ -1256,6 +1257,7 @@ pub fn seats() -> Checks {
         ("a pilot is knocked out in open space", faints_in_space()),
     ];
     checks.extend(getting_in::probes());
+    checks.extend(faints::probes());
     checks
 }
 

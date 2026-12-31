@@ -356,6 +356,11 @@ impl SpaceLife {
         FIRST_OWN_CELL.saturating_add(self.made)
     }
 
+    /// The cells from the number `next` on never came to be, so their numbers are given again.
+    pub(crate) fn begin_again_at(&mut self, next: u32) {
+        self.made = next.saturating_sub(FIRST_OWN_CELL);
+    }
+
     /// The universe has the cell `cell` now, so it does not give out its number again.
     pub(crate) fn note_number(&mut self, cell: CellId) {
         if let Some(nth) = cell.0.checked_sub(FIRST_OWN_CELL) {

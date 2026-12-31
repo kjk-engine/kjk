@@ -338,9 +338,10 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   and then plays its next tick. After `io::MAX_READS_IN_A_ROW` datagrams
   `recv` answers once that nothing is there, also when more are waiting. So a
   sender who never stops cannot keep the host from its tick. The datagrams
-  that are too long count too. What does not fit into the buffer of the
-  socket is lost, as on a bad line. This is the group "flood" of
-  `kjk net probes`.
+  that are too long count too, also while the host reads Steam or the relay
+  beside the socket. What does not fit into the buffer of the socket is
+  lost, as on a bad line. This is the group "flood" of `kjk net probes`,
+  and the part with the relay is in the group "relay".
 - **Through Steam** (`io::steam`, the `steam` feature, on by default):
   beside UDP, a host takes players through Steam's relayed messages
   (`ISteamNetworkingMessages`), so nobody forwards a port. The session's
@@ -1164,14 +1165,21 @@ not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and
 ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
 
+Nobody else gets the seat of somebody aboard while the ship can still come back. This is also so
+for a passenger whose player left the game before the ship left, and for a player who leaves on
+purpose in the meantime. The host makes up a key for the seat of such a passenger, so the other
+server keeps a seat for the character too. A seat is free again 60 seconds after the ship arrived
+or came back, unless its player is there. On `kjk-server` the seats of a ship that arrived are kept
+for good.
+
 A seat whose player is gone still has the character of this player. The crew of a ship gets the
 seats without a character first. When these are not enough, a player of the crew gets a seat with
 such a character. `Universe::take_in` then stores this character in a cell of its own, with
 everything that it has. Nobody can play it again. A universe keeps as many of these characters as
 it has seats. When there is one more, the one that was stored first is removed for good.
 
-A ship cannot leave while somebody aboard fights, trades or talks, and it can be turned down again
-and again. The host counts from the first try. After `cells.leave_wait_ms` in
+A ship cannot leave while somebody aboard fights, trades or talks, or while the other server does not
+run, and it can be turned down again and again. The host counts from the first try. After `cells.leave_wait_ms` in
 `data/rules/space.toml` it ends the journey (`Universe::gives_up`). A ship in a jump comes out between
 the stars. A ship on its way down to an area flies up again, and one on its way up flies down again.
 The host reports this as `Passage::GaveUp`.
@@ -1181,10 +1189,12 @@ the host does not copy the universe for the database, and no other ship leaves o
 server that stops in this moment starts again as if the change had not happened. A ship that
 cannot be written comes back at once. The recording has every handoff.
 
-A server that starts again calls `Handoffs::recover` first. Then it keeps the seats of the
-players in its last save, and after them the seats that `Handoffs::arrived` lists. These are
-the players whose ship came after the save. Players whose ship was turned down and came back
-after the save are among them.
+A server that starts again calls `Handoffs::recover` first. Then `Handoffs::kept_seats` says for
+whom it keeps its seats. A player of the last save keeps the seat when it still has the same
+character as in the save. A ship that came after the save can have brought another character into
+the seat. Such a seat is kept for the player of that ship. When several ships came with the same
+player, the last one counts. Players whose ship was turned down and came back after the save are
+treated in the same way.
 
 The last save can have less room than the universe had when a ship came. For example, a port
 closed after the save, or another ship left. The ship is then on its way again, and its players

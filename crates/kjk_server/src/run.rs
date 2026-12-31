@@ -109,6 +109,7 @@ pub fn universe(
     let rate = TickRate::default();
     let tick = member.known().tick().unwrap_or(ask.tick);
     let clock = (tick, rate.time_ms(tick));
+    let mut saved = BTreeMap::new();
     let (mut universe, written) = match loaded {
         None => (world.begin(nth, clock)?, None),
         Some((head, written)) => {
@@ -116,6 +117,7 @@ pub fn universe(
             let level = |cell| levels.of(cell, "");
             let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
             let mut universe = levels.end(loaded.map_err(text))?.universe;
+            saved = universe.characters();
             let mut level = |cell, module: &str| levels.of(cell, module);
             let stranded = handoffs.recover(&mut universe, &mut level);
             let stranded = levels.end(stranded.map_err(|stuck| {
@@ -139,12 +141,9 @@ pub fn universe(
 
     let mut server = server_of(settings, &universe)?;
     // A player without a character comes as a new one.
-    let arrived = handoffs.arrived(&universe).map_err(text)?.into_iter();
-    let guests = claim.guests.iter().map(|guest| (guest.seat, guest.key));
-    for (seat, key) in guests.chain(arrived) {
-        if universe.seat_cell(seat).is_some() {
-            server.reserve(seat, key, FOR_GOOD);
-        }
+    let kept = handoffs.kept_seats(&universe, &saved, &claim.guests);
+    for (seat, key) in kept.map_err(text)? {
+        server.reserve(seat, key, FOR_GOOD);
     }
     let ferry = Ferry::start(handoffs, &universe).map_err(text)?;
     let added = AddedInterest {
