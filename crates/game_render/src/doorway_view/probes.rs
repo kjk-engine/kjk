@@ -249,7 +249,7 @@ impl Stage {
             InheritedVisibility::VISIBLE,
             CellMember(self.shown),
             // It is the first model of the scene.
-            MeshTag { value: OWNER_TAG },
+            MeshTag::new(OWNER_TAG),
         );
         world.spawn(made).id()
     }
