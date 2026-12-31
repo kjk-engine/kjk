@@ -240,8 +240,10 @@ impl Hidden<'_> {
         }
         for seat in seats.iter_mut().flat_map(|seats| &mut seats.0) {
             forget(&mut seat.occupant);
-            forget(&mut seat.lock);
             forget(&mut seat.prey);
+            if seat.lock.is_some_and(|id| self.has(id)) {
+                (seat.lock, seat.lock_ms, seat.part) = (None, 0, None);
+            }
         }
         if let Some(systems) = systems {
             forget(&mut systems.felled_by);
@@ -264,7 +266,9 @@ impl Hidden<'_> {
         if let Some(missile) = missile {
             self.rename(&mut missile.shooter);
             forget(&mut missile.gunner);
-            forget(&mut missile.target);
+            if missile.target.is_some_and(|id| self.has(id)) {
+                (missile.target, missile.part) = (None, None);
+            }
         }
         if let Some(helm) = helm
             && let HelmCourse::Keep { to, .. } = &mut helm.course

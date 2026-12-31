@@ -23,6 +23,7 @@ use vehicle_api::records::GuidanceRecord;
 
 use crate::docks::{DOCK_FRONT, GAP_M, Voyage, level_of};
 use crate::guns::{Fight, WHOLE, put_as};
+use crate::parts::refit;
 use crate::sensors::moved;
 use crate::tows::{line_part, ruin};
 use crate::turrets::{TOP, aboard};
@@ -202,6 +203,62 @@ fn locks() -> Result<String, String> {
             "the lock took {took:.2} s of {wanted:.2} s, and it was lost to the side, far away and behind: {lost:?}"
         ),
     )
+}
+
+/// Other parts for a courier, without a launcher.
+const GUNS_ONLY: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.missiles:loadout/guns"
+[records.fields]
+name = "Guns only"
+vehicle = "kjk.vehicles:vehicle/courier"
+[records.fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+"#;
+
+/// The time for which a target was in front of the guns does not count for a missile. The launcher
+/// was switched off until then, or the ship gets its first launcher.
+fn guns_lock_no_missile() -> Result<String, String> {
+    let mut said = Vec::new();
+    for is_new in [false, true] {
+        let catalog = crate::with_a_mod("probe.missiles", GUNS_ONLY)?;
+        let mut fight = Fight::among_vehicles(catalog)?;
+        let own = fight.drive.craft;
+        if is_new {
+            refit(&mut fight, "probe.missiles:loadout/guns")?;
+        }
+        let ship = fight.target(COURIER, [1_000.0, 0.0, 0.0], 0.0, [0.0; 3])?;
+        fight.wait(4.0);
+        let before = seat(&mut fight)?;
+        if is_new {
+            refit(&mut fight, COURIER)?;
+        } else {
+            arm(&mut fight, own)?;
+        }
+        fight.drive.step(launching(), None);
+        let snapshot = fight.drive.snapshot()?;
+        let fired = missiles(&snapshot);
+        let targets: Vec<Option<SimId>> = fired.iter().map(|(_, own, _)| own.target).collect();
+        let wanted = f32::from(guidance(&fight)?.lock_ms) / 1_000.0;
+        let took = locked(&mut fight, 5.0)?.ok_or("the lock is never complete")?;
+        let says = format!(
+            "with {} the guns had {:?} as their target for {} ms, the first missile had the targets {targets:?}, and the lock took {took:.2} s of {wanted:.2} s",
+            ["a launcher that was off", "a new launcher"][usize::from(is_new)],
+            before.lock,
+            before.lock_ms
+        );
+        if before.lock != Some(ship) || targets != [None] || took < wanted - 0.1 {
+            return Err(says);
+        }
+        said.push(says);
+    }
+    Ok(said.join(". "))
 }
 
 /// The key picks one craft after another.
@@ -1149,6 +1206,10 @@ fn refuses() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("a launcher locks on what is in front of it", locks()),
+        (
+            "a target of the guns is no lock for a missile",
+            guns_lock_no_missile(),
+        ),
         ("a key picks the next target", picks_the_next()),
         (
             "a key picks the target at the crosshair",

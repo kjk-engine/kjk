@@ -15,7 +15,7 @@ use sim_world::craft::{
 };
 use space_api::records::LandingRecord;
 use vehicle_api::records::UsedBy;
-use vehicle_api::{VehicleCatalog, VehicleDef, heading_of, turned};
+use vehicle_api::{Misfit, PartNames, VehicleCatalog, VehicleDef, heading_of, turned};
 
 use super::cheats::Outcome;
 use super::craft_around::{Hull, is_free};
@@ -420,17 +420,38 @@ pub(super) fn refit(world: &mut World, asked: &Refitted) {
     let Some((vehicle, parts)) = catalog.outfit(asked.parts) else {
         return;
     };
-    let mut crafts = world.kept::<(&CraftBody, &Seats, &mut CraftSystems)>();
+    let mut crafts = world.kept::<(&CraftBody, &mut Seats, &mut CraftSystems)>();
     let own = (crafts.iter_mut(world))
         .find(|(craft, seats, _)| craft.class == vehicle.id && seats.of(asked.who).is_some());
     // The records were checked when the game read them, so the parts fit.
-    let done = own.is_some_and(|(.., mut systems)| {
-        (catalog.refit(vehicle, &mut systems, parts, PartInstanceId::default)).is_ok()
+    let done = own.is_some_and(|(_, mut seats, mut systems)| {
+        change_parts((catalog, vehicle), (&mut systems, Some(&mut seats)), parts).is_ok()
     });
     if !done {
         let told = (asked.seat, Notice::Cheat(Outcome::WrongVehicle));
         world.resource_mut::<Notices>().0.push(told);
     }
+}
+
+/// Changes the parts of a craft to `parts`. A seat that gets its first launcher locks from the
+/// start, because until then its time in front of a target was that of its guns. The universe
+/// gives the new parts their numbers after the tick.
+pub(super) fn change_parts(
+    (catalog, vehicle): (&VehicleCatalog, &VehicleDef),
+    (systems, seats): (&mut CraftSystems, Option<&mut Seats>),
+    parts: &PartNames,
+) -> Result<(), Vec<Misfit>> {
+    let seats = seats.map_or(&mut [][..], |seats| &mut seats.0[..]);
+    let had: Vec<bool> = (0..seats.len())
+        .map(|nth| catalog.has_launcher(vehicle, systems, nth))
+        .collect();
+    catalog.refit(vehicle, systems, parts, PartInstanceId::default)?;
+    for (nth, seat) in seats.iter_mut().enumerate() {
+        if !had[nth] && catalog.has_launcher(vehicle, systems, nth) {
+            seat.lock_ms = 0;
+        }
+    }
+    Ok(())
 }
 
 /// Where the vehicle has room at its place in the formation of `wing`. On a planet it

@@ -159,6 +159,22 @@ impl VehicleCatalog {
         self.first_gun(vehicle, own, seat, |shot| self.guidance(shot).is_none())
     }
 
+    /// Whether the seat `nth` of `vehicle` fires a launcher, also one that does not work now.
+    pub fn has_launcher(&self, vehicle: &VehicleDef, systems: &CraftSystems, nth: usize) -> bool {
+        let Some(seat) = vehicle.seats.get(nth) else {
+            return false;
+        };
+        systems.parts.iter().any(|part| {
+            let gun = self.gun(part.part);
+            let mut hardpoints = vehicle.hardpoints.iter();
+            gun.is_some_and(|gun| self.guidance(gun.shot).is_some())
+                && (hardpoints.find(|h| h.id == part.hardpoint)).is_some_and(|hardpoint| {
+                    (seat.guns().take(triggers::GROUPS))
+                        .any(|group| group == hardpoint.record.group)
+                })
+        })
+    }
+
     /// The first working gun of a seat whose shot `fits`.
     fn first_gun(
         &self,

@@ -285,12 +285,18 @@ pub(super) fn lock<'f>(
                     None => {
                         let gun = catalog.seat_gun(vehicle, own, place);
                         let gun = gun.filter(|_| gunner.is_player)?;
+                        // A launcher that starts to work again has to lock from the start, so
+                        // the time in front of the guns must not count for it.
+                        let lock_ms = match catalog.has_launcher(vehicle, systems, nth) {
+                            true => 0,
+                            false => book.vehicles.guns.sight_ms,
+                        };
                         Sight {
                             at: gun.at,
                             along: gun.along,
                             deg: book.vehicles.guns.sight_deg,
                             far_m: book.vehicles.guns.sight_m,
-                            lock_ms: book.vehicles.guns.sight_ms,
+                            lock_ms,
                         }
                     }
                 };

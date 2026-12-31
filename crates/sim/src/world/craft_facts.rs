@@ -14,7 +14,7 @@ use sim_core::craft::{
 use sim_core::events::topics;
 use sim_core::hooks::NO_ID;
 use sim_core::math::{Vec3, sub};
-use sim_core::{CellId, CraftPos, DetQuat, InternId, PartInstanceId, SimId};
+use sim_core::{CellId, CraftPos, DetQuat, InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::{
@@ -1302,8 +1302,8 @@ fn change_systems(
     let now = world.resource::<Clock>().time_ms;
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
-    let mut crafts = world.kept::<(&Id, &CraftBody, &mut CraftSystems)>();
-    let (_, body, mut systems) = (crafts.iter_mut(world))
+    let mut crafts = world.kept::<(&Id, &CraftBody, &mut CraftSystems, Option<&mut Seats>)>();
+    let (_, body, mut systems, mut seats) = (crafts.iter_mut(world))
         .find(|(id, ..)| id.0 == craft)
         .ok_or(refusals::VEHICLE)?;
     let vehicle = catalog.vehicle(body.class).ok_or(refusals::VEHICLE)?;
@@ -1369,8 +1369,8 @@ fn change_systems(
             }
             let parts = catalog.with_part(vehicle, &systems, (hardpoint, part));
             let parts = parts.map_err(|_| refusals::PART)?;
-            // The universe gives the new part its number after the tick.
-            let fitted = catalog.refit(vehicle, &mut systems, &parts, PartInstanceId::default);
+            let own = (&mut *systems, seats.as_deref_mut());
+            let fitted = craft_spawn::change_parts((catalog, vehicle), own, &parts);
             fitted.map_err(|_| refusals::PART)
         }
         _ => Err(refusals::VEHICLE),

@@ -15,7 +15,7 @@ use sim::probe::{Checks, check};
 use sim::{CraftPos, Level, Seat, Snapshot, TickInput, Universe, Unknown};
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
-use sim_world::craft::{CraftPilot, CraftShot, CraftState, Order, RigidState, Wing};
+use sim_world::craft::{CraftMissile, CraftPilot, CraftShot, CraftState, Order, RigidState, Wing};
 use universe_host::probes::player::Player;
 use universe_host::probes::rig::{Begun, Rig, change_world};
 use vehicle_api::VehicleCatalog;
@@ -153,9 +153,31 @@ fn left_out() -> Result<String, String> {
     // same.
     let mut fires = Snapshot::clone(there);
     shoots(FAR_M)(&mut fires);
-    // In the other world the hidden ship is somewhere else and is hit, and the pilot turns.
+    let jammer = InternId::of("jammer");
+    let missile_at = |target: Option<SimId>| CraftState {
+        missile: Some(CraftMissile {
+            shooter: own,
+            gun: 0,
+            gunner: None,
+            target,
+            part: target.map(|_| jammer),
+            start_ms: there.time_ms,
+        }),
+        ..CraftState::default()
+    };
+    fires.crafts.push((SimId(u32::MAX - 1), missile_at(None)));
+    // In the other world the hidden ship is somewhere else and is hit, and the pilot turns. The own
+    // ship and its missile aim at a part of the hidden one.
     let mut more = fires.clone();
     let _ = (more.ids.take(), more.authority.next_u32());
+    if let Some((_, missile)) = more.crafts.last_mut() {
+        *missile = missile_at(Some(far));
+    }
+    for (_, ship) in more.crafts.iter_mut().filter(|(id, _)| *id == own) {
+        for seat in ship.seats.iter_mut().flat_map(|seats| &mut seats.0) {
+            (seat.lock, seat.lock_ms, seat.part) = (Some(far), 700, Some(jammer));
+        }
+    }
     let at = more.crafts.binary_search_by_key(&far, |(id, _)| *id);
     let craft = &mut more.crafts[at.map_err(|_| "the ship is gone")?].1;
     if let Some(body) = &mut craft.body {
@@ -195,9 +217,9 @@ fn left_out() -> Result<String, String> {
     let (one, other) = (told(&fires), told(&more));
     let counts = one.as_ref().map(|(_, shots, crafts)| (*shots, *crafts));
     check(
-        is_table && one == other && counts == Some((0, 2)),
+        is_table && one == other && counts == Some((0, 3)),
         format!(
-            "Whom the player may not know of, when the far ship does nothing, fires out of sight and fires in sight: {whom:?}. What the player is told has {counts:?} shots and crafts with everybody in their seats. It is the same when the far ship is somewhere else, was hit and fired once more, its pilot moved, and the host made a ship and rolled the dice: {}",
+            "Whom the player may not know of, when the far ship does nothing, fires out of sight and fires in sight: {whom:?}. What the player is told has {counts:?} shots and crafts with everybody in their seats. It is the same when the far ship is somewhere else, was hit and fired once more, its pilot moved, a missile and the own ship aim at a part of it, and the host made a ship and rolled the dice: {}",
             one == other
         ),
     )

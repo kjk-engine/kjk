@@ -1431,6 +1431,9 @@ of this name, and `seat part` picks the whole ship again. These rules apply.
   the side and 3,000 m away. The keys "Aim" and "Lock-On" change it in the same way as a missile lock.
   Jammers and chaff do not disturb this target. The rules are `vehicles.guns.sight_deg`,
   `vehicles.guns.sight_m` and `vehicles.guns.sight_ms`.
+- The time for which a target was in front of the guns does not count for a missile. When a launcher
+  starts to work again, or when the ship gets its first launcher, the lock starts from 0. A seat whose
+  launcher does not work loses its target as soon as the target is no longer in front of the guns.
 - Only a part whose hardpoint has the field `half` can be picked, because a shot has to be able to hit
   it. A destroyed part cannot be picked.
 - The missiles that the seat fires from then on fly to that part. The hull still stops a missile that

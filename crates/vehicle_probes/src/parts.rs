@@ -628,7 +628,7 @@ fn chaff() -> Result<String, String> {
 }
 
 /// Asks for other parts as the console does, and returns what the player was told.
-fn refit(fight: &mut Fight, parts: &str) -> Result<Vec<Notice>, String> {
+pub(crate) fn refit(fight: &mut Fight, parts: &str) -> Result<Vec<Notice>, String> {
     let allowed = CheatOrder::Policy(Rule::Host);
     fight
         .drive

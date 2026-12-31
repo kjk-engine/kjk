@@ -163,6 +163,10 @@ ships that are not on the screen, or would be hit by shots from nowhere:
 - a ship whose missile flies to the player's ship or to a ship of the player's side
 - the ships of the player's side. Their goods are sent too.
 - the ship to which the helm keeps a distance, when somebody ordered that
+- a ship that somebody in the player's ship has as the target. When the type of the player's ship has no
+  sensors, a player with guns can take every ship in front of the guns as the target. The rule
+  `vehicles.guns.sight_m` says how far away that ship can be.
+- a ship that is docked to the player's ship, that carries or tows it, or that touches it
 - a ship that was sent for one of these reasons in the last 3 seconds
 
 The sensors keep a list of 64 ships at most. When this list is full, the server does not know whether
