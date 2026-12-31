@@ -148,6 +148,13 @@ const UNDERCITY_M: f32 = 3.0;
 const HAWK: &str = "kjk.space:vehicle/ebon_hawk";
 const IN_HAWK: &str = "ebo_m12aa";
 const IN_HAWK_M: f32 = 1.8;
+/// A place in front of its ramp in the port, and one behind the upper end of the ramp.
+const HAWK_RAMP: [f32; 2] = [3.0, 1.5];
+const HAWK_ABOVE: [f32; 2] = [3.0, 10.0];
+/// How often a player goes up the ramp until the server has loaded the area.
+const HAWK_TRIES: u32 = 4;
+/// A place beside the seat of the pilot in the area.
+const HAWK_HELM: [f32; 2] = [51.6, 78.0];
 
 /// The players look along the second axis of a cell when they have no reason to look elsewhere.
 const AHEAD_DEG: f32 = 90.0;
@@ -796,17 +803,72 @@ impl GamePlayer {
                 .is_some_and(|place| place.module.eq_ignore_ascii_case(IN_HAWK))
     }
 
+    /// Walks to `to` in the cell where the character is. The walk is also over when the character
+    /// has gone into another area.
+    fn goes_to(&mut self, clock: &Clock, to: [f32; 2]) -> Result<(), String> {
+        let was_in_hawk = self.is_in_hawk();
+        let way = |own: &Self| {
+            let at = own.stands_at()?;
+            Some([0, 1].map(|axis| to[axis] - at[axis]))
+        };
+        let walks = |own: &mut Self, _| {
+            let ahead = way(own);
+            own.walks = ahead.is_some();
+            if let Some([along, beside]) = ahead {
+                own.yaw_deg = beside.atan2(along).to_degrees();
+            }
+        };
+        self.until(("on the way to a place", 40), clock, walks, |own| {
+            let is_there = way(own).is_some_and(|way| way[0].hypot(way[1]) < 0.4);
+            is_there || own.is_in_hawk() != was_in_hawk
+        })?;
+        self.walks = false;
+        Ok(())
+    }
+
+    /// Walks from the start of the port over the ramp into the Ebon Hawk, and to its helm.
+    fn boards_hawk(&mut self, clock: &Clock) -> Result<SimId, String> {
+        let only_ship = |own: &Self| {
+            let mut all = own.world()?.entities.iter();
+            Some(all.find(|one| one.kind == Kind::Craft)?.id)
+        };
+        let sees = |own: &Self| own.character().is_some() && only_ship(own).is_some();
+        self.until(("a ship in the port", 30), clock, |_, _| (), sees)?;
+        let vehicle = only_ship(self).ok_or("no ship is in the port")?;
+        // The ramp leads into the area only after the server has loaded it. Whoever comes earlier
+        // walks on under the ship, and tries it again.
+        for _ in 0..HAWK_TRIES {
+            self.goes_to(clock, HAWK_RAMP)?;
+            let begun = Instant::now();
+            let waits = |own: &mut Self, _| own.walks = false;
+            self.until(("in front of the ramp", 5), clock, waits, |_| {
+                begun.elapsed() > Duration::from_secs(3)
+            })?;
+            self.goes_to(clock, HAWK_ABOVE)?;
+            if self.is_in_hawk() {
+                break;
+            }
+        }
+        if !self.is_in_hawk() {
+            return Err(format!("the ramp led nowhere, at {:?}", self.stands_at()));
+        }
+        self.goes_to(clock, HAWK_HELM)?;
+        let sits = |own: &mut Self, now| own.ask(now, Action::EnterSeat { vehicle, seat: 0 });
+        self.until(("at the helm in the port", 20), clock, sits, |own| {
+            own.ship().is_some()
+        })?;
+        self.walks = false;
+        Ok(vehicle)
+    }
+
     /// Takes the Ebon Hawk into space and orders a jump to the other universe. Then the player
     /// stands up, and is in the area inside of the ship while it changes the server. After that the
     /// player walks and takes the helm again.
     fn crosses_in_hawk(&mut self, clock: &Clock, settings: &Settings) -> Result<String, String> {
         let (there, system) = (&settings.universes[1], &settings.universes[1].systems[0]);
         let flies = |goal: Goal| move |own: &mut Self, now| own.travels(now, goal);
-        self.until(("in a ship", 30), clock, Self::boards, |own| {
-            own.ship().is_some()
-        })?;
+        let vehicle = self.boards_hawk(clock)?;
         let (own, ship) = (self.character(), self.ship());
-        let vehicle = ship.ok_or("the player is in no ship")?;
         self.until(("in space", 40), clock, flies(Goal::Launch), |own| {
             own.character().is_some() && !own.is_in_port() && !own.is_going()
         })?;
@@ -927,7 +989,7 @@ pub fn an_area_flies_along(folder: &Path) -> Result<String, String> {
     let file = folder.join("server.toml");
     let failed = |why: std::io::Error| why.to_string();
     let text = std::fs::read_to_string(&file).map_err(failed)?;
-    std::fs::write(&file, format!("ship = \"{HAWK}\"\n{text}")).map_err(failed)?;
+    std::fs::write(&file, format!("ship = \"{HAWK}\"\nships = 1\n{text}")).map_err(failed)?;
     let settings = Settings::read(&file)?;
     let world = Ports::with_files(
         &settings,
