@@ -244,9 +244,11 @@ The table has these columns.
 
 | Column | Meaning |
 |---|---|
-| `seen%`, `mean` | What a player sees of a fault. The program draws each frame from the front, the back and both sides, from the four directions between them, and from two raised places. Each picture is about 256 dots high and has the triangles that the game draws, the floor and the weapons. A dot has a fault when something from below shows through the cloth there. `seen%` is the share of these dots in the garment's pictures in the worst frame. The program works it out for all ten pictures and for the six without the directions between, and it takes the larger number. `mean` is the mean of all frames. The limit is 0.1%. |
+| `long%`, `for s` | The worst fault that lasts 0.1 seconds or longer, and how long it lasts. A fault lasts as long as the frames in a row in which more than 0.1% of the garment's picture shows something from below. The limit is 0.1%, so a garment that passes has a 0 here. |
+| `brief%` | The worst fault that lasts less than 0.1 seconds. The limit is 0.4%. |
+| `seen%`, `mean` | What a player sees of a fault. The program draws each frame from the front, the back and both sides, from the four directions between them, and from two raised places. Each picture is about 256 dots high and has the triangles that the game draws, the floor and the weapons. A dot has a fault when something from below shows through the cloth there. `seen%` is the share of these dots in the garment's pictures in the worst frame. The program works it out for all ten pictures and for the six without the directions between, and it takes the larger number. `mean` is the mean of all frames. These numbers also count the places where the body overlaps itself, and they do not decide. |
 | `cm2` | The largest connected spot with a fault, in square centimetres. |
-| `over%`, `for s` | The share of the frames above the limit, and the longest time without a frame below it, in seconds. |
+| `over%`, second `for s` | The share of the frames in which `seen%` is above 0.1%, and the longest time without a frame below it, in seconds. |
 | `guide%`, `99.9` | The largest growth of an edge of the guide, and the growth that 99.9% of all edges in all frames stay below. |
 | `fine%`, `99.9` | The same for the edges of the fine meshes. These edges are only a few millimetres long, so a sharp bend gives large numbers. |
 | `body`, `share%`, `worst%` | The deepest point inside the body in millimetres, the share of points that lie more than 1 mm inside, and this share in the worst frame. |
@@ -265,7 +267,15 @@ The table has these columns.
 | `sheet%`, `mean` | The share of the picture in which one sheet of cloth comes through another one, such as the skirt through the coat. |
 | `all%`, second `over%` | The faults of `seen%`, `inner%` and `sheet%` together in the worst frame, and the share of the frames in which they are above the limit of 0.1%. |
 
-The end of a row names what shows in the worst frame and when. It also gives `seen%` without the skin below the floor. In some landings the clip puts the belly or the back of the body itself below the floor, while the cloth lies on the floor. The floor hides this skin in the game. The columns count it, and the numbers `worst_above_floor`, `frames_above_floor` and `longest_above_floor_s` of the file from `--json` leave it out. In the pictures, the last view of each clip has these dots in red. Some faults have no answer, because the body itself is in an impossible pose. An example is a hand that lies in the hip, or a hilt that a raised thigh goes through. The cloth cannot lie between the two then.
+`long%` and `brief%` decide whether a run passes. They leave out the places where the body of the clip overlaps itself. The clip alone moves the skin and the garments that the body carries, and in a roll it puts the chest into the lap. A coat between them lies on the thigh and goes through the chest, and it has no other place. The program tells such a place in this way:
+
+1. A spot is a group of connected dots with a fault. At its edge, the cloth and the body cross each other.
+2. An overlap is a line where two triangles of the dressed body go through each other. They lie more than 5 cm apart at rest, and their outer sides face each other. So the hem of a tunic that slides over the trousers is no overlap.
+3. The spot does not count when at least three quarters of its places of crossing lie at most 15 mm from an overlap. In a roll, the outer side of a coat between the chest and the thigh lies 6 to 14 mm above the thigh.
+
+Two legs that touch each other are no overlap, because the cloth can lie around both. A weapon, the floor and other cloth always count. In the pictures, the last view of each clip has the dots that count in red and the spots of an overlap in white.
+
+The end of a row names what shows in the worst fault of each kind and when it starts. It also gives `seen%` without the skin below the floor. In some landings the clip puts the belly or the back of the body itself below the floor, while the cloth lies on the floor. The floor hides this skin in the game. The columns count it, and the numbers `worst_above_floor`, `frames_above_floor` and `longest_above_floor_s` of the file from `--json` leave it out. That file has the two faults that decide as `long` and `brief` under `seen`.
 
 Three more numbers do not decide whether a run passes. The program only prints them, and the file from `--json` has them under `seen`. The first one stands with `seen%` at the end of the row, and the other two stand there as "not counted" when they are above 0.1%.
 
@@ -335,6 +345,7 @@ When the texture of the named underwear is missing, the person wears the packed 
 |---|---|
 | Covered skin that shows through | 0.1% on the base body, at every slider end, on 7 heavy bodies, on 200 random bodies, and in every frame of the 20 clips |
 | Growth of a plate along one of its axes | 25%. A plate never bends. |
+| Something that shows through simulated cloth | 0.1% of the garment's picture when it lasts 0.1 seconds or longer, and 0.4% when it is shorter. The owner approved the second number on 2026-12-31. Places where the clip puts the body into itself do not count. |
 | Stretch of simulated cloth | 5% |
 | Time until simulated cloth rests | 2 seconds, without shaking |
 | Difference between 30, 60 and 144 pictures per second | None that can be seen |

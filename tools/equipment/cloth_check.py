@@ -28,7 +28,9 @@ FPS = 30, 60, 144
 JOBS = "2"             # clips at once. Several agents share this PC, so the check must not fill the processor.
 # What is measured, the largest value that passes, and how it is told to people.
 LIMITS = {"guide_stretch": (5.0, "% stretch"), "rest_s": (2.0, "s until the cloth rests"), "shake_mm": (0.1, "mm of shaking at rest")}
-SEEN = 0.1             # the largest part of the garment's picture that may show something coming through the cloth, in percent and in every frame
+# The largest part of the garment's picture that may show something coming through the cloth, in percent: for a fault that lasts 0.1 seconds or
+# longer, and for a shorter one. The program leaves out the places where the clip puts one part of the body into another one.
+SEEN = {"long": 0.1, "brief": 0.4}
 MS = 1.2               # the longest time for a picture in any clip, in milliseconds
 TIME_FPS, RUNS = 30, 5
 WAY = f"processor time of the thread, alone on one core, the middle of {RUNS} runs at {TIME_FPS} pictures per second"
@@ -42,7 +44,10 @@ def play(name: str, mod: Path, sliders: list, *how: str) -> list:
                             *(a for s in sliders for a in ("--slider", s)), "--json", str(path)], capture_output=True, text=True, encoding="utf-8")
         if r.returncode:
             raise SystemExit(f"{name}: {(r.stdout + r.stderr)[-600:]}")
-        return read_json(path)["clips"]
+        rows = read_json(path)["clips"]
+        if "long" not in rows[0]["seen"]:
+            raise SystemExit(f"{PROGRAM} is older than the rule about the time of a fault. Build it again as docs/EQUIPMENT-BUILD.md tells.")
+        return rows
 
 
 def measure(name: str, mod: Path, sliders: list, fps=FPS) -> tuple[list, list]:
@@ -50,6 +55,11 @@ def measure(name: str, mod: Path, sliders: list, fps=FPS) -> tuple[list, list]:
     rows = play(name, mod, sliders, "--fps", ",".join(map(str, fps)), "--jobs", JOBS, "--no-time")
     with one_of(1, "cloth-time"):          # all these runs use the same core
         return rows, play(name, mod, sliders, "--fps", str(TIME_FPS), "--jobs", "1", "--time", "--alone", "--runs", str(RUNS))
+
+
+def through(row: dict) -> list:
+    """The faults of a clip that are above their limit, as the program tells them."""
+    return [row["seen"][k] for k, most in SEEN.items() if row["seen"][k]["worst"] > most]
 
 
 def judge(rows: list, times: list) -> dict:
@@ -60,18 +70,21 @@ def judge(rows: list, times: list) -> dict:
         out[f"{fps} pictures per second"] = {
             "clips": len(mine), "largest stretch in percent": round(max(r["guide_stretch"] for r in mine), 1), "stretch of 99.9 % of all edges in percent": round(max(r["guide_stretch_999"] for r in mine), 1),
             "seconds until rest": round(max(r["rest_s"] for r in mine), 2), "shaking at rest in mm": round(max(r["shake_mm"] for r in mine), 3), "deepest in the floor in mm": round(max(r["floor_mm"] for r in mine), 1),
-            "deepest in the body in mm": round(max(r["body"]["deepest_mm"] for r in mine)), "worst frame with something through the cloth in percent": round(max(r["seen"]["worst"] for r in mine), 2),
-            "clips over this limit": sum(r["seen"]["worst"] > SEEN for r in mine)}
+            "deepest in the body in mm": round(max(r["body"]["deepest_mm"] for r in mine)), "something through the cloth for 0.1 seconds or longer in percent": round(max(r["seen"]["long"]["worst"] for r in mine), 2),
+            "for a shorter time": round(max(r["seen"]["brief"]["worst"] for r in mine), 2), "clips over these limits": sum(bool(through(r)) for r in mine)}
         for r in mine:
             out["wrong"] += [f"{r['clip']} at {fps}: {r[k]:.1f} {words}" for k, (most, words) in LIMITS.items() if r[k] > most]
-            if r["seen"]["worst"] > SEEN:
-                out["wrong"].append(f"{r['clip']} at {fps}: {r['seen']['worst']:.2f} % of the picture shows {r['seen']['what']}")
-    worst = max(rows, key=lambda r: r["seen"]["worst"])
-    over = {r["clip"] for r in rows if r["seen"]["worst"] > SEEN}
-    out["through the cloth"] = {"worst frame in percent": round(worst["seen"]["worst"], 2), "without the skin below the floor": round(max(r["seen"]["worst_above_floor"] for r in rows), 2),
-                                "clip": f"{worst['clip']} at {worst['fps']}", "what": worst["seen"]["what"], "limit": SEEN, "clips over the limit": len(over), "of": len({r["clip"] for r in rows})}
+            out["wrong"] += [f"{r['clip']} at {fps}: {f['worst']:.2f} % of the picture shows {f['what']} for {f['lasts']:.2f} s from {f['from']:.2f} s" for f in through(r)]
+    out["through the cloth"] = {"clips over the limits": len({r["clip"] for r in rows if through(r)}), "of": len({r["clip"] for r in rows})}
+    for k, words in (("long", "for 0.1 seconds or longer"), ("brief", "for a shorter time")):
+        worst = max(rows, key=lambda r: r["seen"][k]["worst"])
+        fault = worst["seen"][k]
+        out["through the cloth"] |= {f"{words}, in percent": round(fault["worst"], 2), f"limit {words}": SEEN[k]}
+        if fault["worst"]:
+            out["through the cloth"][f"clip {words}"] = f"{worst['clip']} at {worst['fps']}, {fault['what']} for {fault['lasts']:.2f} s"
     holes = max(rows, key=lambda r: r["seen"]["folds"])
-    out["only for information"] = {"through the cloth, when the body above a skirt counts like an arm": round(max(r["seen"]["second"] for r in rows), 2), "cloth over a belt in percent": round(max(r["seen"]["belt"] for r in rows), 2),
+    out["only for information"] = {"worst frame with the overlaps of the body in percent": round(max(r["seen"]["worst"] for r in rows), 2), "the same without the skin below the floor": round(max(r["seen"]["worst_above_floor"] for r in rows), 2),
+                                   "through the cloth, when the body above a skirt counts like an arm": round(max(r["seen"]["second"] for r in rows), 2), "cloth over a belt in percent": round(max(r["seen"]["belt"] for r in rows), 2),
                                    "holes where the cloth comes through itself in percent": round(holes["seen"]["folds"], 2), "clip with the holes": f"{holes['clip']} at {holes['fps']}",
                                    "longest time with holes in seconds": round(max(r["seen"]["folds_longest_s"] for r in rows), 2)}
     slow = max(times, key=lambda r: r["cpu_median"])
