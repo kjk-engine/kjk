@@ -2043,9 +2043,10 @@ from the X axis of the star system. `after_s` counts from the moment when the fi
 player comes there. The section "Points of interest" in
 [STAR-SYSTEMS.md](STAR-SYSTEMS.md) has an example.
 
-The fight is in open space, so nothing of the area stops a ship or a shot. In `m12ab` that is the
-dome with the picture of the stars, which is about 700 m away from the ship of the players. In
-`505ond` the ships also fly through the ground and the buildings.
+The fight is in open space, so nothing of the area stops a ship or a shot. The sky of the area
+stays around the camera, so no ship reaches it. In `m12ab` it has the stars, the planets and the
+large ship in the distance. In `505ond` it has the clouds and the hills on the horizon. The ships
+fly through the ground and the buildings there.
 
 The first player gets the seat in `seat`. The other players and the companions who
 follow get the other seats, and seats with turrets come first. A companion never gets a
