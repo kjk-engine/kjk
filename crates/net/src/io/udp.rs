@@ -371,6 +371,19 @@ impl Transport for Udp {
     }
 
     fn recv(&mut self) -> Option<Datagram> {
+        let next = self.read_next();
+        if next.is_none() {
+            self.begin_again();
+        }
+        next
+    }
+}
+
+impl Udp {
+    /// The next datagram. There is none when nothing is there, and when `MAX_READS_IN_A_ROW` were
+    /// read since `begin_again`. The caller says when it begins again. A socket that also reads
+    /// other transports does so only when none of them has anything.
+    pub(super) fn read_next(&mut self) -> Option<Datagram> {
         let count = self.sockets.len();
         for turn in 0..count {
             let index = (self.next + turn) % count;
@@ -379,12 +392,9 @@ impl Transport for Udp {
                 return Some(datagram);
             }
         }
-        self.begin_again();
         None
     }
-}
 
-impl Udp {
     /// Lets `recv` read `MAX_READS_IN_A_ROW` datagrams again.
     pub(super) fn begin_again(&mut self) {
         self.reads = 0;

@@ -323,9 +323,10 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   and then plays its next tick. After `io::MAX_READS_IN_A_ROW` datagrams
   `recv` answers once that nothing is there, also when more are waiting. So a
   sender who never stops cannot keep the host from its tick. The datagrams
-  that are too long count too. What does not fit into the buffer of the
-  socket is lost, as on a bad line. This is the group "flood" of
-  `kjk net probes`.
+  that are too long count too, also while the host reads Steam or the relay
+  beside the socket. What does not fit into the buffer of the socket is
+  lost, as on a bad line. This is the group "flood" of `kjk net probes`,
+  and the part with the relay is in the group "relay".
 - **Through Steam** (`io::steam`, the `steam` feature, on by default):
   beside UDP, a host takes players through Steam's relayed messages
   (`ISteamNetworkingMessages`), so nobody forwards a port. The session's
