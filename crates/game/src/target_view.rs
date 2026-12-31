@@ -74,6 +74,10 @@ pub struct Targeted {
     pub object: Option<u32>,
     pub choices: Vec<Choice>,
     pub selected: usize,
+    /// Whether the use key does the selected choice at once, because the character stands close
+    /// enough to the target. With KOTOR's controls such a target goes before a vehicle. It is
+    /// false when the use key only steps to the next target (`combat_modes::use_key_steps`).
+    pub takes_use_key: bool,
     /// The object an Open was asked of while it offered Security (a lock
     /// the body could pick): once it is the target again, the choice moves
     /// to Security, so the use key's next press picks the lock. The games'
@@ -1930,39 +1934,70 @@ pub struct TargetViewPlugin;
 
 impl Plugin for TargetViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Targeted>()
-            .init_resource::<Autopilot>()
-            .init_resource::<Acted>()
-            .init_resource::<Pinned>()
-            .init_resource::<LookTurn>()
-            .init_resource::<ClassicSelection>()
-            .init_resource::<ClassicTargetContext>();
+        add_target(app);
         add_drawn_targets(app);
-        app
-            // Photo mode takes the wheel that cycles the targets.
-            .add_systems(
-                PostUpdate,
-                target
-                    .in_set(TargetViewUpdated)
-                    .run_if(crate::photo_mode::off)
-                    .after(crate::play_view::Drawn),
-            )
-            .add_systems(
-                PostUpdate,
-                project
-                    .in_set(TargetViewProjected)
-                    .after(TargetViewUpdated)
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .before(crate::ui_view::Floated),
-            )
-            .add_systems(
-                Last,
-                float_check.run_if(|headless: Option<Res<crate::scene::Headless>>| {
-                    headless.is_some_and(|headless| headless.0)
-                }),
-            )
-            .add_systems(PostUpdate, transition.after(crate::play_view::Drawn));
+        app.add_systems(
+            PostUpdate,
+            project
+                .in_set(TargetViewProjected)
+                .after(TargetViewUpdated)
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(crate::ui_view::Floated),
+        )
+        .add_systems(
+            Last,
+            float_check.run_if(|headless: Option<Res<crate::scene::Headless>>| {
+                headless.is_some_and(|headless| headless.0)
+            }),
+        )
+        .add_systems(PostUpdate, transition.after(crate::play_view::Drawn));
     }
+}
+
+/// Adds the system that finds the target and does what the player chose to do with it.
+fn add_target(app: &mut App) {
+    app.init_resource::<Targeted>()
+        .init_resource::<Autopilot>()
+        .init_resource::<Acted>()
+        .init_resource::<Pinned>()
+        .init_resource::<LookTurn>()
+        .init_resource::<ClassicSelection>()
+        .init_resource::<ClassicTargetContext>()
+        // Photo mode takes the wheel that cycles the targets.
+        .add_systems(
+            PostUpdate,
+            target
+                .in_set(TargetViewUpdated)
+                .run_if(crate::photo_mode::off)
+                .after(crate::play_view::Drawn),
+        );
+}
+
+/// The same for a check without a scene. The mouse pointer is free, as in KOTOR's combat mode, so
+/// the game selects a target by itself.
+#[cfg(feature = "probes")]
+pub fn add_target_alone(app: &mut App) {
+    add_target(app);
+    let look = sim::target::Look {
+        from: [0.0, 0.0, 1.7],
+        forward: [1.0, 0.0, 0.0],
+    };
+    let screens = ui::screen::Stack::new(ui::screens::open);
+    let view = ui::vm::ViewModel::default();
+    app.insert_resource(Aim(Some(look), crate::play_view::Hands::default()))
+        .insert_resource(Ui::new(screens, None, view, true))
+        .insert_resource(crate::view_mods::ModCursor {
+            mode: Some(mod_abi::view::cursor_mode::FREE),
+            ..Default::default()
+        })
+        .insert_resource(DumpDue(false))
+        .init_resource::<DumpFacts>()
+        .init_resource::<Told>()
+        .init_resource::<Outgoing>()
+        .init_resource::<crate::sim_host::PresentedDoors>()
+        .init_resource::<Time<Real>>()
+        .add_message::<MouseWheel>()
+        .add_message::<crate::pad::Rumble>();
 }
 
 /// What the target block shows of a target: its kind, name, vitality and
@@ -1981,12 +2016,13 @@ fn target(
     ),
     sights: crate::doorway_walls::Sights,
     mut ui: ResMut<Ui>,
-    (mut wheel, actions, picking, power_wheel, pad_map): (
+    (mut wheel, actions, picking, power_wheel, pad_map, keymap): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
         Option<Res<crate::hud_api::ActionPickState>>,
         Option<Res<crate::hud_api::ActionWheelState>>,
         Option<Res<crate::pad::PadMap>>,
+        Option<Res<crate::settings::KeyMap>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
         ResMut<Autopilot>,
@@ -2082,12 +2118,13 @@ fn target(
         turned
     };
     // With KOTOR's controls the use key gets the character into the vehicle that the screen offers,
-    // and leaves the target alone.
+    // and leaves the target alone. The screen offers none while the target takes the use key.
     let boards = kotor_controls && vehicle.as_deref().is_some_and(|vehicle| vehicle.offers);
     let pressed = std::mem::take(&mut acted.0)
         || actions
             .as_ref()
             .is_some_and(|actions| !boards && actions.pressed(crate::settings::Action::Use));
+    targeted.takes_use_key = false;
     if std::mem::take(&mut autopilot.cancelled) {
         targeted.stop();
     }
@@ -2993,6 +3030,11 @@ fn target(
             targeted.walk = Some(Walk::new(level, &state, &ps, index, spot, choice, sim_ms));
         }
     }
+    let device = (actions.as_ref()).map_or_else(Default::default, |actions| actions.device);
+    let steps = crate::combat_modes::use_key_steps(&ui.vm, keymap.as_deref(), device);
+    targeted.takes_use_key = !steps
+        && (choices.get(targeted.selected))
+            .is_some_and(|choice| Walk::near_on_level(level, &ps, spot(*choice), book));
     step_walk(
         &mut targeted,
         &mut autopilot,
