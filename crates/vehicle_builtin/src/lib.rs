@@ -22,7 +22,7 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 72] = [
+const FILES: [(&str, &str); 75] = [
     (
         "afterburner.rec.toml",
         include_str!("../records/afterburner.rec.toml"),
@@ -51,6 +51,7 @@ const FILES: [(&str, &str); 72] = [
         "boarding_pod_space.rec.toml",
         include_str!("../records/boarding_pod_space.rec.toml"),
     ),
+    ("buoy.rec.toml", include_str!("../records/buoy.rec.toml")),
     (
         "captain.rec.toml",
         include_str!("../records/captain.rec.toml"),
@@ -201,6 +202,7 @@ const FILES: [(&str, &str); 72] = [
         "light_shield.rec.toml",
         include_str!("../records/light_shield.rec.toml"),
     ),
+    ("mine.rec.toml", include_str!("../records/mine.rec.toml")),
     (
         "missile_launcher.rec.toml",
         include_str!("../records/missile_launcher.rec.toml"),
@@ -305,6 +307,7 @@ const FILES: [(&str, &str); 72] = [
         "workshop.rec.toml",
         include_str!("../records/workshop.rec.toml"),
     ),
+    ("wreck.rec.toml", include_str!("../records/wreck.rec.toml")),
 ];
 
 /// Adds the handling models, the pilots and the vehicles of kjk to an engine.

@@ -792,8 +792,34 @@ fn wrong_records() -> Result<String, String> {
 }
 
 /// The probe group `space objects`.
+/// kjk has a mine, a buoy and a wreck of its own. Each has shapes that are drawn, because the games
+/// have no model of them. A ship that comes close sets off the mine and nothing else.
+fn of_kjk() -> Result<String, String> {
+    let mut fight = Fight::new()?;
+    let mut seen = Vec::new();
+    for name in ["mine", "buoy", "wreck"] {
+        let class = format!("kjk.vehicles:object/{name}");
+        let own = (fight.drive.catalog().vehicle(InternId::of(&class))).ok_or(name)?;
+        let shapes = own.record.outside.len();
+        let object = fight.target(&class, [45.0, 20.0, 0.0], 0.0, [0.0; 3])?;
+        fight.wait(0.5);
+        let stays = fight.drive.universe.craft(object).is_some();
+        moved(&mut fight, object, [0.0, 5_000.0, 0.0])?;
+        seen.push((name, shapes > 3, stays));
+    }
+    check(
+        seen == [
+            ("mine", true, false),
+            ("buoy", true, true),
+            ("wreck", true, true),
+        ],
+        format!("each object, whether it has shapes, and whether it is still there: {seen:?}"),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        ("the mine, the buoy and the wreck of kjk", of_kjk()),
         ("an object from the console has room", called()),
         ("a mod creates objects", mods_create()),
         ("limits for objects", limits()),

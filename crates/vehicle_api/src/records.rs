@@ -198,6 +198,8 @@ record! {
         model_turn_deg: [f32; 3] = [0.0; 3],
         /// The boxes that shots and ships hit.
         hull: Vec<HullBox> = Vec::new(),
+        /// The shapes that are drawn when the game does not have the model, as for a vehicle.
+        outside: Vec<OuterShape> = Vec::new(),
         /// The exact shape of a large object, such as an asteroid, from files that `kjk bake
         /// collision` made. Shots and ships then meet this shape, and not the boxes in `hull`.
         collision: Vec<String> = Vec::new(),

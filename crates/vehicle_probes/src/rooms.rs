@@ -687,7 +687,7 @@ fn soles_of([x, y, z]: [f32; 3]) -> [f32; 3] {
 }
 
 /// Puts the player of `drive` at `place`, in metres.
-fn put_player(drive: &mut Drive, place: [f32; 3]) -> Result<(), String> {
+pub(crate) fn put_player(drive: &mut Drive, place: [f32; 3]) -> Result<(), String> {
     let who = drive.player();
     let cell = drive.universe.cell_mut(SPACE).ok_or("no cell")?;
     let is_there = (cell.sim_mut()).put_character(who, sim::walk::floor_to_origin(place));

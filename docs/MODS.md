@@ -154,7 +154,9 @@ also do everything that a script can, run at a fixed rate, and change the
 prices of merchants. For vehicles it can bring a new way to drive or to fly, change
 what hits do, do the work of a new kind of part, and decide what AI pilots, AI gunners and
 missiles do. The sample mods
-`samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this. For
+`samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this.
+Vehicles that need no code of their own are records. `samples/mods/desert-machines` has a droid that
+walks and a tram that follows a track. For
 characters, `samples/mods/stealth-takedown` lets a player in stealth surprise an enemy.
 `docs/modding-sdk/factions.md` and `docs/modding-sdk/interactions.md` are the guides for them.
 A mod can also have screens of its own, such as the market of `samples/mods/dynamic-economy` and
