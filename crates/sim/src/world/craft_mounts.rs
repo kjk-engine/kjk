@@ -27,6 +27,7 @@ use super::{Avatar, Fighting, Id, Object, Player, Static, craft_seats, ship_figh
 use crate::combat::Fighter;
 use crate::combat::mind::{looking, turn};
 use crate::input::{Command, buttons};
+use crate::kept::KeepsQueries as _;
 use crate::motion::{self, MotionState};
 
 /// How a player rides a creature in this tick.
@@ -121,7 +122,7 @@ impl Ride {
     /// The creatures that those in `who` ride in `world`, by rising number.
     pub fn all(world: &mut World, who: &BTreeSet<SimId>) -> Vec<Self> {
         let catalog = Arc::clone(world.resource::<Static>().0.vehicles());
-        let mut crafts = world.query::<(&Id, &CraftBody, &Seats)>();
+        let mut crafts = world.kept::<(&Id, &CraftBody, &Seats)>();
         let mut all: Vec<Self> = (crafts.iter(world))
             .filter_map(|(id, craft, seats)| Self::of(&catalog, (id.0, craft, seats), who))
             .collect();
@@ -131,7 +132,7 @@ impl Ride {
 
     /// Everybody sits on the creature again, which has been put where it arrives.
     pub fn mount_up(&self, world: &mut World) {
-        let mut all = world.query::<(&Id, &Player, &mut CraftBody)>();
+        let mut all = world.kept::<(&Id, &Player, &mut CraftBody)>();
         for (id, player, mut craft) in all.iter_mut(world) {
             if id.0 == self.mount {
                 stand(&mut craft, &player.0);
@@ -218,7 +219,7 @@ enum Tack {
 /// from those that are dead or have no record any more.
 pub(super) fn saddle(world: &mut World) {
     let catalog = Arc::clone(world.resource::<Static>().0.vehicles());
-    let mut creatures = world.query_filtered::<(
+    let mut creatures = world.kept_filtered::<(
         Entity,
         &Object,
         &Player,

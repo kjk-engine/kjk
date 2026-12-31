@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `46df29e7feccd13b`.
+Edition `2fe1361f552479f3`.
 
 ## Contents
 
@@ -14820,8 +14820,10 @@ All others there act in one of 5 steps of the game, and then they do as much as 
 The record of a ship can describe the room inside of it. While a player is aboard of such a
 ship in open space, the room has a cell of its own, in which the crew walks about. All of
 these rooms together have at most 50% of the cells that can be active
-at the same time. A player in another ship cannot stand up from the seat until a room is
-free. People in such a room feel nothing of the flight, unless the record of the ship says that
+at the same time. The ships with players get their rooms first, and the ships and stations at
+which they are docked come after them. A game usually has enough cells for the ships of all
+players. When its host allows fewer, a player whose ship has no room cannot stand up from the
+seat until a room is free. People in such a room feel nothing of the flight, unless the record of the ship says that
 they do.
 
 The room stays when the ship lands. When nobody is aboard of the ship or near it, the game stores the

@@ -35,6 +35,7 @@ use crate::components::ModComponentTables;
 use crate::events::{KeptEvents, Told, announce};
 use crate::hooks::Hooks;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::kv::{DeferredModEvents, ModKvStore, WorldColdBackend, remove_row, set_row};
 use crate::module::{ObjectData, ObjectKind};
 use crate::notice::Notice;
@@ -1164,7 +1165,7 @@ fn who_agrees(world: &mut World, clock: ClockRule) -> Vec<BTreeSet<Seat>> {
         .filter_map(|entry| Some((entry.seat?, entry.id)))
         .collect();
     if !facts.several_cells {
-        let mut all = world.query::<(&Id, &Avatar)>();
+        let mut all = world.kept::<(&Id, &Avatar)>();
         players = (all.iter(world))
             .map(|(id, avatar)| (avatar.0, id.0))
             .collect();

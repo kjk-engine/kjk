@@ -4,6 +4,7 @@
 //! (`universe_traffic`). Here are the looks into a cell that it needs, and how it puts such
 //! ships there and takes them away again.
 
+use crate::kept::KeepsQueries as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::{Entity, World};
@@ -58,11 +59,11 @@ pub(crate) fn look(world: &mut World, ids: &BTreeSet<SimId>) -> BTreeMap<SimId, 
         .cloned()
         .unwrap_or_else(Insides::default);
     let mut targets = BTreeSet::new();
-    let mut pilots = world.query::<&CraftPilot>();
+    let mut pilots = world.kept::<&CraftPilot>();
     targets.extend(pilots.iter(world).filter_map(|pilot| pilot.target));
     let mut taken = BTreeSet::new();
     let mut joined = BTreeSet::new();
-    let mut held = world.query::<(&Id, &Attached, Option<&CraftBody>)>();
+    let mut held = world.kept::<(&Id, &Attached, Option<&CraftBody>)>();
     for (id, on, craft) in held.iter(world) {
         if craft.is_some() {
             joined.extend([id.0, on.parent]);
@@ -70,9 +71,9 @@ pub(crate) fn look(world: &mut World, ids: &BTreeSet<SimId>) -> BTreeMap<SimId, 
             taken.insert(on.parent);
         }
     }
-    let mut lines = world.query::<(&Id, &Tow)>();
+    let mut lines = world.kept::<(&Id, &Tow)>();
     joined.extend((lines.iter(world)).flat_map(|(id, tow)| [id.0, tow.craft]));
-    let mut all = world.query::<(&Id, &CraftBody, Option<&CraftSystems>, Option<&CraftPilot>)>();
+    let mut all = world.kept::<(&Id, &CraftBody, Option<&CraftSystems>, Option<&CraftPilot>)>();
     (all.iter(world))
         .filter(|(id, ..)| ids.contains(&id.0))
         .filter_map(|(id, craft, systems, pilot)| {
@@ -165,7 +166,7 @@ pub(crate) fn put(world: &mut World, level: &Level, new: &Coming) -> Option<SimI
 
 /// Takes a craft out of the cell for good.
 pub(crate) fn take(world: &mut World, id: SimId) {
-    let mut all = world.query::<(Entity, &Id)>();
+    let mut all = world.kept::<(Entity, &Id)>();
     let entity = (all.iter(world)).find_map(|(entity, own)| (own.0 == id).then_some(entity));
     if let Some(entity) = entity {
         world.despawn(entity);
@@ -174,7 +175,7 @@ pub(crate) fn take(world: &mut World, id: SimId) {
 
 /// The pilot of the ship `id` flies to `at`.
 pub(crate) fn send(world: &mut World, id: SimId, at: CraftPos) {
-    let mut pilots = world.query::<(&Id, &mut CraftPilot)>();
+    let mut pilots = world.kept::<(&Id, &mut CraftPilot)>();
     let own = (pilots.iter_mut(world)).find(|(own, _)| own.0 == id);
     if let Some((_, mut pilot)) = own.filter(|(_, pilot)| pilot.order.is_free()) {
         pilot.order = Order::Go(at);
@@ -184,7 +185,7 @@ pub(crate) fn send(world: &mut World, id: SimId, at: CraftPos) {
 
 /// The pilot of the ship `id` attacks the ship `target`.
 pub(crate) fn aim(world: &mut World, id: SimId, target: SimId) {
-    let mut pilots = world.query::<(&Id, &mut CraftPilot)>();
+    let mut pilots = world.kept::<(&Id, &mut CraftPilot)>();
     let own = (pilots.iter_mut(world)).find(|(own, _)| own.0 == id);
     if let Some((_, mut pilot)) = own {
         pilot.target = Some(target);
@@ -193,7 +194,7 @@ pub(crate) fn aim(world: &mut World, id: SimId, target: SimId) {
 
 /// The pilot of the ship `id` has `cargo` on board from now on.
 pub(crate) fn load(world: &mut World, id: SimId, cargo: Cargo) {
-    let mut pilots = world.query::<(&Id, &mut CraftPilot)>();
+    let mut pilots = world.kept::<(&Id, &mut CraftPilot)>();
     let own = (pilots.iter_mut(world)).find(|(own, _)| own.0 == id);
     if let Some((_, mut pilot)) = own {
         pilot.cargo = cargo;
@@ -202,7 +203,7 @@ pub(crate) fn load(world: &mut World, id: SimId, cargo: Cargo) {
 
 /// The pilot of the ship `id` has nowhere to go any longer.
 pub(crate) fn release(world: &mut World, id: SimId) {
-    let mut pilots = world.query::<(&Id, &mut CraftPilot)>();
+    let mut pilots = world.kept::<(&Id, &mut CraftPilot)>();
     let own = (pilots.iter_mut(world)).find(|(own, _)| own.0 == id);
     if let Some((_, mut pilot)) = own.filter(|(_, pilot)| pilot.order.is_free()) {
         pilot.order = Order::Free;

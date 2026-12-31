@@ -46,7 +46,7 @@ const PLAYERS: usize = 3;
 const OTHER: usize = 2;
 
 /// The most cells of the game.
-const MOST_CELLS: u8 = 8;
+const MOST_CELLS: u16 = 8;
 
 /// The way of the second player: past the reactor to the shield generator and back to the
 /// seats.
@@ -84,7 +84,7 @@ pub(crate) fn empty_space() -> Result<Level, String> {
 }
 
 /// A universe with `seats` players in `space` and at most `most` active cells.
-pub(crate) fn drive_in(space: &Level, most: u8, seats: u8) -> Result<Drive, String> {
+pub(crate) fn drive_in(space: &Level, most: u16, seats: u8) -> Result<Drive, String> {
     let mut frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
     (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
     Drive::among_cells(most, space.clone(), frame, seats)
@@ -359,7 +359,7 @@ fn count(universe: &Universe) -> (usize, usize) {
     (universe.rooms().len(), universe.active_cell_ids().len())
 }
 
-fn ships_with_rooms(universe: &Universe) -> BTreeSet<SimId> {
+pub(crate) fn ships_with_rooms(universe: &Universe) -> BTreeSet<SimId> {
     let rooms = universe.rooms();
     let motions = rooms.keys().map(|room| universe.frames()[room].motion);
     let ship = |motion| match motion {
@@ -768,6 +768,14 @@ pub fn probes() -> Checks {
         ),
         ("two players walk about in a ship that flies", plays()),
         ("the rooms of ships share the cells", shares_the_cells()),
+        (
+            "64 players at 64 places all have a room",
+            crate::alone::everybody_has_a_place(),
+        ),
+        (
+            "ships with players get their rooms first",
+            crate::alone::players_come_first(),
+        ),
     ];
     checks.extend(crate::forces::probes());
     checks

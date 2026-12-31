@@ -35,6 +35,7 @@ use sim_world::{Avatar, Away, Id};
 use crate::cell_world::CellWorld;
 use crate::handoff::HandoffMarks;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::universe::Universe;
 use crate::universe_encounters::Scenes;
 use crate::universe_ports::AtGate;
@@ -132,6 +133,8 @@ struct Coming {
     lead: SimId,
     /// The players who go along.
     seats: BTreeSet<Seat>,
+    /// How many millimetres the ships still have to come closer to the others.
+    left_mm: u64,
 }
 
 /// A stored cell in open space.
@@ -210,6 +213,7 @@ impl SpaceLife {
             for seat in &coming.seats {
                 out.u8(seat.0);
             }
+            out.u64(coming.left_mm);
         }
         self.journeys.encode(out);
         out.u32(self.elsewhere.len() as u32);
@@ -278,7 +282,13 @@ impl SpaceLife {
             let (since, lead) = (input.u64()?, SimId(input.u32()?));
             let seats = (0..input.u32()?).map(|_| Ok(Seat(input.u8()?)));
             let seats = seats.collect::<Result<_, DecodeError>>()?;
-            coming.insert(way, Coming { since, lead, seats });
+            let coming_there = Coming {
+                since,
+                lead,
+                seats,
+                left_mm: input.u64()?,
+            };
+            coming.insert(way, coming_there);
         }
         Ok(Self {
             on,
@@ -402,7 +412,7 @@ pub(crate) fn ships_in(cell: &mut CellWorld) -> Vec<(SimId, CraftPos, bool)> {
         let vehicle = level.vehicles().vehicle(class);
         vehicle.is_some_and(|vehicle| vehicle.reach >= from_m)
     };
-    let mut all = world.query_filtered::<(&Id, &CraftBody, Has<Attached>), Without<CraftMissile>>();
+    let mut all = world.kept_filtered::<(&Id, &CraftBody, Has<Attached>), Without<CraftMissile>>();
     let mut ships: Vec<(SimId, CraftPos, bool)> = (all.iter(world))
         .filter(|(_, _, is_attached)| !is_attached)
         .map(|(id, craft, _)| (id.0, craft.body.pos, is_big(craft.class)))
@@ -436,6 +446,20 @@ impl Bubble {
                 .any(|(b, to)| within(*from, *to, reach.of(is_big || other.big.contains(b))))
         })
     }
+
+    /// How many millimetres a ship of one still has to come closer until it is within `reach` of
+    /// a ship of the other. It is 0 when [`Self::is_near`] says yes.
+    fn left_to(&self, other: &Self, reach: Reach) -> u64 {
+        let pairs = (self.ships.iter()).flat_map(|one| other.ships.iter().map(move |to| (one, to)));
+        let left = pairs.map(|((a, from), (b, to))| {
+            let reach = reach.of(self.big.contains(a) || other.big.contains(b));
+            match within(*from, *to, reach) {
+                true => 0,
+                false => apart(*from, *to).saturating_sub(millimetres(reach)).max(1),
+            }
+        });
+        left.min().unwrap_or(u64::MAX)
+    }
 }
 
 /// Where `at` in `frame` is for the frame's parent.
@@ -446,9 +470,22 @@ pub(crate) fn place(frame: &CellFrame, at: CraftPos) -> Place {
 
 /// Whether two places are at most `metres` apart.
 pub(crate) fn within(one: Place, other: Place, metres: f32) -> bool {
-    let most = (f64::from(metres) * 1_000.0) as i128;
+    let most = i128::from(millimetres(metres));
+    square(one, other) <= most * most
+}
+
+/// How far two places are apart, in millimetres.
+fn apart(one: Place, other: Place) -> u64 {
+    u64::try_from(square(one, other).isqrt()).unwrap_or(u64::MAX)
+}
+
+fn square(one: Place, other: Place) -> i128 {
     let far = (one.iter().zip(other)).map(|(a, b)| i128::from(*a) - i128::from(b));
-    far.map(|way| way * way).sum::<i128>() <= most * most
+    far.map(|way| way * way).sum()
+}
+
+fn millimetres(metres: f32) -> u64 {
+    (f64::from(metres) * 1_000.0) as u64
 }
 
 /// The lowest and the highest number of the places on `axis`.
@@ -554,18 +591,22 @@ impl Universe {
     }
 
     /// The cells that the character of `seat` will be in soon, or the ship that
-    /// carries it. One of them can be the area that the player goes to, or the cell of a craft
-    /// that the player wants to sit down in.
+    /// carries it. A client gets only a few cells, so those that the player needs first come
+    /// first. Those are the cell that the ship travels to, the area that the player goes to and
+    /// the cell of a craft that the player wants to sit down in. The cells of ships that come
+    /// closer follow, and the one that is closest is the first of them.
     pub fn coming_cells(&self, seat: Seat) -> impl Iterator<Item = CellId> {
-        let coming = self.space.coming.iter();
-        let berths = self.space.journeys.berths();
-        coming
-            .map(|((_, to), coming)| (*to, &coming.seats))
-            .chain(berths)
+        let mut closer: Vec<(u64, CellId)> = (self.space.coming.iter())
+            .filter(|(_, coming)| coming.seats.contains(&seat))
+            .map(|((_, to), coming)| (coming.left_mm, *to))
+            .collect();
+        closer.sort_unstable();
+        (self.space.journeys.berths())
             .filter(move |(_, seats)| seats.contains(&seat))
             .map(|(to, _)| to)
             .chain(self.goes_to(seat))
             .chain(self.cell_of_wish(seat))
+            .chain(closer.into_iter().map(|(_, to)| to))
     }
 
     /// Whether the cell takes part when cells meet and part.
@@ -661,11 +702,12 @@ impl Universe {
 
     /// Whether the ships of `lead` can go from one cell into another now. They
     /// wait while the client of a player in `seats` does not have the other cell.
-    /// The clients are told of it until the ships have gone.
+    /// The clients are told of it until the ships have gone. The ships still have to come
+    /// `left_mm` closer.
     fn may_go(
         &mut self,
         way: (CellId, CellId),
-        (lead, seats): (SimId, BTreeSet<Seat>),
+        (lead, seats, left_mm): (SimId, BTreeSet<Seat>, u64),
         now: u64,
         waited: &BTreeMap<(CellId, CellId), Coming>,
     ) -> bool {
@@ -674,7 +716,12 @@ impl Universe {
         }
         let all_have = (seats.iter()).all(|seat| self.waits.ready.contains(&(*seat, way.1)));
         let since = waited.get(&way).map_or(now, |coming| coming.since);
-        let coming = Coming { since, lead, seats };
+        let coming = Coming {
+            since,
+            lead,
+            seats,
+            left_mm,
+        };
         self.space.coming.insert(way, coming);
         all_have || now.saturating_sub(since) >= self.rules().space.cells.client_wait_ms
     }
@@ -715,14 +762,15 @@ impl Universe {
             let Some((keep, gone)) = met else { return };
             let ships = keep.ships.iter().chain(&gone.ships).map(|(_, at)| *at);
             let (pair, middle) = ((keep.cell, gone.cell), middle(ships));
-            let is_close = keep.is_near(gone, close);
+            let left_mm = keep.left_to(gone, close);
             let mut seats: BTreeSet<Seat> = (self.seat_cells().into_iter())
                 .filter(|(_, home)| *home == gone.cell)
                 .map(|(seat, _)| seat)
                 .collect();
             seats.extend(self.crews(gone.cell, &gone.ships).into_iter().flatten());
-            let group = (gone.ships[0].0, seats);
-            let joined = match self.may_go((gone.cell, keep.cell), group, now, waited) && is_close {
+            let group = (gone.ships[0].0, seats, left_mm);
+            let may_go = self.may_go((gone.cell, keep.cell), group, now, waited);
+            let joined = match may_go && left_mm == 0 {
                 true => self.join(pair, middle),
                 false => None,
             };
@@ -785,7 +833,7 @@ impl Universe {
             return Vec::new();
         };
         let world = cell.peek();
-        let mut all = world.query_filtered::<(&Id, Has<Attached>), Allow<Away>>();
+        let mut all = world.kept_filtered::<(&Id, Has<Attached>), Allow<Away>>();
         let mut ids: Vec<SimId> = (all.iter(world))
             .filter(|(_, is_attached)| !is_attached)
             .map(|(id, _)| id.0)
@@ -931,7 +979,8 @@ impl Universe {
                 continue;
             };
             let seats = group.iter().flat_map(|&nth| &crews[nth]).copied().collect();
-            let who = (ships[group[0]].0, seats);
+            // They are apart already.
+            let who = (ships[group[0]].0, seats, 0);
             if !self.may_go((cell, new), who, now, waited) {
                 are_left = true;
                 continue;
@@ -966,13 +1015,13 @@ impl Universe {
             return Vec::new();
         };
         let world = cell.peek();
-        let mut pilots = world.query::<(&Id, &CraftPilot)>();
+        let mut pilots = world.kept::<(&Id, &CraftPilot)>();
         let mut links: Vec<(SimId, SimId)> = (pilots.iter(world))
             .filter_map(|(id, pilot)| Some((id.0, pilot.target?)))
             .collect();
-        let mut helms = world.query::<(&Id, &Helm)>();
+        let mut helms = world.kept::<(&Id, &Helm)>();
         links.extend((helms.iter(world)).filter_map(|(id, helm)| Some((id.0, helm.target()?))));
-        let mut lines = world.query::<(&Id, &Tow)>();
+        let mut lines = world.kept::<(&Id, &Tow)>();
         links.extend((lines.iter(world)).map(|(id, tow)| (id.0, tow.craft)));
         for shot in &world.resource::<CraftShots>().0 {
             let near = shot
@@ -980,11 +1029,11 @@ impl Universe {
                 .and_then(|at| closest(ships, place(&frame, at)));
             links.extend(near.map(|nth| (shot.shooter, ships[nth].0)));
         }
-        let mut seats = world.query::<(&Id, &Seats)>();
+        let mut seats = world.kept::<(&Id, &Seats)>();
         for (id, seats) in seats.iter(world) {
             links.extend((seats.0.iter()).filter_map(|seat| Some((id.0, seat.lock?))));
         }
-        let mut missiles = world.query::<(&CraftBody, &CraftMissile)>();
+        let mut missiles = world.kept::<(&CraftBody, &CraftMissile)>();
         for (craft, missile) in missiles.iter(world) {
             let Some(target) = missile.target else {
                 continue;
@@ -1027,7 +1076,7 @@ impl Universe {
         };
         let riders = Riders::of(here);
         let world = here.peek();
-        let mut all = world.query_filtered::<(&Id, &Avatar), Allow<Away>>();
+        let mut all = world.kept_filtered::<(&Id, &Avatar), Allow<Away>>();
         let people: BTreeMap<SimId, Seat> = (all.iter(world))
             .map(|(id, avatar)| (id.0, avatar.0))
             .collect();
@@ -1296,7 +1345,7 @@ impl Universe {
                 continue;
             };
             let world = cell.peek();
-            let mut all = world.query_filtered::<&Avatar, (With<Id>, Allow<Away>)>();
+            let mut all = world.kept_filtered::<&Avatar, (With<Id>, Allow<Away>)>();
             homes.extend(all.iter(world).map(|avatar| (avatar.0, id)));
         }
         homes

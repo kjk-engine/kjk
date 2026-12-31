@@ -47,6 +47,7 @@ use super::{Avatar, Inputs, RuleBookRes, Static, StepReason, mod_campaign, mod_f
 use crate::components::ModComponentTables;
 use crate::events::Told;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::notice::{Notice, Notices};
 use crate::script::mods::{Refusal, refusals};
 
@@ -255,7 +256,7 @@ fn launches(
     if waiting.is_empty() {
         return Vec::new();
     }
-    let mut all = world.query::<(&Id, &CraftPilot)>();
+    let mut all = world.kept::<(&Id, &CraftPilot)>();
     let pilots: Vec<(SimId, CraftPilot)> = (all.iter(world))
         .filter(|(id, _)| waiting.iter().any(|(.., craft)| *craft == id.0))
         .filter(|(_, pilot)| {
@@ -498,7 +499,7 @@ fn far(craft: &Craft, place: Option<RigidState>) -> f64 {
 }
 
 pub(super) fn crafts(world: &mut World, catalog: &VehicleCatalog) -> Vec<Craft> {
-    let mut rows = world.query::<(
+    let mut rows = world.kept::<(
         Entity,
         &Id,
         &CraftBody,
@@ -529,7 +530,7 @@ pub(super) fn crafts(world: &mut World, catalog: &VehicleCatalog) -> Vec<Craft> 
 /// The characters that a player with a command moves in this tick.
 pub(super) fn players(world: &mut World) -> Vec<(SimId, Seat)> {
     let lent = super::lent(&world.resource::<Scripts>().state.party);
-    let mut rows = world.query::<(&Id, Option<&Avatar>, &Attached)>();
+    let mut rows = world.kept::<(&Id, Option<&Avatar>, &Attached)>();
     let inputs = &world.resource::<Inputs>().0;
     (rows.iter(world))
         .filter_map(|(id, avatar, _)| {
@@ -802,7 +803,7 @@ pub(super) fn seen_from(parent: &RigidState, body: &RigidState) -> Option<RigidS
 pub(crate) fn ramps_down(world: &mut World) -> Vec<(SimId, Vec<Ramp>)> {
     let level = world.resource::<Static>().0.clone();
     let most = world.resource::<RuleBookRes>().0.vehicles.dock.ramp_m_s;
-    let mut all = world.query::<(&Id, &CraftBody, Has<Travel>, Has<Attached>)>();
+    let mut all = world.kept::<(&Id, &CraftBody, Has<Travel>, Has<Attached>)>();
     let mut down: Vec<(SimId, Vec<Ramp>)> = (all.iter(world))
         .filter(|(_, craft, travels, is_held)| {
             let speed = craft.body.vel;
@@ -864,7 +865,7 @@ pub(super) fn said_of(tables: Option<&ModComponentTables>, name: Option<&str>, c
 
 /// Every craft of the cell that is in its place at a port, by rising number.
 pub(crate) fn joined(world: &mut World) -> Vec<Joined> {
-    let mut held = world.query_filtered::<&Attached, With<CraftBody>>();
+    let mut held = world.kept_filtered::<&Attached, With<CraftBody>>();
     if !held.iter(world).any(|on| on.slot.port().is_some()) {
         return Vec::new();
     }

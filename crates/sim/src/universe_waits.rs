@@ -21,6 +21,7 @@ use sim_world::{Avatar, Away, Fighter, Id};
 
 use crate::cell_world::CellWorld;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::notice::Notice;
 use crate::universe::Universe;
 use crate::universe_aboard::WayToSeat;
@@ -111,7 +112,7 @@ impl<'a> Waiting<'a> {
         waits.on.then_some(())?;
         let (mut seats, mut homes) = (BTreeMap::new(), BTreeMap::new());
         for (cell, world) in cells.iter_mut().map(|(id, cell)| (*id, cell.peek())) {
-            let mut all = world.query_filtered::<(&Id, &Avatar), Allow<Away>>();
+            let mut all = world.kept_filtered::<(&Id, &Avatar), Allow<Away>>();
             for (id, avatar) in all.iter(world) {
                 seats.insert(id.0, avatar.0);
                 homes.insert(avatar.0, cell);

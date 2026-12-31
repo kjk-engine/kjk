@@ -32,7 +32,7 @@ pub use crate::universe_traveller::take_through;
 use crate::universe_waits::with_locked;
 
 /// The most cells that one player is sent.
-pub const MAX_SEEN_CELLS: usize = 4;
+pub const MAX_SEEN_CELLS: usize = sim_core::CELLS_OF_A_PLAYER as usize;
 /// The most entities of one cell that are always sent to one player.
 pub const MAX_ALWAYS: usize = 16;
 /// How near a character is to a portal, in metres, when its player is sent the

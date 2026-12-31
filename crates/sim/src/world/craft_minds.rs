@@ -28,6 +28,7 @@ use crate::combat::fighter::Fighter;
 use crate::combat::sheet::{Blaster, Delivery, Sheet};
 use crate::combat::{Relation, Sheath};
 use crate::input::{Command, buttons, holds};
+use crate::kept::KeepsQueries as _;
 use crate::module::{Side, relation};
 use crate::script::actions::Action;
 
@@ -291,7 +292,7 @@ impl Mark {
 /// Who sits in a closed seat of a vehicle, by rising number. These characters take no part in the
 /// rounds of the classic combat mode.
 pub(super) fn shut_in(world: &mut World) -> Vec<u32> {
-    let mut crafts = world.query::<(&CraftBody, &Seats)>();
+    let mut crafts = world.kept::<(&CraftBody, &Seats)>();
     let level = &world.resource::<Static>().0;
     let mut found: Vec<u32> = (crafts.iter(world))
         .filter_map(|(craft, seats)| Some((level.vehicles().vehicle(craft.class)?, seats)))
@@ -364,7 +365,7 @@ fn manned(world: &mut World, catalog: &VehicleCatalog, people: &[Person]) -> Vec
         let at = people.binary_search_by_key(&who, |person| person.id).ok()?;
         Some(people[at].side)
     };
-    let mut rows = world.query_filtered::<(
+    let mut rows = world.kept_filtered::<(
         Entity,
         &Id,
         &CraftBody,

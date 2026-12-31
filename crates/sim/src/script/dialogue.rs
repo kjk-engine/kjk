@@ -27,6 +27,7 @@ use super::engine::{Bound, Engine, int, last, object, text, truth};
 use super::party::Party;
 use super::{Event, Step, View, key};
 use crate::module::ObjectKind;
+use crate::shared::Shared;
 use crate::wire::{DecodeError, Reader, Writer};
 mod told;
 pub use told::*;
@@ -488,11 +489,11 @@ pub struct Talk {
     pub asked: Vec<Start>,
     pub barks: Vec<Bark>,
     /// `SetCustomToken`: `<CUSTOMn>` in lines.
-    pub tokens: BTreeMap<i32, String>,
+    pub tokens: Shared<BTreeMap<i32, String>>,
     pub next: u32,
     /// Each seat's last answer byte (by seat number): a new count is a new
     /// answer or mark (`answer`).
-    pub heard: BTreeMap<u32, u8>,
+    pub heard: Shared<BTreeMap<u32, u8>>,
     /// The seats whose players turned "Join nearby conversations" off
     /// (`Action::JoinTalks`): they never join the first seat's own
     /// conversations by standing near them.
@@ -544,9 +545,9 @@ pub struct Talk {
 /// Universe-global campaign fields of [`Talk`] (`PR 4.0a`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TalkCampaign {
-    pub tokens: BTreeMap<i32, String>,
+    pub tokens: Shared<BTreeMap<i32, String>>,
     pub next: u32,
-    pub heard: BTreeMap<u32, u8>,
+    pub heard: Shared<BTreeMap<u32, u8>>,
     pub quiet: BTreeSet<u8>,
     pub screens: BTreeSet<u8>,
     pub hide_replies: bool,
@@ -1154,7 +1155,7 @@ impl Talk {
         Told {
             conversations: self.conversations.clone(),
             barks: self.barks.clone(),
-            tokens: self.tokens.clone(),
+            tokens: (*self.tokens).clone(),
             picked: self.picked.clone(),
             stops_place: self.stops_place(),
             elsewhere: Elsewhere::default(),
@@ -1209,7 +1210,7 @@ impl Talk {
         let mut talk = Talk {
             conversations: told.conversations,
             barks: told.barks,
-            tokens: told.tokens,
+            tokens: told.tokens.into(),
             ..Talk::default()
         };
         for _ in 0..input.u32()? {

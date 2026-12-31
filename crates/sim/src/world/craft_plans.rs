@@ -4,6 +4,7 @@
 //! turn, in the same words as an order. The pilot keeps that in `CraftPilot::planned`, beside the
 //! order that somebody gave it. How it flies there and fights is up to its own model as always.
 
+use crate::kept::KeepsQueries as _;
 use std::collections::BTreeSet;
 
 use bevy_ecs::prelude::World;
@@ -67,7 +68,7 @@ fn number(planned: Option<Order>) -> u32 {
 /// while it flies its craft and has not surrendered.
 pub(super) fn due(world: &mut World, catalog: &VehicleCatalog, clock: Clock) -> Vec<Turn> {
     let mut turns = Vec::new();
-    let mut pilots = world.query::<(
+    let mut pilots = world.kept::<(
         &Id,
         &CraftBody,
         &CraftPilot,
@@ -133,7 +134,7 @@ pub(super) fn due(world: &mut World, catalog: &VehicleCatalog, clock: Clock) -> 
     if turns.is_empty() {
         return turns;
     }
-    let mut missiles = world.query::<&CraftMissile>();
+    let mut missiles = world.kept::<&CraftMissile>();
     let hunted: BTreeSet<u32> = (missiles.iter(world))
         .filter_map(|missile| Some(missile.target?.0))
         .collect();
@@ -206,9 +207,9 @@ pub(super) fn settle(world: &mut World, plans: &[(SimId, Plan)]) {
     if plans.is_empty() {
         return;
     }
-    let mut crafts = world.query_filtered::<&Id, bevy_ecs::prelude::With<CraftSystems>>();
+    let mut crafts = world.kept_filtered::<&Id, bevy_ecs::prelude::With<CraftSystems>>();
     let here: BTreeSet<SimId> = crafts.iter(world).map(|id| id.0).collect();
-    let mut pilots = world.query::<(&Id, &mut CraftPilot)>();
+    let mut pilots = world.kept::<(&Id, &mut CraftPilot)>();
     for (id, mut pilot) in pilots.iter_mut(world) {
         let Ok(at) = plans.binary_search_by_key(&id.0, |(id, _)| *id) else {
             continue;

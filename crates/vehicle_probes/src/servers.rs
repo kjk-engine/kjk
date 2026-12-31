@@ -89,7 +89,7 @@ impl Database for Faulty {
 
 /// How many cells of the second server can run at once, and the ports that take all of its
 /// places beside space itself.
-const MOST_CELLS: u8 = 5;
+const MOST_CELLS: u16 = 5;
 const PORTS: [CellId; 4] = [CellId(30), CellId(31), CellId(32), CellId(33)];
 
 /// The cells of a server: its part of space and the insides of the ships there. All of them

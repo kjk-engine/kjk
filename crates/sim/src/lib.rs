@@ -42,6 +42,7 @@ pub mod install;
 pub mod instance;
 pub mod interest;
 pub mod inventory;
+mod kept;
 pub mod kv;
 pub mod levels;
 pub mod math;
@@ -70,6 +71,7 @@ pub mod rng;
 pub mod save;
 pub mod script;
 mod seen_cells;
+pub mod shared;
 pub mod since;
 pub mod skeleton;
 pub mod snapshot;
@@ -153,8 +155,8 @@ pub use sim_core::{
     FramePos, GravityField, ID_BLOCK, IdKind, IdShare, IdSpan, IdsExhausted, InternId, ItemIds,
     Joint, LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, OutOfLimits,
     PartInstanceId, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng, SnapshotHash, Tier,
-    TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams, frame_and_parents,
-    frame_xform, id_space, within, world_origin_mm,
+    TimeRule, TransitionRule, UniverseId, UniverseMode, cells_for, derive_cell_rng_streams,
+    frame_and_parents, frame_xform, id_space, within, world_origin_mm,
 };
 pub use sim_world::contacts;
 pub use sim_world::craft;

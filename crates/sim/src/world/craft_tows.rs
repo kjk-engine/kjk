@@ -32,6 +32,7 @@ use vehicle_api::{TowLine, VehicleCatalog, VehicleDef};
 use super::craft_news::CraftNews;
 use super::{RuleBookRes, Static, StepReason, craft_docks};
 use crate::events::Told;
+use crate::kept::KeepsQueries as _;
 use crate::notice::{Notice, Notices};
 
 /// Two directions are the same when the sine of half the angle between them is less than this.
@@ -86,7 +87,7 @@ pub(super) fn run(world: &mut World) {
     let predicts = clock.reason == StepReason::Predict;
     let level = world.resource::<Static>().0.clone();
     let catalog = &**level.vehicles();
-    let has_line = world.query::<&Tow>().iter(world).next().is_some();
+    let has_line = world.kept::<&Tow>().iter(world).next().is_some();
     if !has_line && (predicts || !anybody_asks(world, catalog, clock.msec)) {
         return;
     }
@@ -124,14 +125,14 @@ pub(super) fn run(world: &mut World) {
 
 /// Whether a pilot pressed the key for a tow line in this tick of `msec`.
 fn anybody_asks(world: &mut World, catalog: &VehicleCatalog, msec: u32) -> bool {
-    let mut all = world.query::<&CraftSystems>();
+    let mut all = world.kept::<&CraftSystems>();
     all.iter(world)
         .any(|systems| catalog.throws_line(systems, msec))
 }
 
 /// Every craft of the cell but the missiles, by rising number.
 fn things<'c>(world: &mut World, catalog: &'c VehicleCatalog, msec: u32) -> Vec<Thing<'c>> {
-    let mut all = world.query_filtered::<(
+    let mut all = world.kept_filtered::<(
         Entity,
         &Id,
         &CraftBody,

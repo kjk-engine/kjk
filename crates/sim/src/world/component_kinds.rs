@@ -12,6 +12,7 @@ use sim_world::{Avatar, Away, Id, NextId};
 
 use super::Wanderer;
 use crate::components::ModComponentTables;
+use crate::kept::KeepsQueries as _;
 
 /// Learns the kinds of the entities that were made since the last step.
 pub(super) fn before_step(world: &mut World) {
@@ -40,7 +41,7 @@ type Marks<'w> = (
 
 fn learn(world: &mut World) {
     let next = *world.resource::<NextId>();
-    let mut entities = world.query_filtered::<Marks<'_>, bevy_ecs::query::Allow<Away>>();
+    let mut entities = world.kept_filtered::<Marks<'_>, bevy_ecs::query::Allow<Away>>();
     let kind_of = |(id, object, craft, in_space, avatar, wanderer): Marks<'_>| {
         let is_creature = object.is_some_and(|object| object.kind == ObjectKind::Creature);
         let kind = if avatar.is_some() || wanderer.is_some() || is_creature {

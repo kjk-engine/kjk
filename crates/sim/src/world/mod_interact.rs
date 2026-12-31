@@ -24,6 +24,7 @@ use super::{
     falls, sheet_of,
 };
 use crate::events::Told;
+use crate::kept::KeepsQueries as _;
 use crate::math::{self, Vec3, scale};
 use crate::module::ObjectKind;
 use crate::script::actions::{Action, Queued, Target};
@@ -120,7 +121,7 @@ fn with_body<R>(
     entity: Entity,
     work: impl FnOnce(&mut Fighting, &mut MotionState) -> R,
 ) -> Option<R> {
-    let mut bodies = world.query::<(&mut Fighting, &mut Player)>();
+    let mut bodies = world.kept::<(&mut Fighting, &mut Player)>();
     let (mut fighting, mut player) = bodies.get_mut(world, entity).ok()?;
     Some(work(&mut fighting, &mut player.0))
 }
@@ -640,7 +641,7 @@ pub(super) fn keep_up(world: &mut World) {
     let mut held: Vec<(SimId, ActorLock)> = Vec::new();
     let mut woken: Vec<(SimId, &str)> = Vec::new();
     {
-        let mut people = world.query::<(&Id, &Fighting)>();
+        let mut people = world.kept::<(&Id, &Fighting)>();
         for (id, of) in people.iter(world) {
             held.extend(of.0.lock.map(|lock| (id.0, lock)));
             let until = of.0.faint.and_then(|faint| faint.until_ms);

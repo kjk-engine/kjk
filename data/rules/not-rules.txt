@@ -453,7 +453,6 @@ crates/sim/src/install.rs WIDE_TOP_BUMP_M  # jump placement: how far a drawn flo
 crates/sim/src/interest.rs COMING_S  # what a co-op client is sent, not what happens: in how many seconds a ship that no sensors have found could be at the own one, so that it goes to the player
 crates/sim/src/interest.rs FAR_M  # what a co-op client is sent, not what happens: from how far away a ship goes less often
 crates/sim/src/interest.rs MAX_ALWAYS  # what a co-op client is sent, not what happens: the most entities of one cell whose changes always go
-crates/sim/src/interest.rs MAX_SEEN_CELLS  # what a co-op client is sent, not what happens: the most cells for one player
 crates/sim/src/interest.rs MOST_TOUCHING  # what a co-op client is sent, not what happens: the most ships that go as they are because they are near
 crates/sim/src/interest.rs PORTAL_M  # what a co-op client is sent, not what happens: how near a portal is when the cell behind it goes to the player's client
 crates/sim/src/interest.rs SEEN_RADII  # what a co-op client is sent, not what happens: from how many of its radii away a player sees a ship without sensors
@@ -1504,10 +1503,11 @@ crates/sim_core/src/id_counter.rs ID_BLOCK # how many ids a cell leases at once
 crates/sim_core/src/id_counter.rs OF_ENTITIES  # the first permanent number that follows from the number of a character or a thing
 crates/sim_core/src/id_counter.rs ORDER_RANGE  # how many numbers for deferred commands each cell has for itself
 crates/sim_core/src/id_counter.rs SPANS  # how many runs of ids a counter has at most
+crates/sim_core/src/universe.rs CELLS_OF_A_PLAYER  # what a co-op client is sent, not what happens: the most cells for one player
 crates/sim_core/src/universe.rs DEFAULT_ACTIVE_CELLS  # how many cells a new universe steps at once
+crates/sim_core/src/universe.rs FEWEST_FOR_A_GAME  # a game with few players can step at least so many cells at once
 crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origin moves, exactly 40,000 sim units
 crates/sim_core/src/universe.rs LEAST_APART  # a guard against a portal without a direction
-crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
 crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
 crates/sim_core/src/universe.rs MOST_FRAMES_ABOVE  # how many cells can be around another one, as a ship is around the inside of a fighter in its hangar
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm

@@ -884,7 +884,7 @@ pub fn coverage(discovery: &Discovery, game: &str, module: &str, options: &Cover
             "aborted": report.aborted,
             "missing": report.missing,
             "instructions": report.instructions,
-            "globals": { "numbers": state.numbers, "booleans": state.booleans, "strings": state.strings },
+            "globals": { "numbers": *state.numbers, "booleans": *state.booleans, "strings": *state.strings },
             "trace": lines,
         }))
     };

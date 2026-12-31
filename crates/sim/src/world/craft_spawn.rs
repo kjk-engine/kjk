@@ -23,6 +23,7 @@ use super::{Clock, Level, NextId, Object, Player, RuleBookRes, Static, crafts};
 use crate::action::Call;
 use crate::combat::sheet::factions;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::math::sin_cos_deg;
 use crate::notice::{Notice, Notices};
 use crate::script::mods::{Refusal, refusals};
@@ -175,7 +176,7 @@ pub(super) fn create(world: &mut World, new: &NewCraft) -> Result<SimId, Refusal
 /// Whether the cell has as many vehicles as it can have at most.
 fn is_full(world: &mut World, catalog: &VehicleCatalog) -> bool {
     let most = world.resource::<RuleBookRes>().0.vehicles.orders.crafts;
-    let count = (world.query::<&CraftBody>().iter(world))
+    let count = (world.kept::<&CraftBody>().iter(world))
         .filter_map(|craft| catalog.vehicle(craft.class))
         .filter(|vehicle| vehicle.object.is_none())
         .count();
@@ -228,7 +229,7 @@ pub(super) fn create_object(world: &mut World, new: &NewObject) -> Result<SimId,
         return Err(refusals::NOT_NOW);
     }
     let most = world.resource::<RuleBookRes>().0.vehicles.orders.objects;
-    let count = world.query::<&SpaceObject>().iter(world).count();
+    let count = world.kept::<&SpaceObject>().iter(world).count();
     if usize::try_from(most).is_ok_and(|most| count >= most) {
         return Err(refusals::FULL);
     }
@@ -279,7 +280,7 @@ pub(super) fn hired(pilot: InternId, camp: Camp) -> CraftPilot {
 /// Where the craft or the character `id` is and where it looks. For a character that sits in a
 /// craft, it is the craft.
 fn near(world: &mut World, id: SimId) -> Option<RigidState> {
-    let mut people = world.query::<(&Id, &Player, Option<&Attached>)>();
+    let mut people = world.kept::<(&Id, &Player, Option<&Attached>)>();
     let person = people.iter(world).find(|(own, ..)| own.0 == id);
     let stands = person.map(|(_, player, on)| {
         let soles = [0.0, 0.0, crate::motion::SOLE_Z];
@@ -291,7 +292,7 @@ fn near(world: &mut World, id: SimId) -> Option<RigidState> {
         Some((.., Some(parent))) => parent,
         _ => id,
     };
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody)>();
     if let Some((_, craft)) = crafts.iter(world).find(|(own, _)| own.0 == craft) {
         return Some(craft.body);
     }
@@ -314,7 +315,7 @@ fn clear(
     let is_in_space = world.resource::<CellPhysics>().is_open_space();
     let hulls = hulls(world, &level);
     let people = on_foot(world);
-    let mut objects = world.query::<&Object>();
+    let mut objects = world.kept::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
     let above = height(vehicle);
     level.with(states.as_deref(), |collision| {
@@ -346,7 +347,7 @@ fn clear(
 
 /// The boxes of the characters who are in no seat, in metres.
 fn on_foot(world: &mut World) -> Vec<(Vec3, Vec3)> {
-    (world.query::<(&Player, Option<&Attached>)>().iter(world))
+    (world.kept::<(&Player, Option<&Attached>)>().iter(world))
         .filter(|(_, on)| on.is_none_or(|on| !matches!(on.slot, AttachSlot::Seat(_))))
         .map(|(player, _)| standing_at(scale(player.0.origin, UNIT)))
         .collect()
@@ -354,7 +355,7 @@ fn on_foot(world: &mut World) -> Vec<(Vec3, Vec3)> {
 
 /// The craft that the character `who` sits in.
 fn ship_of(world: &mut World, who: SimId) -> Option<SimId> {
-    let mut crafts = world.query::<(&Id, &CraftBody, &Seats)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &Seats)>();
     (crafts.iter(world))
         .find(|(.., seats)| seats.of(who).is_some())
         .map(|(id, ..)| id.0)
@@ -362,7 +363,7 @@ fn ship_of(world: &mut World, who: SimId) -> Option<SimId> {
 
 /// The place behind the last one that somebody has in the squad of `leader`.
 pub(super) fn free_slot(world: &mut World, leader: SimId) -> u8 {
-    let mut pilots = world.query::<&CraftPilot>();
+    let mut pilots = world.kept::<&CraftPilot>();
     let last = (pilots.iter(world))
         .filter_map(|pilot| pilot.wing)
         .filter(|wing| wing.leader == leader)
@@ -390,7 +391,7 @@ pub(super) fn refit(world: &mut World, asked: &Refitted) {
     let Some((vehicle, parts)) = catalog.outfit(asked.parts) else {
         return;
     };
-    let mut crafts = world.query::<(&CraftBody, &Seats, &mut CraftSystems)>();
+    let mut crafts = world.kept::<(&CraftBody, &Seats, &mut CraftSystems)>();
     let own = (crafts.iter_mut(world))
         .find(|(craft, seats, _)| craft.class == vehicle.id && seats.of(asked.who).is_some());
     // The records were checked when the game read them, so the parts fit.
@@ -412,13 +413,13 @@ fn formed_up(
     wing: &Wing,
 ) -> Option<RigidState> {
     let level = world.resource::<Static>().0.clone();
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody)>();
     let leader = crafts.iter(world).find(|(id, _)| id.0 == wing.leader)?.1;
     let formation = level.vehicles().formation(wing.formation)?;
     let to = formation.place(wing.slot, &leader.body)?;
     let hulls = hulls(world, &level);
     let is_in_space = world.resource::<CellPhysics>().is_open_space();
-    let mut objects = world.query::<&Object>();
+    let mut objects = world.kept::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
     level.with(states.as_deref(), |collision| {
         let middle = to.at.metres_f32();
@@ -451,7 +452,7 @@ pub(crate) fn landed(
     let level = world.resource::<Static>().0.clone();
     let vehicle = level.vehicles().vehicle(class)?;
     let hulls = hulls(world, &level);
-    let mut objects = world.query::<&Object>();
+    let mut objects = world.kept::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
     let rot = turned([landing.facing_deg, 0.0, 0.0]);
     let above = height(vehicle);
@@ -539,7 +540,7 @@ fn height(vehicle: &VehicleDef) -> f32 {
 
 /// The hulls of all vehicles.
 pub(super) fn hulls<'l>(world: &mut World, level: &'l Level) -> Vec<Hull<'l>> {
-    (world.query::<(&Id, &CraftBody)>().iter(world))
+    (world.kept::<(&Id, &CraftBody)>().iter(world))
         .filter_map(|(id, craft)| {
             let def = level.vehicles().vehicle(craft.class)?;
             Some(Hull::of(id.0, def, &craft.body))
@@ -558,7 +559,7 @@ fn half_width(vehicle: &VehicleDef) -> f32 {
 /// and the half width of this vehicle.
 fn own_vehicle(world: &mut World, level: &Level, called: &Called) -> Option<(Vec3, f32)> {
     let own = ship_of(world, called.who)?;
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody)>();
     let craft = crafts.iter(world).find(|(id, _)| id.0 == own)?.1;
     let [x, y, _] = craft.body.pos.metres_f32();
     let def = level.vehicles().vehicle(craft.class)?;
@@ -575,7 +576,7 @@ fn place(world: &mut World, called: &Called, vehicle: &VehicleDef) -> Option<Rig
     let from = std::iter::once((called.at, 0.0)).chain(own);
     let hulls = hulls(world, &level);
     let people = on_foot(world);
-    let mut objects = world.query::<&Object>();
+    let mut objects = world.kept::<&Object>();
     let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
     let rot = turned([called.yaw, 0.0, 0.0]);
     let above = height(vehicle);

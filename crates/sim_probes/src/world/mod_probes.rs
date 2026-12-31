@@ -3352,7 +3352,7 @@ impl ModHooks for Bound {
 /// names it. A world with one area takes the mod.
 fn one_area() -> Result<String, String> {
     const HERE: CellId = CellId(1);
-    let made = |most: u8, names: &[&str]| {
+    let made = |most: u16, names: &[&str]| {
         let names = names.iter().map(|name| (*name).to_string()).collect();
         let level = shop()?.with_mods(Some(Arc::new(Bound(names))));
         let config = WorldConfig::one_seat();

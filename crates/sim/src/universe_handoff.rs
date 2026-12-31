@@ -39,6 +39,7 @@ use crate::handoff::{
     add_explored,
 };
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::math;
 use crate::party::bit;
 use crate::script::actions::Action;
@@ -61,7 +62,7 @@ pub struct Beginning {
     pub share: IdShare,
     /// The tick and the time in milliseconds that the server has come to.
     pub clock: (u64, u64),
-    pub max_active_cells: u8,
+    pub max_active_cells: u16,
     /// How many players can be in it. None of them has a character yet.
     pub seats: u8,
     /// The frame of its first cell.
@@ -837,7 +838,7 @@ impl Universe {
     fn character_of(&mut self, seat: Seat) -> Option<(SimId, CellId)> {
         let home = self.seat_cell(seat)?;
         let world = self.cell_mut(home)?.peek();
-        let mut all = world.query_filtered::<
+        let mut all = world.kept_filtered::<
             (&Id, Option<&Avatar>, Option<&Absent>),
             (With<Player>, Without<Object>, Allow<Away>),
         >();
@@ -1084,7 +1085,7 @@ fn check_at_rest(
 ) -> Result<(), Refused> {
     let goes = |id: SimId| who.is_none_or(|who| who.contains(&id));
     let now = world.resource::<Clock>().time_ms;
-    let mut all = world.query_filtered::<(
+    let mut all = world.kept_filtered::<(
         &Id,
         Option<&Attached>,
         Option<&Fighting>,

@@ -29,6 +29,7 @@ use super::{RuleBookRes, Static, StepReason, craft_seats, mod_campaign};
 use crate::components::ModComponentTables;
 use crate::events::{KeptEvents, Told, is_heard};
 use crate::hooks::Hooks;
+use crate::kept::KeepsQueries as _;
 use crate::script::{Pending, State, last};
 
 /// How well a part works.
@@ -192,7 +193,7 @@ fn looks(world: &mut World, only: Option<SimId>) -> BTreeMap<SimId, Look> {
     let level = world.resource::<Static>().0.clone();
     let book = &world.resource::<RuleBookRes>().0;
     let (worn_at, arrive_m) = (book.vehicles.guns.worn_at, book.vehicles.orders.arrive_m);
-    let mut crafts = world.query::<(
+    let mut crafts = world.kept::<(
         &Id,
         &CraftBody,
         Option<&CraftSystems>,
@@ -254,7 +255,7 @@ fn scripts_listen(world: &World) -> bool {
 /// The crafts with a player on board, those with an inside where players can be, and those with
 /// a component of a mod.
 fn seers(world: &mut World) -> BTreeSet<SimId> {
-    let mut crafts = world.query::<(&Id, &Seats)>();
+    let mut crafts = world.kept::<(&Id, &Seats)>();
     let is_player = |seats: &Seats| (seats.0.iter()).any(|seat| seat.player != Presence::Never);
     let mut seers: BTreeSet<SimId> = (crafts.iter(world))
         .filter(|(_, seats)| is_player(seats))
@@ -481,7 +482,7 @@ fn at_port(
     (parent, port, by_force): (SimId, u8, bool),
 ) -> Told {
     let own = ("vehicle", vehicle.name.as_str());
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody)>();
     let other = (crafts.iter(world))
         .find(|(id, _)| id.0 == parent)
         .and_then(|(_, craft)| catalog.vehicle(craft.class));
@@ -527,7 +528,7 @@ fn seen(
         told.push(Told::new(topics::SPACE_CONTACT_DETECTED, actors, &facts));
     }
     if now == ContactLevel::Scanned && was != Some(now) {
-        let mut pilots = world.query::<(&Id, &CraftPilot)>();
+        let mut pilots = world.kept::<(&Id, &CraftPilot)>();
         let pilot = pilots.iter(world).find(|(id, _)| id.0 == sighting.other);
         let cargo = match pilot
             .map(|(_, pilot)| pilot.cargo)
@@ -614,7 +615,7 @@ fn parts(
         return;
     }
     let level = world.resource::<Static>().0.clone();
-    let mut crafts = world.query::<(&Id, &CraftSystems)>();
+    let mut crafts = world.kept::<(&Id, &CraftSystems)>();
     let own = crafts.iter(world).find(|(own, _)| own.0 == id);
     let Some((_, systems)) = own else {
         return;

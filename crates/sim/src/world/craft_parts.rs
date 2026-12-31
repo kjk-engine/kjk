@@ -3,6 +3,7 @@
 //! A part has a turn every few ticks, as its mod says, and one more in the tick in which its
 //! effect begins or ends. All parts of a mod come in one call, or in a few when there are many.
 
+use crate::kept::KeepsQueries as _;
 use bevy_ecs::prelude::World;
 use sim_core::SimId;
 use sim_core::craft::{MOST_PARTS_OF_CALL, ModHook, PartHook, PartRow};
@@ -31,7 +32,7 @@ pub(super) fn due(
     clock: Clock,
 ) -> Vec<Turn> {
     let mut turns = Vec::new();
-    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems, Option<&Seats>)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &CraftSystems, Option<&Seats>)>();
     for (id, craft, systems, seats) in crafts.iter(world) {
         // Most parts have no function, and most of the others wait, so the power of the craft is
         // worked out only when it is needed.

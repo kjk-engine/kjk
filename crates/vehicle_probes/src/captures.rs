@@ -46,7 +46,7 @@ const PILOT: u8 = 0;
 const COPILOT: u8 = 1;
 
 /// The most cells of the game.
-const MOST_CELLS: u8 = 8;
+const MOST_CELLS: u16 = 8;
 
 /// How far apart two ports are when a pilot presses the key for docking, in metres.
 const GAP_M: f64 = 2.0;

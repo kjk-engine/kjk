@@ -26,6 +26,7 @@ use super::scripts::Scripts;
 use super::{Avatar, RuleBookRes, Static, craft_facts, craft_seats};
 use crate::events::Told;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::notice::{Notice, Notices};
 
 /// An object in the cell.
@@ -98,7 +99,7 @@ pub(super) fn run(world: &mut World) {
         return;
     }
     let level = world.resource::<Static>().0.clone();
-    let mut all = world.query::<(
+    let mut all = world.kept::<(
         Entity,
         &Id,
         &CraftBody,
@@ -132,7 +133,7 @@ pub(super) fn run(world: &mut World) {
     }
     things.sort_unstable_by_key(|thing| thing.id);
     let mut ships: Vec<Ship<'_>> = Vec::new();
-    let mut crafts = world.query::<(&Id, &CraftBody, &Seats, Option<&CraftSystems>)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &Seats, Option<&CraftSystems>)>();
     for (id, craft, seats, systems) in crafts.iter(world) {
         let vehicle = level.vehicles().vehicle(craft.class);
         let Some(vehicle) = vehicle.filter(|vehicle| !vehicle.is_disabled(systems)) else {
@@ -276,7 +277,7 @@ fn tell(world: &mut World, told: Told) {
 /// The player who plays the character `who`.
 fn player_of(world: &mut World, who: SimId) -> Option<Seat> {
     let lent = super::lent(&world.resource::<Scripts>().state.party);
-    let mut people = world.query::<(&Id, Option<&Avatar>)>();
+    let mut people = world.kept::<(&Id, Option<&Avatar>)>();
     let (id, avatar) = people.iter(world).find(|(id, _)| id.0 == who)?;
     super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent)
 }

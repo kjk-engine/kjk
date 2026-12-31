@@ -274,7 +274,7 @@ impl UniverseHead {
             }
             UniverseMode::MultiCell { max_active_cells } => {
                 out.u8(1);
-                out.u8(max_active_cells);
+                out.u16(max_active_cells);
             }
         }
         out.u64(self.universe_seed);
@@ -367,9 +367,11 @@ impl UniverseHead {
     pub(crate) fn decode_main(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let versions = Versions::decode(r)?;
         let at = r.at();
-        let mode = match (r.u8()?, r.u8()?) {
-            (0, 1) => UniverseMode::SingleCell,
-            (1, max_active_cells) => UniverseMode::MultiCell { max_active_cells },
+        let mode = match r.u8()? {
+            0 if r.u8()? == 1 => UniverseMode::SingleCell,
+            1 => UniverseMode::MultiCell {
+                max_active_cells: r.u16()?,
+            },
             _ => return Err(r.invalid("UniverseMode", at)),
         };
         let mode = mode.checked().map_err(|broken| r.beyond(broken, at))?;

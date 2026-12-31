@@ -2,6 +2,7 @@
 //! character gets into a vehicle in a real `Universe` and drives or flies it.
 
 pub mod air;
+pub mod alone;
 pub mod baked;
 pub mod battle;
 pub mod boarding;
@@ -318,7 +319,7 @@ impl Drive {
     }
 
     /// The same in a universe with at most `most` active cells.
-    fn among_cells(most: u8, level: Level, frame: CellFrame, seats: u8) -> Result<Self, String> {
+    fn among_cells(most: u16, level: Level, frame: CellFrame, seats: u8) -> Result<Self, String> {
         let config = WorldConfig {
             seats,
             ..WorldConfig::one_seat()

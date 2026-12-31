@@ -6,6 +6,7 @@
 //! own craft depends on it. Only the host charges the shields and decides which
 //! missiles chaff and jammers lead astray.
 
+use crate::kept::KeepsQueries as _;
 use bevy_ecs::prelude::{DetectChangesMut, World};
 use sim_core::SimId;
 use sim_core::math::{fmax, fmin};
@@ -110,7 +111,7 @@ fn parts(world: &mut World, rules: &PartRules, predicts: bool) -> Started {
     let clock = world.resource::<Clock>();
     let tick = (clock.time_ms, clock.msec);
     let mut started = Started::default();
-    let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftSystems, Option<&Seats>)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &mut CraftSystems, Option<&Seats>)>();
     for (id, craft, mut systems, seats) in crafts.iter_mut(world) {
         let has_none = systems.parts.is_empty() && systems.effects.is_empty();
         if has_none || predicts && !has_crew(seats) {
@@ -161,7 +162,7 @@ fn lead_astray(world: &mut World, started: &Started) {
             craft_sky::flight_now(world, catalog, &mut fittings).protected(&started.jammers)
         }
     };
-    let mut missiles = world.query::<(&Id, &CraftBody, &CraftMissile)>();
+    let mut missiles = world.kept::<(&Id, &CraftBody, &CraftMissile)>();
     let mut fooled: Vec<(SimId, u32)> = (missiles.iter(world))
         .filter_map(|(id, craft, missile)| {
             let target = missile.target?;
@@ -182,7 +183,7 @@ fn lead_astray(world: &mut World, started: &Started) {
     fooled.sort_unstable();
     let dice = &mut world.resource_mut::<Streams>().authority;
     fooled.retain(|(_, chance)| dice.below(1_000) < *chance);
-    let mut missiles = world.query::<(&Id, &mut CraftMissile)>();
+    let mut missiles = world.kept::<(&Id, &mut CraftMissile)>();
     for (id, mut missile) in missiles.iter_mut(world) {
         if fooled.binary_search_by_key(&id.0, |(id, _)| *id).is_ok() {
             (missile.target, missile.part) = (None, None);
@@ -195,7 +196,7 @@ fn shields(world: &mut World, rules: &PartRules) {
     let clock = world.resource::<Clock>();
     let tick = (clock.time_ms, clock.msec);
     let catalog = level.vehicles();
-    let mut crafts = world.query::<(&CraftBody, &mut CraftSystems)>();
+    let mut crafts = world.kept::<(&CraftBody, &mut CraftSystems)>();
     for (craft, mut systems) in crafts.iter_mut(world) {
         let Some(vehicle) = catalog.vehicle(craft.class) else {
             continue;
@@ -210,7 +211,7 @@ fn shields(world: &mut World, rules: &PartRules) {
 /// How many times as fast a vehicle turns because of the skills of the character who sits in
 /// it, by the rising number of the character.
 fn pilots(world: &mut World) -> Vec<(SimId, f32)> {
-    let mut people = world.query::<(&Id, &Attached, Option<&PlayerSheet>, Option<&Object>)>();
+    let mut people = world.kept::<(&Id, &Attached, Option<&PlayerSheet>, Option<&Object>)>();
     if people.iter(world).next().is_none() {
         return Vec::new();
     }
@@ -240,7 +241,7 @@ fn stats(world: &mut World, rules: &PartRules, predicts: bool) {
         let at = pilots.binary_search_by_key(&pilot, |(id, _)| *id).ok()?;
         Some(pilots[at].1)
     };
-    let mut crafts = world.query::<(
+    let mut crafts = world.kept::<(
         &CraftBody,
         Option<&CraftSystems>,
         Option<&Seats>,

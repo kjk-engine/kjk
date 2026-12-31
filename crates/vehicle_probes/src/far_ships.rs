@@ -30,7 +30,7 @@ use crate::{CELL as SPACE, COURIER, Drive, TICKS_A_SECOND, vehicles};
 const PLAYERS: u8 = 2;
 /// The most cells that the host steps: the fight, the rooms of the players' ships, and parts of
 /// the fight that go apart.
-const MOST_CELLS: u8 = 6;
+const MOST_CELLS: u16 = 6;
 /// The two sides meet in this time.
 const START_S: u32 = 12;
 /// How long the bytes are counted.

@@ -86,11 +86,12 @@ kjk net pilot SPACE.kjkr INTERIOR.kjkr --ping 250 --count 300
 
 ## E4 Parallel cells
 
-Couriers fight in 2, 4, 8 and 16 cells. One universe steps its cells one after the other, and a
-second universe steps the same cells side by side.
+Couriers fight in 2, 4, 8, 16, 32 and 64 cells. One universe steps its cells one after the other,
+and a second universe steps the same cells side by side.
 
 ```sh
 cargo run --release -p vehicle_probes --example parallel -- 100000 40
+cargo run --release -p vehicle_probes --example alone -- 10
 ```
 
 - Pass rule: both universes have the same hash after every 50 ticks, and 8 cells are at least 3
@@ -99,6 +100,11 @@ cargo run --release -p vehicle_probes --example parallel -- 100000 40
   The second number is how many ships fight in each cell. For a quick look use 2,000 ticks.
 - The ignored test `many_cells_step_side_by_side` does the same with modules of the games. It
   prints the times and has no rule for them.
+- The program `alone` measures the game that needs the most cells. Up to 64 players are in 64 ships
+  far from each other, and each player walks about in the room of their ship. In its second part the
+  campaign has 1,000 variables and 60 items for each player, and somebody gets credits in every
+  second tick. In its third part an area with 20 people runs for each player too. A tick has to take
+  less than 8 ms. The number after `--` says for how many seconds each game is measured.
 
 ## E5 Double spending
 

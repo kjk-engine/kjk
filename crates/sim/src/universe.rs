@@ -1,6 +1,6 @@
 //! Multi-cell `Universe` coordinator (`PR 4.1a` + `PR 4.1b` foundations).
 //!
-//! Coordinates 1 to `MAX_ACTIVE_CELLS` (16) simultaneously active [`CellWorld`]s
+//! Coordinates 1 to `MAX_ACTIVE_CELLS` simultaneously active [`CellWorld`]s
 //! around a single authoritative [`CampaignState`], exact Seam 2 [`CellFrame`]s,
 //! deterministic block ID leasing (`CampaignIdAllocator`), Step 1 universe clock /
 //! pause / world-freeze / defeat authority, persisted per-cell RNG streams, and
@@ -12,7 +12,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use bevy_ecs::prelude::{Has, With, Without};
 use bevy_ecs::query::Allow;
@@ -57,6 +57,7 @@ use crate::combat::sheet::flags;
 use crate::components::ModComponentTables;
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
+use crate::kept::KeepsQueries as _;
 use crate::kv::DeferredModEvents;
 use crate::math;
 use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
@@ -82,7 +83,7 @@ use crate::world::modes::is_switch_blocked;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
 use crate::world::state::Underway;
-use crate::world::{Level, Module, RewindPoint, SimWorld, StepReason, WorldConfig};
+use crate::world::{Level, Module, SimWorld, StepReason, WorldConfig};
 
 /// Persisted snapshot + RNG state of a demoted cell (`M8` / `S14`).
 #[derive(Clone)]
@@ -220,10 +221,6 @@ pub struct Universe {
     pub(crate) kept_events: Option<Vec<DeferredModEvent>>,
 }
 
-/// Each cell as it was before the tick, except for the first one, which never
-/// does a tick again.
-type RewindPoints = BTreeMap<CellId, Option<RewindPoint>>;
-
 /// What step 1 decided for every cell. A cell that does the tick again gets the
 /// same.
 struct TickPlan {
@@ -338,7 +335,7 @@ fn collect_everybody_in(
 ) {
     let id = cell.cell_id();
     let world = cell.peek();
-    let mut all = world.query::<(
+    let mut all = world.kept::<(
         &Id,
         Option<&Avatar>,
         Option<&Player>,
@@ -402,7 +399,7 @@ fn strike_across(
     let rules = Arc::clone(&cell.sim().world.resource::<sim_world::RuleBookRes>().0);
     let world = &mut cell.sim_mut().world;
     let clock = *world.resource::<Clock>();
-    let mut bodies = world.query::<(
+    let mut bodies = world.kept::<(
         &Id,
         Option<&Avatar>,
         Option<&Object>,
@@ -533,7 +530,7 @@ impl Universe {
     /// cell `root_id`, and frame `root_frame`. A limit that is not from 1 to
     /// `MAX_ACTIVE_CELLS` is an error.
     pub fn new_multi_cell(
-        max_active_cells: u8,
+        max_active_cells: u16,
         root_id: CellId,
         root_frame: CellFrame,
         config: WorldConfig,
@@ -574,6 +571,14 @@ impl Universe {
         }
         self.mode = mode;
         Ok(())
+    }
+
+    /// From now on up to `most` cells can run at once. A save has the number of the game that
+    /// wrote it, and more players can be in the game that loads it. When more cells than `most`
+    /// run already, they go on, and no other one can run beside them.
+    pub fn set_most_cells(&mut self, most: u16) -> Result<(), OutOfLimits> {
+        let running = u16::try_from(self.cells.len()).unwrap_or(u16::MAX);
+        self.set_mode(UniverseMode::multi_cell(most.max(running))?)
     }
 
     pub fn primary_cell(&self) -> CellId {
@@ -1134,7 +1139,7 @@ impl Universe {
     /// Returns the registered `Module::instances` tag for `Object` entity `sim_id` in `cell_id`.
     pub fn cell_instance_tag(&mut self, cell_id: CellId, sim_id: SimId) -> Option<String> {
         let world = self.cells.get_mut(&cell_id)?.peek();
-        let mut q = world.query::<(&Id, &Object)>();
+        let mut q = world.kept::<(&Id, &Object)>();
         let idx = q
             .iter(world)
             .find(|(id, _)| id.0 == sim_id)
@@ -1387,7 +1392,7 @@ impl Universe {
         let mut found: BTreeSet<CellId> = self.index.seats.values().copied().collect();
         found.extend(self.cells.iter_mut().filter_map(|(id, cell)| {
             let world = cell.peek();
-            let mut waiting = world.query_filtered::<(), (With<Benched>, Allow<Away>)>();
+            let mut waiting = world.kept_filtered::<(), (With<Benched>, Allow<Away>)>();
             waiting.iter(world).next().map(|()| *id)
         }));
         found
@@ -1538,7 +1543,7 @@ impl Universe {
         self.merge_outside_changes();
         let mut campaign = self.campaign.clone();
         let globals = &mut campaign.scripts;
-        for (name, (at, _)) in &mut globals.places {
+        for (name, (at, _)) in globals.places.iter_mut() {
             let home = script::global(&globals.place_cells, name);
             if *home.unwrap_or(&CellId::ROOT) == cell_id {
                 way.move_metres(at);
@@ -1857,28 +1862,33 @@ impl Universe {
         let take_snapshot = !reverse_step2_order && self.pool.is_parallel(self.cells.len());
         let step_one = {
             let (plan, first) = (Arc::clone(&plan), cell_ids[0]);
+            let applied = self.applied.clone();
             move |cell: &mut CellWorld| {
                 // The first cell has nothing to do again, because none is merged
                 // before it.
-                let before = (cell.cell_id() != first).then(|| cell.rewind_point(tick));
+                cell.note_before((cell.cell_id() != first).then_some(tick));
                 plan.step(cell);
+                let changes = (applied.as_ref()).map(|base| Changes::of(base, cell.peek()));
                 if take_snapshot {
                     let _ = cell.shared_snapshot();
                 }
-                before
+                changes
             }
         };
-        let mut before: RewindPoints = if reverse_step2_order {
+        let stepped: BTreeMap<CellId, Option<Changes>> = if reverse_step2_order {
             let backwards = self.cells.iter_mut().rev();
             backwards.map(|(id, cell)| (*id, step_one(cell))).collect()
         } else {
             self.pool.each(&mut self.cells, step_one)
         };
+        let waiting = (stepped.into_iter())
+            .filter_map(|(id, changes)| Some((id, changes?)))
+            .collect();
 
         // =====================================================================
         // STEP 3: Merge campaign changes & drain CampaignIntents by (CellId, seq)
         // =====================================================================
-        self.merge(Some((&plan, &mut before)));
+        self.merge(Some(&plan), waiting);
         self.gather_events();
         self.obey_for_campaign(&orders);
         self.run_mod_systems();
@@ -1916,10 +1926,8 @@ impl Universe {
         self.update_entity_index();
         debug_assert_eq!(self.index, CellIndex::of(&mut self.cells));
         self.tell_of_journeys();
-        drop(before);
         let snapshots = if self.cells.values().any(CellWorld::changed) {
-            self.pool
-                .each(&mut self.cells, |cell| cell.shared_snapshot())
+            self.pool.each(&mut self.cells, CellWorld::shared_snapshot)
         } else {
             self.cells
                 .iter_mut()
@@ -1966,7 +1974,7 @@ impl Universe {
             let world = cell.peek();
             let level = Arc::new(world.resource::<CombatLevel>().clone());
             let door_states = {
-                let mut dq = world.query::<&Object>();
+                let mut dq = world.kept::<&Object>();
                 static_lvl
                     .states(dq.iter(world).map(|o| (o.index, &o.state)))
                     .unwrap_or_else(Vec::new)
@@ -1974,7 +1982,7 @@ impl Universe {
             let now_ms = world.resource::<Clock>().time_ms;
             let book = Arc::clone(&world.resource::<RuleBookRes>().0);
             let mut entities = Vec::new();
-            let mut q = world.query::<Body<'static>>();
+            let mut q = world.kept::<Body<'static>>();
             for (id, avatar, player, fighting, sheet, object) in q.iter(world) {
                 let sheet = sheet_of(sheet, object);
                 let side = side_of(id.0, avatar, &fighting.0, &sheet);
@@ -2111,7 +2119,14 @@ impl Universe {
 
     /// Merges the cells ([`Self::merge`]) outside of a tick.
     pub(crate) fn merge_cells(&mut self) {
-        self.merge(None);
+        let Some(applied) = self.applied.clone() else {
+            return;
+        };
+        let cells = self.cells.iter_mut();
+        let changes = cells.map(|(id, cell)| (*id, Changes::of(&applied, cell.peek())));
+        let waiting = changes.collect();
+        drop(applied);
+        self.merge(None, waiting);
     }
 
     /// Merges what something outside of a tick changed in the cells, so that
@@ -2141,31 +2156,33 @@ impl Universe {
     /// in ascending `CellId` order (`B1` / `S1`), whatever order the cells
     /// stepped in.
     ///
-    /// `tick` is the tick that the cells just did, and each cell as it was
-    /// before it. A cell that took what an earlier cell already took goes back
-    /// and does the tick again with the campaign as it is by then.
-    fn merge(&mut self, mut tick: Option<(&TickPlan, &mut RewindPoints)>) {
+    /// `waiting` is what each cell changed. `tick` is the tick that the cells just did. A cell that
+    /// took what an earlier cell already took goes back and does the tick again with the campaign
+    /// as it is by then.
+    fn merge(&mut self, tick: Option<&TickPlan>, mut waiting: BTreeMap<CellId, Changes>) {
         let Some(applied) = self.applied.take() else {
             return;
         };
         let mut changed = false;
         let mut taken = Taken::default();
         let mut for_cells: Vec<(CellId, CampaignIntent)> = Vec::new();
-        let mut waiting: BTreeMap<CellId, Changes> = (self.cells.iter_mut())
-            .map(|(&cid, cell)| (cid, Changes::of(&applied, cell.peek())))
-            .collect();
         for cid in self.active_cell_ids() {
-            if let Some((_, before)) = &mut tick
+            // Most cells change nothing of the campaign in most ticks.
+            if waiting.get(&cid).is_some_and(Changes::is_none) {
+                waiting.remove(&cid);
+                continue;
+            }
+            if tick.is_some()
                 && let Some(changes) = waiting.get(&cid)
                 && taken.again(changes, &applied, &self.cells[&cid], &self.campaign)
             {
-                self.put_back(&mut waiting, before, &taken, &applied);
+                self.put_back(&mut waiting, &taken, &applied);
             }
             let cell = self.cells.get_mut(&cid).expect("an active cell");
             let mut redone = None;
-            let changes = match (waiting.remove(&cid), &tick) {
+            let changes = match (waiting.remove(&cid), tick) {
                 (Some(changes), _) => changes,
-                (None, Some((plan, _))) => {
+                (None, Some(plan)) => {
                     let mut now = self.campaign.clone();
                     plan.settle(&mut now);
                     cell.go_on_with(&now);
@@ -2374,12 +2391,12 @@ impl Universe {
         for cell in self.cells.values_mut() {
             // Most of the time no part is new, and the snapshot of the cell stays as it is.
             let world = cell.peek();
-            let mut crafts = world.query::<&CraftSystems>();
+            let mut crafts = world.kept::<&CraftSystems>();
             if !(crafts.iter(world)).any(|systems| systems.parts.iter().any(is_new)) {
                 continue;
             }
             let world = &mut cell.sim_mut().world;
-            let mut crafts = world.query::<(&sim_world::Id, &mut CraftSystems)>();
+            let mut crafts = world.kept::<(&sim_world::Id, &mut CraftSystems)>();
             let mut new: Vec<_> = (crafts.iter_mut(world))
                 .filter(|(_, systems)| systems.parts.iter().any(is_new))
                 .collect();
@@ -2402,26 +2419,21 @@ impl Universe {
     fn put_back(
         &mut self,
         waiting: &mut BTreeMap<CellId, Changes>,
-        before: &mut RewindPoints,
         taken: &Taken,
         applied: &Arc<CampaignState>,
     ) {
-        let mut points = BTreeMap::new();
-        for (cid, changes) in waiting.iter() {
-            if taken.again(changes, applied, &self.cells[cid], &self.campaign)
-                && let Some(point) = before.remove(cid).flatten()
-            {
-                points.insert(*cid, point);
-            }
-        }
-        waiting.retain(|cid, _| !points.contains_key(cid));
-        let (points, had) = (Mutex::new(points), Arc::clone(applied));
+        let again: BTreeSet<CellId> = (waiting.iter())
+            .filter(|(cid, changes)| {
+                let cell = &self.cells[cid];
+                cell.can_go_back() && taken.again(changes, applied, cell, &self.campaign)
+            })
+            .map(|(cid, _)| *cid)
+            .collect();
+        waiting.retain(|cid, _| !again.contains(cid));
+        let had = Arc::clone(applied);
         self.pool.each(&mut self.cells, move |cell| {
-            let point = points
-                .lock()
-                .map(|mut points| points.remove(&cell.cell_id()));
-            if let Ok(Some(point)) = point {
-                cell.put_back(point, &had);
+            if again.contains(&cell.cell_id()) {
+                cell.go_back(&had);
             }
         });
     }
@@ -2566,7 +2578,7 @@ impl Universe {
             // to be looked at.
             let is_near = self.cells.get_mut(&other).is_some_and(|cell| {
                 let world = cell.peek();
-                let mut q = world.query_filtered::<(&Player, &Fighting), Without<Attached>>();
+                let mut q = world.kept_filtered::<(&Player, &Fighting), Without<Attached>>();
                 (q.iter(world)).any(|(p, f)| f.0.alive() && portal.in_seam_band(other, p.0.origin))
             });
             if !is_near {
@@ -2598,7 +2610,7 @@ impl Universe {
                     .keys()
                     .copied()
                     .collect();
-                let mut q = world.query_filtered::<Body<'static>, Without<Attached>>();
+                let mut q = world.kept_filtered::<Body<'static>, Without<Attached>>();
                 let scripts = &world.resource::<Scripts>().state;
                 for body in q.iter(world) {
                     let (id, _, _, f, _, object) = body;
@@ -2788,7 +2800,7 @@ impl Universe {
                 .copied()
                 .collect();
 
-            let mut q = world.query::<(
+            let mut q = world.kept::<(
                 &Id,
                 Option<&Object>,
                 Option<&Player>,

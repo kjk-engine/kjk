@@ -40,6 +40,7 @@ use super::{
 use crate::action::{Action, CraftOrder};
 use crate::combat::sheet::{Ability, Sheet, skills};
 use crate::input::{Seat, TickInput, buttons};
+use crate::kept::KeepsQueries as _;
 use crate::notice::{Notice, Notices};
 
 /// A part without any damage has so many points.
@@ -111,7 +112,7 @@ fn damaged(
 pub(crate) fn needs(world: &mut World, id: SimId) -> Option<(InternId, Vec<InternId>)> {
     let level = world.resource::<Static>().0.clone();
     let most = world.resource::<RuleBookRes>().0.vehicles.repair.field_most;
-    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &CraftSystems)>();
     let (_, craft, systems) = crafts.iter(world).find(|(own, ..)| own.0 == id)?;
     let needs = damaged(level.vehicles(), systems, most).map(|(hardpoint, _)| hardpoint);
     Some((craft.class, needs.collect()))
@@ -139,7 +140,7 @@ pub(crate) fn by_hand(
     }
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);
     let lent = super::lent(&world.resource::<Scripts>().state.party);
-    let mut rows = world.query::<(
+    let mut rows = world.kept::<(
         &Id,
         Option<&Avatar>,
         &Player,
@@ -179,7 +180,7 @@ fn beside(world: &mut World) -> Vec<Work> {
     let level = world.resource::<Static>().0.clone();
     let insides = world.resource::<Insides>().clone();
     let most = world.resource::<RuleBookRes>().0.vehicles.repair.field_most;
-    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &CraftSystems)>();
     let near: Vec<(SimId, CraftBody, Vec<InternId>)> = (crafts.iter(world))
         .filter(|(id, ..)| !insides.has(id.0))
         .map(|(id, craft, systems)| {
@@ -208,7 +209,7 @@ fn engineers(world: &mut World) -> Vec<Work> {
     let most = book.vehicles.repair.field_most;
     // Who repairs what. A crew member without a body has only points.
     let mut hands: Vec<(Option<SimId>, i32, SimId, InternId)> = Vec::new();
-    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems, &Seats)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &CraftSystems, &Seats)>();
     for (id, craft, systems, seats) in crafts.iter(world) {
         let damaged = damaged(level.vehicles(), systems, most);
         let Some((worst, _)) = damaged.min_by_key(|(_, integrity)| *integrity) else {
@@ -229,7 +230,7 @@ fn engineers(world: &mut World) -> Vec<Work> {
     if hands.is_empty() {
         return Vec::new();
     }
-    let mut people = world.query::<(&Id, &Fighting, Option<&PlayerSheet>, Option<&Object>)>();
+    let mut people = world.kept::<(&Id, &Fighting, Option<&PlayerSheet>, Option<&Object>)>();
     let mut found = Vec::new();
     for (who, points, craft, hardpoint) in hands {
         let points = who.map_or(Some(points), |who| {
@@ -259,8 +260,8 @@ pub(super) fn run(world: &mut World) {
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);
     let rules = &book.vehicles.repair;
     let stands = (!level.is_open_space()).then_some(book.vehicles.workshop.stands_m_s);
-    let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems)>();
-    let mut bodies = world.query::<(&Id, &CraftBody, Option<&CraftSystems>)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &CraftSystems)>();
+    let mut bodies = world.kept::<(&Id, &CraftBody, Option<&CraftSystems>)>();
     let shops: Vec<_> = (bodies.iter(world))
         .filter(|(_, craft, _)| {
             let vehicle = catalog.vehicle(craft.class);
@@ -283,7 +284,7 @@ pub(super) fn run(world: &mut World) {
     }
     let clock = world.resource::<Clock>();
     let tick = (clock.time_ms, clock.msec);
-    let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftSystems)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &mut CraftSystems)>();
     for (id, craft, mut systems) in crafts.iter_mut(world) {
         let is_at_shop = at_shops.binary_search(&id.0).is_ok();
         if !is_at_shop && !work.iter().any(|work| work.craft == id.0) {

@@ -188,8 +188,10 @@ summary = """
 The record of a ship can describe the room inside of it. While a player is aboard of such a
 ship in open space, the room has a cell of its own, in which the crew walks about. All of
 these rooms together have at most {space.insides.most_share:pct} of the cells that can be active
-at the same time. A player in another ship cannot stand up from the seat until a room is
-free. People in such a room feel nothing of the flight, unless the record of the ship says that
+at the same time. The ships with players get their rooms first, and the ships and stations at
+which they are docked come after them. A game usually has enough cells for the ships of all
+players. When its host allows fewer, a player whose ship has no room cannot stand up from the
+seat until a room is free. People in such a room feel nothing of the flight, unless the record of the ship says that
 they do.
 
 The room stays when the ship lands. When nobody is aboard of the ship or near it, the game stores the

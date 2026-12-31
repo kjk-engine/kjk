@@ -40,6 +40,7 @@ use super::{
 };
 use crate::events::Told;
 use crate::hooks::Hooks;
+use crate::kept::KeepsQueries as _;
 use crate::notice::Notice;
 use crate::script::mods::{Refusal, refusals};
 use crate::script::vehicles::{Vehicles, WayIn};
@@ -933,20 +934,20 @@ pub(super) fn is_here(world: &mut World, asked: &ModRequest) -> bool {
     }
     let about = request.about();
     !matches!(request, CraftRequest::Travel { .. })
-        && world.query::<&Id>().iter(world).any(|id| id.0 == about)
+        && world.kept::<&Id>().iter(world).any(|id| id.0 == about)
 }
 
 /// Whether `id` is a vehicle of this world.
 pub(super) fn is_craft(world: &mut World, id: SimId) -> bool {
     let level = world.resource::<Static>().0.clone();
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody)>();
     let class = (crafts.iter(world)).find_map(|(own, craft)| (own.0 == id).then_some(craft.class));
     class.is_some_and(|class| level.vehicles().vehicle(class).is_some())
 }
 
 /// Whether `id` is an object in space that nobody flies.
 fn is_object(world: &mut World, id: SimId) -> bool {
-    let mut objects = world.query::<(&Id, &SpaceObject)>();
+    let mut objects = world.kept::<(&Id, &SpaceObject)>();
     objects.iter(world).any(|(own, _)| own.0 == id)
 }
 
@@ -1000,7 +1001,7 @@ pub(super) fn change(
 
 /// The craft in whose seat the character `who` sits.
 fn craft_of(world: &mut World, who: SimId) -> Option<SimId> {
-    let mut people = world.query::<(&Id, &Attached)>();
+    let mut people = world.kept::<(&Id, &Attached)>();
     let on = (people.iter(world)).find_map(|(id, on)| (id.0 == who).then_some(*on))?;
     on.slot.seat().map(|_| on.parent)
 }
@@ -1090,7 +1091,7 @@ fn remove(
     if !may || !is_craft(world, craft) {
         return Err(refusals::VEHICLE);
     }
-    let mut others = world.query::<&Attached>();
+    let mut others = world.kept::<&Attached>();
     let is_used =
         others.iter(world).any(|on| on.parent == craft) || world.resource::<Insides>().has(craft);
     if is_used {
@@ -1116,7 +1117,7 @@ fn hire(world: &mut World, craft: SimId, pilot: InternId, camp: Camp) -> Result<
     if pilot != InternId::NONE && level.vehicles().pilot(pilot).is_none() {
         return Err(refusals::NAME);
     }
-    let mut crafts = world.query::<(Entity, &Id, Option<&CraftPilot>)>();
+    let mut crafts = world.kept::<(Entity, &Id, Option<&CraftPilot>)>();
     let (entity, _, old) = (crafts.iter(world))
         .find(|(_, id, _)| id.0 == craft)
         .ok_or(refusals::VEHICLE)?;
@@ -1150,7 +1151,7 @@ fn train(
     skill: Option<u8>,
 ) -> Result<(), Refusal> {
     let level = world.resource::<Static>().0.clone();
-    let mut crafts = world.query::<(&Id, &CraftBody, &mut Seats)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &mut Seats)>();
     let (_, body, mut seats) = (crafts.iter_mut(world))
         .find(|(id, ..)| id.0 == craft)
         .ok_or(refusals::SEAT)?;
@@ -1172,7 +1173,7 @@ fn arm(world: &mut World, craft: SimId, seat: InternId, gunner: InternId) -> Res
     if chosen.is_some_and(|own| level.vehicles().gunner(own).is_none()) {
         return Err(refusals::NAME);
     }
-    let mut crafts = world.query::<(&Id, &CraftBody, &mut Seats)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &mut Seats)>();
     let (_, body, mut seats) = (crafts.iter_mut(world))
         .find(|(id, ..)| id.0 == craft)
         .ok_or(refusals::SEAT)?;
@@ -1194,7 +1195,7 @@ fn arm(world: &mut World, craft: SimId, seat: InternId, gunner: InternId) -> Res
 /// Locks a seat, or unlocks it. Whoever sits there stays.
 fn lock(world: &mut World, craft: SimId, seat: InternId, shut: bool) -> Result<(), Refusal> {
     let level = world.resource::<Static>().0.clone();
-    let mut crafts = world.query::<(&Id, &CraftBody, &mut Seats)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &mut Seats)>();
     let (_, body, mut seats) = (crafts.iter_mut(world))
         .find(|(id, ..)| id.0 == craft)
         .ok_or(refusals::SEAT)?;
@@ -1209,7 +1210,7 @@ fn lock(world: &mut World, craft: SimId, seat: InternId, shut: bool) -> Result<(
 /// The cargo of the craft has the mass `kg` from now on. A craft that cannot move has no use
 /// for it.
 fn load(world: &mut World, craft: SimId, kg: u32) -> Result<(), Refusal> {
-    let mut crafts = world.query::<(&Id, &mut CraftStats)>();
+    let mut crafts = world.kept::<(&Id, &mut CraftStats)>();
     let (_, mut stats) = (crafts.iter_mut(world))
         .find(|(id, _)| id.0 == craft)
         .ok_or(refusals::NOT_NOW)?;
@@ -1227,7 +1228,7 @@ fn command(world: &mut World, craft: SimId, order: PilotOrder) -> Result<(), Ref
         PilotOrder::Follow(Some(leader)) => {
             here(world, leader)?;
             // Who follows itself in the end follows nobody.
-            let mut pilots = world.query::<(&Id, &CraftPilot)>();
+            let mut pilots = world.kept::<(&Id, &CraftPilot)>();
             let mut wing_of = |id: SimId| {
                 let pilot = pilots.iter(world).find(|(own, _)| own.0 == id);
                 pilot.and_then(|(_, pilot)| pilot.wing.map(|wing| wing.leader))
@@ -1251,7 +1252,7 @@ fn command(world: &mut World, craft: SimId, order: PilotOrder) -> Result<(), Ref
         _ => None,
     };
     let most = (world.resource::<RuleBookRes>().0.vehicles.orders).route_places;
-    let mut crafts = world.query::<(Entity, &Id, &CraftBody, &mut CraftPilot, Option<&Route>)>();
+    let mut crafts = world.kept::<(Entity, &Id, &CraftBody, &mut CraftPilot, Option<&Route>)>();
     let (entity, _, body, mut pilot, route) = (crafts.iter_mut(world))
         .find(|(_, id, ..)| id.0 == craft)
         .ok_or(refusals::NOT_NOW)?;
@@ -1301,7 +1302,7 @@ fn change_systems(
     let now = world.resource::<Clock>().time_ms;
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
-    let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftSystems)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, &mut CraftSystems)>();
     let (_, body, mut systems) = (crafts.iter_mut(world))
         .find(|(id, ..)| id.0 == craft)
         .ok_or(refusals::VEHICLE)?;

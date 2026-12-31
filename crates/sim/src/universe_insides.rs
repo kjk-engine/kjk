@@ -57,6 +57,8 @@ struct Needs {
     home: CellId,
     /// The record of the ship.
     class: InternId,
+    /// A player is in the room of the ship or in one of its seats.
+    has_player: bool,
 }
 
 impl Universe {
@@ -102,7 +104,14 @@ impl Universe {
         };
         (self.space.awaited, self.space.areas) = Default::default();
         self.space.areas.extend(self.space.sought.iter().cloned());
-        for (ship, Needs { home, class }) in needed {
+        // Players who are aboard come first. The ships beside theirs get what is left.
+        let mut needed: Vec<(SimId, Needs)> = needed.into_iter().collect();
+        needed.sort_by_key(|(_, needs)| !needs.has_player);
+        let crewed: BTreeSet<SimId> = (needed.iter())
+            .filter_map(|(ship, needs)| needs.has_player.then_some(*ship))
+            .collect();
+        for (ship, needs) in needed {
+            let Needs { home, class, .. } = needs;
             let Some(inside) = self.inside_of_ship(home, class) else {
                 continue;
             };
@@ -116,7 +125,12 @@ impl Universe {
             }
             // A ship on the ground keeps its room, but it does not get one there.
             let flies = (self.frames().get(&home)).is_some_and(|frame| self.is_open(frame));
-            if !flies && known.is_none() || !self.has_place_for_a_room() {
+            if !flies && known.is_none() {
+                continue;
+            }
+            let has_place = self.has_place_for_a_room()
+                || needs.has_player && self.takes_a_room(&crewed) && self.has_place_for_a_room();
+            if !has_place {
                 continue;
             }
             let like = self.space.like(home);
@@ -261,6 +275,17 @@ impl Universe {
         }
     }
 
+    /// Stores a room that nobody is in and whose ship is none of `crewed`, so that a ship with a
+    /// player can have a room. The answer is whether there was one.
+    fn takes_a_room(&mut self, crewed: &BTreeSet<SimId>) -> bool {
+        let ships: BTreeMap<CellId, SimId> = (self.insides().into_iter())
+            .map(|(ship, room)| (room, ship))
+            .collect();
+        let is_spare = |room: &CellId| ships.get(room).is_none_or(|ship| !crewed.contains(ship));
+        let spare = self.idle_rooms().into_iter().find(is_spare);
+        spare.is_some_and(|room| self.demote_cell(room).is_ok())
+    }
+
     /// Whether one more room can be active. The other cells need places too, so the rooms
     /// have only a share of them, and one place stays free.
     fn has_place_for_a_room(&self) -> bool {
@@ -319,6 +344,7 @@ impl Universe {
                 }
             }
         }
+        let with_players = crewed.clone();
         crewed.extend(self.story_ships_with(&homes));
         // Nobody goes aboard of a ship that an AI pilot flies.
         let docked: Vec<SimId> = (self.ships_before_players().into_iter())
@@ -343,7 +369,13 @@ impl Universe {
             let class = cell.craft_body(ship)?.class;
             let vehicle = cell.sim().level().vehicles().vehicle(class)?;
             vehicle.record.inside.as_ref()?;
-            Some((ship, Needs { home, class }))
+            let has_player = with_players.contains(&ship);
+            let needs = Needs {
+                home,
+                class,
+                has_player,
+            };
+            Some((ship, needs))
         };
         crewed.into_iter().filter_map(needs).collect()
     }

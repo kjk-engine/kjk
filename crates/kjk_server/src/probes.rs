@@ -679,7 +679,7 @@ listen = "127.0.0.1:7401"
     let read = |text: &str| Settings::parse(text, Path::new("server"));
     let settings = read(right).expect("the right settings");
     assert_eq!(settings.folder, Path::new("server").join("saves"));
-    assert_eq!((settings.seats, settings.cells), (32, 16));
+    assert_eq!((settings.seats, settings.cells), (32, 129));
     assert_eq!(settings.player_kb_s, 0, "no limit without the setting");
     assert!(
         settings.hide_unknown_ships,

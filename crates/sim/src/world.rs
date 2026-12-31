@@ -16,6 +16,7 @@
 //!   same everywhere; no `sin`, `cos` or `powf` from the platform library
 //!   (`crate::math` has the sim's own).
 
+use crate::kept::KeepsQueries as _;
 use crate::math::DetFloat as _;
 use std::sync::{Arc, OnceLock};
 
@@ -248,6 +249,8 @@ pub(crate) use sim_world::{RuleBookRes, Rules};
 /// The seats a world can hold, 0 to 63: a trigger or a doorway keeps who
 /// stands in it as one bit per seat (`ObjectState::tenants`).
 pub const MAX_SEATS: u8 = 64;
+// There is a cell for everybody, however far apart the players are.
+const _: () = assert!(sim_core::MAX_ACTIVE_CELLS == sim_core::cells_for(MAX_SEATS));
 
 /// What the seats past the first play (I30 P2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,7 +626,7 @@ fn sides_of<'a>(
 #[cfg(feature = "probes")]
 pub fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
     let level = world.resource::<Static>().0.clone();
-    let mut actors = world.query::<(
+    let mut actors = world.kept::<(
         &Id,
         Option<&Avatar>,
         Option<&Object>,
@@ -1059,7 +1062,7 @@ impl SimWorld {
         let stance = stances::made_with(self.saber_rules(), self.level(), stances::SEAT);
         let mut players = self
             .world
-            .query::<(&Id, &Avatar, &mut PlayerSheet, &mut Fighting)>();
+            .kept::<(&Id, &Avatar, &mut PlayerSheet, &mut Fighting)>();
         let (id, mut sheet, mut fighting) = players
             .iter_mut(&mut self.world)
             .find(|(_, avatar, ..)| avatar.0 == seat)
@@ -1119,7 +1122,7 @@ impl SimWorld {
             .cloned()
             .ok_or("the level has no scripts")?;
         let before = {
-            let mut players = self.world.query::<(&Id, &Avatar, &PlayerSheet)>();
+            let mut players = self.world.kept::<(&Id, &Avatar, &PlayerSheet)>();
             players
                 .iter(&self.world)
                 .find(|(_, avatar, _)| avatar.0 == seat)
@@ -1164,7 +1167,7 @@ impl SimWorld {
             .collect();
         let mut players = self
             .world
-            .query::<(&Avatar, &mut PlayerSheet, &mut Fighting)>();
+            .kept::<(&Avatar, &mut PlayerSheet, &mut Fighting)>();
         let (mut sheet, mut fighting) = players
             .iter_mut(&mut self.world)
             .find(|(avatar, ..)| avatar.0 == seat)
@@ -1211,7 +1214,7 @@ impl SimWorld {
                 Ok((slot, facts))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut players = self.world.query::<(&Id, &Avatar, &mut PlayerSheet)>();
+        let mut players = self.world.kept::<(&Id, &Avatar, &mut PlayerSheet)>();
         let (id, mut sheet) = players
             .iter_mut(&mut self.world)
             .find(|(_, avatar, _)| avatar.0 == seat)
@@ -1232,13 +1235,13 @@ impl SimWorld {
     pub fn add_player_flags(&mut self, flags: u16) {
         let mut own = self
             .world
-            .query_filtered::<(&Avatar, &mut PlayerSheet), Without<Object>>();
+            .kept_filtered::<(&Avatar, &mut PlayerSheet), Without<Object>>();
         for (_, mut sheet) in own.iter_mut(&mut self.world) {
             sheet.0.flags |= flags;
         }
         let mut benched = self
             .world
-            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+            .kept_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
         for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags |= flags;
         }
@@ -1247,13 +1250,13 @@ impl SimWorld {
     /// Clears `flags` on every player's sheet (a test aid a checkpoint was
     /// made with, taken off again).
     pub fn drop_player_flags(&mut self, flags: u16) {
-        let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
+        let mut players = self.world.kept::<(&Avatar, &mut PlayerSheet)>();
         for (_, mut sheet) in players.iter_mut(&mut self.world) {
             sheet.0.flags &= !flags;
         }
         let mut benched = self
             .world
-            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+            .kept_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
         for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags &= !flags;
         }
@@ -1261,7 +1264,7 @@ impl SimWorld {
 
     /// Every player's rank in skill `row` (`skills.2da`) set to `rank`.
     pub fn set_player_skill(&mut self, row: usize, rank: u8) {
-        let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
+        let mut players = self.world.kept::<(&Avatar, &mut PlayerSheet)>();
         for (_, mut sheet) in players.iter_mut(&mut self.world) {
             if let Some(skill) = sheet.0.skills.get_mut(row) {
                 *skill = rank;
@@ -1285,12 +1288,12 @@ impl SimWorld {
         let lent = lent(&self.world.resource::<scripts::Scripts>().state.party);
         let mut creatures = self
             .world
-            .query_filtered::<(&Id, &Player, &Fighting), Without<Avatar>>();
+            .kept_filtered::<(&Id, &Player, &Fighting), Without<Avatar>>();
         let mut players = self
             .world
-            .query::<(&Id, &Avatar, &Player, Option<&Fighting>)>();
-        let mut objects = self.world.query::<&Object>();
-        let mut placed = self.world.query::<(&Id, &Object)>();
+            .kept::<(&Id, &Avatar, &Player, Option<&Fighting>)>();
+        let mut objects = self.world.kept::<&Object>();
+        let mut placed = self.world.kept::<(&Id, &Object)>();
         let world = &self.world;
         let bulks = interaction::bulks(placed.iter(world));
         let lent_fighter = lent.and_then(|id| {
@@ -1386,8 +1389,8 @@ impl SimWorld {
     /// `uses::Target::aimed`) past nothing but the object, doors as they
     /// stand. For a driver choosing where to stand to use something.
     pub fn may_use(&mut self, user: &MotionState, index: u32, verb: Verb) -> bool {
-        let mut objects = self.world.query::<(&Id, &Object)>();
-        let mut bodies = self.world.query::<(&Id, &Player, &Fighting)>();
+        let mut objects = self.world.kept::<(&Id, &Object)>();
+        let mut bodies = self.world.kept::<(&Id, &Player, &Fighting)>();
         let world = &self.world;
         let Some((id, object)) = objects
             .iter(world)
@@ -1566,7 +1569,7 @@ impl SimWorld {
                 // A mod can give a craft a component too.
                 let mut crafts = self
                     .world
-                    .query_filtered::<&Id, With<sim_world::craft::CraftBody>>();
+                    .kept_filtered::<&Id, With<sim_world::craft::CraftBody>>();
                 self.live_ids_scratch
                     .extend(crafts.iter(&self.world).map(|id| id.0));
                 self.live_ids_scratch.sort_unstable_by_key(|id| id.0);

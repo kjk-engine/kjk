@@ -177,13 +177,13 @@ impl State {
                 .iter()
                 .map(|(row, multiplier)| (*row, *multiplier))
                 .collect(),
-            known: self.known.clone(),
+            known: (*self.known).clone(),
             empty: containers
                 .iter()
                 .copied()
                 .filter(|container| self.loot(*container).next().is_none())
                 .collect(),
-            seen_templates: self.seen_templates.clone(),
+            seen_templates: (*self.seen_templates).clone(),
             purses: self.player_purses(),
             packs: self.player_packs(),
             offers: self.offers(),

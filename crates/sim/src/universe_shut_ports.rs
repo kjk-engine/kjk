@@ -12,6 +12,7 @@ use sim_core::{CellId, SimId};
 use sim_world::{Avatar, Id};
 
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::notice::Notice;
 use crate::universe::Universe;
 use crate::universe_ports::Gate;
@@ -59,7 +60,7 @@ impl Universe {
         let port = end.port.at.point([0.0, 0.0, end.floor()]);
         let port = port.map(|metres| metres as f32);
         let world = cell.peek();
-        let mut all = world.query::<(&Id, &Avatar)>();
+        let mut all = world.kept::<(&Id, &Avatar)>();
         let players: Vec<(SimId, Seat)> = (all.iter(world))
             .map(|(id, avatar)| (id.0, avatar.0))
             .collect();

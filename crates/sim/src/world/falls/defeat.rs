@@ -25,6 +25,7 @@ use crate::combat::fighter::{Fighter, FighterSimExt as _, Revive};
 use crate::events::Told;
 use crate::hooks::Hooks;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::motion::{self, MotionState};
 use crate::snapshot::SimId;
 
@@ -50,7 +51,7 @@ fn members(world: &mut World, now: u64) -> Vec<Member> {
         .get_resource::<sim_world::UniversePartyView>()
         .cloned();
     let ledger = world.resource::<Scripts>().state.mods.factions.clone();
-    let mut people = world.query::<(Entity, &Id, Option<&Avatar>, &Fighting)>();
+    let mut people = world.kept::<(Entity, &Id, Option<&Avatar>, &Fighting)>();
     let mut host = None;
     let mut all: Vec<Member> = Vec::new();
     // The companions, who get the host's group at the end.
@@ -223,7 +224,7 @@ fn wake(world: &mut World, entity: Entity, (nth, count): (usize, usize), now: u6
         let origin = room.next()?;
         Some((origin.map(|part| part / UNIT), entry.yaw))
     });
-    let mut bodies = world.query::<(&mut Fighting, &mut Player)>();
+    let mut bodies = world.kept::<(&mut Fighting, &mut Player)>();
     let Ok((mut of, mut player)) = bodies.get_mut(world, entity) else {
         return;
     };

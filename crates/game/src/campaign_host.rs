@@ -291,7 +291,7 @@ impl Campaign {
         let new_module = world.hooks().session.new_module;
         let cell = CellWorld::from_sim(FIRST, world);
         let mut universe = Universe::from_single_cell(cell, config.seed);
-        let mode = UniverseMode::multi_cell(sim::MAX_ACTIVE_CELLS);
+        let mode = UniverseMode::multi_cell(sim::cells_for(config.seats));
         (mode.and_then(|mode| universe.set_mode(mode))).map_err(|why| why.to_string())?;
         universe.set_transition_rule(new_module);
         if let Some(site) = level.universe().landable_in(level.name()) {
@@ -359,6 +359,7 @@ impl Campaign {
             .ok_or("the first cell of the save does not run")?
             .snapshot();
         let seats = after.seats();
+        (universe.set_most_cells(sim::cells_for(seats))).map_err(|why| why.to_string())?;
         let config = WorldConfig { seats, ..config };
         if head.space.like(primary) != primary {
             // The save was made in space. The players load the area that the space is like first,

@@ -15,6 +15,7 @@ use sim_world::{Absent, Avatar, Away, Id, Object};
 
 use crate::cell_world::CellWorld;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 
 type Cells = BTreeMap<CellId, CellWorld>;
 
@@ -62,7 +63,7 @@ impl CellIndex {
             noted.seats.clear();
         }
         let mut all = world
-            .query_filtered::<(&Id, Option<&Avatar>, Option<&Absent>, Has<Object>), Allow<Away>>();
+            .kept_filtered::<(&Id, Option<&Avatar>, Option<&Absent>, Has<Object>), Allow<Away>>();
         for (id, avatar, absent, object) in all.iter(world) {
             self.entities.insert(id.0, cell);
             let seat = avatar.map(|avatar| &avatar.0);

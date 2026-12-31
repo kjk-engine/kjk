@@ -38,6 +38,7 @@ use sim_world::{Avatar, Fighter, Fighting, Id, Object, Player, PlayerSheet};
 use crate::cell_world::CellWorld;
 use crate::combat::damage::Relation;
 use crate::combat::sheet::{Sheet, factions};
+use crate::kept::KeepsQueries as _;
 use crate::motion::EYE_HEIGHT;
 use crate::snapshot::{EntityState, Snapshot};
 use crate::universe::{Universe, seam_engagement};
@@ -168,9 +169,9 @@ impl<'a> Band<'a> {
     ) -> Option<Self> {
         let level = cell.sim().level().clone();
         let world = cell.peek();
-        let mut objects = world.query::<&Object>();
+        let mut objects = world.kept::<&Object>();
         let doors = level.states(objects.iter(world).map(|one| (one.index, &one.state)));
-        let mut bodies = world.query_filtered::<Body<'static>, Without<Attached>>();
+        let mut bodies = world.kept_filtered::<Body<'static>, Without<Attached>>();
         let fighters = bodies.iter(world).map(Combatant::of_body);
         let place = Place {
             level,
@@ -436,7 +437,7 @@ impl Universe {
             return BTreeSet::new();
         };
         let world = cell.peek();
-        let mut all = world.query_filtered::<Body<'static>, Without<Attached>>();
+        let mut all = world.kept_filtered::<Body<'static>, Without<Attached>>();
         (all.iter(world))
             .filter(|(id, ..)| asked.contains(&id.0))
             .filter(|body| band.keeps(Combatant::of_body(*body)))

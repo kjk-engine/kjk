@@ -13,6 +13,7 @@ use super::{Id, Static, craft_facts, craft_spawn};
 use crate::action::HostOrder;
 use crate::components::ModComponentTables;
 use crate::events::Told;
+use crate::kept::KeepsQueries as _;
 use crate::script::mods::{Refusal, refusals};
 
 /// The name of the program among the ids of the mods in the events. No mod can have it, because
@@ -71,7 +72,7 @@ fn craft(world: &mut World, key: u32, state: &[u8]) -> Result<(), Refusal> {
     let id = craft_spawn::restore(world, state)?;
     let level = world.resource::<Static>().0.clone();
     let class = world
-        .query::<(&Id, &sim_world::craft::CraftBody)>()
+        .kept::<(&Id, &sim_world::craft::CraftBody)>()
         .iter(world)
         .find_map(|(own, craft)| (own.0 == id).then_some(craft.class));
     let vehicle = class.and_then(|class| level.vehicles().vehicle(class));
@@ -93,7 +94,7 @@ fn component_of(
     (mod_id, component): (&str, &str),
     bytes: Option<&[u8]>,
 ) -> Result<(), Refusal> {
-    if !world.query::<&Id>().iter(world).any(|id| id.0 == of) {
+    if !world.kept::<&Id>().iter(world).any(|id| id.0 == of) {
         return Err(refusals::HOLDER);
     }
     let mut tables = world.resource_mut::<ModComponentTables>();

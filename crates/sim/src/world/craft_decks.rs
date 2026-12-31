@@ -5,6 +5,7 @@
 //! The ship is free again as soon as its pilot flies off, or when the other craft is gone.
 //! It leaves with the speed of the deck.
 
+use crate::kept::KeepsQueries as _;
 use bevy_ecs::prelude::World;
 use sim_core::SimId;
 use sim_world::Clock;
@@ -26,7 +27,7 @@ fn is_on_deck(craft: &CraftBody, on: Option<&Attached>) -> bool {
 /// (`craft_stages::vehicle_systems`).
 pub(super) fn run(world: &mut World) {
     let clock = *world.resource::<Clock>();
-    let mut rows = world.query::<(&CraftBody, Option<&Attached>)>();
+    let mut rows = world.kept::<(&CraftBody, Option<&Attached>)>();
     if clock.msec == 0 || !rows.iter(world).any(|(craft, on)| is_on_deck(craft, on)) {
         return;
     }

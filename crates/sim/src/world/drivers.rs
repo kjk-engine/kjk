@@ -59,6 +59,7 @@ use bevy_ecs::prelude::*;
 use super::{Avatar, Fighting, Id, Inputs, Object, Player, SeatsHeld};
 use crate::combat::fighter::Life;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::script::dialogue::Release;
 use crate::snapshot::SimId;
 
@@ -222,12 +223,12 @@ pub(super) fn assign(world: &mut World) {
     // The companion leading the party is seat 0's body (`super::lent`).
     let lent = super::lent(table);
     let players: Vec<Seat> = world
-        .query_filtered::<&Avatar, Without<Object>>()
+        .kept_filtered::<&Avatar, Without<Object>>()
         .iter(world)
         .map(|avatar| avatar.0)
         .collect();
     let mut members: Vec<Member> = world
-        .query_filtered::<(Entity, &Id, &Fighting), (With<Object>, With<Player>)>()
+        .kept_filtered::<(Entity, &Id, &Fighting), (With<Object>, With<Player>)>()
         .iter(world)
         .map(|(entity, id, fighting)| {
             let follows = fighting.0.mind.leader.is_some();

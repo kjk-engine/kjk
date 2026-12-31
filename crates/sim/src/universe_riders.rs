@@ -11,6 +11,7 @@ use sim_world::{Fighting, Id};
 
 use crate::cell_world::CellWorld;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::universe::Universe;
 use crate::world::Module;
 
@@ -23,7 +24,7 @@ pub(crate) struct Riders {
 impl Riders {
     pub fn of(cell: &mut CellWorld) -> Self {
         let world = cell.peek();
-        let mut all = world.query::<(&Id, &Attached, Option<&Fighting>)>();
+        let mut all = world.kept::<(&Id, &Attached, Option<&Fighting>)>();
         let mut list: Vec<_> = (all.iter(world))
             // Who has a seat from a distance stays, and then has it no more.
             .filter(|(_, on, _)| !matches!(on.slot, AttachSlot::Remote(_)))
@@ -171,7 +172,7 @@ impl Universe {
             return false;
         };
         let world = cell.peek();
-        let mut bodies = world.query::<(&Id, &CraftBody)>();
+        let mut bodies = world.kept::<(&Id, &CraftBody)>();
         (bodies.iter(world)).all(|(id, body)| !all.contains(&id.0) || body.reaches(way))
     }
 
@@ -182,7 +183,7 @@ impl Universe {
             return false;
         };
         let world = cell.peek();
-        let mut all = world.query::<(&Id, &Attached)>();
+        let mut all = world.kept::<(&Id, &Attached)>();
         all.iter(world).any(|(id, _)| id.0 == sim_id)
     }
 }

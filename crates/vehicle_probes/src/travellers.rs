@@ -35,7 +35,7 @@ const PLAYERS: usize = 6;
 
 /// The most cells that the host steps: the field, the houses, the inside of the ship, and
 /// what is left of open space.
-const MOST_CELLS: u8 = 12;
+const MOST_CELLS: u16 = 12;
 
 /// A cell that no player uses is stored after so many ticks.
 const UNUSED: u64 = 250;

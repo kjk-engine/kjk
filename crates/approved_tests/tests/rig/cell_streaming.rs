@@ -189,7 +189,7 @@ fn the_host_keeps_only_the_levels_of_active_cells() {
 /// names it.
 #[test]
 fn a_policy_with_a_wrong_number_is_an_error() {
-    type Numbers = (f32, f32, f32, f32, f32, u64, u8);
+    type Numbers = (f32, f32, f32, f32, f32, u64, u16);
     type Change = fn(&mut Numbers);
     let usual: Numbers = (8.0, 16.0, 26.0, 9.0, 0.75, 750, 3);
     let policy = |(near, far, gone, speed, loads, ticks, cells): Numbers| {
@@ -207,9 +207,12 @@ fn a_policy_with_a_wrong_number_is_an_error() {
         (|n| n.4 = -0.1, "is -0.1, and it has to be from 0 to"),
         (|n| n.5 = 624, "is 624, and it has to be from 625 to 1250"),
         (|n| n.5 = 1251, "is 1251, and it has to be from 625 to 1250"),
-        (|n| n.6 = 0, "is 0, and it has to be from 1 to 16"),
-        (|n| n.6 = 17, "is 17, and it has to be from 1 to 16"),
-        (|n| n.6 = 255, "is 255, and it has to be from 1 to 16"),
+        (|n| n.6 = 0, "is 0, and it has to be from 1 to 257"),
+        (|n| n.6 = 258, "is 258, and it has to be from 1 to 257"),
+        (
+            |n| n.6 = u16::MAX,
+            "is 65535, and it has to be from 1 to 257",
+        ),
     ];
     for (change, told) in cases {
         let mut numbers = usual;

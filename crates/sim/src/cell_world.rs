@@ -21,6 +21,7 @@ use crate::campaign::CampaignState;
 use crate::components::ModComponentTables;
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
+use crate::kept::KeepsQueries as _;
 use crate::notice::Notice;
 use crate::script::{CampaignScriptState, CellScriptState, State};
 use crate::snapshot::{EntityState, Snapshot, Stash};
@@ -109,20 +110,25 @@ const KEPT_LINES: usize = 1_000;
 /// (in PR 4.1a+) a multi-cell `Universe`.
 pub struct CellWorld {
     cell_id: CellId,
-    sim: SimWorld,
+    /// It is large, and a cell goes from thread to thread in each tick (`CellPool`).
+    sim: Box<SimWorld>,
     /// Its last snapshot, as long as nothing has changed the cell since.
     as_is: Option<Arc<Snapshot>>,
     /// The memory of the entities of an older snapshot, for the next one.
     spare: Vec<EntityState>,
+    /// The cell as it was before the last tick of its universe, when it can have to do that tick
+    /// again. It stays until the next tick, so that the thread which steps the cell frees it.
+    before: Option<Box<RewindPoint>>,
 }
 
 impl CellWorld {
     fn with(cell_id: CellId, sim: SimWorld) -> Self {
         Self {
             cell_id,
-            sim,
+            sim: Box::new(sim),
             as_is: None,
             spare: Vec::new(),
+            before: None,
         }
     }
 
@@ -223,7 +229,7 @@ impl CellWorld {
             return;
         }
         let world = &mut self.sim.world;
-        let mut all = world.query_filtered::<&Id, Allow<Away>>();
+        let mut all = world.kept_filtered::<&Id, Allow<Away>>();
         let living = all.iter(world).map(|id| id.0).collect();
         let instances = &mut self.sim_mut().world.resource_mut::<Module>().instances;
         instances.free_others(&living);
@@ -236,7 +242,7 @@ impl CellWorld {
         let every_ms = self.sim.rules().world.timings.damaged_every_ms;
         let world = &mut self.sim_mut().world;
         let now_ms = world.resource::<Clock>().time_ms;
-        let mut all = world.query_filtered::<&Id, Allow<Away>>();
+        let mut all = world.kept_filtered::<&Id, Allow<Away>>();
         let here: BTreeSet<u32> = all.iter(world).map(|id| id.0.0).collect();
         let mut scripts = world.resource_mut::<Scripts>();
         let Scripts { state, report, .. } = &mut *scripts;
@@ -256,7 +262,7 @@ impl CellWorld {
 
     /// Unwraps the inner [`SimWorld`].
     pub fn into_sim(self) -> SimWorld {
-        self.sim
+        *self.sim
     }
 
     /// This cell's stable [`CellId`].
@@ -370,6 +376,25 @@ impl CellWorld {
     pub fn rewind_point(&mut self, tick: u64) -> RewindPoint {
         let snapshot = self.shared_snapshot();
         self.sim.rewind_point(tick, snapshot)
+    }
+
+    /// Notes how the cell is before the tick `tick`, for [`Self::go_back`]. With none it will not
+    /// have to do the tick again.
+    pub(crate) fn note_before(&mut self, tick: Option<u64>) {
+        self.before = None;
+        self.before = tick.map(|tick| Box::new(self.rewind_point(tick)));
+    }
+
+    /// Whether [`Self::go_back`] can take the last tick back.
+    pub(crate) fn can_go_back(&self) -> bool {
+        self.before.is_some()
+    }
+
+    /// Takes the last tick back ([`Self::put_back`]), if the cell noted how it was before it.
+    pub(crate) fn go_back(&mut self, had: &CampaignState) {
+        if let Some(point) = self.before.take() {
+            self.put_back(*point, had);
+        }
     }
 
     /// Takes this cell's last tick back. It is again as it was at `point`, right

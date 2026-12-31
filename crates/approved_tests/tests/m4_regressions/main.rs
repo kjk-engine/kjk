@@ -89,7 +89,7 @@ fn universe_of(
 ) -> Universe {
     approved_tests::init_stage_plugins();
     let (first, level) = cells[0].clone();
-    let most = cells.len().max(3) as u8;
+    let most = cells.len().max(3) as u16;
     let mut universe =
         Universe::new_multi_cell(most, first, frame(first, 0), config, level).expect("first cell");
     for (place, (id, level)) in cells.iter().enumerate().skip(1) {

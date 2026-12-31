@@ -12,6 +12,7 @@ use super::super::{Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Tal
 use crate::combat::Relation;
 use crate::combat::fighter::Life;
 use crate::combat::sheet::flags;
+use crate::kept::KeepsQueries as _;
 use crate::snapshot::SimId;
 
 /// What the gate says of a target.
@@ -139,7 +140,7 @@ impl<'a> Gate<'a> {
 #[allow(clippy::type_complexity)]
 pub(crate) fn of(world: &mut World) -> Gate<'_> {
     let leader = super::credit(world);
-    let mut query = world.query::<(
+    let mut query = world.kept::<(
         &Id,
         Option<&Avatar>,
         Option<&Object>,

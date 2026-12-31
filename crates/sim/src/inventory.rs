@@ -21,6 +21,7 @@ use crate::combat::Sheet;
 use crate::combat::gear::Gear;
 use crate::combat::items::{self, Carried};
 use crate::combat::sheet::{DAMAGE_TYPES, Guards, Weapon};
+use crate::shared::Shared;
 use crate::wire::{DecodeError, Reader, Writer};
 
 pub mod properties;
@@ -1207,14 +1208,16 @@ impl Item {
 /// (`Deref`), changed only through `insert`, `remove` and `get_mut`, which
 /// keep the holders' index, so what a holder has is found without looking
 /// at every item (the items of every module left stay in play, thousands
-/// by the late game).
-#[derive(Clone)]
+/// by the late game). A copy has the same maps until one of the two changes, because every cell
+/// of a universe has a copy.
+#[derive(Clone, Default)]
 pub struct Items {
-    by_id: BTreeMap<u32, Item>,
-    by_holder: BTreeMap<u32, BTreeSet<u32>>,
+    by_id: Shared<BTreeMap<u32, Item>>,
+    by_holder: Shared<BTreeMap<u32, BTreeSet<u32>>>,
     /// A number no other items of this process have unless they hold the
-    /// same (`stamp`). It is no part of the game's state: it is not
-    /// written, hashed or compared.
+    /// same (`stamp`). It is 0 without a change, because there are no items
+    /// then. It is no part of the game's state: it is not written, hashed or
+    /// compared.
     stamp: u64,
 }
 
@@ -1222,16 +1225,6 @@ pub struct Items {
 fn next_stamp() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-impl Default for Items {
-    fn default() -> Items {
-        Items {
-            by_id: BTreeMap::new(),
-            by_holder: BTreeMap::new(),
-            stamp: next_stamp(),
-        }
-    }
 }
 
 impl Items {
@@ -1252,15 +1245,19 @@ impl Items {
         self.touch();
         let holder = item.holder;
         let was = self.by_id.insert(id, item);
+        let by_holder = &mut *self.by_holder;
         if let Some(was) = &was {
-            unindex(&mut self.by_holder, id, was.holder);
+            unindex(by_holder, id, was.holder);
         }
-        self.by_holder.entry(holder).or_default().insert(id);
+        by_holder.entry(holder).or_default().insert(id);
         was
     }
 
     pub fn remove(&mut self, id: &u32) -> Option<Item> {
         self.touch();
+        if !self.by_id.contains_key(id) {
+            return None;
+        }
         let item = self.by_id.remove(id)?;
         unindex(&mut self.by_holder, *id, item.holder);
         Some(item)
@@ -1269,6 +1266,9 @@ impl Items {
     /// The item to change; its holder's index follows it when done.
     pub fn get_mut(&mut self, id: &u32) -> Option<ItemMut<'_>> {
         self.touch();
+        if !self.by_id.contains_key(id) {
+            return None;
+        }
         let item = self.by_id.get_mut(id)?;
         Some(ItemMut {
             id: *id,
@@ -1307,13 +1307,6 @@ fn unindex(by_holder: &mut BTreeMap<u32, BTreeSet<u32>>, id: u32, holder: u32) {
     }
 }
 
-fn reindex(by_holder: &mut BTreeMap<u32, BTreeSet<u32>>, id: u32, was: u32, now: u32) {
-    if was != now {
-        unindex(by_holder, id, was);
-        by_holder.entry(now).or_default().insert(id);
-    }
-}
-
 impl std::ops::Deref for Items {
     type Target = BTreeMap<u32, Item>;
 
@@ -1349,7 +1342,7 @@ pub struct ItemMut<'a> {
     id: u32,
     was: u32,
     item: &'a mut Item,
-    by_holder: &'a mut BTreeMap<u32, BTreeSet<u32>>,
+    by_holder: &'a mut Shared<BTreeMap<u32, BTreeSet<u32>>>,
 }
 
 impl std::ops::Deref for ItemMut<'_> {
@@ -1368,7 +1361,12 @@ impl std::ops::DerefMut for ItemMut<'_> {
 
 impl Drop for ItemMut<'_> {
     fn drop(&mut self) {
-        reindex(self.by_holder, self.id, self.was, self.item.holder);
+        let now = self.item.holder;
+        if self.was != now {
+            let by_holder = &mut **self.by_holder;
+            unindex(by_holder, self.id, self.was);
+            by_holder.entry(now).or_default().insert(self.id);
+        }
     }
 }
 

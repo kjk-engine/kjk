@@ -37,7 +37,9 @@ computer, such as `kjk join 203.0.113.5:9301`. Their profiles need the same mods
 `mods` has the star systems of kjk and of KOTOR 1, and the friends then need no mods.
 
 - **Travel.** The friends do not have to stay together. Each of them can be on another planet, in a
-  ship or in space. The server runs up to 16 places at the same time (`cells`).
+  ship or in space. By itself the server has enough places for all of its players, even when each
+  of them is alone in a ship. More places at the same time need a faster computer. The setting
+  `cells` limits them, and the section about the settings says what happens then.
 - **Saves.** The server saves the universe every 30 seconds (`save_every_s`) and when it stops. A
   trade or a docking is saved at once. When the server starts again, everybody has the same
   character at the same place. There is only this one save. Nobody can load an older one.
@@ -99,7 +101,7 @@ A server needs the settings `folder`, `secret` and `directory`, and at least one
 | `secret` | required | The processes of the server know each other by it. It needs at least 16 letters. |
 | `directory` | required | The address where the directory waits for the processes. |
 | `seats` | 32 | How many players a universe can have, from 1 to 64. |
-| `cells` | 16 | How many cells of a universe can run at the same time, from 4 to 16. A cell is an area or a part of space. |
+| `cells` | 4 for each seat and 1 more, and at least 16 | How many cells of a universe can run at the same time, from 4 to 257. A cell is an area, a part of space or the room inside a ship. A server with 32 seats has 129. No player needs more than 4 cells at once. With a smaller number the players of a server that has spread out can wait at doors, and some of them cannot stand up from the seats of their ships until a room is free. |
 | `traffic` | true | Whether traders, raiders and patrols fly about. |
 | `ship` | `kjk.vehicles:vehicle/courier` | The record of the ships that stand in the port where new players begin. |
 | `ships` | 4 | How many of them stand there, from 0 to 64. |

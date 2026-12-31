@@ -36,8 +36,9 @@ pub struct Settings {
     pub directory: SocketAddr,
     /// How many players a universe can have.
     pub seats: u8,
-    /// How many cells of a universe can run at the same time.
-    pub cells: u8,
+    /// How many cells of a universe can run at the same time. Without the setting there are as
+    /// many as the players need when all of them are at different places (`sim::cells_for`).
+    pub cells: u16,
     /// Whether traders, raiders and patrols fly about.
     pub traffic: bool,
     /// The record of the ships that stand in the ports, and how many there are.
@@ -82,12 +83,17 @@ impl Settings {
             .map_err(|why: toml_edit::TomlError| why.to_string())?;
         let mut all = Table::of(document.as_table(), "");
         let path = |name: String| folder.join(name);
+        let seats = all.number("seats", 32, 1..=i64::from(sim::MAX_SEATS))?;
         let settings = Self {
             folder: path(all.text("folder")?),
             secret: all.text("secret")?,
             directory: all.address("directory")?,
-            seats: all.number("seats", 32, 1..=i64::from(sim::MAX_SEATS))?,
-            cells: all.number("cells", 16, 4..=i64::from(sim::MAX_ACTIVE_CELLS))?,
+            seats,
+            cells: all.number(
+                "cells",
+                i64::from(sim::cells_for(seats)),
+                4..=i64::from(sim::MAX_ACTIVE_CELLS),
+            )?,
             traffic: all.flag("traffic", true)?,
             ship: all.text_or("ship", "kjk.vehicles:vehicle/courier")?,
             ships: all.number("ships", 4, 0..=64)?,

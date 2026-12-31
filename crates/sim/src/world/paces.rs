@@ -12,6 +12,7 @@ use bevy_ecs::prelude::*;
 use sim_world::craft::{Attached, CellPhysics};
 
 use super::{Avatar, Clock, Fighting, Id, Player, RuleBookRes};
+use crate::kept::KeepsQueries as _;
 use crate::{SimId, math};
 
 /// The characters that do not act in every tick. They are found again before each tick, so no
@@ -47,7 +48,7 @@ pub(super) fn choose(world: &mut World) {
         slow.every = u32::try_from(rules.slow_every).unwrap_or(1);
         // Who sits in a ship does not move alone.
         let mut people =
-            world.query_filtered::<(&Id, Option<&Avatar>, &Player, &Fighting), Without<Attached>>();
+            world.kept_filtered::<(&Id, Option<&Avatar>, &Player, &Fighting), Without<Attached>>();
         let mut others = Vec::new();
         let mut players = Vec::new();
         for (id, avatar, body, fighting) in people.iter(world) {

@@ -44,10 +44,10 @@ pub use quat::DetQuat;
 pub use rng::SimRng;
 pub use row::ComponentRow;
 pub use universe::{
-    CellFrame, CellKind, CrossingEntry, DEFAULT_ACTIVE_CELLS, FRAME_STEP_MM, FrameForces,
-    FrameMotion, FramePos, GravityField, Joint, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, MOST_FRAMES_ABOVE,
-    Medium, ModuleTransition, Portal, PortalSpec, Rebase, RigidXform, Tier, TimeRule,
-    TransitionRule, UniverseMode, derive_cell_rng_streams, frame_and_parents, frame_xform,
-    world_origin_mm,
+    CELLS_OF_A_PLAYER, CellFrame, CellKind, CrossingEntry, DEFAULT_ACTIVE_CELLS, FRAME_STEP_MM,
+    FrameForces, FrameMotion, FramePos, GravityField, Joint, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM,
+    MOST_FRAMES_ABOVE, Medium, ModuleTransition, Portal, PortalSpec, Rebase, RigidXform, Tier,
+    TimeRule, TransitionRule, UniverseMode, cells_for, derive_cell_rng_streams, frame_and_parents,
+    frame_xform, world_origin_mm,
 };
 pub use wire::DecodeError;

@@ -18,6 +18,7 @@ use vehicle_api::SeatDef;
 use super::scripts::Scripts;
 use super::{RuleBookRes, Static, craft_stages, craft_systems};
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 
 /// A ship as the universe sees it when it travels.
 #[derive(Debug, Clone, Copy)]
@@ -76,7 +77,7 @@ pub(super) fn held(travel: &Travel, control: ControlFrame) -> ControlFrame {
 
 /// All ships in the cell that travel, by rising number.
 pub(crate) fn travelling(world: &mut World) -> Vec<(SimId, Travel)> {
-    let mut all = world.query::<(&Id, &Travel)>();
+    let mut all = world.kept::<(&Id, &Travel)>();
     let mut found: Vec<_> = (all.iter(world))
         .map(|(id, travel)| (id.0, *travel))
         .collect();
@@ -107,7 +108,7 @@ pub(super) fn is_in_command(world: &mut World, on: &Attached) -> bool {
         return false;
     };
     let level = world.resource::<Static>().0.clone();
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody)>();
     (crafts.iter(world))
         .find(|(id, _)| id.0 == on.parent)
         .and_then(|(_, craft)| {
@@ -126,7 +127,7 @@ fn commanding(world: &mut World) -> Vec<(Seat, SimId, bool)> {
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
     let lent = super::lent(&world.resource::<Scripts>().state.party);
-    let mut people = world.query::<(&Id, Option<&Avatar>, &Fighting, &Attached)>();
+    let mut people = world.kept::<(&Id, Option<&Avatar>, &Fighting, &Attached)>();
     let seated: Vec<(Seat, (SimId, u8), bool)> = (people.iter(world))
         .filter_map(|(id, avatar, fighting, on)| {
             let by = super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent)?;
@@ -136,7 +137,7 @@ fn commanding(world: &mut World) -> Vec<(Seat, SimId, bool)> {
             }
         })
         .collect();
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody)>();
     (seated.into_iter())
         .filter_map(|(by, (ship, nth), is_able)| {
             let (_, craft) = (crafts.iter(world)).find(|(id, _)| id.0 == ship)?;
@@ -158,7 +159,7 @@ pub(crate) fn ship(world: &mut World, id: SimId) -> Option<Ship> {
         Option<&'a Helm>,
         Option<&'a Travel>,
     );
-    let mut all = world.query::<Seen<'_>>();
+    let mut all = world.kept::<Seen<'_>>();
     let (_, craft, systems, on, helm, travel) = (all.iter(world)).find(|(own, ..)| own.0 == id)?;
     let vehicle = catalog.vehicle(craft.class)?;
     Some(Ship {
@@ -184,7 +185,7 @@ pub(crate) fn ship(world: &mut World, id: SimId) -> Option<Ship> {
 
 /// Puts the ship on its way, or ends its journey.
 pub(crate) fn set(world: &mut World, id: SimId, travel: Option<Travel>) {
-    let mut all = world.query::<(bevy_ecs::entity::Entity, &Id)>();
+    let mut all = world.kept::<(bevy_ecs::entity::Entity, &Id)>();
     let Some(entity) = (all.iter(world)).find_map(|(entity, own)| (own.0 == id).then_some(entity))
     else {
         return;
@@ -202,7 +203,7 @@ pub(crate) fn set(world: &mut World, id: SimId, travel: Option<Travel>) {
 
 /// Points the nose of the ship along `way`, or lets go of the helm without one.
 pub(crate) fn point(world: &mut World, id: SimId, way: Option<Vec3>) {
-    let mut all = world.query::<(bevy_ecs::entity::Entity, &Id, Option<&Helm>)>();
+    let mut all = world.kept::<(bevy_ecs::entity::Entity, &Id, Option<&Helm>)>();
     let found = (all.iter(world)).find(|(_, own, _)| own.0 == id);
     let Some((entity, old)) = found.map(|(entity, _, helm)| (entity, helm.copied())) else {
         return;
@@ -251,7 +252,7 @@ pub(crate) fn half_turn(x: f64, y: f64) -> [f64; 2] {
 
 /// Puts the ship where `body` is. It stands still there.
 pub(crate) fn put_at(world: &mut World, id: SimId, body: RigidState) {
-    let mut crafts = world.query::<(&Id, &mut CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &mut CraftBody)>();
     for (own, mut craft) in crafts.iter_mut(world) {
         if own.0 == id {
             craft.body = body;
@@ -261,7 +262,7 @@ pub(crate) fn put_at(world: &mut World, id: SimId, body: RigidState) {
 
 /// Stops the ships in `all`.
 pub(crate) fn halt(world: &mut World, all: &[SimId]) {
-    let mut crafts = world.query::<(&Id, &mut CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &mut CraftBody)>();
     for (id, mut craft) in crafts.iter_mut(world) {
         if all.contains(&id.0) {
             craft.body.vel = [0.0; 3];
@@ -273,7 +274,7 @@ pub(crate) fn halt(world: &mut World, all: &[SimId]) {
 /// The ships that go where `lead` goes: its squad, as far as it is at most `near_m` metres
 /// away and nothing holds it.
 pub(crate) fn squad(world: &mut World, lead: SimId, near_m: f32) -> Vec<SimId> {
-    let mut all = world.query_filtered::<(&Id, &CraftBody, Option<&Attached>, Option<&CraftPilot>), bevy_ecs::prelude::Without<CraftMissile>>();
+    let mut all = world.kept_filtered::<(&Id, &CraftBody, Option<&Attached>, Option<&CraftPilot>), bevy_ecs::prelude::Without<CraftMissile>>();
     let own = (all.iter(world)).find(|(id, ..)| id.0 == lead);
     let Some(at) = own.map(|(_, craft, ..)| craft.body.pos) else {
         return Vec::new();

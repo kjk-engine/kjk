@@ -25,6 +25,7 @@ use sim_world::{
 use crate::anchor::Moving;
 use crate::components::ModComponentTables;
 use crate::hooks::Hooks;
+use crate::kept::KeepsQueries as _;
 use crate::module::ObjectData;
 use crate::snapshot::{EntityState, Kind, Spawned};
 use crate::universe_crossing::{Baggage, speed_up};
@@ -76,7 +77,7 @@ impl Traveller {
             return None;
         }
         let world = &mut from.world;
-        let mut all = world.query_filtered::<(Entity, &Id), Allow<Away>>();
+        let mut all = world.kept_filtered::<(Entity, &Id), Allow<Away>>();
         let (entity, _) = all.iter(world).find(|(_, of)| of.0 == id)?;
         let object = world.get::<Object>(entity).cloned();
         let mut placed = world.get::<Placed>(entity).map(|placed| Placed(placed.0));

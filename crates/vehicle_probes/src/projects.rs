@@ -38,7 +38,7 @@ use crate::{CELL, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ground, holding};
 const PROJECTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/projects");
 /// So many cells can run at once: one for each of six players and some for ships that are on
 /// their way.
-const CELLS: u8 = 14;
+const CELLS: u16 = 14;
 /// The players begin side by side, so many metres apart.
 const APART_M: f32 = 80.0;
 /// A ship begins so far from its station, in metres. A jump can begin 5 km away from a station.

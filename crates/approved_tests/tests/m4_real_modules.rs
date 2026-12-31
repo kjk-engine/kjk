@@ -323,7 +323,7 @@ fn one_cell_step_times() {
 /// is in the first one.
 fn cells_of(starts: &[Start], cells: u32) -> Universe {
     let mut universe = Universe::from_single_cell(starts[0].cell(), 1);
-    let mode = UniverseMode::multi_cell(cells as u8).expect("at most 16");
+    let mode = UniverseMode::multi_cell(cells as u16).expect("not too many");
     universe.set_mode(mode).expect("one cell is active");
     for number in 1..cells {
         let start = &starts[number as usize % starts.len()];

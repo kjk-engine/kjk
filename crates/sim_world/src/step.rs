@@ -12,9 +12,10 @@ use crate::motion::Anim;
 
 /// Why a step runs. All three run the same systems on the same state; only
 /// what the authority alone may do differs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StepReason {
     /// The host's step: its result is the truth clients receive.
+    #[default]
     Authority,
     /// A client running ahead of the host with its own inputs. Skips what
     /// only the authority runs (scripts from I16, the placeholder spawner,
@@ -27,7 +28,7 @@ pub enum StepReason {
 }
 
 /// The step's tick, elapsed time, step length, and execution reason.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Clock {
     pub tick: u64,
     pub time_ms: u64,

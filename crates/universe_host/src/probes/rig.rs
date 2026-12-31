@@ -193,7 +193,7 @@ impl Setup {
     /// The same with all cells active. A session with one cell has the universe
     /// that a module of KOTOR has.
     fn with_all(&mut self, change: impl FnOnce(&mut Universe)) -> Universe {
-        let most = self.cells.len() as u8;
+        let most = self.cells.len() as u16;
         let (seats, sheet) = (self.seats, self.sheet);
         let config = |planned: &Planned| WorldConfig {
             seats,

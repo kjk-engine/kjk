@@ -3508,7 +3508,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     // is progress (Peragus' turret counts the troopers that
                     // board the Ebon Hawk, `107PER_MG_EBON`, until all 25 have).
                     if matches!(goal, Goal::Race | Goal::Turrets(_)) {
-                        let numbers = &world.script_state().numbers;
+                        let numbers = &*world.script_state().numbers;
                         if counted.as_ref() != Some(numbers) {
                             if counted.is_some() {
                                 clock_ms = hold;
@@ -4668,8 +4668,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 "gaps": report.gaps,
                 "missing": report.missing,
                 "runs": report.runs,
-                "globals": world.script_state().numbers,
-                "flags": world.script_state().booleans,
+                "globals": *world.script_state().numbers,
+                "flags": *world.script_state().booleans,
                 "party": goods(&world, &last),
                 "motion": motion.facts(),
                 "fights": fights.facts(),

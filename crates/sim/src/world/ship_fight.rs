@@ -20,6 +20,7 @@ use super::craft_around::Hull;
 use super::scripts::Scripts;
 use super::{Level, NextId, Static, StepReason, craft_docks, craft_fleets, craft_spawn, crafts};
 use crate::combat::sheet::factions;
+use crate::kept::KeepsQueries as _;
 use crate::minigame::{Score, pending};
 
 /// How far a ship that has no room goes up before it looks for room again.
@@ -139,7 +140,7 @@ pub(super) fn step(world: &mut World) {
 
 /// The craft that the first player on board sits in.
 fn ship_of_players(world: &mut World) -> Option<SimId> {
-    let mut players = world.query::<(&Avatar, &Attached)>();
+    let mut players = world.kept::<(&Avatar, &Attached)>();
     (players.iter(world))
         .min_by_key(|(avatar, _)| avatar.0)
         .map(|(_, on)| on.parent)
@@ -155,7 +156,7 @@ fn score(
     let is_out = |craft: &CraftBody, systems: Option<&CraftSystems>| {
         (catalog.vehicle(craft.class)).is_none_or(|vehicle| vehicle.is_disabled(systems))
     };
-    let mut crafts = world.query::<(&Id, &CraftBody, Option<&CraftSystems>, Option<&CraftPilot>)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody, Option<&CraftSystems>, Option<&CraftPilot>)>();
     let mut fighting = 0;
     let mut is_lost = true;
     for (id, craft, systems, pilot) in crafts.iter(world) {
@@ -215,7 +216,7 @@ fn bring_group(
     let catalog = level.vehicles();
     let formation = InternId::of(&group.formation);
     let body_of = |world: &mut World, id: SimId| {
-        let mut crafts = world.query::<(&Id, &CraftBody)>();
+        let mut crafts = world.kept::<(&Id, &CraftBody)>();
         (crafts.iter(world))
             .find(|(own, _)| own.0 == id)
             .map(|(_, craft)| craft.body)

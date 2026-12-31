@@ -67,6 +67,7 @@ use crate::action::Action;
 use crate::combat::sheet::skills;
 use crate::input::{Seat, TickInput};
 use crate::inventory::Catalog;
+use crate::kept::KeepsQueries as _;
 use crate::math::flat_distance as across;
 use crate::module::{ObjectData, Standing};
 use crate::notice::{Explosion, Notice, Sound};
@@ -739,7 +740,7 @@ pub(crate) fn cancel_laying(world: &mut bevy_ecs::prelude::World) {
     if cancelled_actors.is_empty() {
         return;
     }
-    let mut q = world.query::<(&super::Id, &mut super::Fighting)>();
+    let mut q = world.kept::<(&super::Id, &mut super::Fighting)>();
     for (id, mut fighting) in q.iter_mut(world) {
         if cancelled_actors.contains(&id.0.0)
             && fighting

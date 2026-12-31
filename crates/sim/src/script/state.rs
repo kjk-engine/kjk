@@ -16,6 +16,7 @@ use super::{Cast, SpellEvent, key};
 use crate::inventory::Item;
 use crate::module::ObjectData;
 use crate::remains::Corpse;
+use crate::shared::Shared;
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// Code a script deferred, waiting to run.
@@ -153,19 +154,19 @@ pub fn set_global<V>(globals: &mut BTreeMap<String, V>, name: &str, value: V) {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     /// Globals by name (`SetGlobalNumber`, `Boolean`, `String`).
-    pub numbers: BTreeMap<String, i32>,
-    pub booleans: BTreeMap<String, bool>,
-    pub strings: BTreeMap<String, String>,
+    pub numbers: Shared<BTreeMap<String, i32>>,
+    pub booleans: Shared<BTreeMap<String, bool>>,
+    pub strings: Shared<BTreeMap<String, String>>,
     /// Location globals by name (`SetGlobalLocation`): a place and facing.
-    pub places: BTreeMap<String, ([f32; 3], f32)>,
+    pub places: Shared<BTreeMap<String, ([f32; 3], f32)>>,
     /// Cell qualification for `places` (`PR 4.0b` / `B6`, defaults to `CellId::ROOT`).
-    pub place_cells: BTreeMap<String, crate::CellId>,
+    pub place_cells: Shared<BTreeMap<String, crate::CellId>>,
     /// The modules whose area the party may not leave for the Ebon Hawk
     /// (`SetAreaUnescapable`).
     pub unescapable: BTreeSet<String>,
     /// What scripts left waiting in each module the party left, by
     /// lowercase name (`Left`).
-    pub left: BTreeMap<String, Left>,
+    pub left: Shared<BTreeMap<String, Left>>,
     /// Objects' locals: (collision-free owner key, 0 for booleans or 1 for numbers, index).
     pub locals: BTreeMap<(crate::LocalOwnerKey, u8, i32), i32>,
     pub pending: VecDeque<Pending>,
@@ -259,7 +260,7 @@ pub struct State {
     pub xp: BTreeMap<u32, i32>,
     /// The classes and levels each character took here, by id
     /// (`script::levelling`), and the levels asked for, not yet taken.
-    pub careers: BTreeMap<u32, crate::levels::Career>,
+    pub careers: Shared<BTreeMap<u32, crate::levels::Career>>,
     /// The skill points each character left unspent, by id: its next level
     /// adds its own to them (`CSWCLevelUpStats::AddSkillPointsPerLevel`).
     pub unspent: BTreeMap<u32, u8>,
@@ -272,7 +273,7 @@ pub struct State {
     /// The facts of items in play whose templates the module's catalog
     /// lacks: made where their template was a module's own (Gadon's papers),
     /// carried on (`SimWorld::install`). KOTOR's item keeps its own data.
-    pub known: BTreeMap<String, crate::inventory::ItemFacts>,
+    pub known: Shared<BTreeMap<String, crate::inventory::ItemFacts>>,
     /// Creatures kept after death (`SetIsDestroyable(FALSE)`); the rest
     /// are taken away a while after it (`world::remains`).
     pub kept: BTreeSet<u32>,
@@ -391,7 +392,7 @@ pub struct State {
     pub credits_started: bool,
     /// Lowercased datapad templates previously carried by the party (`PARTY`),
     /// persisted across module transitions and saves for UI preview toasts.
-    pub seen_templates: BTreeSet<String>,
+    pub seen_templates: Shared<BTreeSet<String>>,
     /// True after decoding an older save before `seen_templates` existed so
     /// the next step with an item catalog seeds carried datapads (not saved).
     pub seed_seen_datapads: bool,
@@ -421,13 +422,13 @@ pub struct State {
 /// in [`State::split_campaign_cell`] / [`State::join_campaign_cell`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CampaignScriptState {
-    pub numbers: BTreeMap<String, i32>,
-    pub booleans: BTreeMap<String, bool>,
-    pub strings: BTreeMap<String, String>,
-    pub places: BTreeMap<String, ([f32; 3], f32)>,
-    pub place_cells: BTreeMap<String, crate::CellId>,
+    pub numbers: Shared<BTreeMap<String, i32>>,
+    pub booleans: Shared<BTreeMap<String, bool>>,
+    pub strings: Shared<BTreeMap<String, String>>,
+    pub places: Shared<BTreeMap<String, ([f32; 3], f32)>>,
+    pub place_cells: Shared<BTreeMap<String, crate::CellId>>,
     pub unescapable: BTreeSet<String>,
-    pub left: BTreeMap<String, Left>,
+    pub left: Shared<BTreeMap<String, Left>>,
     pub next: u64,
     pub spawned: BTreeSet<String>,
     pub next_effect: EffectIds,
@@ -438,10 +439,10 @@ pub struct CampaignScriptState {
     pub talk: super::dialogue::TalkCampaign,
     pub journal: Vec<(String, i32)>,
     pub xp: BTreeMap<u32, i32>,
-    pub careers: BTreeMap<u32, crate::levels::Career>,
+    pub careers: Shared<BTreeMap<u32, crate::levels::Career>>,
     pub unspent: BTreeMap<u32, u8>,
     pub levelling: Vec<(u32, crate::levels::Choices)>,
-    pub known: BTreeMap<String, crate::inventory::ItemFacts>,
+    pub known: Shared<BTreeMap<String, crate::inventory::ItemFacts>>,
     pub galaxy: Galaxy,
     pub reputation: std::sync::Arc<crate::module::Adjustments>,
     pub hints: Hints,
@@ -461,7 +462,7 @@ pub struct CampaignScriptState {
     pub button_mash: i32,
     pub subscreen: u8,
     pub credits_started: bool,
-    pub seen_templates: BTreeSet<String>,
+    pub seen_templates: Shared<BTreeSet<String>>,
     pub(crate) seed_seen_datapads: bool,
     pub load_from_save: bool,
     /// [`State::mods`].

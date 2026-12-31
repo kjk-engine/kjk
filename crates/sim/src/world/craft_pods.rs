@@ -38,6 +38,7 @@ use super::craft_seats::{self, Insides, Person};
 use super::{Clock, Inputs, NextId, RuleBookRes, Static, craft_objects, craft_spawn, crafts};
 use crate::events::Told;
 use crate::input::{Seat, TickInput};
+use crate::kept::KeepsQueries as _;
 use crate::notice::{Notice, Notices};
 
 /// How far a pod goes along its way at a time when its place is looked for, in metres, and
@@ -97,7 +98,7 @@ pub(super) fn from_seats(world: &mut World) {
 /// Whether the craft `id` is out of action.
 fn is_wreck(world: &mut World, id: SimId) -> bool {
     let level = world.resource::<Static>().0.clone();
-    let mut all = world.query::<(&Id, &CraftBody, &CraftSystems)>();
+    let mut all = world.kept::<(&Id, &CraftBody, &CraftSystems)>();
     let craft = (all.iter(world)).find(|(own, ..)| own.0 == id);
     craft.is_some_and(|(_, craft, systems)| {
         let vehicle = level.vehicles().vehicle(craft.class);
@@ -124,7 +125,7 @@ pub(super) fn set_adrift(world: &mut World, who: SimId, ship: SimId) -> Option<S
     let level = world.resource::<Static>().0.clone();
     let catalog = &**level.vehicles();
     let speed_m_s = (world.resource::<RuleBookRes>().0.vehicles.pods).adrift_m_s;
-    let mut all = world.query::<(&Id, &CraftBody, &Seats)>();
+    let mut all = world.kept::<(&Id, &CraftBody, &Seats)>();
     let (_, craft, seats) = (all.iter(world)).find(|(id, ..)| id.0 == ship)?;
     let (body, vehicle) = (craft.body, catalog.vehicle(craft.class));
     let nth = (seats.0.iter()).position(|seat| seat.occupant == Some(who))?;
@@ -171,7 +172,7 @@ pub(crate) fn launch(
     let catalog = &**level.vehicles();
     let book = &world.resource::<RuleBookRes>().0;
     let (speed_m_s, reach_m) = (book.vehicles.pods.speed_m_s, book.vehicles.seats.reach_m);
-    let mut all = world.query::<(&Id, &CraftBody, &CraftSystems, Option<&Travel>)>();
+    let mut all = world.kept::<(&Id, &CraftBody, &CraftSystems, Option<&Travel>)>();
     let craft = (all.iter(world)).find(|(own, ..)| own.0 == id);
     let (_, craft, systems, travel) = craft.ok_or(Notice::CannotUse)?;
     if matches!(travel, Some(Travel::Descent(_))) {
@@ -209,7 +210,7 @@ pub(crate) fn launch(
     let number = world.resource_mut::<NextId>().take();
     let number = number.ok_or(Notice::CannotUse)?;
     crafts::put(&mut world.spawn(Id(number)), Some(&craft));
-    let mut all = world.query::<(&Id, &mut CraftSystems)>();
+    let mut all = world.kept::<(&Id, &mut CraftSystems)>();
     if let Some((_, mut systems)) = all.iter_mut(world).find(|(own, _)| own.0 == id) {
         let used = hardpoint.id;
         for part in systems
@@ -258,7 +259,7 @@ pub(crate) fn put_in(world: &mut World, who: SimId, pod: SimId) {
 /// this member of the crew counts as gone.
 fn vacate(world: &mut World, who: SimId) {
     let level = world.resource::<Static>().0.clone();
-    let mut all = world.query::<(
+    let mut all = world.kept::<(
         &CraftBody,
         &mut CraftSystems,
         &Seats,
@@ -353,7 +354,7 @@ pub(super) fn crews_leave(world: &mut World) {
                 of(who).map_or((None, false), |person| person.stands_with())
             }
             Leaver::Name => {
-                let mut all = world.query::<(&Id, &mut CraftSystems)>();
+                let mut all = world.kept::<(&Id, &mut CraftSystems)>();
                 if let Some((_, mut systems)) = all.iter_mut(world).find(|(id, _)| id.0 == wreck.id)
                 {
                     systems.crew_gone = systems.crew_gone.saturating_add(1);
@@ -375,7 +376,7 @@ fn abandoned(
     is_due: impl Fn(SimId) -> bool,
 ) -> Vec<Abandoned> {
     let insides = world.resource::<Insides>().clone();
-    let mut all = world.query::<(
+    let mut all = world.kept::<(
         &Id,
         &CraftBody,
         &mut CraftSystems,
@@ -432,7 +433,7 @@ fn steer_away(
     (of_wreck, (faction, party)): (Option<CraftPilot>, (Option<u8>, bool)),
 ) {
     let far_m = world.resource::<RuleBookRes>().0.vehicles.pods.away_m;
-    let mut all = world.query::<(bevy_ecs::prelude::Entity, &Id, &CraftBody)>();
+    let mut all = world.kept::<(bevy_ecs::prelude::Entity, &Id, &CraftBody)>();
     let found = (all.iter(world)).find(|(_, id, _)| id.0 == pod);
     let Some((entity, _, craft)) = found else {
         return;
@@ -469,9 +470,9 @@ pub(super) fn break_up(world: &mut World) {
         .crew_adrift_ms;
     let level = world.resource::<Static>().0.clone();
     let insides = world.resource::<Insides>().clone();
-    let mut lines = world.query::<&Tow>();
+    let mut lines = world.kept::<&Tow>();
     let towed: Vec<SimId> = lines.iter(world).map(|tow| tow.craft).collect();
-    let mut all = world.query::<(
+    let mut all = world.kept::<(
         &Id,
         &CraftBody,
         &mut CraftSystems,
@@ -527,13 +528,13 @@ pub(super) fn break_up(world: &mut World) {
             }
         }
         let holds_another = is_wreck && {
-            let mut held = world.query::<(&CraftBody, &Attached)>();
+            let mut held = world.kept::<(&CraftBody, &Attached)>();
             held.iter(world).any(|(_, on)| on.parent == id)
         };
         if holds_another || !craft_seats::seated(world, id).is_empty() {
             continue;
         }
-        let mut all = world.query::<(bevy_ecs::prelude::Entity, &Id)>();
+        let mut all = world.kept::<(bevy_ecs::prelude::Entity, &Id)>();
         let entity = (all.iter(world)).find_map(|(entity, own)| (own.0 == id).then_some(entity));
         if let Some(entity) = entity {
             tell_of_end(world, (entity, id), is_wreck);

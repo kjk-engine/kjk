@@ -17,6 +17,7 @@ use super::craft_sky::{Flight, Flown, Known};
 use super::craft_travel::along;
 use super::{Clock, RuleBookRes, StepReason};
 use crate::action::WingOrder;
+use crate::kept::KeepsQueries as _;
 
 /// A ship that flies somewhere gets the place this many metres ahead of it.
 const STEP_M: f32 = 500.0;
@@ -101,7 +102,7 @@ pub(super) fn fly_on(world: &mut World) {
     }
     let arrive_m = (world.resource::<RuleBookRes>().0).vehicles.orders.arrive_m;
     let mut over = Vec::new();
-    let mut ships = world.query::<(Entity, &CraftBody, Option<&mut CraftPilot>, &mut Route)>();
+    let mut ships = world.kept::<(Entity, &CraftBody, Option<&mut CraftPilot>, &mut Route)>();
     for (entity, craft, pilot, mut route) in ships.iter_mut(world) {
         let pilot = pilot.filter(|pilot| pilot.order == route.order);
         let (Some(mut pilot), Some(at)) = (pilot, route.order.place()) else {

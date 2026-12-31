@@ -40,6 +40,7 @@ use crate::action::Action;
 use crate::combat::Sheet;
 use crate::hooks::{Hooks, ModeCaps, SimModeSpec};
 use crate::input::{Command, Seat, buttons, holds};
+use crate::kept::KeepsQueries as _;
 use crate::module::ObjectData;
 use crate::motion::MotionState;
 use crate::notice::Notice;
@@ -140,7 +141,7 @@ pub(crate) fn is_switch_blocked(world: &mut World) -> bool {
     }
     let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
     let avatars: Vec<(Seat, SimId)> = {
-        let mut q = world.query::<(&Id, &Avatar)>();
+        let mut q = world.kept::<(&Id, &Avatar)>();
         q.iter(world).map(|(id, avatar)| (avatar.0, id.0)).collect()
     };
     let talking = world.resource::<super::Talking>();
@@ -336,7 +337,7 @@ fn carry_out_switch(
     // 12. Drop any pending Classic split cast so switching modes before the
     //     cast point spends nothing and runs no impact script (F8).
     {
-        let mut fighters = world.query::<&mut Fighting>();
+        let mut fighters = world.kept::<&mut Fighting>();
         for mut fighting in fighters.iter_mut(world) {
             fighting.0.force.pending_cast = None;
         }
@@ -471,7 +472,7 @@ impl Ending<'_> {
         let book = Arc::clone(&world.resource::<super::RuleBookRes>().0);
         let party_fights = world.resource::<super::InCombat>().0;
         let mut let_go: Vec<LetGo> = Vec::new();
-        let mut actors = world.query::<(
+        let mut actors = world.kept::<(
             &Id,
             &mut Player,
             &mut Fighting,
@@ -531,7 +532,7 @@ fn end_exchanges(world: &mut World, now: u64) {
         .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
         .clear();
     let mut to_expire: Vec<Entity> = Vec::new();
-    let mut bolts = world.query::<(Entity, &mut Bolt, Option<&mut Lifetime>)>();
+    let mut bolts = world.kept::<(Entity, &mut Bolt, Option<&mut Lifetime>)>();
     for (entity, mut bolt, life) in bolts.iter_mut(world) {
         if bolt.0.lob.is_some() {
             continue;
@@ -787,7 +788,7 @@ pub(super) fn paused_actions(world: &mut World) {
         .get(super::LEADER_SEAT)
         .map(|command| command.angles);
     let mut rows: Vec<PausedRow> = world
-        .query_filtered::<(
+        .kept_filtered::<(
             Entity,
             &Id,
             Option<&Avatar>,

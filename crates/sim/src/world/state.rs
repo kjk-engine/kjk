@@ -433,6 +433,7 @@ impl SimWorld {
         let mut world = World::new();
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
+        world.init_resource::<crate::kept::KeptQueries>();
         world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
         let mut hooks = level.make_hooks();

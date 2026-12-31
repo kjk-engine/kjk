@@ -10,14 +10,36 @@ use crate::quat::DetQuat;
 use crate::wire::{ByteReader, DecodeError, Writer};
 use crate::{CellId, CraftPos, OutOfLimits, SimId, SimRng, within};
 
+/// The most cells that run for one player. These are the cells that the player is
+/// sent, such as the room in which the character stands, the space around the ship
+/// and an area behind an open door.
+pub const CELLS_OF_A_PLAYER: u16 = 4;
+
 /// The most cells that a universe can step at once. Each universe has its own
-/// limit up to this one (`UniverseMode::MultiCell`), and saves it.
-pub const MAX_ACTIVE_CELLS: u8 = 16;
+/// limit up to this one (`UniverseMode::MultiCell`), and saves it. It is what 64
+/// players need ([`cells_for`]), and no universe has more of them.
+pub const MAX_ACTIVE_CELLS: u16 = cells_for(64);
+
+/// A game with few players can have so many active cells all the same. The areas
+/// that the players have just left go on for some seconds.
+const FEWEST_FOR_A_GAME: u16 = 16;
+
+/// How many cells a game with `seats` players needs, so that there is a place for
+/// everybody when all of them are alone and as far apart as they can be. One more
+/// is for the area where the game begins, because it always runs.
+pub const fn cells_for(seats: u8) -> u16 {
+    let needed = seats as u16 * CELLS_OF_A_PLAYER + 1;
+    if needed < FEWEST_FOR_A_GAME {
+        FEWEST_FOR_A_GAME
+    } else {
+        needed
+    }
+}
 
 /// How many cells a new universe steps at once when nobody asks for another
 /// number. It is the same on every machine, because everybody in a session has
 /// to step the same cells.
-pub const DEFAULT_ACTIVE_CELLS: u8 = 3;
+pub const DEFAULT_ACTIVE_CELLS: u16 = 3;
 
 /// The step by which a frame's origin moves (`Universe::rebase_frame`). It is
 /// 1,016 m, which is exactly 40,000 sim units (inches).
@@ -83,12 +105,12 @@ pub enum UniverseMode {
     SingleCell,
     /// Opt-in multi-cell streaming universe with up to `max_active_cells`
     /// (`1..=MAX_ACTIVE_CELLS`) simultaneously active cells.
-    MultiCell { max_active_cells: u8 },
+    MultiCell { max_active_cells: u16 },
 }
 
 impl UniverseMode {
     /// A universe with up to `max_active_cells` active cells.
-    pub fn multi_cell(max_active_cells: u8) -> Result<Self, OutOfLimits> {
+    pub fn multi_cell(max_active_cells: u16) -> Result<Self, OutOfLimits> {
         Self::MultiCell { max_active_cells }.checked()
     }
 
@@ -112,7 +134,7 @@ impl UniverseMode {
         matches!(self, Self::MultiCell { .. })
     }
 
-    pub const fn max_active_cells(self) -> u8 {
+    pub const fn max_active_cells(self) -> u16 {
         match self {
             Self::SingleCell => 1,
             Self::MultiCell { max_active_cells } => max_active_cells,

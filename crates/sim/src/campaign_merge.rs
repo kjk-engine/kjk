@@ -23,6 +23,7 @@
 //! is taken apart field by field, so a new field does not compile until it is
 //! merged here.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -137,7 +138,8 @@ pub(crate) struct Fold {
 impl Fold {
     /// Whether `cell` differs, noted.
     fn differs<T: PartialEq + ?Sized>(&mut self, base: &T, cell: &T) -> bool {
-        let differs = base != cell;
+        // Both can be in the same `Arc`.
+        let differs = !std::ptr::eq(base, cell) && base != cell;
         self.changed |= differs;
         differs
     }
@@ -714,6 +716,23 @@ impl Fold {
         );
     }
 
+    /// Whether the cell in `world` changed anything of the campaign `base` that it got.
+    /// [`Self::cell`] does nothing for a cell without a change.
+    fn finds_a_change(base: &CampaignState, world: &World) -> bool {
+        thread_local! {
+            /// Nobody reads this campaign. It stays because a tick would make one for each cell.
+            static NOBODYS: RefCell<CampaignState> = RefCell::default();
+        }
+        NOBODYS.with_borrow_mut(|nobodys| {
+            let mut fold = Fold::default();
+            fold.cell(base, world, &NamedGlobals::default(), nobodys);
+            if fold.changed {
+                *nobodys = CampaignState::default();
+            }
+            fold.changed
+        })
+    }
+
     /// Applies to `out` what the cell in `world` changed of the campaign since
     /// the cells last got it, `base`.
     pub fn cell(
@@ -949,13 +968,30 @@ pub(crate) struct Changes {
     globals: BTreeSet<String>,
     /// The rows of the mods' tables that it changed.
     rows: Vec<(usize, Vec<u8>)>,
+    /// Whether it changed anything at all, also what is not in the lists above.
+    is_any: bool,
 }
 
 impl Changes {
+    /// Whether the cell changed nothing and asked for nothing.
+    pub fn is_none(&self) -> bool {
+        !self.is_any && self.intents.is_empty()
+    }
+
     /// What the cell in `world` changed since it got `base`. This takes its
     /// intents.
     pub fn of(base: &CampaignState, world: &mut World) -> Changes {
         let intents = std::mem::take(&mut *world.resource_mut::<CampaignOverlay>()).intents;
+        let is_any = Fold::finds_a_change(base, world);
+        if !is_any && intents.is_empty() {
+            return Changes {
+                intents,
+                items: Vec::new(),
+                globals: BTreeSet::new(),
+                rows: Vec::new(),
+                is_any,
+            };
+        }
         let rows = Tables::changed_rows(
             &base.mod_kv.data().tables,
             &world.resource::<ModKvStore>().data().tables,
@@ -973,6 +1009,7 @@ impl Changes {
             globals,
             rows,
             intents,
+            is_any,
         }
     }
 }

@@ -474,8 +474,8 @@ impl Belongings {
         (to.unescapable).extend(self.scripts.unescapable.iter().cloned());
         to.stealth_xp.extend(self.scripts.stealth_xp.clone());
         to.transit.extend(self.scripts.transit.clone());
-        to.left.extend(self.scripts.left.clone());
-        to.careers.extend(self.scripts.careers.clone());
+        to.left.extend((*self.scripts.left).clone());
+        (to.careers).extend((*self.scripts.careers).clone());
         to.unspent.extend(&self.scripts.unspent);
         (to.party.ai_styles).extend(&self.scripts.party.ai_styles);
         to.levelling.extend(self.scripts.levelling.iter().cloned());

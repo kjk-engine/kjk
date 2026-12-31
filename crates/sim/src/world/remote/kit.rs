@@ -6,6 +6,7 @@
 //! dice. Its numbers are fixed (`rules::remote`), so a droid never shifts
 //! what the story rolls next.
 
+use crate::kept::KeepsQueries as _;
 use crate::math::DetFloat as _;
 use bevy_ecs::prelude::*;
 use collision::UNIT;
@@ -111,7 +112,7 @@ pub fn kit(world: &mut World) {
     let lost = world.resource::<falls::Lost>().0.is_some();
     let level = world.resource::<Static>().0.clone();
     let states = {
-        let mut objects = world.query::<&Object>();
+        let mut objects = world.kept::<&Object>();
         level.states(
             objects
                 .iter(world)
@@ -227,7 +228,7 @@ fn aim(command: &Command) -> Vec3 {
 /// Every character, in id order.
 #[allow(clippy::type_complexity)]
 fn bodies(world: &mut World) -> Vec<Body> {
-    let mut query = world.query::<(
+    let mut query = world.kept::<(
         &Id,
         Option<&Avatar>,
         Option<&Object>,
@@ -401,7 +402,7 @@ fn apply(world: &mut World, deeds: Deeds, now: u64, tick: u64) {
     let anims = world.resource::<Static>().0.anims.clone();
     let book = world.resource::<super::super::RuleBookRes>().0.clone();
     let strength = book.force.push.strength * book.remote.sonic.strength;
-    let mut query = world.query::<(&Id, &mut Player, &mut Fighting)>();
+    let mut query = world.kept::<(&Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in query.iter_mut(world) {
         for (_, from, knocks) in deeds.thrown.iter().filter(|(of, ..)| *of == id.0) {
             let knockdown = knocks.then_some(book.remote.sonic.knockdown_ms);

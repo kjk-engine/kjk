@@ -15,6 +15,7 @@ use space_api::UniverseCatalog;
 
 use super::{SimWorld, Static};
 use crate::Snapshot;
+use crate::kept::KeepsQueries as _;
 
 /// The sectors in all of the charts.
 fn joined<'a>(all: impl Iterator<Item = &'a Charts>) -> Option<Arc<GeneratedGalaxies>> {
@@ -55,14 +56,14 @@ impl SimWorld {
 
 /// The charts of the ship `id`.
 pub(crate) fn of(world: &mut World, id: SimId) -> Option<Arc<GeneratedGalaxies>> {
-    let mut all = world.query::<(&Id, &Charts)>();
+    let mut all = world.kept::<(&Id, &Charts)>();
     let own = (all.iter(world)).find(|(own, _)| own.0 == id);
     own.map(|(_, charts)| Arc::clone(&charts.0))
 }
 
 /// Gives the ship `id` other charts, or takes them away.
 pub(crate) fn put(world: &mut World, id: SimId, charts: Option<Arc<GeneratedGalaxies>>) {
-    let mut all = world.query::<(Entity, &Id)>();
+    let mut all = world.kept::<(Entity, &Id)>();
     let found = (all.iter(world)).find(|(_, own)| own.0 == id);
     let Some((entity, _)) = found else {
         return;

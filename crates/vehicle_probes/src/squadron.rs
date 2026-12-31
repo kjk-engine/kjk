@@ -36,7 +36,7 @@ const PLAYERS: u8 = 6;
 const FRAME_S: f64 = 0.008;
 
 /// The most cells that the host steps: one for each pair, and as many that end.
-const MOST_CELLS: u8 = 6;
+const MOST_CELLS: u16 = 6;
 
 /// The bad connection: 250 ms there and back, and 5% of the packets are lost.
 fn line() -> Conditions {

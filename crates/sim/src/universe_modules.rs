@@ -27,6 +27,7 @@ use crate::cell_world::CellWorld;
 use crate::components::ModComponentTables;
 use crate::input::{Command, Seat};
 use crate::install::{Arriving, members};
+use crate::kept::KeepsQueries as _;
 use crate::universe::Universe;
 use crate::world::craft_mounts::Ride;
 use crate::world::craft_seats;
@@ -58,7 +59,7 @@ pub(crate) fn standing_still(had: &Command) -> Command {
 
 /// The bodies that players play in a cell.
 fn players(world: &mut World) -> BTreeMap<Seat, SimId> {
-    let mut all = world.query::<(&Id, &Avatar)>();
+    let mut all = world.kept::<(&Id, &Avatar)>();
     all.iter(world)
         .map(|(id, avatar)| (avatar.0, id.0))
         .collect()
@@ -78,7 +79,7 @@ impl Party {
             players: Vec::new(),
             others: Vec::new(),
         };
-        let mut all = world.query_filtered::<(
+        let mut all = world.kept_filtered::<(
             &Id,
             Option<&Avatar>,
             Option<&Benched>,
@@ -235,7 +236,7 @@ impl Universe {
         if let Some(seat) = seat_of(via.0) {
             return Some(seat);
         }
-        let mut fighters = world.query::<(&Id, &Fighting)>();
+        let mut fighters = world.kept::<(&Id, &Fighting)>();
         let follows = (fighters.iter(world))
             .find(|(id, _)| id.0 == via)
             .and_then(|(_, fighting)| fighting.0.mind.leader);
@@ -249,7 +250,7 @@ impl Universe {
         if talks_to.is_some() {
             return talks_to;
         }
-        let mut places = world.query::<(&Id, Option<&Player>, Option<&Placed>)>();
+        let mut places = world.kept::<(&Id, Option<&Player>, Option<&Placed>)>();
         let places: BTreeMap<SimId, [f32; 3]> = (places.iter(world))
             .filter_map(|(id, player, placed)| {
                 let walks = player.map(|player| player.0.origin.map(|units| units * UNIT));
@@ -514,7 +515,7 @@ impl SimWorld {
     /// that leads out, they enter it anew.
     fn forget_visitors(&mut self, seats: &BTreeSet<Seat>) {
         let bits = (seats.iter()).fold(0, |bits, seat| bits | crate::party::bit(*seat));
-        let mut objects = self.world.query::<&mut sim_world::Object>();
+        let mut objects = self.world.kept::<&mut sim_world::Object>();
         for mut object in objects.iter_mut(&mut self.world) {
             if object.state.tenants & bits != 0 {
                 object.state.tenants &= !bits;

@@ -28,6 +28,7 @@ use super::super::{Player, RuleBookRes, SeatsHeld, craft_seats, switch};
 use crate::combat::sheet::factions;
 use crate::hooks::Hooks;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::script::dialogue::Release;
 use crate::snapshot::SimId;
 
@@ -81,7 +82,7 @@ pub(super) fn settle(world: &mut World) {
 
 fn own_characters(world: &mut World, now: u64) -> Vec<Own> {
     let inputs = world.resource::<Inputs>().0.clone();
-    let mut all = world.query_filtered::<(
+    let mut all = world.kept_filtered::<(
         Entity,
         &Id,
         Option<&Avatar>,
@@ -168,7 +169,7 @@ fn step_aside(
 /// The player whom the character `who` follows: the first one of its group who is here, or else
 /// the first player.
 fn leader_of(world: &mut World, who: SimId, here: &BTreeSet<Seat>) -> Seat {
-    let mut all = world.query_filtered::<(&Id, &Avatar), Without<Object>>();
+    let mut all = world.kept_filtered::<(&Id, &Avatar), Without<Object>>();
     let mut players: Vec<(Seat, SimId)> = (all.iter(world))
         .map(|(id, avatar)| (avatar.0, id.0))
         .filter(|(seat, _)| here.contains(seat))

@@ -1,8 +1,8 @@
-//! Steps 2, 4, 8 and 16 cells with a battle in each one after the other and side by side
+//! Steps 2, 4, 8, 16, 32 and 64 cells with a battle in each one after the other and side by side
 //! (`vehicle_probes::parallel`):
 //! `cargo run --release -p vehicle_probes --example parallel -- 100000 40`
 //!
-//! The first number is how many ticks each of the four universes does, and the second one is how
+//! The first number is how many ticks each of the six universes does, and the second one is how
 //! many ships fight in each cell. It does 2,000 ticks with 40 ships when they are left out. The
 //! check passes when both ways end with the same hashes and 8 cells are at least 3 times faster
 //! side by side. A computer with fewer than 8 processors checks only the hashes.
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
     let mut gain = 0.0;
     println!("{ticks} ticks with {ships} ships in each cell, on {processors} processors");
     println!("cells   one by one   side by side   times as fast");
-    for cells in [2, 4, 8, 16] {
+    for cells in [2, 4, 8, 16, 32, 64] {
         let times = match compare(cells, ships as usize, ticks) {
             Ok(times) => times,
             Err(why) => {

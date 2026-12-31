@@ -16,9 +16,11 @@ use sim_core::universe::FrameMotion;
 use sim_core::{SimId, SnapshotHash};
 use sim_world::craft::{CraftBody, vehicle_buttons};
 
+use crate::alone::sits_in;
 use crate::docks::{ABOARD, STATION, frame_of, level_at, level_of};
 use crate::far_ships::{secrets, snapshots};
-use crate::guns::{WHOLE, put};
+use crate::guns::{WHOLE, put, put_as};
+use crate::rooms::drive_in;
 use crate::{
     CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, holding, soles, turning,
     vehicles,
@@ -635,6 +637,74 @@ fn keeps_secrets() -> Result<String, String> {
     )
 }
 
+/// Five ships come from all sides towards the ship of one player. The client of that player does
+/// not get all of their cells, because a client gets only a few. It gets those of the ships that
+/// are closest. The ships with the lowest numbers are the furthest away here.
+fn closest_comes_first() -> Result<String, String> {
+    const OTHERS: u8 = 5;
+    const TELLS_M: f64 = 14_000.0;
+    let catalog = Arc::new(vehicles()?);
+    let void = level_of("void", BoxWorld::new(), &catalog);
+    let players = OTHERS + 1;
+    let mut drive = drive_in(&void, sim::cells_for(players), players)?;
+    let mut others = Vec::new();
+    for nth in 0..OTHERS {
+        let yaw = 360.0 * f32::from(nth) / f32::from(OTHERS);
+        let far_m = PARTS_M as f32 + 2_500.0 - 400.0 * f32::from(nth);
+        let at = vehicle_api::turned([yaw, 0.0, 0.0]).turn_f32([far_m, 0.0, 0.0]);
+        let ship = put_as(&mut drive, COURIER, at, (yaw + 180.0, [0.0; 3]), |_| {})?;
+        sits_in(&mut drive, Seat(nth), ship)?;
+        others.push(ship);
+    }
+    let own_seat = Seat(OTHERS);
+    let own = put_as(&mut drive, COURIER, [0.0; 3], (0.0, [0.0; 3]), |_| {})?;
+    sits_in(&mut drive, own_seat, own)?;
+    drive.universe.set_space_lives(true);
+    let split_ms = rules::RuleBook::defaults().space.cells.split_after_ms;
+    for _ in 0..(split_ms / 1_000 + 4) * TICKS_A_SECOND {
+        drive.tick(&TickInput::default());
+    }
+    drive.universe.set_portals_wait(true);
+
+    let mut input = TickInput::default();
+    for seat in (0..OTHERS).map(Seat) {
+        input.insert(seat, away());
+    }
+    let mut ways = Vec::new();
+    for _ in 0..100 * TICKS_A_SECOND {
+        drive.tick(&input);
+        let middle = place(&mut drive.universe, own)?;
+        ways = (others.iter())
+            .map(|ship| Ok(far(place(&mut drive.universe, *ship)?, middle)))
+            .collect::<Result<_, String>>()?;
+        if drive.universe.coming_cells(own_seat).count() == usize::from(OTHERS) {
+            break;
+        }
+    }
+    let universe = &mut drive.universe;
+    let homes: Vec<_> = (others.iter().rev())
+        .filter_map(|ship| universe.entity_cell(*ship))
+        .collect();
+    let coming: Vec<_> = universe.coming_cells(own_seat).collect();
+    let now = snapshots(universe);
+    let of = Doors::of(universe).interest(own_seat, &now, &AddedInterest::default());
+    let sent: Vec<_> = of.cells.iter().map(|has| has.cell).collect();
+    // The other cells are those of the player's own ship and of its inside.
+    let of_others = sent.iter().filter(|cell| homes.contains(cell)).copied();
+    let of_others: Vec<_> = of_others.collect();
+    let are_near = ways.iter().all(|far| (MEETS_M..TELLS_M).contains(far));
+    check(
+        are_near
+            && coming == homes
+            && !of_others.is_empty()
+            && of_others.len() < homes.len()
+            && homes.starts_with(&of_others),
+        format!(
+            "five ships come closer and are {ways:.0?} m away. Their cells, with the closest ship first, are {homes:?}, and the universe names {coming:?}. The player is sent the cells {sent:?}"
+        ),
+    )
+}
+
 /// Nothing happens in a game whose host did not ask for it.
 fn stays_off() -> Result<String, String> {
     let mut pair = Pair::new(false)?;
@@ -657,5 +727,9 @@ pub fn probes() -> Checks {
         ("the inside of a ship goes along", takes_the_inside()),
         ("a game that did not ask for it", stays_off()),
         ("an unknown ship in a cell that comes near", keeps_secrets()),
+        (
+            "the closest of many ships comes first",
+            closest_comes_first(),
+        ),
     ]
 }

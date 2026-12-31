@@ -3034,6 +3034,10 @@ ships. A cell that no player needs is stored, and it comes back when a ship come
 close. The section "Cells in Open Space" of [`RULEBOOK.md`](RULEBOOK.md) has the numbers. The host can
 keep the cell of a ship active with the order `HostOrder::KeepActive`.
 
+A client gets the cell of another group before the two groups come into one cell. When more groups
+come close to a player than the client can get cells for, it gets the cells of the closest groups
+(`Universe::coming_cells`).
+
 A host has to turn this on. The server does it for its universes, and the game does it for
 a campaign with flights (`game::campaign_host`). KOTOR and TSL without flights never do.
 

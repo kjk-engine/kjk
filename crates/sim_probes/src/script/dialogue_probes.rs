@@ -388,9 +388,10 @@ fn state() -> Check {
                 after_talk: None,
             }],
             barks: told.barks,
-            tokens: told.tokens,
+            tokens: told.tokens.into(),
             next: 4,
-            heard: BTreeMap::from([(0, answer(0, Pick::Reply(0))), (2, answer(0, Pick::Skip))]),
+            heard: BTreeMap::from([(0, answer(0, Pick::Reply(0))), (2, answer(0, Pick::Skip))])
+                .into(),
             quiet: [1].into(),
             screens: [1, 2].into(),
             hide_replies: true,

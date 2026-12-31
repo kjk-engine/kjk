@@ -50,8 +50,6 @@ use crate::{lobby_host, server_ports, solo, space_arena, stage_cells};
 /// The cell of the landing pad. The ports of the planets have the numbers after it. The universe
 /// makes the cells in space.
 pub const PAD: CellId = server_port::cells::FIRST;
-/// So many cells can run at the same time.
-const CELLS: u8 = sim::MAX_ACTIVE_CELLS;
 /// The players begin beside each other, so many metres apart.
 const APART_M: f32 = 1.2;
 /// The host waits at most so long for a datagram.
@@ -83,7 +81,7 @@ pub fn begin(
     let mut universe = Universe::of_server(Beginning {
         share: IdShare { nth: 0, of: 1 },
         clock: (0, 0),
-        max_active_cells: CELLS,
+        max_active_cells: sim::cells_for(seats),
         seats,
         root: space_arena::frame(PAD),
         level,

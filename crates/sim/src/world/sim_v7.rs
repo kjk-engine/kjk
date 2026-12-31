@@ -3,6 +3,7 @@
 //! `kjk_combat_tick` / `kjk_on_mode_change` / ABI v7 `kjk_on_action` dispatch
 //! (PR 5.2).
 
+use crate::kept::KeepsQueries as _;
 use crate::math::DetFloat as _;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -122,7 +123,7 @@ impl ActorSnap {
         let book = Arc::clone(&world.resource::<RuleBookRes>().0);
         let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
         let mut map = BTreeMap::new();
-        let mut q = world.query::<(
+        let mut q = world.kept::<(
             &Id,
             Option<&Avatar>,
             Option<&Object>,
@@ -206,7 +207,7 @@ struct ObjectTargetSnap {
 impl ObjectTargetSnap {
     fn from_world(world: &mut World) -> BTreeMap<u32, ObjectTargetSnap> {
         let level = world.resource::<Static>().0.clone();
-        let mut q = world.query_filtered::<(&Id, &Object), Without<Fighting>>();
+        let mut q = world.kept_filtered::<(&Id, &Object), Without<Fighting>>();
         let scripts_state = &world.resource::<super::scripts::Scripts>().state;
         let regard = super::objects::Regard::of(&level, scripts_state);
         let mut map = BTreeMap::new();
@@ -254,7 +255,7 @@ impl ObjectTargetSnap {
 
 pub(super) fn collect_door_states(world: &mut World) -> Option<Vec<u8>> {
     let level = world.resource::<Static>().0.clone();
-    let mut q = world.query::<&Object>();
+    let mut q = world.kept::<&Object>();
     level.states(q.iter(world).map(|object| (object.index, &object.state)))
 }
 
@@ -1787,7 +1788,7 @@ fn apply_sim_cmds(world: &mut World, cmds: Vec<(u32, ValidatedSimCmd)>, now: u64
     let seat_count = world.resource::<SeatsHeld>().0;
     let mut notice_sink = ModNoticeSink::new();
     let mut actors_by_id: BTreeMap<u32, Entity> = world
-        .query::<(Entity, &Id)>()
+        .kept::<(Entity, &Id)>()
         .iter(world)
         .map(|(e, id)| (id.0.0, e))
         .collect();
@@ -2726,7 +2727,7 @@ fn spawn_classic_grenade(
 fn tick_pending_classic_casts(world: &mut World, now: u64) {
     let mut due: Vec<(u32, Entity, crate::combat::force::PendingCast)> = Vec::new();
     {
-        let mut query = world.query::<(Entity, &Id, &mut Fighting)>();
+        let mut query = world.kept::<(Entity, &Id, &mut Fighting)>();
         for (entity, id, mut fighting) in query.iter_mut(world) {
             let Some(pending) = fighting.0.force.pending_cast else {
                 continue;
@@ -2746,7 +2747,7 @@ fn tick_pending_classic_casts(world: &mut World, now: u64) {
     }
     due.sort_by_key(|(id, _, _)| *id);
     let actors: BTreeMap<u32, Entity> = world
-        .query_filtered::<(Entity, &Id), With<Fighting>>()
+        .kept_filtered::<(Entity, &Id), With<Fighting>>()
         .iter(world)
         .map(|(e, id)| (id.0.0, e))
         .collect();
@@ -3579,7 +3580,7 @@ fn exec_lay_mine(
             .creatures()
             .collect();
         let mut ids: Vec<u32> = world
-            .query::<(&Id, Option<&Avatar>)>()
+            .kept::<(&Id, Option<&Avatar>)>()
             .iter(world)
             .filter_map(|(id, avatar)| {
                 let in_party = avatar.is_some() || party_creatures.contains(&id.0.0);
@@ -3927,7 +3928,7 @@ pub(crate) fn cleanup_deactivated_mod(world: &mut World, mod_index: u16) {
         .resource_mut::<ModFacingGoals>()
         .0
         .retain(|_, entry| entry.owner_mod != mod_index);
-    let mut q = world.query::<&mut Fighting>();
+    let mut q = world.kept::<&mut Fighting>();
     for mut fighting in q.iter_mut(world) {
         end_mod_rounds(&mut fighting.0, mod_index);
     }
@@ -4076,7 +4077,7 @@ fn door_used(world: &mut World) -> bool {
     if doors.is_empty() && battered_ids.is_empty() {
         return false;
     }
-    let mut objects = world.query::<(&Id, &super::Object)>();
+    let mut objects = world.kept::<(&Id, &super::Object)>();
     objects.iter(world).any(|(id, object)| {
         object.kind == crate::module::ObjectKind::Door
             && (doors.contains(&object.index) || battered_ids.contains(&id.0))
@@ -4093,7 +4094,7 @@ fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
     }
     let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
     let mut actors: Vec<(SimId, Option<Seat>)> = world
-        .query_filtered::<(&Id, Option<&Avatar>), With<Fighting>>()
+        .kept_filtered::<(&Id, Option<&Avatar>), With<Fighting>>()
         .iter(world)
         .map(|(id, avatar)| (id.0, avatar.map(|a| a.0)))
         .collect();

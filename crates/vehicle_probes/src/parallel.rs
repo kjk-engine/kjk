@@ -27,7 +27,7 @@ const TURN: u64 = 50;
 const APART_MM: i64 = 1_000_000_000;
 
 /// With so many cells the rule about the speed holds.
-pub const JUDGED_CELLS: u8 = 8;
+pub const JUDGED_CELLS: u16 = 8;
 /// A computer needs so many processors for the rule about the speed.
 pub const JUDGED_PROCESSORS: usize = 8;
 /// The cells have to be so many times faster side by side.
@@ -56,7 +56,7 @@ struct Battles {
 }
 
 impl Battles {
-    fn new(cells: u8, ships: usize) -> Result<Self, String> {
+    fn new(cells: u16, ships: usize) -> Result<Self, String> {
         let catalog = Arc::new(vehicles()?);
         let space = level_of("void", BoxWorld::new(), &catalog);
         let drive = Drive::among_cells(cells, space.clone(), frame(CELL), 1)?;
@@ -141,7 +141,7 @@ fn frame(cell: CellId) -> CellFrame {
 /// `ships` couriers fight in each of `cells` cells for `ticks` ticks, in one universe that steps
 /// its cells one after the other and in one that steps them side by side. It is an error when
 /// the two universes do not stay the same.
-pub fn compare(cells: u8, ships: usize, ticks: u64) -> Result<Times, String> {
+pub fn compare(cells: u16, ships: usize, ticks: u64) -> Result<Times, String> {
     let catalog = vehicles()?;
     let mut both = [Battles::new(cells, ships)?, Battles::new(cells, ships)?];
     both[0].universe.set_threads(1);

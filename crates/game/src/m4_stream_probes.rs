@@ -473,10 +473,10 @@ fn probe_m4_17_stream_policy_oscillation_hysteresis_and_caps() -> Result<String,
 
     // 1. 20x portal seam oscillation. The machine does not change how many cells there are.
     for (label, budget, expected_cap) in [
-        ("Potato", &potato, 3u8),
-        ("Standard", &standard, 3u8),
-        ("Standard-2cell", &standard, 2u8),
-        ("High", &high, 3u8),
+        ("Potato", &potato, 3u16),
+        ("Standard", &standard, 3u16),
+        ("Standard-2cell", &standard, 2u16),
+        ("High", &high, 3u16),
     ] {
         let cfg = UniverseMode::multi_cell(expected_cap)
             .and_then(|mode| StreamPolicyConfig::for_universe(mode, budget, &discrete_gpu))

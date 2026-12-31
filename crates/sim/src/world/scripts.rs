@@ -50,6 +50,7 @@
 //!   K1's handler asks `k_ai_master` for the round; its `ActionAttack`
 //!   becomes the mind's target for a round (`Intent`, `world::minds`).
 
+use crate::kept::KeepsQueries as _;
 use crate::math::DetFloat as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -2783,7 +2784,7 @@ fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed)
     let differs = current.xp != xp
         || current.learners != learners
         || current.journal != state.journal
-        || current.careers != state.careers
+        || current.careers != *state.careers
         || current.unspent != state.unspent
         || current.companions != companions
         || current.unjoined_switch != unjoined_switch;
@@ -3111,7 +3112,7 @@ impl SimWorld {
         }
         // Pre-bump saves only kept script-changed object factions in script state.
         if !factions.is_empty() {
-            let mut objects = self.world.query::<(&super::Id, &mut super::Object)>();
+            let mut objects = self.world.kept::<(&super::Id, &mut super::Object)>();
             for (id, mut object) in objects.iter_mut(&mut self.world) {
                 if object.state.faction.is_none()
                     && let Some(&faction) = factions.get(&id.0.0)
@@ -3200,11 +3201,7 @@ impl SimWorld {
         // drop it as a ragdoll again (the krayt dragon's body fell through
         // the dunes). A loop played until stopped loops on as well
         // (`Acting::outlives_a_clear`).
-        for mut fighting in self
-            .world
-            .query::<&mut Fighting>()
-            .iter_mut(&mut self.world)
-        {
+        for mut fighting in self.world.kept::<&mut Fighting>().iter_mut(&mut self.world) {
             if !fighting.0.acting.is_some_and(Acting::outlives_a_clear) {
                 fighting.0.acting = None;
             }
@@ -3219,7 +3216,7 @@ impl SimWorld {
         if let (Some(module), Some(library)) = (level.module(), level.scripts()) {
             let ids: BTreeMap<u32, u32> = self
                 .world
-                .query::<(&Id, &Object)>()
+                .kept::<(&Id, &Object)>()
                 .iter(&self.world)
                 .map(|(id, object)| (object.index, id.0.0))
                 .collect();
@@ -3265,7 +3262,7 @@ impl SimWorld {
             }
             let mut players: Vec<(u8, ObjectId)> = self
                 .world
-                .query::<(&Id, &Avatar, Option<&Object>)>()
+                .kept::<(&Id, &Avatar, Option<&Object>)>()
                 .iter(&self.world)
                 .filter(|(_, avatar, object)| super::switch::pc(avatar, *object))
                 .map(|(id, avatar, _)| (avatar.0.0, ObjectId(id.0.0)))
@@ -3305,7 +3302,7 @@ impl SimWorld {
             // after Bao-Dur led the party in). The order [verify in the exe].
             let bodies: BTreeSet<u32> = self
                 .world
-                .query::<&Id>()
+                .kept::<&Id>()
                 .iter(&self.world)
                 .map(|id| id.0.0)
                 .collect();
@@ -3352,7 +3349,7 @@ impl SimWorld {
             .collect();
         for (id, mut fighting) in self
             .world
-            .query::<(&Id, &mut Fighting)>()
+            .kept::<(&Id, &mut Fighting)>()
             .iter_mut(&mut self.world)
         {
             if !bodies.contains(&id.0.0) {
@@ -3369,7 +3366,7 @@ impl SimWorld {
         // A companion whom a guest drives enters the area as one, and not as a player.
         let pcs: BTreeSet<u32> = self
             .world
-            .query::<(&Id, &Avatar, Option<&Object>)>()
+            .kept::<(&Id, &Avatar, Option<&Object>)>()
             .iter(&self.world)
             .filter(|(_, avatar, object)| super::switch::pc(avatar, *object))
             .map(|(id, ..)| id.0.0)
@@ -3432,7 +3429,7 @@ impl SimWorld {
         }
         let found: Vec<(Entity, Sheet, u8)> = self
             .world
-            .query::<(Entity, &Id)>()
+            .kept::<(Entity, &Id)>()
             .iter(&self.world)
             .filter_map(|(entity, id)| {
                 let &(_, sheet, spawn_pc_level) = balanced.iter().find(|(of, ..)| *of == id.0.0)?;
@@ -3484,7 +3481,7 @@ impl SimWorld {
                 .collect();
             for (id, mut fighting) in self
                 .world
-                .query::<(&Id, &mut Fighting)>()
+                .kept::<(&Id, &mut Fighting)>()
                 .iter_mut(&mut self.world)
             {
                 if let Some(&(_, hp)) = hurt.iter().find(|(of, _)| *of == id.0) {
@@ -3506,7 +3503,7 @@ impl SimWorld {
     ) -> Vec<(u32, u32, std::sync::Arc<crate::module::ObjectData>)> {
         let mut found: Vec<_> = self
             .world
-            .query::<(&Id, &Object)>()
+            .kept::<(&Id, &Object)>()
             .iter(&self.world)
             .filter(|(id, _)| ids.contains(&id.0))
             .filter_map(|(id, object)| Some((object.index, id.0.0, object.facts.clone()?)))

@@ -76,7 +76,7 @@ pub struct StreamPolicyConfig {
     pub(crate) cooldown_ticks: u64,
     /// The universe's limit of simultaneously active cells
     /// (`1..=sim::MAX_ACTIVE_CELLS`).
-    pub(crate) max_active_cells: u8,
+    pub(crate) max_active_cells: u16,
     /// Whether GPU background staging (`CpuReady -> GpuStaging -> ResidentHidden`) is enabled.
     gpu_staging_enabled: bool,
 }
@@ -99,7 +99,7 @@ impl StreamPolicyConfig {
         max_speed_mps: f32,
         worst_case_sim_load_s: f32,
         cooldown_ticks: u64,
-        max_active_cells: u8,
+        max_active_cells: u16,
         gpu_staging_enabled: bool,
     ) -> Result<Self, OutOfLimits> {
         let mode = UniverseMode::multi_cell(max_active_cells)?;
@@ -130,7 +130,7 @@ impl StreamPolicyConfig {
     }
 
     /// The usual distances and times.
-    fn with(max_active_cells: u8, gpu_staging_enabled: bool) -> Result<Self, OutOfLimits> {
+    fn with(max_active_cells: u16, gpu_staging_enabled: bool) -> Result<Self, OutOfLimits> {
         Self::new(
             8.0,
             16.0,

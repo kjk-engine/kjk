@@ -196,9 +196,9 @@ fn story(world: &sim::SimWorld, module: Option<String>) -> serde_json::Value {
     let state = world.script_state();
     serde_json::json!({
         "module": module,
-        "numbers": state.numbers,
-        "booleans": state.booleans,
-        "strings": state.strings,
+        "numbers": *state.numbers,
+        "booleans": *state.booleans,
+        "strings": *state.strings,
         "journal": state.journal,
         "party": state.party.members,
     })

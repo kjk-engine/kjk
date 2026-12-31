@@ -21,6 +21,7 @@ use crate::action::Action;
 use crate::combat::Sheet;
 use crate::hooks::Hooks;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 
 /// Whether the guests play characters of their own, and never companions.
 pub(in crate::world) fn own_only(world: &World) -> bool {
@@ -51,7 +52,7 @@ pub(super) fn arrive(world: &mut World) {
     if seats.is_empty() || world.resource::<sim_world::mod_state::InCombat>().0 {
         return;
     }
-    let mut own = world.query_filtered::<(
+    let mut own = world.kept_filtered::<(
         Option<&Avatar>,
         Option<&Benched>,
         Option<&Absent>,
@@ -67,7 +68,7 @@ pub(super) fn arrive(world: &mut World) {
             return;
         };
         let level = world.resource::<Static>().0.clone();
-        let mut bodies = world.query::<&Player>();
+        let mut bodies = world.kept::<&Player>();
         let taken: Vec<Vec3> = bodies.iter(world).map(|player| player.0.origin).collect();
         let soles = crate::install::beside(&level, beside, yaw, &taken);
         add_player(world, seat, soles, yaw, &Sheet::dev_soldier());
@@ -76,7 +77,7 @@ pub(super) fn arrive(world: &mut World) {
 
 /// Where the first player who stands in the area is, in metres, and which way it looks.
 fn host(world: &mut World) -> Option<(Vec3, f32)> {
-    let mut all = world.query_filtered::<(&Avatar, &Player), Without<Attached>>();
+    let mut all = world.kept_filtered::<(&Avatar, &Player), Without<Attached>>();
     let first = all.iter(world).min_by_key(|(avatar, _)| avatar.0)?;
     let player = &first.1.0;
     Some((player.origin.map(|part| part * UNIT), player.view[1]))

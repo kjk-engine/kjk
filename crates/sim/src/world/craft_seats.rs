@@ -37,6 +37,7 @@ use crate::action::{Action, CraftOrder};
 use crate::combat::Relation;
 use crate::combat::Sheath;
 use crate::input::{Seat, buttons};
+use crate::kept::KeepsQueries as _;
 use crate::module::Side;
 use crate::motion::{self, Anim};
 use crate::notice::{Notice, Notices};
@@ -440,7 +441,7 @@ pub(super) fn people(world: &mut World) -> Vec<Person> {
         let talking = world.resource::<Talking>();
         talking.0.holding(ObjectId(id.0)).is_some()
     };
-    let mut rows = world.query::<(
+    let mut rows = world.kept::<(
         Entity,
         &Id,
         Option<&Avatar>,
@@ -474,7 +475,7 @@ fn vehicles(world: &mut World) -> Vec<Vehicle> {
         let def = level.vehicles().vehicle(craft.class);
         def.is_some_and(|def| def.is_disabled(systems))
     };
-    let mut rows = world.query::<(
+    let mut rows = world.kept::<(
         Entity,
         &Id,
         &CraftBody,
@@ -514,7 +515,7 @@ fn seats_of(world: &World, entity: Entity) -> Seats {
 fn fit_the_seats(world: &mut World) {
     let level = world.resource::<Static>().0.clone();
     let catalog = level.vehicles();
-    let mut all = world.query::<(Entity, &Id, &CraftBody, Option<&Seats>)>();
+    let mut all = world.kept::<(Entity, &Id, &CraftBody, Option<&Seats>)>();
     let mut changed: Vec<(SimId, Entity, InternId, usize)> = (all.iter(world))
         .filter(|(_, _, craft, _)| catalog.mount(craft.class).is_none())
         .filter_map(|(entity, id, craft, seats)| {
@@ -1203,7 +1204,7 @@ fn way_out(
             Some(Hull::of(other.id, def, &other.craft.body))
         })
         .collect();
-    let mut objects = world.query::<&Object>();
+    let mut objects = world.kept::<&Object>();
     let states = level.states(
         objects
             .iter(world)
@@ -1298,7 +1299,7 @@ pub fn way_between(level: &crate::world::Level, from: Vec3, to: Vec3) -> bool {
 
 /// The crafts in whose seats the characters of players sit.
 pub(crate) fn with_players(world: &mut World) -> BTreeSet<SimId> {
-    let mut all = world.query_filtered::<&Attached, With<Avatar>>();
+    let mut all = world.kept_filtered::<&Attached, With<Avatar>>();
     let seated = (all.iter(world)).filter(|on| matches!(on.slot, AttachSlot::Seat(_)));
     seated.map(|on| on.parent).collect()
 }
@@ -1306,7 +1307,7 @@ pub(crate) fn with_players(world: &mut World) -> BTreeSet<SimId> {
 /// The crafts whose middle is at most `near_m` metres away from the character of a player who sits
 /// nowhere.
 pub(crate) fn near_players(world: &mut World, near_m: f32) -> BTreeSet<SimId> {
-    let mut on_foot = world.query_filtered::<&Player, (With<Avatar>, Without<Attached>)>();
+    let mut on_foot = world.kept_filtered::<&Player, (With<Avatar>, Without<Attached>)>();
     let people: Vec<Vec3> = (on_foot.iter(world))
         .map(|player| scale(player.0.origin, UNIT))
         .collect();
@@ -1314,7 +1315,7 @@ pub(crate) fn near_players(world: &mut World, near_m: f32) -> BTreeSet<SimId> {
         let mut ways = people.iter().map(|person| sub(*person, at));
         ways.any(|way| dot(way, way) <= near_m * near_m)
     };
-    let mut crafts = world.query::<(&Id, &CraftBody)>();
+    let mut crafts = world.kept::<(&Id, &CraftBody)>();
     (crafts.iter(world))
         .filter(|(_, craft)| is_near(craft.body.pos.metres_f32()))
         .map(|(id, _)| id.0)
@@ -1402,7 +1403,7 @@ pub(crate) fn question(
 /// The characters in the seats of `craft`. Those who have a seat from a distance are not in it.
 pub(crate) fn seated(world: &mut World, craft: SimId) -> Vec<SimId> {
     let level = world.resource::<Static>().0.clone();
-    let mut all = world.query::<(&Id, &CraftBody, &Seats)>();
+    let mut all = world.kept::<(&Id, &CraftBody, &Seats)>();
     let Some((_, body, seats)) = all.iter(world).find(|(id, ..)| id.0 == craft) else {
         return Vec::new();
     };
@@ -1420,7 +1421,7 @@ pub(crate) fn seated(world: &mut World, craft: SimId) -> Vec<SimId> {
 /// Everybody who says that they are in a seat of `craft`, by rising number. The craft does not
 /// have to agree. Those who have a seat from a distance are not in it.
 pub(crate) fn riders(world: &mut World, craft: SimId) -> Vec<(SimId, Attached)> {
-    let mut all = world.query_filtered::<(&Id, &Attached), With<Player>>();
+    let mut all = world.kept_filtered::<(&Id, &Attached), With<Player>>();
     let mut riders: Vec<(SimId, Attached)> = (all.iter(world))
         .filter(|(_, on)| on.parent == craft && matches!(on.slot, AttachSlot::Seat(_)))
         .map(|(id, on)| (id.0, *on))
@@ -1446,7 +1447,7 @@ pub(super) fn seat_with(world: &World, who: SimId, channel: &str) -> Option<Acti
 
 /// Every character of a cell.
 pub(crate) fn everybody(world: &mut World) -> Vec<SimId> {
-    let mut all = world.query_filtered::<&Id, (With<Player>, With<Fighting>)>();
+    let mut all = world.kept_filtered::<&Id, (With<Player>, With<Fighting>)>();
     all.iter(world).map(|id| id.0).collect()
 }
 
@@ -1533,7 +1534,13 @@ pub(crate) fn rising(
     (pressed, asked): (&[Seat], &[Seat]),
     at_once: bool,
 ) -> Vec<Rising> {
-    let (people, mut vehicles) = (people(world), vehicles(world));
+    let people = people(world);
+    let is_aboard = |person: &Person| person.on.is_some_and(|on| on.parent == craft);
+    // Most ships are empty in most ticks.
+    if !people.iter().any(is_aboard) {
+        return Vec::new();
+    }
+    let mut vehicles = vehicles(world);
     (0..people.len())
         .filter_map(|at| {
             let person = people[at];
@@ -1662,7 +1669,7 @@ pub(crate) fn empty(world: &mut World, craft: SimId) {
 /// Puts the character `who`, who has just come into this cell, at `origin`, in
 /// units. It stands still there.
 pub(crate) fn put_down(world: &mut World, who: SimId, origin: Vec3) {
-    let mut all = world.query::<(&Id, &mut Player)>();
+    let mut all = world.kept::<(&Id, &mut Player)>();
     for (id, mut player) in all.iter_mut(world) {
         if id.0 == who {
             player.0.origin = origin;
@@ -1678,7 +1685,7 @@ pub(crate) fn put_down(world: &mut World, who: SimId, origin: Vec3) {
 /// Only what does not move counts.
 pub(crate) fn fits(world: &mut World, origin: Vec3) -> bool {
     let level = world.resource::<Static>().0.clone();
-    let mut objects = world.query::<&Object>();
+    let mut objects = world.kept::<&Object>();
     let states = level.states(
         objects
             .iter(world)
@@ -1712,7 +1719,7 @@ pub(crate) fn room_at(world: &mut World, who: SimId, origins: &[Vec3]) -> Option
 /// Puts the character `who`, who has just come into this cell, at `origin`, in units. It
 /// walks on from there.
 pub(crate) fn put_beside(world: &mut World, who: SimId, origin: Vec3) {
-    let mut all = world.query::<(&Id, &mut Player)>();
+    let mut all = world.kept::<(&Id, &mut Player)>();
     for (id, mut player) in all.iter_mut(world) {
         if id.0 == who {
             player.0.origin = origin;

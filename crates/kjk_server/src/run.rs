@@ -170,6 +170,8 @@ pub fn universe(
             (universe, Some(written))
         }
     };
+    // The save can be from a time when the settings had another number.
+    (universe.set_most_cells(settings.cells)).map_err(text)?;
     world.settle(nth, &mut universe);
     // A door or a script that leads to another area brings the players there while everybody else
     // plays on.
