@@ -22,7 +22,7 @@ The planet can have an area of its own:
 3. Save the map.
 4. Open `records/landing.rec.toml`. Set `kind` to `"map"`, set `module` to the name of the map, and remove the `#` in front of `waypoint`.
 
-`kjk mod schemas .` writes a file with which a text editor can show the fields of the records. It also prints the line with which a record file has to start for this. `docs/STAR-SYSTEMS.md` in kjk's source code describes every kind of record.
+`kjk mod schemas .` writes a file with which a text editor can show the fields of the records. It also prints the line with which a record file has to start for this. `kjk mod guide star-systems` describes every kind of record.
 
 ## See the result
 

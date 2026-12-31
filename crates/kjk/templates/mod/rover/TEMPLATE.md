@@ -15,7 +15,7 @@ The template `rover` makes a mod with a rover. It has four wheels with springs a
 2. The wheels and the seats in `records/rover.rec.toml`.
 3. The names `my_rover` in both files. The two files must use the same name for the handling.
 
-`docs/VEHICLES.md` in kjk's source code describes every field.
+`kjk mod guide vehicles` describes every field.
 
 ## See the result
 

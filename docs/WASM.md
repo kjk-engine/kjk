@@ -330,7 +330,7 @@ copies the whole memory.
 `CALL_FUEL` is 1,000,000 units for a call, on every peer. The functions for
 systems, events, vehicles and space have smaller limits, which their
 sections name. All mods together have limits for each step as well
-(`modding-sdk/tier3-spec.md`, section "Limits of all mods together").
+(`docs/modding-sdk/tier3-spec.md`, section "Limits of all mods together").
 Wasmtime 51 spends one unit for each WebAssembly instruction, except `nop`, `drop`,
 `block`, `loop`, `unreachable`, `return`, `else` and `end`, which cost
 nothing. The bulk memory instructions `memory.fill` and `memory.copy` also

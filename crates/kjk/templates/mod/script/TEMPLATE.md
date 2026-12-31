@@ -15,7 +15,7 @@ The template `script` makes a mod with a script in the language Rhai. Merchants 
 2. The events. Add a name under `[events.subscribe]` in `mod.toml`, for example `character.died`, `quest.stage` or `trigger.entered`. The function `on_event` reads the name of the event in `ctx.topic`.
 3. What the script does. It can bring creatures into an area with `spawn_encounter`, and it can keep a table in the save.
 
-`docs/modding-sdk/tier2-spec.md` in kjk's source code lists all events and functions. `docs/modding-sdk/campaign.md` in kjk's source code describes tables, trades and creatures.
+`kjk mod guide scripts` lists all events and functions. `kjk mod guide campaign` describes tables, trades and creatures.
 
 ## See the result
 

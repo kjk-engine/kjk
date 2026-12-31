@@ -1,5 +1,5 @@
 # A star system with one star and one planet. The records of star systems are in
-# docs/STAR-SYSTEMS.md of kjk.
+# the guide that `kjk mod guide star-systems` prints.
 schema = 1
 
 [[records]]

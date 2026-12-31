@@ -25,7 +25,7 @@ record = "kjk.vehicles:handling/speeder_hover"
 top_speed_m_s = 60.0
 ```
 
-`docs/VEHICLES.md` in kjk's source code describes every field.
+`kjk mod guide vehicles` describes every field.
 
 ## See the result
 

@@ -66,7 +66,7 @@ pub fn run(
         let _ = writeln!(text, "  {}", sum(&outcomes));
     }
     if as_json {
-        return serde_json::to_string_pretty(&json!({ "fights": list }))
+        return serde_json::to_string_pretty(&json!({ "status": "ok", "fights": list }))
             .map_err(|error| error.to_string());
     }
     Ok(text.trim_end().to_string())
