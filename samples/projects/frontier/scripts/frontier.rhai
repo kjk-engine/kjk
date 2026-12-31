@@ -109,7 +109,7 @@ fn arrives(ship) {
     set_craft_cargo(ship, 0);
     // A part of a trade without `from` creates something new.
     request_trade(number, own.pilot, [#{ to: own.pilot, credits: job.pay }]);
-    emit_event("frontier.job.done", `job=${number}\npay=${job.pay}`);
+    emit_event("frontier.job.done", `job=${number}` + "\n" + `pay=${job.pay}`);
 }
 
 // The ship `ship` is out of action, and `by` has done it.
