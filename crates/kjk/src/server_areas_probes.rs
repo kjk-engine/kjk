@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use kjk_game::lifecycle::Installer;
-use server_port::cells::{Area, areas};
+use server_port::cells::{Area, areas, with_modules};
 use server_port::files::{AreaFiles, Kotor, planned};
 use sim::motion::AnimTable;
 use sim::probe::{Checks, check};
@@ -50,7 +50,8 @@ fn same(server: &Kotor, game: &Installer, area: &Area) -> Result<f64, String> {
     ))
 }
 
-/// Every area where ships can land is the same on the server and in the game.
+/// Every area is the same on the server and in the game. Ships can land in some of them, and the
+/// players go into the others through doors.
 fn all_areas() -> Result<String, String> {
     let discovery = kjk_game::discover();
     let folders = [Game::Kotor1, Game::Kotor2].map(|game| discovery.get(game));
@@ -65,10 +66,12 @@ fn all_areas() -> Result<String, String> {
     let anims = Arc::new(AnimTable::stand_in());
     let game = Installer::new(&discovery, Game::Kotor1, anims)?.in_space();
     let areas = areas(ports.stars(), "");
+    let landings = areas.len();
     let gone: Vec<&str> = (areas.iter())
         .map(|area| area.module.as_str())
         .filter(|module| !server.has(module))
         .collect();
+    let areas = with_modules(areas.clone(), &server.modules());
     let (mut slowest, mut wrong) = (0.0, Vec::new());
     for some in areas.chunks(AT_ONCE) {
         let (server, game) = (&server, &game);
@@ -92,9 +95,9 @@ fn all_areas() -> Result<String, String> {
         }
     }
     check(
-        !areas.is_empty() && gone.is_empty() && wrong.is_empty(),
+        landings > 0 && areas.len() > landings && gone.is_empty() && wrong.is_empty(),
         format!(
-            "the server opened both games in {opened:.1} s. Ships can land in {} areas, and the slowest one took {slowest:.1} s to load. The game does not have {gone:?}. Different: {wrong:?}",
+            "the server opened both games in {opened:.1} s. Ships can land in {landings} of {} areas, and the slowest one took {slowest:.1} s to load. The game does not have {gone:?}. Different: {wrong:?}",
             areas.len()
         ),
     )

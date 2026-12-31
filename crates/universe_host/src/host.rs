@@ -204,9 +204,10 @@ pub enum HostEvent {
     /// where they are, and everybody plays on. The request is gone, so the
     /// script has to ask again.
     Refused { module: String, why: GroupMove },
-    /// Players wanted to go to `module`, and the game cannot load it. They stay where they
-    /// are, and everybody plays on.
-    NoModule { module: String },
+    /// The players in `seats` wanted to go to `module`, and the game cannot load it. They stay
+    /// where they are, and everybody plays on. There are no such players when only a ship needs
+    /// the module for its inside.
+    NoModule { module: String, seats: Vec<Seat> },
     /// The character of `seat` waits for `cell`, which cannot run.
     /// Every cell that runs has a character in it, or a player sees it, or a
     /// character waits for it too. The character goes on when one of them is
@@ -900,7 +901,11 @@ impl UniverseHost {
         if !view.wanted_modules.is_empty() {
             for module in self.cells.modules_wanted(&view.wanted_modules) {
                 (self.stepper).queue_refuse_named_module(module.clone());
-                self.events.push_back(HostEvent::NoModule { module });
+                let waited = (view.waiting.iter())
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(&module))
+                    .flat_map(|(_, seats)| seats.iter().copied());
+                let seats = waited.collect();
+                self.events.push_back(HostEvent::NoModule { module, seats });
             }
         }
         self.change_cells(server, moment.tick);

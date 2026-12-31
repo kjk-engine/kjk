@@ -757,7 +757,7 @@ fn steps(mut host: UniverseHost, server: &mut Server, transport: &mut Netem<Sock
         while let Some(event) = host.poll_event() {
             let word = match event {
                 HostEvent::Notice { seat, notice, .. } => Word::Notice(seat, notice),
-                HostEvent::NoModule { module } => Word::NoModule(module),
+                HostEvent::NoModule { module, .. } => Word::NoModule(module),
                 event => {
                     bevy::log::warn!(target: "session", ?event, "the host in this program");
                     continue;

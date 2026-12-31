@@ -69,8 +69,8 @@ impl StageCells {
             .collect();
         let own = known.keys().copied().collect();
         let mut cells = GameCells::new(StreamPolicyConfig::default(), known, &[], loader);
-        for area in areas {
-            cells.add_site(area.site, area.cell);
+        for (site, area) in areas.iter().filter_map(|area| Some((area.site?, area))) {
+            cells.add_site(site, area.cell);
         }
         Self {
             ports,
@@ -86,7 +86,7 @@ impl StageCells {
         let last = self.own.last().map_or(FIRST_AREA, |last| last.0 + 1);
         let area = Area {
             cell: CellId(last),
-            site,
+            site: Some(site),
             module: module.to_string(),
         };
         let (game, key) = &self.game;

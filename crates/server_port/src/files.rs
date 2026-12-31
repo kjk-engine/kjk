@@ -143,6 +143,12 @@ pub trait AreaFiles: Send + Sync {
     /// Whether the game has the area `module`.
     fn has(&self, module: &str) -> bool;
 
+    /// The names of all its areas. The players go into those without landing places through a door
+    /// or a script.
+    fn modules(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The level that `request` names. This can take some seconds.
     fn level(&self, request: &InstallRequest) -> Result<Level, String>;
 
@@ -217,6 +223,10 @@ impl Kotor {
 impl AreaFiles for Kotor {
     fn has(&self, module: &str) -> bool {
         self.modules.contains(&module.to_ascii_lowercase())
+    }
+
+    fn modules(&self) -> Vec<String> {
+        self.modules.iter().cloned().collect()
     }
 
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {

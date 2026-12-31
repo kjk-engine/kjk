@@ -391,7 +391,7 @@ fn alone(courtyard: bool) -> Result<String, String> {
     let goals = match courtyard {
         true => {
             let site = InternId::of(COURTYARD);
-            let area = areas.iter().find(|area| area.site == site);
+            let area = areas.iter().find(|area| area.site == Some(site));
             Goals {
                 way: Goal::Jump(InternId::of(DANTOOINE)),
                 site,

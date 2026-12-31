@@ -131,9 +131,10 @@ pub fn universe(
         }
     };
     world.settle(nth, &mut universe);
-    // Nobody can leave the universe through a door or a script. A script that tries it ends what
-    // the caller's group does, and everybody else plays on.
-    universe.set_transition_rule(TransitionRule::CallersGroup);
+    // A door or a script that leads to another area brings the players there while everybody else
+    // plays on.
+    universe.set_moves_players(true);
+    universe.set_transition_rule(who_leaves(&universe));
     universe.set_portals_wait(true);
 
     let mut server = server_of(settings, &universe)?;
@@ -210,8 +211,15 @@ pub fn universe(
         }
         for event in std::iter::from_fn(|| host.poll_event()) {
             say_host(&event, say);
-            if let HostEvent::Notice { seat, notice, .. } = event {
-                server.tell_notice(seat, notice);
+            match event {
+                HostEvent::Notice { seat, notice, .. } => server.tell_notice(seat, notice),
+                HostEvent::NoModule { module, seats } => {
+                    let why = format!("This server does not have the area {module}.");
+                    for seat in seats {
+                        server.notice(seat, &why);
+                    }
+                }
+                _ => {}
             }
         }
         if host.is_over() {
@@ -492,6 +500,18 @@ fn say_server(event: &ServerEvent, refusals: &mut Refusals, now: NetTime, say: S
     }
 }
 
+/// Whom a door or a script that leads to another area brings there. A project says it with
+/// `[session] new_module`. The players of a server do not know each other, so nobody ever takes
+/// all of them along. Only the caller's group goes then.
+fn who_leaves(universe: &Universe) -> TransitionRule {
+    let first = universe.cell(universe.primary_cell());
+    let rule = first.map(|cell| cell.sim().level().session_rules().new_module);
+    match rule {
+        Some(TransitionRule::CallersCell) => TransitionRule::CallersCell,
+        _ => TransitionRule::CallersGroup,
+    }
+}
+
 fn say_host(event: &HostEvent, say: Say<'_>) {
     match event {
         HostEvent::Failed { cell, error } => say(&format!("cell {}: {error}", cell.0)),
@@ -502,6 +522,11 @@ fn say_host(event: &HostEvent, say: Say<'_>) {
         HostEvent::Ship { ship, what } => say(&format!("the ship {}: {what:?}", ship.0)),
         HostEvent::NoStore { error } => {
             say(&format!("the folder with the ships does not work: {error}"));
+        }
+        HostEvent::NoModule { module, .. } => {
+            say(&format!(
+                "the area {module} does not load, so nobody goes there"
+            ));
         }
         HostEvent::SeatOpened { seat } => say(&format!(
             "all seats are taken, so the next new player gets the seat {} and its character",

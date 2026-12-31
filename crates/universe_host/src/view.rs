@@ -61,6 +61,9 @@ pub struct UniverseView {
     pub wanted_sites: Vec<(InternId, String)>,
     /// The modules that players wait for and that do not run (`Universe::wanted_modules`).
     pub wanted_modules: Vec<String>,
+    /// The players who wait for `wanted_modules`. A module that only a ship needs for its inside
+    /// has none.
+    pub waiting: Vec<(String, Vec<Seat>)>,
     /// The ships that are on their way to a place of another universe of the server, each
     /// with the number of that universe (`Universe::bound_elsewhere`).
     pub departing: Vec<(SimId, u16)>,
@@ -209,6 +212,12 @@ impl Viewer {
             .filter_map(|site| Some((site, universe.area_of_site(site)?)))
             .collect();
         let wanted_modules = universe.wanted_modules();
+        let waiting = match universe.moves_players() {
+            true => universe.module_transitions().iter(),
+            false => [].iter(),
+        };
+        let waiting = waiting.map(|asked| (asked.module.clone(), universe.movers(asked)));
+        let waiting = waiting.collect();
         let departing = universe.bound_elsewhere();
         let interest = asks.interest || crossed;
         let inhabited = match interest {
@@ -246,6 +255,7 @@ impl Viewer {
             living,
             wanted_sites,
             wanted_modules,
+            waiting,
             departing,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, self.told(doors.gates(*seat, snapshots))))

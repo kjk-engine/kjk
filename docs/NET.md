@@ -704,7 +704,8 @@ needs (`Server::set_interest`).
   `space.cells.area_wait_ms` has passed. Then they change into it. The session rule `new_module` says who goes.
   When the game cannot load the module, the host drops the request and tells the
   players (`HostEvent::NoModule`). A campaign with several areas does this
-  (`docs/STAR-SYSTEMS.md`, "Flights in a campaign").
+  (`docs/STAR-SYSTEMS.md`, "Flights in a campaign"), and so does `kjk-server`
+  (`docs/SERVER.md`, "The areas of KOTOR").
 - New modules in any other universe: a script that starts a new module moves
   everybody. A universe whose rule moves only some players is told that this is not
   possible while another player is elsewhere (`HostEvent::Refused`), and everybody

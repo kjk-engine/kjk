@@ -4,7 +4,8 @@
 //! only run while somebody is there or flies down to them.
 //!
 //! A server needs no files of a game. When the settings name the folders of KOTOR, ships can
-//! also land in the areas of KOTOR 1.
+//! also land in the areas of KOTOR 1, and doors and scripts lead the players from there into all of
+//! its other areas.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -75,7 +76,7 @@ pub fn engine(parts: &[Register]) -> Result<Engine, EngineError> {
 /// changes of the mods and of the settings.
 pub struct Ports {
     settings: Settings,
-    /// The areas of KOTOR 1 where ships can land, and what reads them.
+    /// The areas of KOTOR 1, and what reads them.
     areas: Vec<Area>,
     files: Option<Arc<dyn AreaFiles>>,
     /// Where the new players of each universe begin.
@@ -120,9 +121,14 @@ impl AreaFiles for WorldAreas {
         self.files.has(module)
     }
 
+    fn modules(&self) -> Vec<String> {
+        self.files.modules()
+    }
+
     fn faces(&self) -> Option<Portraits> {
         self.files.faces()
     }
+
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
         let level = self.files.level(request)?;
         let level = self.ports.with_records(level);
@@ -160,6 +166,9 @@ impl Ports {
             None => engine(&[]).map_err(|error| error.to_string())?,
         };
         engine.check_several_cells()?;
+        // What reads an area of KOTOR makes its level with the parts of the program. They are
+        // not known otherwise, and the area then does not load.
+        sim::set_default_stage_plugins(engine.stages());
         let records = content_catalog::records_of(&engine, vfs::Game::Kotor1)?;
         let mut own = Vec::new();
         for file in &settings.records {
@@ -170,9 +179,6 @@ impl Ports {
         let mut patches = mods.records;
         patches.push((OWNER.to_string(), own));
         let records = records.with(&patches)?;
-        // What reads an area of KOTOR makes its level with the parts of the program. They are
-        // not known otherwise, and the area then does not load.
-        sim::set_default_stage_plugins(engine.stages());
         let vehicles = (mods.vehicles)
             .or_else(|| engine.registry::<VehicleModels>().cloned())
             .unwrap_or_else(VehicleModels::default);
@@ -205,6 +211,7 @@ impl Ports {
             if let Some(gone) = areas.iter().find(|area| !files.has(&area.module)) {
                 return Err(format!("KOTOR 1 has no area `{}`", gone.module));
             }
+            areas = cells::with_modules(areas, &files.modules());
         }
         let tables = files.as_ref().map(|files| files.level(&files::tables()));
         let tables = tables.transpose()?;
@@ -241,10 +248,13 @@ impl Ports {
     /// Loads every area of KOTOR 1 where ships can land, and says why one does not load. The
     /// answer is how many there are.
     pub fn check_areas(&self) -> Result<usize, String> {
-        for area in &self.areas {
+        let areas = self.areas.iter().filter(|area| area.site.is_some());
+        let mut count = 0;
+        for area in areas {
             self.area(area)?;
+            count += 1;
         }
-        Ok(self.areas.len())
+        Ok(count)
     }
 
     fn area(&self, area: &Area) -> Result<Level, String> {
