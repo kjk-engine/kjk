@@ -4,7 +4,8 @@
 //! hangs against the body, and it does not know the loose cloth. When a skirt spreads, the
 //! lower part of such a hilt would go through the cloth. So `Lift` turns the hilt outward
 //! about its loop until it lies on the cloth, and lets it fall back when the cloth falls back.
-//! Cloth that bulges out beside the loop moves the loop outward too.
+//! Cloth that bulges out beside the loop moves the loop outward too. So the hilt never lies
+//! under the cloth, also when a coat flies up over the hip.
 //!
 //! The cloth of a skirt does not feel the hilt on the belt (`Wearing::set_weapons`), and
 //! the hilt follows the cloth of the same frame. So the two cannot push each other up in
@@ -42,21 +43,25 @@ const BESIDE: f32 = 2.0;
 /// Points farther beside the middle line of the hilt than this do not count, in metres.
 const WIDE: f32 = 0.06;
 
-/// The cloth turns the hilt by at most this angle, in radians. Cloth that flies up higher hangs
-/// over the hilt.
+/// The cloth turns the hilt by at most this angle, in radians. Cloth that flies up higher does
+/// not touch it.
 const MOST: f32 = 1.7;
 
 /// Cloth turns the hilt by at most this much in a second, in radians. Cloth that comes up
 /// faster goes through the hilt for a moment.
-const FAST: f32 = 15.0;
+const FAST: f32 = 30.0;
 
 /// Cloth that bulges out beside the loop moves the loop outward by at most this much, in metres,
-/// and at this speed in metres per second.
-const MOST_OUT: f32 = 0.13;
-const FAST_OUT: f32 = 2.0;
+/// and at this speed in metres per second. A coat that flies up over the hip stands that far off.
+const MOST_OUT: f32 = 0.4;
+const FAST_OUT: f32 = 8.0;
 
 /// The loop goes back to its place at this speed, in metres per second.
-const BACK: f32 = 0.5;
+const BACK: f32 = 3.0;
+
+/// The hilt feels places this far apart on the edges of the drawn triangles, in metres. A coat
+/// has triangles up to 17 cm long, and one of them can lie across the hilt.
+const APART: f32 = 0.045;
 
 /// The part of the hilt from its upper end to this far below the loop feels the cloth that
 /// moves the loop. Cloth up to `BAND` beyond this part counts less (`BESIDE`). Both are in
@@ -74,6 +79,16 @@ const DAMPING: f32 = 0.6;
 /// The longest step of the fall, in seconds.
 const STEP: f32 = 1.0 / 240.0;
 
+/// A place on the drawn cloth: a point of a fine mesh, or a place on the edge between two.
+#[derive(Debug, Clone, Copy)]
+struct Spot {
+    mesh: u32,
+    /// The places of both points in `Drape::drawn`.
+    ends: [u32; 2],
+    /// How far along the edge it lies, from 0 to 1.
+    share: f32,
+}
+
 /// What a hilt on the belt lies on in one frame.
 #[derive(Clone, Copy)]
 pub struct Under<'a> {
@@ -90,23 +105,10 @@ pub struct Under<'a> {
 pub struct Hips {
     /// The nodes from the root of the body down to the pelvis.
     chain: Vec<usize>,
-    /// For the right and the left hip, the fine meshes and the places in `Drape::drawn` of the
-    /// points that may come below a hilt.
-    lower: [Vec<[u32; 2]>; 2],
-    /// The points above them, up to the seam of the skirt.
-    upper: [Vec<[u32; 2]>; 2],
-}
-
-/// On which side of the hilt a point of the cloth is.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-enum Side {
-    /// The point is not near the hilt.
-    #[default]
-    Away,
-    /// The hilt lies on it, or can come to lie on it.
-    Under,
-    /// It hangs over the hilt, and the hilt stays under it.
-    Over,
+    /// For the right and the left hip, the places on the cloth that may come below a hilt.
+    lower: [Vec<Spot>; 2],
+    /// The places above them, up to the seam of the skirt.
+    upper: [Vec<Spot>; 2],
 }
 
 /// How the cloth holds one hilt on the belt from frame to frame.
@@ -122,12 +124,10 @@ pub struct Lift {
     asked: f32,
     /// The way of the hilt without the cloth in the last frame, in the hip frame.
     along: Option<Vec3>,
-    /// The places in the world of the points `Hips::lower` and `Hips::upper` that are at most
-    /// `WIDE` beside the hilt in this frame. The lower ones have their number in `Hips::lower` too.
-    lower: Vec<(u32, Vec3)>,
+    /// Where those places of `Hips::lower` and `Hips::upper` are in the world that are at most
+    /// `WIDE` beside the hilt in this frame.
+    lower: Vec<Vec3>,
     upper: Vec<Vec3>,
-    /// The side of the hilt on which each point of `Hips::lower` was in the last frame.
-    sides: Vec<Side>,
 }
 
 /// `pose` with its lower end turned outward by `angle` radians. The hilt also moves out by as
@@ -186,18 +186,8 @@ fn bulge(pose: &Pose, shape: &HiltStowShape, cloth: impl Iterator<Item = Vec3>) 
 }
 
 /// How far the cloth at the places `cloth` turns a hilt outward that hangs at `pose`, in
-/// radians. The hilt is turned by `turn` now, or `turn` is None in the first frame. `sides` has
-/// the side of the hilt on which each point was in the last frame.
-///
-/// Only cloth that comes up from below turns the hilt. Otherwise the hilt would jump through a
-/// fold that flies up beside it and then hangs over it.
-fn lifts(
-    pose: &Pose,
-    shape: &HiltStowShape,
-    cloth: &[(u32, Vec3)],
-    turn: Option<f32>,
-    sides: &mut [Side],
-) -> f32 {
+/// radians.
+fn lifts(pose: &Pose, shape: &HiltStowShape, cloth: &[Vec3]) -> f32 {
     let beside = pose.along.cross(pose.out);
     let radius = shape.radius + ROOM;
     let below = shape.below();
@@ -205,12 +195,11 @@ fn lifts(
     // and from there on a straight line.
     let edge = radius * BESIDE / (1.0 + BESIDE * BESIDE).sqrt();
     let level = edge / BESIDE;
-    let turn = turn.unwrap_or(MOST).min(MOST);
-    let mut most = 0.0f32;
     let same = f32x4::splat;
+    let mut most = f32x4::ZERO;
     for points in cloth.chunks(4) {
         let get = |axis: usize| {
-            let d = |k: usize| points[k.min(points.len() - 1)].1[axis] - pose.top[axis];
+            let d = |k: usize| points[k.min(points.len() - 1)][axis] - pose.top[axis];
             f32x4::new(std::array::from_fn(d))
         };
         let d = [get(0), get(1), get(2)];
@@ -220,7 +209,6 @@ fn lifts(
         let far = (low * low + out * out).sqrt();
         let near = far.simd_ge(same(LEVER * 0.5)) & far.simd_lt(same(below + WIDE));
         if near.none() {
-            (points.iter()).for_each(|point| sides[point.0 as usize] = Side::Away);
             continue;
         }
         let round = (same(radius * radius) - aside * aside)
@@ -233,32 +221,13 @@ fn lifts(
         let half = half - beyond * same(BESIDE);
         // The angle of each point, and the angle between it and the middle line of a hilt that
         // lies on it.
-        let at = out.atan2(low).to_array();
+        let at = out.atan2(low);
         let half = (half / far).fast_max(-f32x4::ONE).fast_min(f32x4::ONE);
-        let half = half.asin().to_array();
-        // Cloth that touches the hilt keeps its side.
-        let touches = aside.simd_le(same(radius)) & far.simd_le(same(below + radius));
-        let (near, touches) = (near.to_bitmask(), touches.to_bitmask());
-        for (k, point) in points.iter().enumerate() {
-            let side = &mut sides[point.0 as usize];
-            if near & (1 << k) == 0 {
-                *side = Side::Away;
-                continue;
-            }
-            let (at, half) = (at[k], half[k]);
-            // Cloth over the hilt that has sunk into it by a quarter of its width comes under it.
-            let stays = *side == Side::Under && touches & (1 << k) != 0 && at <= MOST;
-            *side = if stays || at - half.max(0.0) * 0.5 <= turn {
-                Side::Under
-            } else {
-                Side::Over
-            };
-            if *side == Side::Under {
-                most = most.max((at + half).min(MOST));
-            }
-        }
+        let turn = (at + half.asin()).fast_min(same(MOST));
+        let counts = near & at.simd_le(same(MOST));
+        most = most.fast_max(counts.select(turn, f32x4::ZERO));
     }
-    most
+    most.to_array().into_iter().fold(0.0, f32::max)
 }
 
 impl Lift {
@@ -285,34 +254,31 @@ impl Lift {
         };
         let hangs = above(hangs, shape, under.floor);
         let [lower, upper] = [&hips.lower, &hips.upper].map(|points| &points[side.min(1)]);
-        self.sides.resize(lower.len(), Side::Away);
         self.lower.clear();
         self.upper.clear();
         if let Some(drape) = under.wearing.drape() {
-            let place = |&[mesh, at]: &[u32; 2]| drape.drawn(mesh as usize)[at as usize].0;
-            let lower = (0..).zip(lower.iter().map(place));
-            self.beside(&hangs, lower, upper.iter().map(place));
-        }
-        self.lay(shape, hangs, (hip, under.floor), seconds)
-    }
-
-    /// Takes over those points of the cloth in the world that are beside the hilt.
-    fn beside(
-        &mut self,
-        hangs: &Pose,
-        lower: impl Iterator<Item = (u32, Vec3)>,
-        upper: impl Iterator<Item = Vec3>,
-    ) {
-        let beside = hangs.along.cross(hangs.out);
-        let near = |point: &Vec3| (*point - hangs.top).dot(beside).abs() <= WIDE;
-        self.upper.extend(upper.filter(near));
-        for (number, point) in lower {
-            if near(&point) {
-                self.lower.push((number, point));
-            } else {
-                self.sides[number as usize] = Side::Away;
+            let beside = hangs.along.cross(hangs.out);
+            let near = |point: &Vec3| (*point - hangs.top).dot(beside).abs() <= WIDE;
+            for (spots, places) in [(lower, &mut self.lower), (upper, &mut self.upper)] {
+                for spots in spots.chunk_by(|a, b| a.mesh == b.mesh) {
+                    let drawn = drape.drawn(spots[0].mesh as usize);
+                    let place = |&Spot {
+                                     ends: [a, b],
+                                     share,
+                                     ..
+                                 }: &Spot| {
+                        let place = drawn[a as usize].0;
+                        if a == b {
+                            place
+                        } else {
+                            place.lerp(drawn[b as usize].0, share)
+                        }
+                    };
+                    places.extend(spots.iter().map(place).filter(near));
+                }
             }
         }
+        self.lay(shape, hangs, (hip, under.floor), seconds)
     }
 
     /// Lays the hilt on the cloth at `lower` and `upper` and on the floor. Without the cloth it
@@ -324,8 +290,8 @@ impl Lift {
         (hip, floor): (Frame, Option<f32>),
         seconds: Option<f32>,
     ) -> Pose {
-        let places = self.lower.iter().map(|(_, point)| *point);
-        let out = bulge(&hangs, shape, places.chain(self.upper.iter().copied()));
+        let places = self.lower.iter().chain(&self.upper).copied();
+        let out = bulge(&hangs, shape, places);
         self.out = match seconds {
             Some(seconds) => out
                 .max(self.out - BACK * seconds)
@@ -336,8 +302,7 @@ impl Lift {
         let back = hip.inverse();
         let known = self.moved(back.rotation * hangs.along, back.rotation * hangs.out);
         let seconds = seconds.filter(|_| known);
-        let turn = seconds.map(|_| self.turn);
-        let lifts = lifts(&hangs, shape, &self.lower, turn, &mut self.sides);
+        let lifts = lifts(&hangs, shape, &self.lower);
         self.fall(shape, lifts, seconds);
         let lies = above(turned(&hangs, shape, self.turn), shape, floor);
         Pose {
@@ -441,22 +406,42 @@ impl Hips {
                 };
                 let world = to_mat4(&ir.nodes[mesh.node].world);
                 let own: Vec<_> = skirts.iter().filter(|own| own.mesh == cloth.mesh).collect();
+                // The loose points of this mesh, with their places in `Drape::drawn`.
+                let mut points: Vec<Option<(u32, Vec3)>> = vec![None; mesh.positions.len()];
                 for (at, &point) in cloth.points.iter().enumerate() {
                     let loose = |own: &&&WornMesh| own.share.get(point as usize) > Some(&0.0);
-                    let Some(&p) = mesh.positions.get(point as usize) else {
-                        continue;
-                    };
-                    let p = world.transform_point3(Vec3::from_array(p));
+                    if let Some(&p) = mesh.positions.get(point as usize)
+                        && own.iter().any(loose)
+                    {
+                        let p = world.transform_point3(Vec3::from_array(p));
+                        points[point as usize] = Some((at as u32, p));
+                    }
+                }
+                let mut add = |p: Vec3, ends: [u32; 2], share: f32| {
                     let near = p.x * hip.x.signum() > -OVER && (-DOWN..UP).contains(&(p.z - hip.z));
                     let place = (p * 1e4).round().as_ivec3();
-                    if near && own.iter().any(loose) && known.insert((side, k, place)) {
+                    if near && known.insert((side, k, place)) {
                         let below = p.z <= hip.z;
-                        let points = if below {
+                        let spots = if below {
                             &mut hips.lower
                         } else {
                             &mut hips.upper
                         };
-                        points[side].push([k as u32, at as u32]);
+                        let mesh = k as u32;
+                        spots[side].push(Spot { mesh, ends, share });
+                    }
+                };
+                for &(at, p) in points.iter().flatten() {
+                    add(p, [at, at], 0.0);
+                }
+                for face in mesh.indices.chunks_exact(3) {
+                    let get = |k: usize| points.get(face[k % 3] as usize).copied().flatten();
+                    for (a, b) in (0..3).filter_map(|k| Some((get(k)?, get(k + 1)?))) {
+                        let parts = (a.1.distance(b.1) / APART).ceil() as u32;
+                        for part in 1..parts {
+                            let share = part as f32 / parts as f32;
+                            add(a.1.lerp(b.1, share), [a.0, b.0], share);
+                        }
                     }
                 }
             }
