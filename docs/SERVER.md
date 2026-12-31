@@ -531,6 +531,7 @@ The names of checks can follow after `--`. Without a name all of them run.
 |---|---|
 | `crew` | Two players fly a ship to the other universe, and the server stops and starts again. |
 | `game` | A player with the network client of the game lands on a planet and in an area of the game, and flies to the other universe. A player with other records is refused. |
+| `areas` | A player stands in the area inside of the Ebon Hawk while the ship flies to the other universe. The check makes up the area, because it has no game files. |
 | `mods` | A server has three mods with records, rules, a WASM module, a script and a `[session]`. A player with the same mods plays in a port and in an area of the game. Players without mods or with another version of one are refused and read which mods the server has. Eleven wrong lists of mods are named. |
 | `friends` | The sample project Wayfarers runs on one server without a window. One friend finds a wreck and lands on the moon, while the other one is on the planet. The server stops and starts again, and both go on. |
 | `generated` | A player jumps from Halvane to a star system that a generator made, and lands on a planet there. The server stops and starts again, and the player's ship is still in the port. |
