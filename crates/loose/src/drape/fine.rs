@@ -45,6 +45,10 @@ const LEAST: f32 = 0.0003;
 /// metres.
 const CLEARS: f32 = 0.002;
 
+/// After a push longer than this together with the cloth around it, a point measures again which
+/// way leads out of the limb, in metres.
+const CARRIED: f32 = 0.01;
+
 /// Two surfaces face each other when the cosine between their normals is below the negative
 /// of this.
 const FACING: f32 = 0.2;
@@ -128,6 +132,10 @@ pub(super) struct Shown {
     open: Vec<(u16, Near)>,
     /// How far each prime point is pushed.
     raised: Vec<Vec3A>,
+    /// For each prime point that went a long way, the skin that pushed it.
+    pushed_by: Vec<u16>,
+    /// The samples with long triangles that have a boot close by, and the skin next to them.
+    close: Vec<(u16, [u16; LIMBS + 1])>,
     /// The way from the drawn middle of each sample to its place in the solver.
     gaps: Vec<Vec3A>,
     /// For each coat over a skirt, the triangle of the coat over each point of the skirt.
@@ -170,6 +178,13 @@ struct Hit {
     first: bool,
     /// The place of its surfaces in `Shown::pinches`.
     pinch: u16,
+    /// The skin next to the sample, for a point that measures again.
+    point: u16,
+    /// The height above the skin that the point needs, the depths of its push, and the share of
+    /// the push that it takes.
+    height: f32,
+    depths: [f32; 2],
+    share: f32,
 }
 
 /// One of the surfaces around a sample that is caught between them.
@@ -215,14 +230,131 @@ fn push_of(deep: f32, [full, none]: [f32; 2]) -> f32 {
 }
 
 /// The height of a point above a foot, the way out, and how far it lies beside the skin. A
-/// boot has corners, so each point looks for the skin next to it. `start` is the skin next to
-/// its sample.
+/// boot has corners, so each point looks for the skin next to it, and so does a point that went a
+/// long way. `start` is the skin next to its sample.
 fn on_foot(pattern: &Pattern, skin: &Field, start: usize, p: Vec3A) -> (f32, Vec3A, f32) {
     let own = &pattern.cut.skin;
     let k = usize::from(walk(&own.near, &skin.place, start as u16, p, 12));
     let (far, normal) = measure(skin, &own.patch[k], own.reach[k], p);
     let beside = (p.distance_squared(skin.place[k]) - far * far).max(0.0);
     (far, normal, beside.sqrt())
+}
+
+/// Looks at the long triangles close to a leg, when a corner went a long way or when the triangle
+/// is stretched. The pushes spread the corners around a boot, and the boot would show through the
+/// flat triangle between them. A triangle goes out as a whole, and its neighbours are looked at
+/// again after that.
+fn clear_long(
+    pattern: &Pattern,
+    close: &[(u16, [u16; LIMBS + 1])],
+    (hits, raised): (&[Hit], &[Vec3A]),
+    by: &mut Vec<u16>,
+    prime: &mut [Placed],
+    skin: &Field,
+) {
+    const ROUNDS: u32 = 3;
+    /// How far each place in a triangle has to be above the skin, in metres.
+    const NEED: f32 = 0.004;
+    /// A triangle that is this many times as long as at rest is looked at too.
+    const STRETCHED: f32 = 1.25;
+    /// How deep such a triangle may lie, in metres. A deeper one may be on the far side of the
+    /// leg.
+    const SHALLOW: f32 = 0.02;
+    /// The steps between the places in a triangle along each edge.
+    const STEPS: u32 = 5;
+    /// How far the surface of the body can be from the skin point next to it, in metres.
+    const BETWEEN: f32 = 0.01;
+    if close.is_empty() {
+        return;
+    }
+    let cut = &pattern.cut;
+    by.resize(prime.len(), NONE);
+    let far = |hit: &&Hit| {
+        pattern.skin_firm[usize::from(hit.point)]
+            && raised[hit.prime as usize].length_squared() > CARRIED * CARRIED
+    };
+    let mut moved: Vec<(u32, Vec3A, u16)> = (hits.iter().filter(far))
+        .map(|hit| (hit.prime, Vec3A::ZERO, hit.point))
+        .collect();
+    for round in 0..ROUNDS {
+        for &(k, _, point) in &moved {
+            by[k as usize] = point;
+        }
+        let mut pushes: Vec<(u32, Vec3A, u16)> = Vec::new();
+        for (s, legs) in close {
+            let (start, end) = cut.longs[usize::from(*s)];
+            for &(face, rest) in &cut.long[start as usize..end as usize] {
+                let own = face.map(|k| k as usize);
+                let pushed = own.iter().map(|&k| by[k]).find(|&point| point != NONE);
+                if pushed.is_none() && round > 0 {
+                    continue;
+                }
+                let [a, b, c] = own.map(|k| prime[k].place);
+                let longest = (a.distance_squared(b))
+                    .max(b.distance_squared(c))
+                    .max(c.distance_squared(a));
+                if pushed.is_none() && longest < (STRETCHED * rest).powi(2) {
+                    continue;
+                }
+                let middle = (a + b + c) / 3.0;
+                let wide = [a, b, c].map(|p| p.distance_squared(middle));
+                let wide = wide.into_iter().fold(0.0, f32::max);
+                let mut most = (0.0, Vec3A::ZERO, NONE);
+                let mut done = NONE;
+                let starts = std::iter::once((pushed.unwrap_or(NONE), DEEP[1]))
+                    .chain(legs.iter().map(|&point| (point, SHALLOW)));
+                for (start, limit) in starts.filter(|(start, _)| *start != NONE) {
+                    let mut at = walk(&cut.skin.near, &skin.place, start, middle, 12);
+                    // Only a place that is at least this far from the middle can be too low. Most
+                    // triangles have none.
+                    let clear = skin.place[usize::from(at)].distance(middle) - BETWEEN - NEED;
+                    let clear = clear.max(0.0).powi(2);
+                    if at == done || clear > wide || !pattern.skin_firm[usize::from(at)] {
+                        continue;
+                    }
+                    done = at;
+                    for i in 0..=STEPS {
+                        for j in 0..=STEPS - i {
+                            let k = STEPS - i - j;
+                            let p = (a * i as f32 + b * j as f32 + c * k as f32) / STEPS as f32;
+                            if p.distance_squared(middle) < clear {
+                                continue;
+                            }
+                            at = walk(&cut.skin.near, &skin.place, at, p, 12);
+                            let near = usize::from(at);
+                            let above = (p - skin.place[near]).dot(skin.normal[near]);
+                            if above > NEED + BETWEEN {
+                                continue;
+                            }
+                            let (patch, reach) = (&cut.skin.patch[near], cut.skin.reach[near]);
+                            let (height, way) = measure(skin, patch, reach, p);
+                            let lacks = NEED - height;
+                            if lacks > most.0 && lacks < limit {
+                                most = (lacks, way, at);
+                            }
+                        }
+                    }
+                }
+                if most.0 > 0.0 {
+                    pushes.extend(face.map(|k| (k, most.1 * most.0, most.2)));
+                }
+            }
+        }
+        for (k, ..) in moved.drain(..) {
+            by[k as usize] = NONE;
+        }
+        if pushes.is_empty() {
+            break;
+        }
+        pushes.sort_by_key(|push| push.0);
+        for same in pushes.chunk_by(|a, b| a.0 == b.0) {
+            let most = (same.iter().copied())
+                .max_by(|a, b| a.1.length_squared().total_cmp(&b.1.length_squared()));
+            let Some((k, push, _)) = most else { continue };
+            prime[k as usize].place += push;
+            moved.extend(most);
+        }
+    }
 }
 
 /// Moves the points between two surfaces on after the first push. A surface is not flat, and a
@@ -449,6 +581,8 @@ impl Shown {
             tight: Vec::new(),
             open: Vec::new(),
             raised: vec![Vec3A::ZERO; pattern.prime.len()],
+            pushed_by: Vec::new(),
+            close: Vec::new(),
             gaps: Vec::new(),
             tucked: Vec::new(),
             busy: Vec::new(),
@@ -468,11 +602,15 @@ impl Shown {
     /// Pushes the drawn points out of the body. Each sample takes the largest push
     /// that a point around it needs, and all points around it go along, so that the
     /// cloth keeps its lengths. What is left after a few rounds is pushed alone.
-    fn raise(&mut self, pattern: &Pattern) {
+    fn raise(&mut self, pattern: &Pattern, skin: &Field) {
         const ROUNDS: u32 = 2;
         let cut = &pattern.cut;
         if self.hits.is_empty() {
             return;
+        }
+        // A point whose sample stays where it is would keep the push of an earlier frame.
+        for hit in &self.hits {
+            self.raised[hit.prime as usize] = Vec3A::ZERO;
         }
         // Only the points around these samples can move.
         self.busy.clear();
@@ -486,6 +624,7 @@ impl Shown {
         }
         for round in 0..ROUNDS {
             if round > 0 {
+                self.measure_again(pattern, skin);
                 for &s in &self.busy {
                     self.lift[usize::from(s)] = Vec3A::ZERO;
                 }
@@ -515,6 +654,7 @@ impl Shown {
                 }
             }
         }
+        self.measure_again(pattern, skin);
         for &s in &self.busy {
             let (start, end) = cut.leads[usize::from(s)];
             let all = start as usize..end as usize;
@@ -561,6 +701,41 @@ impl Shown {
 }
 
 impl Shown {
+    /// Measures the points again that went a long way together with the cloth around them. When a
+    /// fast boot is suddenly deep in the cloth, the ways out lead to all of its sides. With the
+    /// ways from before the push, the corners of one triangle would come out on two sides of the
+    /// boot, and the boot would show through the triangle.
+    fn measure_again(&mut self, pattern: &Pattern, skin: &Field) {
+        /// The cosine of the greatest angle between the way that a point went and its own way out.
+        const STRAIGHT_OUT: f32 = 0.9;
+        for hit in self.hits.iter_mut().filter(|hit| !hit.pinched) {
+            let raised = self.raised[hit.prime as usize];
+            let long = raised.length_squared();
+            // A point that went straight out of a thigh or an arm still has the right way.
+            let point = usize::from(hit.point);
+            let straight = || {
+                let along = raised.dot(hit.way);
+                !pattern.skin_firm[point]
+                    && pattern.cut.skin.limb[point] != 0
+                    && along > 0.0
+                    && along * along > STRAIGHT_OUT * STRAIGHT_OUT * long
+            };
+            if long < CARRIED * CARRIED || straight() {
+                continue;
+            }
+            let p = self.prime[hit.prime as usize].place + raised;
+            let (far, way, _) = on_foot(pattern, skin, usize::from(hit.point), p);
+            let deep = hit.height - far;
+            let push = if deep > hit.depths[1] {
+                0.0
+            } else {
+                push_of(deep, hit.depths) * hit.share
+            };
+            hit.left = raised.dot(way) + push;
+            hit.way = way;
+        }
+    }
+
     /// Takes the other points along with the leading ones, in the skirts that a coat covers or
     /// in all other cloth.
     fn follow(&mut self, pattern: &Pattern, covered: bool) {
@@ -935,6 +1110,7 @@ impl Drape {
         shown.hits.clear();
         shown.pinches.clear();
         shown.open.clear();
+        shown.close.clear();
         shown.tight.clear();
         shown.lift.fill(Vec3A::ZERO);
         let laps = self.laps(pattern);
@@ -974,6 +1150,16 @@ impl Drape {
                     normal,
                 })
             });
+            let (start_long, end_long) = cut.longs[s];
+            if start_long < end_long {
+                let legs = surfaces.each_ref().map(|surface| match surface {
+                    Some(surface) if pattern.skin_firm[surface.point] => surface.point as u16,
+                    _ => NONE,
+                });
+                if legs != [NONE; LIMBS + 1] {
+                    shown.close.push((s as u16, legs));
+                }
+            }
             let outer = shown.normal[usize::from(cut.samples[s].main)] * cut.outward[guide];
             // A limb that came through from the inside. A fast shin moves 4 cm between the last
             // step and the frame, and the cloth is not on its other side because of that.
@@ -1048,6 +1234,10 @@ impl Drape {
                             pinched: true,
                             first: side.first,
                             pinch: shown.pinches.len() as u16,
+                            point: side.point as u16,
+                            height: deep + far,
+                            depths: side.depths,
+                            share: rest.share,
                         });
                         if left > most.1 {
                             *most = (way, left, side.first);
@@ -1109,10 +1299,14 @@ impl Drape {
                     let belt = pattern.belt(skin, guide, k, placed.place);
                     let sag = if limb > 0 { rest.sag } else { 0.0 };
                     let deep = keeps_out(rest.room, laps[guide]) + sag + SOFT - far - belt - gives;
+                    // The room for a flat triangle says nothing about the side of the limb on
+                    // which the point lies. With a long triangle, it is several centimetres.
+                    let depths = depths.map(|depth| depth + sag);
                     if deep <= 0.0 || deep > depths[1] {
                         continue;
                     }
-                    let push = push_of(deep, depths) * rest.share * keeps;
+                    let share = rest.share * keeps;
+                    let push = push_of(deep, depths) * share;
                     let at = start + at as u32;
                     shown.hits.push(Hit {
                         prime: at,
@@ -1122,6 +1316,10 @@ impl Drape {
                         pinched: false,
                         first: false,
                         pinch: 0,
+                        point: k as u16,
+                        height: deep + far,
+                        depths,
+                        share,
                     });
                     if push > lift.length() {
                         lift = way * push;
@@ -1145,7 +1343,9 @@ impl Drape {
                 shown.open.push((s as u16, near));
             }
         }
-        shown.raise(pattern);
+        let own = std::mem::take(&mut shown.skin);
+        shown.raise(pattern, if moves { &own } else { &self.skin });
+        shown.skin = own;
         let tight = (&shown.pinches[..], &shown.tight[..]);
         let skin = if moves { &shown.skin } else { &self.skin };
         squeeze(pattern, tight, &mut shown.prime, skin);
@@ -1173,6 +1373,9 @@ impl Drape {
         let skin = if moves { &shown.skin } else { &self.skin };
         keep_out(pattern, &shown.open, &mut shown.prime, skin);
         self.cover_feet(pattern, skin, &shown.normal, &mut shown.prime);
+        let went = (&shown.hits[..], &shown.raised[..]);
+        let by = &mut shown.pushed_by;
+        clear_long(pattern, &shown.close, went, by, &mut shown.prime, skin);
         for (s, &(start, end)) in cut.flocks.iter().enumerate() {
             let guide = usize::from(cut.samples[s].guide);
             let flat = match cut.hangs[guide] {
