@@ -9,7 +9,8 @@ needs no script and no WASM module.
   at the same time.
 - The dune tram has a driver and three passengers. It follows a round track of about 280 m and goes
   18 m/s at most. It leans into the curves. The driver can steer it 1 m to each side of the track. It
-  uses the handling model `rail`, and the record `desert-machines:path/dune_round` has the track.
+  uses the handling model `rail`, and the record `desert-machines:path/dune_round` has the track. Its
+  floor is about 1 m over the sand, so characters get on from both sides.
 
 The track is made for the area `tat_m18ab`, the Dune Sea on Tatooine in KOTOR. The places of a path
 are in metres of one area, so a tram in another area needs a path of its own. The game does not draw

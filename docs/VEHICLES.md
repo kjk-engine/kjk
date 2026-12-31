@@ -1802,7 +1802,15 @@ An object comes into the game in three ways.
 - A point of interest has it ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md), section "Points of interest").
 - A script or a module of a mod creates it with `create_object`. It then drifts on with the speed
   that the mod gave it.
-- The console command `vehicle` puts it in front of the player.
+- The console command `vehicle` puts it in front of the player. A mine and every other object with
+  `used_by = "near"` appears farther away than `use_m` from the ship of the player. Otherwise the ship
+  would set it off at once. The mine of kjk appears about 60 m in front of the ship, and it goes off when
+  the ship flies closer.
+
+After the key was pressed, the pilot reads for 6 seconds what was in the object. kjk compares the
+credits and the items of the pilot one second later with those from before. When the object is gone
+and the pilot got nothing, the pilot reads that it was empty. kjk writes neither line when the host
+sent the player another message in this second. So a mod can use its own words.
 
 The pilot takes the object that the missiles are locked on, when it is close enough. Otherwise the
 pilot takes the nearest one. AI pilots never press the key, but they set off a mine like every
@@ -2650,6 +2658,7 @@ bind_text = "core.vehicle.hull"
 | `LBL_JAMMED` | The line that says that an enemy jams the missile locks of the seat. |
 | `LBL_STAMINA` | The stamina of a creature that the player rides. |
 | `LBL_DOCK` | The lines above the speed. They are about ports, workshops, tow lines, objects nearby and escape pods. |
+| `LBL_MESSAGE` | What the player is told for 6 seconds, such as why a jump was refused, why nobody can enter a vehicle, or what was in a wreck. The lines are above those of `LBL_DOCK`. |
 | `LBL_SEAT` | The line about the free seat or the damaged part in front of a character on foot. |
 | `LBL_MARKS` | The marks over the picture. They show where the guns point and the names of the ships around. A mod can take them out, but it cannot move them. |
 

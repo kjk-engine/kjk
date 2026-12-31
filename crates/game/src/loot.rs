@@ -31,6 +31,7 @@ use ui::vm::{LootRow, LootView};
 use crate::net_join::Joined;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::{Ui, UiIntents};
+use crate::vehicle_use::VehicleUse;
 
 /// The player's actions waiting to go to the host.
 #[derive(Resource, Default)]
@@ -398,9 +399,10 @@ fn show(
     (swap, joined): (Option<Res<SceneSwap>>, Option<Res<Joined>>),
     mut ui: ResMut<Ui>,
     (mut pending, mut closing, mut given): (ResMut<Pending>, ResMut<Closing>, ResMut<Given>),
-    (mut told, console_log): (
+    (mut told, console_log, used): (
         ResMut<Told>,
         Option<ResMut<crate::console_view::ConsoleLog>>,
+        Option<ResMut<VehicleUse>>,
     ),
     mut facts: ResMut<console::DumpFacts>,
 ) {
@@ -413,6 +415,10 @@ fn show(
     if let Some(refused) = told.0.iter().find(|text| text.starts_with(LEVEL_REFUSED)) {
         ui.vm.session.error = Some(refused.clone());
         ui.stack.open("message", &ui.vm);
+    }
+    if let Some(mut used) = used.filter(|_| !told.0.is_empty()) {
+        let sits = used.seated.is_some();
+        used.says.hear(&told.0, sits);
     }
     ui.vm.feedback.append(&mut told.0);
     let (Some(presented), Some(own), Some(swap)) = (presented, own, swap) else {
@@ -731,6 +737,29 @@ pub fn dumped(level: sim::Level, snapshot: sim::Snapshot) -> Result<serde_json::
     (facts.0.remove("loot")).ok_or_else(|| "the dump says nothing about items".to_string())
 }
 
+/// What the display of a vehicle says after the host told the player `notice`. `used` is what the
+/// player does with vehicles, and it comes back with the words.
+#[cfg(feature = "probes")]
+pub(crate) fn told_in(used: VehicleUse, notice: &Notice) -> Result<VehicleUse, String> {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    world.insert_resource(Ui::new(
+        ui::screen::Stack::new(ui::screens::open),
+        None,
+        ui::vm::ViewModel::default(),
+        true,
+    ));
+    world.insert_resource(used);
+    world.insert_resource(Told(vec![words(notice, None)]));
+    world.init_resource::<Pending>();
+    world.init_resource::<Given>();
+    world.init_resource::<Closing>();
+    world.init_resource::<console::DumpFacts>();
+    (world.run_system_once(show)).map_err(|why| why.to_string())?;
+    let used = world.remove_resource::<VehicleUse>();
+    used.ok_or_else(|| "the display is gone".to_string())
+}
+
 /// Finding 5 of the real-time regression review. The container screen moves
 /// the pointer only in the Classic mode.
 ///
@@ -802,6 +831,36 @@ fn stacks<'a>(
         }
     }
     stacks
+}
+
+/// The items that somebody has now and did not have before, each with its name and how many there
+/// are. Both lists have the template of each item and how many of it there are.
+pub fn new_items(ui: &mut Ui, before: &[(String, u32)], now: &[(String, u32)]) -> Vec<String> {
+    let mut found: Vec<(&str, u32)> = Vec::new();
+    for (template, count) in now {
+        match found.iter_mut().find(|(own, _)| own == template) {
+            Some((_, all)) => *all += count,
+            None => found.push((template, *count)),
+        }
+    }
+    for (template, count) in before {
+        if let Some((_, all)) = found.iter_mut().find(|(own, _)| own == template) {
+            *all = all.saturating_sub(*count);
+        }
+    }
+    let found = found.into_iter().filter(|(_, count)| *count > 0);
+    let named = found.map(|(template, count)| {
+        let look = (ui.assets.as_mut()).and_then(|assets| assets.item(template));
+        let name = look.map_or_else(
+            || template.to_string(),
+            |look| fmt_odyssey::code_page(&look.name).to_string(),
+        );
+        match count {
+            1 => name,
+            _ => format!("{count} x {name}"),
+        }
+    });
+    named.collect()
 }
 
 /// "Experience Points Gained: ", "… Lost: ".

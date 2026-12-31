@@ -115,7 +115,7 @@ impl Plugin for VehicleHudPlugin {
                 Update,
                 (
                     hud::read_layout,
-                    (hud::enter, hud::dock, hud::speed)
+                    (hud::enter, hud::dock, hud::speed, hud::found, hud::messages)
                         .run_if(resource_exists::<PresentedSnapshot>),
                 )
                     .chain(),

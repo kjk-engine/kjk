@@ -203,15 +203,17 @@ than a quarter of its points, and nothing puts the station out of action. They a
 
 | Station | Hull points | Lowest number | Points of each shield | Turrets |
 |---|---|---|---|---|
-| Citadel Station | 400,000 | 100,000 | 5,000 | 4 heavy laser turrets, two above and two below |
+| Citadel Station | 400,000 | 100,000 | 5,000 | 4 defence laser turrets, two above and two below |
 | The mine of Peragus | 200,000 | 50,000 | 2,500 | none |
 | Yavin Station | 60,000 | 15,000 | 2,500 | none |
 | The Star Forge | 2,000,000 | 500,000 | 7,500 | none |
 
 Only Citadel Station has turrets. The security force of Telos guards it, and its turrets fire at
-raiders. The mine of Peragus and the trading post at Yavin have no soldiers. The fleet of the Sith
-guards the Star Forge. Turrets there would also fire at the Ebon Hawk when the story brings the party
-to the Star Forge.
+raiders. A defence laser reaches 3 km. Its shots fly at 2,500 m/s, because small ships fly out of the
+way of the shots of a heavy laser. A ship of a mod for KOTOR 2 can have the same turret, which is the
+part `kjk.space:part/defence_laser_turret`. The mine of Peragus and the trading post at Yavin have no
+soldiers. The fleet of the Sith guards the Star Forge. Turrets there would also fire at the Ebon Hawk
+when the story brings the party to the Star Forge.
 
 ### Belts and rings
 

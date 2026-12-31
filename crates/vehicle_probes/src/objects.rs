@@ -157,10 +157,24 @@ fn called() -> Result<String, String> {
     let level = drive.level.clone();
     let courier = (level.vehicles().vehicle(InternId::of(COURIER))).ok_or("no courier")?;
     let bow = courier.bounds.1[0];
+
+    // The mine of kjk goes off when a ship is closer than 60 m, and it is not there any more then.
+    drive.call("kjk.vehicles:object/mine")?;
+    drive.run(Command::default(), 2.0);
+    let all = objects(&drive.snapshot()?);
+    let mine = all.iter().find(|id| *id != buoy);
+    let far = match mine {
+        Some(mine) => {
+            let to = place(&mut drive, *mine)?.0;
+            length(std::array::from_fn(|axis| (to[axis] - from[axis]) as f32))
+        }
+        None => 0.0,
+    };
     check(
-        told.is_empty() && away > bow && away < bow + 10.0,
+        told.is_empty() && away > bow && away < bow + 10.0 && far > 60.0 && far < 60.0 + bow + 10.0,
         format!(
-            "a buoy from the console is {away:.1} m away from the middle of the pilot's ship, whose bow is {bow:.1} m away from there"
+            "a buoy from the console is {away:.1} m away from the middle of the pilot's ship, whose bow is {bow:.1} m away from there. A mine is there after 2 s: {}, and it is {far:.1} m away",
+            mine.is_some()
         ),
     )
 }
@@ -430,6 +444,18 @@ fn flight() -> Result<Fight, String> {
 /// Puts an object `at` metres from the player's ship.
 fn put(fight: &mut Fight, object: &str, at: Vec3) -> Result<SimId, String> {
     fight.target(object, at, 0.0, [0.0; 3])
+}
+
+/// The player flies a courier beside a wreck and searches it. The level, and what is there before and
+/// after that.
+pub fn at_a_wreck() -> Result<(sim::Level, Arc<Snapshot>, Arc<Snapshot>), String> {
+    let mut fight = flight()?;
+    put(&mut fight, "kjk.vehicles:object/wreck", [45.0, 20.0, 0.0])?;
+    fight.wait(0.5);
+    let before = Arc::new(fight.drive.snapshot()?);
+    presses(&mut fight, vehicle_buttons::USE_OBJECT);
+    let after = Arc::new(fight.drive.snapshot()?);
+    Ok((fight.drive.level().clone(), before, after))
 }
 
 /// The pilot holds a key for a while. What the pilot is told and what the mods hear.

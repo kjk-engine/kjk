@@ -715,7 +715,8 @@ vacuum = "probe.wheels:handling/walker"
 }
 
 /// The sample mod `desert-machines`: its droid walks in whole steps while a character steers it from
-/// a distance, and its tram goes around on its track with the driver in it.
+/// a distance. The driver of its tram gets on from the sand 5 m away, and the tram goes around on its
+/// track.
 fn sample() -> Result<String, String> {
     const DROID: &str = "desert-machines:vehicle/spider_droid";
     const TRAM: &str = "desert-machines:vehicle/tram";
@@ -750,12 +751,13 @@ fn sample() -> Result<String, String> {
     let droid = place(&drive.body()?);
     let stride = (droid[0] - from) / strides;
 
-    // The track is high over the ground of this check.
-    let start = [274.0, 224.0, 93.4];
+    // The track is high over the ground of this check. The driver gets on from 5 m beside the tram,
+    // where the sand of the Dune Sea is 1.6 m below the middle of the tram.
+    let start = [274.0, 224.0, 91.8];
     let mut drive = Drive::with(TRAM, start, false, (crate::ground(), vehicles()?))?;
     drive.run(Command::default(), 1.0);
     let [x, y, z] = place(&drive.body()?);
-    crate::rooms::put_player(&mut drive, [x, y + 2.0, z])?;
+    crate::rooms::put_player(&mut drive, [x + 5.0, y, z - 1.6])?;
     drive.enter(0);
     drive.seated(0)?;
     let (mut off, mut turned, mut before) = (0.0_f32, 0.0_f32, None::<f32>);

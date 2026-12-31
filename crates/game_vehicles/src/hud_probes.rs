@@ -77,6 +77,119 @@ fn seat_in_reach() -> Result<String, String> {
     )
 }
 
+/// Somebody presses the key at a bike whose seat is locked or taken. There is no line with a key, and
+/// the display says why. Nobody presses the key farther away, so nothing is said there.
+fn why_not() -> Result<String, String> {
+    let said = |shut: bool, reach: f32| {
+        let mut drive = Drive::bike()?;
+        let book = drive.change_rules(|book| book.vehicles.seats.reach_m = reach)?;
+        drive.step(Command::default(), None);
+        let mut now = drive.snapshot()?;
+        let seats = now
+            .crafts
+            .iter_mut()
+            .filter_map(|(_, bike)| bike.seats.as_mut());
+        for seat in seats.flat_map(|seats| &mut seats.0) {
+            match shut {
+                true => seat.shut = Some(true),
+                false => seat.occupant = Some(SimId(9_999)),
+            }
+        }
+        let mut world = World::new();
+        world.insert_resource(PresentedSnapshot(
+            Presented::shared(Arc::new(now)),
+            Vec::new(),
+        ));
+        world.insert_resource(OwnSeat(Seat(0)));
+        world.insert_resource(ActiveRules(book));
+        world.insert_resource(scene(drive.level().clone()));
+        world.init_resource::<VehicleUse>();
+        let mut keys = Actions::default();
+        keys.set_pressed(KeyAction::Use);
+        world.insert_resource(keys);
+        world.spawn((Screen, children![Slot::Message]));
+        let failed = |error: bevy::ecs::system::RunSystemError| error.to_string();
+        world.run_system_once(enter).map_err(failed)?;
+        world.run_system_once(messages).map_err(failed)?;
+        let mut keys = world.query_filtered::<&Text, With<EnterLine>>();
+        let mut lines = world.query_filtered::<&Text, With<MessageLine>>();
+        let key = keys.iter(&world).next().map(|text| text.0.clone());
+        let line = lines.iter(&world).next().map(|text| text.0.clone());
+        Ok::<_, String>((key, line))
+    };
+    let (locked, taken, far) = (said(true, 3.0)?, said(false, 3.0)?, said(true, 0.5)?);
+    let has = |(key, line): &(Option<String>, Option<String>), words: &str| {
+        key.is_none() && line.as_ref().is_some_and(|line| line.contains(words))
+    };
+    check(
+        has(&locked, "locked") && has(&taken, "taken") && far == (None, None),
+        format!(
+            "(the line with the key, what the display says) at a locked bike: {locked:?}, at a bike with a rider: {taken:?}, too far away: {far:?}"
+        ),
+    )
+}
+
+/// A character steers a droid from where it stands, so the line does not say that it enters it.
+fn steers_from_afar() -> Result<String, String> {
+    let mut drive = vehicle_probes::emplacements::beside(5.0)?;
+    let now = Arc::new(drive.snapshot()?);
+    let mut world = World::new();
+    world.insert_resource(PresentedSnapshot(Presented::shared(now), Vec::new()));
+    world.insert_resource(OwnSeat(Seat(0)));
+    world.insert_resource(scene(drive.level().clone()));
+    world.spawn(Screen);
+    let done = world.run_system_once(enter);
+    done.map_err(|error| error.to_string())?;
+    let mut lines = world.query_filtered::<&Text, With<EnterLine>>();
+    let line = lines.iter(&world).next().map(|text| text.0.clone());
+    check(
+        line.as_ref()
+            .is_some_and(|line| line.contains(": Steer the ")),
+        format!("the line at the droid is {line:?}"),
+    )
+}
+
+/// A pilot searches a wreck, and it disappears. The pilot reads what was in it, or that it was empty.
+/// When the host sent words of its own, the pilot reads only those.
+fn wreck_is_searched() -> Result<String, String> {
+    let (level, before, after) = vehicle_probes::objects::at_a_wreck()?;
+    let player = before.standing(Seat(0)).ok_or("there is no player")?.id;
+    let reads = |credits: i32, says: Option<&str>| {
+        let mut world = World::new();
+        let shown =
+            |now: &Arc<Snapshot>| PresentedSnapshot(Presented::shared(Arc::clone(now)), Vec::new());
+        world.insert_resource(shown(&before));
+        world.insert_resource(OwnSeat(Seat(0)));
+        world.insert_resource(scene(level.clone()));
+        world.insert_resource(VehicleUse::of(&before, level.vehicles(), player).at_object());
+        world.init_resource::<Time>();
+        let mut now = Snapshot::clone(&after);
+        Arc::make_mut(&mut now.goods).gold += credits;
+        let frame =
+            |world: &mut World| (world.run_system_cached(found)).map_err(|error| error.to_string());
+        frame(&mut world)?;
+        world.insert_resource(shown(&Arc::new(now)));
+        if let Some(says) = says {
+            let mut used = world.resource_mut::<VehicleUse>();
+            used.says.tell(says);
+        }
+        let mut time = world.resource_mut::<Time>();
+        time.advance_by(std::time::Duration::from_secs_f32(FOUND_S + 0.1));
+        frame(&mut world)?;
+        Ok::<_, String>(world.resource::<VehicleUse>().says.words())
+    };
+    let (empty, credits) = (reads(0, None)?, reads(120, None)?);
+    let own = reads(120, Some("A mod says this."))?;
+    check(
+        empty.as_deref() == Some("The Wreck was empty.")
+            && credits.as_deref() == Some("You found this in the Wreck: 120 credits")
+            && own.as_deref() == Some("A mod says this."),
+        format!(
+            "after an empty wreck the pilot reads {empty:?}, after one with 120 credits {credits:?}, and with words of a mod {own:?}"
+        ),
+    )
+}
+
 /// Somebody whom the player could talk to is the target. Under the crosshair, the use key talks
 /// to them. KOTOR's controls select somebody far away without the player, so the line about the
 /// bike has to be there all the same.
@@ -353,7 +466,8 @@ fn one_journey() -> Result<String, String> {
 }
 
 /// The line about ports and escape pods is in the same column as the lines that begin with the
-/// speed, and it comes before them. However many lines there are, it is above them.
+/// speed, and it comes before them. However many lines there are, it is above them. Both have a dark
+/// ground, so that they can be read over bright engines.
 fn over_the_speed() -> Result<String, String> {
     let mut world = World::new();
     let failed = |error: bevy::ecs::system::RunSystemError| error.to_string();
@@ -383,12 +497,16 @@ fn over_the_speed() -> Result<String, String> {
         .query_filtered::<Entity, With<DockLine>>()
         .single(&world);
     let (speed, dock) = speed.ok().zip(dock.ok()).ok_or("a line is missing")?;
+    let grounds = [speed, dock].map(|line| {
+        let ground = world.get::<TextBackgroundColor>(line);
+        ground.map_or(0.0, |ground| ground.0.alpha())
+    });
     let places = slot(speed, &world).zip(slot(dock, &world));
     let ((below, last, runs_down), (above, first, _)) = places.ok_or("a line has no column")?;
     check(
-        below == above && first < last && runs_down,
+        below == above && first < last && runs_down && grounds.iter().all(|dark| *dark > 0.5),
         format!(
-            "one column: {}, the line about the pod is number {first} and the speed number {last}",
+            "one column: {}, the line about the pod is number {first} and the speed number {last}. How dark the ground behind them is: {grounds:?}",
             below == above
         ),
     )
@@ -614,6 +732,9 @@ pub fn probes() -> Checks {
     vec![
         ("the crosshair fits to its picture", marks_in_the_picture()),
         ("the key for a seat follows the rule", seat_in_reach()),
+        ("the player reads why no seat is free", why_not()),
+        ("the key for a droid steers it", steers_from_afar()),
+        ("the pilot reads what was in a wreck", wreck_is_searched()),
         ("the key for a seat beside a target", seat_beside_a_target()),
         (
             "with KOTOR's controls the use key goes to a target within reach",

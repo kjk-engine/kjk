@@ -92,6 +92,7 @@ use crate::ship_inside::{self, AtPort};
 use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
 use crate::space_trips;
 use crate::teardown::SessionResources;
+use crate::vehicle_says::VehicleSays;
 use crate::vehicle_shots::DrawnShots;
 
 /// How fast the nose turns to where the player looks. When it is one degree
@@ -356,6 +357,8 @@ pub struct VehicleUse {
     /// How the view of a ship is turned while a joystick steers it, and shortly
     /// after that.
     leans: Option<Quat>,
+    /// What the display tells the player for some seconds.
+    pub says: VehicleSays,
     /// How many orders for a journey the pilot can choose from now (`space_trips`).
     pub trips: usize,
     /// The one that is chosen.
@@ -455,6 +458,11 @@ impl Place<'_> {
 }
 
 impl VehicleUse {
+    /// Whether the player presses the key that uses an object in space ([`OBJECT_KEY`]).
+    pub fn uses_object(&self) -> bool {
+        self.parts & vehicle_buttons::USE_OBJECT != 0
+    }
+
     /// Runs the console's `seat` command in the next frame.
     pub fn ask(&mut self, words: Vec<String>) {
         self.asked.push(words);
@@ -525,6 +533,14 @@ impl VehicleUse {
         Self {
             seated: seated(snapshot, catalog, who),
             ..Self::default()
+        }
+    }
+
+    /// The same while the player presses the key for an object in space.
+    pub fn at_object(self) -> Self {
+        Self {
+            parts: vehicle_buttons::USE_OBJECT,
+            ..self
         }
     }
 
@@ -739,6 +755,7 @@ fn fact(
         "shots": shots.0.len(),
         "pieces": pieces.0,
         "missiles": missiles.count(),
+        "says": used.says.words(),
         "lock": lock,
     });
     facts.0.insert("vehicles".into(), fact);
@@ -1085,6 +1102,7 @@ pub(crate) fn take_keys(
         });
         seat.unwrap_or(false)
     });
+    used.says.pass(time.delta_secs());
     used.leaves_s = (used.leaves_s - time.delta_secs()).max(0.0);
     used.uses_part_s = (used.uses_part_s - time.delta_secs()).max(0.0);
     for words in std::mem::take(&mut used.asked) {
@@ -1195,7 +1213,8 @@ pub(crate) fn take_keys(
         outgoing.0.push(Action::OrderWing(order));
     }
     if let (true, Some(outgoing)) = (aims, &mut outgoing)
-        && let Some(hardpoint) = next_aim(snapshot, catalog, &now)
+        // The player's own prediction has no lock and no target, so this reads what the host sent.
+        && let Some(hardpoint) = next_aim(presented.0.current(), catalog, &now)
     {
         outgoing
             .0
