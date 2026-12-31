@@ -1514,7 +1514,9 @@ class Pile:
         at = np.cumsum([0] + [len(m["v"]) for m in r])
         n = at[-1]
         each = lambda k, default: np.concatenate([np.asarray(m.get(k, np.full((len(m["v"]), *np.shape(default)), default))) for m in r])  # noqa: E731
-        return {"v": each("v", 0), "f": np.concatenate([m["f"] + a for m, a in zip(r, at)]), "source": each("source", 0), "deep": each("deep", 1.0),
+        # Triangles over the outer side of a part that the largest light mesh takes as they are.
+        grid = [m["grid"] + a for m, a in zip(r, at) if "grid" in m]
+        return {**({"grid": np.concatenate(grid)} if grid else {}), "v": each("v", 0), "f": np.concatenate([m["f"] + a for m, a in zip(r, at)]), "source": each("source", 0), "deep": each("deep", 1.0),
                 "face": np.concatenate([m["face"] for m in r]), "part": np.concatenate([np.full(len(m["f"]), k) for k, m in enumerate(r)]),
                 "point_part": np.concatenate([np.full(len(m["v"]), k) for k, m in enumerate(r)]), "names": np.array([m["name"] for m in r]), "material": np.array([m["material"] for m in r]),
                 "zone": np.full(n, -1), "cover": np.full(n, -1.0), "by": np.full(n, -1), "deep_by": np.full(n, -1.0), "bone": np.array([m["bone"] for m in r]),

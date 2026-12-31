@@ -29,7 +29,8 @@ CORNERS = np.array([[0, 1], [1, 2], [2, 0]])
 def fit(m: dict, sheets: list) -> tuple[dict, list]:
     """Cuts the full model of an outfit as short as its budget allows. `m` is its light.npz, and `sheets` are its guides as `guides.py`
     makes them. The answer is the same two with the new points. Without room for new triangles, nothing changes."""
-    before, most = len(m["f0"]), SHORT
+    # A skirt with a grid of its own (`Gown.grid`) has even triangles already, so its edges may be as long as they are there.
+    before, most = len(m["f0"]), max(SHORT, float(m.get("longest", 0)))
     first = got = cut(m, sheets, most)
     while len(got[0]["f0"]) > max(before, BUDGET):
         most += STEP
