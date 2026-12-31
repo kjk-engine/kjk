@@ -513,6 +513,9 @@ fn in_percent(left: i32, whole: i32) -> i64 {
     i64::from(left.max(0)) * 100 / i64::from(whole.max(1))
 }
 
+/// The mark at the place to which the guns have to point to hit the target.
+const AIM_HELP: &str = "( )";
+
 /// What a pilot reads about a craft that the sensors have only just found.
 const UNKNOWN: &str = "Unknown ship";
 
@@ -528,8 +531,44 @@ fn known_as(craft: &CraftState, (name, whole): (String, i32), level: ContactLeve
     }
 }
 
-/// The part of the craft `target` that the missiles of the seat `nth` of `craft` fly to, and the
-/// record of the craft.
+/// The craft that the seat `nth` of `craft` has as its target, with missiles or with guns.
+fn target_of(craft: &CraftState, nth: u8) -> Option<SimId> {
+    craft.seats.as_ref()?.0.get(usize::from(nth))?.lock
+}
+
+/// Where the seat of the player has to point its guns so that the shots meet its target, as a
+/// place in the area. It is the part that the player chose, or the middle of the target. There is
+/// none without a gun or a target, and none when the target is out of range.
+fn aim_help(
+    (snapshot, catalog, crafts): (&Snapshot, &VehicleCatalog, &DrawnCrafts),
+    (seated, craft): (&Seated, &CraftState),
+    rules: &PartRules,
+) -> Option<DVec3> {
+    let target = target_of(craft, seated.seat)?;
+    let (own, there) = (
+        crafts.0.get(&seated.vehicle)?,
+        crafts
+            .0
+            .get(&target)
+            .filter(|there| there.class != InternId::NONE)?,
+    );
+    let vehicle = catalog.vehicle(seated.class)?;
+    let nth = usize::from(seated.seat);
+    let systems = craft.systems.as_ref()?;
+    let aim = craft.seats.as_ref()?.0.get(nth)?.aim;
+    let supply = catalog.supply(systems, rules);
+    let gun = catalog.seat_gun(vehicle, (systems, &supply), (nth, aim))?;
+    let part = aimed_part((snapshot, catalog), craft, (seated.seat, target))
+        .map_or(Vec3::ZERO, |(_, place)| Vec3::from_array(place.record.at));
+    let from = own.exact + (own.rot * Vec3::from_array(gun.at)).as_dvec3();
+    let to = (there.exact + (there.rot * part).as_dvec3() - from).as_vec3();
+    let away = there.vel - own.vel;
+    let way = vehicle_api::lead(to.to_array(), away.to_array(), gun.shot)?;
+    Some(from + Vec3::from_array(way).as_dvec3())
+}
+
+/// The part of the craft `target` that the seat `nth` of `craft` aims at, and the record of the
+/// craft.
 fn aimed_part<'c>(
     (snapshot, catalog): (&Snapshot, &'c VehicleCatalog),
     craft: &CraftState,
@@ -774,9 +813,10 @@ fn apart(mut labels: Vec<Label>, screen: Vec2) -> Vec<(Vec2, String, Color, bool
     marks
 }
 
-/// Marks where the guns of the player's seat point, and every other vehicle with
-/// its name and its distance. The one that the missiles are locked on says so. Two names
-/// are never over each other (`apart`).
+/// Marks where the guns of the player's seat point, where they have to point to hit the target
+/// ([`aim_help`]), and every other vehicle with its name and its distance. The one that is the
+/// target or that the missiles are locked on says so. Two names are never over each other
+/// (`apart`).
 ///
 /// A ship with sensors marks only what they have found (`session::view_vehicles::Known`).
 /// The colour of an enemy shows only when the ship is identified.
@@ -835,6 +875,14 @@ pub fn marks(
         if let Some(share) = on_screen(own.exact + (own.rot * ahead).as_dvec3()).filter(|_| guns) {
             marks.push((share, "+".into(), PLAIN, false));
         }
+        let target = craft_state.and_then(|own| target_of(own, seated.seat));
+        let help = craft_state.and_then(|own| {
+            let all = (snapshot, &**catalog, &*crafts);
+            aim_help(all, (&seated, own), &rules_of(book.as_deref()))
+        });
+        if let Some(share) = help.and_then(on_screen) {
+            marks.push((share, AIM_HELP.into(), PLAIN, false));
+        }
         let mut labels = Vec::new();
         for (id, state) in &snapshot.crafts {
             let Some(craft) = (crafts.0.get(id))
@@ -871,9 +919,10 @@ pub fn marks(
                 match locked {
                     Some(done) if done >= 1.0 => words += "\nMissile locked",
                     Some(done) => words += &format!("\nMissile lock {:.0}%", done * 100.0),
+                    None if target == Some(*id) => words += "\nYour target",
                     None => {}
                 }
-                let aimed = (craft_state.filter(|_| locked.is_some()))
+                let aimed = (craft_state.filter(|_| target == Some(*id)))
                     .and_then(|own| aimed_part((snapshot, catalog), own, (seated.seat, *id)));
                 if let Some((vehicle, place)) = aimed {
                     let part = place_name(vehicle, place, swap.resolver.as_deref());
@@ -894,7 +943,7 @@ pub fn marks(
                     words,
                     color,
                     far,
-                    is_locked: locked.is_some(),
+                    is_locked: target == Some(*id),
                 });
             }
         }
@@ -1326,17 +1375,18 @@ pub fn values(
     let every_part = (craft.systems.as_ref())
         .map(|systems| hud_parts::list(catalog, systems, &rules, resolver))
         .unwrap_or_else(Vec::new);
-    let target = lock.and_then(|(target, _)| {
+    let aims_at = target_of(craft, seated.seat);
+    let target = aims_at.and_then(|target| {
         let (_, craft) = (snapshot.crafts.iter()).find(|(id, _)| *id == target)?;
         let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
         Some(name_of(vehicle, swap.resolver.as_deref()))
     });
-    let target_part = lock.and_then(|(target, _)| {
+    let target_part = aims_at.and_then(|target| {
         let own = (seated.seat, target);
         let (vehicle, place) = aimed_part((snapshot, catalog), craft, own)?;
         Some(place_name(vehicle, place, resolver))
     });
-    let target_m = lock.and_then(|(target, _)| {
+    let target_m = aims_at.and_then(|target| {
         Some((crafts.0.get(&target)?.exact).distance(crafts.0.get(&seated.vehicle)?.exact) as f32)
     });
     let followers = followers(snapshot, seated.vehicle);

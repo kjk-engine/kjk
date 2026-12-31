@@ -28,7 +28,7 @@ use vehicle_api::{
 use super::craft_detail::{LastPressed, Onlookers, SimpleCrafts};
 use super::craft_fittings::Fittings;
 use super::craft_guns::most_lag;
-use super::craft_missiles::{Gunner, Locking, lock};
+use super::craft_missiles::{Aims, Gunner, Locking, lock};
 use super::craft_news::CraftNews;
 use super::craft_sensors::{Afloat, look_around};
 use super::craft_sky::{Crafts, Flight, Known, Sky};
@@ -118,12 +118,19 @@ fn each(
     }
 }
 
-/// Whether a cell can have an AI gunner now. A cell without one and without an AI pilot
-/// leaves all of this out.
+/// Whether a cell can have an AI gunner or somebody at a gun now. A cell without them and without
+/// an AI pilot leaves all of this out.
 fn has_guns(catalog: &VehicleCatalog, crafts: &Crafts<'_, '_>) -> bool {
     crafts.iter().any(|(_, craft, seats, ..)| {
         let vehicle = catalog.vehicle(craft.class).filter(|_| seats.is_some());
-        vehicle.is_some_and(VehicleDef::has_gunners)
+        vehicle.is_some_and(|vehicle| {
+            let states = seats.iter().flat_map(|seats| &seats.0);
+            vehicle.has_gunners()
+                || (vehicle.seats.iter().zip(states)).any(|(seat, state)| {
+                    let is_manned = state.occupant.is_some() && seat.guns().next().is_some();
+                    is_manned || state.lock.is_some()
+                })
+        })
     })
 }
 
@@ -225,7 +232,7 @@ pub(super) fn vehicle_pilots(
         });
         let ship = ship.map(|(ship, _)| ship);
         let marks = ship.map_or_else(Vec::new, |ship| {
-            flight.marks(&contacts, (ship, None), fresh_ms)
+            flight.marks(&contacts, (ship, Aims::Missiles(None)), fresh_ms)
         });
         match ship.and_then(|ship| craft_squads::order(&mut flight, ship, order, &marks)) {
             Some(told) => decided.extend(told),
@@ -334,16 +341,22 @@ pub(super) fn vehicle_pilots(
             return Some(Gunner {
                 lag_ms: 0,
                 only: Some(gunning.state.prey?),
+                is_player: false,
             });
         }
         if let Some(player) = seat.occupant.and_then(|who| sky.player(who)) {
             let lag_ms = u64::from(inputs.0.view_lag(player)).min(most_ms);
-            return Some(Gunner { lag_ms, only: None });
+            return Some(Gunner {
+                lag_ms,
+                only: None,
+                is_player: true,
+            });
         }
         let pilot = craft.pilot.filter(|_| vehicle.pilot_seat() == Some(nth));
         Some(Gunner {
             lag_ms: 0,
             only: Some(pilot?.target?),
+            is_player: false,
         })
     };
     let aimed = new_aims(
@@ -352,8 +365,7 @@ pub(super) fn vehicle_pilots(
         &crafts.p0(),
         &mut notices,
     );
-    let marks =
-        |craft: SimId, only: Option<SimId>| flight.marks(&contacts, (craft, only), fresh_ms);
+    let marks = |craft: SimId, aims: Aims| flight.marks(&contacts, (craft, aims), fresh_ms);
     let book = &sky.rulebook.0;
     let mut all = crafts.p2();
     for (id, _, mut seats, _) in &mut all {
@@ -373,7 +385,7 @@ pub(super) fn vehicle_pilots(
     let supply = |craft: SimId| flight.find(craft)?.fitting.supply.as_ref();
     lock(
         (&sky.clock, catalog, &past),
-        (supply, book.vehicles.missiles.lock_loss),
+        (supply, book),
         all,
         gunner,
         marks,
@@ -383,9 +395,10 @@ pub(super) fn vehicle_pilots(
 /// The seats that aim at another part of their target from now on, each with its craft, its place
 /// in the craft and the hardpoint.
 ///
-/// `asked` are the orders of players. A player can aim at a part when the missiles of the seat have
-/// a lock on the craft, when the sensors know what kind of craft it is, and when shots can hit the
-/// part on its own. The aim ends when the part is destroyed or gone.
+/// `asked` are the orders of players. A player can aim at a part when the seat has the craft as its
+/// target, when the sensors know what kind of craft it is, and when shots can hit the part on its
+/// own. Whoever has no sensors sees what kind of craft it is. The aim ends when the part is
+/// destroyed or gone.
 fn new_aims(
     (sky, catalog, contacts): (&Sky<'_, '_>, &VehicleCatalog, &Contacts),
     asked: &[(Seat, Option<InternId>)],
@@ -410,10 +423,12 @@ fn new_aims(
     }
     for (seat, part) in asked {
         let own = sky.ship_of(*seat, crafts).and_then(|(ship, nth)| {
-            let (_, _, seats, ..) = crafts.iter().find(|(id, ..)| id.0 == ship)?;
+            let (_, craft, seats, ..) = crafts.iter().find(|(id, ..)| id.0 == ship)?;
             let nth = usize::from(nth);
             let target = seats?.0.get(nth)?.lock?;
-            let is_known = contacts.between(ship, target)?.level > ContactLevel::Detected;
+            let has_sensors = catalog.vehicle(craft.class)?.record.sensors_m > 0.0;
+            let is_known =
+                !has_sensors || contacts.between(ship, target)?.level > ContactLevel::Detected;
             let has_part = || part.is_none_or(|part| has_part(target, part) == Some(true));
             (is_known && has_part()).then_some((ship, nth, *part))
         });

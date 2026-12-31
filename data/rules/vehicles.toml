@@ -390,6 +390,34 @@ summary = "A shot damages a part that is up to {vehicles.guns.part_depth_m} behi
 source = "ours"
 see = "sim::world::craft_guns::vehicle_weapons"
 
+[guns.sight_deg]
+name = "Width of the Sight of a Gun"
+value = 12.0
+unit = "°"
+range = [0.1, 180.0]
+summary = "A player in a seat with guns and without a missile launcher gets a ship as the target when it is at most {vehicles.guns.sight_deg} away from the direction of the first gun. The player can then aim at a part of it."
+source = "ours"
+see = "sim::world::craft_missiles::lock"
+
+[guns.sight_m]
+name = "Range of the Sight of a Gun"
+value = 3000.0
+unit = "m"
+range = [10.0, 100000.0]
+summary = "Such a target is at most {vehicles.guns.sight_m} away."
+source = "ours"
+see = "sim::world::craft_missiles::lock"
+
+[guns.sight_ms]
+name = "Memory of the Sight of a Gun"
+type = "u16"
+value = 3000
+unit = "ms"
+range = [0, 60000]
+summary = "While the target is in front of the guns, a time runs up to {vehicles.guns.sight_ms:s}. While it is not, the time runs down {vehicles.missiles.lock_loss} times as fast. The seat keeps the target until the time is over."
+source = "ours"
+see = "sim::world::craft_missiles::lock"
+
 [guns.worn_at]
 name = "Worn Part"
 value = 500

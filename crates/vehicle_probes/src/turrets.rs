@@ -48,7 +48,7 @@ gun_front = "kjk.vehicles:part/missile_launcher"
 
 /// The seats of the freighter, and the places of its guns in the list of its parts.
 const PILOT: u8 = 0;
-const TOP: u8 = 2;
+pub(crate) const TOP: u8 = 2;
 pub(crate) const TOP_GUN: u8 = 1;
 const BOTTOM_GUN: u8 = 2;
 

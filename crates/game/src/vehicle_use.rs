@@ -785,9 +785,9 @@ pub fn nearby<'a>(
     here.chain(around)
 }
 
-/// What the missiles of the player's seat fly to after what they fly to now: the next part of the
-/// ship that they are locked on, or after the last part the whole ship. There is nothing without a
-/// lock, and nothing on a ship whose parts cannot be hit on their own.
+/// What the player's seat aims at after what it aims at now: the next part of its target, or after
+/// the last part the whole ship. There is nothing without a target, and nothing on a ship whose
+/// parts cannot be hit on their own.
 fn next_aim(
     snapshot: &Snapshot,
     catalog: &VehicleCatalog,

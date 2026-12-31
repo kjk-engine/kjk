@@ -6,7 +6,7 @@ use sim_core::math::{Vec3, add, cross, dot, fmax, mad, scale, sub};
 use sim_core::{DetQuat, InternId, SimId};
 use sim_world::craft::{CraftSystems, SeatState, triggers};
 
-use crate::catalog::{VehicleCatalog, VehicleDef, turned};
+use crate::catalog::{ShotDef, VehicleCatalog, VehicleDef, turned};
 use crate::power::Supply;
 use crate::records::{GuidanceRecord, Pursuit};
 use crate::turret::aimed;
@@ -23,21 +23,58 @@ pub struct Launcher<'a> {
     pub fires: u8,
 }
 
+/// A gun of a seat that works.
+#[derive(Debug, Clone, Copy)]
+pub struct SeatGun<'a> {
+    pub shot: &'a ShotDef,
+    /// Where its shots start, in metres from the middle of the vehicle.
+    pub at: Vec3,
+    /// Where it points, along the axes of the vehicle.
+    pub along: Vec3,
+    /// The button that fires it, as a bit of [`triggers`].
+    pub fires: u8,
+}
+
+/// Which crafts can be the target of a seat, and how long the seat remembers it.
+#[derive(Debug, Clone, Copy)]
+pub struct Sight {
+    /// Where the launcher or the gun is, in metres from the middle of the vehicle.
+    pub at: Vec3,
+    /// Where it points, along the axes of the vehicle.
+    pub along: Vec3,
+    /// How far to the side the target can be, in degrees.
+    pub deg: f32,
+    pub far_m: f32,
+    /// How long a target has to be in front of it until the lock is complete.
+    pub lock_ms: u16,
+}
+
+impl Sight {
+    /// How far a craft is from the direction of the launcher or the gun, in degrees. `to` is
+    /// the way from there to the craft, along the axes of the cell, and `rot` is how the
+    /// vehicle is turned. There is none for a craft that is too far away or too far to the
+    /// side.
+    pub fn sees(&self, rot: DetQuat, to: Vec3) -> Option<f32> {
+        let angle = between(rot.turn_f32(self.along), to);
+        (length(to) <= self.far_m && angle <= self.deg).then_some(angle)
+    }
+}
+
 impl Launcher<'_> {
     /// Whether the lock of `seat` is complete.
     pub fn is_locked(&self, seat: &SeatState) -> bool {
         seat.lock.is_some() && seat.lock_ms >= self.guidance.lock_ms
     }
 
-    /// How far a craft is from the direction of the launcher, in degrees. `to` is
-    /// the way from the launcher to the craft, along the axes of the cell, and `rot`
-    /// is how the vehicle of the launcher is turned. There is none for a craft that
-    /// the launcher cannot be locked on, because it is too far away or too far to
-    /// the side.
-    pub fn sees(&self, rot: DetQuat, to: Vec3) -> Option<f32> {
-        let far = length(to);
-        let angle = between(rot.turn_f32(self.along), to);
-        (far <= self.guidance.lock_m && angle <= self.guidance.lock_deg).then_some(angle)
+    /// The crafts that the launcher can be locked on.
+    pub fn sight(&self) -> Sight {
+        Sight {
+            at: self.at,
+            along: self.along,
+            deg: self.guidance.lock_deg,
+            far_m: self.guidance.lock_m,
+            lock_ms: self.guidance.lock_ms,
+        }
     }
 }
 
@@ -99,23 +136,51 @@ impl VehicleCatalog {
     pub fn launcher(
         &self,
         vehicle: &VehicleDef,
+        own: (&CraftSystems, &Supply),
+        seat: (usize, [i16; 2]),
+    ) -> Option<Launcher<'_>> {
+        let gun = self.first_gun(vehicle, own, seat, |shot| self.guidance(shot).is_some())?;
+        Some(Launcher {
+            guidance: self.guidance(gun.shot)?,
+            at: gun.at,
+            along: gun.along,
+            fires: gun.fires,
+        })
+    }
+
+    /// The first gun without guidance that the seat `nth` of `vehicle` fires and that works. The
+    /// parameters are those of [`Self::launcher`].
+    pub fn seat_gun(
+        &self,
+        vehicle: &VehicleDef,
+        own: (&CraftSystems, &Supply),
+        seat: (usize, [i16; 2]),
+    ) -> Option<SeatGun<'_>> {
+        self.first_gun(vehicle, own, seat, |shot| self.guidance(shot).is_none())
+    }
+
+    /// The first working gun of a seat whose shot `fits`.
+    fn first_gun(
+        &self,
+        vehicle: &VehicleDef,
         (systems, supply): (&CraftSystems, &Supply),
         (nth, aim): (usize, [i16; 2]),
-    ) -> Option<Launcher<'_>> {
+        fits: impl Fn(&ShotDef) -> bool,
+    ) -> Option<SeatGun<'_>> {
         let seat = vehicle.seats.get(nth)?;
         (seat.guns().take(triggers::GROUPS).enumerate()).find_map(|(button, group)| {
             (systems.parts.iter().enumerate())
                 .filter(|(nth, _)| supply.works(*nth))
                 .find_map(|(_, part)| {
-                    let guidance = self.guidance(self.gun(part.part)?.shot)?;
+                    let shot = self.gun(part.part)?.shot;
                     let hardpoint = vehicle.hardpoints.iter().find(|h| h.id == part.hardpoint)?;
-                    (hardpoint.record.group == group).then(|| {
+                    (hardpoint.record.group == group && fits(shot)).then(|| {
                         let along = match vehicle.turns(nth) {
                             true => hardpoint.turned_to(aimed(aim)).0,
                             false => hardpoint.along(),
                         };
-                        Launcher {
-                            guidance,
+                        SeatGun {
+                            shot,
                             at: hardpoint.muzzle(along),
                             along,
                             fires: 1 << button,
@@ -221,6 +286,15 @@ fn between(a: Vec3, b: Vec3) -> f32 {
 pub fn along(vel: Vec3) -> DetQuat {
     let flat = (vel[0] * vel[0] + vel[1] * vel[1]).sqrt();
     turned([atan2_deg(vel[1], vel[0]), atan2_deg(vel[2], flat), 0.0])
+}
+
+/// Where somebody has to aim so that a shot meets a target, as the way from the gun. `to` is the
+/// way to the target, and `away` is its velocity seen from the gun. There is none when the shot
+/// is gone before it gets there.
+pub fn lead(to: Vec3, away: Vec3, shot: &ShotDef) -> Option<Vec3> {
+    let seconds = meeting(to, away, shot.record.speed_m_s);
+    let life_s = shot.record.life_ms as f32 / 1_000.0;
+    (seconds <= life_s).then(|| mad(to, seconds, away))
 }
 
 /// How long something with the speed `speed` flies until it meets a target that is

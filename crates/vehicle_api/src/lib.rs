@@ -84,7 +84,9 @@ pub use detail::{
 pub use docking::{BREACH, DOCK, DockPort, MOST_RAMPS, RAMP, Ramp, component};
 pub use encounter::{EncounterDef, check_groups};
 pub use fitting::{LoadoutDef, Misfit, PartNames, PowerLack};
-pub use guidance::{Guided, GuidedMissile, Launcher, MissileGuide, along, meeting};
+pub use guidance::{
+    Guided, GuidedMissile, Launcher, MissileGuide, SeatGun, Sight, along, lead, meeting,
+};
 pub use handling::{
     HandlingModel, HandlingRegistry, HandlingStep, HookDef, ModelCost, ModelKey, Moving,
     Surroundings, Touch, VehicleEngine, VehicleModels,

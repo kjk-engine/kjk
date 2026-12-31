@@ -36,7 +36,7 @@ The first column has the names of the keys in the options of the game.
 | Attack, Alt attack | Fire the guns | Fire the guns. On the courier, Attack fires the lasers and Alt attack fires a missile. |
 | Aim | Aim a pistol in an open seat | Lock the missiles on the ship that is closest to the crosshair |
 | Lock-On | | Pick another target for the missiles |
-| Swap camera shoulder | | Let the missiles fly to the next part of the target. After the last part they fly to the whole ship again. |
+| Swap camera shoulder | | Aim at the next part of the target, with guns and with missiles. After the last part comes the whole ship again. |
 | Stealth mode | | Switch the flight assist off while the key is held |
 | Low ready or holster weapon | Take the pistol out or put it away, in an open seat | Dock, and leave the dock port again |
 | Block (Advanced rules) | | Put the landing gear out while the key is held, in space |
@@ -1421,8 +1421,14 @@ A player can aim at a part of the target, such as an engine or a turret. The key
 picks one part after another. The console command `seat part engine_left` picks the part in the hardpoint
 of this name, and `seat part` picks the whole ship again. These rules apply.
 
-- The missiles of the seat need a lock on the ship, and the sensors need to know what kind of ship it is
-  (the level "Identified").
+- The seat needs the ship as its target, and the sensors need to know what kind of ship it is
+  (the level "Identified"). A vehicle without sensors needs only the target.
+- In a seat with a missile launcher that works, the target is the ship that the missiles are locked on.
+  The lock does not need to be complete.
+- In every other seat with guns, the target is an enemy in front of the first gun, at most 12 degrees to
+  the side and 3,000 m away. The keys "Aim" and "Lock-On" change it in the same way as a missile lock.
+  Jammers and chaff do not disturb this target. The rules are `vehicles.guns.sight_deg`,
+  `vehicles.guns.sight_m` and `vehicles.guns.sight_ms`.
 - Only a part whose hardpoint has the field `half` can be picked, because a shot has to be able to hit
   it. A destroyed part cannot be picked.
 - The missiles that the seat fires from then on fly to that part. The hull still stops a missile that
@@ -1431,8 +1437,11 @@ of this name, and `seat part` picks the whole ship again. These rules apply.
 - The choice ends when the part is destroyed or when the seat locks on another ship.
 
 The words above the target name the part, and `[ ]` marks its place. When the sensors have scanned the
-ship, the words also say how much of the part is left. A seat without a missile launcher has no lock, so
-its player cannot pick a part and aims by hand.
+ship, the words also say how much of the part is left.
+
+The help for aiming is the mark `( )`. A shot hits the chosen part when `+`, the direction of the guns, is
+on `( )`. The mark is ahead of a target that moves. Without a chosen part it stands for the middle of the
+ship. It is missing while the target is out of range of the guns.
 
 ```toml
 schema = 1
@@ -2572,7 +2581,7 @@ The game writes these values for layouts and view mods. On foot only
 | `core.vehicle.stamina` | What is left of a mount's stamina, from 0 to 1. A vehicle has none. |
 | `core.vehicle.lock` | How much of the lock of the seat's missiles is done, from 0 to 1. It is there only with a target. |
 | `core.vehicle.target`, `core.vehicle.target_m` | The name of that target and how far away it is in metres. |
-| `core.vehicle.target_part` | The part of the target that the missiles fly to. It is missing when they fly to the whole ship. |
+| `core.vehicle.target_part` | The part of the target that the seat aims at. It is missing when it aims at the whole ship. |
 | `core.vehicle.jammed` | Whether the jammer of an enemy keeps the missiles of the seat from getting locked. |
 | `core.vehicle.missiles` | How many missiles follow the vehicle. |
 | `core.vehicle.missile_m` | How far away the nearest of these missiles is, in metres. |

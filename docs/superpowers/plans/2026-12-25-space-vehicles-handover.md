@@ -117,7 +117,6 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | 4.11, 5.8 | Rules of mods answer a request to dock or to scan. | Both are events, and a mod answers with a component or an order. |
 | 5.1, 5.9 | TSL's remote droid gets an operator seat. | A new droid has one. TSL's own remote stays as it is, so that TSL plays as before. |
 | 6, 7 | A game for one player and a server simulate 300 crafts of a cell at full detail, and co-op 64. | The rule `vehicles.detail.crafts` is 300 in every session. In a battle of 300 ships, simple detail for the others saves the host 0.2 ms in a tick and at most 8 KB a second for each player. |
-| 6 | A player picks a part of the target in every seat. | The seat needs a missile launcher, because only a launcher has a lock. The missiles of that seat and the AI gunners of the same ship use the choice. |
 | 5.6, 7 | A fitted part has at most 16 bytes. | It has about 32, because its permanent number alone has 8. |
 | 5.7 | Interiors are detached when the frame test fails. | They are attached, as decision 7 says. |
 | 5.8 | Shots and sensors use grids. | Ships are in a list that is sorted along one axis. |
