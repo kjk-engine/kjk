@@ -106,6 +106,12 @@ pub fn is_port(level: &str) -> bool {
     parts(level).is_some()
 }
 
+/// Whether the port with the name `level` is one of a server that has the files of a game. Its
+/// characters then have the items and the classes of the game ([`files::tables`]).
+pub fn has_tables(level: &str) -> bool {
+    parts(level).is_some_and(|(prefix, ..)| prefix == GAME_PREFIX)
+}
+
 /// The first letters in the name of a port, and the last digits of the planet and of the
 /// fingerprint.
 fn parts(level: &str) -> Option<(&'static str, u64, u64)> {

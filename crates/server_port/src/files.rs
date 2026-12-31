@@ -10,6 +10,7 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::tlk::Tlk;
 use net::session::InstallRequest;
 use record::SpaceAreas;
+use session::portraits::Portraits;
 use session::{AreaAdditions, AreaCache, Overrides, Request};
 use sim::Level;
 use sim::motion::AnimTable;
@@ -17,6 +18,9 @@ use vfs::resolver::{ModNames, Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
 
 use crate::Ports;
+
+/// The area of KOTOR 1 whose level has the tables for the ports.
+const TABLES: &str = "end_m01aa";
 
 /// What a resolver has for the plan of a module.
 pub struct ResolverSource<'a>(pub &'a Resolver);
@@ -122,6 +126,18 @@ pub fn digest(level: &Level) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+/// What a server with the files of KOTOR and the games of its players load for the tables of the
+/// ports ([`Level::with_tables_of`]).
+pub fn tables() -> InstallRequest {
+    InstallRequest {
+        game: Game::Kotor1.key().to_string(),
+        module: TABLES.to_string(),
+        arrival: String::new(),
+        seats: 1,
+        players: 1,
+    }
+}
+
 /// The areas of a game.
 pub trait AreaFiles: Send + Sync {
     /// Whether the game has the area `module`.
@@ -129,6 +145,11 @@ pub trait AreaFiles: Send + Sync {
 
     /// The level that `request` names. This can take some seconds.
     fn level(&self, request: &InstallRequest) -> Result<Level, String>;
+
+    /// The faces of the players. The answer is none when the game has no table of them.
+    fn faces(&self) -> Option<Portraits> {
+        None
+    }
 }
 
 /// The files of KOTOR 1. The Force powers and the feats of KOTOR 2 are there too, as in the
@@ -212,5 +233,9 @@ impl AreaFiles for Kotor {
             &|_| {},
         );
         Ok(plan.map_err(|why| named(why.to_string()))?.level)
+    }
+
+    fn faces(&self) -> Option<Portraits> {
+        Portraits::read(&ResolverSource(&self.base))
     }
 }

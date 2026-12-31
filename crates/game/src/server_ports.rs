@@ -36,10 +36,11 @@ pub const LAMP: Sun = Sun {
 /// can add vehicles or star systems that the server does not have. Then there is no level.
 pub fn level(installer: &Installer, name: &str) -> Result<Level, String> {
     let install = installer.install();
-    Ok(own(
-        installer,
-        install.port(name, Arc::clone(&installer.anims))?,
-    ))
+    let level = own(installer, install.port(name, Arc::clone(&installer.anims))?);
+    match server_port::has_tables(name) {
+        true => Ok(level.with_tables_of(installer.port_tables()?)),
+        false => Ok(level),
+    }
 }
 
 /// The ports of the planets in the world of the space stage, each with the record of its landing

@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use net::session::InstallRequest;
 use net::session::cells_msg::CellPlace;
 use net::session::server::CellAbout;
+use session::portraits::Portraits;
 use sim::combat::Sheet;
 use sim::{CellFrame, CellId, FIRST_OWN_CELL, Level, NewCharacter, Seat, WorldConfig};
 use sim_core::InternId;
@@ -185,6 +186,7 @@ pub struct PortCells<B> {
     /// The ports of the other planets, each with the record of its landing places.
     others: BTreeMap<CellId, (InternId, Level)>,
     areas: Option<GameAreas>,
+    faces: Option<Portraits>,
     /// Ships fly down to these.
     wanted: BTreeSet<CellId>,
     /// Since when nobody is in a port that runs.
@@ -215,6 +217,7 @@ where
                 .filter(|(_, (_, level))| level.name() != first)
                 .collect(),
             areas: None,
+            faces: None,
             wanted: BTreeSet::new(),
             unused: BTreeMap::new(),
             failed: BTreeMap::new(),
@@ -222,6 +225,11 @@ where
         }
     }
 
+    /// A new player gets one of `faces`.
+    #[must_use]
+    pub fn with_faces(self, faces: Option<Portraits>) -> Self {
+        Self { faces, ..self }
+    }
     /// Ships can land in `areas` too.
     #[must_use]
     pub fn with_areas(self, areas: Option<GameAreas>) -> Self {
@@ -318,6 +326,7 @@ where
             at,
             yaw,
             sheet,
+            persona: (self.faces.as_ref()).and_then(|faces| faces.default(seat, None)),
         })
     }
 

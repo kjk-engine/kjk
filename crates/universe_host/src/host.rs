@@ -229,6 +229,9 @@ pub enum HostEvent {
     Handed { to: u16, players: Vec<Seat> },
     /// The disk with the ships on their way does not work. The host tries again.
     NoStore { error: String },
+    /// Every seat had a player or was kept for one. The seat of the player who has been away the
+    /// longest is open for the next new player now, who gets the character in it.
+    SeatOpened { seat: Seat },
 }
 
 /// A finished tick, for a recording, for measurements and for the program of a project.
@@ -421,7 +424,10 @@ impl UniverseHost {
 
     /// With `keeps` the seat of a guest who has a character is kept for good
     /// (`Server::keep_for_good`), because the character belongs to that player. The first seat
-    /// belongs to the player who hosts and is not kept.
+    /// belongs to the player who hosts and is not kept. On a server without a host
+    /// (`Server::without_host`) all seats are kept. When none is open there any more, the seat of
+    /// the player who has been away the longest opens, so new players can still join
+    /// ([`HostEvent::SeatOpened`]).
     #[must_use]
     pub fn keeping_seats(mut self, keeps: bool) -> Self {
         self.keeps_seats = keeps;
@@ -900,8 +906,13 @@ impl UniverseHost {
         self.change_cells(server, moment.tick);
         self.welcome(server, &view.without);
         if self.keeps_seats {
-            let guests = view.seated.into_iter().filter(|seat| *seat != Seat(0));
+            let has_host = !server.has_no_host();
+            let is_of_host = |seat: &Seat| has_host && *seat == Seat(0);
+            let guests = view.seated.into_iter().filter(|seat| !is_of_host(seat));
             server.keep_for_good(guests.collect());
+            if !has_host && let Some(seat) = server.open_longest_kept(now) {
+                self.events.push_back(HostEvent::SeatOpened { seat });
+            }
         }
         self.let_leave(now, &view.departing);
         view.frames
@@ -924,9 +935,12 @@ impl UniverseHost {
                 continue;
             }
             if without.contains(&seat) {
-                let Some(new) = self.cells.new_character(seat, &self.active) else {
+                let Some(mut new) = self.cells.new_character(seat, &self.active) else {
                     continue;
                 };
+                if let Some((persona, name)) = new.persona.as_mut().zip(server.name_in(seat)) {
+                    persona.name = name.to_string();
+                }
                 self.stepper.queue_add_character(seat, new);
                 self.asks_now = true;
             }

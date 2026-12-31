@@ -121,6 +121,18 @@ kjk join 203.0.113.5:7401
   records. A player whose records differ cannot join, and the game says why.
 - Nobody is the host. So nobody can cheat, turn a mod on or off while the game runs, or move the
   clock forward by resting. A player who tries it is told so.
+- A new player gets a seat and a new character in it. The character has the name of the player.
+  On a server with the areas of KOTOR it also has one of the faces of KOTOR 1, and it can use the
+  items and the classes of KOTOR 1. On a server without the files of a game a character has no face
+  in the menus.
+- The seat and the character stay the player's own after the player has left, and also after the
+  server was stopped and started again. The player's game saves the number of its seat for each
+  server. It also does this for a server to which the player flew. So the player joins any universe
+  of the server again and plays the same character, in the ship or in the place where it was.
+- A new player cannot join while every seat has a player or is kept for one. This changes when one
+  of the players has been away for more than a minute. Then the seat of the player who has been away
+  the longest opens, and the next new player gets it with the character in it. The server writes this
+  into its output. Choose `seats` large enough for all the players that you expect.
 - The game tells each player what became of an action, such as why a ship cannot jump now or why a
   door stays locked. The server sends only what happened, and the player's game puts it into words in
   its own language.
@@ -366,8 +378,6 @@ part of your own that the section above describes.
   friend. A mod can prevent this in two ways. It can use numbers that no other universe uses, for
   example with a range of numbers for each universe. It can also set the group again, for example
   with a system that looks at the players in regular intervals.
-- When a new player gets a free seat whose old player left a character behind, that
-  character becomes the new player's.
 - The messages between the processes have a checksum but are not encrypted. Do not put the
   address of the directory on the public internet.
 

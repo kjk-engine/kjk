@@ -888,6 +888,22 @@ impl Level {
         }
     }
 
+    /// This level with the items, the powers, the feats, the classes and the factions of the game
+    /// that `area` is from. Nothing else of the area comes along, so none of its objects and
+    /// scripts are here.
+    #[must_use]
+    pub fn with_tables_of(self, area: &Level) -> Level {
+        let area = area.as_open_space();
+        Level {
+            space: area.space,
+            scripts: area.scripts,
+            companions: area.companions,
+            factions: area.factions.or(self.factions),
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
     /// The room inside of the ship with the record `ship`, with the vehicles, the star
     /// systems and the mods of this level. The middle of the room is the middle of the ship.
     /// There is none when the record describes no room, or when the inside is an area of the

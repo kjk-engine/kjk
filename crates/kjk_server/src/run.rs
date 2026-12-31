@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use net::handshake::{Credentials, JoinKey};
 use net::io::{Clock, FineTimer, SocketConfig, Udp};
 use net::session::msg::LevelRequest;
-use net::session::server::{RECONNECT_US, Server, ServerConfig, ServerEvent};
+use net::session::server::{FOR_GOOD, Server, ServerConfig, ServerEvent};
 use net::wire::{ClientModsSummary, PeerTarget};
 use net::{NetTime, Transport};
 use sim::interest::AddedInterest;
@@ -142,7 +142,7 @@ pub fn universe(
     let guests = claim.guests.iter().map(|guest| (guest.seat, guest.key));
     for (seat, key) in guests.chain(arrived) {
         if universe.seat_cell(seat).is_some() {
-            server.reserve(seat, key, now().plus(RECONNECT_US));
+            server.reserve(seat, key, FOR_GOOD);
         }
     }
     let ferry = Ferry::start(handoffs, &universe).map_err(text)?;
@@ -151,7 +151,8 @@ pub fn universe(
         ..AddedInterest::default()
     };
     let host = UniverseHost::start(now(), &mut server, universe, world.cells(nth), added);
-    let mut host = host.stay();
+    // A character belongs to the player who made it, also while this player is away.
+    let mut host = host.keeping_seats(true);
     let writer = Writer::new(Box::new(database), nth, &claim, written);
     let pace = Pace {
         most: u64::from(settings.save_every_s) * u64::from(rate.hz()),
@@ -502,6 +503,10 @@ fn say_host(event: &HostEvent, say: Say<'_>) {
         HostEvent::NoStore { error } => {
             say(&format!("the folder with the ships does not work: {error}"));
         }
+        HostEvent::SeatOpened { seat } => say(&format!(
+            "all seats are taken, so the next new player gets the seat {} and its character",
+            seat.0
+        )),
         _ => {}
     }
 }

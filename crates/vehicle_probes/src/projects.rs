@@ -509,6 +509,7 @@ fn on_server(level: Level, frame: CellFrame, seats: u8) -> Result<Drive, String>
             at: [0.0, APART_M * f32::from(seat), 0.0],
             yaw: 0.0,
             sheet: WorldConfig::one_seat().sheet,
+            persona: None,
         };
         let who = universe.add_character(Seat(seat), &new)?;
         player = player.or(Some(who));

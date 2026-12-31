@@ -13,7 +13,8 @@ use net::session::InstallRequest;
 use record::{RecordPatch, parse_record_toml};
 use server_port::Content;
 use server_port::cells::{self, Area, FIRST as PORT, GameAreas, PortCells};
-use server_port::files::{AreaFiles, Kotor};
+use server_port::files::{self, AreaFiles, Kotor};
+use session::portraits::Portraits;
 use sim::hooks::ModHooks;
 use sim::motion::AnimTable;
 use sim::{Beginning, CellFrame, CellId, DetQuat, Level, Origin, Seat, Universe, WorldConfig};
@@ -119,6 +120,9 @@ impl AreaFiles for WorldAreas {
         self.files.has(module)
     }
 
+    fn faces(&self) -> Option<Portraits> {
+        self.files.faces()
+    }
     fn level(&self, request: &InstallRequest) -> Result<Level, String> {
         let level = self.files.level(request)?;
         let level = self.ports.with_records(level);
@@ -202,7 +206,15 @@ impl Ports {
                 return Err(format!("KOTOR 1 has no area `{}`", gone.module));
             }
         }
-        let port = |planet: &str| of_server(made.level(planet), &hooks, &engine);
+        let tables = files.as_ref().map(|files| files.level(&files::tables()));
+        let tables = tables.transpose()?;
+        let port = |planet: &str| {
+            let port = of_server(made.level(planet), &hooks, &engine);
+            match &tables {
+                Some(area) => port.with_tables_of(area),
+                None => port,
+            }
+        };
         let first = |own: &crate::UniverseSettings| port(&own.planet);
         let other = |planet: &String| (server_port::site(planet), port(planet));
         Ok(Self {
@@ -377,7 +389,9 @@ impl World for Ports {
             let game = vfs::Game::Kotor1.key();
             GameAreas::new(game, Arc::clone(files), &self.areas)
         });
-        Box::new(PortCells::new(first, &self.others, begins).with_areas(areas))
+        let faces = self.files.as_ref().and_then(|files| files.faces());
+        let cells = PortCells::new(first, &self.others, begins).with_areas(areas);
+        Box::new(cells.with_faces(faces))
     }
 
     fn settle(&self, nth: u16, universe: &mut Universe) {

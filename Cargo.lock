@@ -5138,6 +5138,7 @@ dependencies = [
  "record",
  "rules",
  "server_port",
+ "session",
  "sim",
  "sim_core",
  "sim_world",
