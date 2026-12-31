@@ -16,7 +16,11 @@ The field `gown` has these keys. Heights are in centimetres above the floor, ang
     trousers   the legs, as in the layers of `cloth_layers.py`
     boots      the same for the boots
     skirt      top (hidden below the vest), hem, thick, pleats (their number), deep (their depth at the hem), hang (the folds of the cloth between
-               them), room (the least distance to the legs), legs (how much the hem follows the thighs), below (the first name of the
+               them), gather (soft folds in place of the pleats: folds, their even number around the body, deep, their depth at the hem,
+               least, their depth at the belt, long, how far below the belt they are fully deep, uneven, how much they differ, sway, how many
+               degrees they hang askew, and small, the short gathers at the belt: their number, their depth and how far they run down),
+               grid (even triangles for the largest light mesh, only with gather: columns, their number for each fold, and high, the height of
+               a row in millimetres), round (over how many millimetres the outline goes in a curve below the belt), room (the least distance to the legs), legs (how much the hem follows the thighs), below (the first name of the
                parts that the skirt hangs from), slit (a hidden opening in the fold in the middle of the back: high, the height of its upper
                end, flap, the degrees that one panel goes on below the other, and under, how far below) and guide (columns, rows, first,
                ease, seat, slip, soft, mean, and the keys test_gap, fold,
@@ -227,6 +231,14 @@ class Gown:
         # The smoothing draws the cloth inward below the band. With `cover` it stays outside the legs there.
         if p.get("cover"):
             got = np.maximum(got, ndimage.gaussian_filter1d(ndimage.maximum_filter1d(seat, 3, axis=0, mode="wrap"), 1.5, axis=0, mode="wrap") * (down > 0))
+        # `cover` and the flare leave corners where they end. With `round` the outline goes over them in a curve and still stays outside the legs.
+        if p.get("round"):
+            most = np.maximum(seat, wall[:, None]) * (down > 0)
+            soft = [ndimage.gaussian_filter(got, (2, much * p["round"] / 10), mode=("wrap", "nearest")) for much in (1, 3)]
+            # The long way down to the hem gets a longer curve than the hips.
+            got = soft[0] + (soft[1] - soft[0]) * STEP(0.1, 0.35, down)
+            lacks = np.maximum(most - got, 0)
+            got = got + np.maximum(ndimage.gaussian_filter(ndimage.maximum_filter(lacks, (3, 3), mode=("wrap", "nearest")), (1.5, p["round"] / 20), mode=("wrap", "nearest")), lacks)
         self.radius = np.where(self.gy[None] > self.low - 0.004, wall[:, None], got)
         self.bones = s
 
@@ -242,6 +254,8 @@ class Gown:
         """Knife pleats that all look away from the front, and softer folds of the cloth between them."""
 
         p, down = self.p, np.maximum(self.low - y, 0)
+        if "gather" in p:
+            return self.gathered(u, down)
         rng = np.random.default_rng(p.get("seed", 6))
         half = p["pleats"] // 2
         # Pleats with a little uneven width. The right half is the mirror image of the left one.
@@ -259,6 +273,89 @@ class Gown:
         wave = cl.Skirt.hang(like, np.c_[np.radians(np.asarray(u) % 360) * 0.22, y])
         return (saw * tall * pleats + wave * q.get("deep", 14) / 1000 * STEP(0.08, 0.8, down)) * STEP(0.002, 0.03, down)
 
+    def gathered(self, u, down):
+        """Soft folds of cloth that is gathered at the belt. They are waves with round backs and round valleys, so no part of the cloth ever
+        lies over another one, also when the skirt gets narrower. The right half is the mirror image of the left one."""
+        p = self.p["gather"]
+
+        def waves(count: int, seed: int, uneven: float, sway: float):
+            """The waves between 0 and 1, and the uneven depth of the folds. There is a back in front, one behind, and `count` around the body."""
+            at, tall = self.backs(count, seed, uneven)
+            b = self.along(u, down, seed, sway)
+            k = np.clip(np.searchsorted(at, b, side="right") - 1, 0, count // 2 - 1)
+            t = np.clip((b - at[k]) / (at[k + 1] - at[k]), 0, 1)
+            # The backs are a little broader than the valleys.
+            wave = 0.5 + 0.5 * np.cos(2 * np.pi * t)
+            return wave ** 0.85 * (tall[k] + (tall[k + 1] - tall[k]) * STEP(0, 1, t))
+
+        out = waves(p["folds"], p.get("seed", 5), p.get("uneven", 0.25), p.get("sway", 2.5)) * (p.get("least", 3) + (p["deep"] - p.get("least", 3)) * STEP(0.0, p.get("long", 700) / 1000, down))
+        if "small" in p:
+            count, deep, ends = p["small"]
+            out = out + waves(count, p.get("seed", 5) + 1, 0.3, 0.5) * deep * np.exp(-((down / (ends / 1000)) ** 2))
+        return out / 1000 * STEP(0.0, 0.035, down)
+
+    @staticmethod
+    def backs(count: int, seed: int, uneven: float):
+        """Where the backs of `count` folds lie, from 0 in front to 180 behind, and how tall they are."""
+        rng, half = np.random.default_rng(seed), count // 2
+        at = np.cumsum(np.r_[0, rng.uniform(1 - uneven, 1 + uneven, half)])
+        return at / at[-1] * 180, rng.uniform(1 - 1.4 * uneven, 1, half + 1)
+
+    def along(self, u, down, seed: int, sway: float):
+        """How far around the body a place lies, from 0 in front to 180 behind. The folds are evenly wide along the hem and not in degrees,
+        because the skirt is much wider than deep. They hang a little askew. The way changes slowly from fold to fold, and not at all in front
+        and behind."""
+        turn, r = np.arange(0, 181, 3.0), self.radius[:61, 4]
+        long = np.r_[0, np.cumsum(np.hypot(np.diff(r), np.radians(3) * (r[1:] + r[:-1]) / 2))]
+        a = np.interp(180 - np.abs(np.asarray(u) % 360 - 180), turn, long / long[-1] * 180)
+        return a + sway * np.sin(down * 5 + a * 0.045 + seed) * STEP(0.05, 0.5, down) * np.sin(np.radians(a)) ** 0.5
+
+    def grid(self) -> np.ndarray:
+        """Few triangles over the points of `sheet`, for the largest light mesh. Their columns follow the backs and the valleys of the folds, and
+        their rows are nearly evenly high. The simplifier of `light.py` would leave triangles of half a metre there, which run askew over the folds. The
+        game would then bend them through each other."""
+        p, q = self.p["grid"], self.p["gather"]
+        n, u, y = self.size
+        i = np.arange(n * len(y)).reshape(n, len(y))
+        # The rows are half as high where the outline turns downward below the belt.
+        way = np.cumsum(np.r_[0, np.diff(-y) * np.where(y[1:] > self.low - 0.1, 2, 1)])
+        rows = np.unique(np.interp(np.linspace(0, way[-1], int(round(way[-1] * 1000 / p["high"])) + 1), way, np.arange(len(y))).round().astype(int))
+        # One row begins at the upper end of the slit.
+        tip = int(np.nonzero(y < self.p["slit"]["high"] / 100)[0][0]) - 1 if "slit" in self.p else -1
+        if tip >= 0:
+            rows[np.abs(rows - tip).argmin()] = tip
+        at = self.backs(q["folds"], q.get("seed", 5), q.get("uneven", 0.25))[0]
+        half = np.r_[(at[:-1, None] + np.diff(at)[:, None] * np.arange(p["columns"]) / p["columns"]).ravel(), 180]
+        want = np.r_[half, 360 - half[-2:0:-1]]
+        left = u <= 180
+        ids = np.empty((len(want), len(rows)), int)
+        for j, row in enumerate(rows):
+            b = self.along(u, np.full(n, max(self.low - y[row], 0)), q.get("seed", 5), q.get("sway", 2.5))
+            ids[:, j] = i[np.round(np.interp(want, np.where(left, b, 360 - b), np.arange(n))).astype(int), row]
+        assert (np.diff(ids, axis=0) > 0).all(), "two columns of the grid are the same"
+        a, c = ids[:, :-1], ids[:, 1:]
+        b, d = np.roll(ids, -1, 0)[:, :-1], np.roll(ids, -1, 0)[:, 1:]
+        if tip >= 0:
+            # Behind the slit begins the edge of the other panel, and the flap goes on below it.
+            mine, flap = self.other
+            middle, j = len(half) - 1, int(np.nonzero(rows == tip)[0][0])
+            a, c = a.copy(), c.copy()
+            a[middle, j + 1 :], c[middle, j:] = mine[rows[j + 1 : -1] - tip - 1], mine[rows[j + 1 :] - tip - 1]
+            steps = np.unique(np.linspace(0, len(flap) - 1, 3).astype(int))
+            low = flap[steps][:, rows[j + 1 :] - tip - 1]
+        v = self.points
+        quads = [np.stack([a, c, b, d], -1).reshape(-1, 4)]
+        more = []
+        if tip >= 0:
+            quads.append(np.stack([low[:-1, :-1], low[:-1, 1:], low[1:, :-1], low[1:, 1:]], -1).reshape(-1, 4))
+            more = [np.stack([np.full(len(low) - 1, i[flap[0, 0] // len(y), tip]), low[:-1, 0], low[1:, 0]], 1)]
+        a, c, b, d = np.concatenate(quads).T
+        # Each field is cut along its shorter way.
+        way = np.linalg.norm(v[a] - v[d], axis=1) <= np.linalg.norm(v[b] - v[c], axis=1)
+        f = np.r_[np.where(way[:, None], np.c_[a, c, d], np.c_[a, c, b]), np.where(way[:, None], np.c_[a, d, b], np.c_[b, c, d])]
+        f = np.concatenate([f, *more])
+        return f[:, ::-1] if self.turned else f
+
     def point(self, u, y, more=0.0):
         r = self.reach(u, y) + self.folds(u, y) + more
         a = np.radians(u)
@@ -274,7 +371,9 @@ class Gown:
         f = np.stack([np.stack([a, c, d], -1), np.stack([a, d, b], -1)], 2).reshape(-1, 3)
         if "slit" in self.p:
             v, f = self.slit(v, f, i, u[:, 0], y[0])
-        if ((v - self.axis) * core.normals(v, f))[:, [0, 2]].sum() < 0:
+        self.size, self.points = (n, u[:, 0], y[0]), v
+        self.turned = ((v - self.axis) * core.normals(v, f))[:, [0, 2]].sum() < 0
+        if self.turned:
             f = f[:, ::-1]
         return v, f
 
@@ -313,6 +412,7 @@ class Gown:
         a, b, d, e = ids[:-1, :-1], ids[1:, :-1], ids[:-1, 1:], ids[1:, 1:]
         more = np.stack([np.stack([a, d, e], -1), np.stack([a, e, b], -1)], 2).reshape(-1, 3)
         tip = np.full(steps, i[c, low[0] - 1])
+        self.other = mine, ids
         return np.r_[v, flap.reshape(-1, 3)], np.r_[f, more, np.stack([tip, ids[:-1, 0], ids[1:, 0]], 1)]
 
 
@@ -609,6 +709,8 @@ def layers(o: dict, out: dict, keep: dict) -> cl.Pile:
     m["pair"] = m["sheet"].copy()
     share = lambda x: cl.thigh_share(side, x, q.get("legs", 0.7), g.low, 0.62 * g.low)  # noqa: E731
     m["thighs"] = share(m["v"])
+    if "grid" in q:
+        m["grid"] = g.grid()
     pile.add("skirt", "skirt", m)
     if "links" in p:
         outer = x + core.normals(x, f) * q["thick"] / 2000
@@ -635,11 +737,13 @@ def layers(o: dict, out: dict, keep: dict) -> cl.Pile:
 def join(out: dict, more: dict) -> dict:
     """The parts of `build.py` and the parts of cloth in one garment."""
     at, k, n, count = len(out["v"]), len(out["names"]), len(out["v"]), len(out["names"])
-    move = {"f": at, "part": k, "point_part": k}
+    move = {"f": at, "part": k, "point_part": k, "grid": at}
     # A glove whose fingers get too thin shows its inner side in a fist, so it may lose only half as much as the other parts.
     worth = np.where([str(q).startswith("glove") for q in out["names"]], 0.5 * cl.WORTH, cl.WORTH)
     plain = {"thighs": np.full((n, 2), np.nan), "pair": np.full(n, -1), "worth": worth, "sink": np.zeros(count), "cloth": np.zeros(count, bool)}
     more = {**more, "pair": np.where(more["pair"] >= 0, more["pair"], -1)}
+    if "grid" in more:
+        plain["grid"] = np.zeros((0, 3), int)
     return {key: np.concatenate([out.get(key, plain.get(key)), a + move.get(key, 0) if key in move else a]) for key, a in more.items()}
 
 

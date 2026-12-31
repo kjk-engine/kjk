@@ -349,6 +349,11 @@ def make(name: str) -> dict:
 
         def lighter(v, f, n, count, weight, uv=None, options=0, bend=None, of=None, piece=None):
             f = pairs.outer(f, of) if pairs else f
+            if of is None and "grid" in m:
+                # The skirt of a robe can bring the triangles of the largest mesh with it.
+                own = np.isin(whole[f[:, 0]], np.unique(whole[m["grid"]]))
+                g, err = budget.simplify(v, f[~own], n, count - 2 * len(m["grid"]), weight, whole[f[~own, 0]], m["worth"], BEND, uv, options, bend, pairs.parts)
+                return pairs.both(np.r_[g, m["grid"]]), err
             g, err = budget.simplify(v, f, n, count, weight, (whole if of is None else whole[of])[f[:, 0]], m["worth"], BEND, uv, options, bend, pairs.parts if pairs else ())
             return (pairs.both(g, of, piece) if pairs else g), err
     elif pairs:
@@ -496,6 +501,9 @@ def make(name: str) -> dict:
     out.update({"v": place.astype(np.float32), "n": way.astype(np.float32), "weight": weight[keep].astype(np.float32), "point_part": point_part(m)[keep]})
     out.update({k: m[k][keep] for k in ("zone", "deep_by", "deep", "source")})
     out.update({k: m[k] for k in ("names", "material")})
+    if "grid" in m:
+        g = v[m["grid"]]
+        out["longest"] = np.array(1.001 * np.linalg.norm(g - np.roll(g, 1, 1), axis=2).max())
     save(BUILD / name / "light.npz", **out)
     say(f"{name}: light meshes in {time.time() - t0:.0f} s")
     return out
