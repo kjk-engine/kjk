@@ -102,11 +102,20 @@ pub(super) fn both_or_none() -> Result<String, String> {
     };
     let mut levels = levels(&server.space);
     let other = &mut server.all[1];
+    // A number that was given out and given back can differ. Nobody has it.
     let state = |universe: &mut Universe| {
+        let mut head = universe.to_head();
+        head.id_allocator = Default::default();
+        head.active_cells.clear();
+        let cells = universe.active_cell_ids().into_iter();
+        let worlds: Vec<_> = cells
+            .map(|cell| universe.cell_mut(cell).map(|world| world.snapshot()))
+            .collect();
         (
             universe.characters(),
             universe.stashed_cells().len(),
-            universe.to_head().encode(),
+            head.encode(),
+            worlds,
         )
     };
     let before = state(other);
@@ -116,16 +125,17 @@ pub(super) fn both_or_none() -> Result<String, String> {
         before.0 == after.0,
         before.1 == after.1,
         before.2 == after.2,
+        before.3 == after.3,
     ];
     let took = other.take_in(&handoff, &arrival, |cell| levels(cell, "inside"));
     let stored = other.stashed_cells().len();
     check(
         refused == Err(HandoffRefused::NoRoom)
-            && same == [true; 3]
+            && same == [true; 4]
             && took == Ok(true)
             && stored == before.1 + 2,
         format!(
-            "without numbers for both cells the ship gets the answer {refused:?}. The universe then has the same characters, the same number of stored cells and the same save: {same:?}. With other numbers the answer is {took:?}, and {} characters are stored",
+            "without numbers for both cells the ship gets the answer {refused:?}. The universe then has the same characters, the same number of stored cells, the same save without its cells, and the same cells: {same:?}. With other numbers the answer is {took:?}, and {} characters are stored",
             stored - before.1
         ),
     )
