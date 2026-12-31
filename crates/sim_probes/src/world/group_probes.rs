@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use script_ncs::catalog::Catalog as Routines;
 use script_ncs::vm::ObjectId;
-use sim_core::campaign::{Belonging, Good, Leg, Owner, PurseId, Request, SessionRules, Trade};
+use sim_core::campaign::{
+    AbsentRule, Belonging, Good, Leg, Owner, PurseId, Request, SessionRules, Trade,
+};
 use sim_core::events::topics;
 use sim_core::faction::FactionRequest;
 use sim_core::{InternId, SimId};
@@ -300,7 +302,10 @@ fn groups() -> Result<String, String> {
 /// A player of a group is away while the other one leaves the group. The purse waits for the
 /// player.
 fn away() -> Result<String, String> {
-    let mut game = game(SessionRules::default())?;
+    let mut game = game(SessionRules {
+        absent: AbsentRule::Disappears,
+        ..SessionRules::default()
+    })?;
     for player in [1, 2] {
         joins(&mut game, player, REDS);
     }
@@ -326,7 +331,7 @@ fn away() -> Result<String, String> {
     check(
         is_away && (waits, loaded) == (300, 300) && credits == [1_000, 1_000, 300, 1_000],
         format!(
-            "the purse has {waits} credits while its last player is away, and {loaded} after a load. Then the players have {credits:?}"
+            "the player is away: {is_away}. The purse has {waits} credits while its last player is away, and {loaded} after a load. Then the players have {credits:?}"
         ),
     )
 }
@@ -354,7 +359,7 @@ void SetGlobalNumber(string sIdentifier, int nValue);
     object oPC = GetFirstPC();
     SetGlobalNumber("BEFORE", GetGold(oPC));
     GiveGoldToCreature(oPC, 100);
-    TakeGoldFromCreature(30, oPC, TRUE);
+    TakeGoldFromCreature(30, oPC, 1);
     SetGlobalNumber("AFTER", GetGold(oPC));
     CreateItemOnObject("gem", oPC, 4);
     GiveXPToCreature(oPC, 50);
