@@ -934,6 +934,7 @@ impl Drape {
         for capsule in &mut self.capsules {
             move_all(&mut capsule.was);
             move_all(&mut capsule.now);
+            move_all(&mut capsule.at);
         }
         self.turn.iter_mut().for_each(|q| *q = way.rotation * *q);
         self.forget();
@@ -1138,15 +1139,18 @@ impl Drape {
             let own = mix(was.hung[k], now.hung[k]);
             let frame = self.world[usize::from(hung.above)].then(own);
             let ends = [0, 1].map(|end| hung.before[end].lerp(hung.prop.ends[end], done));
-            let now = solve::ends(frame, ends);
+            let at = solve::ends(frame, ends);
             let radius = hung.prop.radius;
             match self.capsules.get_mut(k) {
                 Some(capsule) => {
-                    (capsule.was, capsule.now, capsule.radius) = (capsule.now, now, radius);
+                    let now = if hung.on_belt { at } else { capsule.ahead(at) };
+                    (capsule.was, capsule.now, capsule.at) = (capsule.now, now, at);
+                    capsule.radius = radius;
                 }
                 None => self.capsules.push(solve::Capsule {
-                    was: now,
-                    now,
+                    was: at,
+                    now: at,
+                    at,
                     radius,
                 }),
             }

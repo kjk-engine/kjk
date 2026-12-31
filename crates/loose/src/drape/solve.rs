@@ -2014,6 +2014,7 @@ impl Drape {
                 was: old,
                 now: new,
                 radius,
+                ..
             } = self.capsules[at];
             let room = radius + if under { below } else { thick };
             let a = on_line(p, new);
@@ -2533,13 +2534,32 @@ impl Ride {
     }
 }
 
-/// A weapon in motion: where its two ends were in the last step, and where
-/// they are now.
+/// A weapon in motion: where the cloth met its two ends in the last step, and where it meets
+/// them now.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Capsule {
     pub was: [Vec3A; 2],
     pub now: [Vec3A; 2],
+    /// Where the ends really are.
+    pub at: [Vec3A; 2],
     pub radius: f32,
+}
+
+impl Capsule {
+    /// Where the cloth meets the weapon when its ends go to `at` in this step.
+    ///
+    /// A picture shows the weapon where it is at that time, which is up to one step after the
+    /// last step here, and a blade goes up to 10 cm in one step. So the cloth makes way for a
+    /// fast weapon one step early.
+    pub(super) fn ahead(&self, at: [Vec3A; 2]) -> [Vec3A; 2] {
+        /// A weapon runs ahead from the first number on, and all of its way from the second one
+        /// on. In metres for each step.
+        const FAST: [f32; 2] = [0.02, 0.04];
+        let ways = [0, 1].map(|end| at[end] - self.at[end]);
+        let most = ways[0].length().max(ways[1].length());
+        let share = smooth((most - FAST[0]) / (FAST[1] - FAST[0]));
+        [0, 1].map(|end| at[end] + ways[end] * share)
+    }
 }
 
 /// Four weapons side by side, to find the ones that a sample may meet.
