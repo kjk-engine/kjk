@@ -4,6 +4,7 @@
 //! B0002 when it builds the schedule of the system. Nothing before the first frame of the game
 //! finds this. [`conflicts`] builds the schedules without a window and without a graphics card.
 
+use std::any::TypeId;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use bevy::ecs::schedule::Schedules;
@@ -11,8 +12,8 @@ use bevy::prelude::*;
 use sim::probe::check;
 
 /// Adds the systems of `add` to an empty app and builds every schedule. The answer is how many
-/// systems were built and what Bevy says about those that cannot start. Bevy stops at the first
-/// such system of a schedule.
+/// systems were built, without the steps that Bevy adds by itself, and what Bevy says about those
+/// that cannot start. Bevy stops at the first such system of a schedule.
 pub fn conflicts(add: impl FnOnce(&mut App)) -> (usize, Vec<String>) {
     let mut app = App::new();
     let mut wrong = Vec::new();
@@ -26,12 +27,24 @@ pub fn conflicts(add: impl FnOnce(&mut App)) -> (usize, Vec<String>) {
     let mut count = 0;
     for (label, schedule) in schedules.iter_mut() {
         match catch_unwind(AssertUnwindSafe(|| schedule.initialize(world))) {
-            Ok(Ok(_)) => count += schedule.systems_len(),
+            Ok(Ok(_)) => count += own_systems(schedule),
             Ok(Err(why)) => wrong.push(format!("{label:?}: {why:?}")),
             Err(why) => wrong.push(format!("{label:?}: {}", text_of(&*why))),
         }
     }
     (count, wrong)
+}
+
+/// How many systems a built schedule has. Bevy adds steps of its own between two systems when the
+/// second one has to see what the first one asked for ([`ApplyDeferred`]). They belong to no plugin,
+/// and two plugins together can have more of them than each one alone, so they do not count.
+fn own_systems(schedule: &Schedule) -> usize {
+    let is_own = |system: &dyn System<In = (), Out = ()>| {
+        system.system_type() != TypeId::of::<ApplyDeferred>()
+    };
+    schedule.systems().map_or(0, |systems| {
+        systems.filter(|(_, system)| is_own(&***system)).count()
+    })
 }
 
 /// What a panic says.
