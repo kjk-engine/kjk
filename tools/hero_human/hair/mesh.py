@@ -19,7 +19,7 @@ import common as c
 # A trial writes into a folder of its own, so that nobody else's build sees half a style.
 ROOT = Path(os.environ.get('HAIR_ROOT', c.HERO / 'hair'))
 SOURCE = Path(os.environ.get('HAIR_SOURCE', c.WORK / 'mpfb_user_data/hair'))
-COUNT = None  # the most triangles of a style whose recipe names no number
+COUNT = 15000  # the most triangles of a style. 0 keeps all of them.
 AUTHORS = ['Data Collection AB', 'Joel Palmius', 'Jonas Hauquier']
 
 
@@ -315,9 +315,9 @@ class Hair:
         return fewer.fewer(mesh, size, self.origin, alpha, (self.face['v'], self.face['f']), count,
                            weight=np.repeat([i.get('care', 1.) for i in self.items], many))[0]
 
-    def export(self, sources, label, head, changes, lower=None, count=None):
-        """Writes the style. With `count` it has at most that many triangles, and `hair_full.npz` holds all of them."""
-        count = count or COUNT
+    def export(self, sources, label, head, changes, lower=None):
+        """Writes the style with at most `COUNT` triangles. `hair_full.npz` holds all of them."""
+        count = COUNT
         folder = ROOT / self.name
         folder.mkdir(exist_ok=True)
         mesh = self.combine()

@@ -44,12 +44,21 @@ def combed(hair,s,rng,most=10.,steep=.36):
     return calm(s,layers.flat_edge(hair,s,head_normal,rows=c.smoothstep(13.5,11.5,abs(a)),most=most,steep=steep))
 
 
-def front_edge(hair,s,rng):
+def front_edge(hair,s,rng,rows=np.arange(-11.6,11.7,.30)):
     """Thin pieces that start one after another along the hairline. They hide where the broad locks start."""
-    for a in np.arange(-11.6,11.7,.30):
+    for a in rows:
         t0 = max(rng.normal(.010,.012),0)
         layers.lock(hair,s,a+rng.normal(0,.1),rng.uniform(7,12),t0,t0+rng.uniform(45,85)/s.length(a),f'free{rng.integers(3,7)}',rng,across=1,along=9,
                     lift=rng.uniform(.5,1.3),dome=0,drift=rng.normal(0,.25),wave=.4,rise=.5,fall=.15,end_lift=.6,shape=.2,bunch=1.3)
+
+
+def pocket(hair,s):
+    """A closed layer on the skin above each ear. The hair over it stands up to 17 mm away from the head to clear the ear, so one looks in under it from behind when the head bends down."""
+    for side in (-1,1):
+        a,t = np.meshgrid(np.linspace(8.2,10.3,6),np.linspace(.03,.26,10),indexing='ij')
+        _,q,n = hair.closest(s.at(side*a,t))
+        layers.add(hair,gaussian_filter(q+1.2*n,(.6,.8,0),mode='nearest'),n,strands.place('shell0',(a-8.2)/2.1,t),t,depth=.3)
+        hair.items[-1]['care'] = layers.ALWAYS
 
 
 def plait(hair, obj, rng):
@@ -99,11 +108,15 @@ def build(name,refresh=False):
     obj = Obj('ponytail01')
     rng = [np.random.default_rng(170+k) for k in range(8)]
     s = surface(obj, crown=.2, tie=MIDDLE, fit=fit)
-    s = combed(hair,s,rng[6])
-    s = over(hair,s)
+    low = combed(hair,s,rng[6])
+    s = over(hair,low)
     # The closed layer starts a centimetre behind the hairline, where it is hidden.
     pulled(hair,s,rng[0],tie=MIDDLE,start=.05,loose=165,fit=fit,under=.3,high=(1.6,3.0),root=(0.,.035),skip=0.,ears=22)
-    front_edge(hair,s,rng[7])
+    # Without these pieces the painted scalp shows in front of the closed layer, so they count more when triangles are taken out.
+    hair.care = 9.
+    front_edge(hair,s,rng[7],np.arange(-11.6,11.7,.26))
+    hair.care = 1.
+    pocket(hair,low)
     front = layers.Hairline(hair,s,np.linspace(-11.2,11.2,200))
     back = [layers.Hairline(hair,s,np.linspace(lo,hi,90)) for lo,hi in [(-18,-11.8),(11.8,18)]]
     layers.hairline(hair,front,rng[1],slant=18,thin=1.8)

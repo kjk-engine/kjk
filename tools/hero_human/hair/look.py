@@ -16,6 +16,7 @@ import check
 
 VIEWS = [('front', 0, 6), ('half', 38, 6), ('side', 90, 4), ('behind', 142, 4), ('back', 180, 4), ('from above', 205, 48)]  # degrees around the head and above it
 SIZE, PIXEL = 520, .62  # pixels across, and millimetres
+LABEL = 44  # the height of the strip above a row
 SKIN, EYES, GOLD = (.80, .60, .50), (.55, .55, .55), (.85, .68, .30)
 
 
@@ -83,9 +84,10 @@ def row(style, dev):
         c = C[k]*(.45+.95*(n@light).clamp(0))[:, None]
         c[front < 0] = .22
         out.append((c.clamp(0, 1)**.8*255).reshape(SIZE, SIZE, 3).cpu().numpy().astype(np.uint8))
-    im = np.ascontiguousarray(np.hstack(out))
+    # The label has a strip of its own, so that it hides no hair.
+    im = np.ascontiguousarray(np.vstack([np.full((LABEL, SIZE*len(VIEWS), 3), 28, np.uint8), np.hstack(out)]))
     meta = json.loads((style/'hair.json').read_text(encoding='utf8'))
-    cv2.putText(im, f"{style.name}, {meta['triangles']} triangles", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(im, f"{style.name}, {meta['triangles']} triangles", (12, 31), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255), 2, cv2.LINE_AA)
     return im
 
 

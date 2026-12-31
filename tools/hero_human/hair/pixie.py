@@ -100,7 +100,7 @@ def build(name='pixie_female', refresh=False):
     grid = to_hairline(hair,carry(male,hair,grid),rng[0])
     s = settle(hair,layers.Sheet(grid,0,head_normal),rng[1])
     for lo,hi,card,flip in [(1.2,15,'shell0',False),(15,30,'shell1',False),(30,42.8,'shell0',True)]:
-        layers.shell(hair,s,lo,hi,card,across=14,along=30,drop=1.2,sink=.16,flip=flip,start=.028,end=.972,bunch=1.15)
+        layers.shell(hair,s,lo,hi,card,across=14,along=30,drop=1.2,sink=.16,flip=flip,start=.028,end=.992,bunch=1.15)
     side = lambda a: abs(a-MID)/MID
     top = lambda a,t: c.smoothstep(.95,.45,side(a))*c.smoothstep(.70,.42,t)
     # The hair of the forehead and the temples starts at the hairline and runs back.
