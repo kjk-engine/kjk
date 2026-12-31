@@ -188,7 +188,11 @@ These checks fail in the same way in a build of `main` at `5a13aa7ed` on the sam
 | `targeted` | `two_attackers`, `held_blow_keeps_its_move` |
 | `world streaming m4` | M4-9 JA Action headless Bevy continuity |
 
-The approved test `weather_in_scenes` fails with the feature `rig`. The commit `1e6af7007` of `main` added the resource for the capsules of lightsaber blades to `ModelAssets`, and the test does not create this resource. `crates/game_render/src/weather.rs` is the same in this branch and in `main`. This test was not run in a build of `main`. The checks of GitHub do not notice the fault, because they do not use the feature `rig`.
+Three approved tests need the feature `rig` and fail because of changes in `main`. The checks of GitHub do not notice this, because they do not use the feature `rig`. These tests were not run in a build of `main`, but the code that they fail on is the same there.
+
+- `weather_in_scenes`: the commit `1e6af7007` added the resource for the capsules of lightsaber blades to `ModelAssets`, and the test does not create this resource.
+- `phase0_rulebook_staging::game_loaded_profile_rules_and_install_isolation`: the commit `b145b94a4` moved the edition of the rules out of the field `build` into the field `rules_edition`. The test still looks for it in `build`.
+- `mod_manager_m6_studio::a_script_from_another_level_waits_for_the_save`: kjk Studio looks for the file of a script by its exact name. The test asks for `K_OWN`, and the file has the name `k_own.ncs`. This fails on Linux, where file names are case sensitive.
 
 An older build of `main` at `329c8c8c8` had more failures on a Windows laptop. This list was not made again for a newer commit.
 
