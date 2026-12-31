@@ -208,6 +208,10 @@ pub struct Rules {
     /// columns of guide points comes through itself there otherwise. Under a coat, or in stiff
     /// leather, this can hold a skirt on the wrong side of a leg.
     pub spread: bool,
+    /// Cloth in front of the legs does not get behind them between the two legs, and cloth
+    /// behind them does not get in front. The front flaps of an open coat would blow back there
+    /// otherwise, and a leg would come down on their outer side.
+    pub web: bool,
 }
 
 /// The cloth of a dressed body: made once for each setting of the sliders,

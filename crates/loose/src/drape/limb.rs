@@ -884,7 +884,7 @@ impl Swing {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Piece {
     /// Its two ends at the start and at the end of the step.
-    was: [Vec3A; 2],
+    pub was: [Vec3A; 2],
     pub now: [Vec3A; 2],
     /// How it turned.
     turn: Quat,

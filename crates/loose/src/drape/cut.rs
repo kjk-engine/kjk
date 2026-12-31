@@ -286,6 +286,9 @@ pub struct Cut {
     /// The held point closest to each point along the edges. A point without one, and a held
     /// point, has itself here.
     pub(super) root: Vec<u16>,
+    /// 1 for a point of a skirt that hangs in front of the legs at rest, and -1 for one behind
+    /// them. The line between the two goes through the middle of all skirts.
+    pub(super) front: Vec<f32>,
     /// The neighbours of each point: a range of `ring`.
     pub(super) rings: Vec<(u32, u32)>,
     pub(super) ring: Vec<u16>,
@@ -553,6 +556,19 @@ impl Cut {
         let points: Vec<Vec3> = (dress.guides.iter())
             .flat_map(|g| g.sheet.points.iter().copied())
             .collect();
+        let skirts = (points.iter().zip(&self.of))
+            .filter(|(_, guide)| self.hangs[usize::from(**guide)] == Hangs::Skirt);
+        let (back, front) = skirts.fold((f32::MAX, f32::MIN), |(back, front), (p, _)| {
+            (back.min(p.y), front.max(p.y))
+        });
+        let ahead = |p: &Vec3| {
+            if p.y > 0.5 * (back + front) {
+                1.0
+            } else {
+                -1.0
+            }
+        };
+        self.front = points.iter().map(ahead).collect();
         let held: Vec<u16> = (0..self.of.len() as u16)
             .filter(|&k| self.held[usize::from(k)] >= 1.0)
             .collect();

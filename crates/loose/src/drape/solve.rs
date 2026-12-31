@@ -16,6 +16,7 @@ use super::skin::{
     EXACT, Field, Found, QUICK, Seen, Trust, at_least, bend, dot, far_squared, measure, on_line,
     out, spread, unit, widen,
 };
+use super::web::Web;
 use super::{Drape, TICK, orthogonal};
 use crate::Frame;
 
@@ -882,6 +883,11 @@ impl Drape {
         }
         let (trust, quick) = (self.trust(), self.is_quick());
         let rules = pattern.rules[usize::from(part.guide)];
+        let web = if skirt && rules.web {
+            Web::of(&self.lines)
+        } else {
+            None
+        };
         if skirt && rules.arm && !quick {
             self.turned[usize::from(part.guide)] = self.is_turned(pattern, part);
         }
@@ -954,6 +960,10 @@ impl Drape {
                 firm: false,
                 eases: 0.0,
             };
+            if let Some(web) = &web {
+                let front = cut.front[usize::from(sample.main)];
+                self.touch_web(web, (s, thick, front), (was, p), &base);
+            }
             let first = self.contacts.len();
             self.ceded[s] = [0.0; LIMBS];
             self.gave[s] = Vec3A::ZERO;

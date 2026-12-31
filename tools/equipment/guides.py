@@ -32,6 +32,8 @@ The outfit file says in `layers.skirt.guide` how the guide looks:
     hilt      true when a skirt that falls down over a hilt or a blade lies on it like a tent
     spread    true when a skirt stays open where a leg would gather it below the belt. Without this key, a soft skirt with a few wide
               columns folds shut there and comes through itself. Some skirts get worse with it, so try it with `cloth-check`
+    web       true when cloth in front of the legs may not get behind them between the two legs, and cloth behind them not in front.
+              The front flaps of an open coat blow back there otherwise, and a leg then comes down on their outer side
     lap       true when the drawn cloth of a skirt comes out of the belly and the hips as the thighs come up to the chest, as in a
               flip. It takes more time for a skirt that lies close to the body, so measure the time with `cloth-check`
 """
@@ -48,7 +50,7 @@ from common import BUILD, core, save, say
 STEP = core.smoothstep
 ABOVE = -1               # The share of a point that lies on the cloth. The bones carry it, as with the share 0.
 MOST = 250               # The game allows this many points for one outfit.
-RULES = ("arm", "crease", "hilt", "spread", "lap")  # The rules of the solver that a garment can ask for.
+RULES = ("arm", "crease", "hilt", "spread", "web", "lap")  # The rules of the solver that a garment can ask for.
 NUMBERS = ("fold", "test_gap")               # The numbers of the solver that a garment can set.
 
 

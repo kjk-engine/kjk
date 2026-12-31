@@ -50,6 +50,7 @@ mod relax;
 mod skin;
 mod solve;
 mod tuck;
+mod web;
 
 use std::sync::Arc;
 
@@ -287,6 +288,8 @@ pub struct Drape {
     axes: [Vec<Vec3A>; LIMBS - 1],
     /// The pieces of these lines and how they moved in this step.
     lines: [Vec<limb::Piece>; LIMBS - 1],
+    /// What each sample knows about the skin between the legs.
+    near_web: Vec<web::Near>,
     /// The inner sides of the two elbows.
     creases: [limb::Crease; 2],
     // The guide points.
@@ -473,6 +476,7 @@ impl Drape {
             capsules: Vec::new(),
             axes: Default::default(),
             lines: Default::default(),
+            near_web: vec![web::Near::NOTHING; samples],
             creases: Default::default(),
             place: pattern.guide.clone(),
             speed: vec![Vec3A::ZERO; count],
@@ -1028,6 +1032,7 @@ impl Drape {
         self.found_below.fill(Found::NOTHING);
         self.found_above.fill(Found::NOTHING);
         self.beneath.fill(false);
+        self.near_web.fill(web::Near::NOTHING);
         self.layers.clear();
         self.shown.forget();
     }
