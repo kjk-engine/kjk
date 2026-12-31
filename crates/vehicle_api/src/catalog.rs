@@ -2244,12 +2244,15 @@ fn bounds(record: &VehicleRecord, shapes: &[Arc<BoxTree>]) -> ([f32; 3], [f32; 3
             .fold(None, |found, shape| whole(found, shape.bounds()));
     }
     for hull in &record.hull {
-        let reach = if hull.turn_deg == [0.0; 3] {
-            hull.half
-        } else {
-            let [x, y, z] = hull.half;
-            [(x * x + y * y + z * z).sqrt(); 3]
-        };
+        let turn = turned(hull.turn_deg);
+        // How far each of the three half sides of the turned box goes along the axes.
+        let sides: [[f32; 3]; 3] = std::array::from_fn(|side| {
+            let mut half = [0.0; 3];
+            half[side] = hull.half[side];
+            turn.turn_f32(half)
+        });
+        let reach: [f32; 3] =
+            std::array::from_fn(|axis| sides.iter().map(|side| side[axis].abs()).sum());
         let least: [f32; 3] = std::array::from_fn(|axis| hull.at[axis] - reach[axis]);
         let most: [f32; 3] = std::array::from_fn(|axis| hull.at[axis] + reach[axis]);
         found = whole(found, (least, most));
