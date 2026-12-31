@@ -320,6 +320,54 @@ impl Answer {
     }
 }
 
+/// What the server of a universe says about an area that is inside of a ship. The ship wants to
+/// come to this universe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HasArea {
+    /// The area is loaded, so the ship can come at once.
+    Ready,
+    /// The server does not have the area.
+    Missing,
+    /// The universe has the area already, and it has each area only once.
+    Taken,
+}
+
+impl HasArea {
+    const ALL: [Self; 3] = [Self::Ready, Self::Missing, Self::Taken];
+
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Missing => "missing",
+            Self::Taken => "taken",
+        }
+    }
+}
+
+/// The names of modules in small letters.
+pub type Modules = BTreeSet<String>;
+
+/// What a server said about some areas.
+pub type Said = BTreeMap<String, HasArea>;
+
+/// The file in which the universe `from` asks the universe `to` about areas. It is there as long
+/// as a ship with these areas is bound for the universe `to`.
+const ASKS: &str = "asks";
+/// The file in which the universe `to` answers.
+const SAYS: &str = "says";
+
+fn areas_file((from, to): (u16, u16), word: &str) -> String {
+    format!("{from}-{to}.{word}")
+}
+
+/// The two universes of a file with this `word`.
+fn of_areas_file(name: &str, word: &str) -> Option<(u16, u16)> {
+    let (ways, ending) = name.split_once('.')?;
+    let (from, to) = ways.split_once('-').filter(|_| ending == word)?;
+    let ways = (from.parse().ok()?, to.parse().ok()?);
+    (areas_file(ways, word) == name).then_some(ways)
+}
+
 /// Why a step of a handoff was not done. Nothing has changed then.
 #[derive(Debug)]
 pub enum Failed {
@@ -586,6 +634,76 @@ impl<S: Store> Handoffs<S> {
         self.put(id, File::Back, &arrival.to_bytes())
     }
 
+    // A ship can have areas of the game inside, and another server can have other mods. So the
+    // universe that the ship leaves asks about these areas before the ship leaves. Nothing is
+    // lost when such a file is lost.
+
+    /// The universe `from` asks the universe `to` about `modules`. Without modules it asks no
+    /// more.
+    pub fn ask_areas(&mut self, ways: (u16, u16), modules: &Modules) -> Result<(), Failed> {
+        let text: String = modules.iter().map(|module| format!("{module}\n")).collect();
+        self.put_text(&areas_file(ways, ASKS), &text)
+    }
+
+    /// What the other universes ask the universe `to`, each by its number.
+    pub fn asked_areas(&self, to: u16) -> Result<BTreeMap<u16, Modules>, Failed> {
+        let mut asked = BTreeMap::new();
+        for name in self.store.names().map_err(Failed::Store)? {
+            if let Some((from, _)) = of_areas_file(&name, ASKS).filter(|ways| ways.1 == to) {
+                let text = self.text(&name)?;
+                asked.insert(from, text.lines().map(str::to_string).collect());
+            }
+        }
+        Ok(asked)
+    }
+
+    /// The universe `to` answers to what the universe `from` asked. With nothing in `said` it
+    /// takes its answer away.
+    pub fn say_areas(&mut self, ways: (u16, u16), said: &Said) -> Result<(), Failed> {
+        let lines = said.iter();
+        let text: String = lines
+            .map(|(module, has)| format!("{} {module}\n", has.word()))
+            .collect();
+        self.put_text(&areas_file(ways, SAYS), &text)
+    }
+
+    /// What the universe `to` said to the universe `from`.
+    pub fn said_areas(&self, ways: (u16, u16)) -> Result<Said, Failed> {
+        let text = self.text(&areas_file(ways, SAYS))?;
+        let line = |line: &str| {
+            let (word, module) = line.split_once(' ')?;
+            let has = HasArea::ALL.into_iter().find(|has| has.word() == word)?;
+            Some((module.to_string(), has))
+        };
+        Ok(text.lines().filter_map(line).collect())
+    }
+
+    /// Removes what an earlier process of the universe `own` asked and said.
+    pub fn end_areas(&mut self, own: u16) -> Result<(), Failed> {
+        for name in self.store.names().map_err(Failed::Store)? {
+            let asks = of_areas_file(&name, ASKS).is_some_and(|(from, _)| from == own);
+            let says = of_areas_file(&name, SAYS).is_some_and(|(_, to)| to == own);
+            if asks || says {
+                self.store.remove(&name).map_err(Failed::Store)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn text(&self, name: &str) -> Result<String, Failed> {
+        let bytes = self.store.get(name).map_err(Failed::Store)?;
+        let bytes = bytes.unwrap_or_else(Vec::new);
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn put_text(&mut self, name: &str, text: &str) -> Result<(), Failed> {
+        let done = match text.is_empty() {
+            true => self.store.remove(name),
+            false => self.store.put(name, text.as_bytes()),
+        };
+        done.map_err(Failed::Store)
+    }
+
     /// The ship comes into `new`. The answer is false when it did so before.
     pub fn receive(
         &mut self,
@@ -828,9 +946,9 @@ impl<S: Store> Handoffs<S> {
         own: u16,
         came: Result<bool, Failed>,
     ) -> Result<(), Failed> {
-        use HandoffRefused::{NoRoom, NotActive, Seat};
+        use HandoffRefused::{AreaTaken, NoRoom, NotActive, Seat};
         match came {
-            Err(Failed::Refused(NoRoom | NotActive(_) | Seat(_)))
+            Err(Failed::Refused(NoRoom | NotActive(_) | Seat(_) | AreaTaken(_)))
                 if self.is_taken_for_good(handoff.id)? != Some(true)
                     && !self.went_on(handoff, own)? =>
             {

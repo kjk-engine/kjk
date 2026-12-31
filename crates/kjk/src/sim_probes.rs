@@ -320,6 +320,8 @@ const GROUPS: &[Group] = &[
     ("docking as a group", vehicle_probes::boarding::probes),
     ("six pilots", vehicle_probes::squadron::probes),
     ("far ships", vehicle_probes::far_ships::probes),
+    ("unknown ships", vehicle_probes::unknown_ships::probes),
+    ("hosts of unknown ships", vehicle_probes::unknown_ships::host_probes),
     ("rooms in ships", vehicle_probes::rooms::probes),
     ("vehicle guns", vehicle_probes::guns::probes),
     ("vehicle pilots", vehicle_probes::pilots::probes),

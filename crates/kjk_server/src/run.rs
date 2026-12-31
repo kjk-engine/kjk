@@ -19,8 +19,9 @@ use universe_host::directory::{Ask, Member, Secret, Service};
 use universe_host::ferry::Ferry;
 use universe_host::handoff::{Folder, Handoffs};
 use universe_host::keeper::{self, Keeper, Kept, Pace, Writer};
+use universe_host::stepper::NoArea;
 use universe_host::storage::{Database, Files};
-use universe_host::{HostEvent, Landed, Recorder, UniverseHost};
+use universe_host::{HostEvent, Landed, Passage, Recorder, UniverseHost};
 
 use crate::{Program, Running, SavedLevels, Settings, World, replay};
 
@@ -253,6 +254,15 @@ pub fn universe(
                     let why = format!("This server does not have the area {module}.");
                     for seat in seats {
                         server.notice(seat, &why);
+                    }
+                }
+                HostEvent::Ship {
+                    what: Passage::NoArea(why),
+                    ..
+                } => {
+                    let text = no_area(&why);
+                    for seat in why.crew {
+                        server.notice(seat, &text);
                     }
                 }
                 _ => {}
@@ -549,6 +559,19 @@ fn who_leaves(universe: &Universe) -> TransitionRule {
     match rule {
         Some(TransitionRule::CallersCell) => TransitionRule::CallersCell,
         _ => TransitionRule::CallersGroup,
+    }
+}
+
+/// Why a ship does not go to another star system, for the players on board.
+fn no_area(why: &NoArea) -> String {
+    let module = &why.module;
+    match why.is_taken {
+        true => format!(
+            "The ship stays here. Another ship with the same rooms (area {module}) is already in the part of the galaxy where you want to go."
+        ),
+        false => format!(
+            "The ship stays here. The server for that star system does not have the area {module}, which is inside of this ship."
+        ),
     }
 }
 

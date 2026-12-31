@@ -636,6 +636,7 @@ pub fn host_session(
                 relay: spec.relay,
                 relay_url: spec.relay_url,
                 allow_client_mods: spec.allow_client_mods,
+                hides_ships: own_host::hides_ships(),
             },
             sheet: spec.sheet,
             conditions: spec.conditions,

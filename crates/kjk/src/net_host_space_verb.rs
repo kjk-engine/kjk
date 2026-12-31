@@ -51,6 +51,10 @@ pub(crate) struct HostSpaceArgs {
     /// No other ships fly through the star systems
     #[arg(long)]
     no_traffic: bool,
+    /// Every player is sent every ship in range, also those that the sensors of the player's ship
+    /// have not found
+    #[arg(long)]
+    all_ships: bool,
     /// Keep recordings of the last hour in the run folder
     #[arg(long)]
     record: bool,
@@ -132,7 +136,10 @@ fn play(
         let (ticks, keeps) = RECORDING;
         recorder = Some(Recorder::start(folder, ticks, keeps).map_err(text)?);
     }
-    let added = AddedInterest::default();
+    let added = AddedInterest {
+        by_sensors: !args.all_ships,
+        ..AddedInterest::default()
+    };
     let mut host = UniverseHost::start(solo::now(), &mut server, universe, cells, added).stay();
     outln!(
         "the space stage is open on port {} for {} players",

@@ -105,7 +105,7 @@ A server needs the settings `folder`, `secret` and `directory`, and at least one
 | `ships` | 4 | How many of them stand there, from 0 to 64. |
 | `password` | none | Players have to know it. Without this setting they need no password. |
 | `player_kb_s` | 0 | The most that each player is sent, in thousands of bytes per second. With 0 there is no limit. A limit is a number from 10 to 100,000. Under a limit the ships that a player only sees move less smoothly, before anything else changes. A fight of 64 ships should have 100 or more. |
-| `hide_unknown_ships` | false | With `true` a player in space is sent only the ships that the sensors of the player's ship have found, so a changed game cannot show the others. See "Ships that the sensors have not found" below. |
+| `hide_unknown_ships` | true | A player in space is sent only the ships that the sensors of the player's side have found, so a changed game cannot show the others. With `false` a player is sent every ship in range. See "Ships that the sensors have not found" below. |
 | `build` | the commit | Players have to have a game with this build name. Without the setting it is the commit from which `kjk-server` was built. A game that was built from the same commit can join. |
 | `kotor1`, `kotor2` | none | The folders of KOTOR 1 and KOTOR 2. With them ships can land in areas of KOTOR 1, or in those of KOTOR 2 when the mods are for KOTOR 2. A server needs both folders or none. The section about the world says more. |
 | `mods` | none | A list of mods. Each one is a folder with a `mod.toml` or a packed mod (`.kjkmod`). See "The mods of a server" below. |
@@ -128,26 +128,50 @@ A setting with a wrong name is an error.
 
 ### Ships that the sensors have not found
 
-A player can change the own game so that it shows more than it should. With `hide_unknown_ships`
-the server therefore does not send these things to a player who can see a space stage:
+A player can change the own game so that it shows more than it should. The server therefore does not
+send these things to a player who can see a space stage:
 
-- a ship that the sensors of the player's ship have not found, and the people in its seats
+- a ship that no sensors of the player's side have found, and the people in its seats
+- the shots and the missiles of such a ship, and what other ships and the lists of the game say
+  about it
 - the goods of a ship that the sensors have not scanned, also when that ship is the target, is
   docked at the player's ship, or is on its tow cable
+- the next free number for a new ship and the state of the dice in space. They would tell that
+  somewhere a ship was made or a pilot did something. The player gets the same numbers all the time.
 
-Some ships are sent all the same. These are ships so close that the player sees them without
-sensors, which is 200 times their radius. A courier is seen from about 2 km away. The others are
-missiles, ships that are about to touch the player's ship, ships with somebody of the player's
-group, and the ships of the player's squad. When somebody ordered the helm to keep a distance to a
-ship, that ship is sent too. The goods of the ships in the squad are also sent. The sensors keep a
-list of 64 ships at most. When this list is full, ships behind the farthest one in the list are
-sent too, because the server does not know whether the sensors have found them.
+The setting `hide_unknown_ships` is on unless you write `hide_unknown_ships = false`. A co-op host of
+the game does the same. The host switches it off with the line `"host.hide_unknown_ships": "false"`
+in the own `settings.json`. A player who plays alone gets every ship. `kjk net host-space` has the
+option `--all-ships`.
+
+**Players of one side share their sensors.** The player is sent what the sensors of these ships have
+found: the player's own ship, the ships of its squad, and every ship with somebody of a group to
+which someone of the player's crew belongs. So a pilot, a gunner and a passenger of one ship see the
+same ships, and so does a player in another ship of the squad. The list of contacts on the screen
+still has only what the own ship found.
+
+**Some ships are sent although no sensors have found them.** Otherwise a player would collide with
+ships that are not on the screen, or would be hit by shots from nowhere:
+
+- a ship that is so close that the player sees it without sensors. This is 200 times its radius. A
+  courier is seen from about 2 km away.
+- a ship that could be at the player's ship within 1.5 seconds
+- a ship whose shot or missile is in sight. A shot is in sight when it is at most 1,000 m away, or
+  when it could be so near within 1.5 seconds.
+- a ship whose missile flies to the player's ship or to a ship of the player's side
+- the ships of the player's side. Their goods are sent too.
+- the ship to which the helm keeps a distance, when somebody ordered that
+- a ship that was sent for one of these reasons in the last 3 seconds
+
+The sensors keep a list of 64 ships at most. When this list is full, the server does not know whether
+the sensors have found a ship behind the farthest one in the list. The player is sent such a ship
+only when it is in the reach of the sensors.
 
 The same rule applies to every part of space that the server sends to the player. When two parts of
-space come near each other, the server sends the player ships from both. It leaves out the unknown
-ships of the other part too. A player without a ship in that part of space has no sensors there. This
-is the case for a player who waits for a seat in a ship, who floats in space, or who stands in a
-port. Such a player is sent only the ships that are close, and never their goods.
+space come near each other, the server leaves out the unknown ships of the other part too. A player
+without a ship in that part of space has no sensors there. This is the case for a player who waits
+for a seat in a ship, who floats in space, or who stands in a port. Such a player is sent only the
+ships that are close, and never their goods.
 
 The server looks for hidden ships at regular intervals. When a new ship comes into a part of space
 that a player sees, it looks again before it sends that ship.
@@ -156,9 +180,15 @@ A ship that is not sent is not on the screen either. A ship with a cloak disappe
 screen, and a player without sensors sees only what is close. A ship with heavy goods still speeds
 up more slowly, and everybody can see that.
 
+Four things can still tell something about an unknown ship. A player sees that another ship is hit,
+also when the shots are not sent. A person who floats in space outside of a ship is sent like every
+other person. The names of the templates of all objects that were made in play are in the state of a
+cell. The values that a mod keeps, and the messages of a mod, are sent as the mod wrote them.
+
 The switch costs time for each player who may not see something, because that player needs a list
-of the ships of its own. The check is `ships and goods that the sensors do not know` of the group
-`far ships` of `kjk sim probes`.
+of the ships of its own. Players who know the same ships use one list together. The checks are the
+groups `unknown ships` and `hosts of unknown ships` of `kjk sim probes`. The second one measures the
+time of a host with 64 players and 300 ships, with the switch off and on.
 
 ## The mods of a server
 
@@ -497,6 +527,12 @@ part of your own that the section above describes.
   group"). A mod can prevent this in two ways. It can use numbers that no other universe uses, for
   example with a range of numbers for each universe. It can also set the group again, for example
   with a system that looks at the players in regular intervals.
+- A ship with an area of the game inside, such as the Ebon Hawk, takes the area along to the other
+  universe. It stays when the process there does not have the area, for example because it has other
+  mods. It also stays when another ship has the same area there, because each universe has an area only
+  once. The players on board read why.
+- The variables that all scripts of the game share, and the journal, belong to a universe. They do not
+  go along with a ship. The scripts in the area of a ship use those of the new universe after a jump.
 - A ship cannot change the universe while somebody aboard fights, trades, talks or plays pazaak. After
   30 seconds (`cells.leave_wait_ms` in `data/rules/space.toml`) its journey ends, so one player
   cannot keep the others in a jump for ever. The pilot can start again.
@@ -525,6 +561,7 @@ The names of checks can follow after `--`. Without a name all of them run.
 |---|---|
 | `crew` | Two players fly a ship to the other universe, and the server stops and starts again. |
 | `game` | A player with the network client of the game lands on a planet and in an area of the game, and flies to the other universe. A player with other records is refused. |
+| `areas` | A player stands in the area inside of the Ebon Hawk while the ship flies to the other universe. The check makes up the area, because it has no game files. |
 | `mods` | A server has three mods with records, rules, a WASM module, a script and a `[session]`. A player with the same mods plays in a port and in an area of the game. Players without mods or with another version of one are refused and read which mods the server has. Eleven wrong lists of mods are named. |
 | `friends` | The sample project Wayfarers runs on one server without a window. One friend finds a wreck and lands on the moon, while the other one is on the planet. The server stops and starts again, and both go on. |
 | `generated` | A player jumps from Halvane to a star system that a generator made, and lands on a planet there. The server stops and starts again, and the player's ship is still in the port. |

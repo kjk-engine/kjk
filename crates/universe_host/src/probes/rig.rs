@@ -1120,6 +1120,7 @@ impl Rig {
         }
         let level = area.as_ref().unwrap_or(&levels[&head.primary_cell]);
         let announced = Announcement::new(level, None, &after).expect("a module");
+        self.server.set_by_sensors(added.by_sensors);
         self.server.set_hidden(added.hidden.clone());
         match &area {
             Some(_) => (self.server).reloaded_outside(self.now, announced, &after),

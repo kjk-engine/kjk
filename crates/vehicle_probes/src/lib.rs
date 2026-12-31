@@ -104,6 +104,7 @@ pub mod traffic;
 pub mod travel;
 pub mod travellers;
 pub mod turrets;
+pub mod unknown_ships;
 pub mod voyage;
 
 use std::sync::Arc;

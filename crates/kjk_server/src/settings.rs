@@ -96,7 +96,7 @@ impl Settings {
                 false => None,
             },
             player_kb_s: all.rate("player_kb_s")?,
-            hide_unknown_ships: all.flag("hide_unknown_ships", false)?,
+            hide_unknown_ships: all.flag("hide_unknown_ships", true)?,
             build: all.text_or("build", env!("KJK_GIT_SHA"))?,
             records: all.texts("records")?.into_iter().map(path).collect(),
             mods: match (all.has("profile"), all.has("mods")) {

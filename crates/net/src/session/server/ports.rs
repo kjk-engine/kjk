@@ -30,18 +30,26 @@ impl Server {
             let Some((cell, epoch)) = home else {
                 continue;
             };
-            let crafts = ports.get(&cell).map_or(&[][..], Vec::as_slice);
+            // A craft at a port that this player can get into is in reach, so the player knows it.
+            // The players in the cell with the craft are told where its port leads. They may not
+            // know the craft.
+            let view = conn.view.as_ref();
+            let is_hidden = |craft: &CraftAtPort| {
+                craft.hatch.is_some() && view.is_some_and(|view| view.hidden.contains(&craft.craft))
+            };
+            let crafts = ports.get(&cell).into_iter().flatten();
+            let crafts: Vec<CraftAtPort> = crafts.filter(|it| !is_hidden(it)).cloned().collect();
             // The client keeps only the last list, and only for the cell that it came for.
             let knows = match &conn.ports {
                 Some((old, stay, told)) if (*old, *stay) == (cell, epoch) => &told[..],
                 _ => &[],
             };
-            if knows == crafts {
+            if knows == &crafts[..] {
                 continue;
             }
-            if let Some(message) = conn.bytes_of(&Message::SeatPorts(crafts.to_vec())) {
+            if let Some(message) = conn.bytes_of(&Message::SeatPorts(crafts.clone())) {
                 send_control(conn, Some(now), message);
-                conn.ports = Some((cell, epoch, crafts.to_vec()));
+                conn.ports = Some((cell, epoch, crafts));
             }
         }
     }
