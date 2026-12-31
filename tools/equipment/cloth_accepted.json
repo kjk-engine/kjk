@@ -1,0 +1,5 @@
+{
+ "l_f": {"ja:BOTH_A7_KICK_S": 0.25},
+ "j_m": {"diveroll": 0.45, "ja:BOTH_A3_T__B_": 0.4, "ja:BOTH_A7_KICK_F": 0.35, "ja:BOTH_FLIP_F": 0.45},
+ "j_f": {"diveroll": 0.5, "g8a1": 0.6}
+}

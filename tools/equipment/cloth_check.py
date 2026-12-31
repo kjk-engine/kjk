@@ -31,6 +31,9 @@ LIMITS = {"guide_stretch": (5.0, "% stretch"), "rest_s": (2.0, "s until the clot
 # The largest part of the garment's picture that may show something coming through the cloth, in percent: for a fault that lasts 0.1 seconds or
 # longer, and for a shorter one. The program leaves out the places where the clip puts one part of the body into another one.
 SEEN = {"long": 0.1, "brief": 0.4}
+# The clips in which the project owner accepted what comes through the cloth of a garment, and the largest part of the picture for each of them,
+# in percent. Only the owner adds a clip here.
+ACCEPTED = HERE / "cloth_accepted.json"
 MS = 1.2               # the longest time for a picture in any clip, in milliseconds
 TIME_FPS, RUNS = 30, 5
 WAY = f"processor time of the thread, alone on one core, the middle of {RUNS} runs at {TIME_FPS} pictures per second"
@@ -57,13 +60,19 @@ def measure(name: str, mod: Path, sliders: list, fps=FPS) -> tuple[list, list]:
         return rows, play(name, mod, sliders, "--fps", str(TIME_FPS), "--jobs", "1", "--time", "--alone", "--runs", str(RUNS))
 
 
-def through(row: dict) -> list:
-    """The faults of a clip that are above their limit, as the program tells them."""
-    return [row["seen"][k] for k, most in SEEN.items() if row["seen"][k]["worst"] > most]
+def judge(rows: list, times: list, accepted: dict | None = None) -> dict:
+    """The worst numbers of each frame rate, what shows through the cloth, the time, and every clip that breaks a limit. `accepted` has the
+    clips of this garment in `ACCEPTED`."""
+    accepted = accepted or {}
 
+    def over(row: dict) -> list:
+        """The faults of a clip that are above their limit, as the program tells them."""
+        return [row["seen"][k] for k, most in SEEN.items() if row["seen"][k]["worst"] > most]
 
-def judge(rows: list, times: list) -> dict:
-    """The worst numbers of each frame rate, what shows through the cloth, the time, and every clip that breaks a limit."""
+    def through(row: dict) -> list:
+        """The same without the faults that the owner accepted."""
+        return [f for f in over(row) if f["worst"] > accepted.get(row["clip"], 0)]
+
     out = {"passed": True, "wrong": []}
     for fps in sorted({r["fps"] for r in rows}):
         mine = [r for r in rows if r["fps"] == fps]
@@ -82,6 +91,8 @@ def judge(rows: list, times: list) -> dict:
         out["through the cloth"] |= {f"{words}, in percent": round(fault["worst"], 2), f"limit {words}": SEEN[k]}
         if fault["worst"]:
             out["through the cloth"][f"clip {words}"] = f"{worst['clip']} at {worst['fps']}, {fault['what']} for {fault['lasts']:.2f} s"
+    out["accepted by the owner"] = {f"{r['clip']} at {r['fps']}": f"{f['worst']:.2f} % of the picture shows {f['what']} for {f['lasts']:.2f} s, and {accepted[r['clip']]} % is accepted"
+                                    for r in rows for f in over(r) if f not in through(r)}
     holes = max(rows, key=lambda r: r["seen"]["folds"])
     out["only for information"] = {"worst frame with the overlaps of the body in percent": round(max(r["seen"]["worst"] for r in rows), 2), "the same without the skin below the floor": round(max(r["seen"]["worst_above_floor"] for r in rows), 2),
                                    "through the cloth, when the body above a skirt counts like an arm": round(max(r["seen"]["second"] for r in rows), 2), "cloth over a belt in percent": round(max(r["seen"]["belt"] for r in rows), 2),
@@ -103,7 +114,7 @@ def main() -> None:
     p.add_argument("--fps", type=lambda s: [int(x) for x in s.split(",")], default=FPS)
     a = p.parse_args()
     for name in a.names:
-        got = judge(*measure(name, a.mod, a.slider, a.fps))
+        got = judge(*measure(name, a.mod, a.slider, a.fps), read_json(ACCEPTED).get(name))
         if not a.slider and tuple(a.fps) == FPS:
             write_json(BUILD / name / "cloth_check.json", got)
         for k, v in got.items():
