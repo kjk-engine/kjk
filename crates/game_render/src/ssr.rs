@@ -541,6 +541,16 @@ fn probes_on_gpu<'a>(
         .and_then(|image| gpu_images.get(image))
 }
 
+/// What `prepare` reads of a view: its pipelines so far, and whether it
+/// blends its frames and draws its motion.
+type PreparedView = (
+    Entity,
+    &'static ExtractedView,
+    Option<&'static PipelineId>,
+    Has<TemporalJitter>,
+    Has<MotionVectorPrepass>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     mut commands: Commands,
@@ -553,16 +563,7 @@ fn prepare(
     ),
     gpu_images: Res<RenderAssets<GpuImage>>,
     mut pipeline: ResMut<Pipeline>,
-    views: Query<
-        (
-            Entity,
-            &ExtractedView,
-            Option<&PipelineId>,
-            Has<TemporalJitter>,
-            Has<MotionVectorPrepass>,
-        ),
-        With<SsrEnabled>,
-    >,
+    views: Query<PreparedView, With<SsrEnabled>>,
 ) {
     let pipeline = &mut *pipeline;
     let env = surroundings_on_gpu(surroundings.as_deref(), &gpu_images).is_some();
