@@ -77,7 +77,8 @@ pub struct UniverseView {
     /// The cells of each player, when they were wanted.
     pub interest: Option<Vec<SeatInterest>>,
     /// The cells with the character of a seat, also of a seat without a player
-    /// (`Universe::cells_with_characters`). They are read with `interest`.
+    /// (`Universe::cells_with_characters`). When this is the room inside of a ship, the cell that
+    /// the ship is in is one of them too. They are read with `interest`.
     pub inhabited: BTreeSet<CellId>,
     /// The seats with a player and without a character.
     pub without: Vec<Seat>,
@@ -113,17 +114,32 @@ fn places(
         .collect();
     // The room inside of a ship turns with it. The game knows how, so it is told the place of
     // the cell in which the ship flies. A ship can be inside of another one.
-    let outside = |cell: CellId| {
-        let mut above = frame_and_parents(universe.frames(), cell);
-        let ship = above.find_map(|frame| match frame.motion {
-            FrameMotion::Anchored { cell, .. } => Some(cell),
-            FrameMotion::Fixed => None,
-        });
-        ship.unwrap_or(cell)
-    };
+    let outside = |cell: CellId| cell_of_ship(universe, cell).unwrap_or(cell);
     (cells.into_iter())
         .filter_map(|cell| Some((cell, universe.in_galaxy(outside(cell))?)))
         .collect()
+}
+
+/// The cell in which the ship around `cell` is. `None` when `cell` is not inside of a ship.
+fn cell_of_ship(universe: &Universe, cell: CellId) -> Option<CellId> {
+    let mut above = frame_and_parents(universe.frames(), cell);
+    above.find_map(|frame| match frame.motion {
+        FrameMotion::Anchored { cell, .. } => Some(cell),
+        FrameMotion::Fixed => None,
+    })
+}
+
+/// The cells with the character of a seat, and those of the ships that these characters are in.
+/// The room inside of a ship leads nowhere without the area that the ship stands in, and nobody
+/// can sit down at the helm without the ship. So this area has to stay, also while nobody plays.
+fn inhabited(universe: &mut Universe) -> BTreeSet<CellId> {
+    let mut found = universe.cells_with_characters();
+    let mut new: Vec<CellId> = found.iter().copied().collect();
+    // A ship can be inside of another one.
+    while let Some(cell) = new.pop() {
+        new.extend(cell_of_ship(universe, cell).filter(|outside| found.insert(*outside)));
+    }
+    found
 }
 
 /// The numbers of the portals that the players are not told, because one of their cells has
@@ -196,7 +212,7 @@ impl Viewer {
         let departing = universe.bound_elsewhere();
         let interest = asks.interest || crossed;
         let inhabited = match interest {
-            true => universe.cells_with_characters(),
+            true => inhabited(universe),
             false => BTreeSet::new(),
         };
         let tells = |snapshot: &Arc<Snapshot>| snapshot.tick.is_multiple_of(ports::EVERY);

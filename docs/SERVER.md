@@ -253,6 +253,8 @@ whose operator has no games works as before.
 - The server loads an area when a ship flies down to it or docks at a port that leads into it. The
   ship waits above the area until then, and the universe goes on meanwhile. The area ends 10 seconds after everybody has left,
   and its state is saved with the universe.
+  The area goes on while somebody's character is inside of the ship, also when this player is not
+  connected. So the ramp still leads outside when the player comes back.
 - The people, the shops, the doors inside of the area and the scripts work as in the game. The
   players stay in the area. A door or a script that leads to another area moves nobody. A script
   that tries it ends the conversations and trades of the player who called it and of that
