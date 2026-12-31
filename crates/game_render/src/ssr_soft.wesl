@@ -150,7 +150,10 @@ fn recall(uv: vec2<f32>, size: vec2<f32>, now: Surface, point: vec3<f32>, normal
     let part = at - floor(at);
     for (var i = 0; i < 4; i++) {
         let corner = vec2<i32>(i & 1, i >> 1u);
-        let tap = clamp(base + corner, vec2<i32>(0), vec2<i32>(size) - 1);
+        let tap = base + corner;
+        if any(tap < vec2<i32>(0)) || any(tap >= vec2<i32>(size)) {
+            continue;
+        }
         let s = unpack_surface(textureLoad(old_surface_tex, tap, 0i).rg);
         if s.bin <= 0.0 || abs(s.bin - now.bin) > 0.17 {
             continue;
@@ -255,7 +258,10 @@ fn accumulate(in: FullscreenVertexOutput) -> Accumulated {
     var count = 0.0;
     let middle = vec2<i32>(floor(from_uv * size));
     for (var i = 0; i < 16; i++) {
-        let tap = clamp(middle + (vec2<i32>(i % 4, i / 4) * 2 - 3), vec2<i32>(0), last);
+        let tap = middle + (vec2<i32>(i % 4, i / 4) * 2 - 3);
+        if any(tap < vec2<i32>(0)) || any(tap > last) {
+            continue;
+        }
         let s = unpack_surface(textureLoad(old_surface_tex, tap, 0i).rg);
         if s.bin > 0.0 && abs(s.distance - now.distance) < 0.1 * now.distance && dot(s.normal, normal) > 0.9 {
             long += luma(sanitize(textureLoad(old_light_tex, tap, 0i)).rgb);
@@ -274,7 +280,12 @@ fn accumulate(in: FullscreenVertexOutput) -> Accumulated {
         // apart: the light has changed, and the old light goes.
         let apart = max(abs(was - mean) - NOISE_WIDTH * noise - 0.005, 0.0);
         let changed = clamp(3.0 * apart / (max(was, mean) + 0.01), 0.0, 1.0);
-        kept *= mix(1.0, clamp(mean / max(was, 1e-3), 0.0, 4.0), changed);
+        var follow = mix(1.0, clamp(mean / max(was, 1e-3), 0.0, 4.0), changed);
+        // Old light may be raised to the quick average round it and no
+        // further. Two pixels that read each other would otherwise raise
+        // each other's light from frame to frame without an end.
+        follow = min(follow, max(mean / max(luma(kept.rgb), 1e-3), 1.0));
+        kept = vec4<f32>(kept.rgb * follow, kept.a * min(follow, 1.0));
         frames = mix(frames, min(frames, QUICK), changed);
     }
     now.frames = max(frames, 1.0);
