@@ -14,11 +14,13 @@ use sim::interest::AddedInterest;
 use sim::probe::{Checks, check};
 use sim::{CraftPos, Level, Seat, Snapshot, TickInput, Universe, Unknown};
 use sim_core::{InternId, SimId};
-use sim_world::craft::{CraftPilot, CraftShot, CraftState, Wing};
+use sim_world::combat::sheet::factions;
+use sim_world::craft::{CraftPilot, CraftShot, CraftState, Order, Wing};
 use universe_host::probes::player::Player;
 use universe_host::probes::rig::{Begun, Rig, change_world};
 use vehicle_api::VehicleCatalog;
 
+use crate::boarding::stand_at;
 use crate::docks::level_of;
 use crate::far_ships::{OneSystem, secrets, snapshots};
 use crate::guns::{WHOLE, put, put_as};
@@ -26,6 +28,7 @@ use crate::squadron::board;
 use crate::{CELL as SPACE, COURIER, Drive, TICKS_A_SECOND, soles, vehicles, with_a_mod};
 
 const DROID: &str = "kjk.vehicles:vehicle/scout_droid";
+const REGULAR: &str = "kjk.vehicles:pilot/regular";
 const HEAVY_LASER: &str = "kjk.vehicles:shot/heavy_laser";
 /// The sensors of a courier find another courier from 8 km away.
 const FAR_M: f32 = 12_000.0;
@@ -150,8 +153,27 @@ fn left_out() -> Result<String, String> {
     // same.
     let mut fires = Snapshot::clone(there);
     shoots(FAR_M)(&mut fires);
+    // In the other world the hidden ship is somewhere else and is hit, and the pilot turns.
     let mut more = fires.clone();
     let _ = (more.ids.take(), more.authority.next_u32());
+    let at = more.crafts.binary_search_by_key(&far, |(id, _)| *id);
+    let craft = &mut more.crafts[at.map_err(|_| "the ship is gone")?].1;
+    if let Some(body) = &mut craft.body {
+        let there = beside(FAR_M + 700.0).map(f64::from);
+        body.body.pos = CraftPos::from_metres(there).ok_or("the place is out of reach")?;
+        body.body.vel = [120.0, -30.0, 5.0];
+    }
+    if let Some(systems) = &mut craft.systems {
+        systems.hull -= 100;
+    }
+    let sits = more.entities.iter_mut().find(|entity| entity.id == pilot);
+    sits.ok_or("the pilot is gone")?.position[0] += 40.0;
+    more.shots.push(shot_of(
+        far,
+        beside(FAR_M + 90.0),
+        [0.0, SHOT_M_S, 0.0],
+        there.time_ms,
+    ));
     let hidden: BTreeSet<SimId> = both.iter().copied().collect();
     let none = BTreeSet::new();
     let unknown = Unknown {
@@ -171,19 +193,11 @@ fn left_out() -> Result<String, String> {
         Some((bytes, told.flying.len(), told.crafts.len()))
     };
     let (one, other) = (told(&fires), told(&more));
-    let named = one.as_ref().map(|(bytes, ..)| {
-        let of = |id: SimId| {
-            let id = id.0.to_le_bytes();
-            bytes.windows(4).filter(|four| *four == id).count()
-        };
-        // A small number can be there by chance, so what the world without the ship has counts.
-        [of(far), of(pilot)]
-    });
     let counts = one.as_ref().map(|(_, shots, crafts)| (*shots, *crafts));
     check(
         is_table && one == other && counts == Some((0, 2)),
         format!(
-            "Whom the player may not know of, when the far ship does nothing, fires out of sight and fires in sight: {whom:?}. What the player is told has {counts:?} shots and crafts with everybody in their seats, the four bytes of the two numbers are in it {named:?} times, and it is the same after the host made a ship and rolled the dice: {}",
+            "Whom the player may not know of, when the far ship does nothing, fires out of sight and fires in sight: {whom:?}. What the player is told has {counts:?} shots and crafts with everybody in their seats. It is the same when the far ship is somewhere else, was hit and fired once more, its pilot moved, and the host made a ship and rolled the dice: {}",
             one == other
         ),
     )
@@ -221,8 +235,11 @@ fn comes_into_sight() -> Result<String, String> {
     rig.change(|universe| fire(universe, far, beside(4_000.0), [0.0, -SHOT_M_S, 0.0]));
     let shows = |rig: &Rig| {
         let world = newest(rig)?;
-        let at = world.shots.first()?.at(world.time_ms)?.metres_f32();
-        has(world, far).then_some(at[1] - middle[1])
+        // The shot that was fired out of sight is still on its way too.
+        let ways = world.shots.iter().filter_map(|shot| shot.at(world.time_ms));
+        let ways = ways.map(|at| at.metres_f32()[1] - middle[1]);
+        let nearest = ways.min_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+        has(world, far).then_some(nearest)
     };
     let after = rig.until(6.0, |rig| shows(rig).is_some());
     let shown_m = shows(&rig);
@@ -265,9 +282,11 @@ struct Ahead {
     mismatches: u64,
     /// Snapshots with another hash than the host's.
     check_failures: u64,
-    /// How often the droid came into sight, and how often it touched the ship.
+    /// How often the droid came into sight, and how often it ran into the ship.
     comes: u32,
     touches: u32,
+    /// How near its middle came to the middle of the ship, in metres.
+    near_m: f32,
     /// Ticks in which it touched the ship and the player did not know it.
     unseen: u32,
 }
@@ -284,7 +303,8 @@ fn meets(is_on: bool) -> Result<(Ahead, String), String> {
     let hunter = put_as(&mut drive, COURIER, far(-5_000.0), (0.0, [0.0; 3]), |_| {})?;
     let mut rig = Rig::begin(Begun {
         seats: 1,
-        link: conditions(60, 5, 1, 1),
+        // Nothing is lost, so only what the player does not know can make a difference.
+        link: conditions(60, 0, 0, 1),
         universe: drive.universe,
         levels: [(SPACE, space)].into(),
         cells: Box::new(OneSystem),
@@ -293,19 +313,23 @@ fn meets(is_on: bool) -> Result<(Ahead, String), String> {
     rig.gather_players(1, &Player::config());
     rig.players[0].flies = true;
     rig.run(3.0);
-    let mut ahead = Ahead::default();
+    let mut ahead = Ahead {
+        near_m: f32::MAX,
+        ..Ahead::default()
+    };
     let before = rig.players[0].client.stats().clone();
-    let (mut first, mut knew, mut touched) = (BTreeMap::new(), true, false);
+    let (mut first, mut knew) = (BTreeMap::new(), true);
     for round in 0..ROUNDS {
         rig.change(|universe| -> Result<(), String> {
             let at = place_of(universe, own)?;
             let side = if round % 2 == 0 { 1.0 } else { -1.0 };
-            let from = [at[0], at[1] + side * 450.0, at[2]];
+            let from = [at[0], at[1] + side * 300.0, at[2]];
             put_at(universe, droid, from, [0.0, -side * 150.0, 0.0])?;
             let from = [at[0], at[1] - 3_500.0, at[2]];
             fire(universe, hunter, from, [0.0, SHOT_M_S, 0.0]);
             Ok(())
         })?;
+        let mut droid_was: Option<[f32; 3]> = None;
         rig.until(6.0, |rig| {
             let player = &rig.players[0].client;
             if let Some(world) = player.predicted()
@@ -316,20 +340,26 @@ fn meets(is_on: bool) -> Result<(Ahead, String), String> {
             let knows = player.authority().is_some_and(|world| has(world, droid));
             ahead.comes += u32::from(knows && !knew);
             knew = knows;
-            let host = rig
-                .world(SPACE)
-                .and_then(|world| craft_in(world, own)?.body);
-            let touches = host.is_some_and(|body| body.contact.craft() == Some(droid));
-            ahead.touches += u32::from(touches && !touched);
-            ahead.unseen += u32::from(touches && !knows);
-            touched = touches;
+            let body = |ship: SimId| Some(craft_in(rig.world(SPACE)?, ship)?.body?.body);
+            if let Some((own, other)) = body(own).zip(body(droid)) {
+                let apart = length(other.pos.minus(own.pos));
+                ahead.near_m = ahead.near_m.min(apart);
+                // Nothing else changes its speed so much from one look to the next.
+                let turned = droid_was.is_some_and(|vel| {
+                    let by = std::array::from_fn(|axis| other.vel[axis] - vel[axis]);
+                    length(by) > 10.0
+                });
+                let touches = turned && apart < 15.0;
+                ahead.touches += u32::from(touches);
+                ahead.unseen += u32::from(touches && !knows);
+                droid_was = Some(other.vel);
+            }
             while let Some((tick, _)) = first.first_key_value()
                 && let Some(real) = rig.world_at(SPACE, *tick)
             {
                 let (_, guess) = first.pop_first().expect("it is there");
                 if let Some(real) = place_in(real, own) {
-                    let way = real.minus(guess).map(|part| part * part);
-                    ahead.off_m = ahead.off_m.max(way.iter().sum::<f32>().sqrt());
+                    ahead.off_m = ahead.off_m.max(length(real.minus(guess)));
                     ahead.ticks += 1;
                 }
             }
@@ -344,11 +374,19 @@ fn meets(is_on: bool) -> Result<(Ahead, String), String> {
     ahead.jumps = after.snapped - before.snapped;
     ahead.mismatches = after.mismatches - before.mismatches;
     ahead.check_failures = after.check_failures - before.check_failures;
+    let why = rig.players[0].mismatches();
     let judged = rig.judge();
     match judged.is_right() {
-        true => Ok((ahead, judged.to_string())),
+        true => Ok((
+            ahead,
+            format!("The own character was not as predicted at {why} looks. {judged}"),
+        )),
         false => Err(format!("{ahead:?}. {judged}")),
     }
+}
+
+fn length(way: [f32; 3]) -> f32 {
+    way.iter().map(|part| part * part).sum::<f32>().sqrt()
 }
 
 fn craft_in(world: &Snapshot, ship: SimId) -> Option<&CraftState> {
@@ -362,7 +400,7 @@ fn place_in(world: &Snapshot, ship: SimId) -> Option<CraftPos> {
 
 /// The player's game works out the own ship as well as it does when the host sends everything.
 fn ahead_of_the_host() -> Result<String, String> {
-    let (all, _) = meets(false)?;
+    let (all, before) = meets(false)?;
     let (found, judged) = meets(true)?;
     let is_right = found.ticks > 1_000
         && found.touches > 0
@@ -375,7 +413,7 @@ fn ahead_of_the_host() -> Result<String, String> {
         && found.off_m <= all.off_m + 0.01;
     check(
         is_right,
-        format!("With every ship: {all:?}. With the ships in sight: {found:?}. {judged}"),
+        format!("With every ship: {all:?}. {before}. With the ships in sight: {found:?}. {judged}"),
     )
 }
 
@@ -386,6 +424,15 @@ fn crews_and_squads() -> Result<String, String> {
     const APART_M: f32 = 7_000.0;
     let (mut drive, _) = space(vehicles()?, 4)?;
     let own = board(&mut drive, Seat(0), 0.0)?;
+    let body = drive.universe.craft(own).and_then(|craft| craft.body);
+    let body = body.ok_or("a ship is gone")?;
+    let catalog = Arc::clone(drive.level.vehicles());
+    let courier = catalog.vehicle(body.class).ok_or("an unknown ship")?;
+    let seat = courier.seats.get(1).ok_or("no second seat")?;
+    let way = body.body.rot.turn_f32(seat.record.at);
+    let at = body.body.pos.metres_f32();
+    let at = std::array::from_fn(|axis| at[axis] + way[axis]);
+    stand_at(&mut drive, Seat(1), (SPACE, at))?;
     let mut input = TickInput::default();
     let vehicle = own;
     input.act(Seat(1), Action::EnterSeat { vehicle, seat: 1 });
@@ -487,9 +534,19 @@ fn cost() -> Result<String, String> {
         let to = place(of_player(usize::from(seat)));
         put_at(&mut drive.universe, vehicle, to, [40.0, 0.0, 0.0])?;
     }
+    // The others fly side by side to places far away.
     for nth in (0..SHIPS).filter(|nth| !taken.contains(nth)) {
-        let vel = [40.0, (nth % 7) as f32 * 5.0, 0.0];
-        put_as(&mut drive, COURIER, place(nth), (0.0, vel), |_| {})?;
+        let to = [place(nth)[0] + 80_000.0, place(nth)[1], place(nth)[2]];
+        let to = CraftPos::from_metres(to.map(f64::from)).ok_or("the place is out of reach")?;
+        let pilot = CraftPilot {
+            party: true,
+            order: Order::Hold(to),
+            ..CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1)
+        };
+        let way = (0.0, [100.0, 0.0, 0.0]);
+        put_as(&mut drive, COURIER, place(nth), way, |craft| {
+            craft.pilot = Some(pilot);
+        })?;
     }
     for _ in 0..3 * TICKS_A_SECOND {
         drive.tick(&TickInput::default());
@@ -548,12 +605,12 @@ fn cost() -> Result<String, String> {
         }
     };
     let (all, found) = (measure(false), measure(true));
-    // A tick has 8 ms. The two jobs run beside the simulation.
+    let work = |cost: &Cost| cost.interest_mean + cost.encode_mean;
     let is_right = flying == SHIPS
         && seated == usize::from(PLAYERS)
         && hidden > SHIPS / 2
-        && found.interest_mean + found.encode_mean < 8_000.0
-        && found.kb < all.kb;
+        && work(&found) < work(&all)
+        && found.kb < all.kb / 2.0;
     check(
         is_right,
         format!(

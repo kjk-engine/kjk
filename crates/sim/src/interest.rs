@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use collision::UNIT;
@@ -20,6 +21,7 @@ use crate::Instances;
 use crate::anchor;
 pub use crate::anchor::{Moving, moving_with};
 use crate::input::Seat;
+use crate::script::factions::FactionLedger;
 use crate::snapshot::{EntityState, Kind, Snapshot};
 use crate::universe::Universe;
 pub use crate::universe_band::goes_through;
@@ -144,6 +146,10 @@ pub struct AddedInterest {
 /// A craft that is not joined to the player's own one.
 struct Other {
     id: SimId,
+    /// Its place in the list of the cell's crafts.
+    nth: usize,
+    /// How far the farthest part of it is from its middle.
+    radius: f32,
     /// How far away it is.
     apart: f32,
     /// How far apart the outsides of the two crafts are.
@@ -166,12 +172,73 @@ struct Others<'a> {
     list: Vec<Other>,
     /// How many of them can touch it, at most `MOST_TOUCHING`.
     touching: usize,
+    /// The crafts of the cell that are not in `list`, by rising number.
+    close: Vec<SimId>,
     there: &'a Snapshot,
     /// Where the own craft is, or else the eye, and how fast it moves.
     at: [f32; 3],
     velocity: [f32; 3],
     /// The own craft is in the cell.
     has_craft: bool,
+}
+
+/// The crafts of a cell, for the questions that every player there asks.
+struct Fleet {
+    /// The snapshot that it was made of.
+    of: Arc<Snapshot>,
+    /// Who sits in each craft. These characters are in the list of the crafts too, but they have
+    /// no body there.
+    aboard: BTreeMap<SimId, Vec<SimId>>,
+    /// Those that are no missiles, by rising number.
+    ships: Vec<Ship>,
+    /// The places of the missiles in the list of the cell's crafts.
+    missiles: Vec<usize>,
+}
+
+struct Ship {
+    id: SimId,
+    /// The leader of its squad.
+    leader: Option<SimId>,
+    /// The groups of the characters in its seats.
+    groups: BTreeSet<u32>,
+    has_goods: bool,
+}
+
+impl Fleet {
+    fn of(of: &Arc<Snapshot>, factions: &FactionLedger) -> Self {
+        let mut aboard: BTreeMap<SimId, Vec<SimId>> = BTreeMap::new();
+        let mut missiles = Vec::new();
+        for (nth, (id, craft)) in of.crafts.iter().enumerate() {
+            match (&craft.body, craft.attached) {
+                (None, Some(on)) => aboard.entry(on.parent).or_default().push(*id),
+                (Some(_), _) if craft.missile.is_some() => missiles.push(nth),
+                _ => {}
+            }
+        }
+        let is_ship = |craft: &CraftState| craft.body.is_some() && craft.missile.is_none();
+        let ships = of.crafts.iter().filter(|(_, craft)| is_ship(craft));
+        let ship = |(id, craft): &(SimId, CraftState)| {
+            let groups = aboard.get(id).into_iter().flatten();
+            let groups = groups.map(|id| factions.group(id.0));
+            Ship {
+                id: *id,
+                leader: leader_of(craft),
+                groups: groups.filter(|group| *group != 0).collect(),
+                has_goods: craft.has_goods(),
+            }
+        };
+        Self {
+            ships: ships.map(ship).collect(),
+            of: of.clone(),
+            aboard,
+            missiles,
+        }
+    }
+
+    fn ship(&self, id: SimId) -> Option<&Ship> {
+        let at = self.ships.binary_search_by_key(&id, |ship| ship.id).ok()?;
+        Some(&self.ships[at])
+    }
 }
 
 /// What one player does not know of a cell.
@@ -221,6 +288,8 @@ pub struct Doors<'a> {
     lately: BTreeMap<Seat, BTreeSet<SimId>>,
     /// How well each craft can be found, once somebody asked.
     senses: RefCell<BTreeMap<SimId, Senses>>,
+    /// The crafts of each cell, once somebody asked.
+    fleets: RefCell<BTreeMap<CellId, Rc<Fleet>>>,
 }
 
 impl<'a> Doors<'a> {
@@ -238,6 +307,7 @@ impl<'a> Doors<'a> {
             decks: universe.decks(),
             lately: BTreeMap::new(),
             senses: RefCell::default(),
+            fleets: RefCell::default(),
         }
     }
 
@@ -501,16 +571,24 @@ impl<'a> Doors<'a> {
                 snapshots,
             };
             has.by_sensors = true;
-            let unknown = self.not_known(has.cell, &asking, &others);
-            has.drawn
-                .retain(|other| !unknown.hidden.contains(&other.id));
-            not_found.extend(unknown.hidden);
+            let mut unknown = self.not_known(has.cell, &asking, &others);
+            // Both are by rising number.
+            let mut left_out = unknown.hidden.iter().peekable();
+            has.drawn.retain(|other| {
+                while left_out.next_if(|id| **id < other.id).is_some() {}
+                left_out.peek() != Some(&&other.id)
+            });
+            not_found.append(&mut unknown.hidden);
             sealed.extend(unknown.goods);
             noticed.extend(unknown.noticed);
         }
         // A craft can be in one cell and its shot in the sight of another one.
-        not_found.retain(|id| !noticed.contains(id));
-        if !not_found.is_empty() {
+        for id in &noticed {
+            not_found.remove(id);
+        }
+        if hidden.is_empty() {
+            hidden = Arc::new(not_found);
+        } else if !not_found.is_empty() {
             Arc::make_mut(&mut hidden).extend(not_found);
         }
         SeatInterest {
@@ -523,6 +601,19 @@ impl<'a> Doors<'a> {
         }
     }
 
+    /// The crafts of `cell` in `snapshots`.
+    fn fleet(&self, cell: CellId, snapshots: &Snapshots) -> Option<Rc<Fleet>> {
+        let there = snapshots.get(&cell)?;
+        let mut fleets = self.fleets.borrow_mut();
+        if let Some(fleet) = fleets.get(&cell).filter(|had| Arc::ptr_eq(&had.of, there)) {
+            return Some(fleet.clone());
+        }
+        let factions = &self.universe.campaign().scripts.mods.factions;
+        let fleet = Rc::new(Fleet::of(there, factions));
+        fleets.insert(cell, fleet.clone());
+        Some(fleet)
+    }
+
     /// The groups of the character `who` and of everybody in the seats and in the rooms of the
     /// craft `own`. A crew sees the same.
     fn groups_of_crew(
@@ -533,18 +624,21 @@ impl<'a> Doors<'a> {
     ) -> BTreeSet<u32> {
         let factions = &self.universe.campaign().scripts.mods.factions;
         let mut crew: Vec<SimId> = who.into_iter().collect();
+        let mut groups = BTreeSet::new();
         if let Some(own) = own {
-            let around = (self.universe.entity_cell(own)).and_then(|cell| snapshots.get(&cell));
-            let seated = around.into_iter().flat_map(|there| &there.crafts);
-            let seated = seated.filter(|(_, one)| one.attached.is_some_and(|on| on.parent == own));
-            crew.extend(seated.map(|(id, _)| *id));
+            let around = self.universe.entity_cell(own);
+            let around = around.and_then(|cell| self.fleet(cell, snapshots));
+            if let Some(ship) = around.as_ref().and_then(|fleet| fleet.ship(own)) {
+                groups.clone_from(&ship.groups);
+            }
             let rooms = (self.insides.get(&own)).and_then(|cell| snapshots.get(cell));
             let inside = rooms.into_iter().flat_map(|there| &there.entities);
             let inside = inside.filter(|entity| matches!(entity.kind, Kind::Avatar(_)));
             crew.extend(inside.map(|entity| entity.id));
         }
-        let groups = crew.iter().map(|id| factions.group(id.0));
-        groups.filter(|group| *group != 0).collect()
+        let more = crew.iter().map(|id| factions.group(id.0));
+        groups.extend(more.filter(|group| *group != 0));
+        groups
     }
 
     /// How far the sensors of the craft `id` of `cell` reach now, and how well it can be found.
@@ -589,39 +683,22 @@ impl<'a> Doors<'a> {
         let flies_in = asking.own.and_then(|own| self.universe.entity_cell(own));
         let ship = asking.own.zip(flies_in);
         let ship = ship.and_then(|(own, cell)| craft_of(snapshots.get(&cell)?, own));
-        let leader = |craft: &CraftState| craft.pilot?.wing.map(|wing| wing.leader);
-        let of_own = ship.and_then(leader).or(asking.own);
+        let of_own = ship.and_then(leader_of).or(asking.own);
         let steers_by = ship.and_then(|ship| ship.helm?.target());
         let own = asking.own.filter(|_| flies_in == Some(cell));
-        let Some(world) = self.universe.cell(cell) else {
+        let world = self.universe.cell(cell);
+        let Some((world, fleet)) = world.zip(self.fleet(cell, snapshots)) else {
             return not;
         };
         let vehicles = world.sim().level().vehicles();
         let there = others.there;
-        let factions = &self.universe.campaign().scripts.mods.factions;
         let groups = self.groups_of_crew(asking.who, asking.own, snapshots);
-        // A character in a seat is in the list of the crafts too, but it has no body there.
-        let mut aboard: BTreeMap<SimId, Vec<SimId>> = BTreeMap::new();
-        for (id, one) in there.crafts.iter().filter(|(_, one)| one.body.is_none()) {
-            if let Some(on) = one.attached {
-                aboard.entry(on.parent).or_default().push(*id);
-            }
-        }
-        let crew_of = |id: SimId| aboard.get(&id).map_or(&[][..], Vec::as_slice);
-        let is_friend = |id: SimId, craft: &CraftState| {
-            let is_in_squad = of_own.is_some() && [Some(id), leader(craft)].contains(&of_own);
-            is_in_squad
-                || !groups.is_empty()
-                    && (crew_of(id).iter()).any(|id| groups.contains(&factions.group(id.0)))
+        let is_friend = |ship: &Ship| {
+            let is_in_squad = of_own.is_some() && [Some(ship.id), ship.leader].contains(&of_own);
+            Some(ship.id) == own || is_in_squad || !ship.groups.is_disjoint(&groups)
         };
-        let ships = || {
-            let ships = there.crafts.iter();
-            ships.filter(|(_, one)| one.body.is_some() && one.missile.is_none())
-        };
-        let friends: BTreeSet<SimId> = ships()
-            .filter(|(id, craft)| Some(*id) == own || is_friend(*id, craft))
-            .map(|(id, _)| *id)
-            .collect();
+        let friends = fleet.ships.iter().filter(|ship| is_friend(ship));
+        let friends: BTreeSet<SimId> = friends.map(|ship| ship.id).collect();
         let (mut found, mut scanned) = (BTreeSet::new(), BTreeSet::new());
         let mut full: Vec<FullList> = Vec::new();
         for friend in &friends {
@@ -658,60 +735,59 @@ impl<'a> Doors<'a> {
             is_placed && length(sub(at, others.at)) <= SHOT_SEEN_M + comes
         };
 
-        let listed: BTreeSet<SimId> = others.list.iter().map(|other| other.id).collect();
-        let seal = |not: &mut NotKnown, id: SimId, craft: &CraftState| {
-            if craft.has_goods() && !scanned.contains(&id) && !friends.contains(&id) {
+        let seal = |not: &mut NotKnown, id: SimId| {
+            let has_goods = fleet.ship(id).is_some_and(|ship| ship.has_goods);
+            if has_goods && !scanned.contains(&id) && !friends.contains(&id) {
                 not.goods.insert(id);
             }
         };
         // The player sees a craft that is joined to the own one or that a gunner aims at. The
         // sensors still have to scan its goods.
-        for (id, craft) in ships().filter(|(id, _)| !listed.contains(id)) {
-            seal(&mut not, *id, craft);
+        for id in &others.close {
+            seal(&mut not, *id);
         }
-        // One that flies to the own craft is not listed.
-        let missiles: Vec<(SimId, &CraftMissile, bool)> = (there.crafts.iter())
-            .filter_map(|(id, craft)| {
+        // One that flies to the own craft is close.
+        let missiles: Vec<(SimId, &CraftMissile, bool)> = (fleet.missiles.iter())
+            .filter_map(|nth| {
+                let (id, craft) = &there.crafts[*nth];
                 let (missile, body) = (craft.missile.as_ref()?, craft.body.as_ref()?);
-                let is_seen = !listed.contains(id)
+                let is_seen = others.close.binary_search(id).is_ok()
                     || is_near(body.body.pos.metres_f32(), body.body.vel)
                     || (missile.target).is_some_and(|to| friends.contains(&to));
                 Some((*id, missile, is_seen))
             })
             .collect();
+        let mut hidden = Vec::new();
         for (at, other) in others.list.iter().enumerate() {
             let id = other.id;
-            let Some(craft) = craft_of(there, id) else {
-                continue;
-            };
-            let Some(body) = &craft.body else { continue };
-            if craft.missile.is_some() || friends.contains(&id) {
+            if friends.contains(&id) || fleet.ship(id).is_none() {
                 continue;
             }
-            let radius = radius_of(vehicles, body).unwrap_or(0.0);
             let is_seen = at < others.touching
-                || is_placed && (other.apart <= radius * SEEN_RADII || other.gap(COMING_S) <= 0.0)
+                || is_placed
+                    && (other.apart <= other.radius * SEEN_RADII || other.gap(COMING_S) <= 0.0)
                 || steers_by == Some(id)
-                || is_past_a_list(id, craft);
-            if found.contains(&id) || is_seen || was_known(id) {
-                seal(&mut not, id, craft);
-                if is_seen && !found.contains(&id) {
+                || is_past_a_list(id, &there.crafts[other.nth].1);
+            let is_found = found.contains(&id);
+            if is_found || is_seen || was_known(id) {
+                seal(&mut not, id);
+                if is_seen && !is_found {
                     not.noticed.insert(id);
                 }
             } else {
-                not.hidden.insert(id);
+                hidden.push(id);
             }
         }
+        not.hidden = hidden.into_iter().collect();
         self.find_by_shots((asking.cells, is_near), &found, &missiles, there, &mut not);
-        for id in std::mem::take(&mut not.hidden) {
-            not.hidden.insert(id);
-            not.hidden.extend(crew_of(id));
+        for (ship, crew) in &fleet.aboard {
+            if not.hidden.contains(ship) {
+                not.hidden.extend(crew);
+            }
         }
         // Their shots gave these away. The sensors have not scanned them.
         for id in &not.noticed.clone() {
-            if let Some(craft) = craft_of(there, *id) {
-                seal(&mut not, *id, craft);
-            }
+            seal(&mut not, *id);
         }
         not
     }
@@ -816,8 +892,8 @@ impl<'a> Doors<'a> {
             (body.body.pos.metres_f32(), body.body.vel)
         });
         let own_radius = body.as_ref().and_then(radius).unwrap_or(0.0);
-        let mut others: Vec<Other> = Vec::new();
-        for (id, craft) in &there.crafts {
+        let (mut others, mut close) = (Vec::<Other>::new(), Vec::new());
+        for (nth, (id, craft)) in there.crafts.iter().enumerate() {
             let Some(other) = &craft.body else { continue };
             let is_joined = craft.attached.is_some_and(|on| Some(on.parent) == own)
                 || craft.tow.is_some_and(|tow| Some(tow.craft) == own)
@@ -826,13 +902,17 @@ impl<'a> Doors<'a> {
                     own.is_some() && (missile.target == own || Some(missile.shooter) == own)
                 });
             if is_joined || exact.contains(id) {
+                close.push(*id);
                 continue;
             }
+            let size = radius(other).unwrap_or(0.0);
             let apart = length(sub(other.body.pos.metres_f32(), at));
             others.push(Other {
                 id: *id,
+                nth,
+                radius: size,
                 apart,
-                room: apart - own_radius - radius(other).unwrap_or(0.0),
+                room: apart - own_radius - size,
                 speed: length(sub(other.body.vel, velocity)),
             });
         }
@@ -844,6 +924,7 @@ impl<'a> Doors<'a> {
         Some(Others {
             list: others,
             touching,
+            close,
             there,
             at,
             velocity,
@@ -890,6 +971,10 @@ fn length(way: [f32; 3]) -> f32 {
 /// How far a craft can find another one at all, with what mods add to it.
 fn reach_m(vehicles: &VehicleCatalog, senses: [Senses; 2], numbers: &SensorNumbers) -> f32 {
     vehicles.sensors().reach_m(senses, numbers) * vehicles.sensor_changes().reach()
+}
+
+fn leader_of(craft: &CraftState) -> Option<SimId> {
+    craft.pilot?.wing.map(|wing| wing.leader)
 }
 
 fn craft_of(there: &Snapshot, id: SimId) -> Option<&CraftState> {

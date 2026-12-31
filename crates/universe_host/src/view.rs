@@ -194,8 +194,8 @@ pub struct Viewer {
     portals: Arc<[Portal]>,
     /// The crafts of the last tick, when the players are sent only what their sensors know.
     crafts: BTreeSet<SimId>,
-    /// What is hidden from any player since the last reading.
-    hidden: BTreeSet<SimId>,
+    /// What was hidden from each player at the last reading.
+    hidden: Vec<Arc<BTreeSet<SimId>>>,
     /// The crafts that each player knew without sensors, and when that was, in the time of the
     /// universe (`SeatInterest::noticed`).
     noticed: BTreeMap<Seat, BTreeMap<SimId, u64>>,
@@ -327,7 +327,6 @@ impl Viewer {
     /// entities get the same list of them, so the server leaves these out only once.
     fn remember(&mut self, now_ms: u64, mut read: Vec<SeatInterest>) -> Vec<SeatInterest> {
         let mut lists: Vec<Arc<BTreeSet<SimId>>> = Vec::new();
-        self.hidden.clear();
         for of_seat in &mut read {
             for list in [&mut of_seat.hidden, &mut of_seat.sealed] {
                 match lists.iter().find(|known| *known == list) {
@@ -335,12 +334,14 @@ impl Viewer {
                     None => lists.push(list.clone()),
                 }
             }
-            self.hidden.extend(of_seat.hidden.iter());
             if !of_seat.noticed.is_empty() {
                 let noticed = self.noticed.entry(of_seat.seat).or_default();
                 noticed.extend(of_seat.noticed.iter().map(|id| (*id, now_ms)));
             }
         }
+        let hidden = read.iter().map(|of_seat| of_seat.hidden.clone());
+        self.hidden = hidden.collect();
+        self.hidden.dedup_by(|a, b| Arc::ptr_eq(a, b));
         read
     }
 
@@ -350,7 +351,8 @@ impl Viewer {
         let crafts = snapshots.values().flat_map(|there| &there.crafts);
         let crafts = crafts.filter(|(_, craft)| {
             let missile = craft.missile.as_ref();
-            missile.is_none_or(|missile| self.hidden.contains(&missile.shooter))
+            let is_unknown = |id: SimId| self.hidden.iter().any(|hidden| hidden.contains(&id));
+            missile.is_none_or(|missile| is_unknown(missile.shooter))
         });
         let now: BTreeSet<SimId> = crafts.map(|(id, _)| *id).collect();
         let has_new = !now.is_subset(&self.crafts);
