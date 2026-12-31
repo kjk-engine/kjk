@@ -135,8 +135,6 @@ In a game of KOTOR or KOTOR 2, the console command `vehicle speeder_bike` calls 
 | 9, Tier 2 | A script gives a list of waypoints. | A script gives one place, and the next one when it hears `vehicle.arrived`. |
 | 18.1 | All mods together have 1,000,000 units of fuel in a tick. | They have 520,000, because experiment E11 measured 0.36 ms for that. |
 | 18.4, 19.3 | The names `read_actor_lock`, `read_life_state`, `read_stealth_state` and `combat.killed`. | They are `read_actor_hold`, `read_actor_state` and `character.died`. |
-| 18.5 | `belongs_to` allows `world` for credits, items and experience. | These three allow `group` and `character`. |
-| 18.5 | Each group of players has a purse. | With `group` all players share one purse. A mod can give each group a purse of its own beside it. |
 | 22 | The times of the event bus, of `relation()` and of a screen. | The limits in the checks are four times those of the design, because the computers of CI are slow. |
 | 23 | The garage sample has a screen in WASM. | The screen is a text file, and a Rhai script fills it. |
 | 28, E20 | No correction of a fight on foot is 25 cm or more. | A blow can move a character by more than that, because a client cannot know that the blow will hit. Such corrections may be as large as in the form with one cell, and there may be a quarter more of them. A pilot's ship is corrected by more than 25 cm in fewer than 1% of the frames. |

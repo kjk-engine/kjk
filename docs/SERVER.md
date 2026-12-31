@@ -365,7 +365,9 @@ part of your own that the section above describes.
   [`modding-sdk/factions.md`](modding-sdk/factions.md)) are plain numbers, and each universe has
   its own groups. A character keeps its number on the way to another universe. When a mod there
   uses the same number for other players, the newcomer is in their group and counts as their
-  friend. A mod can prevent this in two ways. It can use numbers that no other universe uses, for
+  friend. The newcomer then also shares the credits, the items and the experience of that group, when
+  these belong to groups ([`modding-sdk/campaign.md`](modding-sdk/campaign.md), "Things of a
+  group"). A mod can prevent this in two ways. It can use numbers that no other universe uses, for
   example with a range of numbers for each universe. It can also set the group again, for example
   with a system that looks at the players in regular intervals.
 - When a new player gets a free seat whose old player left a character behind, that

@@ -1061,10 +1061,14 @@ server of the other universe. The program `kjk-server` starts such servers
 - **Leaving.** `Universe::hand_off` takes the ship, its inside, its crew and its shots out
   of the old universe. The things, the experience and the looks of the crew go along. When
   each player has credits of their own, those go along too, and so does money of mods that
-  belongs to somebody aboard. What belongs to the whole party stays, such as its credits and
-  its journal. A ship cannot go while it is docked, while it prepares a journey or flies
-  within a star system. It cannot go either while somebody aboard talks, trades, wrestles or
-  plays a companion, or while a trade of a mod with somebody aboard waits for an answer.
+  belongs to somebody aboard. What belongs to a group of players goes along with the last
+  player of the group who leaves the universe (`docs/modding-sdk/campaign.md`, "Things of a
+  group"). The party is a group too. A player who is away counts as one who is still there. A
+  character that was stored because its seat was needed does not count. What belongs to the
+  world stays, and so does the journal. A ship cannot go while it is docked, while it
+  prepares a journey or flies within a star system. It cannot go either while somebody aboard
+  talks, trades, wrestles or plays a companion, or while a trade of a mod with somebody aboard
+  waits for an answer.
 - **Arriving.** `Universe::take_in` brings the ship into a cell of the new universe. The
   host chooses the place, the seats of the players and the number of the ship's inside. The
   ship keeps its speed. When something is wrong, the universe says why and does not change.
