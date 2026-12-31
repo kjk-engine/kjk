@@ -314,6 +314,20 @@ A script stays short because the program does the rest.
   mouth that is pulled to one side looks like a slanted hole.
 - **Wide sounds.** The corners of the mouth move apart for the vowels of "see",
   "say", "sit" and "bed", and half as far for S, Z, F and V.
+- **Flat vowels.** An "ee" is wide and only a little open, and the teeth nearly
+  touch. The search in `muscles.rs` opens every mouth with the jaw, because the
+  jaw needs little effort. The teeth of an "ee" were then 6 mm apart, and the
+  word "witty" looked as if it ended in "ah". So `act.rs` takes most of the open
+  jaw away after the search (`FLAT_KEEPS`) and lets the muscles at the sides of
+  the mouth draw the corners apart (`FLAT_DRAWS`). `FLATS` in `lips.rs` says how
+  flat each vowel is. The tongue makes a T, D, N, L, S or K, so the lips keep the
+  flat shape through these sounds. A round sound, closed lips or the vowels of
+  "father" and "cat" end it. In a full smile and in grief the muscles do less.
+- **S and Z.** The teeth are together, and the lips part far enough to show them.
+  The mouth is a little wide, except beside a round vowel.
+- **"Ah".** In "father" and at the beginning of "my" and "now", the jaw is open
+  and the muscle of a smile lets go of the corners. The mouth is then no wider
+  than at rest, which makes it easy to tell from an "ee".
 - **Eyes.** The eyes move before the head. They leave the listener now and
   then, and come back. A look away lasts at least 0.8 seconds, and the head goes
   half of the way to the side and a third of the way up or down.

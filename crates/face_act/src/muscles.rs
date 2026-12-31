@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::lips::{MEASURES, Mouth};
+use crate::lips::{GAP, MEASURES, Mouth};
 
 /// How exactly each measure has to be met: the error that counts as one.
 const FINE: Mouth = [
@@ -67,6 +67,13 @@ fn table() -> &'static Table {
 /// The controls that speech uses, by their names without sides.
 pub fn names() -> impl Iterator<Item = &'static str> {
     table().controls.iter().map(|(name, _)| name.as_str())
+}
+
+/// How far (eye distances) `name` alone opens the lips at full strength.
+pub fn opens(name: &str) -> f32 {
+    (table().controls.iter())
+        .find(|(control, _)| control == name)
+        .map_or(1.0, |(_, does)| does[GAP].max(0.01))
 }
 
 pub struct Muscles {
