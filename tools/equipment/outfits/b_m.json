@@ -25,7 +25,7 @@
  "looks": [
   {
    "name": "k1_01",
-   "patterned": true,
+   "patterned": true, "plain_in": {"k1_04": ["tunic"]},
    "label": "Sand",
    "items": [
     [

@@ -787,7 +787,7 @@ def run_steps(name: str, show: bool, always: bool) -> str:
     if show or name in weapons() or "check" not in [step for step, _, _ in steps(name)]:
         return ""
     check = json.loads((BUILD / name / "check.json").read_text(encoding="utf-8"))
-    bad = [f"{k}: {check[k]['over']} of {check[k]['of']} over the limit" for k in (f"{a} {b}" for b in LEVELS for a in ("bodies", "clips")) if k not in check or check[k]["over"]]
+    bad = [f"{a} {b}: {over(name, a, check[f'{a} {b}'])} of {check[f'{a} {b}']['of']} over the limit" for b in LEVELS for a in ("bodies", "clips") if over(name, a, check[f"{a} {b}"])]
     bad += [f"{k}: an inner layer comes through in {x['layers_over']} of {x['of']}" for k, x in check.items() if x.get("layers_over")]
     bad += [f"{check['leaves']['over']} parts float in front of the part that they sit on"] if check.get("leaves", {}).get("over") else []
     bad += [f"{check['plates']['over']} stiff plates stand off the body or grow too much"] if check.get("plates", {}).get("over") else []
@@ -795,6 +795,13 @@ def run_steps(name: str, show: bool, always: bool) -> str:
         cloth = json.loads((BUILD / name / "cloth_check.json").read_text(encoding="utf-8"))
         bad += [f"cloth: {len(cloth['wrong'])} numbers over the limit"] if cloth["wrong"] else []
     return "; ".join(bad)
+
+
+def over(name: str, what: str, c: dict) -> int:
+    """How many frames of the test `check` are over the limit, without those that the owner accepted for a clip (`cloth_accepted.json`)."""
+    fine = json.loads((HERE / "cloth_accepted.json").read_text(encoding="utf-8")).get(name, {}) if what == "clips" else {}
+    # A row has the name of the clip with the time, the skin that shows and the holes, as parts of the picture.
+    return c["over"] - sum(0.001 < r[1] + r[2] <= fine.get(r[0].rsplit(" ", 1)[0], 0) / 100 for r in c["rows"])
 
 
 def main() -> int:

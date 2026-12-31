@@ -31,6 +31,10 @@ Some fields of the first look help with clothes:
 - `"goes_on": "evenly"` is explained at `go_on`.
 - `"plain_cloth": ["coat", "stripe"]` names materials that have one colour and no pattern. A painter gives the folds of a dark coat bright edges.
   Without the field they count as a pattern or as signs and come out as pale smears.
+- `"plain_in": {"k1_04": ["tunic"]}` does the same for one look, but it keeps places that the painter gave another hue, such as a blue
+  cuff on a green sleeve. It names parts, materials or one material on one part, such as `tunic/robe`.
+- `"darker_in": {"tsl_09": {"tunic/robe": 3}}` makes dark painted fields darker in one look. The painter often makes a dark top below a light
+  jacket too bright. The number multiplies the change of the brightness where the painting is clearly darker than the cloth.
 - `"even_cloth": true` keeps the brightness and the hue that the outfit file gives to each cloth and each leather. A painter often makes a whole
   hood lighter, and that share goes away. The folds, the seams and the dirt stay. The field also helps when a border between two kinds of cloth
   lies at another height on the other body, because each kind had its own share and left a step there.
@@ -920,9 +924,18 @@ def lay_whole(c: Canvas, look: dict) -> None:
         # Cloth in one colour, such as a coat. A painter gives its folds bright edges, and these would count as a pattern or as signs.
         calm = torch.stack([c.kind == k for k, n in enumerate(c.kinds) if n in look["plain_cloth"]]).any(0)[:, None]
         mark, bold = (torch.where(calm, 0.0, x) for x in (mark, bold))
+    for name in look.get("plain_in", {}).get(look["name"], []):
+        # Paint in another hue stays, such as a blue cuff on a green sleeve. Its light border lies a few millimetres beside it.
+        other = ramp((d - d.mean(1, keepdim=True)).abs().amax(1), 0.2, 0.35)
+        kept = ramp(torch.maximum(other, 2 * c.blur(other * sure, 0.004)), 0.3, 0.6)[:, None]
+        calm = bare_of_paint(c, name)[:, None]
+        mark, bold = (torch.where(calm, x * kept, x) for x in (mark, bold))
     most = SOFT + (STRONG - SOFT) * bold
     d = torch.where(hard > 0, d, torch.minimum(torch.maximum(d - (0.7 - 0.6 * bold) * around, -most), most) * (0.6 + 0.4 * bold))
     mark = torch.maximum(mark, bold)
+    for name, much in look.get("darker_in", {}).get(look["name"], {}).items():
+        dark = d.mean(1, keepdim=True).clamp_max(0)
+        d = torch.where(bare_of_paint(c, name)[:, None], d + (much - 1) * dark * ramp(-dark, 0.2, 0.5), d)
     grey = d.mean(1)
     flat = getattr(c, "flat", {})
     if flat:

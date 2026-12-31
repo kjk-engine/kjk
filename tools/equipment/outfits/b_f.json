@@ -24,7 +24,7 @@
  "looks": [
   {
    "name": "k1_01",
-   "patterned": true,
+   "patterned": true, "darker_in": {"tsl_09": {"tunic/robe": 3}},
    "label": "Sand",
    "items": [
     [

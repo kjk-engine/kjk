@@ -32,7 +32,7 @@ from PIL import Image, ImageDraw, ImageFont
 import parts as pt
 import to_game
 from common import BUILD, EQ, GENDER, REPO, WORK, read_json, run, say, write_json
-from rebuild import LEVELS, MOD, QUEUE, WEAPONS
+from rebuild import LEVELS, MOD, QUEUE, WEAPONS, over
 
 DONE, TMP = EQ / "finished", EQ / "tmp"
 BUDGET = ((20000, 35000), (6000, 10000), (1500, 2500))        # triangles at each detail level
@@ -149,8 +149,9 @@ def numbers(row: dict, names: list) -> dict:
         for k in LEVELS:
             for what in ("bodies", "clips"):
                 c = check.get(f"{what} {k}")
-                if not c or c["over"]:
-                    wrong.append(f"{name}: {what} at level {k}: " + (f"{c['over']} of {c['of']} over the limit" if c else "not tested"))
+                many = over(name, what, c) if c else 0
+                if not c or many:
+                    wrong.append(f"{name}: {what} at level {k}: " + (f"{many} of {c['of']} over the limit" if c else "not tested"))
                 if c and c.get("layers_over"):
                     wrong.append(f"{name}: {what} at level {k}: an inner layer comes through in {c['layers_over']} of {c['of']}")
                 if c:
