@@ -201,6 +201,8 @@ struct Asking<'a> {
     own: Option<SimId>,
     /// The eye of the cell is where the player is.
     is_placed: bool,
+    /// The cells that the player is sent.
+    cells: &'a [CellId],
     snapshots: &'a Snapshots,
 }
 
@@ -469,6 +471,8 @@ impl<'a> Doors<'a> {
             Arc::make_mut(&mut hidden).retain(|id| Some(*id) != own);
         }
         let (mut sealed, mut noticed) = (BTreeSet::new(), BTreeSet::new());
+        let mut not_found: BTreeSet<SimId> = BTreeSet::new();
+        let cells: Vec<CellId> = set.0.iter().map(|has| has.cell).collect();
         let waits_in = wished.and_then(|craft| self.universe.entity_cell(craft));
         for has in &mut set.0 {
             let is_few = |there: &Arc<Snapshot>| there.crafts.len() <= MOST_TOUCHING;
@@ -493,17 +497,21 @@ impl<'a> Doors<'a> {
                 is_placed: has.why == Why::Portal
                     || waits_in == Some(has.cell)
                     || own.is_some() && from.seen_from(frames, has.cell).is_some(),
+                cells: &cells,
                 snapshots,
             };
             has.by_sensors = true;
             let unknown = self.not_known(has.cell, &asking, &others);
             has.drawn
                 .retain(|other| !unknown.hidden.contains(&other.id));
-            if !unknown.hidden.is_empty() {
-                Arc::make_mut(&mut hidden).extend(unknown.hidden);
-            }
+            not_found.extend(unknown.hidden);
             sealed.extend(unknown.goods);
             noticed.extend(unknown.noticed);
+        }
+        // A craft can be in one cell and its shot in the sight of another one.
+        not_found.retain(|id| !noticed.contains(id));
+        if !not_found.is_empty() {
+            Arc::make_mut(&mut hidden).extend(not_found);
         }
         SeatInterest {
             seat,
@@ -694,7 +702,7 @@ impl<'a> Doors<'a> {
                 not.hidden.insert(id);
             }
         }
-        self.find_by_shots((own, is_near), &found, &missiles, there, &mut not);
+        self.find_by_shots((asking.cells, is_near), &found, &missiles, there, &mut not);
         for id in std::mem::take(&mut not.hidden) {
             not.hidden.insert(id);
             not.hidden.extend(crew_of(id));
@@ -709,25 +717,27 @@ impl<'a> Doors<'a> {
     }
 
     /// Whoever fired a shot or a missile that is in sight is not hidden any more. The missiles of
-    /// the crafts that stay hidden are hidden too. A craft that is gone counts as hidden while
-    /// nothing that it fired is in sight. `missiles` have the number of each missile, and whether
-    /// it is in sight.
+    /// the crafts that stay hidden are hidden too. A craft that is in none of `cells` counts as
+    /// hidden while nothing that it fired is in sight. `missiles` have the number of each missile,
+    /// and whether it is in sight.
     fn find_by_shots(
         &self,
-        (own, is_near): (Option<SimId>, impl Fn([f32; 3], [f32; 3]) -> bool),
+        (cells, is_near): (&[CellId], impl Fn([f32; 3], [f32; 3]) -> bool),
         found: &BTreeSet<SimId>,
         missiles: &[(SimId, &CraftMissile, bool)],
         there: &Snapshot,
         not: &mut NotKnown,
     ) {
-        let is_gone = |id: SimId| Some(id) != own && craft_of(there, id).is_none();
+        let is_away = |id: SimId| craft_of(there, id).is_none();
+        let is_gone = |id: SimId| {
+            is_away(id) && (self.universe.entity_cell(id)).is_none_or(|cell| !cells.contains(&cell))
+        };
         let (mut in_sight, mut gone) = (BTreeSet::new(), BTreeSet::new());
         for shot in &there.shots {
-            let is_gone = is_gone(shot.shooter);
-            if !is_gone && !not.hidden.contains(&shot.shooter) {
+            if !is_away(shot.shooter) && !not.hidden.contains(&shot.shooter) {
                 continue;
             }
-            if is_gone {
+            if is_gone(shot.shooter) {
                 gone.insert(shot.shooter);
             }
             let at = shot.at(there.time_ms).map(|at| at.metres_f32());
@@ -744,13 +754,14 @@ impl<'a> Doors<'a> {
             }
         }
         for id in &in_sight {
-            if not.hidden.remove(id) {
+            if not.hidden.remove(id) || is_away(*id) {
                 not.noticed.insert(*id);
             }
         }
         not.hidden.extend(gone.difference(&in_sight));
         for (id, missile, is_seen) in missiles {
-            if !is_seen && !found.contains(id) && not.hidden.contains(&missile.shooter) {
+            let is_unknown = not.hidden.contains(&missile.shooter) || is_away(missile.shooter);
+            if !is_seen && !found.contains(id) && is_unknown {
                 not.hidden.insert(*id);
             }
         }
