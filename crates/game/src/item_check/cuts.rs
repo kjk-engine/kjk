@@ -272,7 +272,7 @@ impl<'a> Subject<'a> {
                 let edges: Vec<Vec<LimbEdge>> = (layers.iter())
                     .map(|layer| {
                         let open = layer.open.as_deref();
-                        let limb = layer.limb.as_deref().unwrap_or_default();
+                        let limb = layer.limb.as_deref().unwrap_or(&[]);
                         limb_edges(&layer.data, &layer.matrices, limb, open)
                     })
                     .collect();
