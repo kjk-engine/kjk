@@ -23,7 +23,9 @@ dump 3-rock
 vehicle salvage:object/mine
 wait 200ms
 screenshot 4-mine
+ui keys hold KeyW
 await /vehicles/crafts/0/hull < 1800 20s
+ui keys up KeyW
 wait 1s
 screenshot 5-mine-has-exploded
 dump 5-mine-has-exploded

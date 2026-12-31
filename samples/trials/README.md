@@ -107,7 +107,7 @@ the same on a slow computer and on a fast one.
 | `1-container` | The screen says "Take the cargo on board" with the key R. The container drifts a few metres in front of the courier, so the courier can hide it. In the dump it is the last one of `crafts`. |
 | `2-container-is-gone` | The line about the cargo is gone. In the dump `crafts` has one entry less than before, and `loot.gold` is 150 to 349 higher. |
 | `3-rock` | A large rock out of three boxes in front of the courier. |
-| `4-mine` and `5-mine-has-exploded` | The mine is there on the first picture, or its explosion. It is gone on the second one. In the dump the hull of the courier is 400 points lower than in the dump `2-container-is-gone`. |
+| `4-mine` and `5-mine-has-exploded` | On the first picture the mine is about 60 m in front of the courier, and the courier can hide it. Then the courier flies closer, and the mine explodes before the second picture. In the dump the hull of the courier is 400 points lower than in the dump `2-container-is-gone`. |
 | `6-wreck-field` | Open space with stars. The objects of the wreck field are 12 to 17 km away, which is too far to see them. In the dump `crafts` has about 20 of them. |
 | `7-closer-to-the-wrecks` | The courier flies towards the objects with more than 100 m/s. In the dump the nearest one is more than 1 km closer than before. |
 
