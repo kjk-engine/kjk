@@ -454,7 +454,8 @@ impl Universe {
                 ship: InternId::of(vehicle),
                 body: RigidState::at(at, rot.after(turn)),
                 hull: 1_000,
-                pilot: None,
+                pilot: (station.record.faction)
+                    .map(|faction| CraftPilot::new(InternId::NONE, faction)),
             };
             if let Some(id) = self.put_ship(watcher.cell, &new) {
                 self.space.skyways.stations.insert(place, id);

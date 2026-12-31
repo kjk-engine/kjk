@@ -120,7 +120,8 @@ pub(crate) struct Coming {
     pub body: RigidState,
     /// How much of its hull it has, in thousandths.
     pub hull: u16,
-    /// A station has none.
+    /// The pilot of a station has no record, because a station does not fly. It only says for
+    /// which faction the crew fights. A station without a faction has none.
     pub pilot: Option<CraftPilot>,
 }
 
@@ -150,7 +151,7 @@ pub(crate) fn wear(vehicle: &VehicleDef, craft: &mut CraftState, hull: u16) {
 pub(crate) fn put(world: &mut World, level: &Level, new: &Coming) -> Option<SimId> {
     let catalog = level.vehicles();
     let fitted = catalog.named(new.ship)?;
-    let body = match new.pilot {
+    let body = match new.pilot.filter(|pilot| pilot.skill != InternId::NONE) {
         Some(_) => with_room(world, level, fitted.0, new.body),
         None => new.body,
     };

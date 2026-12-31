@@ -229,6 +229,7 @@ impl MountDef {
                 wheels: Default::default(),
                 path: None,
                 hull_points: 0,
+                least_hull_points: 0,
                 armour: ArmourClass::Light,
                 shield_sides: ShieldSides::FrontRear,
                 disabled_by: DisabledBy::Hull,

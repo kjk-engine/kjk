@@ -75,6 +75,7 @@ pub(super) fn put(
     let side = usize::from(harm.side);
     after.shields[side] = before.shields[side].saturating_sub(harm.shield);
     after.hull = before.hull.saturating_sub(harm.hull);
+    vehicle.spare_hull(before.hull, after);
     if let Some(nth) = struck(hit, vehicle, before) {
         after.parts[nth].integrity = harm.part_left.saturating_sub(harm.integrity);
     }

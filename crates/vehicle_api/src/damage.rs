@@ -110,6 +110,14 @@ impl VehicleDef {
         }
     }
 
+    /// Damage that began with `before` points of the hull does not leave it with fewer than
+    /// `least_hull_points`. Returns whether the vehicle has such a number.
+    pub fn spare_hull(&self, before: i32, systems: &mut CraftSystems) -> bool {
+        let least = self.record.least_hull_points;
+        systems.hull = systems.hull.max(least.min(before));
+        least > 0
+    }
+
     /// Whether a craft with these systems is out of action. Nobody can steer it or
     /// fire its guns, and other ships can dock with it.
     pub fn is_disabled(&self, systems: Option<&CraftSystems>) -> bool {
@@ -235,7 +243,12 @@ impl VehicleCatalog {
             blow: *blow,
             rules,
         };
-        self.damage().strike(&hit, systems)
+        let before = systems.hull;
+        let over = self.damage().strike(&hit, systems);
+        match vehicle.spare_hull(before, systems) {
+            true => 0,
+            false => over,
+        }
     }
 }
 

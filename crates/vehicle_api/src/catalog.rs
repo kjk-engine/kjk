@@ -1949,6 +1949,19 @@ pub(crate) fn with_seats(
             "a hull cannot have fewer than 0 points",
         ));
     }
+    let least = record.least_hull_points;
+    if least < 0 || least > record.hull_points {
+        return Err(FieldError::new(
+            "least_hull_points",
+            "it cannot be less than 0 or more than `hull_points`",
+        ));
+    }
+    if least > 0 && record.disabled_by == DisabledBy::Parts {
+        return Err(FieldError::new(
+            "least_hull_points",
+            "`disabled_by` is `parts`, so the vehicle would still be put out of action",
+        ));
+    }
     let mut seats: Vec<SeatDef> = (record.seats.iter())
         .map(|(name, seat)| SeatDef::new(name.clone(), seat.clone()))
         .collect();

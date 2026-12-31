@@ -105,6 +105,10 @@ record! {
         path: Option<String> = None,
         /// How much damage the hull takes. A vehicle with 0 cannot be damaged.
         hull_points: i32 = 0,
+        /// Damage never leaves the hull with fewer points than this, so a vehicle with such a
+        /// number is never destroyed. It is for places that the story of a game needs. Its
+        /// parts can still break.
+        least_hull_points: i32 = 0,
         /// How strong the hull is. Each kind of damage says how much it does to
         /// each class.
         armour: ArmourClass = ArmourClass::Medium,

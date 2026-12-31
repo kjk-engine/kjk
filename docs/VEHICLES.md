@@ -346,6 +346,7 @@ Every vehicle needs `name` and `mass_kg`. All other fields can be missing.
 | `collision` | A list with the baked shapes of a large ship or a station, for a hull with hangars or trenches in it. See "The shape of a large ship". |
 | `tuning` | The handling record for each medium: `air`, `vacuum` and `water`. A vehicle cannot move in a medium that has no record. The area around it says which medium there is ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md#landing-and-taking-off)). |
 | `hull_points` | How much damage the hull takes. It is 0 when the record does not say, and then nothing can damage the vehicle. |
+| `least_hull_points` | Damage never leaves the hull with fewer points than this, so a vehicle with this field is never destroyed. Its parts can still break. It is for places that the story of a game needs, such as its stations. It cannot be used together with `disabled_by = "parts"`. It is 0 without this field. |
 | `armour` | How strong the hull is: `light`, `medium`, `heavy` or `capital`. Each kind of damage says how much it does to each of them. The default is `medium`. |
 | `shield_sides` | With `front_rear` the vehicle has a shield at the front and one at the rear. With `quadrants` it has four, with one at the left and one at the right as well. The default is `front_rear`. |
 | `disabled_by` | What puts the vehicle out of action. With `hull` it is a hull without points. With `parts` it is the loss of every part in a hardpoint that has `required = true`. Each of these hardpoints then needs the field `half`. The default is `hull`. |
