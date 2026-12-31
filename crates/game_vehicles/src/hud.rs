@@ -17,7 +17,7 @@ use kjk_game::hud_api::{
     KeyAction, OBJECT_KEY, Outgoing, OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot,
     Prompts, Repair, SCREEN_KEY, SceneSwap, Seated, TRIP_KEYS, Targeted, Ui, VehicleUse, WING_KEYS,
     hostile_to_party, is_at_workshop, is_enemy_craft, is_jammed, known, leader_busy, lock_of,
-    nearby, photo_mode_off, place_name, text_of,
+    nearby, new_items, photo_mode_off, place_name, text_of,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_exact};
@@ -871,7 +871,7 @@ fn object_near<'c>(
     snapshot: &Snapshot,
     catalog: &'c VehicleCatalog,
     own: SimId,
-) -> Option<&'c VehicleDef> {
+) -> Option<(SimId, &'c VehicleDef)> {
     let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == own)?;
     let ship = state.body?;
     let vehicle = catalog.vehicle(ship.class)?;
@@ -886,10 +886,103 @@ fn object_near<'c>(
             let is_there = !known.is_disabled(other.systems.as_ref());
             let has_key = is_there && record.used_by == UsedBy::Key;
             let far = vehicle.can_use(&ship.body, record, &body.body)?;
-            has_key.then_some((lock != Some(*id), far, known))
+            has_key.then_some((lock != Some(*id), far, *id, known))
         })
         .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
-        .map(|(.., known)| known)
+        .map(|(.., id, known)| (id, known))
+}
+
+/// How long after the key for an object the player reads what was in it, in seconds. A mod gives
+/// the things to the pilot a moment after the ship used the object.
+const FOUND_S: f32 = 1.0;
+
+/// An object that the player's ship uses, and what the pilot had before.
+pub struct Search {
+    object: SimId,
+    name: String,
+    /// Whether the object disappears and nobody can be in it, so that it was empty when the pilot
+    /// got nothing.
+    can_be_empty: bool,
+    credits: i32,
+    items: Vec<(String, u32)>,
+    /// How many messages the host had sent before.
+    heard: usize,
+    left_s: f32,
+}
+
+/// The items that the character `who` carries: the template of each and how many there are.
+fn items_of(snapshot: &Snapshot, who: SimId) -> Vec<(String, u32)> {
+    let pack = snapshot.goods.pack_of(who.0);
+    let items = snapshot.goods.carried(pack);
+    let each = items.map(|(_, item)| (item.template.clone(), u32::from(item.stack.max(1))));
+    each.collect()
+}
+
+/// Tells the pilot what was in the object that the ship used: credits, items, or nothing. What is
+/// in an object is up to mods, so this compares what the pilot has with what the pilot had. It
+/// says nothing when the host has sent words of its own meanwhile.
+pub fn found(
+    (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
+    (seat, used, ui): (
+        Option<Res<OwnSeat>>,
+        Option<ResMut<VehicleUse>>,
+        Option<ResMut<Ui>>,
+    ),
+    time: Res<Time>,
+    mut search: Local<Option<Search>>,
+) {
+    let snapshot = presented.0.current();
+    let (Some(seat), Some(mut used)) = (seat, used) else {
+        return;
+    };
+    let Some(who) = snapshot.standing(seat.0).map(|me| me.id) else {
+        *search = None;
+        return;
+    };
+    let Some(own) = search.as_mut() else {
+        let seated = used.seated.filter(|own| own.steers && used.uses_object());
+        *search = seated.and_then(|seated| {
+            let (object, vehicle) = object_near(snapshot, swap.level.vehicles(), seated.vehicle)?;
+            let record = vehicle.object.as_ref()?;
+            Some(Search {
+                object,
+                name: name_of(vehicle, swap.resolver.as_deref()),
+                can_be_empty: record.used_up && vehicle.seats.is_empty(),
+                credits: snapshot.goods.credits(seat.0),
+                items: items_of(snapshot, who),
+                heard: used.says.heard(),
+                left_s: FOUND_S,
+            })
+        });
+        return;
+    };
+    own.left_s -= time.delta_secs();
+    if own.left_s > 0.0 {
+        return;
+    }
+    let Some(own) = search.take().filter(|own| own.heard == used.says.heard()) else {
+        return;
+    };
+    let mut things = Vec::new();
+    let credits = snapshot.goods.credits(seat.0).saturating_sub(own.credits);
+    match credits {
+        ..=0 => {}
+        1 => things.push("1 credit".to_string()),
+        _ => things.push(format!("{credits} credits")),
+    }
+    if let Some(mut ui) = ui {
+        let now = items_of(snapshot, who);
+        things.extend(new_items(ui.bypass_change_detection(), &own.items, &now));
+    }
+    let is_gone = !snapshot.crafts.iter().any(|(id, _)| *id == own.object);
+    let name = own.name;
+    if !things.is_empty() {
+        let things = things.join(", ");
+        used.says
+            .say(format!("You found this in the {name}: {things}"));
+    } else if is_gone && own.can_be_empty {
+        used.says.say(format!("The {name} was empty."));
+    }
 }
 
 /// How many escape pods the ship `own` still has, when it is in space and its hull is weak
@@ -959,7 +1052,7 @@ pub fn dock(
             let object = (seated.steers)
                 .then(|| object_near(snapshot, catalog, seated.vehicle))
                 .flatten();
-            let object = object.map(|object| {
+            let object = object.map(|(_, object)| {
                 let key = key_name(&prompts, OBJECT_KEY, "The key for the other attack");
                 let resolver = swap.resolver.as_deref();
                 let text = object.object.as_ref().and_then(|own| own.use_text.as_ref());

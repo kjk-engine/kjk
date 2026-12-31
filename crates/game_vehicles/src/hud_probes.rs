@@ -129,6 +129,47 @@ fn why_not() -> Result<String, String> {
     )
 }
 
+/// A pilot searches a wreck, and it disappears. The pilot reads what was in it, or that it was empty.
+/// When the host sent words of its own, the pilot reads only those.
+fn wreck_is_searched() -> Result<String, String> {
+    let (level, before, after) = vehicle_probes::objects::at_a_wreck()?;
+    let player = before.standing(Seat(0)).ok_or("there is no player")?.id;
+    let reads = |credits: i32, says: Option<&str>| {
+        let mut world = World::new();
+        let shown =
+            |now: &Arc<Snapshot>| PresentedSnapshot(Presented::shared(Arc::clone(now)), Vec::new());
+        world.insert_resource(shown(&before));
+        world.insert_resource(OwnSeat(Seat(0)));
+        world.insert_resource(scene(level.clone()));
+        world.insert_resource(VehicleUse::of(&before, level.vehicles(), player).at_object());
+        world.init_resource::<Time>();
+        let mut now = Snapshot::clone(&after);
+        Arc::make_mut(&mut now.goods).gold += credits;
+        let frame =
+            |world: &mut World| (world.run_system_cached(found)).map_err(|error| error.to_string());
+        frame(&mut world)?;
+        world.insert_resource(shown(&Arc::new(now)));
+        if let Some(says) = says {
+            let mut used = world.resource_mut::<VehicleUse>();
+            used.says.tell(says);
+        }
+        let mut time = world.resource_mut::<Time>();
+        time.advance_by(std::time::Duration::from_secs_f32(FOUND_S + 0.1));
+        frame(&mut world)?;
+        Ok::<_, String>(world.resource::<VehicleUse>().says.words())
+    };
+    let (empty, credits) = (reads(0, None)?, reads(120, None)?);
+    let own = reads(120, Some("A mod says this."))?;
+    check(
+        empty.as_deref() == Some("The Wreck was empty.")
+            && credits.as_deref() == Some("You found this in the Wreck: 120 credits")
+            && own.as_deref() == Some("A mod says this."),
+        format!(
+            "after an empty wreck the pilot reads {empty:?}, after one with 120 credits {credits:?}, and with words of a mod {own:?}"
+        ),
+    )
+}
+
 /// Somebody whom the player could talk to is the target. Under the crosshair, the use key talks
 /// to them. KOTOR's controls select somebody far away without the player, so the line about the
 /// bike has to be there all the same.
@@ -667,6 +708,7 @@ pub fn probes() -> Checks {
         ("the crosshair fits to its picture", marks_in_the_picture()),
         ("the key for a seat follows the rule", seat_in_reach()),
         ("the player reads why no seat is free", why_not()),
+        ("the pilot reads what was in a wreck", wreck_is_searched()),
         ("the key for a seat beside a target", seat_beside_a_target()),
         (
             "with KOTOR's controls the use key goes to a target within reach",

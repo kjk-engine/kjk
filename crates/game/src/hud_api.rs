@@ -133,7 +133,7 @@ pub use crate::form_view::known as known_forms;
 pub use crate::head_look::hostile_to_party;
 pub use crate::hud::{HudShown, hud_installed};
 pub use crate::lifecycle_view::{OverlayCamera, SceneCamera};
-pub use crate::loot::Outgoing;
+pub use crate::loot::{Outgoing, new_items};
 pub use crate::movie_view::Showing as MovieShowing;
 pub use crate::odyssey_anim::AnimationRigMode;
 pub use crate::pad::{ModActions, PadPresses};

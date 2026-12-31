@@ -432,6 +432,18 @@ fn put(fight: &mut Fight, object: &str, at: Vec3) -> Result<SimId, String> {
     fight.target(object, at, 0.0, [0.0; 3])
 }
 
+/// The player flies a courier beside a wreck and searches it. The level, and what is there before and
+/// after that.
+pub fn at_a_wreck() -> Result<(sim::Level, Arc<Snapshot>, Arc<Snapshot>), String> {
+    let mut fight = flight()?;
+    put(&mut fight, "kjk.vehicles:object/wreck", [45.0, 20.0, 0.0])?;
+    fight.wait(0.5);
+    let before = Arc::new(fight.drive.snapshot()?);
+    presses(&mut fight, vehicle_buttons::USE_OBJECT);
+    let after = Arc::new(fight.drive.snapshot()?);
+    Ok((fight.drive.level().clone(), before, after))
+}
+
 /// The pilot holds a key for a while. What the pilot is told and what the mods hear.
 fn presses(fight: &mut Fight, button: u16) -> (Vec<Notice>, Heard) {
     let key = holding(Command::default(), button);

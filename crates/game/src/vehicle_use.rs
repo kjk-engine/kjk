@@ -458,6 +458,11 @@ impl Place<'_> {
 }
 
 impl VehicleUse {
+    /// Whether the player presses the key that uses an object in space ([`OBJECT_KEY`]).
+    pub fn uses_object(&self) -> bool {
+        self.parts & vehicle_buttons::USE_OBJECT != 0
+    }
+
     /// Runs the console's `seat` command in the next frame.
     pub fn ask(&mut self, words: Vec<String>) {
         self.asked.push(words);
@@ -528,6 +533,14 @@ impl VehicleUse {
         Self {
             seated: seated(snapshot, catalog, who),
             ..Self::default()
+        }
+    }
+
+    /// The same while the player presses the key for an object in space.
+    pub fn at_object(self) -> Self {
+        Self {
+            parts: vehicle_buttons::USE_OBJECT,
+            ..self
         }
     }
 

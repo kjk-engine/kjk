@@ -1800,6 +1800,11 @@ An object comes into the game in three ways.
   that the mod gave it.
 - The console command `vehicle` puts it in front of the player.
 
+After the key was pressed, the pilot reads for 6 seconds what was in the object. kjk compares the
+credits and the items of the pilot one second later with those from before. When the object is gone
+and the pilot got nothing, the pilot reads that it was empty. kjk writes neither line when the host
+sent the player another message in this second. So a mod can use its own words.
+
 The pilot takes the object that the missiles are locked on, when it is close enough. Otherwise the
 pilot takes the nearest one. AI pilots never press the key, but they set off a mine like every
 other ship.

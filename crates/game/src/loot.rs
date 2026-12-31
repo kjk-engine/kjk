@@ -833,6 +833,36 @@ fn stacks<'a>(
     stacks
 }
 
+/// The items that somebody has now and did not have before, each with its name and how many there
+/// are. Both lists have the template of each item and how many of it there are.
+pub fn new_items(ui: &mut Ui, before: &[(String, u32)], now: &[(String, u32)]) -> Vec<String> {
+    let mut found: Vec<(&str, u32)> = Vec::new();
+    for (template, count) in now {
+        match found.iter_mut().find(|(own, _)| own == template) {
+            Some((_, all)) => *all += count,
+            None => found.push((template, *count)),
+        }
+    }
+    for (template, count) in before {
+        if let Some((_, all)) = found.iter_mut().find(|(own, _)| own == template) {
+            *all = all.saturating_sub(*count);
+        }
+    }
+    let found = found.into_iter().filter(|(_, count)| *count > 0);
+    let named = found.map(|(template, count)| {
+        let look = (ui.assets.as_mut()).and_then(|assets| assets.item(template));
+        let name = look.map_or_else(
+            || template.to_string(),
+            |look| fmt_odyssey::code_page(&look.name).to_string(),
+        );
+        match count {
+            1 => name,
+            _ => format!("{count} x {name}"),
+        }
+    });
+    named.collect()
+}
+
 /// "Experience Points Gained: ", "… Lost: ".
 const GAINED: u32 = 1536;
 const LOST: u32 = 1537;
