@@ -4,6 +4,7 @@
 //! disk. A universe that starts again has only its last save and what the disk has of the
 //! ships on the way.
 
+mod areas;
 mod left_characters;
 
 use std::cell::Cell;
@@ -35,7 +36,8 @@ use universe_host::keeper::{self, Kept, Writer};
 use universe_host::storage::{Claim, Commit, Database, DatabaseError, InMemory, Players};
 
 use crate::docks::{ABOARD, GAP_M, INSIDE, Voyage, frame_of, level_at};
-use crate::travel::{GUEST, PILOT, Trip};
+use crate::ship_areas::{DECK, HOLD, deck_named};
+use crate::travel::{GUEST, PILOT, Trip, level_for};
 use crate::{
     CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, length, soles, vehicles,
 };
@@ -60,6 +62,24 @@ const XP: i32 = 4_321;
 const THING: u32 = 900;
 /// The first number of those who have money and stay in their universes.
 const STAYS: u32 = 900_000;
+
+/// A lightsaber that `holder` has.
+fn saber(holder: u32, slot: Option<u8>) -> Item {
+    Item {
+        template: "g_w_lghtsbr01".to_string(),
+        holder,
+        slot,
+        stack: 1,
+        charges: 0,
+        droppable: true,
+        plot: false,
+        identified: true,
+        infinite: false,
+        non_equippable: false,
+        upgrades: 5,
+        fitted: Vec::new(),
+    }
+}
 
 /// A disk that stops working when it has written so many times.
 #[derive(Clone, Default)]
@@ -193,6 +213,10 @@ struct Server {
     next_inside: u32,
     /// Everybody and everything that must be there exactly once.
     known: BTreeSet<u32>,
+    /// The items that are aboard the ship. The pilot is there too.
+    things: Vec<u32>,
+    /// Whether the inside of the ship is made of areas of the game.
+    has_areas: bool,
     /// Without it a universe is saved as one file.
     books: Option<Books>,
 }
@@ -201,7 +225,17 @@ struct Server {
 fn levels(space: &Level) -> impl FnMut(CellId, &str) -> Level {
     |_, name| match name {
         "inside" => level_at(ABOARD, space, space.vehicles()),
-        _ => space.clone(),
+        _ => deck_named(name).map_or_else(|| space.clone(), |deck| level_for(deck, space)),
+    }
+}
+
+/// The level of `cell`, by its number.
+fn level_by_number(cell: CellId, space: &Level) -> Level {
+    match cell {
+        SPACE => space.clone(),
+        DECK | HOLD => level_for(cell, space),
+        _ if cell.0 >= FIRST_OWN_CELL => space.clone(),
+        _ => level_at(ABOARD, space, space.vehicles()),
     }
 }
 
@@ -309,23 +343,7 @@ impl Server {
         first.change_kept(|campaign| {
             let scripts = &mut campaign.scripts;
             scripts.xp.insert(pilot.0, XP);
-            scripts.items.insert(
-                THING,
-                Item {
-                    template: "g_w_lghtsbr01".to_string(),
-                    holder: pilot.0,
-                    slot: Some(4),
-                    stack: 1,
-                    charges: 0,
-                    droppable: true,
-                    plot: false,
-                    identified: true,
-                    infinite: false,
-                    non_equippable: false,
-                    upgrades: 5,
-                    fitted: Vec::new(),
-                },
-            );
+            scripts.items.insert(THING, saber(pilot.0, Some(4)));
             let personas = Arc::make_mut(&mut campaign.personas);
             personas.retain(|own| own.seat != PILOT);
             personas.push(Persona {
@@ -361,6 +379,8 @@ impl Server {
             guest,
             next_inside: 40,
             known: BTreeSet::new(),
+            things: vec![THING],
+            has_areas: false,
             books: None,
         };
         server.run(1, |_| Vec::new());
@@ -385,6 +405,7 @@ impl Server {
             meter,
             space: self.space.clone(),
             known: self.known.clone(),
+            things: self.things.clone(),
             books: None,
             ..*self
         };
@@ -396,12 +417,13 @@ impl Server {
     }
 
     fn loaded(&self, head: &UniverseHead) -> Result<Universe, String> {
-        let level = |cell: CellId| match cell == SPACE || cell.0 >= FIRST_OWN_CELL {
-            true => self.space.clone(),
-            false => level_at(ABOARD, &self.space, self.space.vehicles()),
-        };
+        let level = |cell: CellId| level_by_number(cell, &self.space);
         let loaded = Universe::from_head(head, level, UniverseLoadPolicy::default());
-        Ok(loaded.map_err(|error| error.to_string())?.universe)
+        let mut universe = loaded.map_err(|error| error.to_string())?.universe;
+        if self.has_areas {
+            universe.set_moves_players(true);
+        }
+        Ok(universe)
     }
 
     /// Lets `ticks` go by in every universe. `play` is what the players do in one of them.
@@ -539,12 +561,14 @@ impl Server {
         })
     }
 
-    /// A place that nothing else has.
+    /// A place that nothing else has. The areas of the game have their own numbers.
     fn arrival(&mut self, handoff: &Handoff) -> Arrival {
         let insides = (handoff.insides())
-            .map(|_| {
-                self.next_inside += 1;
-                CellId(self.next_inside)
+            .map(|module| {
+                deck_named(module).unwrap_or_else(|| {
+                    self.next_inside += 1;
+                    CellId(self.next_inside)
+                })
             })
             .collect();
         let beside = f64::from(self.next_inside % 16) * 60.0;
@@ -690,10 +714,10 @@ impl Server {
                 found.push(ON_THE_WAY);
             }
             if handoff.everybody.contains(&self.pilot) {
-                census
-                    .entry(("a thing", THING))
-                    .or_default()
-                    .push(ON_THE_WAY);
+                for thing in &self.things {
+                    let found = census.entry(("a thing", *thing)).or_default();
+                    found.push(ON_THE_WAY);
+                }
             }
         }
         let twice = census.iter().find(|(_, homes)| homes.len() != 1);
@@ -1125,13 +1149,9 @@ fn journey(server: &mut Server) -> Result<(), String> {
     server.save(1)
 }
 
-/// The disk or a process stops at every place where something is written. The ship flies
-/// among the others, or it is in a jump.
-fn stops_anywhere(is_in_jump: bool) -> Result<String, String> {
-    let first = match is_in_jump {
-        true => Server::in_a_jump(Box::new(Memory::default()))?,
-        false => Server::new(Box::new(Memory::default()))?,
-    };
+/// The disk or a process stops at every place where something is written. In the server `first`
+/// the ship flies among the others, or it is in a jump.
+fn stops_anywhere(first: Server, is_in_jump: bool) -> Result<String, String> {
     let mut plain = first.again(Box::new(Memory::default()))?;
     let begins = plain.meter.written.get();
     journey(&mut plain)?;
@@ -1471,10 +1491,11 @@ fn no_room_after_a_start() -> Result<String, String> {
     )
 }
 
-/// Both sides of a handoff are the same in a recording and after a load.
-fn repeats() -> Result<String, String> {
+/// Both sides of a handoff are the same in a recording and after a load. `begins` makes the
+/// server.
+fn repeats(begins: impl Fn() -> Result<Server, String>) -> Result<String, String> {
     let play = |is_saved: bool, is_backwards: bool| -> Result<_, String> {
-        let mut server = Server::new(Box::new(Memory::default()))?;
+        let mut server = begins()?;
         let mut records: Vec<UniverseRecording> = (server.all.iter_mut().take(2))
             .map(UniverseRecording::start)
             .collect();
@@ -1494,8 +1515,9 @@ fn repeats() -> Result<String, String> {
                 120 | 280 => {
                     let id = under_way.take().ok_or("nothing is on the way")?;
                     let handoff = server.post.read(id).map_err(text)?;
-                    let arrival = server.arrival(&handoff);
-                    let new = &mut server.all[usize::from(id.to)];
+                    let to = usize::from(id.to);
+                    let arrival = server.arrival_in(to, &handoff).map_err(text)?;
+                    let new = &mut server.all[to];
                     let mut levels = levels(&server.space);
                     (server.post.receive(new, id, &arrival, &mut levels)).map_err(text)?;
                     done[usize::from(id.to)].push(RecordedCellLifecycle::TakeIn {
@@ -1547,10 +1569,7 @@ fn repeats() -> Result<String, String> {
     let mut replayed = Vec::new();
     for record in &records {
         let record = UniverseRecording::decode(&record.encode()).map_err(|why| why.to_string())?;
-        replayed.push(record.replay(|cell| match cell {
-            SPACE => space.clone(),
-            _ => level_at(ABOARD, &space, space.vehicles()),
-        }));
+        replayed.push(record.replay(|cell| level_by_number(cell, &space)));
     }
     let whys: Vec<_> = replayed
         .iter()
@@ -1566,15 +1585,22 @@ fn repeats() -> Result<String, String> {
 }
 
 pub fn probes() -> Checks {
-    vec![
+    let memory = || Box::new(Memory::default());
+    let mut checks = vec![
         (
             "a ship goes to another universe and comes back",
             there_and_back(Box::new(Memory::default())),
         ),
         ("a character goes alone", on_foot()),
         ("what cannot go or come", refuses()),
-        ("a server that stops anywhere", stops_anywhere(false)),
-        ("a server that stops during a jump", stops_anywhere(true)),
+        (
+            "a server that stops anywhere",
+            Server::new(memory()).and_then(|first| stops_anywhere(first, false)),
+        ),
+        (
+            "a server that stops during a jump",
+            Server::in_a_jump(memory()).and_then(|first| stops_anywhere(first, true)),
+        ),
         ("ships and new starts at random", at_random(300, false)),
         ("ships, new starts and a database", at_random(300, true)),
         ("somebody who is left behind", left_behind()),
@@ -1588,6 +1614,11 @@ pub fn probes() -> Checks {
         ),
         ("a start without room for a ship", no_room_after_a_start()),
         ("handoffs in a folder", in_a_folder()),
-        ("handoffs that are saved and replayed", repeats()),
-    ]
+        (
+            "handoffs that are saved and replayed",
+            repeats(|| Server::new(memory())),
+        ),
+    ];
+    checks.extend(areas::probes());
+    checks
 }

@@ -4,14 +4,18 @@
 //! a second area, the `hold`. The universe asks the host for these areas and lets them follow the
 //! ship. The front of the ship is not along the same axis in the ship and in the area.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use record::parse_record_toml;
 use sim::action::Action;
+use sim::module::{ObjectData, Placement};
 use sim::probe::{Checks, check};
+use sim::script::Library;
 use sim::{Command, Level, Seat, TickInput, UniverseRecording, buttons};
 use sim_core::universe::{CellFrame, FrameMotion};
 use sim_core::{CellId, CellKind, SimId};
+use sim_world::combat::sheet::Sheet;
+use sim_world::object::ObjectKind;
 use vehicle_api::records::AreaDoor;
 
 use crate::boarding::stand_at;
@@ -74,12 +78,54 @@ pub(crate) fn deck_named(module: &str) -> Option<CellId> {
     }
 }
 
+/// A chest and somebody who stands beside it, by their tags. They are far away from the seats.
+pub(crate) const CHEST: &str = "deck_chest";
+const MECHANIC: &str = "deck_mechanic";
+
+/// The scripts of the deck. The first one writes something down 5 s later, and the second one
+/// lets its caller go to an area that nobody has.
+pub(crate) const LATE: &str = "deck_late";
+pub(crate) const LEAVES: &str = "deck_leaves";
+const SCRIPTS: [(&str, &str); 2] = [
+    (LATE, r#"DelayCommand(5.0, Text("late", "ran"));"#),
+    (LEAVES, r#"StartNewModule("attic");"#),
+];
+
 /// The level of the area `cell` of the ship.
 pub(crate) fn deck(space: &Level, cell: CellId) -> Level {
     match cell {
         HOLD => area(space, "hold", &[("wp_lock", LOCK_AT, 0.0)]),
-        _ => area(space, "deck", &[("wp_other", [0.0, 0.0], 0.0)]),
+        _ => furnished(area(space, "deck", &[])),
     }
+}
+
+/// The deck with what is in it.
+fn furnished(level: Level) -> Level {
+    // The scripts are compiled once, because the checks make this level very often.
+    static LIBRARY: OnceLock<Option<Arc<Library>>> = OnceLock::new();
+    let library = LIBRARY.get_or_init(|| crate::scripts::library(&SCRIPTS).ok().map(Arc::new));
+    let (Some(library), Ok(mut module)) = (library, crate::empty_module()) else {
+        return level;
+    };
+    module.name = "deck".to_string();
+    let waypoint = ObjectData {
+        kind: ObjectKind::Waypoint,
+        tag: "wp_other".to_string(),
+        ..ObjectData::unknown("wp_other", [0.0; 3], 0.0)
+    };
+    let chest = ObjectData {
+        kind: ObjectKind::Placeable,
+        tag: CHEST.to_string(),
+        ..ObjectData::unknown(CHEST, [100.0, 100.0, 0.0], 0.0)
+    };
+    let mechanic = ObjectData {
+        sheet: Some(Sheet::commoner()),
+        tag: MECHANIC.to_string(),
+        ..ObjectData::unknown(MECHANIC, [103.0, 100.0, 0.0], 0.0)
+    };
+    let all = [waypoint, chest, mechanic].map(Placement::Own);
+    module.placements.extend(all);
+    level.with_module(module).with_scripts(Arc::clone(library))
 }
 
 fn text() -> String {
@@ -152,6 +198,20 @@ impl Trip {
         self.drive.universe.set_moves_players(true);
         self.fly(Command::default(), 1.5)?;
         Ok(self)
+    }
+
+    /// Two players beside a ship get into it, and the host loads its areas. The second player
+    /// stands up in the deck then.
+    pub(crate) fn goes_into_deck(mut self) -> Result<Self, String> {
+        self.sits_down(&[PILOT, GUEST])?;
+        let mut trip = self.asks_for_decks()?;
+        trip.opens(DECK)?;
+        trip.opens(HOLD)?;
+        trip.fly(Command::default(), 1.5)?;
+        match trip.guest_stands_up()? {
+            (DECK, _) => Ok(trip),
+            (cell, _) => Err(format!("the second player is in cell {}", cell.0)),
+        }
     }
 
     fn wanted(&self) -> Vec<String> {

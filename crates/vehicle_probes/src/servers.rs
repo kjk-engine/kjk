@@ -4,6 +4,7 @@
 //! The hosts do all of this by themselves (`UniverseHost::sail_with`). The checks only play,
 //! and connect a player whom a server sent away to the other server.
 
+mod areas;
 mod crowded;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,6 +166,8 @@ struct Servers {
     knows_ships: bool,
     /// Whether the characters belong to their players for good.
     keeps_seats: bool,
+    /// Whether the inside of the ship is made of areas of the game.
+    has_areas: bool,
 }
 
 /// The level of `cell`. An area of the game has a cell of its own, and all other insides of ships
@@ -234,14 +237,24 @@ impl Servers {
     /// The same. `keeps_seats` says whether the characters belong to their players for good, as
     /// on `kjk-server`. With `has_ports` the ports take all places of the second server.
     fn begin_with(knows_ships: bool, keeps_seats: bool, has_ports: bool) -> Result<Self, String> {
-        let mut trip = Trip::new(true)?;
+        let trip = Trip::new(true)?;
+        let other = |first: &Universe, level: &Level| other_universe(first, level, has_ports);
+        Self::begin_from(trip, (knows_ships, keeps_seats, false), other)
+    }
+
+    /// The same with the ship of `trip`. `other` makes the universe of the second server.
+    fn begin_from(
+        mut trip: Trip,
+        (knows_ships, keeps_seats, has_areas): (bool, bool, bool),
+        other: impl FnOnce(&Universe, &Level) -> Result<Universe, String>,
+    ) -> Result<Self, String> {
         trip.leaves_well()?;
         let (ship, level) = (trip.ship, trip.drive.level.clone());
         let mut own = trip.drive.universe;
         let share = IdShare { nth: 0, of: 2 };
         own.join_server(share).map_err(|why| why.to_string())?;
         own.set_elsewhere(BTreeMap::from([(id(TATOO_SYSTEM), 1)]));
-        let other = other_universe(&own, &level, has_ports)?;
+        let other = other(&own, &level)?;
 
         let mut servers = Self {
             rigs: Vec::new(),
@@ -254,6 +267,7 @@ impl Servers {
             space: level,
             knows_ships,
             keeps_seats,
+            has_areas,
         };
         for (nth, universe) in [own, other].into_iter().enumerate() {
             let saved = universe.characters();
@@ -262,9 +276,11 @@ impl Servers {
         }
         servers.rigs[0].gather(2);
         servers.rigs[0].wait_for("everybody has the ship", |rig| {
-            [PILOT, GUEST]
-                .iter()
-                .all(|seat| rig.is_live(seat.0, ABOARD))
+            let homes = match has_areas {
+                true => [(PILOT, SPACE), (GUEST, DECK)],
+                false => [(PILOT, ABOARD), (GUEST, ABOARD)],
+            };
+            (homes.iter()).all(|(seat, cell)| rig.is_live(seat.0, *cell))
         });
         // The second server had to wait meanwhile.
         let late_us = servers.rigs[0].now.since(servers.rigs[1].now);
@@ -281,6 +297,7 @@ impl Servers {
         saved: &BTreeMap<Seat, SimId>,
     ) -> Result<Rig, String> {
         universe.set_portals_wait(true);
+        universe.set_moves_players(self.has_areas);
         let handoffs = Handoffs::new(Arc::clone(&self.disk));
         let mut database = Faulty {
             database: Arc::clone(&self.databases[nth]),
@@ -479,9 +496,11 @@ impl Servers {
         ships.next().map(|ship| ship.travel.is_some())
     }
 
+    /// How many files of ships are on the disk. The questions about areas are not among them.
     fn files(&self) -> usize {
         let names = self.disk.names();
-        names.map_or(usize::MAX, |names| names.len())
+        let is_ship = |name: &&String| !name.ends_with(".asks") && !name.ends_with(".says");
+        names.map_or(usize::MAX, |names| names.iter().filter(is_ship).count())
     }
 
     /// Whether a file of a handoff has this ending.
@@ -685,8 +704,7 @@ fn a_broken_disk() -> Result<String, String> {
 
 /// The second server stops when the ship has just arrived. With `is_answered`, its answer is
 /// on the disk already.
-fn a_server_that_stops(is_answered: bool) -> Result<String, String> {
-    let mut servers = Servers::begin(true)?;
+fn a_server_that_stops(mut servers: Servers, is_answered: bool) -> Result<String, String> {
     servers.jump();
     servers.until("the ship leaves", 30.0, |servers| {
         !servers.passages(0).is_empty()
@@ -738,8 +756,7 @@ fn a_server_that_stops(is_answered: bool) -> Result<String, String> {
 
 /// The first server stops when the ship has just left and no save knows it yet. Then the ship
 /// has never left, and it does so once more.
-fn a_stop_before_the_save() -> Result<String, String> {
-    let mut servers = Servers::begin(true)?;
+fn a_stop_before_the_save(mut servers: Servers) -> Result<String, String> {
     servers.jump();
     servers.until("the ship waits for the save", 30.0, |servers| {
         servers.has_file(".held")
@@ -915,7 +932,7 @@ pub fn stops() -> Checks {
     vec![
         (
             "two servers and a stop before the save",
-            a_stop_before_the_save(),
+            Servers::begin(true).and_then(a_stop_before_the_save),
         ),
         (
             "two servers and a stop before the players know",
@@ -923,11 +940,11 @@ pub fn stops() -> Checks {
         ),
         (
             "two servers and a stop after the answer",
-            a_server_that_stops(true),
+            Servers::begin(true).and_then(|servers| a_server_that_stops(servers, true)),
         ),
         (
             "two servers and a stop before the answer",
-            a_server_that_stops(false),
+            Servers::begin(true).and_then(|servers| a_server_that_stops(servers, false)),
         ),
         (
             "two servers and an answer without a save",
@@ -963,5 +980,6 @@ pub fn probes() -> Checks {
         ),
     ]);
     checks.extend(crowded::probes());
+    checks.extend(areas::probes());
     checks
 }

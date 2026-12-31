@@ -94,6 +94,8 @@ void GiveGoldToCreature(object oCreature, int nGP);
 object GetFirstPC();
 // 25
 void ActionAttack(object oAttackee, int bPassive = FALSE);
+// 26
+void StartNewModule(string sModuleName, string sWayPoint = "");
 "#;
 
 /// What stands at the top of each script.
