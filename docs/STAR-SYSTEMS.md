@@ -21,7 +21,7 @@ crates" on, is for people who work on kjk.
   (`Universe::set_space_lives`). The space stage has such a host (`docs/VEHICLES.md`,
   "Travel to other places"). A campaign has one when a mod turns flights on. The section
   "Flights in a campaign" describes this.
-- The galaxy map of the games shows the name, the picture and the model that a mod gives to
+- The galaxy map of the games shows the name, the picture and the model that a mod sets for
   one of the games' own planets.
 - In open space the suns, planets and moons move smoothly over the sky, and they grow while
   a ship flies to them. Planets have a day side and a night side, air with a blue or a coloured edge,
@@ -301,7 +301,7 @@ list of conflicts names both.
 
 A new record can name a planet of the game as its `parent`. The IDs of the games'
 planets are in `crates/space_kotor/records/k1.rec.toml` and `tsl.rec.toml`. A site
-with `galaxy_map` on such a planet gives the galaxy map a second place to go to there.
+with `galaxy_map` on such a planet adds a second place on the galaxy map there.
 
 ## How ships travel
 
@@ -313,7 +313,9 @@ A ship has two ways to travel far.
   it. The pilot can steer by hand on the way. When the pilot lets go of the controls, the
   ship turns to its goal again. While the ship still flies past its goal on one side, its
   nose points as far to the other side, so the ship arrives with its nose pointing to its
-  goal. The ship is slower the closer it is to something, so it does not
+  goal. It steers around planets, moons and stars along its course, keeping at least the
+  factor in the rule `space.travel.clears_radii` times the body's radius away from the
+  middle. The ship is slower the closer it is to something, so it does not
   fly past its goal. It returns to its usual speed when it is close. On its way the ship
   moves along with the planet or the station that is nearest to it, because these go
   around their star at many kilometres per second.
@@ -749,7 +751,7 @@ Only the field `model` is required. Its value is `hyperdrive` for the rules of t
 | `cruise_charge_s` | 4 | How long the engines charge before a fast flight, in seconds. |
 | `cruise_most_km_s` | 30,000,000 | The top speed of a fast flight, in kilometres per second. |
 | `cruise_least_m_s` | 1,000 | A ship that would be slower than this returns to its usual speed. The number is in metres per second. |
-| `cruise_share_per_s` | 0.3 | The share of the way to the nearest surface that a ship flies in a second. |
+| `cruise_share_per_s` | 0.3 | The fraction of the distance to the nearest surface that a ship flies in a second. |
 | `cruise_settle_s` | 1 | How long a ship takes to get close to another speed, in seconds. |
 | `land_km`, `land_radii` | 100, 0.25 | How close to a surface or to a station a ship has to be before it can land there. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
 | `land_charge_s` | 2 | How long a ship prepares before it flies down, in seconds. |
@@ -769,7 +771,7 @@ Ships that arrive at the same place come out 2 km beside each other. When 64 of 
 the next ones come out in another row 2 km above it.
 
 A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
-`most_s`. A damaged drive takes longer, up to twice as long.
+`most_s`. A damaged drive takes longer, up to the factor in the rule `vehicles.guns.worn_jump`.
 
 A mod with a WASM module can change the answers of these rules, for all ships or only for some
 ships, lanes and places (`docs/modding-sdk/tier3-spec.md`, section "Decisions about space"). It can do
@@ -923,7 +925,7 @@ These are the fields of a `traffic` record. It needs `name`, `fleets`, `ship` an
 | Field | Meaning |
 |---|---|
 | `name` | The name of the ships that the player reads. |
-| `does` | `trade` ships carry goods from market to market. `patrol` ships fly from place to place. `raid` ships wait outside of a place for others. |
+| `does` | `trade` ships move goods from market to market. `patrol` ships fly from place to place. `raid` ships wait outside of a place for others. It is `trade` without this field. |
 | `fleets` | How many groups there are, from 1 to 10,000. |
 | `ship` | The ships of a group. It is a record of the kind `vehicle` or `loadout`. |
 | `count` | How many ships are in each group, from 1 to 32. It is 1 without this field. |
@@ -931,13 +933,13 @@ These are the fields of a `traffic` record. It needs `name`, `fleets`, `ship` an
 | `pilot` | The AI pilot of each ship. It is `kjk.vehicles:pilot/regular` without this field. |
 | `formation` | How the ships of a group fly together. It is `kjk.vehicles:formation/arrowhead` without this field. |
 | `faction` | The faction of the ships, which is a row of `repute.2da`. It is 5 without this field. |
-| `hold` | How many units of goods each ship carries at most. It is 100 without this field. |
+| `hold` | How many units of goods fit into each ship. It is 100 without this field. |
 | `credits` | How many credits each group has at the start. It is 5,000 without this field. |
 | `stay_s` | How long a group stays at a place, from 1 to 86,400 seconds. It is 120 without this field. Each time it is between half as long and half as long again. |
-| `again_s` | How long it takes until a new group comes for one that was lost, in seconds. It is 1,800 without this field. A group that lost only some of its ships gets one of them again after about as long at a place. With 0 no ship comes. |
+| `again_s` | How long it takes until a new group comes for one that was lost, from 0 to 31,536,000 seconds. It is 1,800 without this field. A group that lost only some of its ships gets one of them again after about as long at a place. With 0 no ship comes. |
 | `meets` | How likely it is that a waiting group attacks an enemy that comes past, from 0 to 1. It is 0.5 without this field. Traders attack nobody. |
-| `repair_h` | How many hours a crew needs to repair a hull of which nothing was left. It is 6 without this field. With 0 the crew repairs nothing. |
-| `always` | With `true` the ships fly from the start of the game on. Otherwise they begin when a player comes into one of their star systems for the first time. |
+| `repair_h` | How many hours a crew needs to repair a hull of which nothing was left, from 0 to 10,000. It is 6 without this field. With 0 the crew repairs nothing. |
+| `always` | With `true` the ships fly from the start of the game on. Otherwise they begin when a player comes into one of their star systems for the first time. It is `false` without this field. |
 
 A group that comes close to a player becomes real ships with AI pilots. The rule
 `space.traffic.near_m` says how close. The ships go on without being seen when they are farther
@@ -1037,8 +1039,8 @@ each of them was and how much of its hull was left. Nothing moves there until a 
 comes back. Ships that are enemies still fight. The engine works out such a fight without real
 ships, as it does for the traffic. It takes as long as it would take with a player near. A player
 who comes back during the fight finds the ships as they are at that moment. After a fight, the
-winners fight the next enemies who are there. Ships that come later join the side whose enemies
-they share. A ship that was destroyed, that got away or that a player took does not come
+winners fight the next enemies who are there. Ships that come later join the side that has the
+same enemies. A ship that was destroyed, that got away or that a player took does not come
 back. An object that was destroyed or used up does not come back either. An object with a
 time limit gets its full time again.
 
@@ -1050,7 +1052,7 @@ change what it decided (`[space.encounters]`, `space_api::EncounterChange`).
 
 A `galaxy` record can name a generator. The generator writes the systems of one
 sector at a time from the galaxy's `seed`. A sector is a cube with sides of 100 light
-years. The same seed always gives the same systems, on every computer. Records that a
+years. The same seed always produces the same systems, on every computer. Records that a
 person wrote and records of a generator can be mixed.
 
 The galaxy of kjk is `kjk.space:galaxy/frontier`. Halvane is in it. About 170 generated
@@ -1190,7 +1192,7 @@ module (`docs/modding-sdk/tier3-spec.md`, section "Generators of star systems").
 | `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL, and of the Ebon Hawk and three large ships. It also has their registration with `EngineBuilder`. Each game gets its own ones. |
 | `content_catalog` | The check of the records of the program and of all mods, and the catalogue of star systems that is made from them. |
 
-None of the five depends on `sim`. `Level::with_universe` gives a level its catalogue.
+None of the five depends on `sim`. `Level::with_universe` attaches the catalogue to a level.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the stars, and the whole sky of a port. In open space
@@ -1326,7 +1328,7 @@ group `ships of the story` of `kjk sim probes`.
 allows it with `Universe::set_moves_players`. [`docs/NET.md`](NET.md) describes the messages.
 
 `crates/game/src/campaign_host.rs` starts the host of a campaign with several areas, and
-`crates/game/src/campaign_cells.rs` gives each module its cell. `crates/game/src/landing_view.rs`
+`crates/game/src/campaign_cells.rs` assigns each module its cell. `crates/game/src/landing_view.rs`
 draws the way down for `masked`. The checks are the groups `view of a landing` and `saves with
 flights` of `kjk sim probes`, and the group `sessions with cells` of `kjk net probes`.
 
@@ -1343,16 +1345,16 @@ for. The checks are the group `autosaves in flights` of `kjk sim probes`.
 ### Star systems of a generator in the simulation
 
 `UniverseCatalog::charted` makes the catalogue for the charts of a ship. It has the systems of
-the records and every system of the sectors nearby. The same charts always give the same
+the records and every system of the sectors nearby. The same charts always produce the same
 catalogue. This takes about 50 milliseconds for 170 systems in a build without optimization, and
-the catalogues in use are kept, so the host and the clients of one program share them.
+the catalogues in use are kept, so the host and the clients of one program reuse them.
 
 `crates/sim/src/universe_charts.rs` looks once a second where the ships with players are, and
-gives them their charts (`sim_world::travel::Charts`). The charts are a component of the ship.
+assigns them their charts (`sim_world::travel::Charts`). The charts are a component of the ship.
 They are therefore in snapshots, saves and recordings, and a ship takes them along to another
 cell and to another server. They need 87 bytes in a snapshot, and nothing for a ship without
-charts. `crates/sim/src/world/craft_charts.rs` gives the level of a cell the systems in the
-charts of its ships at the beginning of each tick, after a load, and when a ship arrives in the
+charts. `crates/sim/src/world/craft_charts.rs` attaches the systems in the
+charts of its ships to the level of a cell at the beginning of each tick, after a load, and when a ship arrives in the
 cell. In the game, `crates/game/src/charts.rs` does the same for the level that the views read.
 
 The campaign keeps which sectors a player was in and what made their galaxies
@@ -1380,7 +1382,7 @@ steps of an hour. With 5,000 groups, one second of the game takes 0.038 millisec
 processor core, and 1% of the seconds take more than 0.210 milliseconds. A gap of 30 days takes
 2.8 seconds.
 
-A group that no player is near to has no row in a cell. Its timetable gives its place at every
+A group that no player is near to has no row in a cell. Its timetable determines its place at every
 moment, so nothing has to move it forward. The ships with a crew of players are always real, and
 those on a fast flight or in a jump have a cell of their own. This is why the simulation has no
 simplified ships between the real ones and the timetable.

@@ -53,8 +53,9 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   snapshot only when a frame, a hold or a joiner reads it.
 - Each command carries its view lag (its tick minus the remote
   time shown, the lead in it: about the RTT and 75–80 ms more, 181 ms at
-  100 ms RTT and 375 at 300; the sim rewinds at most 400, and holds blade hits
-  on that seat for the defender's grace, at most 100). A missing one: the seat's last
+  100 ms RTT and 375 at 300; the sim rewinds at most the time in the rule
+  `sabers.lag.rewind_ms`, and delays blade hits on that seat for the
+  defender's block up to `sabers.lag.grace_ms`). A missing one: the seat's last
   for 16 ticks, then its idle command (`Command::idle`, `COOP.md`).
 - A command that comes after the step of its tick began is late. The host can
   still be stepping this tick on a thread beside the network. What the player
@@ -360,7 +361,7 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   with `KJK_STEAM=0`) it is by address alone. Headless and scripted runs
   never open Steam unless they host with `--steam` or join a `steam:` host.
   The build copies Steam's library (`libsteam_api`) beside `kjk`
-  (`launcher/build.rs`); `--no-default-features --features probes` builds
+  (`crates/launcher/build.rs`); `--no-default-features --features probes` builds
   without it, and so does the release (`cargo xtask dist`, docs/RELEASE.md),
   which ships no Valve code.
 - **By join code (`io::relay`, the `relay` feature, on by default and included in release packages)**:
@@ -1093,24 +1094,25 @@ called a handoff. `UniverseHost` carries it out, and the players then connect to
 server of the other universe. The program `kjk-server` starts such servers
 (`docs/SERVER.md`, which also lists what is still missing under "Limits").
 
-- **Numbers.** The universes of a server share one set of numbers for characters, items,
-  effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship
+- **Numbers.** The universes of a server divide one set of numbers for characters, items,
+  effects, ships and parts. Each universe assigns only its own range (`IdShare`). A ship
   therefore keeps its number, and nothing in the other universe has the same one. The
   permanent number of a character or a ship (`UniverseId::of`) follows from this number. A
   log should have the permanent one (`DeferredModEvent::permanent_ids`). A server
-  can have at most 1,024 universes. `Universe::join_server` gives a universe its share, and
+  can have at most 1,024 universes. `Universe::join_server` assigns a universe its range, and
   `Universe::of_server` makes a new universe without players.
 - **Leaving.** `Universe::hand_off` takes the ship, its inside, its crew and its shots out
-  of the old universe. The things, the experience and the looks of the crew go along. When
+  of the old universe. The things, the experience, the looks and the `lifetime = "game"`
+  mod component rows of the crew and the ship go along. When
   each player has credits of their own, those go along too, and so does money of mods that
   belongs to somebody aboard. What belongs to a group of players goes along with the last
   player of the group who leaves the universe (`docs/modding-sdk/campaign.md`, "Things of a
   group"). The party is a group too. A player who is away counts as one who is still there. A
   character that was stored because its seat was needed does not count. What belongs to the
-  world stays, and so does the journal. A ship cannot go while it is docked, while it
-  prepares a journey or flies within a star system. It cannot go either while somebody aboard
-  talks, trades, wrestles or plays a companion, or while a trade of a mod with somebody aboard
-  waits for an answer.
+  world stays, and so does the journal. A ship cannot go while it is docked, while a doorway
+  leads into its inside, while it prepares a journey or flies within a star system. It cannot go
+  either while somebody aboard talks, trades, wrestles or plays a companion, or while a trade of
+  a mod with somebody aboard waits for an answer.
 - **Arriving.** `Universe::take_in` brings the ship into a cell of the new universe. The
   host chooses the place, the seats of the players and the number of the ship's inside. The
   ship keeps its speed. When something is wrong, the universe says why and does not change.
@@ -1169,7 +1171,7 @@ either while another ship is inside of it.
 `universe_host::handoff::Handoffs` keeps the ships on the way in a folder. A server that
 stops at any moment has every ship exactly once when it starts again.
 
-1. The old universe gives the ship away, and `Handoffs::send` writes it to the folder. The
+1. The old universe sends the ship out, and `Handoffs::send` writes it to the folder. The
    old universe takes the ship back when that fails. When the old universe is saved in a
    database, the host calls `Handoffs::hold_ship` instead. Nobody else can take a held ship.
    It is let go by the first save that knows that the ship has left.
@@ -1269,16 +1271,16 @@ over TCP. `Member` is a thread in each process that rents a universe from it.
 - **Lease.** A process rents a universe for 5 seconds and renews that every second. When it
   stops, another process that waits for the universe gets it.
 - **Addresses.** The answer has the address of each universe, to which its players connect.
-  The process gives them to `UniverseHost::set_addresses`.
+  The process passes them to `UniverseHost::set_addresses`.
 - **Clock.** The answer also has the tick that the whole server has come to. The process
-  gives it to `UniverseHost::follow`, and the host is then up to 2% faster or slower until it
+  passes it to `UniverseHost::follow`, and the host is then up to 2% faster or slower until it
   has the same tick. A universe cannot take in a ship that left at a later tick than its own.
 - **Without the directory.** A process that cannot reach the directory goes on with what it
   heard last. `Database::claim` makes sure that only one process writes a universe, so the
   directory does not have to. A directory that starts again learns everything from the
-  processes. In its first 3 seconds it gives a universe only to a process that had it already.
+  processes. In its first 3 seconds it rents a universe only to a process that had it already.
   Without this rule, a process that waits could get the universe of one that runs.
-- **Secret.** The directory and the processes share a secret. Each message has a checksum
+- **Secret.** The directory and the processes use the same secret. Each message has a checksum
   that needs the secret, so nobody else can send players to a wrong address. The messages are
   not encrypted.
 
@@ -1328,7 +1330,7 @@ during that time.
 - **Database.** A project implements the trait `Database` for its own database. kjk has
   `InMemory` and `Files`. `Files` keeps the commits in a folder, and it can go back to an
   older commit.
-- **One writer.** `Database::claim` gives a process the universe with a new term. The
+- **One writer.** `Database::claim` grants a process the universe with a new term. The
   database refuses the commits of the process that had it before. That process then gets
   `Kept::Superseded` and stops the universe.
 - **After a failure.** When a commit fails, nobody knows whether the database has it. The

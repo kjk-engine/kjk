@@ -191,8 +191,8 @@ also when the shots are not sent. A person who floats in space outside of a ship
 other person. The names of the templates of all objects that were made in play are in the state of a
 cell. The values that a mod keeps, and the messages of a mod, are sent as the mod wrote them.
 
-The switch costs time for each player who may not see something, because that player needs a list
-of the ships of its own. Players who know the same ships use one list together. The checks are the
+The switch takes extra time for each player who may not see something, because that player needs a
+list of the ships of its own. Players who know the same ships use one list together. The checks are the
 groups `unknown ships` and `hosts of unknown ships` of `kjk sim probes`. The second one measures the
 time of a host with 64 players and 300 ships, with the switch off and on.
 
@@ -355,8 +355,8 @@ turns only against its star, once in each round.
 - By day the air has the colour `air_color` of the planet, and it hides the stars. In the morning and
   in the evening the sky is red near the star. A planet without air has a black sky with stars by day
   too.
-- The light of the star falls on the port by day. At night the lamp of the port gives about half as
-  much light as the star does by day.
+- The light of the star falls on the port by day. At night the lamp of the port shines with about
+  half as much light as the star does by day.
 - The other planets and the moons of the system are in the sky where they are at that time.
 
 The game of each player works this out from the time of the galaxy, which the server tells. A server
@@ -429,7 +429,7 @@ or when a part of it looks at the universe:
   plugins of modules for vehicles and star systems. The records in the settings come after those of
   the mods. The mods also run in the areas of KOTOR, when the settings name the folders of the
   games.
-- `sim::set_trade_approver` gives the program the last word about each trade of a mod
+- `sim::set_trade_approver` lets the program approve or refuse each trade of a mod
   ([`modding-sdk/campaign.md`](modding-sdk/campaign.md)). It counts for the whole process.
 - `Ports::with_program` adds a part that looks at the universe after each tick and changes
   something in it. See "What your program can read and change".
@@ -470,14 +470,15 @@ The second argument (`Running`) can do this:
 
 - `tick()` is the last tick that has begun. An order counts from a later one.
 - `order(cell, order)` changes something in the world with the next tick. The orders wait while a
-  player holds the game. They are below.
+  player pauses the game. They are below.
 - `set_interest(added)` changes what each player is sent (`sim::interest::AddedInterest`). `always`
   names characters and ships that a player is sent at the full rate at any distance, up to 16 in
   each cell that the player has. `hidden` names those that a player may not know of. They are not
   in the data for this player at all, so no changed game can show them. `windows` names more cells
   that a player is sent. `crafts` names a ship from which a player looks, when that is not the ship
-  with the player's character. `by_sensors` does the same as the setting `hide_unknown_ships`. What
-  you set counts until the next call.
+  with the player's character. `by_sensors` does the same as the setting `hide_unknown_ships`,
+  except that setting it to `false` does not turn off `hide_unknown_ships = true` from the settings
+  file. What you set counts until the next call.
 - `read(look)` lets a function look at the whole universe (`sim::Universe`), also at what no
   snapshot has. The game waits for it, and the next recording begins after it. Use the snapshots
   for everything that you read often.
@@ -497,7 +498,7 @@ These are the orders (`sim::action::HostOrder`):
   the character gets the first free one.
 - `KeepActive` keeps the cell of open space around a ship running when no player is near. A stored
   cell comes back for it. The order counts until another one with `keeps` off, and a save has it.
-  A cell that runs costs time in every tick, and it takes one of the places for active cells.
+  A cell that runs takes time in every tick, and it uses one of the places for active cells.
   `World::cells` decides the same for the areas.
 
 A recording has these orders, so a replay needs no database. No player can send them. When an order
@@ -506,7 +507,7 @@ checks are `the program of a server changes the world` of the group `components 
 probes`, and `the host keeps a cell without players` of its group `space cells`. The approved test
 `kjk_server_program_of_a_project_changes_its_universe` runs a whole server with such a program.
 
-A project with another world implements the trait `World` and gives it to `run::universe`.
+A project with another world implements the trait `World` and passes it to `run::universe`.
 `World::begin` makes a new universe. `World::level_of` finds the levels of a saved one, and the
 process ends with its error when it cannot. `World::cells` says which cells run, and where a new
 player begins. The other two functions can be left out. `World::settle` tells a universe what its save

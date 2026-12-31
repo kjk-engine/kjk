@@ -392,7 +392,7 @@ both sets (`mod_abi::interop`). An older Sim ABI number is not affected.
 | `component(component, entity, row)` | Reads the row of one of the mod's components. | 800 |
 | `set_component(component, entity, row)` | Changes the row. | 3,000 |
 | `remove_component(component, entity)` | Removes the row. | 3,000 |
-| `random()` | Gives a random number. A replay gets the same one. | 800 |
+| `random()` | Returns a random number. A replay gets the same one. | 800 |
 
 A value with the scope `SCOPE_HOST` stays with the host. A value with
 `SCOPE_EVERYBODY` goes to every player's game. The limits are those of the
@@ -405,8 +405,8 @@ mod's section `[kv]` (`docs/modding-sdk/tier2-spec.md`).
 | `has_service(interface)` | Whether a mod of the profile answers questions to `interface`. | 800 |
 | `call(interface, method, request, out)` | Asks that mod. Question and answer have at most 4,096 bytes each. | 9,000, and what the other mod uses |
 | `send(topic, payload, actors)` | Sends an event. | 3,000 |
-| `permanent_id(id)` | Gives the permanent number of a character, a ship or a thing. Nothing else ever gets the same one, so it is right for logs and tables. | 800 |
-| `entity_of(permanent_id)` | Gives the number that belongs to a permanent one. | 800 |
+| `permanent_id(id)` | Returns the permanent number of a character, a ship or a thing. Nothing else ever gets the same one, so it is right for logs and tables. | 800 |
+| `entity_of(permanent_id)` | Returns the number that belongs to a permanent one. | 800 |
 | `notify(seat, tag, payload)` | Tells one player's game something, or all of them. | 3,000 |
 
 Only the host runs these functions. They work in `kjk_on_event`,
@@ -467,8 +467,8 @@ number `mod_abi::interop::method` of its name.
 | `scan(table, start, out, max_rows)` | Reads rows in the order of their keys, until `out` is full. | 800, and 50 for each row |
 
 A key that is a number is passed as 8 bytes, with the highest byte first. An
-unknown table and a key or a value of a wrong length give
-`SIM_ERR_INVALID_CMD`. A full table gives `SIM_ERR_LIMIT`.
+unknown table and a key or a value of a wrong length return
+`SIM_ERR_INVALID_CMD`. A full table returns `SIM_ERR_LIMIT`.
 
 `kjk.economy@1` is the import module `kjk_economy_v1`.
 
@@ -659,9 +659,9 @@ the host calls it.
   400,000 in a tick, and the part functions come first. A pilot who gets no turn because of this
   keeps its plan. The log names the mod.
 - When a call fails, the host undoes everything that it did, and the pilots carry out their orders.
-- A plan with an unknown number, or a plan to hold or to go to a place that is out of reach, counts
-  as a fault of the mod. The pilot of this plan then carries out its order instead. The other plans
-  of the call still count, and what the function changed in the world stays changed.
+- A plan with an unknown number, or a plan to hold or to go to a place that is out of reach, makes
+  the whole call fail too. The host undoes everything that the call changed, and every pilot of the
+  call carries out its order instead.
 
 **`kjk_pilot_decide`** says what an AI pilot does about a fight as a whole. It gets the pilots whose
 record names a function of the list `[vehicle].choices` in the field `choices`.
@@ -723,7 +723,7 @@ one of them asks. In every other hook they answer `SIM_ERR_UNAVAILABLE`.
 | `seats(craft, first, out)` | Its seats and who sits there, as `SeatFacts` (24 bytes each). The last number is the skill of a crew member without a body. | 800, and 50 for each seat |
 | `contacts(craft, first, out)` | What its sensors have found, as `ContactFacts` (56 bytes each). | 800, and 300 for each contact |
 
-A mod pays for all parts, seats and contacts that the vehicle has, also when `out` has room for only
+A mod spends fuel for all parts, seats and contacts that the vehicle has, also when `out` has room for only
 some of them.
 
 A vehicle keeps its number as long as it exists. Characters have numbers of the same kind, so an
@@ -759,7 +759,7 @@ paused they answer
 | `send_along(craft, order, places)` | The AI pilot flies to several places, one after the other. The mod hears `vehicle.arrived` at each of them. At most 32 places can wait after the first one, and each place counts as one change. |
 | `create(new)` | A new vehicle appears near a vehicle or a character. |
 | `remove(craft)` | A vehicle or an object that this mod created disappears. With `remove_vehicles = true` under `[capabilities]` it can be any vehicle or object that nobody is in and that has no rooms. |
-| `seat(who, craft, seat)`, `unseat(who)` | A character takes a seat, wherever in the area it is, or gets up. In a vehicle with rooms it stands beside its seat after getting up. |
+| `seat(who, craft, seat)`, `unseat(who)` | A character takes a seat, wherever in the area it is, or gets up. With `0` as `seat`, the character takes the first free seat that has no entry check. `seat` is refused when the vehicle has rooms of its own, and when the character sits in another vehicle. A character who gets up in a vehicle with rooms stands beside its seat. |
 | `set_crew_skill(craft, seat, skill)` | The crew member without a body in the seat has this skill, from 0 to 255. -1 stands for what the record of the seat says. A seat without such a crew member gets one when it has guns that the pilot does not fire, or the channel `repair`. |
 | `set_gunner(craft, seat, gunner)` | The gunner with this record fires the guns of the seat while no player does. 0 stands for what the record of the seat says. A seat without a crew member gets one. |
 | `lock_seat(craft, seat, is_locked)` | A seat is locked or unlocked. Nobody can enter a locked seat. Whoever sits there stays. `SeatFacts::state` has the bit `seat_state::LOCKED` then. |
@@ -776,11 +776,13 @@ paused they answer
   vehicle is there or when the game has no star systems. A call costs 800 units of fuel.
 - `travel(craft, how, place)` starts a fast flight, a jump, a landing or a launch, and stops a
   fast flight. The rules are the same as for an order of a player (`docs/STAR-SYSTEMS.md`,
-  section "How ships travel").
+  section "How ships travel"). A call uses 2,000 units of fuel and counts toward the 64 change
+  requests of the tick.
 - `create_object(new)` asks for a new object in open space, such as a cargo capsule or a mine
   (`docs/VEHICLES.md`, section "Objects in space"). `NewObject` has the number of the record, the
   vehicle near which it appears, the place, the speed, the turn and how long it stays. With
-  `stays_ms` 0 the record decides about the time. A mod can create 16 objects in a tick. The rule
+  `stays_ms` 0 the record decides about the time. A call uses 2,000 units of fuel and counts toward
+  the 64 change requests of the tick. A mod can create 16 objects in a tick. The rule
   `vehicles.orders.objects` says how many objects a cell can have before a mod is refused. The event `space.object.created` has the number of the new object and the `key` that
   the mod chose.
 
@@ -831,11 +833,11 @@ the ways `replace`, `claim` and `modify`.
 - The functions have no host functions, as `kjk_pilot_decide`. A call has 100,000 units of fuel, and
   one of `kjk_space_generate` has 1,000,000.
 - When there are more rows than a call can have, there are several calls.
-- All mods with `kjk_space_sensors` together get at most 2,048 rows in a tick of a cell, and each of
-  them gets the same share. The looks of vehicles with a player on board come first, then those at
+- All mods with `kjk_space_sensors` together get at most 2,048 rows in a tick of a cell, divided
+  equally among them. The looks of vehicles with a player on board come first, then those at
   the nearest vehicles.
-- All mods with `kjk_space_detail` together get at most 1,168 rows in a tick of a cell, also in equal
-  shares. The nearest vehicles come first.
+- All mods with `kjk_space_detail` together get at most 1,168 rows in a tick of a cell, also
+  divided equally among them. The nearest vehicles come first.
 - The rows that a mod does not get keep the result so far, and `mods costs` counts them.
 - A call that fails and an answer that is not possible leave the result so far. For the functions
   with rows this holds for all rows of the call.
@@ -1262,14 +1264,14 @@ in `mod_abi::view_vehicle`. The functions work only in `kjk_view_frame`.
 
 | Function of `mod_abi::view_vehicle::view_vehicle` | What it does | Fuel |
 |---|---|---|
-| `seat()` | The seat of the player, as `ViewSeat` (64 bytes): the vehicle, what the seat controls, the target of the missiles, the range of the sensors, the speed and the shares of power. It is `None` for a character on foot. | 20 |
+| `seat()` | The seat of the player, as `ViewSeat` (64 bytes): the vehicle, what the seat controls, the target of the missiles, the range of the sensors, the speed and the power levels. It is `None` for a character on foot. | 20 |
 | `crafts(first, out)` | The vehicles that the player knows of, as `ViewCraft` (88 bytes each). The player's own vehicle comes first, and the others follow with rising distance. | 50, and 22 for each vehicle |
 | `craft(craft)` | One of these vehicles. | 20 |
 | `parts(first, out)` | The parts of the player's vehicle, as `PartFacts` (40 bytes each). | 50, and 10 for each part |
 | `space()` | The star system of the player, the nearest place, the journey and the time of the galaxy, as `ViewSpace` (88 bytes). | 20 |
 | `places(system, first, out)` | The stars, planets, moons, stations and points of interest in a star system, as `ViewPlace` (64 bytes each). With 0 these are the star systems of the galaxy. | 50, and 16 for each place |
 | `lanes(system, first, out)` | The ways from a star system to others, as `ViewLane` (32 bytes each). With 0 these are all of the galaxy. | 50, and 8 for each way |
-| `name(number, out)` | The name of a vehicle, a part, a star system, a place or a lane in the language of the player. | 20 |
+| `name(number, out)` | The name of a vehicle, a part, a star system, a place or a lane in the language of the player. | 50 |
 | `camera(camera)` | Puts the camera at a place beside the player's vehicle for this frame. | 20 |
 
 The list has only what the player may know, as on the usual display.
@@ -1286,7 +1288,7 @@ The list has only what the player may know, as on the usual display.
   it was identified.
 - In co-op the host tells each player only what the sensors of that player's vehicle have found.
 
-A component of a mod with `sync = "all_peers"` can also be on a vehicle. `read_component_batch` gives
+A component of a mod with `sync = "all_peers"` can also be on a vehicle. `read_component_batch` returns
 the rows of the vehicles that the player knows of.
 
 The camera is at most 4 times `ViewCraft::reach_m` away from the middle of the vehicle, and 12 m are
@@ -1302,9 +1304,10 @@ only the planet. The time of the galaxy is 0 there, so the planets stand still.
 
 A drawing module with the capability `kjk.view_tables@1` can open the screens of its mod and fill
 tables on them. `docs/modding-sdk/screens.md`, section "Screens in a view module", describes the
-functions of `mod_abi::screens::view_screens`. They work only in `kjk_view_frame`. Reading costs 20
-or 50 units of fuel, and each change costs 20 or 50 units. A module can make 1,024 changes of its
-tables in a frame.
+functions of `mod_abi::screens::view_screens`. They work only in `kjk_view_frame`. Opening a screen
+and reading the open screen or a table state each use 50 units of fuel. Closing a screen and
+changing a table each use 20 units of fuel. A table of a drawing module can have at most 4,096 rows
+(`MOST_VIEW_TABLE_ROWS`), and a module can make at most 1,024 changes to its tables in a frame.
 
 ### Isolation, session resets, and fault recovery
 
@@ -1383,6 +1386,8 @@ version 7 can use these imports too. The imports are these:
   draws never change another mod's numbers.
 - `read_mod_setting` reads a value the player chose for one of the mod's
   `[settings.<key>]` (`docs/MODS.md`).
+- `may_command(actor)` returns 1 when the calling seat may command `actor`,
+  and 0 otherwise (section "Co-op pauses and mode switches").
 - `emit_sim_cmd` asks the host to carry out a command (below).
 
 Each read costs 25 units of fuel (`FUEL_SIM_QUERY`). A read of a sheet or
@@ -1416,7 +1421,7 @@ after the hook returns, in the order the mods emitted them.
 | 14 | `EMIT_COMBAT_LOG` | Writes a line to the combat log. |
 | 15 | `EMIT_FLOATING_FEEDBACK` | Shows floating text over a character. |
 | 16 | `REQUEST_PAUSE` | Pauses the game (section "Co-op pauses and mode switches"). |
-| 17 | `EMIT_MOD_NOTICE` | Sends a notice to the mod's view module (section "Discrete mod notices"). |
+| 17 | `EMIT_MOD_NOTICE` | Sends a notice to the mod's view module (section "Discrete mod notices (ABI v4)"). |
 | 18 | `LAY_MINE` | Makes a character lay a mine from the inventory at its feet. With `lay_mine_flags::AT_POINT` the mine lies at `point_m` instead. |
 
 While the game is paused, only seven commands run: `SET_FIGHTER_TARGET`,
