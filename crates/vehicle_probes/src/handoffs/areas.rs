@@ -7,7 +7,6 @@ use sim::script::AREA;
 use sim::{EntityState, LocalOwnerKey};
 
 use super::*;
-use crate::ports::area;
 use crate::ship_areas::{CHEST, LATE, LEAVES};
 
 /// The items on the floors of the two areas and in the chest.
@@ -346,9 +345,12 @@ fn another_level() -> Result<String, String> {
     let handoff = server.post.read(id).map_err(text)?;
     let arrival = server.arrival_in(1, &handoff).map_err(text)?;
     let space = server.space.clone();
+    let mut module = crate::empty_module()?;
+    module.name = "deck".to_string();
+    let empty = level_for(DECK, &space).with_module(module);
     let there = server.all[1].to_head().encode();
     let refused = server.all[1].take_in(&handoff, &arrival, |cell| match cell {
-        DECK => area(&space, "deck", &[("wp_new", [3.0, 3.0], 0.0)]),
+        DECK => empty.clone(),
         _ => level_for(cell, &space),
     });
     let is_same = server.all[1].to_head().encode() == there;

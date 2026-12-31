@@ -326,16 +326,14 @@ fn a_ship_that_nobody_takes() -> Result<String, String> {
     let gave_up_s = until_it_gives_up(&mut servers)?;
     let passages = servers.passages(0);
     let (is_right, detail) = servers.judge();
-    let is_once = matches!(
-        passages[..],
-        [
-            Passage::Left { .. },
-            Passage::Returned,
-            Passage::GaveUp { .. }
-        ]
-    );
+    // The other server does not have the inside of the ship. It says so at once, so the ship leaves
+    // again after each rest.
+    let is_over = matches!(passages.last(), Some(Passage::GaveUp { .. }));
+    let tries = passages[..passages.len() - usize::from(is_over)].chunks(2);
+    let is_back = tries.len() > 0 && { tries }
+        .all(|tried| matches!(tried, [Passage::Left { .. }, Passage::Returned]));
     check(
-        is_right && is_once,
+        is_right && is_over && is_back,
         format!(
             "the ship came out of its jump {gave_up_s:.1} s after the order: {passages:?}. {detail}"
         ),

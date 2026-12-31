@@ -1200,9 +1200,9 @@ not stop the game. One ship after the other leaves or comes:
    down. After that the first host sends the players to the other server. It remembers for a
    minute where they went.
 
-The other host can refuse the ship, for example when too many players are there or when it does
-not know the inside of the ship (`Cells::level_of`). It tries for 10 seconds and then turns the
-ship down. The ship comes back to its players, who are still connected. After 5 seconds it can
+The other host can refuse the ship, for example when too many players are there. It tries for 10
+seconds and then turns the ship down. It turns the ship down at once when its game does not have the
+inside of the ship (`Cells::level_of`). The ship comes back to its players, who are still connected. After 5 seconds it can
 leave again.
 
 Nobody else gets the seat of somebody aboard while the ship can still come back. This is also so

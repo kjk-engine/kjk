@@ -64,8 +64,11 @@ fn a_crew_and_its_areas() -> Result<String, String> {
     })?;
     let after = servers.characters(1);
     let (guest, stands) = in_deck(&servers, 1).ok_or("nobody is in the deck any more")?;
-    let is_first_empty = (servers.rigs[0].host.active().iter()).all(|cell| *cell == SPACE);
-    let has_both = [DECK, HOLD].map(|deck| servers.rigs[1].host.active().contains(&deck));
+    let has = |nth: usize| {
+        let active = servers.rigs[nth].host.active();
+        [DECK, HOLD].map(|deck| active.contains(&deck))
+    };
+    let (first_has, second_has) = (has(0), has(1));
     servers.rigs[1].guests[guest].steers = Some(ahead(1.0));
     let from = servers.rigs[1].now.plus(1_000_000);
     servers.until("a second is over", 5.0, |servers| {
@@ -83,11 +86,11 @@ fn a_crew_and_its_areas() -> Result<String, String> {
             && after == before
             && moved < 0.1
             && walked > 1.0
-            && is_first_empty
-            && has_both == [true; 2]
+            && first_has == [false; 2]
+            && second_has == [true; 2]
             && servers.is_in_jump(0).is_none(),
         format!(
-            "the ship left {left_s:.1} s after the order, and both players had it again {there_s:.2} s later, with the characters {after:?}. The player in the deck was moved by {moved:.3} m and then walked {walked:.1} m. The second server has the deck and the hold: {has_both:?}. The first one has only space: {is_first_empty}. No file is left. {detail}"
+            "the ship left {left_s:.1} s after the order, and both players had it again {there_s:.2} s later, with the characters {after:?}. The player in the deck was moved by {moved:.3} m and then walked {walked:.1} m. The first server has the deck and the hold: {first_has:?}. The second one has them: {second_has:?}. No file is left. {detail}"
         ),
     )
 }

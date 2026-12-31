@@ -50,7 +50,8 @@ const THERE: CellId = CellId(7);
 
 /// The inside of another ship, and the first of the cells that only take a place.
 const INSIDE_OTHER: CellId = CellId(20);
-const FIRST_FILLER: u32 = 21;
+/// They are behind those of the areas of ships.
+const FIRST_FILLER: u32 = 24;
 
 /// Where the ship arrives, in metres, and which way it looks then.
 const ARRIVES_M: [f64; 3] = [120.0, -40.0, 15.0];

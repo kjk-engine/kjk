@@ -276,11 +276,14 @@ impl Servers {
         }
         servers.rigs[0].gather(2);
         servers.rigs[0].wait_for("everybody has the ship", |rig| {
-            let homes = match has_areas {
-                true => [(PILOT, SPACE), (GUEST, DECK)],
-                false => [(PILOT, ABOARD), (GUEST, ABOARD)],
+            // The player who flies a ship with areas inside is not in any of them.
+            let inside = |seat: Seat| match has_areas {
+                true => rig.home(seat.0),
+                false => Some(ABOARD),
             };
-            (homes.iter()).all(|(seat, cell)| rig.is_live(seat.0, *cell))
+            let has_inside =
+                |seat: &Seat| inside(*seat).is_some_and(|inside| rig.is_live(seat.0, inside));
+            [PILOT, GUEST].iter().all(has_inside)
         });
         // The second server had to wait meanwhile.
         let late_us = servers.rigs[0].now.since(servers.rigs[1].now);
