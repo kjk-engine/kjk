@@ -341,6 +341,8 @@ fn meets(is_on: bool) -> Result<(Ahead, String), String> {
         })?;
         let begun = rig.world(SPACE).map_or(0, |world| world.tick);
         let mut was: Option<(f32, i32)> = None;
+        // The host does not keep the ticks from before the flight that ended the last round.
+        first.clear();
         rig.until(6.0, |rig| {
             let player = &rig.players[0].client;
             if let Some(world) = player.predicted()
@@ -421,7 +423,8 @@ fn place_in(world: &Snapshot, ship: SimId) -> Option<CraftPos> {
 fn ahead_of_the_host() -> Result<String, String> {
     let (all, before) = meets(false)?;
     let (found, judged) = meets(true)?;
-    let is_right = found.ticks > 1_000
+    let is_right = found.ticks > 5_000
+        && all.ticks > 5_000
         && found.touches == all.touches
         && found.touches >= 6
         && found.hits == all.hits
