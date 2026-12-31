@@ -418,6 +418,8 @@ pub struct NetCells {
     installs: bool,
     /// The save that was loaded last was made in no area, and no cell was shown since then.
     begins_in_space: bool,
+    /// Since when the player's character is in no cell that the client knows.
+    nowhere_since: Option<Instant>,
     counts: Counts,
     frames: CellFrames,
 }
@@ -448,6 +450,7 @@ impl NetCells {
             waits_for: None,
             installs: false,
             begins_in_space: false,
+            nowhere_since: None,
             counts: Counts::default(),
             frames: CellFrames::default(),
         }
@@ -732,13 +735,35 @@ impl NetCells {
         let mut all = std::iter::once(home).chain(self.cells.keys().copied());
         let is_here = |cell: &CellId| self.cells.get(cell).is_some_and(|had| had.is_of(here));
         let first = all.find(is_here).or_else(|| {
-            // The session is on a test's level.
-            let is_made = self.cells.get(&home).is_some_and(Cell::is_made);
+            // The session is on a test's level. Open space and the room inside of a ship have no
+            // module either, but no area has their level.
+            let is_made = self.cells.get(&home).is_some_and(Cell::is_made)
+                || here.is_open_space()
+                || sim::is_inside(here.name());
             (here.module().is_none() && !is_made).then_some(home)
         });
         if let Some(first) = first {
             self.adopt(first, here.clone());
         }
+    }
+
+    /// The cell that the run goes to, when the client says that it is `home`. While a ship moves
+    /// to another server, its first server has the characters no more, and the client names any
+    /// other cell. The run stays in the cell that it shows then, for [`PATIENCE`] at most. So a
+    /// player inside of the ship sees no other place before the next server has the character.
+    pub fn goes_to(
+        &mut self,
+        home: Option<CellId>,
+        has_character: bool,
+        now: Instant,
+    ) -> Option<CellId> {
+        let is_other = self.shown.is_some() && home.is_some() && home != self.shown;
+        if has_character || !is_other {
+            self.nowhere_since = None;
+            return home;
+        }
+        let since = *self.nowhere_since.get_or_insert(now);
+        home.filter(|_| now.saturating_duration_since(since) >= PATIENCE)
     }
 
     /// The run knows `level` now, so it can load open space like it.
@@ -1221,7 +1246,10 @@ pub(crate) fn follow(
     }
     let now = joined.joining.now();
     let mut client = joined.joining.client();
+    let seat = joined.joining.seat;
+    let has_character = (client.authority()).is_some_and(|world| world.body(seat).is_some());
     let (views, home) = (client.cells(), client.home_cell());
+    let home = joined.cells.goes_to(home, has_character, Instant::now());
     let here = (&joined.level, Instant::now());
     let (told, entered) = (joined.cells).follow(&views, home, here, scenes.as_deref_mut());
     let tells = !told.is_empty();

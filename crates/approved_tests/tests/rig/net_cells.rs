@@ -799,6 +799,64 @@ fn a_cell_in_space_is_like_the_area_that_the_ship_left() {
     );
 }
 
+/// A ship takes a player in one of its areas to another server. The first server has the character
+/// no more, and the client names open space until the next one has it. The game stays in the area
+/// meanwhile, but not for ever.
+#[test]
+fn a_player_in_an_area_of_a_ship_stays_there_during_a_change_of_server() {
+    let mut game = Game::playing(false, 3);
+    game.need(B, true);
+    let start = game.now;
+    let cells = &mut game.cells;
+    assert_eq!(cells.goes_to(Some(B), false, start), None);
+    assert_eq!(cells.goes_to(Some(B), false, start + PATIENCE / 2), None);
+    // The next server has the character in the same area.
+    assert_eq!(cells.goes_to(Some(A), true, start + PATIENCE), Some(A));
+    // The wait begins again, and it has an end.
+    let later = start + PATIENCE * 2;
+    assert_eq!(cells.goes_to(Some(B), false, later), None);
+    assert_eq!(cells.goes_to(Some(B), false, later + PATIENCE), Some(B));
+    // A character who walks into another cell does not wait.
+    assert_eq!(cells.goes_to(Some(B), true, later), Some(B));
+}
+
+/// The game showed open space last, and the character is in an area now. The game loads that area
+/// and does not take the level of open space for it.
+#[test]
+fn an_area_never_gets_the_level_of_open_space() {
+    let mut game = Game::playing(false, 3);
+    game.need(B, true);
+    let in_space = |like: CellId| ClientEvent::NeedCell {
+        cell: B,
+        place: CellPlace::Space {
+            like: Some(Box::new(place(like))),
+        },
+        urgent: true,
+    };
+    game.cells.hear(&in_space(A));
+    game.frame();
+    let level = level(A).as_open_space();
+    let space = LoadedModule {
+        level: level.clone(),
+        digest: [0; 32],
+        scene: None,
+        resolver: None,
+        made: Vec::new(),
+    };
+    game.loads().next.done.push((B, Ok(space)));
+    let views: Vec<CellView> = game.views.values().copied().collect();
+    let (_, entered) = (game.cells).follow(&views, Some(B), (&level, game.now), None);
+    assert!(entered.expect("open space comes in").level.is_open_space());
+
+    // The space of the next server is like another area, so the game shows no known cell.
+    game.cells.hear(&in_space(C));
+    game.need(C, true);
+    let views: Vec<CellView> = game.views.values().copied().collect();
+    let (told, entered) = (game.cells).follow(&views, Some(C), (&level, game.now), None);
+    assert!(!told.iter().any(|told| matches!(told, Told::Level(C, _))));
+    assert!(entered.is_none());
+}
+
 /// The area of a server without game files is a port. The game gets only its name and makes the
 /// port by itself, and also the open space above it. Another area that is only a name cannot be
 /// shown.

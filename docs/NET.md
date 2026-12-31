@@ -1149,6 +1149,10 @@ The hosts settle before the ship leaves whether the other one can take the areas
    why. When there is no answer for 10 seconds, the ship leaves nevertheless. The other host then lets
    it in or turns it down, as it does with every ship.
 
+While a ship is on its way between two hosts, a player on board has no character on either of them. The
+drawn game stays in the cell that it shows until the next host has the character
+(`NetCells::goes_to`). The area keeps its number, so the scene stays too.
+
 An area inside of a ship cannot leave while somebody in it waits for another area. It cannot leave
 either while another ship is inside of it.
 
