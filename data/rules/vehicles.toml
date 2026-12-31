@@ -1070,6 +1070,15 @@ summary = "An AI pilot whose target is behind the ship flies at {vehicles.pilots
 source = "ours"
 see = "vehicle_ai::Fighter::steer"
 
+[pilots.bow_deg]
+name = "Aim of the Guns in the Bow"
+value = 3.0
+unit = "°"
+range = [0.0, 180.0]
+summary = "The captain of a large ship fires the guns in the bow when the target is at most {vehicles.pilots.bow_deg} away from the direction of these guns."
+source = "ours"
+see = "vehicle_ai::captain"
+
 [run_over]
 title = "Running People Over"
 summary = """

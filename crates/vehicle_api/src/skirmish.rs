@@ -43,89 +43,76 @@ use crate::power::PartRules;
 use crate::records::{ArmourClass, DuelRecord, HitsRecord};
 
 /// How far apart the leaders of the two groups are at the start, in metres.
-pub const APART_M: f32 = 3_000.0;
+pub const APART_M: f32 = rules::space::skirmish::APART_M;
 
 /// The groups pass each other after so many seconds.
-pub const PASS_S: u32 = 8;
+pub const PASS_S: u32 = rules::space::skirmish::PASS_S;
 
 /// The hits of the first so many seconds belong to the pass.
-pub const BACK_S: u32 = 14;
+pub const BACK_S: u32 = rules::space::skirmish::BACK_S;
 
 /// So many seconds after a ship has turned on its attacker, the two circle each other.
-pub const TURN_S: u32 = 15;
+pub const TURN_S: u32 = rules::space::skirmish::TURN_S;
 
 /// Two hits that are farther apart than so many milliseconds belong to two attack runs.
-pub const RUN_MS: u64 = 5_000;
+pub const RUN_MS: u64 = rules::space::skirmish::RUN_MS;
 
 /// A ship that flees has got away when every enemy is farther away than this, in metres.
-pub const GONE_M: f32 = 10_000.0;
+pub const GONE_M: f32 = rules::space::skirmish::GONE_M;
 
 /// How far away the enemies of a ship are in the middle of a fight, in metres.
-const NEAR_M: f32 = 1_000.0;
+const NEAR_M: f32 = rules::space::skirmish::NEAR_M;
 
 /// So many ships attack the same enemy while there are others.
-const ATTACKERS: usize = 2;
+const ATTACKERS: usize = rules::space::skirmish::ATTACKERS;
 
-/// The engines of so many ships break when less than the share [`LAME_HULL`] of the hull is
-/// left. Then they do not get away any longer.
-const LAME: f32 = 0.15;
-const LAME_HULL: f32 = 0.25;
+/// The chance that the engines of a ship break, and the hull below which they can.
+const LAME: f32 = rules::space::skirmish::LAME;
+const LAME_HULL: f32 = rules::space::skirmish::LAME_HULL;
 
-/// A whole ship takes so many times as many points away as the records say, because they were
-/// measured with worn ships too. Hits break the guns of some ships ([`BREAKS`]). Such a ship
-/// has lost the share [`WORN`] of its fire when none of its hull is left.
-const FRESH: f32 = 1.1;
-const BREAKS: f32 = 0.5;
-const WORN: f32 = 0.7;
+/// How much more a whole ship does, how many ships lose fire with their hull, and how much.
+const FRESH: f32 = rules::space::skirmish::FRESH;
+const BREAKS: f32 = rules::space::skirmish::BREAKS;
+const WORN: f32 = rules::space::skirmish::WORN;
 
-/// So many ships are never found again when they are the last of their side and most of their
-/// hull is gone. They fly at the edge of what the enemies see, and nobody hits anybody. Such
-/// a fight has no winner. Only a pilot who would flee does that.
-const HIDES: f32 = 0.04;
+/// The chance that the last ship of a side is never found again.
+const HIDES: f32 = rules::space::skirmish::HIDES;
 
 /// A function of a mod that chooses for pilots gets the shares of a fight in so many steps.
-const SHARES: f32 = 64.0;
+const SHARES: f32 = rules::space::skirmish::STEPS;
 
 /// The share of the attack runs that end in each second after their target began to flee.
-const SHAKES_OFF: f32 = 0.3;
+const SHAKES_OFF: f32 = rules::space::skirmish::SHAKES_OFF;
 
-/// Two ships that attack each other fly at each other, so both of them hit at the same time.
-/// A ship begins an attack run so many times as often while its enemy is on one against it.
-const HEAD_ON: f32 = 25.0;
+/// How much more often a ship attacks an enemy that is on a run against it.
+const HEAD_ON: f32 = rules::space::skirmish::HEAD_ON;
 
-/// A ship with turrets turns too slowly to fly at others. It waits until they come. This is
-/// the chance that it hits one in a second who does not attack it now.
-const WAITS: f32 = 0.1;
+/// The chance in a second that a ship with turrets hits an enemy who does not attack it.
+const WAITS: f32 = rules::space::skirmish::WAITS;
 
-/// How often ships lose sight of the enemy that they attack, compared with [`Aim::keeps_s`].
-/// The first number of a row is for how many seconds the attack goes on at most. The second
-/// one counts while there are several enemies. The third one counts for the last enemy, which
-/// the ships hardly lose any more when they have attacked it for a while.
-const LOSES: [(u32, f32, f32); 5] = [
-    (10, 0.2, 0.05),
-    (20, 1.4, 1.9),
-    (30, 1.0, 0.8),
-    (150, 1.1, 0.2),
-    (u32::MAX, 1.1, 0.03),
-];
+/// How long an attack has gone on for the entries of [`LOSES`] and [`LOSES_LAST`], in seconds.
+const LOSES_UNTIL_S: [u32; 4] = rules::space::skirmish::LOSES_UNTIL_S;
 
-/// The share of the cases in which all ships that attack an enemy lose sight of it at the same
-/// moment. Then they turn on another one. Otherwise only the last one of them does, because
-/// the enemy is too far away from the leader of its squad.
-const TOGETHER: f32 = 0.6;
+/// How often ships lose sight of one of several enemies, compared with [`Aim::keeps_s`].
+const LOSES: [f32; 5] = rules::space::skirmish::LOSES;
 
-/// The enemies are as far away from the ships as the ships from them. So in this share of the
-/// cases the enemy and those that attack the same ship lose sight of it too.
-const BOTH: f32 = 0.35;
+/// How often ships lose sight of the last enemy, compared with [`Aim::keeps_s`].
+const LOSES_LAST: [f32; 5] = rules::space::skirmish::LOSES_LAST;
+
+/// The chance that all ships that attack an enemy lose sight of it at the same moment.
+const TOGETHER: f32 = rules::space::skirmish::TOGETHER;
+
+/// The chance that the enemy loses sight of its own target at the same moment.
+const BOTH: f32 = rules::space::skirmish::BOTH;
 
 /// Such a ship follows its leader for so many seconds and attacks nobody.
-const FOLLOWS_S: u32 = 8;
+const FOLLOWS_S: u32 = rules::space::skirmish::FOLLOWS_S;
 
 /// The share of the runs that hit the front of a ship, by [`Attack`].
-const FRONT: [f32; ATTACKS] = [0.5, 0.92, 0.9, 0.95, 0.3, 0.65, 0.65];
+const FRONT: [f32; ATTACKS] = rules::space::skirmish::FRONT;
 
 /// The share of those runs that hit the left or the right of a ship with four shields.
-const ACROSS: f32 = 0.3;
+const ACROSS: f32 = rules::space::skirmish::ACROSS;
 
 /// How an attack stands. The pilots hit more often or less often because of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,7 +137,7 @@ pub enum Attack {
 pub const SIZES: usize = 5;
 
 /// The sizes of the attack runs of ships that nobody has measured. They are 1 on average.
-const RUNS: [f32; SIZES] = [0.3, 0.6, 0.9, 1.25, 1.95];
+const RUNS: [f32; SIZES] = rules::space::skirmish::RUNS;
 
 /// How many kinds of [`Attack`] there are.
 pub const ATTACKS: usize = 7;
@@ -487,38 +474,33 @@ fn spread_deg(error_deg: f32) -> f32 {
     error_deg + 1.5
 }
 
-/// What the guns of a ship do in an attack of each kind ([`Attack`]) when nobody has measured it.
-/// The first number is how much of their damage counts, with guns that look forward. The second
-/// one is added when all of them are turrets. The third one is how many seconds of their fire an
-/// attack run has. For [`Attack::Held`] and [`Attack::Late`] the first two are seconds as well.
-///
-/// The numbers follow those that were measured for a courier, a freighter and a small fighter.
-const GUNS: [(f32, f32, f32); ATTACKS] = [
-    (0.08, 0.06, 4.0),
-    (0.60, 0.80, 1.9),
-    (0.80, 1.30, 2.0),
-    (0.01, 0.05, 1.5),
-    (0.01, 0.0, 1.0),
-    (0.0, 0.12, 2.5),
-    (0.15, 0.02, 3.0),
-];
+/// The guns that look forward, by [`Attack`]. For [`Attack::Held`] and [`Attack::Late`] these are
+/// seconds, and otherwise the part of their damage that counts.
+const GUNS: [f32; ATTACKS] = rules::space::skirmish::GUNS;
 
-/// The same for the pass at the start.
-const GUNS_OF_PASS: (f32, f32, f32) = (0.50, 0.90, 1.1);
+/// What is added to [`GUNS`] when all guns are turrets.
+const TURRETS: [f32; ATTACKS] = rules::space::skirmish::TURRETS;
 
-/// What the missiles of a ship do in an attack of each kind when nobody has measured it. It is
-/// the share of those that it could fire that hit. For [`Attack::Held`], [`Attack::Late`] and the
-/// pass at the start it is a share of one salvo.
-const MISSILES: [f32; ATTACKS] = [0.05, 0.75, 0.6, 0.2, 0.1, 0.0, 0.1];
-const MISSILES_OF_PASS: f32 = 0.85;
+/// How many seconds of their fire an attack run has, by [`Attack`].
+const FIRE_S: [f32; ATTACKS] = rules::space::skirmish::FIRE_S;
+
+/// The three numbers above for the pass at the start.
+const GUNS_OF_PASS: [f32; 3] = rules::space::skirmish::GUNS_OF_PASS;
+
+/// The part of the missiles that hit, by [`Attack`]. For [`Attack::Held`] and [`Attack::Late`] it
+/// is a part of one salvo.
+const MISSILES: [f32; ATTACKS] = rules::space::skirmish::MISSILES;
+
+/// The part of one salvo that hits in the pass at the start.
+const MISSILES_OF_PASS: f32 = rules::space::skirmish::MISSILES_OF_PASS;
 
 /// How well `own` hits `target` when nobody has measured it.
 fn estimate(own: &CombatProfile, target: &CombatProfile) -> Aim {
     // How much of the target the shots of a gun find from the usual distance.
-    let far = fmax(own.reach_m * 0.35, 50.0);
+    let far = fmax(own.reach_m * rules::space::skirmish::REACH, 50.0);
     let spread = far * spread_deg(own.error_deg) * std::f32::consts::PI / 180.0;
     let guns = own.guns_per_s * fclamp(target.size_m / fmax(spread, 0.1), 0.0, 1.0);
-    let hits = |(ahead, turned, run_s): (f32, f32, f32), missiles: f32| {
+    let hits = |[ahead, turned, run_s]: [f32; 3], missiles: f32| {
         let of_guns = guns * (ahead + turned * own.turrets);
         let points = of_guns + missiles;
         // A missile is a run of its own.
@@ -531,7 +513,7 @@ fn estimate(own: &CombatProfile, target: &CombatProfile) -> Aim {
             points,
             hit,
             runs: RUNS.map(|size| fmax(run * size, hit)),
-            lasts: RUNS.map(|size| size * 2.0),
+            lasts: RUNS.map(|size| size * rules::space::skirmish::LASTS_S),
         }
     };
     let missiles_per_s = own.per_s - own.guns_per_s;
@@ -540,13 +522,13 @@ fn estimate(own: &CombatProfile, target: &CombatProfile) -> Aim {
             true => own.salvo,
             false => missiles_per_s,
         };
-        hits(GUNS[at], MISSILES[at] * missiles)
+        hits([GUNS[at], TURRETS[at], FIRE_S[at]], MISSILES[at] * missiles)
     });
     Aim {
         pass: hits(GUNS_OF_PASS, MISSILES_OF_PASS * own.salvo),
-        turn_s: 30.0,
-        meet_s: 6.0,
-        keeps_s: 100.0,
+        turn_s: rules::space::skirmish::COMES_BACK_S,
+        meet_s: rules::space::skirmish::MEETS_S,
+        keeps_s: rules::space::skirmish::KEEPS_S,
         attack,
     }
 }
@@ -1012,8 +994,13 @@ impl Skirmish {
                 };
                 let began = attackers.iter().map(|nth| self.sides[side][*nth].began);
                 let ago = self.seconds - began.max().unwrap_or(self.seconds);
-                let row = LOSES.iter().find(|(most, ..)| ago < *most);
-                let often = row.map_or(1.0, |row| if left[1] > 1 { row.1 } else { row.2 });
+                let row = LOSES_UNTIL_S.iter().position(|most| ago < *most);
+                let row = row.unwrap_or(LOSES_UNTIL_S.len());
+                let often = if left[1] > 1 {
+                    LOSES[row]
+                } else {
+                    LOSES_LAST[row]
+                };
                 // Every ship loses its target once in `keeps_s`, alone or with the others.
                 let foe = &self.sides[1 - side][at];
                 let row = self.sides[side][*first].kind * self.kinds.len();
