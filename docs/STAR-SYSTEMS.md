@@ -1183,7 +1183,8 @@ the square.
   Rocks that are very close to the camera fade away.
 - **Doorways.** Somebody at the port of a station can look into a docked ship and out of its windows.
   The planets around the ship are then drawn only in the opening, and those of the area only beside it.
-  Two docked ships have one sky, and it is drawn whole.
+  Two docked ships have one sky, and the opening between them does not cut it. The sky of a ship that
+  is docked at a station and at another ship is therefore cut only at the port of the station.
 - **Cost.** A scene without space has none of these meshes. At most 96 bodies and far ships are drawn at
   once, and the nearest ones come first.
 

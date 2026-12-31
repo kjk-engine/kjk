@@ -7580,7 +7580,7 @@ fn blasted(at: &Blended, ms: f64) -> Option<u64> {
 }
 
 /// Shows or hides `root` (a body's), if it is not so already.
-fn show(visibility: &mut Query<&mut Visibility>, root: Entity, shown: bool) {
+pub(crate) fn show(visibility: &mut Query<&mut Visibility>, root: Entity, shown: bool) {
     let wanted = if shown {
         Visibility::Inherited
     } else {

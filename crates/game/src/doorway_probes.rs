@@ -1459,6 +1459,10 @@ pub fn probes() -> Checks {
         ),
         ("a step through a doorway is no cut", step_or_cut()),
         (
+            "nobody has a second body after a step through a doorway",
+            crate::play_view::one_body_after_a_step(),
+        ),
+        (
             "a cell without a doorway takes no time",
             nothing_without_a_doorway(),
         ),

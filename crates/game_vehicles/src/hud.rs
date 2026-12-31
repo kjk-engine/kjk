@@ -413,9 +413,10 @@ fn damage_of<'a>(
 /// Says that a vehicle can be entered, and enters it when the use key is
 /// pressed. When the crosshair is on something that can be used or talked to, that
 /// goes first. KOTOR's controls have no crosshair. They select somebody far away by
-/// themselves, so the vehicle goes first there. A damaged part that the character is close
-/// enough to for a repair goes before the seats. In the room inside of a ship these are the
-/// seats and the parts of that ship, and the seats of a pod at one of its dock ports. In an
+/// themselves, so the target goes first there only while the character stands close enough to
+/// use it with the key ([`Targeted::takes_use_key`]). A damaged part that the character is
+/// close enough to for a repair goes before the seats. In the room inside of a ship these are
+/// the seats and the parts of that ship, and the seats of a pod at one of its dock ports. In an
 /// area they are also the seats of a pod at a port of a station that leads into this area.
 #[allow(clippy::too_many_arguments)]
 pub fn enter(
@@ -431,9 +432,10 @@ pub fn enter(
     let has_crosshair = modes.is_none_or(|modes| !modes.has(ModeCaps::KOTOR_CONTROLS));
     let busy = leader_busy(taken)
         || !photo_mode_off(photo)
-        || targeted
-            .filter(|_| has_crosshair)
-            .is_some_and(|targeted| targeted.object.is_some() && !targeted.choices.is_empty());
+        || targeted.is_some_and(|targeted| {
+            let can_be_used = targeted.object.is_some() && !targeted.choices.is_empty();
+            can_be_used && (has_crosshair || targeted.takes_use_key)
+        });
     let resolver = swap.resolver.as_deref();
     let ports = (joined.as_deref()).map_or_else(Vec::new, |own| at_ports(own, &swap.level));
     let around = (joined.as_deref()).and_then(|own| around(own, &swap.level));
@@ -978,8 +980,8 @@ fn rules_of(book: Option<&ActiveRules>) -> PartRules {
     book.map_or_else(PartRules::default, |book| sim::part_rules(&book.0))
 }
 
-/// What the pilot reads about the squad that the own ship leads: how many ships are in
-/// it, what they do, and the keys for the orders. `name` tells the name of a craft.
+/// What somebody who can give orders reads about the squad that the own ship leads: how many ships
+/// are in it, what they do, and the keys for the orders. `name` tells the name of a craft.
 fn wing_line(
     snapshot: &Snapshot,
     own: SimId,
@@ -1265,7 +1267,7 @@ pub fn speed(
                 let vehicle = catalog.vehicle(craft.body.as_ref()?.class)?;
                 Some(name_of(vehicle, swap.resolver.as_deref()))
             };
-            let wing = (seated.steers)
+            let wing = (seated.commands)
                 .then(|| wing_line(snapshot, seated.vehicle, &prompts, name))
                 .flatten();
             if let Some(line) = wing {

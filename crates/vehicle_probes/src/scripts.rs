@@ -90,6 +90,10 @@ int AddAvailableNPCByObject(int nNPC, object oCreature);
 int AddPartyMember(int nNPC, object oCreature);
 // 23
 void GiveGoldToCreature(object oCreature, int nGP);
+// 24
+object GetFirstPC();
+// 25
+void ActionAttack(object oAttackee, int bPassive = FALSE);
 "#;
 
 /// What stands at the top of each script.
@@ -142,7 +146,12 @@ fn vehicles() -> Result<VehicleCatalog, String> {
 
 impl Drive {
     /// Lets `script` of `cell` run in the next step, called by `caller`.
-    fn calls(&mut self, cell: CellId, script: &str, caller: SimId) -> Result<(), String> {
+    pub(crate) fn calls(
+        &mut self,
+        cell: CellId,
+        script: &str,
+        caller: SimId,
+    ) -> Result<(), String> {
         let mut pending = Pending::new(script, ObjectId(caller.0));
         pending.origin_cell = cell;
         let queue = |state: &mut sim::script::State| state.pending.push_back(pending);

@@ -266,6 +266,23 @@ impl SimWorld {
         true
     }
 
+    /// Changes this world as a check wants it. A snapshot has the numbers that entities can get,
+    /// but only the next number of the items and effects. So those of this world stay as they were.
+    #[cfg(feature = "probes")]
+    pub fn change(
+        &mut self,
+        change: impl FnOnce(&mut crate::Snapshot),
+    ) -> Result<(), super::InstallError> {
+        let before = self.cell_ids();
+        let mut snapshot = self.snapshot();
+        change(&mut snapshot);
+        let level = self.level().clone();
+        self.restore_from(&snapshot, &level)?;
+        let entity = self.cell_ids().entity;
+        self.set_cell_ids(sim_core::CellIds { entity, ..before });
+        Ok(())
+    }
+
     /// Knocks the character `id` out for `for_ms`, also in a seat, as a check wants it. It tells
     /// whether the character is in this world.
     #[cfg(feature = "probes")]

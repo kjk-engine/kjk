@@ -120,14 +120,16 @@ fn camera_goes_through() -> Result<String, String> {
 
 /// The camera is nearer to the opening than the hull stands out. What is beside the camera or behind
 /// it is not seen through the opening, so it is drawn, also at exactly the distance of the camera.
+/// Only a hull in the doorway itself is left out there too ([`Cut::for_hulls`]).
 fn nothing_beside_the_camera() -> Result<String, String> {
     let mut numbers = Numbers(0x7e57_0001);
     let opening = Opening {
         from_world: Affine3A::IDENTITY,
         half: Vec2::new(0.8, 1.25),
     };
-    let cut = Cut::new(&[], &[opening]).for_hulls();
-    let mut count = 0;
+    let room = Cut::new(&[], &[opening]);
+    let hulls = room.for_hulls();
+    let (mut count, mut left_out) = (0, 0);
     for _ in 0..200 {
         let part = numbers.place();
         let eye = Vec3::new(-HULL_M * (0.1 + 0.8 * part.x.abs()), part.y * 0.7, part.z);
@@ -135,19 +137,23 @@ fn nothing_beside_the_camera() -> Result<String, String> {
             let aside = numbers.place() * 0.5;
             for aside in [aside, aside.with_y(0.0), aside.with_z(0.0), Vec3::ZERO] {
                 let at = Vec3::new(eye.x - back, eye.y + aside.y, eye.z + aside.z);
-                count += 1;
-                if !cut.draws(eye, at) {
-                    return Err(format!("{at} is left out, and the camera is at {eye}"));
+                let is_beside = at.yz().abs().cmpgt(opening.half + HULL_GAP_M).any();
+                let is_in_doorway = at.x.abs() < HULL_M && !is_beside;
+                (count, left_out) = (count + 1, left_out + u32::from(is_in_doorway));
+                if !room.draws(eye, at) || hulls.draws(eye, at) == is_in_doorway {
+                    return Err(format!("{at} is drawn wrongly, and the camera is at {eye}"));
                 }
             }
         }
         // A point between the camera and the opening is left out.
         let before = eye.with_x(eye.x / 2.0);
-        if cut.draws(eye, before) {
+        if hulls.draws(eye, before) {
             return Err(format!("{before} is drawn, and the camera is at {eye}"));
         }
     }
-    Ok(format!("{count} points beside and behind the camera"))
+    Ok(format!(
+        "{count} points beside and behind the camera, {left_out} of them in the doorway"
+    ))
 }
 
 /// A box of which a point is drawn is never left out, and most boxes beside the opening are.
