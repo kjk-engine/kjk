@@ -9,7 +9,8 @@ of a ship in a very large galaxy.
 - **The jump drive.** A ship with the usual drive jumps 10 light years. The part "Long-range drive"
   needs 0.6 times as long for a jump, and a ship with it jumps 16.7 light years. The travel rule
   `range_by_drive = 1` makes the range depend on the drive.
-- **The ship.** The Pathfinder in `records/ship.rec.toml` has mounts of three sizes. A part fits
+- **The ship.** The game begins beside the Pathfinder at Haven Dock. The field `first_ship` of the
+  station says so. The Pathfinder in `records/ship.rec.toml` has mounts of three sizes. A part fits
   when it is not larger than its mount. The pilot can switch the flight computer off, and then the
   ship keeps its direction while the nose turns.
 - **Jobs.** Shift+J opens the job board. It lists the jobs of the station that is less than 100

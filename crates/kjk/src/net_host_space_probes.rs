@@ -50,7 +50,7 @@ fn level(ports: &server_port::Ports) -> Level {
         .with_vehicles(Arc::clone(ports.vehicles()))
         .with_universe(Arc::clone(ports.stars()))
         .with_kind(CellKind::Space)
-        .with_crafts(space_arena::crafts())
+        .with_crafts(space_arena::crafts_in(ports.stars(), ports.vehicles()))
 }
 
 fn ports() -> Result<server_port::Ports, String> {
@@ -59,10 +59,14 @@ fn ports() -> Result<server_port::Ports, String> {
 
 /// The courier in `world`.
 fn courier(world: &Snapshot) -> Option<SimId> {
-    let courier = InternId::of(COURIER);
+    ship_in(world, InternId::of(COURIER))
+}
+
+/// The ship of the class `class` in `world`.
+fn ship_in(world: &Snapshot, class: InternId) -> Option<SimId> {
     let mut crafts = world.crafts.iter();
     crafts
-        .find(|(_, craft)| craft.body.is_some_and(|body| body.class == courier))
+        .find(|(_, craft)| craft.body.is_some_and(|body| body.class == class))
         .map(|(id, _)| *id)
 }
 
@@ -80,6 +84,12 @@ impl Stage {
 
     fn among(ports: &server_port::Ports) -> Result<Self, String> {
         let level = level(ports);
+        // The stage names the ship beside the pad first and the station second.
+        let first = level
+            .crafts()
+            .first()
+            .ok_or("the stage has no ship")?
+            .vehicle;
         let sheet = Sheet::dev_jedi();
         let rules = Arc::new(RuleBook::defaults());
         let mut universe = begin((level, sheet), rules, 2, false)?;
@@ -89,13 +99,18 @@ impl Stage {
             let new = new.ok_or("the pad does not run")?;
             universe.add_character(seat, &new)?;
         }
-        Self::of(universe)
+        Self::with_ship(universe, first)
     }
 
     /// The stage in `universe`, before its first tick.
-    fn of(mut universe: Universe) -> Result<Self, String> {
+    fn of(universe: Universe) -> Result<Self, String> {
+        Self::with_ship(universe, InternId::of(COURIER))
+    }
+
+    /// The same when the ship beside the pad is of the class `class`.
+    fn with_ship(mut universe: Universe, class: InternId) -> Result<Self, String> {
         let pad = universe.cell_mut(PAD).ok_or("there is no pad")?;
-        let ship = courier(&pad.snapshot()).ok_or("there is no courier")?;
+        let ship = ship_in(&pad.snapshot(), class).ok_or("the ship beside the pad is gone")?;
         Ok(Self {
             universe,
             ship,
@@ -283,6 +298,11 @@ fn in_a_project() -> Result<String, String> {
         says.push(wanted);
     }
     let mut stage = Stage::among(&stars)?;
+    let pad = stage.universe.cell_mut(PAD).ok_or("there is no pad")?;
+    let pathfinder = InternId::of("frontier:vehicle/pathfinder");
+    if ship_in(&pad.snapshot(), pathfinder) != Some(stage.ship) {
+        return Err("the Pathfinder does not wait beside the pad in Frontier".into());
+    }
     for _ in 0..125 {
         stage.step(None);
     }
@@ -294,7 +314,7 @@ fn in_a_project() -> Result<String, String> {
     let forge = InternId::of("frontier:system/forge");
     stage.goes(Goal::Jump(forge))?;
     Ok(format!(
-        "the stage is beside {}. A ship takes off from it in Frontier and prepares for a jump to Forge",
+        "the stage is beside {}. The Pathfinder takes off from it in Frontier and prepares for a jump to Forge",
         says.join(" and ")
     ))
 }

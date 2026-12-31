@@ -1162,6 +1162,10 @@ impl UniverseCatalog {
                 let vehicle = found.and_then(|id| vehicles.vehicle(id));
                 station.reach_m = vehicle.map_or(0.0, |vehicle| vehicle.reach);
             }
+            if let Some(ship) = &station.record.first_ship {
+                let known = |id: InternId| vehicles.vehicle(id).is_some();
+                faults.find(&station.name, "first_ship", ship, &[VEHICLE], known);
+            }
         }
         for site in self.sites.values() {
             for (nth, story) in site.record.story_ships.iter().enumerate() {

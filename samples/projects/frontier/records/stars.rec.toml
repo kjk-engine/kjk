@@ -60,6 +60,8 @@ record = "frontier:station/haven_dock"
 name = "Haven Dock"
 parent = "frontier:body/haven_prime"
 vehicle = "kjk.vehicles:vehicle/waystation"
+# The ship of the player waits here.
+first_ship = "frontier:vehicle/pathfinder"
 space_radius_km = 100
 orbit = { radius_km = 22_000, period_days = 0.5, phase_deg = 90 }
 

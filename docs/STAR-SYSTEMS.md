@@ -154,6 +154,7 @@ are those of a body.
 | `name` | The name that the player reads. |
 | `parent` | The body that the station goes around. |
 | `vehicle` | The record of the vehicle that the station is in space. Nobody can see or reach a station without this field in space. |
+| `first_ship` | The record of the vehicle that waits beside the landing pad when players begin a game at this station (`kjk play --stage space`). A courier waits there without this field. |
 | `faction` | The faction that the crew of the station fights for. It is the number of a row in the game's table of factions (`repute.2da`). The guns of a station without this field fire at nobody. See "Stations that fight". |
 | `space_radius_km` | A ship within this distance moves along with the station, in kilometres. It is 100 without this field. |
 | `turn_deg` | How the station is turned, as yaw, pitch and roll in degrees. |
