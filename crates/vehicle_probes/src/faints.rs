@@ -74,19 +74,22 @@ fn orders_no_ships() -> Result<String, String> {
     )
 }
 
-/// A pilot who is knocked out does not send the ship on a journey. After that the pilot can.
+/// A pilot who is knocked out does not send the ship on a journey, and a pilot who is awake does.
+/// The order comes before the inside of the ship is there, because the pilot falls into it then.
 fn begins_no_jump() -> Result<String, String> {
     let away_m = [(DANTOOINE_KM + 20_000.0) * 1_000.0, 0.0, 0.0];
-    let level = |level: Level| level;
-    let (drive, universe, ship) = Trip::begin_in_traffic(catalogs()?, away_m, level)?;
-    let mut trip = Trip::over(drive, universe, (ship, DANTOOINE), true);
-    trip.drive.enter(PILOT);
-    trip.drive.seated(PILOT)?;
-    let player = trip.drive.player;
-    faints(&mut trip.drive, player, 1.0)?;
     let mut told = Vec::new();
-    for waits_s in [0.1, 1.5] {
-        trip.fly(Command::default(), waits_s)?;
+    for is_out in [true, false] {
+        let level = |level: Level| level;
+        let (drive, universe, ship) = Trip::begin_in_traffic(catalogs()?, away_m, level)?;
+        let mut trip = Trip::over(drive, universe, (ship, DANTOOINE), true);
+        trip.drive.enter(PILOT);
+        trip.drive.seated(PILOT)?;
+        if is_out {
+            let player = trip.drive.player;
+            faints(&mut trip.drive, player, 1.0)?;
+        }
+        trip.fly(Command::default(), 0.1)?;
         let refused = trip.order(TravelOrder::Go(Goal::Jump(id(TATOO_SYSTEM))))?;
         let charges = matches!(trip.travel()?, Some(Travel::Charging { .. }));
         told.push((trip.drive.seat()?, refused.is_some(), charges));
@@ -94,7 +97,7 @@ fn begins_no_jump() -> Result<String, String> {
     check(
         told == [(Some(PILOT), true, false), (Some(PILOT), false, true)],
         format!(
-            "the seat of the pilot, whether the order was refused, and whether the ship charged for the jump, first while the pilot was knocked out and then after that: {told:?}"
+            "the seat of the pilot, whether the order was refused, and whether the ship charged for the jump, first for a pilot who was knocked out and then for one who was awake: {told:?}"
         ),
     )
 }
@@ -150,19 +153,21 @@ fn turns_no_guns() -> Result<String, String> {
     )
 }
 
-/// A companion in a turret fires at an enemy, but not while the companion is knocked out.
-fn fires_no_guns() -> Result<String, String> {
+/// How many shots a companion in a turret fires in each of three parts of 4 seconds, and whether
+/// the companion is still in the seat after that. With `faints_then` the companion is knocked out
+/// for the second part. The enemy is still too far away in the first part.
+fn shots_of_companion(faints_then: bool) -> Result<([usize; 3], bool), String> {
+    const PART_S: u16 = 4;
     let mut fight = aboard_of(with_gunner()?, PILOT, 0.0)?;
     let who = sit_down(&mut fight, TOP)?;
     let foe = enemy(&mut fight, [1_200.0, 300.0, 400.0], 200.0)?;
     let ships = [foe, fight.drive.craft];
-    let mut shots = Vec::new();
-    for part in 0..3 {
-        if part == 1 {
-            faints(&mut fight.drive, who, 10.0)?;
+    let mut shots = [0; 3];
+    for (part, count) in shots.iter_mut().enumerate() {
+        if part == 1 && faints_then {
+            faints(&mut fight.drive, who, f32::from(PART_S))?;
         }
-        let mut count = 0;
-        for tick in 0..10 * TICKS_A_SECOND {
+        for tick in 0..u64::from(PART_S) * TICKS_A_SECOND {
             if tick % 50 == 0 {
                 for craft in ships {
                     change_of(&mut fight, craft, |systems| systems.hull = 1_800)?;
@@ -170,17 +175,21 @@ fn fires_no_guns() -> Result<String, String> {
             }
             fight.drive.step(Command::default(), None);
             let of_top = fired(&mut fight)?.into_iter();
-            count += of_top.filter(|shot| shot.gun == TOP_GUN).count();
+            *count += of_top.filter(|shot| shot.gun == TOP_GUN).count();
         }
-        shots.push(count);
     }
     let seats = fight.drive.state()?.seats.ok_or("no seats")?;
-    let stays = seats.0[usize::from(TOP)].occupant == Some(who);
+    Ok((shots, seats.0[usize::from(TOP)].occupant == Some(who)))
+}
+
+/// A companion who is knocked out in a turret fires no guns. After that the companion fires again.
+fn fires_no_guns() -> Result<String, String> {
+    let (awake, _) = shots_of_companion(false)?;
+    let (shots, stays) = shots_of_companion(true)?;
     check(
-        stays && shots[0] > 0 && shots[1] == 0 && shots[2] > 0,
+        stays && awake[1] > 0 && awake[2] > 0 && shots[1] == 0 && shots[2] > 0,
         format!(
-            "the companion in the turret fired {} shots in 10 s, {} in the next 10 s while knocked out, and {} in the 10 s after that. The companion stayed in the seat: {stays}",
-            shots[0], shots[1], shots[2]
+            "a companion in the turret who was awake fired {awake:?} shots in three parts of 4 s. One who was knocked out in the second part fired {shots:?} and stayed in the seat: {stays}"
         ),
     )
 }

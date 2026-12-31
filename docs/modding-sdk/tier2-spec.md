@@ -630,7 +630,9 @@ subscribes to, without the facts of the event, and a day of the campaign passes 
 the game and plays the second half again. The test fails when the two states are not equal, or when
 the mod cannot be loaded. A state has the characters, the values, tables and components of the mod,
 and the money, items and quests of the campaign. The report has the number of calls of the mod's
-functions, and how many of them failed. The test plays the mod alone, so it cannot test a mod that
+functions, and how many of them failed. The test also fails when no call succeeded, or when a call
+that was not for an event failed. A single call for an event may fail, because the events have no
+facts here. The test plays the mod alone, so it cannot test a mod that
 needs other mods.
 
 The last command needs kjk's source, because a released kjk does not have `playthrough`

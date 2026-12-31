@@ -313,11 +313,10 @@ impl Traffic {
         let fleet = self.fleets.get(&id)?;
         let def = skies.catalog.traffic_of(fleet.of)?;
         let profile = def.profile.as_ref()?;
-        let cargo = cargo_of(def, fleet.cargo.is_some());
-        let ships = fleet.ships.iter().map(|ship| Entrant {
+        let ships = fleet.ships.iter().enumerate().map(|(nth, ship)| Entrant {
             profile: Arc::clone(profile),
             hull: f32::from(ship.hull) / f32::from(WHOLE),
-            cargo,
+            cargo: cargo_of(def, fleet.has_cargo(nth)),
         });
         Some(ships.collect())
     }
@@ -613,7 +612,7 @@ impl Traffic {
                     tell(TrafficStep::Surrendered);
                 }
                 if matches!(end.fate, Fate::Down | Fate::Surrendered)
-                    && let Some(event) = self.lose_at(skies, id, (nth, gives), at_ms)
+                    && let Some(event) = self.lose_at(skies, id, nth, at_ms)
                 {
                     tell(event.what);
                 }

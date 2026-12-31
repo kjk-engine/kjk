@@ -19,15 +19,14 @@ use net::session::cells_msg::CellNotice;
 use net::session::msg::Message;
 use sim::action::Action;
 use sim::interest::{AddedInterest, Doors};
-use sim::notice::Notice;
 use sim::probe::{Checks, check};
 use sim::{
     Command, CraftAtPort, Level, PortEntry, Seat, Snapshot, TickInput, Universe, UniverseHead,
     buttons, port_in_area,
 };
 use sim_core::universe::{CellFrame, FrameMotion, PortalSpec};
-use sim_core::{CellId, InternId, SimId};
-use sim_world::craft::{Contact, vehicle_buttons};
+use sim_core::{CellId, CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
+use sim_world::craft::{Contact, RigidState, vehicle_buttons};
 use space_api::UniverseCatalog;
 use universe_host::probes::rig::{Begun, Rig, Saved};
 use vehicle_api::VehicleCatalog;
@@ -41,7 +40,7 @@ use crate::ports::{COLLAR, HALL, SITE, STATION, TEXT, Waypoint, area};
 use crate::traffic::catalogs;
 use crate::travel::{GUEST, PILOT, Trip, id};
 use crate::travellers::Planet;
-use crate::{CELL as SPACE, COURIER, TICKS_A_SECOND, holding, length};
+use crate::{BIKE, CELL as SPACE, COURIER, TICKS_A_SECOND, holding, length};
 
 const BOARDING_POD: &str = "kjk.vehicles:vehicle/boarding_pod";
 
@@ -657,28 +656,34 @@ fn waits_without_sensors() -> Result<String, String> {
     )
 }
 
-/// A player in the hall asks for the seat of the pod at the port before the player's computer has
-/// the space around the station. The player waits and hears no refusal, and sits down as soon as
-/// the computer has that cell.
+/// A player in the hall, where a bike stands, asks for the seat of the pod at the port before the
+/// player's computer has the space around the station. The player waits and hears no refusal, and
+/// sits down as soon as the computer has that cell.
 fn waits_in_silence() -> Result<String, String> {
     let mut trip = in_hall(BOARDING_POD)?;
     let pod = trip.ship;
+    // An area without any vehicle never answers a wish for a seat, so a bike stands there too.
+    let catalog = Arc::clone(trip.drive.level.vehicles());
+    let bike = (catalog.vehicle(InternId::of(BIKE))).ok_or("there is no bike")?;
+    let at = CraftPos::from_metres([3.0, 3.0, 1.0]).ok_or("too far")?;
+    let body = RigidState::at(at, DetQuat::IDENTITY);
+    let bike = catalog.new_craft(bike, body, Medium::Air, PartInstanceId::default);
+    (trip.drive.universe.spawn_craft_in_cell(HALL, &bike)).ok_or("no number is left")?;
     trip.drive.universe.set_portals_wait(true);
-    let told = |trip: &mut Trip| -> Vec<Notice> {
-        let hall = trip.drive.universe.cell_mut(HALL);
-        let told = hall.map(|cell| cell.take_notices());
-        let told = told.into_iter().flatten();
-        told.map(|(_, notice)| notice).collect()
-    };
-    told(&mut trip);
+    trip.heard.clear();
     let mut input = TickInput::default();
-    let vehicle = pod;
-    input.act(PILOT, Action::EnterSeat { vehicle, seat: 0 });
+    // As the client of a session with several cells sends it.
+    let wish = Action::EnterSeat {
+        vehicle: pod,
+        seat: 0,
+    };
+    let action = Box::new(wish);
+    input.act(PILOT, Action::InCell { cell: HALL, action });
     trip.tick(&input)?;
     for _ in 0..TICKS_A_SECOND / 2 {
         trip.tick(&TickInput::default())?;
     }
-    let heard = told(&mut trip);
+    let heard = std::mem::take(&mut trip.heard);
     let waited = trip.drive.universe.seat_cell(PILOT) == Some(HALL);
     let cell = (trip.drive.universe.entity_cell(pod)).ok_or("the pod is gone")?;
     let mut input = TickInput::default();

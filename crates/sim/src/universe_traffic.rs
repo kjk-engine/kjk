@@ -219,9 +219,9 @@ enum Next {
     Nothing,
 }
 
-/// What the pilots of a group know of its cargo.
-fn cargo_of(skies: Skies<'_>, traffic: &Traffic, fleet: UniverseId) -> Cargo {
-    let Some(own) = traffic.fleet(fleet).filter(|own| own.cargo.is_some()) else {
+/// What the pilot of the ship with the place `nth` in a group knows of its cargo.
+fn cargo_of(skies: Skies<'_>, traffic: &Traffic, (fleet, nth): (UniverseId, usize)) -> Cargo {
+    let Some(own) = traffic.fleet(fleet).filter(|own| own.has_cargo(nth)) else {
         return Cargo::None;
     };
     let def = skies.catalog.traffic_of(own.of);
@@ -538,7 +538,7 @@ impl Universe {
             if crafts.iter().any(is_away) {
                 continue;
             }
-            let dropped = self.see_to_cargo(skies, traffic, (fleet, &crafts), &seen, told);
+            self.see_to_cargo(skies, traffic, (fleet, &crafts), &seen, told);
             // Who is gone, out of action or in the hands of somebody else flies no more.
             let mut nth = 0;
             while let Some((id, _)) = crafts.get(nth).copied() {
@@ -556,7 +556,7 @@ impl Universe {
                         what: TrafficStep::Surrendered,
                     });
                 }
-                told.extend(traffic.lose(skies, fleet, (nth, dropped.contains(&id))));
+                told.extend(traffic.lose(skies, fleet, nth));
                 if let Some((cell, craft)) = craft {
                     if let Some(cell) = self.cell_mut(*cell) {
                         craft_fleets::release(&mut cell.sim_mut().world, id);
@@ -676,8 +676,7 @@ impl Universe {
 
     /// The goods that a ship of the group `fleet` threw away or had on board when it
     /// surrendered go to the closest group of raiders. Without one they are lost. The pilots
-    /// hear whether there is anything left. The answer is the ships that have lost their goods in
-    /// this way now.
+    /// hear whether there is anything left.
     fn see_to_cargo(
         &mut self,
         skies: Skies<'_>,
@@ -685,8 +684,7 @@ impl Universe {
         (fleet, crafts): (UniverseId, &[Craft]),
         seen: &BTreeMap<SimId, (CellId, Seen)>,
         told: &mut Vec<TrafficEvent>,
-    ) -> BTreeSet<SimId> {
-        let mut dropped = BTreeSet::new();
+    ) {
         for (nth, (id, _)) in crafts.iter().enumerate() {
             let Some((cell, craft)) = seen.get(id) else {
                 continue;
@@ -714,15 +712,13 @@ impl Universe {
                     }
                 }
                 self.load(*cell, *id, Cargo::None);
-                dropped.insert(*id);
                 continue;
             }
-            let has = cargo_of(skies, traffic, fleet);
+            let has = cargo_of(skies, traffic, (fleet, nth));
             if craft.cargo != has {
                 self.load(*cell, *id, has);
             }
         }
-        dropped
     }
 
     fn load(&mut self, cell: CellId, id: SimId, cargo: Cargo) {
@@ -996,7 +992,7 @@ impl Universe {
                         true => Order::Go(at),
                         false => Order::Free,
                     },
-                    cargo: cargo_of(skies, traffic, near.fleet),
+                    cargo: cargo_of(skies, traffic, (near.fleet, nth)),
                     ..CraftPilot::new(def.pilot, def.record.faction)
                 }),
             };

@@ -1548,17 +1548,26 @@ impl ModManifest {
     /// The hook functions of the module that are never called, because `mod.toml` does not say
     /// what they are for. The mod loads all the same. `kjk mod check` warns its author.
     pub fn unused_hooks(&self) -> Vec<&'static str> {
-        let hooks = self.wasm.iter().flat_map(|wasm| &wasm.hooks);
-        hooks
-            .filter_map(|(hook, _)| match hook.as_str() {
-                mod_abi::wasm::EXPORT_ON_EVENT if self.events.is_empty() => Some(
-                    "mod.toml lists the hook function `kjk_on_event`, but `[events.subscribe]` names no event for it",
-                ),
-                mod_abi::wasm::EXPORT_SERVICE_CALL if self.provides.is_empty() => Some(
-                    "mod.toml lists the hook function `kjk_service_call`, but `[[provides]]` names no interface for it",
-                ),
-                _ => None,
-            })
+        // Always in this order, whatever the order of `WASM_HOOKS` is.
+        let known = [
+            (
+                mod_abi::wasm::EXPORT_ON_EVENT,
+                self.events.is_empty(),
+                "mod.toml lists the hook function `kjk_on_event`, but `[events.subscribe]` names no event for it",
+            ),
+            (
+                mod_abi::wasm::EXPORT_SERVICE_CALL,
+                self.provides.is_empty(),
+                "mod.toml lists the hook function `kjk_service_call`, but `[[provides]]` names no interface for it",
+            ),
+        ];
+        let is_listed = |hook: &str| {
+            let mut hooks = self.wasm.iter().flat_map(|wasm| &wasm.hooks);
+            hooks.any(|(own, _)| own == hook)
+        };
+        (known.into_iter())
+            .filter(|(hook, is_unused, _)| *is_unused && is_listed(hook))
+            .map(|(.., text)| text)
             .collect()
     }
 }

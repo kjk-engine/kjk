@@ -124,10 +124,16 @@ fn an_old_player_in_the_save() -> Result<String, String> {
     servers.breaks_database(1, true);
     servers.rigs[1].leave(at);
     let old = servers.rigs[1].let_go(at).client.token;
+    // Nobody else gets the seat before that.
+    let free_at = servers.rigs[1].now.plus(RECONNECT_US);
+    servers.until("the seat of the old player is free", 90.0, |servers| {
+        servers.rigs[1].now > free_at
+    })?;
     servers.jump();
     servers.until("the answer is on the disk", 40.0, |servers| {
         servers.has_file(".answer")
     })?;
+    let came = servers.passages(1);
     let claim = Arc::clone(&servers.databases[1]).claim(1);
     let in_save = claim.map_err(|why| why.to_string())?.guests.len();
     servers.breaks_database(1, false);
@@ -148,7 +154,12 @@ fn an_old_player_in_the_save() -> Result<String, String> {
     }
     let (is_right, detail) = servers.judge();
     check(
-        is_right && in_save == 1 && lost > 0 && got.is_none() && stored == [own],
+        is_right
+            && matches!(came[..], [Passage::Arrived { .. }])
+            && in_save == 1
+            && lost > 0
+            && got.is_none()
+            && stored == [own],
         format!(
             "the save has {in_save} player with the character {own:?} in {seat:?}, and the server lost {lost} ticks. The crew had its characters again {there_s:.2} s after the start. The old player came first and got the character {got:?}, and {stored:?} are stored. {detail}"
         ),
