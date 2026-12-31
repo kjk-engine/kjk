@@ -376,6 +376,8 @@ fn with_a_group() -> Result<String, String> {
 
         let handoff = pair.here.hand_off(other, 1).map_err(text)?;
         same("left", total(&pair.here), case.left);
+        // Nobody arrives in the tick in which they left.
+        pair.steps(&[], &[THERE]);
         arrive(&mut pair.there, &handoff, Seat(2))?;
         pair.steps(&[], &[THERE, Seat(2)]);
         let [first, second] = [who, other].map(|who| things(&pair.there, who));
