@@ -1072,6 +1072,7 @@ fn run_queue(
             op,
             value,
             limit,
+            otherwise,
         } => {
             let root = serde_json::Value::Object(
                 facts
@@ -1083,7 +1084,12 @@ fn run_queue(
             let found = golden::expect::pointer_at(&root, pointer);
             if golden::expect::compare(found, *op, value) {
                 true
-            } else if active.since.elapsed() > *limit {
+            } else if active.since.elapsed() <= *limit {
+                false
+            } else if let Some(words) = otherwise {
+                queue.pending.push_front(Command::Ui(words.clone()));
+                true
+            } else {
                 let command = active.command.clone();
                 let last = found
                     .map(ToString::to_string)
@@ -1097,8 +1103,6 @@ fn run_queue(
                         op.symbol()
                     ),
                 );
-                false
-            } else {
                 false
             }
         }

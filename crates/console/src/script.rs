@@ -67,11 +67,15 @@ pub enum Command {
     Until(String),
     /// Waits until a JSON pointer inside `DumpFacts` satisfies `op value`
     /// (`await /rtwp/round/in_combat == true 10s`), up to `limit` (default 30 s).
+    /// The run fails after that. With `or ui …` at the end it goes on instead, and
+    /// this `ui` command comes next (`await /net/seat >= 0 4s or ui keys up KeyW`).
     Await {
         pointer: String,
         op: golden::expect::Op,
         value: serde_json::Value,
         limit: Duration,
+        /// The words of the `ui` command after `or`.
+        otherwise: Option<Vec<String>>,
     },
     /// Installs a module, arriving at a door or waypoint (or its entry),
     /// and finishes when the world is up in it (`module`), or as soon as
@@ -219,12 +223,15 @@ impl fmt::Display for Command {
                 op,
                 value,
                 limit,
-            } => write!(
-                f,
-                "await {pointer} {} {value} {}ms",
-                op.symbol(),
-                limit.as_millis()
-            ),
+                otherwise,
+            } => {
+                let (op, ms) = (op.symbol(), limit.as_millis());
+                write!(f, "await {pointer} {op} {value} {ms}ms")?;
+                match otherwise {
+                    Some(words) => write!(f, " or ui {}", words.join(" ")),
+                    None => Ok(()),
+                }
+            }
             Command::Module {
                 module,
                 arrival,
@@ -715,8 +722,19 @@ fn wait_for(amount: &str) -> Option<WaitFor> {
 }
 
 fn parse_await(args: &[&str]) -> Result<Command, String> {
+    let usage = "await takes POINTER OP VALUE [LIMIT] [or ui ...]";
+    let (args, otherwise) = match args.iter().position(|word| *word == "or") {
+        Some(at) => match &args[at + 1..] {
+            ["ui", words @ ..] if !words.is_empty() => {
+                let words = words.iter().map(ToString::to_string).collect();
+                (&args[..at], Some(words))
+            }
+            _ => return Err(usage.to_string()),
+        },
+        None => (args, None),
+    };
     if args.len() < 3 {
-        return Err("await takes POINTER OP VALUE [LIMIT]".to_string());
+        return Err(usage.to_string());
     }
     let pointer = args[0];
     if !pointer.starts_with('/') {
@@ -740,6 +758,7 @@ fn parse_await(args: &[&str]) -> Result<Command, String> {
         op,
         value,
         limit,
+        otherwise,
     })
 }
 

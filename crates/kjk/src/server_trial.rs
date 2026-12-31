@@ -653,6 +653,9 @@ fn heading(turn: [f64; 4]) -> f64 {
     y.atan2(x).to_degrees()
 }
 
+/// Waits until the character has gone from the room of a ship into the cell around it.
+const IS_OUTSIDE: &str = "await /net/cells_here/0/scene == shown";
+
 /// The commands that both players use in several stages.
 impl Script {
     /// The character turns to `yaw`, in degrees, and stands still again. Without this it would run
@@ -715,15 +718,34 @@ impl Script {
 
     /// The pilot stands up, walks to the airlock of the courier and leaves it over the ramp or
     /// through the dock port. The helm is in front of the airlock, and the airlock is on the left.
+    /// Somebody of the area can stand at the foot of the ramp. The character then steps back, waits
+    /// and walks on a little to the side.
     fn gets_out(self) -> Self {
-        self.then("seat leave")
+        let mut script = self
+            .then("seat leave")
             .then("wait 4s")
             .faces(180.0)
             .holds("KeyW", "/play/soles_m/0", Limit::AtMost(3.5))
             .then("wait 1s")
             .faces(90.0)
-            .then("ui keys hold KeyW")
-            .then("await /net/cells_here/0/scene == shown 15s")
+            .then("ui keys hold KeyW");
+        for side in ["KeyA", "KeyD", "KeyD", "KeyA"] {
+            let [hold, up] = ["hold", "up"].map(|way| format!("{way} {side}"));
+            // Outside, each of these is over at once and presses nothing.
+            for (limit, keys) in [
+                ("4s", "up KeyW"),
+                ("100ms", "hold KeyS"),
+                ("500ms", "up KeyS"),
+                ("2s", "hold KeyW"),
+                ("100ms", hold.as_str()),
+                ("500ms", up.as_str()),
+            ] {
+                script = script.then(format!("{IS_OUTSIDE} {limit} or ui keys {keys}"));
+            }
+        }
+        script
+            .then(format!("{IS_OUTSIDE} 15s"))
+            .then("ui keys up KeyA KeyD KeyS")
             .then("wait 500ms")
             .then("ui keys up KeyW")
             .then("wait 3s")

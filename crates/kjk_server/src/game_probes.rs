@@ -303,19 +303,22 @@ impl GamePlayer {
         Ok(())
     }
 
-    fn port(&mut self, name: &str) -> Result<Level, String> {
-        let content = server_port::Content {
+    /// Calls `makes` with the records of this game and with what the program knows of them.
+    fn with_content<T>(&self, makes: impl FnOnce(server_port::Content<'_>) -> T) -> T {
+        let vehicles = engine().registry::<VehicleModels>().cloned();
+        makes(server_port::Content {
             game: self.mods.game,
             records: self.records.clone(),
-            vehicles: &engine()
-                .registry::<VehicleModels>()
-                .cloned()
-                .unwrap_or_else(VehicleModels::default),
+            vehicles: &vehicles.unwrap_or_else(VehicleModels::default),
             space: &SpacePlugins::of(engine()),
             area: None,
-        };
+        })
+    }
+
+    fn port(&mut self, name: &str) -> Result<Level, String> {
         self.made.push(name.to_string());
-        let level = server_port::port_of(content, name, Arc::new(AnimTable::stand_in()));
+        let anims = Arc::new(AnimTable::stand_in());
+        let level = self.with_content(|content| server_port::port_of(content, name, anims));
         let level = level.map_err(|why| why.to_string())?;
         self.stars = Some(Arc::clone(level.universe()));
         // The characters of this server have the items and the classes of the game.
@@ -337,7 +340,12 @@ impl GamePlayer {
             CellPlace::Record(name) => self.port(name),
             CellPlace::Module(request) => {
                 self.made.push(request.module.clone());
-                let level = MadeUp.level(request)?;
+                // The areas of a game have the vehicles of its records too. The room of a ship that
+                // stands in an area is made from the level of the area.
+                let anims = Arc::new(AnimTable::stand_in());
+                let ports =
+                    self.with_content(|content| server_port::Ports::beside_areas(content, anims))?;
+                let level = ports.with_records(MadeUp.level(request)?);
                 Ok(level
                     .with_combat_modes(combat_builtin::combat_modes())
                     .with_stage_plugins(combat_builtin::stage_plugins())
