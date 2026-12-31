@@ -708,6 +708,48 @@ pub fn seat_probes() -> sim::probe::Checks {
     ]
 }
 
+/// The bodies that a joined game prepares for an area of a server. The
+/// server plans the area for one player, and the scene still needs a body
+/// for each of its players (`load_joined`).
+#[cfg(feature = "probes")]
+pub fn joined_seat_probes(combat_modes: sim::CombatModeRegistry) -> sim::probe::Checks {
+    use sim::probe::check;
+    const PLAYERS: u8 = 3;
+    let what = "a game that joins in an area prepares the bodies of all players";
+    let discovery = crate::discover();
+    if discovery.get(Game::Kotor1).is_none() {
+        return vec![(what, Ok("KOTOR is not installed: skipped".into()))];
+    }
+    let options = Options {
+        force_stand_in: true,
+        combat_modes,
+        ..crate::net_play_options("danm14aa", None, None, 1, sim::combat::Sheet::dev_soldier())
+    };
+    let guest = Guest { players: Some(1) };
+    let load = |drawn| load_joined(&discovery, &options, Some(guest), false, drawn);
+    let of = |loaded: Loaded| {
+        let level = &loaded.sim.level;
+        let of_scenes = (loaded.sim.lifecycle.as_ref())
+            .and_then(|own| own.body.as_ref())
+            .map(|body| body.seats);
+        let bodies = (loaded.view.bodies.len(), loaded.view.seats, of_scenes);
+        (level.resources().to_string(), bodies)
+    };
+    let checked = match (load(1).map(of), load(PLAYERS).map(of)) {
+        (Ok((alone, one)), Ok((joined, all))) => check(
+            one == (1, 1, Some(1))
+                && all == (usize::from(PLAYERS), PLAYERS, Some(PLAYERS))
+                && alone == joined,
+            format!(
+                "for one player {one:?}, for {PLAYERS} players {all:?}, the same level: {}",
+                alone == joined
+            ),
+        ),
+        (Err(why), _) | (_, Err(why)) => Err(why),
+    };
+    vec![(what, checked)]
+}
+
 /// Writes to the log where Jedi Academy's mod folder (Movie Duels) is read
 /// from, and each of its archives or `base/`'s that could not be opened.
 /// A player's report then says whether the hilts and stances could be
@@ -747,6 +789,19 @@ pub fn load_for(
     options: &Options,
     guest: Option<Guest>,
     sets: bool,
+) -> Result<Loaded, String> {
+    load_joined(discovery, options, guest, sets, 0)
+}
+
+/// `load_for`, for a session with at least `players_drawn` players. A server plans each of
+/// its areas for one player, so `options.seats` is 1 there. The scenes need
+/// the bodies of all players, or a player past the first is not drawn.
+pub fn load_joined(
+    discovery: &Discovery,
+    options: &Options,
+    guest: Option<Guest>,
+    sets: bool,
+    players_drawn: u8,
 ) -> Result<Loaded, String> {
     let script = options.moves.map(Script::parse).transpose()?;
     use crate::launch_times::timed;
@@ -1111,11 +1166,12 @@ pub fn load_for(
         world.set_rules(Arc::clone(&active_rules));
     }
     let bodies_started = std::time::Instant::now();
+    let drawn = seats.max(players_drawn);
     let tsl = world.level().game() == sim::combat::passive::Game::Tsl;
     let wears = wears(
         &options.bodies,
         (&world.snapshot(), tsl),
-        seats,
+        drawn,
         resolver.as_deref().ok(),
     )?;
     let (mut textures, mut missing) = (BTreeMap::new(), Vec::new());
@@ -1215,7 +1271,7 @@ pub fn load_for(
     let label: Vec<&str> = wears.iter().map(|wear| wear.body.as_str()).collect();
     let body = BodyScene {
         models: seat_models,
-        seats,
+        seats: drawn,
         textures,
         missing,
         notes,
@@ -1296,7 +1352,7 @@ pub fn load_for(
     };
     let view = PlayViewSetup {
         bodies,
-        seats,
+        seats: drawn,
         rig,
         body_rigs,
         trace: options.trace.map(std::path::Path::to_path_buf),
