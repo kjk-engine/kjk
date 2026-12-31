@@ -138,6 +138,9 @@ const CAUGHT: f32 = 0.012;
 /// body. The lower cloth moves too, and the two would throw each other.
 const ON_CLOTH: f32 = 0.5;
 
+/// The same for two panels that face each other. A leg throws one of them against the other.
+const FACING: f32 = 2.0;
+
 /// How much closer to the cloth the skin may lie than its closest point, in metres.
 const HOLLOW: f32 = 0.03;
 
@@ -1802,18 +1805,37 @@ impl Drape {
             return;
         }
         let mut slot = part.above;
-        for &lower in &cut.over[guide] {
+        let over = cut.over[guide].iter().map(|&lower| (lower, false));
+        let facing = cut.facing[guide].iter().map(|&other| (other, true));
+        for (lower, faces) in over.chain(facing) {
             let Some(own) = cut.parts.iter().find(|part| part.guide == lower) else {
                 continue;
             };
+            // A skirt that is turned over the waist lies on any side of the other one.
+            let hang = [part.guide, lower]
+                .iter()
+                .all(|&g| !self.turned[usize::from(g)]);
             for low in own.samples.clone() {
-                self.touch_corner(pattern, part, slot + low - own.samples.start, low);
+                let slot = slot + low - own.samples.start;
+                if hang || !faces {
+                    self.touch_corner(pattern, part, slot, low, faces);
+                } else {
+                    self.beneath[slot] = false;
+                }
             }
             slot += own.samples.len();
         }
     }
 
-    fn touch_corner(&mut self, pattern: &Pattern, part: &Part, slot: usize, low: usize) {
+    /// `faces` is for cloth that shows this guide its inner side.
+    fn touch_corner(
+        &mut self,
+        pattern: &Pattern,
+        part: &Part,
+        slot: usize,
+        low: usize,
+        faces: bool,
+    ) {
         let cut = &pattern.cut;
         let field = &self.cloth;
         let p = field.place[low];
@@ -1852,13 +1874,23 @@ impl Drape {
         // Only cloth that faces the same way belongs below it, and only as far as it reaches.
         // Cloth that was below it stays there when it turns over, or when it slides out at the
         // open edge.
-        let turned = field.normal[low].dot(field.normal[k]) < 0.3;
+        let same = field.normal[low].dot(field.normal[k]);
+        // A panel gets its place inside of the other one only face to face. It keeps the place
+        // when a leg throws both of them to the same side.
+        let turned = if faces {
+            same > if was_under { 0.5 } else { -0.3 }
+        } else {
+            same < 0.3
+        };
         if turned && !was_under {
             return;
         }
         let (far, normal) = measure(field, &cut.sample_patch[k], reach, p);
         let beyond = cut.at_edge[k] && self.beyond(pattern, k, way);
-        self.beneath[slot] = if turned || beyond {
+        self.beneath[slot] = if faces && beyond {
+            // Beside the open edge, two panels have no order.
+            false
+        } else if turned || beyond {
             was_under && far < RISEN
         } else {
             far < if was_under { THROUGH } else { 0.0 }
@@ -1889,8 +1921,9 @@ impl Drape {
             eases: 0.0,
         };
         self.lies_on(&contact, low as u16, room);
+        let speed = if faces { FACING } else { ON_CLOTH };
         self.contacts
-            .push(contact.gently(self.wool.out * ON_CLOTH * self.haste));
+            .push(contact.gently(self.wool.out * speed * self.haste));
     }
 
     /// Whether a place at the way `way` from the sample `k` lies beyond the

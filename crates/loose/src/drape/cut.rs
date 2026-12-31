@@ -305,6 +305,9 @@ pub struct Cut {
     pub(super) guide_sample: Vec<u16>,
     /// For each guide, the guides that it lies on.
     pub(super) over: Vec<Vec<u16>>,
+    /// For each skirt, the skirts whose inner sides face its own, as the front and the back
+    /// panel of a costume. Neither goes through the other.
+    pub(super) facing: Vec<Vec<u16>>,
     /// The guides in the order in which they are solved. A guide comes after
     /// the ones that it lies on, because it yields to them.
     pub(super) parts: Vec<Part>,
@@ -318,6 +321,9 @@ pub struct Cut {
     pub(super) longs: Vec<(u32, u32)>,
     /// The longest edge of these triangles at each point, in metres.
     pub(super) wide: Vec<f32>,
+    /// The other ends of the long edges at each prime point: a range of `span`.
+    pub(super) spans: Vec<(u32, u32)>,
+    pub(super) span: Vec<u32>,
     /// The prime points of each sample are a range of `prime`.
     pub(super) flocks: Vec<(u32, u32)>,
     /// The leading points of each sample, at the start of its range in `flocks`.
@@ -798,6 +804,7 @@ impl Cut {
         self.find_faces(dress);
         self.prime.extend(seams);
         self.wide.resize(self.prime.len(), 0.0);
+        self.spans.resize(self.prime.len(), (0, 0));
         self.join(dress);
         self.mix(dress);
         Ok(())
@@ -806,7 +813,11 @@ impl Cut {
     /// Finds the triangles between the prime points. Both sides of the cloth have the same
     /// ones, so each of them counts once.
     fn find_faces(&mut self, dress: &Dress) {
+        /// The middle of a shorter edge is at most 2.5 mm deep in a round thigh when both of its
+        /// ends lie on the skin, in metres.
+        const LONG: f32 = 0.04;
         let mut known = HashSet::new();
+        let mut spans: Vec<(u32, u32)> = Vec::new();
         self.wide = vec![0.0; self.prime.len()];
         for (number, (fine, drawn)) in dress.fine.iter().zip(&self.drawn).enumerate() {
             let mut of = vec![NONE_AT_ALL; fine.mesh.points.len()];
@@ -839,12 +850,27 @@ impl Cut {
                 let longest = p.distance(q).max(q.distance(r)).max(r.distance(p));
                 self.long.push((own.map(|k| k as u32), longest));
                 for (k, (at, next)) in [(p, q), (q, r), (r, p)].into_iter().enumerate() {
-                    for own in [own[k], own[(k + 1) % 3]] {
-                        self.wide[own] = self.wide[own].max(at.distance(next));
+                    let (ends, long) = ([own[k], own[(k + 1) % 3]], at.distance(next));
+                    for own in ends {
+                        self.wide[own] = self.wide[own].max(long);
+                    }
+                    if long > LONG {
+                        let [a, b] = ends.map(|k| k as u32);
+                        spans.extend([(a, b), (b, a)]);
                     }
                 }
             }
         }
+        // Two triangles share most edges.
+        spans.sort_unstable();
+        spans.dedup();
+        self.span = spans.iter().map(|(_, end)| *end).collect();
+        self.spans = (0..self.prime.len())
+            .map(|k| {
+                let to = |k| spans.partition_point(|(start, _)| (*start as usize) < k) as u32;
+                (to(k), to(k + 1))
+            })
+            .collect();
         // Each triangle comes once for each sample that it has a corner of.
         let of = |k: u32| self.prime[k as usize].sample;
         let mut all: Vec<(u16, ([u32; 3], f32))> = Vec::new();
@@ -1379,7 +1405,12 @@ impl Cut {
                 .fold(f32::MAX, f32::min)
                 .sqrt()
         };
+        // Whether two skirts have the legs between them.
+        let mean = |a: usize| own[a].iter().map(|(_, n)| *n).sum::<Vec3>();
+        let face =
+            |a: usize, b: usize| self.skirt[a] && self.skirt[b] && mean(a).dot(mean(b)) < 0.0;
         self.over = vec![Vec::new(); guides];
+        self.facing = vec![Vec::new(); guides];
         for a in 0..guides {
             for b in 0..a {
                 if own[a].is_empty() || own[b].is_empty() || gap(a, b) > CLOSE {
@@ -1393,7 +1424,13 @@ impl Cut {
                     std::cmp::Ordering::Equal => match (above(a, b), above(b, a)) {
                         (Some(x), _) if x > 0.002 => (a, b),
                         (_, Some(x)) if x > 0.002 => (b, a),
-                        _ => continue,
+                        _ => {
+                            if face(a, b) {
+                                self.facing[a].push(b as u16);
+                                self.facing[b].push(a as u16);
+                            }
+                            continue;
+                        }
                     },
                 };
                 self.over[upper].push(lower as u16);
@@ -1437,6 +1474,7 @@ impl Cut {
                 beacons: samples.clone().step_by(12).map(|s| s as u16).collect(),
                 faces: self.arm[guide] < LIMBS
                     || !self.over[guide].is_empty()
+                    || !self.facing[guide].is_empty()
                     || self.over.iter().flatten().any(|&g| usize::from(g) == guide),
                 samples,
             };
@@ -1464,9 +1502,9 @@ impl Cut {
     /// How many samples lie below a guide. A sleeve is a closed tube, so no corner of other
     /// cloth comes out of it.
     pub(super) fn under(&self, guide: usize) -> usize {
-        let over = &self.over[guide];
+        let inside = |of: &u16| self.over[guide].contains(of) || self.facing[guide].contains(of);
         (self.samples.iter())
-            .filter(|s| self.arm[guide] == LIMBS && over.contains(&s.guide))
+            .filter(|s| self.arm[guide] == LIMBS && inside(&s.guide))
             .count()
     }
 
