@@ -305,6 +305,9 @@ pub struct Cut {
     pub(super) guide_sample: Vec<u16>,
     /// For each guide, the guides that it lies on.
     pub(super) over: Vec<Vec<u16>>,
+    /// For each skirt, the skirts whose inner sides face its own, as the front and the back
+    /// panel of a costume. Neither goes through the other.
+    pub(super) facing: Vec<Vec<u16>>,
     /// The guides in the order in which they are solved. A guide comes after
     /// the ones that it lies on, because it yields to them.
     pub(super) parts: Vec<Part>,
@@ -1379,7 +1382,12 @@ impl Cut {
                 .fold(f32::MAX, f32::min)
                 .sqrt()
         };
+        // Whether two skirts have the legs between them.
+        let mean = |a: usize| own[a].iter().map(|(_, n)| *n).sum::<Vec3>();
+        let face =
+            |a: usize, b: usize| self.skirt[a] && self.skirt[b] && mean(a).dot(mean(b)) < 0.0;
         self.over = vec![Vec::new(); guides];
+        self.facing = vec![Vec::new(); guides];
         for a in 0..guides {
             for b in 0..a {
                 if own[a].is_empty() || own[b].is_empty() || gap(a, b) > CLOSE {
@@ -1393,7 +1401,13 @@ impl Cut {
                     std::cmp::Ordering::Equal => match (above(a, b), above(b, a)) {
                         (Some(x), _) if x > 0.002 => (a, b),
                         (_, Some(x)) if x > 0.002 => (b, a),
-                        _ => continue,
+                        _ => {
+                            if face(a, b) {
+                                self.facing[a].push(b as u16);
+                                self.facing[b].push(a as u16);
+                            }
+                            continue;
+                        }
                     },
                 };
                 self.over[upper].push(lower as u16);
@@ -1437,6 +1451,7 @@ impl Cut {
                 beacons: samples.clone().step_by(12).map(|s| s as u16).collect(),
                 faces: self.arm[guide] < LIMBS
                     || !self.over[guide].is_empty()
+                    || !self.facing[guide].is_empty()
                     || self.over.iter().flatten().any(|&g| usize::from(g) == guide),
                 samples,
             };
@@ -1464,9 +1479,9 @@ impl Cut {
     /// How many samples lie below a guide. A sleeve is a closed tube, so no corner of other
     /// cloth comes out of it.
     pub(super) fn under(&self, guide: usize) -> usize {
-        let over = &self.over[guide];
+        let inside = |of: &u16| self.over[guide].contains(of) || self.facing[guide].contains(of);
         (self.samples.iter())
-            .filter(|s| self.arm[guide] == LIMBS && over.contains(&s.guide))
+            .filter(|s| self.arm[guide] == LIMBS && inside(&s.guide))
             .count()
     }
 
