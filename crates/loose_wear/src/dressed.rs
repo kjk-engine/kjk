@@ -137,8 +137,9 @@ impl BodySurface {
             .filter(|&at| garment(at) || below(at))
             .collect();
         let head = (ir.node_index(asset_odyssey::hooks::HEAD_HOOK)).filter(|&hook| {
-            let cloth = guides.iter().flat_map(|guide| guide.points.iter().copied());
-            skull.matters(place_of(ir, hook), cloth)
+            let hook = place_of(ir, hook);
+            (guides.iter())
+                .any(|own| skull.matters(hook, &own.points, own.guide.kind == Kind::Skirt))
         });
         let mut surface = BodySurface {
             skin: (skin.into_iter())

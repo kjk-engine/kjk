@@ -151,9 +151,17 @@ impl Skull {
         out
     }
 
-    /// Whether any of the points of loose cloth may come near a head that hangs at `hook`.
-    pub(crate) fn matters(&self, hook: Vec3, mut cloth: impl Iterator<Item = Vec3>) -> bool {
-        cloth.any(|p| p.distance(hook + self.middle) < self.half.max_element() + REACH)
+    /// Whether a loose part with these points may come near a head that hangs at `hook`. A flip
+    /// or a fall can turn a skirt over the waist. It then reaches as far above its upper edge as
+    /// it hangs below it at rest.
+    pub(crate) fn matters(&self, hook: Vec3, cloth: &[Vec3], skirt: bool) -> bool {
+        let middle = hook + self.middle;
+        let near = |p: &Vec3| p.distance(middle) < self.half.max_element() + REACH;
+        let ends = (cloth.iter()).fold([f32::MAX, f32::MIN], |ends, p| {
+            [ends[0].min(p.z), ends[1].max(p.z)]
+        });
+        let turned = 2.0 * ends[1] - ends[0];
+        cloth.iter().any(near) || skirt && turned > middle.z - self.half.z
     }
 }
 
