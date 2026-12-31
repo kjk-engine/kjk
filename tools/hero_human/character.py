@@ -4,7 +4,7 @@ The character file names the gender, the face (`likeness.py` writes it), the par
     {"gender": "female", "face": "bastila_face.npz", "look": {"eye": "eye_blue_grey_color", "brow": "brow_straight_dark",
      "lash": "lash_long_dark"}, "skin": {"tone": [1, 1, 1], "layers": {"lipstick": 0.5}},
      "models": {"head": "p_bastilah", "body": "p_bastilaba"}}
-`sculpt` holds small changes by hand (`sculpt.py`), and `brow_pull` says how much of the frown in the game's clips the face shows (0 to 1).
+`sculpt` holds small changes by hand (`sculpt.py`), `brow_pull` says how much of the frown in the game's clips the face shows (0 to 1), and `brow_lift` how far the inner ends of the brows go up in a sad or worried face (1 is as far as on other faces).
 `models` names the models of the game that the character replaces. Each character has textures of its own, whose names start
 with the name of the character file, so that one mod can hold many characters.
 
@@ -75,6 +75,7 @@ def head(spec: dict, folder: Path):
     joints[2:4] += eyes
     h = build_head.Head(spec["gender"], identity=z, placed=put(g.shape(z) + extra), joints=joints)
     h.brow_pull = float(spec.get("brow_pull", 1.0))
+    h.brow_lift = float(spec.get("brow_lift", 1.0))
     return h
 
 

@@ -36,6 +36,8 @@ class Head:
 
     # How much of the pull of the brows to the nose and down in the game's clips reaches the face, see `drivers.calm_brows` and `drivers.limits`.
     brow_pull = 1.0
+    # How far the inner ends of the brows go up in an expression, compared with other faces, see `drivers.lift_brows`.
+    brow_lift = 1.0
 
     def __init__(self, gender: str, identity=None, placed=None, joints=None) -> None:
         self.gender = gender
@@ -313,6 +315,7 @@ def write_face_file(h: Head, path: Path, names, at, world, lashes: dict | None =
     ctrl = bone_rows(h, np.concatenate([m, lashes["m"]]) if lashes else m, world[at["head_g"]])
     mix = dr.calm_brows(dr.control_mix(h.gender, face), h.brow_pull)
     follow = ctrl[:, : len(rig.names)] @ mix
+    ctrl = dr.lift_brows(ctrl, rig.names + lids_meet.NAMES, h.brow_lift)
     apart = np.r_[lip_tuck.opens(h), np.zeros(ctrl.shape[1] - len(rig.names))]
     data = {
         "version": 1,
