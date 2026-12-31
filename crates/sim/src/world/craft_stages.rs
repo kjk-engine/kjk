@@ -123,6 +123,9 @@ struct Seated {
     faction: Option<u8>,
     /// A player plays it.
     is_keyed: bool,
+    /// It is awake. Somebody who is knocked out or dies in open space stays in the seat and does
+    /// nothing there.
+    is_able: bool,
     /// What the player asks for. There is none when the player has no connection, when the
     /// player's client does not have the cell yet, or on a client that does not know it.
     command: Option<Command>,
@@ -169,6 +172,8 @@ enum Takeover {
 /// A ship that carries out an order goes on with it when its pilot gets up.
 ///
 /// A ship whose controls a player or a companion takes has no pilot of another side any more.
+/// An AI pilot who flies for a stranger in the pilot's seat stops when the stranger is knocked out
+/// or dies.
 fn takeover(
     (vehicle, on_disconnect): (&VehicleDef, DisconnectPolicy),
     (seats, crew): (&Seats, &[Option<&Seated>]),
@@ -217,9 +222,10 @@ fn takeover(
     // the pilot of somebody else, who would fly for the other side again when they get up.
     let steers = steering.and_then(|nth| crew[nth]);
     let is_ours = steers.is_some_and(|who| who.is_keyed || who.party);
+    let is_able = steers.is_some_and(|who| who.is_able);
     pilot
         .is_some_and(|pilot| match pilot.stands_in {
-            true => steers.is_none() || is_ours,
+            true => !is_able || is_ours,
             false => is_ours && !pilot.party,
         })
         .then_some(Takeover::HandBack)
@@ -290,6 +296,7 @@ pub(super) fn vehicle_controls(
             party: in_party(avatar, &fighting.0),
             faction: fighting.0.faction,
             is_keyed: false,
+            is_able: fighting.0.alive(),
             command: None,
             view: [player.0.view[0], player.0.view[1]],
         };
@@ -307,6 +314,7 @@ pub(super) fn vehicle_controls(
                     .is_some_and(|(seat, state)| craft_minds::frees_the_hands(seat, state))
             });
         let shoots = has_free_hands
+            && seated.is_able
             && craft_minds::has_pistol(&sheet_of(sheet, object), &fighting.0, &rulebook.0);
         let rest = command.as_ref().map(|command| match shoots {
             true => craft_minds::with_pistol(at_rest(command), command),
@@ -331,8 +339,7 @@ pub(super) fn vehicle_controls(
             seated.view = [player.0.view[0], player.0.view[1]];
         }
         let command = command.filter(|_| !late.0.contains(&seat));
-        // Somebody who is knocked out in space stays in the seat and does nothing there.
-        let command = match fighting.0.alive() {
+        let command = match seated.is_able {
             true => command,
             false => command.as_ref().map(Command::idle),
         };
@@ -383,7 +390,8 @@ pub(super) fn vehicle_controls(
             if command.is_some() || !predicting {
                 state.fires = command.as_ref().map_or(0, fires);
             }
-            if command.is_some() {
+            // Nobody turns the guns of somebody who is knocked out.
+            if command.is_some() && who.is_able {
                 let view = (&craft.body, who.view);
                 state.aim = craft_turrets::follow(vehicle, (nth, state.aim), view, clock.msec);
             }

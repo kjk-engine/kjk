@@ -79,6 +79,8 @@ struct Rider {
     party: bool,
     faction: Option<u8>,
     player: Option<Seat>,
+    /// It is awake. Somebody who is knocked out or dies in open space stays in the seat.
+    is_able: bool,
     /// How well a character without a player aims a gun: the Dexterity modifier and the
     /// ranks in Awareness.
     points: i32,
@@ -92,6 +94,8 @@ enum Hands {
     Lost,
     /// A character without a player, with [`Rider::points`].
     Companion(i32),
+    /// A character without a player who is knocked out or dead.
+    Limp,
     Empty,
 }
 
@@ -441,7 +445,10 @@ impl Sky<'_, '_> {
                 let crew = || states.iter().filter_map(|seat| of(seat.occupant));
                 let hands = |seat: &SeatState| match (seat.occupant, of(seat.occupant)) {
                     (None, _) => Hands::Empty,
-                    (_, Some(rider)) if rider.player.is_none() => Hands::Companion(rider.points),
+                    (_, Some(rider)) if rider.player.is_none() => match rider.is_able {
+                        true => Hands::Companion(rider.points),
+                        false => Hands::Limp,
+                    },
                     _ if matches!(seat.player, Presence::Away(_)) => Hands::Lost,
                     _ => Hands::Player,
                 };
@@ -545,6 +552,7 @@ impl Sky<'_, '_> {
                     party: in_party(avatar, &fighting.0),
                     faction: fighting.0.faction,
                     player,
+                    is_able: fighting.0.alive(),
                     points: player.map_or_else(points, |_| 0),
                 }
             })
@@ -561,12 +569,13 @@ impl Sky<'_, '_> {
     }
 
     /// The craft in which the character of the player `seat` sits, and the place of its
-    /// seat in the craft.
+    /// seat in the craft. There is none for somebody who is knocked out, because such a
+    /// character gives no orders.
     pub fn ship_of(&self, seat: Seat, crafts: &Crafts<'_, '_>) -> Option<(SimId, u8)> {
         let rider = self
             .riders()
             .into_iter()
-            .find(|rider| rider.player == Some(seat))?;
+            .find(|rider| rider.player == Some(seat) && rider.is_able)?;
         crafts
             .iter()
             .find_map(|(id, _, seats, ..)| Some((id.0, seats?.of(rider.id)?)))
@@ -652,7 +661,7 @@ pub(super) fn steadier(points: i32, book: &RuleBook) -> f32 {
 
 /// The seats of a craft whose guns an AI gunner fires now. `barrels` are the guns of each seat.
 ///
-/// A seat without anybody has a gunner when its record names one. A companion fires
+/// A seat without anybody has a gunner when its record names one. A companion who is awake fires
 /// too, and Dexterity and Awareness make the companion's aim better. A player who lost the connection is replaced only when the ship's own pilot
 /// takes over as well. A player in another seat with the same guns keeps them.
 fn gunners<'c>(
@@ -669,7 +678,7 @@ fn gunners<'c>(
     (vehicle.seats.iter().zip(states).zip(hands).enumerate())
         .filter(|(nth, ((seat, state), hands))| {
             let is_manned = match hands {
-                Hands::Player => false,
+                Hands::Player | Hands::Limp => false,
                 Hands::Lost => on_disconnect == DisconnectPolicy::Ai,
                 Hands::Companion(_) => true,
                 Hands::Empty => seat.crew(state).is_some(),
@@ -681,7 +690,7 @@ fn gunners<'c>(
             let points = match hands {
                 Hands::Companion(points) => *points,
                 Hands::Empty => i32::from(seat.crew(state).unwrap_or(0)),
-                Hands::Player | Hands::Lost => 0,
+                Hands::Player | Hands::Lost | Hands::Limp => 0,
             };
             Some(Gunning {
                 seat: nth,

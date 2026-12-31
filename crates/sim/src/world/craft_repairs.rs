@@ -198,8 +198,8 @@ fn beside(world: &mut World) -> Vec<Work> {
     found
 }
 
-/// The work of the crew in the seats with the channel `repair`. Everybody in such a seat
-/// repairs the part of the craft that is damaged the most. A crew without a body gives up a craft
+/// The work of the crew in the seats with the channel `repair`. Everybody in such a seat who is
+/// awake repairs the part of the craft that is damaged the most. A crew without a body gives up a craft
 /// that is out of action. Otherwise a ship that needs only one of its parts would work again at
 /// once.
 fn engineers(world: &mut World) -> Vec<Work> {
@@ -229,11 +229,13 @@ fn engineers(world: &mut World) -> Vec<Work> {
     if hands.is_empty() {
         return Vec::new();
     }
-    let mut people = world.query::<(&Id, Option<&PlayerSheet>, Option<&Object>)>();
+    let mut people = world.query::<(&Id, &Fighting, Option<&PlayerSheet>, Option<&Object>)>();
     let mut found = Vec::new();
     for (who, points, craft, hardpoint) in hands {
         let points = who.map_or(Some(points), |who| {
-            let (_, sheet, object) = people.iter(world).find(|(id, ..)| id.0 == who)?;
+            let mut people = people.iter(world);
+            let (_, _, sheet, object) =
+                people.find(|(id, fighting, ..)| id.0 == who && fighting.0.alive())?;
             Some(points_of(&sheet_of(sheet, object), &book))
         });
         found.extend(points.map(|points| Work {
@@ -341,7 +343,8 @@ pub(super) fn trade(world: &mut World, people: &[Person]) {
 }
 
 /// The workshop changes a part of the craft that the player `seat` commands, and that player pays
-/// for it. A passenger cannot sell the parts of somebody else's ship.
+/// for it. A passenger cannot sell the parts of somebody else's ship, and neither can somebody who
+/// is knocked out.
 fn buy(
     world: &mut World,
     people: &[Person],
@@ -349,7 +352,7 @@ fn buy(
     (hardpoint, part): (InternId, Option<InternId>),
     changed: &mut BTreeSet<SimId>,
 ) -> Result<(), Notice> {
-    let buyer = people.iter().find(|person| person.seat == Some(seat));
+    let buyer = (people.iter()).find(|person| person.seat == Some(seat) && person.able);
     let sits = buyer.and_then(|buyer| Some((buyer.id, buyer.on?)));
     let (buyer, on) = sits.ok_or(Notice::CannotUse)?;
     let craft = on.parent;

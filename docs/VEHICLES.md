@@ -827,7 +827,9 @@ something to stand on. When no place is free, the character stays in the seat.
 - A character that walks through a dock port plays no animation of a seat.
 - A character that is knocked out or dead falls out of the vehicle, or into the room of a ship. In
   open space, a character in a vehicle without a room stays in the seat. The vehicle gets no commands
-  from this seat until the character gets up.
+  from this seat until the character gets up. Until then the character also gives no orders to the
+  squad, begins no journey, buys no parts, turns and fires no guns and repairs nothing. A knocked out
+  character of somebody else in the seat of the pilot does not keep an AI pilot flying either.
 
 The speeder bike of kjk has all of these fields. Its driver needs 0.9 s to get on and 0.8 s to get
 off.
