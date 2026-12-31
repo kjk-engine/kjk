@@ -1574,7 +1574,14 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   [Attack] with `ui key hold aim` and `ui key hold attack`, and let them go
   with `ui key up aim` and `ui key up attack`. They hold the movement keys
   with `ui key hold forward`, `backward`, `left` and `right`, and let them
-  go with `ui key up`. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
+  go with `ui key up`. `ui walk to 3 7.5` lets the character walk to the place that is
+  3 m along the first axis of the area and 7.5 m along the second one. The run steers it there in every
+  frame, so it does not matter where the character stands or where the camera looks. The character
+  steps aside when it does not come closer for one second. After each of these steps it may stop
+  0.3 m further away from the place, up to 1.5 m. The walk also ends 0.5 seconds after
+  the character has gone through a doorway into another cell. A `dump` writes a `walks_to` fact, and
+  `await /walks_to/over == true 60s` waits for the end of the walk. Wait 500 ms before it, because the
+  fact of the walk before is still there at first. `ui walk off` ends the walk at once. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
   player's view 10° to the right and 5° up. It also turns KOTOR's own camera in the classic
   combat mode. `ui look to 90 0` turns it to a
   yaw of 90° and a level pitch. `ui look at g_sithtroop01` turns it so the

@@ -267,6 +267,7 @@ pub mod report_perf;
 mod rulebook_text;
 pub mod screens;
 pub mod scripted_input;
+pub mod scripted_walk;
 pub mod splash;
 pub mod stream_loader;
 pub mod stream_policy;
