@@ -1033,6 +1033,18 @@ vehicle has arrived when it is within {vehicles.orders.arrive_m} of the place.""
 source = "ours"
 see = "world::craft_news::looks"
 
+[orders.route_places]
+name = "Most Places on the Route of a Vehicle"
+value = 32
+unit = "places"
+range = [1, 255]
+summary = """
+A mod can send the AI pilot of a vehicle to several places, one after the other.
+At most {vehicles.orders.route_places} can wait after the one that the
+vehicle flies to now."""
+source = "ours"
+see = "world::craft_facts::command"
+
 [orders.crafts]
 name = "Most Vehicles in a Cell for New Ones"
 value = 300

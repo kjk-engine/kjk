@@ -1808,6 +1808,7 @@ crates/mod_abi/src/vehicle.rs STAT_CHANGE  # a limit of the interface for WASM m
 crates/mod_abi/src/vehicle.rs STAT_EFFECTS_OF_MOD  # a limit of the interface for WASM modules, how many of them each mod can have, whatever the other mods do
 crates/mod_abi/src/vehicle.rs STEERED  # a bit flag of the interface for WASM modules, somebody steers it: a character or an AI pilot
 crates/mod_abi/src/vehicle.rs STEERS  # a bit flag of the interface for WASM modules, who sits here steers the vehicle
+crates/mod_abi/src/vehicle.rs THEN  # a number of the interface for WASM modules, it goes to one more place after those that it has already
 crates/mod_abi/src/vehicle.rs THRUST  # a table or a name of the interface for WASM modules, forward, back, to the left, to the right, up and down
 crates/mod_abi/src/vehicle.rs TOO_HOT  # a bit flag of the interface for WASM modules
 crates/mod_abi/src/vehicle.rs TOP_SPEED  # a table or a name of the interface for WASM modules

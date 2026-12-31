@@ -188,6 +188,7 @@ impl Hidden<'_> {
             pilot,
             missile,
             helm,
+            route: _,
             travel: _,
             object,
             charts: _,

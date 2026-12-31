@@ -156,7 +156,7 @@ pub struct ScriptCaps {
     /// Allows `list_crafts`, `read_craft`, `read_craft_parts`,
     /// `read_craft_seats`, `read_craft_contacts`, `change_craft_stat`,
     /// `change_craft_hull`, `set_craft_part`, `switch_craft_part`,
-    /// `refit_craft_part`, `set_craft_pilot`, `order_craft`, `create_craft`,
+    /// `refit_craft_part`, `set_craft_pilot`, `order_craft`, `send_craft`, `create_craft`,
     /// `remove_craft`, `seat_character`, `unseat_character`, `dock_craft`,
     /// and `undock_craft` (`kjk.vehicle@1`).
     pub vehicle: bool,
@@ -311,6 +311,7 @@ fn missing_capability_error(fn_name: &str, caps: ScriptCaps) -> Option<String> {
         | "refit_craft_part"
         | "set_craft_pilot"
         | "order_craft"
+        | "send_craft"
         | "create_craft"
         | "remove_craft"
         | "seat_character"

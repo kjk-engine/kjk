@@ -413,6 +413,7 @@ fn changes() -> Result<String, String> {
     Thing("bike", oBike);
     Number("bike at once", GetIsObjectValid(oBike));
     SetPilotOrderAtLocation(oBike, PILOT_ORDER_HOLD, Location(Vector(30.0, 10.0, 0.0), 0.0));
+    SetPilotOrderAtLocation(oBike, PILOT_ORDER_THEN, Location(Vector(32.0, 10.0, 0.0), 0.0));
     ChangeVehicleHull(oBike, -150);
     Thing("empty", CreateVehicle("kjk.vehicles:vehicle/speeder_bike", Location(Vector(60.0, 10.0, 0.0), 0.0)));
     Thing("unknown", CreateVehicle("kjk.vehicles:vehicle/none", Location(Vector(90.0, 10.0, 0.0), 0.0)));

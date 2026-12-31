@@ -194,6 +194,7 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 /// Nobody leaves a craft with an inside here, except in an escape pod.
 pub(super) fn vehicle_seats(world: &mut World) {
     super::craft_news::look(world);
+    super::craft_squads::fly_on(world);
     super::craft_mounts::saddle(world);
     fit_the_seats(world);
     super::craft_pods::from_seats(world);

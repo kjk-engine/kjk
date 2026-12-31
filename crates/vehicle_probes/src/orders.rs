@@ -904,6 +904,85 @@ fn repairs() -> Result<String, String> {
     notes.end(&format!("the hull goes from {whole} to 0 and back"))
 }
 
+/// A mod sends a ship to three places, one after the other. The game is saved and loaded on the
+/// way.
+fn routes() -> Result<String, String> {
+    let mods = Mods::new(1);
+    let mut drive = in_space(&mods)?;
+    let near = drive.craft;
+    let mut notes = Notes::default();
+    // It is on the side of the player, so it finds no enemy on its way.
+    let friend = NewCraft {
+        pilot: Some((InternId::of(REGULAR), Camp::Party)),
+        ..new(COURIER, near, [300.0, 0.0, 0.0])
+    };
+    let ship = mods.creates(&mut drive, friend)?;
+    let from = place(&mut drive, ship)?.0;
+    let ways = [[500.0, 0.0], [500.0, 500.0], [0.0, 500.0]];
+    let ways = ways.map(|[x, y]| [from[0] + x, from[1] + y, from[2]]);
+    let at = |way: [f64; 3]| CraftPos::from_metres(way).ok_or("a place is out of reach");
+    let [first, second, third] = ways.map(at);
+    let order = |order: PilotOrder| CraftRequest::Order { craft: ship, order };
+    // Whoever has no place to go to begins with the first one.
+    let begins = [first?, second?, third?].map(|place| order(PilotOrder::Then(place)));
+    let heard = mods.ask(&mut drive, 0, begins.to_vec());
+    notes.same("three places", why(&heard).as_str(), "done");
+    let left = |drive: &mut Drive| -> Result<usize, String> {
+        Ok(craft(drive, ship)?
+            .route
+            .map_or(0, |route| route.places.len()))
+    };
+    notes.same("the places that wait", left(&mut drive)?, 2);
+    let mut seconds = Vec::new();
+    for (nth, way) in ways.into_iter().enumerate() {
+        let mut ticks = 0;
+        loop {
+            drive.tick(&mods.input);
+            ticks += 1;
+            let told = Heard::from(&mut drive.universe);
+            let told = told.of(topics::VEHICLE_ARRIVED);
+            if told.iter().any(|event| event.actors[0] == Some(ship)) {
+                break;
+            }
+            if ticks > 60 * TICKS_A_SECOND {
+                let there = place(&mut drive, ship)?.0;
+                return Err(format!(
+                    "the ship never arrives at place {nth}, {way:?}. It is at {there:?}"
+                ));
+            }
+            if nth == 1 && ticks == TICKS_A_SECOND {
+                reload(&mut drive)?;
+                drive.universe.keep_mod_events(true);
+                notes.same("a place that waits after a load", left(&mut drive)?, 1);
+            }
+        }
+        seconds.push(ticks as f32 / TICKS_A_SECOND as f32);
+        let there = place(&mut drive, ship)?.0;
+        notes.near(&format!("place {nth}"), there, way, 105.0);
+    }
+    mods.wait(&mut drive, 1.0);
+    notes.same("no place waits any more", left(&mut drive)?, 0);
+
+    // Another order ends a route, and a route has a longest length.
+    let hold = order(PilotOrder::Hold(None));
+    let then = order(PilotOrder::Then(first?));
+    mods.ask(&mut drive, 0, vec![hold, then]);
+    // It is at the place of the stop already, so it flies on at once. It still attacks nobody.
+    let flies = pilot(&mut drive, ship)?.order;
+    notes.same("a place after a stop", flies, Order::Hold(first?));
+    mods.ask(&mut drive, 0, vec![then]);
+    notes.same("one more place", left(&mut drive)?, 1);
+    mods.ask(&mut drive, 0, vec![order(PilotOrder::Free)]);
+    notes.same("a route after another order", left(&mut drive)?, 0);
+    allow_of(&mut drive, |orders| orders.route_places = 1)?;
+    let far = order(PilotOrder::Go(third?));
+    let many = mods.ask(&mut drive, 0, vec![far, then, then]);
+    notes.same("a route that is too long", why(&many).as_str(), "full");
+    notes.end(&format!(
+        "the ship needs {seconds:.1?} s for the three ways"
+    ))
+}
+
 /// A mod hires AI pilots and tells them what to do.
 fn pilots() -> Result<String, String> {
     let mods = Mods::new(1);
@@ -1301,6 +1380,7 @@ pub fn probes() -> Checks {
         ),
         ("a mod changes the parts of a ship", repairs()),
         ("a mod gives orders to pilots", pilots()),
+        ("a mod sends a ship along a route", routes()),
         ("a mod docks a ship", docks()),
         ("a mod sends a ship away", journeys()),
         ("a mod removes a ship on its way", removed_on_the_way()),

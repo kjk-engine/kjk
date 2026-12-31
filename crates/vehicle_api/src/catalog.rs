@@ -1797,6 +1797,7 @@ impl VehicleCatalog {
             travel: None,
             charts: None,
             tow: None,
+            route: None,
             object: vehicle.object.as_ref().map(|_| SpaceObject::default()),
         };
         let body = state.body.as_ref();

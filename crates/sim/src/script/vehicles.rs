@@ -390,7 +390,7 @@ fn change(
         }
         "SetPilotOrderAtLocation" => {
             let number = int(args, 1);
-            let has_place = [order::HOLD, order::GO].map(|order| order as i32);
+            let has_place = [order::HOLD, order::GO, order::THEN].map(|order| order as i32);
             let place = engine.place(args, 2).map(|(at, _)| at);
             match place {
                 _ if !has_place.contains(&number) => {

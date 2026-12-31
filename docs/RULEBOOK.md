@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `501b782927a1abac`.
+Edition `46df29e7feccd13b`.
 
 ## Contents
 
@@ -14487,6 +14487,14 @@ A mod can send the AI pilot of a vehicle to a place. The mod hears that the
 vehicle has arrived when it is within 100 m of the place.
 
 <sub>Source: ours. Code: `world::craft_news::looks`.</sub>
+
+<a id="vehicles-orders-route-places"></a>**Most Places on the Route of a Vehicle** = **32 places** · `vehicles.orders.route_places`
+
+A mod can send the AI pilot of a vehicle to several places, one after the other.
+At most 32 places can wait after the one that the
+vehicle flies to now.
+
+<sub>Source: ours. Code: `world::craft_facts::command`.</sub>
 
 <a id="vehicles-orders-crafts"></a>**Most Vehicles in a Cell for New Ones** = **300 vehicles** · `vehicles.orders.crafts`
 

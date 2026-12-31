@@ -19,7 +19,7 @@ use sim_world::combat::sheet::factions;
 use sim_world::contacts::{ContactLevel, Contacts};
 use sim_world::craft::{
     Attached, CellPhysics, Contact, CraftBody, CraftPilot, CraftStats, CraftSystems, Order,
-    Presence, Seats, SpaceObject, StatEffect, Wing,
+    Presence, Route, Seats, SpaceObject, StatEffect, Wing,
 };
 use sim_world::object::Side;
 use sim_world::travel::{Goal, Travel};
@@ -1250,10 +1250,24 @@ fn command(world: &mut World, craft: SimId, order: PilotOrder) -> Result<(), Ref
         }
         _ => None,
     };
-    let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftPilot)>();
-    let (_, body, mut pilot) = (crafts.iter_mut(world))
-        .find(|(id, ..)| id.0 == craft)
+    let most = (world.resource::<RuleBookRes>().0.vehicles.orders).route_places;
+    let mut crafts = world.query::<(Entity, &Id, &CraftBody, &mut CraftPilot, Option<&Route>)>();
+    let (entity, _, body, mut pilot, route) = (crafts.iter_mut(world))
+        .find(|(_, id, ..)| id.0 == craft)
         .ok_or(refusals::NOT_NOW)?;
+    if let PilotOrder::Then(place) = order
+        && pilot.order.place().is_some()
+    {
+        let route = route.filter(|route| route.order == pilot.order);
+        let mut places = route.map_or_else(Vec::new, |route| route.places.clone());
+        if !usize::try_from(most).is_ok_and(|most| places.len() < most) {
+            return Err(refusals::FULL);
+        }
+        places.push(place);
+        let order = pilot.order;
+        world.entity_mut(entity).insert(Route { order, places });
+        return Ok(());
+    }
     if let Some((leader, slot)) = leader
         && pilot.wing.is_none_or(|wing| wing.leader != leader)
     {
@@ -1269,10 +1283,11 @@ fn command(world: &mut World, craft: SimId, order: PilotOrder) -> Result<(), Ref
         PilotOrder::Follow(_) => Order::Follow,
         PilotOrder::Attack(target) => Order::Attack(target),
         PilotOrder::Hold(place) => Order::Hold(place.unwrap_or(body.body.pos)),
-        PilotOrder::Go(place) => Order::Go(place),
+        PilotOrder::Go(place) | PilotOrder::Then(place) => Order::Go(place),
     };
     // The pilot thinks again at once.
     pilot.until_ms = 0;
+    world.entity_mut(entity).remove::<Route>();
     Ok(())
 }
 

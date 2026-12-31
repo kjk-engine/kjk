@@ -144,8 +144,12 @@ pub mod order {
     pub const HOLD: u32 = 3;
     /// It goes to a place, and it attacks the enemies that it finds on its way.
     pub const GO: u32 = 4;
+    /// It goes to a place after the places that it was sent to before. With [`HOLD`] as the first
+    /// order it attacks nobody on the whole way, and with [`GO`] it attacks the enemies that it
+    /// finds.
+    pub const THEN: u32 = 5;
     /// The same words for scripts, each at the place of its number.
-    pub const NAMES: [&str; 5] = ["free", "follow", "attack", "hold", "go"];
+    pub const NAMES: [&str; 6] = ["free", "follow", "attack", "hold", "go", "then"];
 }
 
 /// A vehicle that a mod creates (`create_craft`).
@@ -916,10 +920,20 @@ pub mod vehicle {
 
     /// Sends the AI pilot of a vehicle to a place, which is in metres from the origin of the
     /// vehicle's cell as in [`CraftFacts::at`]. The mod hears `vehicle.arrived` when it is there.
-    /// `order` is [`super::order::HOLD`] or [`super::order::GO`].
+    /// `order` is [`super::order::HOLD`], [`super::order::GO`] or [`super::order::THEN`].
     pub fn send(craft: u32, order: u32, [x, y, z]: [f32; 3]) -> bool {
         // SAFETY: as in `change_hull`.
         unsafe { order_raw(craft, order, crate::NO_ID, x, y, z) == 0 }
+    }
+
+    /// Sends the AI pilot of a vehicle to several places, one after the other. The mod hears
+    /// `vehicle.arrived` at each of them. `order` is [`super::order::HOLD`] or
+    /// [`super::order::GO`]. Each place is one change of the 64 that a mod can ask for in a tick.
+    pub fn send_along(craft: u32, order: u32, places: &[[f32; 3]]) -> bool {
+        let orders = core::iter::once(order).chain(core::iter::repeat(super::order::THEN));
+        orders
+            .zip(places)
+            .all(|(order, place)| send(craft, order, *place))
     }
 
     /// Creates a vehicle. The mod hears `vehicle.created` with the number of the new vehicle.

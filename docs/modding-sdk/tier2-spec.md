@@ -297,6 +297,7 @@ The next functions ask for a change. When the change is not possible, the mod re
 | `refit_craft_part(craft, hardpoint, part)` | A new part comes into the hardpoint. With `""` the hardpoint is empty. |
 | `set_craft_pilot(craft, pilot, faction)` | The vehicle gets another AI pilot. With `""` it has none. `faction` is `"party"` or a number. |
 | `order_craft(craft, order)`, `order_craft(craft, order, target)`, `order_craft(craft, order, x, y, z)` | The AI pilot does something else. |
+| `send_craft(craft, order, places)` | The AI pilot flies to several places, one after the other. `order` is `"go"` or `"hold"`. |
 | `create_craft(map)` | A new vehicle appears. |
 | `create_object(map)` | A new object appears in space. |
 | `remove_craft(craft)` | A vehicle or an object that this mod created disappears. With `remove_vehicles = true` under `[capabilities]` in `mod.toml` it can be any vehicle or object. The change is refused while somebody is in the vehicle, and when the vehicle has rooms of its own. |
@@ -326,6 +327,7 @@ which is at most an hour. `key` is a text that the script chooses. A new change 
 | `attack` | It attacks the vehicle `target` and nobody else. |
 | `hold` | It goes to the place, stays there and attacks nobody. Without a place it stays where it is. |
 | `go` | It goes to the place, and attacks the enemies that it finds on its way. |
+| `then` | It goes to the place after the places that it was sent to before. After `hold` it attacks nobody on its way, and after `go` it attacks the enemies that it finds. |
 
 A crew member without a body works in a seat while nobody sits there. The skill of a crew member
 who fires guns counts like points of Dexterity modifier and Awareness of a companion. The skill of
@@ -335,6 +337,20 @@ one who repairs counts like ranks in Repair. A seat without such a crew member g
 the skill. `is_locked` tells whether nobody can enter the seat.
 
 The mod hears `vehicle.arrived` when the vehicle is within 100 m of the place.
+
+`send_craft` sends a vehicle to a list of places. Each place is a list of three numbers in metres, in
+the cell of the vehicle. The mod hears `vehicle.arrived` at each place, and the vehicle flies on to
+the next one. It stays at the last one. Any other order ends the route. At most 32 places can wait
+after the one that the vehicle flies to now. Each place counts as one change.
+
+```rhai
+let ship = read_craft(own);
+send_craft(own, "go", [
+    [ship.x + 1000, ship.y, ship.z],
+    [ship.x + 1000, ship.y + 1000, ship.z],
+    [ship.x, ship.y, ship.z],
+]);
+```
 
 `create_craft` takes a map. A mod can create 8 vehicles in a tick.
 

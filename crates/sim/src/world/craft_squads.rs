@@ -4,16 +4,18 @@
 //! pilot or a player. The rules that a mod can use too are in `vehicle_api`
 //! (`share_out`, `FormationRecord::place`). Here the simulation asks them.
 
+use bevy_ecs::prelude::{Entity, World};
 use sim_core::math::dot;
 use sim_core::{CraftPos, InternId, SimId};
 use sim_world::contacts::Contacts;
-use sim_world::craft::{CraftPilot, Order, Wing};
+use sim_world::craft::{CraftBody, CraftPilot, Order, Route, Wing};
 use vehicle_api::{Foe, Member, Orders, Place, Targets, VehicleCatalog, apart, share_out};
 
 use super::craft_missiles::Mark;
 use super::craft_plans::doing;
 use super::craft_sky::{Flight, Flown, Known};
 use super::craft_travel::along;
+use super::{Clock, RuleBookRes, StepReason};
 use crate::action::WingOrder;
 
 /// A ship that flies somewhere gets the place this many metres ahead of it.
@@ -88,6 +90,41 @@ pub(super) fn close_ranks(flight: &mut Flight<'_>) -> Vec<(SimId, CraftPilot)> {
     (changed.into_iter())
         .filter_map(|at| Some((flight.list[at].seen.id, flight.list[at].pilot?)))
         .collect()
+}
+
+/// An AI pilot with a route who is at the place of its order flies to the next place. The mods have
+/// heard that it was there, because `craft_news::look` comes first. The route ends with the last
+/// place, and when somebody has given the pilot another order.
+pub(super) fn fly_on(world: &mut World) {
+    if world.resource::<Clock>().reason == StepReason::Predict {
+        return;
+    }
+    let arrive_m = (world.resource::<RuleBookRes>().0).vehicles.orders.arrive_m;
+    let mut over = Vec::new();
+    let mut ships = world.query::<(Entity, &CraftBody, Option<&mut CraftPilot>, &mut Route)>();
+    for (entity, craft, pilot, mut route) in ships.iter_mut(world) {
+        let pilot = pilot.filter(|pilot| pilot.order == route.order);
+        let (Some(mut pilot), Some(at)) = (pilot, route.order.place()) else {
+            over.push(entity);
+            continue;
+        };
+        let way = at.minus(craft.body.pos);
+        if dot(way, way) > arrive_m * arrive_m {
+            continue;
+        }
+        if !route.places.is_empty() {
+            let next = route.places.remove(0);
+            route.order = route.order.sent_to(next);
+            // The pilot thinks again at once.
+            (pilot.order, pilot.until_ms) = (route.order, 0);
+        }
+        if route.places.is_empty() {
+            over.push(entity);
+        }
+    }
+    for entity in over {
+        world.entity_mut(entity).remove::<Route>();
+    }
 }
 
 /// The squad of the player in the craft `ship` gets the order `order`, or only the ship

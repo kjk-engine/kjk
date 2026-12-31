@@ -755,7 +755,8 @@ paused they answer
 | `switch_part(craft, hardpoint, is_on)` | A part is switched on or off. |
 | `refit_part(craft, hardpoint, part)` | A new part comes into a hardpoint, or the hardpoint is empty with 0. |
 | `set_pilot(craft, pilot, faction)` | The vehicle gets another AI pilot, or loses it with 0. |
-| `order(craft, order, target)`, `send(craft, order, place)` | The AI pilot follows, attacks, stays or goes to a place. |
+| `order(craft, order, target)`, `send(craft, order, place)` | The AI pilot follows, attacks, stays or goes to a place. With `order::THEN` the place comes after those that the vehicle was sent to before. |
+| `send_along(craft, order, places)` | The AI pilot flies to several places, one after the other. The mod hears `vehicle.arrived` at each of them. At most 32 places can wait after the first one, and each place counts as one change. |
 | `create(new)` | A new vehicle appears near a vehicle or a character. |
 | `remove(craft)` | A vehicle or an object that this mod created disappears. With `remove_vehicles = true` under `[capabilities]` it can be any vehicle or object that nobody is in and that has no rooms. |
 | `seat(who, craft, seat)`, `unseat(who)` | A character takes a seat, wherever in the area it is, or gets up. In a vehicle with rooms it stands beside its seat after getting up. |

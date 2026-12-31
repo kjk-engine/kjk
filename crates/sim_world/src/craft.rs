@@ -1183,6 +1183,22 @@ impl Order {
     pub fn is_free(&self) -> bool {
         matches!(self, Self::Free | Self::Go(_))
     }
+
+    /// The place that the pilot was sent to.
+    pub fn place(&self) -> Option<CraftPos> {
+        match self {
+            Self::Hold(place) | Self::Go(place) => Some(*place),
+            Self::Free | Self::Follow | Self::Attack(_) => None,
+        }
+    }
+
+    /// The same order with another place. An order without a place becomes [`Self::Go`].
+    pub fn sent_to(&self, place: CraftPos) -> Self {
+        match self {
+            Self::Hold(_) => Self::Hold(place),
+            _ => Self::Go(place),
+        }
+    }
 }
 
 impl Order {
@@ -1215,6 +1231,49 @@ impl Order {
             4 => Self::Go(CraftPos::decode(input)?),
             _ => return Err(input.invalid("order of a pilot", at)),
         })
+    }
+}
+
+/// The places that an AI pilot flies to after the one of its order, one after the other.
+#[derive(Debug, Clone, PartialEq, Component)]
+pub struct Route {
+    /// The order that the pilot has while it flies along the route. With any other order the route
+    /// is over.
+    pub order: Order,
+    /// The next place comes first. There is at least one.
+    pub places: Vec<CraftPos>,
+}
+
+impl Route {
+    fn encode(&self, out: &mut Writer) {
+        self.order.encode(out);
+        let count = u8::try_from(self.places.len()).unwrap_or(u8::MAX);
+        out.u8(count);
+        for place in &self.places[..usize::from(count)] {
+            place.encode(out);
+        }
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        let order = Order::decode(input)?;
+        let count = input.u8()?;
+        let places = (0..count).map(|_| CraftPos::decode(input));
+        Ok(Self {
+            order,
+            places: places.collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// A place out of the reach of the new frame stays as it is.
+impl Rebase for Route {
+    fn rebase(&mut self, way: RigidXform) {
+        self.order.rebase(way);
+        for place in &mut self.places {
+            if let Some(there) = way.apply_craft(*place) {
+                *place = there;
+            }
+        }
     }
 }
 
@@ -1608,6 +1667,7 @@ pub struct CraftState {
     pub object: Option<SpaceObject>,
     pub charts: Option<Charts>,
     pub tow: Option<Tow>,
+    pub route: Option<Route>,
 }
 
 impl CraftState {
@@ -1663,6 +1723,7 @@ impl CraftState {
             self.object.is_some(),
             self.charts.is_some(),
             self.tow.is_some(),
+            self.route.is_some(),
         ];
         out.u16((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u16::from(*has) << bit));
         if let Some(body) = &self.body {
@@ -1731,12 +1792,15 @@ impl CraftState {
         if let Some(tow) = self.tow {
             tow.encode(out);
         }
+        if let Some(route) = &self.route {
+            route.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
         let mask = input.u16()?;
-        if mask == 0 || mask >> 12 != 0 {
+        if mask == 0 || mask >> 13 != 0 {
             return Err(input.invalid("parts of a craft", at));
         }
         let has = |bit: u8| mask & 1 << bit != 0;
@@ -1753,6 +1817,7 @@ impl CraftState {
             object: has(9).then(|| SpaceObject::decode(input)).transpose()?,
             charts: has(10).then(|| Charts::decode(input)).transpose()?,
             tow: has(11).then(|| Tow::decode(input)).transpose()?,
+            route: has(12).then(|| Route::decode(input)).transpose()?,
         })
     }
 }
@@ -1763,6 +1828,7 @@ impl Rebase for CraftState {
         self.body.rebase(way);
         self.pilot.rebase(way);
         self.helm.rebase(way);
+        self.route.rebase(way);
     }
 }
 

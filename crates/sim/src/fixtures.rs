@@ -277,6 +277,10 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
             tow: Some(sim_world::craft::Tow {
                 craft: crate::SimId(42),
             }),
+            route: Some(sim_world::craft::Route {
+                order: sim_world::craft::Order::Hold(place([5.0, 60.0, -8.0])),
+                places: vec![place([9.0, 70.0, -8.0]), place([9.0, 80.0, -1.0])],
+            }),
         }
     };
     (station, fighter)
@@ -722,6 +726,7 @@ fn craft_naming(who: crate::SimId) -> CraftState {
         }),
         charts: None,
         tow: Some(craft::Tow { craft: who }),
+        route: None,
     }
 }
 
