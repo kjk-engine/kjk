@@ -56,7 +56,7 @@ fn space(catalog: VehicleCatalog, players: u8) -> Result<(Drive, Level), String>
     Ok((drive, space))
 }
 
-fn place_of(universe: &Universe, ship: SimId) -> Result<[f32; 3], String> {
+fn place_of(universe: &mut Universe, ship: SimId) -> Result<[f32; 3], String> {
     let body = universe.craft(ship).and_then(|craft| craft.body);
     Ok(body.ok_or("a ship is gone")?.body.pos.metres_f32())
 }
@@ -112,7 +112,7 @@ fn left_out() -> Result<String, String> {
     let (mut drive, _) = space(vehicles()?, 2)?;
     let own = board(&mut drive, Seat(0), 0.0)?;
     let far = board(&mut drive, Seat(1), 180.0)?;
-    let middle = place_of(&drive.universe, own)?;
+    let middle = place_of(&mut drive.universe, own)?;
     let beside = |metres: f32| [middle[0], middle[1] + metres, middle[2]];
     put_at(&mut drive.universe, far, beside(FAR_M), [0.0; 3])?;
     // The sensors forget the ship that was beside the own one.
@@ -194,7 +194,7 @@ fn left_out() -> Result<String, String> {
 fn comes_into_sight() -> Result<String, String> {
     let (mut drive, space) = space(vehicles()?, 1)?;
     let own = board(&mut drive, Seat(0), 0.0)?;
-    let middle = place_of(&drive.universe, own)?;
+    let middle = place_of(&mut drive.universe, own)?;
     let beside = |metres: f32| [middle[0] + 60.0, middle[1] + metres, middle[2]];
     let far = put_as(&mut drive, COURIER, beside(FAR_M), (0.0, [0.0; 3]), |_| {})?;
     let mut rig = Rig::begin(Begun {
@@ -277,7 +277,7 @@ fn meets(is_on: bool) -> Result<(Ahead, String), String> {
     const ROUNDS: u32 = 8;
     let (mut drive, space) = space(with_a_mod("blind", BLIND)?, 1)?;
     let own = board(&mut drive, Seat(0), 0.0)?;
-    let middle = place_of(&drive.universe, own)?;
+    let middle = place_of(&mut drive.universe, own)?;
     let far = |metres: f32| [middle[0], middle[1] + metres, middle[2]];
     let droid = put_as(&mut drive, DROID, far(3_000.0), (0.0, [0.0; 3]), |_| {})?;
     let hunter = put_as(&mut drive, COURIER, far(-5_000.0), (0.0, [0.0; 3]), |_| {})?;
@@ -391,7 +391,7 @@ fn crews_and_squads() -> Result<String, String> {
     drive.tick(&input);
     let mate = board(&mut drive, Seat(2), 0.0)?;
     let stranger = board(&mut drive, Seat(3), 0.0)?;
-    let middle = place_of(&drive.universe, own)?;
+    let middle = place_of(&mut drive.universe, own)?;
     let beside = |metres: f32| [middle[0], middle[1] + metres, middle[2]];
     put_at(&mut drive.universe, mate, beside(APART_M), [0.0; 3])?;
     let at = [middle[0] - 300.0, middle[1], middle[2]];
