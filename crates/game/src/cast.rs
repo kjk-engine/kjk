@@ -6670,6 +6670,7 @@ impl Cast {
             drawn,
             sighted,
             full,
+            riding,
             posed,
             ..
         } in placing
@@ -6690,6 +6691,7 @@ impl Cast {
                         .map(|floor| floor.z)
                         .filter(|&z| at.state.ground.is_some() || z <= soles_z),
                     player: seat_bodies.contains(&id),
+                    rides: riding.is_some(),
                     id,
                 });
             }
