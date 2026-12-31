@@ -1195,7 +1195,8 @@ pub(crate) fn take_keys(
         outgoing.0.push(Action::OrderWing(order));
     }
     if let (true, Some(outgoing)) = (aims, &mut outgoing)
-        && let Some(hardpoint) = next_aim(snapshot, catalog, &now)
+        // The player's own prediction has no lock and no target, so this reads what the host sent.
+        && let Some(hardpoint) = next_aim(presented.0.current(), catalog, &now)
     {
         outgoing
             .0

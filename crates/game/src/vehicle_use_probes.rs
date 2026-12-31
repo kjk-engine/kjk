@@ -9,7 +9,7 @@ use std::sync::Arc;
 use bevy::math::{DVec3, Vec3};
 use bevy::prelude::{Time, World};
 use net::session::client::CellPicture;
-use sim::action::TravelOrder;
+use sim::action::{CraftOrder, TravelOrder};
 use sim::probe::{Checks, check};
 use sim::travel::Cruise;
 use sim::{Command, RigidXform, UniverseStep, buttons};
@@ -164,7 +164,8 @@ fn ship_follows_view() -> Result<String, String> {
 }
 
 /// The key goes through the parts of the ship that the missiles are locked on, and then back to the
-/// whole ship. An enemy with a jammer keeps the missiles from getting locked.
+/// whole ship. The game knows the lock only from the host. The state of the own ship that it
+/// computes ahead of the host has none, and the key works all the same. An enemy with a jammer keeps the missiles from getting locked.
 fn aims() -> Result<String, String> {
     let mut pilot = Pilot::new(Drive::flying()?);
     pilot.command()?;
@@ -219,6 +220,18 @@ fn aims() -> Result<String, String> {
         steps.push(next);
     }
     let level = pilot.drive.level();
+    let mut ahead = snapshot.clone();
+    seat_of(&mut ahead, seated.vehicle, seat).lock = None;
+    let mut world = in_the_seat(level, (snapshot.clone(), seated), &[super::AIM_KEY]);
+    world.init_resource::<Outgoing>();
+    world.init_resource::<Time>();
+    world.insert_resource(own_view(sim::Presented::shared(Arc::new(ahead))));
+    (world.run_system_cached(super::take_keys)).map_err(|error| error.to_string())?;
+    let asked = std::mem::take(&mut world.resource_mut::<Outgoing>().0);
+    let first = CraftOrder::Aim {
+        hardpoint: Some(whole[0]),
+    };
+    let is_asked = asked == [Action::OrderCraft(first)];
     let jammed = |snapshot: &sim::Snapshot| {
         session::view_vehicles::is_jammed((snapshot, level), seated.vehicle, None)
     };
@@ -235,9 +248,9 @@ fn aims() -> Result<String, String> {
     let rests = jammed(&snapshot);
     let wanted: Vec<_> = whole.iter().copied().map(Some).chain([None]).collect();
     check(
-        without.is_none() && steps == wanted && works && !rests,
+        without.is_none() && steps == wanted && is_asked && works && !rests,
         format!(
-            "without a lock the key does nothing: {}. With one it goes through {} parts and back to the whole ship: {}. The missiles are jammed while the jammer works: {works}, and after that: {rests}",
+            "without a lock the key does nothing: {}. With one it goes through {} parts and back to the whole ship: {}. The press of the key asks the host for {asked:?}. The missiles are jammed while the jammer works: {works}, and after that: {rests}",
             without.is_none(),
             whole.len(),
             steps == wanted
@@ -729,6 +742,23 @@ fn in_the_seat(
     world
 }
 
+/// What the game computes ahead of the host for the player's own character and vehicle.
+fn own_view(presented: sim::Presented) -> OwnView {
+    OwnView {
+        presented,
+        fresh: Vec::new(),
+        correction: [0.0; 3],
+        followed: None,
+        contacts: None,
+        place: None,
+        ports: Arc::default(),
+        others: Vec::new(),
+        moved: None,
+        walkers: None,
+        has_flights: false,
+    }
+}
+
 /// A companion flies a ship, and the player is the copilot. The simulation lets the copilot give
 /// orders to the squad. The key for such an order gives one, and the screen lets the player give
 /// one too. It also lets the copilot change the parts of the ship.
@@ -757,20 +787,12 @@ fn commanders() -> Result<String, String> {
         world.init_resource::<Outgoing>();
         world.init_resource::<Time>();
         world.insert_resource(OwnView {
-            presented: world.resource::<PresentedSnapshot>().0.clone(),
-            fresh: Vec::new(),
-            correction: [0.0; 3],
-            followed: None,
-            contacts: None,
             place: Some(crate::sim_host::PlaceTold {
                 told: place,
                 since_ms: now.time_ms,
             }),
-            ports: Arc::default(),
-            others: Vec::new(),
-            moved: None,
-            walkers: None,
             has_flights: true,
+            ..own_view(world.resource::<PresentedSnapshot>().0.clone())
         });
         (world.run_system_cached(super::take_keys)).map_err(|error| error.to_string())?;
         let asked = std::mem::take(&mut world.resource_mut::<Outgoing>().0);
