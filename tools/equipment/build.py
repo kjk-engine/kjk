@@ -165,19 +165,30 @@ def sleeve_ends(s, ch, side):
     return lambda x: x - (share * ((x - s.v) * way).sum(1))[:, None] * way
 
 
-def out_of_skin(v, f, skin, want, reach: float = 0.03, rounds: int = 4, ends=None):
-    """Lifts a surface smoothly until it lies at least `want` metres outside the skin."""
+def out_of_skin(v, f, skin, want, reach: float = 0.03, rounds: int = 4, ends=None, hidden: float | None = None):
+    """Lifts a surface smoothly until it lies at least `want` metres outside the skin.
+
+    A sheet that reaches deeper than `hidden` metres into the body is one that nobody sees, such as the cover of a hole below a shoulder cap.
+    It stays where it is, up to the places where it comes out of the skin."""
     surf = core.B.Surface(skin.v, skin.f, 16)
     n = core.normals(v, f)
     lap = core.edge_laplacian(v, f)
     long = float(np.median(np.linalg.norm(v[f[:, 0]] - v[f[:, 1]], axis=1)))
     solve = solver(sp.eye(len(v)) + (reach / long) ** 2 / 6 * lap).solve
     x = v.copy()
+    rest = np.zeros(len(v), bool)
+    if hidden is not None:
+        d = surf.closest(v, n, 0.2)[3]
+        a, c = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]).T
+        both = (d < want)[a] & (d < want)[c]
+        _, sheet = cg.connected_components(sp.coo_matrix((np.ones(both.sum()), (a[both], c[both])), (len(v), len(v))), directed=False)
+        rest = np.isin(sheet, sheet[d < -hidden])
     for _ in range(rounds):
         now = core.normals(x, f)
         _, tri, _, d = surf.closest(x, now, 0.2)
         # Skin that faces another way belongs to another limb, for example the other thigh.
         need = np.where((surf.fn[tri] * now).sum(1) > 0.2, np.clip(want - d, 0, 0.04), 0)
+        need[rest] = 0
         if need.max() < 3e-4:
             break
         # Smoothing lowers the peaks, so the lift is made larger until it reaches them again.
@@ -185,6 +196,7 @@ def out_of_skin(v, f, skin, want, reach: float = 0.03, rounds: int = 4, ends=Non
         for _ in range(12):
             s = np.maximum(solve(up), 0)
             up += np.maximum(need - s, 0)
+        s[rest] = 0
         x = x + np.minimum(s, 0.03)[:, None] * n
         x = ends(x) if ends else x
     return x
@@ -890,7 +902,7 @@ def build(name: str) -> dict:
     suit = s.v + fine.fair((high - SINK * STEP(-0.022, -0.004, cover))[:, None], s.f, 0.02, hold, s.v) * n
     suit = lay_on_skin(suit, s.f, skin, close, far, ends)
     suit = below_parts(suit, s, n, made, ps, inside, close)
-    suit = out_of_skin(suit, s.f, skin, np.full(len(suit), 0.0025), 0.015, 3, ends)
+    suit = out_of_skin(suit, s.f, skin, np.full(len(suit), 0.0025), 0.015, 3, ends, o["hidden_below"] / 1000 if "hidden_below" in o else None)
     suit = patch_folds(suit, s.f, skin, 0.0025) if o.get("patch_folds") else unfold(suit, s.f, skin, 0.0025, ends=ends)
     bones = main_bones(ps, s, inside)
     for k, (p, q) in enumerate(made):

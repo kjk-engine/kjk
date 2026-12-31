@@ -78,6 +78,9 @@ The file itself can say `"mirror": "right"`. Then the right half of the original
 original is torn on the other side. The parts are not mirrored by this.
 The file itself can say `"patch_folds": true`. Then the suit gets new cloth where the original folds over itself, such as at a hem, in the
 crotch or below a shoulder pad (`build.patch_folds`). New garments should say it. Garments without it keep their form.
+The file itself can say `"hidden_below": 50`. Then a sheet of the suit that reaches more than 50 mm into the body stays there. The cover of a
+hole below a shoulder cap is such a sheet, and nobody sees it. Without the field it is lifted out through the skin, and it can come out through
+the vest below the arm as a jagged edge.
 The file itself can have `windows`, a list of places at the back where the original has several sheets on top of each other. A plate of the
 original can end in a pocket there, and a strap that lies across the pocket gets a dent. `"windows": [[6, 96.2, 102.2]]` replaces the cloth
 of the suit from 96.2 to 102.2 cm above the floor by one smooth sheet. The sheet reaches 6 cm to both sides of the middle (`build.mended`).
