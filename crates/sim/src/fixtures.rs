@@ -727,10 +727,14 @@ fn craft_naming(who: crate::SimId) -> CraftState {
 
 /// Puts a second player's character with the number `who` in `snapshot`, and
 /// names it in every place of the tail, the goods and the progress that can
-/// name an entity (`Snapshot::redacted`). `who` is above every number there.
+/// name an entity (`Snapshot::redacted`), and in who fights whom. `who` is above
+/// every number there.
 pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
     use crate::script::dialogue::{Bark, Chosen, Conversation, PickedReply, Said};
     use crate::{Seat, ground_nav, inventory, minigame, pazaak, snapshot as shot, visuals};
+    use sim_core::campaign::Owner;
+    use sim_core::faction::{AgreementKind, Regard};
+    use sim_world::factions::{Allegiance, Allegiances, Question};
     let (id, name) = (who.0, script_ncs::vm::ObjectId(who.0));
     let seat = Seat(1);
     let is_avatar = |entity: &&crate::EntityState| matches!(entity.kind, shot::Kind::Avatar(_));
@@ -966,6 +970,33 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
         template: "g_i_medeqpmnt01".into(),
         price: 132,
     }];
+    let (one, two) = (other.0, id);
+    let known = |id| Allegiance {
+        id,
+        group: 1,
+        ..Allegiance::default()
+    };
+    let standing = Arc::make_mut(&mut snapshot.standing);
+    standing.boardings = vec![crate::module::Boarding {
+        ships: [one, two],
+        crews: [vec![one], vec![two]],
+    }];
+    standing.allegiances = Some(Arc::new(Allegiances {
+        people: vec![known(one), known(two)],
+        fights: Vec::new(),
+        groups: Regard::Friend,
+        rivals: vec![(one, vec![two]), (two, vec![one])],
+        safe: vec![two],
+        outlaws: vec![one, two],
+        disguised: vec![(two, 1)],
+        players: vec![((one, two), Regard::Enemy)],
+        asked: vec![Question {
+            number: 1,
+            kind: AgreementKind::Duel,
+            sides: [other, who].map(Owner::Holder),
+            waits_for: vec![one, two],
+        }],
+    }));
     let progress = Arc::make_mut(&mut snapshot.progress);
     progress.careers.insert(id, vec![(0, 1)]);
     progress.unspent.insert(id, 1);

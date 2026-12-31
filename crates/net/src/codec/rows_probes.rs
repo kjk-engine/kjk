@@ -262,14 +262,18 @@ fn hidden_entity(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
         ]
     });
     let expected = [picks.len(), 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
-    // The other ship, its order, and nothing about how its target flew.
-    let ship = without.as_ref().and_then(|(_, seen)| {
-        let [(_, craft)] = seen.crafts.as_slice() else {
-            return None;
-        };
-        let pilot = craft.pilot?;
-        Some((matches!(pilot.order, Order::Attack(_)), pilot.vel))
+    // The other ship, its order and the place where its target was. Then whom the
+    // other character fights, and what the two were asked.
+    let others = without.as_ref().map(|(_, seen)| {
+        let pilot = seen.crafts.iter().find_map(|(_, craft)| craft.pilot);
+        let all = seen.standing.allegiances.as_ref();
+        (
+            seen.crafts.len(),
+            pilot.map(|pilot| (matches!(pilot.order, Order::Attack(_)), pilot.vel)),
+            all.map(|all| [all.people.len(), all.rivals.len(), all.asked.len()]),
+        )
     });
+    let of_others = (1, Some((true, [0.0; 3])), Some([1, 0, 1]));
     let stranger = snapshot.redacted(&[SimId(RARE.0 - 1)].into(), &BTreeSet::new());
     let same = stranger.is_some_and(|told| {
         told.tail == state.parts.tail && told.tail_cold(&state.parts) == state.parts.tail_cold
@@ -283,10 +287,10 @@ fn hidden_entity(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
         counts[0].is_some_and(|count| count > 30)
             && counts[1] == Some(0)
             && kept == Some(expected)
-            && ship == Some((true, [0.0; 3]))
+            && others == Some(of_others)
             && same
             && nobody,
-        format!("the number is there {:?} times without the filter and {:?} times with it, what stays: {kept:?}, the order of the other ship and how its target flew: {ship:?}, a stranger changes nothing: {same}", counts[0], counts[1]),
+        format!("the number is there {:?} times without the filter and {:?} times with it, what stays: {kept:?} and {others:?}, a stranger changes nothing: {same}", counts[0], counts[1]),
     );
 }
 

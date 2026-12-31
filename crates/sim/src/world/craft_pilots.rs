@@ -21,8 +21,7 @@ use sim_world::craft::{
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, Fighting, Id};
 use vehicle_api::{
-    PilotDef, PilotRules, PilotView, SeatDef, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef,
-    apart, turned,
+    PilotDef, PilotRules, PilotView, SeatDef, SeenCraft, VehicleCatalog, VehicleDef, apart, turned,
 };
 
 use super::craft_detail::{LastPressed, Onlookers, SimpleCrafts};
@@ -191,12 +190,7 @@ pub(super) fn vehicle_pilots(
             })
             .collect();
         let rules = &sky.rulebook.0.vehicles.sensors;
-        let numbers = SensorNumbers {
-            identify_share: rules.identify_share,
-            scan_share: rules.scan_share,
-            scan_ms: rules.scan_ms,
-            keep_share: rules.keep_share,
-        };
+        let numbers = sensor_numbers(&sky.rulebook.0);
         look_around(
             (&mut contacts, &mut news, &mut onlookers.tallies),
             &afloat,

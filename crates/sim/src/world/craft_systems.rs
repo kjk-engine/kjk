@@ -29,6 +29,17 @@ pub(super) const SYSTEMS: &str = "systems";
 /// The keys of a pilot that a seat with the channel [`SYSTEMS`] has too.
 pub(super) const OF_SYSTEMS: u16 = vehicle_buttons::COUNTERMEASURES | vehicle_buttons::SPECIAL;
 
+/// What the rulebook says about sensors, for the rules that find crafts.
+pub(crate) fn sensor_numbers(book: &RuleBook) -> SensorNumbers {
+    let rules = &book.vehicles.sensors;
+    SensorNumbers {
+        identify_share: rules.identify_share,
+        scan_share: rules.scan_share,
+        scan_ms: rules.scan_ms,
+        keep_share: rules.keep_share,
+    }
+}
+
 /// The numbers of `book` about the parts of crafts.
 pub fn part_rules(book: &RuleBook) -> PartRules {
     let power = &book.vehicles.power;

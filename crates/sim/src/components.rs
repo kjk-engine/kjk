@@ -866,16 +866,20 @@ fn section_digest_refs(size: ComponentSize, rows: &[(SimId, &[u8])]) -> [u8; 8] 
 
 /// Recomputes compact `Parts::mod_components` section digests over `entities`
 /// using the section layout in `template_headers` (used by interest culling).
+/// The rows that no entity of the list has, such as those of crafts, stay when
+/// `is_known` says so.
 pub fn recompute_parts_headers(
     template_headers: &[u8],
     entities: &[crate::EntityPart],
+    is_known: impl Fn(SimId) -> bool,
 ) -> Arc<[u8]> {
     if !has_mod_sections(template_headers) {
         return empty_sections_bytes();
     }
-    let Ok((mut headers, loose)) = decode_parts_blob(template_headers) else {
+    let Ok((mut headers, mut loose)) = decode_parts_blob(template_headers) else {
         return Arc::from(template_headers);
     };
+    loose.retain(|(_, id, _)| is_known(*id));
     let Ok(tables) = collect_section_rows(&headers, &loose, entities) else {
         return Arc::from(template_headers);
     };

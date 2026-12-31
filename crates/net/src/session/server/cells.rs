@@ -49,7 +49,7 @@ use sim::{
 
 use super::super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellLoaded, CellNotice,
-    CellPlace, CellPrepare, CellStay, Crossing, Epochs, MAX_CELLS, UniversePart,
+    CellPlace, CellPrepare, CellStay, Crossing, CrossingRun, Epochs, MAX_CELLS, UniversePart,
     admit_without_cell, of_universe,
 };
 use super::super::cells_rows::{OWN_BYTES, OwnLimit, Skips, TooLarge, fits};
@@ -618,9 +618,13 @@ impl World<'_> {
                 eye: sim::FramePos::new(&now.frame, [0.0; 3]),
                 always: Vec::new(),
                 drawn: Vec::new(),
+                by_sensors: conn.view.as_ref().is_some_and(|view| view.by_sensors),
                 waited_for: false,
             })
         };
+        if let Some(view) = &conn.view {
+            (cells.hidden, cells.sealed) = (view.hidden.clone(), view.sealed.clone());
+        }
         // The client has the level. It needs the place to load the cell again
         // after the character left it.
         self.prepare(conn, &mut own, about);
@@ -1440,6 +1444,7 @@ impl SeatCells {
                 always: cell.interest.always.clone(),
                 with_idle: at == 0 && host.tick >= last + u64::from(IDLE_EVERY),
                 drawn: cell.interest.drawn.clone(),
+                by_sensors: cell.interest.by_sensors,
                 skips: std::mem::take(&mut stay.skips),
                 turns: std::mem::take(&mut stay.turns),
             });
@@ -1465,7 +1470,7 @@ impl SeatCells {
                 every: conn.every,
                 time_ms: host.time_ms,
                 gates: self.gates.clone(),
-                crossings: self.crossings.run(host.tick),
+                crossings: self.known_crossings(host.tick),
             },
             with_idle: new_gates || self.sends.is_multiple_of(IDLE_SENDS),
             own_bytes: match moment.many_seats {
@@ -1606,6 +1611,19 @@ impl SeatCells {
                 self.due = true;
             }
         }
+    }
+
+    /// The crossings for a send. An entity can go out of sight after its crossing was listed. The
+    /// list has a number for each crossing, so the crossing stays, and its entity becomes
+    /// "nobody".
+    fn known_crossings(&self, tick: u64) -> CrossingRun {
+        let mut run = self.crossings.run(tick);
+        for crossing in &mut run.entries {
+            if self.hidden.contains(&crossing.entity) {
+                crossing.entity = sim::NOBODY;
+            }
+        }
+        run
     }
 
     /// Whether a send is due after `tick` for a player who gets one every

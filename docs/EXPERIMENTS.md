@@ -379,7 +379,7 @@ kjk net cells --only hostile_cells --seed 1..200
 
 The second part has three ships in open space. Each of the two players flies one of them, and the
 third one is too far away for the sensors of both. The host sends the players only the ships that
-their sensors have found, as a server with the setting `hide_unknown_ships` does
+their sensors have found, as a server does unless its setting `hide_unknown_ships` is off
 ([`SERVER.md`](SERVER.md)).
 
 ```sh

@@ -180,7 +180,24 @@ pub enum Joins<'a> {
         /// The address of the service that gives the code, when it is not the usual one.
         relay_url: Option<&'a str>,
         allow_client_mods: Option<bool>,
+        /// The players are sent only the ships that their sensors have found ([`hides_ships`]).
+        hides_ships: bool,
     },
+}
+
+/// The setting with which a host sends the other players every ship. It has the value `false`
+/// then.
+const HIDE_SHIPS: &str = "host.hide_unknown_ships";
+
+/// Whether the host on this computer sends its players only the ships that their sensors have
+/// found.
+pub fn hides_ships() -> bool {
+    says_to_hide(Settings::read().value(HIDE_SHIPS))
+}
+
+/// The same for this value of the setting. A host without the setting hides the ships.
+pub fn says_to_hide(value: Option<&str>) -> bool {
+    value != Some("false")
 }
 
 impl Joins<'_> {
@@ -189,6 +206,19 @@ impl Joins<'_> {
         match self {
             Joins::Nobody => 1,
             Joins::Players { seats, .. } => *seats,
+        }
+    }
+
+    /// What the host adds to the interest of its players. A player who is alone is sent
+    /// everything, because nobody else could be hurt by it.
+    pub fn added_interest(&self) -> AddedInterest {
+        let by_sensors = match self {
+            Joins::Nobody => false,
+            Joins::Players { hides_ships, .. } => *hides_ships,
+        };
+        AddedInterest {
+            by_sensors,
+            ..AddedInterest::default()
         }
     }
 
@@ -367,6 +397,7 @@ impl OwnHost {
             server,
             transport,
             token: None,
+            added: spec.joins.added_interest(),
         };
         Self::spawn(Plays::stage(universe, cells), listening)
     }
@@ -376,6 +407,7 @@ impl OwnHost {
             mut server,
             mut transport,
             token,
+            added,
         } = listening;
         let bound = transport.inner().udp_end().and_then(net::io::Udp::address);
         let bound = bound.ok_or("the host has no address")?;
@@ -388,7 +420,7 @@ impl OwnHost {
         let answering = Arc::clone(&answers);
         let run = move || {
             let _timer = net::io::FineTimer::start();
-            let (now, added) = (solo::now(), AddedInterest::default());
+            let now = solo::now();
             let Plays {
                 universe,
                 cells,
@@ -632,6 +664,7 @@ struct Listening {
     transport: Netem<Socket>,
     /// As [`OwnHost::token`].
     token: Option<u64>,
+    added: AddedInterest,
 }
 
 /// Where a host begins, for its server.
@@ -706,6 +739,7 @@ impl Begins<'_> {
             server,
             transport,
             token: Some(token),
+            added: spec.joins.added_interest(),
         })
     }
 }
@@ -852,7 +886,7 @@ fn obey(
                 false => server.reloaded(now, announced, &after),
             }
             keep(server, &campaign.keys);
-            let (cells, added) = (Box::new(campaign.cells), AddedInterest::default());
+            let (cells, added) = (Box::new(campaign.cells), host.added_interest());
             let keeps = keeps_seats(&campaign.universe);
             let host = UniverseHost::start(now, server, campaign.universe, cells, added);
             return host.keeping_seats(keeps);

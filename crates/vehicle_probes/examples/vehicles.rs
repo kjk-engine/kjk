@@ -97,6 +97,7 @@ fn main() -> ExitCode {
         ("docking as a group", vehicle_probes::boarding::probes),
         ("six pilots", vehicle_probes::squadron::probes),
         ("far ships", vehicle_probes::far_ships::probes),
+        ("unknown ships", vehicle_probes::unknown_ships::probes),
         ("a hostile client in space", vehicle_probes::liars::probes),
         ("rooms in ships", vehicle_probes::rooms::probes),
         ("star systems", vehicle_probes::systems::probes),

@@ -11,6 +11,10 @@
 //!   the name becomes "nobody". So a player still sees a conversation in which
 //!   a hidden character takes part.
 //!
+//! In a cell where players are sent only what their sensors know, more is left out
+//! (`Unknown::by_sensors`): the shots of hidden crafts, and the numbers in the head
+//! that change whenever a craft appears or fires.
+//!
 //! Three things can still tell of a hidden entity, and the caller has to know
 //! them. The row of an entity that is not hidden can name a hidden one, for
 //! example as its target. The value of a mod's key (`Parts::mod_kv`) is the
@@ -27,8 +31,10 @@ use std::sync::Arc;
 use script_ncs::vm::ObjectId;
 
 use super::{Departing, EntityPart, Kind, Parts, Progress, Snapshot, Transition};
+use crate::components::recompute_parts_headers;
 use crate::inventory::Goods;
 use crate::minigame::Course;
+use crate::module::Adjustments;
 use crate::pazaak::Match;
 use crate::remote::Remote;
 use crate::script::dialogue::Told;
@@ -36,12 +42,14 @@ use crate::visuals::OnObject;
 use crate::walk::LinkCrossing;
 use crate::wire::Writer;
 use crate::world::ground_nav::{CombatExchange, FacingGoalEntry, ForceLeapArc, NavGoalEntry};
+use sim_core::campaign::Owner;
 use sim_core::{CraftPos, SimId};
-use sim_world::craft::{Contact, Course as HelmCourse, CraftShot, CraftState, Order};
+use sim_world::craft::{Contact, Course as HelmCourse, CraftShot, CraftState, MAX_CRAFTS, Order};
+use sim_world::factions::Allegiances;
 use sim_world::party::ReadyCheck;
 
 /// The entity that a name becomes when its own may not be known.
-const NOBODY: SimId = SimId(ObjectId::INVALID.0);
+pub const NOBODY: SimId = SimId(ObjectId::INVALID.0);
 
 /// The fields of a snapshot's tail that name entities. The tail is written
 /// from here, so a new field of this kind belongs here too.
@@ -143,14 +151,15 @@ impl<'a> Named<'a> {
         hidden.leave_out(&mut named.ai_styles, |(id, _)| [*id]);
         hidden.leave_out(&mut named.mod_facing_goals, |(id, _)| [*id]);
         hidden.leave_out(&mut named.link_crossings, |(id, _)| [*id]);
-        hidden.leave_out(&mut named.crafts, |(id, _)| [*id]);
-        if !named.crafts.is_empty() {
-            named.crafts.to_mut().iter_mut().for_each(|(_, craft)| {
-                hidden.rename_in_craft(craft);
-            });
-            named.crafts.to_mut().retain(|(_, craft)| !craft.is_none());
+        // A shot can be seen even when the one who fired it is hidden. Where the
+        // sensors decide, the one who fired a shot in sight is not hidden, so the
+        // shots of the hidden ones are out of sight.
+        if hidden.by_sensors && named.shots.iter().any(|shot| hidden.has(shot.shooter)) {
+            named
+                .shots
+                .to_mut()
+                .retain(|shot| !hidden.has(shot.shooter));
         }
-        // A shot can be seen even when the one who fired it is hidden.
         let unseen = |shot: &CraftShot| {
             hidden.has(shot.shooter) || shot.gunner.is_some_and(|gunner| hidden.has(gunner))
         };
@@ -165,11 +174,40 @@ impl<'a> Named<'a> {
 }
 
 /// The entities that a player may not know of.
-struct Hidden<'h>(&'h BTreeSet<SimId>);
+struct Hidden<'h> {
+    ids: &'h BTreeSet<SimId>,
+    by_sensors: bool,
+}
 
 impl Hidden<'_> {
     fn has(&self, id: SimId) -> bool {
-        self.0.contains(&id)
+        self.ids.contains(&id)
+    }
+
+    /// The rows of the crafts for the player, who may not know of the goods of the crafts in
+    /// `sealed`. `whole` are the rows of all of them, if somebody has made them already. Those
+    /// that stay the same are not written again.
+    fn craft_rows(
+        &self,
+        crafts: &[(SimId, CraftState)],
+        sealed: &BTreeSet<SimId>,
+        whole: Option<&[EntityPart]>,
+    ) -> Vec<EntityPart> {
+        let crafts = crafts.iter().take(MAX_CRAFTS).enumerate();
+        let told = crafts.filter(|(_, (id, _))| !self.has(*id));
+        told.filter_map(|(at, (id, craft))| {
+            let mut told = craft.clone();
+            self.rename_in_craft(&mut told);
+            if sealed.contains(id) {
+                told.hide_goods();
+            }
+            let made = whole.and_then(|rows| rows.get(at));
+            match made.filter(|row| row.id == *id && told == *craft) {
+                Some(row) => Some(row.clone()),
+                None => (!told.is_none()).then(|| super::craft_row(*id, &told)),
+            }
+        })
+        .collect()
     }
 
     /// A seat with a hidden character looks empty. A craft that touches or tows a
@@ -340,35 +378,130 @@ impl Hidden<'_> {
             progress
         })
     }
+
+    /// Who fights whom, without what is about hidden characters and crafts. A duel
+    /// that waits for an answer stays, and a hidden side of it becomes "nobody".
+    fn standing(&self, standing: &Adjustments) -> Option<Adjustments> {
+        let has = |id: &u32| self.has(SimId(*id));
+        let is_hidden = |side: &Owner| matches!(side, Owner::Holder(id) if self.has(*id));
+        let in_boardings = (standing.boardings.iter())
+            .any(|own| own.ships.iter().chain(own.crews.iter().flatten()).any(has));
+        let in_allegiances = standing.allegiances.as_ref().is_some_and(|all| {
+            let ids = (all.people.iter().map(|own| &own.id))
+                .chain(
+                    all.rivals
+                        .iter()
+                        .flat_map(|(id, hurt)| hurt.iter().chain([id])),
+                )
+                .chain(all.safe.iter().chain(&all.outlaws))
+                .chain(all.disguised.iter().map(|(id, _)| id))
+                .chain(all.players.iter().flat_map(|((a, b), _)| [a, b]))
+                .chain(all.asked.iter().flat_map(|own| &own.waits_for));
+            ids.into_iter().any(has)
+                || (all.asked.iter()).any(|own| own.sides.iter().any(is_hidden))
+        });
+        if !in_boardings && !in_allegiances {
+            return None;
+        }
+        let mut standing = standing.clone();
+        for boarding in &mut standing.boardings {
+            for ship in &mut boarding.ships {
+                self.rename_number(ship);
+            }
+            for crew in &mut boarding.crews {
+                crew.retain(|id| !has(id));
+            }
+        }
+        if let Some(all) = standing.allegiances.as_mut().map(Arc::make_mut) {
+            // Every list is named here, so that nobody forgets a new one.
+            let Allegiances {
+                people,
+                fights: _,
+                groups: _,
+                rivals,
+                safe,
+                outlaws,
+                disguised,
+                players,
+                asked,
+            } = all;
+            people.retain(|own| !has(&own.id));
+            for (_, hurt) in rivals.iter_mut() {
+                hurt.retain(|id| !has(id));
+            }
+            rivals.retain(|(id, hurt)| !has(id) && !hurt.is_empty());
+            safe.retain(|id| !has(id));
+            outlaws.retain(|id| !has(id));
+            disguised.retain(|(id, _)| !has(id));
+            players.retain(|((a, b), _)| !has(a) && !has(b));
+            for question in asked {
+                for side in question.sides.iter_mut().filter(|side| is_hidden(side)) {
+                    *side = Owner::Holder(NOBODY);
+                }
+                question.waits_for.retain(|id| !has(id));
+            }
+        }
+        Some(standing)
+    }
 }
 
-/// The tail and the shared parts of a snapshot without some entities
+/// What a player may not know of a cell.
+#[derive(Debug, Clone, Copy)]
+pub struct Unknown<'a> {
+    /// The entities that the player may not know of.
+    pub hidden: &'a BTreeSet<SimId>,
+    /// The crafts of whose goods the player may not know.
+    pub sealed: &'a BTreeSet<SimId>,
+    /// The player is sent only what the sensors know there (`AddedInterest::by_sensors`). The
+    /// numbers in the head are then the same whatever the hidden crafts do.
+    pub by_sensors: bool,
+}
+
+impl Unknown<'_> {
+    /// Whether the player may know everything.
+    pub fn is_nothing(&self) -> bool {
+        self.hidden.is_empty() && self.sealed.is_empty() && !self.by_sensors
+    }
+}
+
+/// The head, the tail and the shared parts of a snapshot without some entities
 /// (`Snapshot::redacted`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Redacted {
     /// `Parts::tail`, `Parts::crafts` and `Parts::shots`.
     pub tail: Vec<u8>,
     pub crafts: Vec<EntityPart>,
     pub shots: Vec<u8>,
-    /// The goods and the progress (`Parts::tail_cold`), where they named one
-    /// of the entities. None when they are the snapshot's own.
+    /// The shots in `shots`.
+    pub flying: Vec<CraftShot>,
+    /// `Parts::head`, if some of its numbers may not be known.
+    head: Option<Vec<u8>>,
+    /// The goods, the progress and who fights whom (`Parts::tail_cold`), where
+    /// they named one of the entities. None when they are the snapshot's own.
     goods: Option<Arc<[u8]>>,
     progress: Option<Arc<[u8]>>,
+    standing: Option<Arc<[u8]>>,
+    /// The hidden entities. The components that mods gave them are left out too.
+    hidden: BTreeSet<SimId>,
 }
 
 impl Redacted {
-    /// The same, where each craft that `whole` has with the same bytes is in the memory of
-    /// `whole`.
-    pub fn sharing(mut self, whole: &Parts) -> Redacted {
-        super::share_rows(&mut self.crafts, &whole.crafts);
-        self
+    /// `Parts::head` for the player.
+    pub fn head(&self, whole: &Parts) -> Vec<u8> {
+        self.head.as_ref().unwrap_or(&whole.head).clone()
+    }
+
+    /// `Parts::mod_components` for a player who is sent the rows `entities`.
+    pub fn mod_components(&self, whole: &Parts, entities: &[EntityPart]) -> Arc<[u8]> {
+        let is_known = |id: SimId| !self.hidden.contains(&id);
+        recompute_parts_headers(&whole.mod_components, entities, is_known)
     }
 
     /// `Parts::tail_cold` for the player, with the parts of `whole` that named
     /// none of the entities.
     pub fn tail_cold(&self, whole: &Parts) -> [Arc<[u8]>; 7] {
         let mut parts = whole.tail_cold.clone();
-        for (at, part) in [(1, &self.goods), (2, &self.progress)] {
+        for (at, part) in [(1, &self.goods), (2, &self.progress), (6, &self.standing)] {
             if let Some(part) = part {
                 parts[at] = part.clone();
             }
@@ -382,31 +515,47 @@ impl Snapshot {
     /// entities in `hidden` and of the goods of the crafts in `sealed`, or None when there are
     /// none.
     pub fn redacted(&self, hidden: &BTreeSet<SimId>, sealed: &BTreeSet<SimId>) -> Option<Redacted> {
-        if hidden.is_empty() && sealed.is_empty() {
+        let unknown = Unknown {
+            hidden,
+            sealed,
+            by_sensors: false,
+        };
+        self.without(unknown, None)
+    }
+
+    /// The parts for a player who may not know what is in `unknown`, or None when the player may
+    /// know everything. `whole` are the parts of this snapshot, if somebody has made them already.
+    /// The rows of the crafts that stay the same are then in the memory of `whole`.
+    pub fn without(&self, unknown: Unknown<'_>, whole: Option<&Parts>) -> Option<Redacted> {
+        if unknown.is_nothing() {
             return None;
         }
-        let hidden = Hidden(hidden);
+        let hidden = Hidden {
+            ids: unknown.hidden,
+            by_sensors: unknown.by_sensors,
+        };
         let bytes = |write: &dyn Fn(&mut Writer)| {
             let mut out = Writer::default();
             write(&mut out);
             out.0
         };
-        let mut named = Named::without(self, &hidden);
-        if !sealed.is_empty() {
-            let crafts = named.crafts.to_mut().iter_mut();
-            for (_, craft) in crafts.filter(|(id, _)| sealed.contains(id)) {
-                craft.hide_goods();
-            }
-        }
+        let named = Named::without(self, &hidden);
         let digest = self.stash.digest();
         let goods = hidden.goods(&self.goods);
         let progress = hidden.progress(&self.progress);
+        let standing = hidden.standing(&self.standing);
+        let rows = whole.map(|whole| &whole.crafts[..]);
+        let head = || bytes(&|out| self.encode_head_unknown(out));
         Some(Redacted {
             tail: bytes(&|out| self.encode_tail_start(&named, &digest, false, out)),
-            crafts: super::craft_rows(&named.crafts),
+            crafts: hidden.craft_rows(&self.crafts, unknown.sealed, rows),
             shots: bytes(&|out| CraftShot::encode_list(&named.shots, out)),
+            flying: named.shots.into_owned(),
+            head: unknown.by_sensors.then(head),
             goods: goods.map(|goods| bytes(&|out| goods.encode(out)).into()),
             progress: progress.map(|progress| bytes(&|out| progress.encode(out)).into()),
+            standing: standing.map(|own| bytes(&|out| super::encode_standing(&own, out)).into()),
+            hidden: unknown.hidden.clone(),
         })
     }
 }

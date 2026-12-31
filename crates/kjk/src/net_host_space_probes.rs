@@ -771,6 +771,7 @@ fn view_mods() -> Result<String, String> {
         relay: false,
         relay_url: None,
         allow_client_mods,
+        hides_ships: true,
     };
     let may = [
         Joins::Nobody,
@@ -786,6 +787,37 @@ fn view_mods() -> Result<String, String> {
             may[0],
             may[1],
             &may[2..]
+        ),
+    )
+}
+
+/// A host sends the players only the ships that their sensors have found, unless the setting says
+/// something else. A player who is alone gets every ship.
+fn hides_ships() -> Result<String, String> {
+    let others = |setting| Joins::Players {
+        seats: 2,
+        address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        password: None,
+        steam: false,
+        relay: false,
+        relay_url: None,
+        allow_client_mods: None,
+        hides_ships: own_host::says_to_hide(setting),
+    };
+    let hides = [
+        Joins::Nobody,
+        others(None),
+        others(Some("true")),
+        others(Some("false")),
+    ]
+    .map(|joins| joins.added_interest().by_sensors);
+    check(
+        hides == [false, true, true, false],
+        format!(
+            "alone {}, with other players {}, and with the setting on and off {:?}",
+            hides[0],
+            hides[1],
+            &hides[2..]
         ),
     )
 }
@@ -886,6 +918,10 @@ pub fn areas() -> Checks {
         (
             "the recordings of a player alone on the space stage",
             plays_alone(own_host_probes::leaves_recordings),
+        ),
+        (
+            "the players of a hosted game get only the ships that were found",
+            hides_ships(),
         ),
     ]
 }

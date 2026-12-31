@@ -400,10 +400,13 @@ impl CellState {
 pub fn parts_with(whole: &Parts, entities: Vec<EntityPart>, redacted: Option<&Redacted>) -> Parts {
     let mut mod_components = whole.mod_components.clone();
     if sim::components::has_mod_sections(&mod_components) {
-        mod_components = sim::components::recompute_parts_headers(&mod_components, &entities);
+        mod_components = match redacted {
+            Some(told) => told.mod_components(whole, &entities),
+            None => sim::components::recompute_parts_headers(&mod_components, &entities, |_| true),
+        };
     }
     Parts {
-        head: whole.head.clone(),
+        head: redacted.map_or_else(|| whole.head.clone(), |told| told.head(whole)),
         tail: redacted.map_or(&whole.tail, |told| &told.tail).clone(),
         crafts: redacted.map_or(&whole.crafts, |told| &told.crafts).clone(),
         shots: redacted.map_or(&whole.shots, |told| &told.shots).clone(),

@@ -194,7 +194,16 @@ pub struct Viewer {
     portals: Arc<[Portal]>,
     /// The crafts of the last tick, when the players are sent only what their sensors know.
     crafts: BTreeSet<SimId>,
+    /// What is hidden from any player since the last reading.
+    hidden: BTreeSet<SimId>,
+    /// The crafts that each player knew without sensors, and when that was, in the time of the
+    /// universe (`SeatInterest::noticed`).
+    noticed: BTreeMap<Seat, BTreeMap<SimId, u64>>,
 }
+
+/// For so many milliseconds a player still knows a craft that was in sight and that no sensors
+/// have found.
+const REMEMBERED_MS: u64 = 3_000;
 
 impl Viewer {
     /// Reads `universe`, whose active cells have these `snapshots`, and takes
@@ -247,8 +256,14 @@ impl Viewer {
             let frame = universe.frames().get(cell);
             frame.is_some_and(|frame| frame.kind != CellKind::Space)
         };
-        let doors = Doors::of(universe);
-        let of_seat = |seat: &Seat| doors.interest(*seat, snapshots, &asks.added);
+        let now_ms = universe.campaign().clock.time_ms;
+        let doors = Doors::of(universe).knowing(self.known_lately(now_ms));
+        let read = |seat: &Seat| doors.interest(*seat, snapshots, &asks.added);
+        let interest = interest.then(|| asks.seats.iter().map(read).collect());
+        let gates = (asks.seats.iter())
+            .map(|seat| (*seat, self.told(doors.gates(*seat, snapshots))))
+            .collect();
+        let interest = interest.map(|read| self.remember(now_ms, read));
         let has_character = |seat: &Seat| universe.seat_cell(*seat).is_some();
         let (seated, without) = asks.seats.iter().copied().partition(has_character);
         UniverseView {
@@ -267,12 +282,10 @@ impl Viewer {
             wanted_modules,
             waiting,
             departing,
-            gates: (asks.seats.iter())
-                .map(|seat| (*seat, self.told(doors.gates(*seat, snapshots))))
-                .collect(),
+            gates,
             places: places(universe, snapshots, &asks.seats),
             ports,
-            interest: interest.then(|| asks.seats.iter().map(of_seat).collect()),
+            interest,
             inhabited,
             without,
             seated,
@@ -298,11 +311,47 @@ impl Viewer {
         gates
     }
 
-    /// Whether a craft is there that was not there in the last tick. Everybody may know of a
-    /// missile.
+    /// The crafts that each player knew without sensors a moment ago.
+    fn known_lately(&mut self, now_ms: u64) -> BTreeMap<Seat, BTreeSet<SimId>> {
+        for crafts in self.noticed.values_mut() {
+            crafts.retain(|_, at_ms| now_ms.saturating_sub(*at_ms) <= REMEMBERED_MS);
+        }
+        self.noticed.retain(|_, crafts| !crafts.is_empty());
+        let of_seat = |(seat, crafts): (&Seat, &BTreeMap<SimId, u64>)| {
+            (*seat, crafts.keys().copied().collect())
+        };
+        self.noticed.iter().map(of_seat).collect()
+    }
+
+    /// Keeps what the next readings need of this one. Players who may not know of the same
+    /// entities get the same list of them, so the server leaves these out only once.
+    fn remember(&mut self, now_ms: u64, mut read: Vec<SeatInterest>) -> Vec<SeatInterest> {
+        let mut lists: Vec<Arc<BTreeSet<SimId>>> = Vec::new();
+        self.hidden.clear();
+        for of_seat in &mut read {
+            for list in [&mut of_seat.hidden, &mut of_seat.sealed] {
+                match lists.iter().find(|known| *known == list) {
+                    Some(known) => *list = known.clone(),
+                    None => lists.push(list.clone()),
+                }
+            }
+            self.hidden.extend(of_seat.hidden.iter());
+            if !of_seat.noticed.is_empty() {
+                let noticed = self.noticed.entry(of_seat.seat).or_default();
+                noticed.extend(of_seat.noticed.iter().map(|id| (*id, now_ms)));
+            }
+        }
+        read
+    }
+
+    /// Whether a craft, or somebody in a seat of one, is there that was not there in the last
+    /// tick. A new missile counts only when somebody does not know the craft that fired it.
     fn finds_new_craft(&mut self, snapshots: &BTreeMap<CellId, Arc<Snapshot>>) -> bool {
         let crafts = snapshots.values().flat_map(|there| &there.crafts);
-        let crafts = crafts.filter(|(_, craft)| craft.body.is_some() && craft.missile.is_none());
+        let crafts = crafts.filter(|(_, craft)| {
+            let missile = craft.missile.as_ref();
+            missile.is_none_or(|missile| self.hidden.contains(&missile.shooter))
+        });
         let now: BTreeSet<SimId> = crafts.map(|(id, _)| *id).collect();
         let has_new = !now.is_subset(&self.crafts);
         self.crafts = now;
