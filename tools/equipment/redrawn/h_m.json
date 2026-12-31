@@ -1,0 +1,5 @@
+[
+ {"plates": ["back", "back_panel", "back_wing", "back_vent", "back_lug"], "looks": ["k1_02"], "view": "back_top", "heal": ["back_panel"]},
+ {"plates": ["back", "back_panel", "back_wing", "back_vent", "back_lug"], "looks": ["k1_03", "k1_05"], "view": "back_top", "heal": ["back_panel", "back_wing"]},
+ {"looks": ["tsl_07"], "hue": ["shoulder", "stomach"]}
+]

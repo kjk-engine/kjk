@@ -20,6 +20,14 @@ The file `redrawn/<garment>.json` says which plates belong together, and which p
 those of a front picture with 2048 dots, on the left half of the picture. The right half is its mirror image. With `"black": true` the lamps and
 the thin lines of the painter stay, and they lie on one black plate.
 
+A painter can also draw no more than a thin frame along the edge of a raised plate that the look does not have. Then `"heal": ["back_panel"]`
+names this plate, and the paint from both sides of its edge goes on over the edge. `plates` names it too, and the plates around it. Nothing of
+the original is needed.
+
+And a painter can give a plate another tint than the original has. `"hue": ["shoulder"]` gives the paint of these plates the hue of the original:
+the bright places get the hue of its bright places there, and the dark ones that of its dark ones. The paint keeps its brightness. It is
+for plates of one metal or one colour, because two paints of the same brightness would become one.
+
 `overpaint.py` also takes away what runs along the edge of a plate, because a painter draws a dark or a bright line there. A lamp that runs along
 the edge of a strap then gets thin or goes away. When a look has no such strap, `"around": ["back_strap"]` names it: this step works only on the
 strap and close to it, and the other plates keep their paint. `"view": "back_top"` is for plates on the back."""
@@ -54,6 +62,10 @@ NARROW = 4.0            # How strongly a border becomes narrow.
 DEEP = 0.02             # So far behind the surface of the picture, in metres, a dot can lie in a gap between two pads.
 BRIGHTEST = 0.8         # As linear light. `lay` cuts each colour off a little above this.
 MARK = "redrawn"        # The array in the file of the look with the numbers from before. It also tells `rebuild.py` that this step has run.
+HEAL = 8                # So many dots to both sides of an edge get their paint from beyond.
+UNDER = 0.001           # A dot that lies this far below a raised plate, in metres, is hidden by it.
+TINTS = 24              # `hue` compares the plates in so many steps from dark to bright.
+OWN = 0.04              # As a logarithm. So much of its own hue a dot keeps at most.
 AROUND = 24             # So many dots around a plate that `around` names this step works too.
 LINE = 0.10, 0.22       # From which contrast on something in the original is a line with sharp borders, and from which on it is one for sure.
 
@@ -329,9 +341,81 @@ class Paint:
         save(self.path, True, whole=whole, sure=sure, **{MARK: self.before})
 
 
+def tint(p: Paint, o: dict, look: dict, plates: list) -> None:
+    """Gives the paint of some plates the hue of the original."""
+    mesh = overpaint.original(o, o["side"], look["texture"], look.get("game"))
+    rng, tri = np.random.default_rng(1), mesh.v[mesh.f].astype(float)
+    size = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    f = rng.choice(len(size), 200000, p=size / size.sum())
+    w = rng.dirichlet(np.ones(3), len(f))[..., None]
+    at, uv = (tri[f] * w).sum(1), (mesh.uv[mesh.f[f]] * w).sum(1)
+    high, wide = mesh.texture.shape[:2]
+    theirs = light(255 * mesh.texture[((1 - uv[:, 1]) % 1 * high).astype(int) % high, (uv[:, 0] % 1 * wide).astype(int) % wide, :3])
+    near, hues = core.B.cKDTree(at), lambda a: np.log((a + 0.006) / (grey(a)[:, None] + 0.006))
+    for n in plates:
+        i = p.of({n})
+        old, sure = p.read(i).clip(0.0005), p.sure[tuple(a[i] for a in p.at)][:, 0]
+        far, k = near.query(p.dots.pos.cpu().numpy()[i[::20]])
+        there = theirs[k[far < 0.03]]
+        # How bright a place is, compared with the bright places of the same plate.
+        level = lambda a, by: np.log(grey(a) / np.quantile(grey(by), 0.9) + 0.01)  # noqa: E731
+
+        def usual(a: np.ndarray) -> np.ndarray:
+            """The usual hue in the paint `a` for the brightness of each dot."""
+            x = level(a, a)
+            parts = np.array_split(np.argsort(x), TINTS)
+            c = cv2.GaussianBlur(np.array([np.median(hues(a[j]), 0) for j in parts], np.float32), (1, 5), 0)
+            return np.stack([np.interp(level(old, old[sure > 0.5]), [np.median(x[j]) for j in parts], c[:, k]) for k in range(3)], 1)
+
+        goal, was = usual(there), usual(old[sure > 0.5])
+        new = np.exp(goal + np.clip(hues(old) - was, -OWN, OWN))
+        new *= (grey(old) / grey(new))[:, None]
+        p.put(i, new.astype(np.float32), (sure > 0).astype(np.float32))
+        say(f"    {look['name']}: {n} gets the hue of the original, {', '.join(f'{x:.2f}' for x in new.mean(0) / old.mean(0))} times as much red, green and blue")
+
+
+def heal(p: Paint, look: dict, how: dict, c: Plates) -> None:
+    """Lets the paint of the dots go on over the edges of some plates."""
+    i = p.of(set(how["plates"]))
+    pos, nor = p.dots.pos.cpu().numpy()[i].astype(float), p.dots.nor.cpu().numpy()[i]
+    paint = p.read(i)
+    raised = np.isin(i, p.of(set(how["heal"])))
+    (x, y, _), deep, box = c.seen.at(pos), pos @ c.seen.eye, c.box
+    on = (nor @ c.seen.eye > 0.3) & (x > box[2]) & (x < box[3]) & (y > box[0]) & (y < box[1])
+    # The plate goes on below a raised one, and the picture shows only the upper one.
+    top = np.nonzero(on & raised)[0]
+    far, k = core.B.cKDTree(np.c_[x[top], y[top]]).query(np.c_[x[on], y[on]], distance_upper_bound=3.0)
+    under = np.isfinite(far)
+    under[under] = deep[top[k[under]]] - deep[on][under] > UNDER
+    on[on] = ~under
+    gy, gx = np.mgrid[box[0] : box[1], box[2] : box[3]] + 0.5
+    far, k = core.B.cKDTree(np.c_[x[on], y[on]]).query(np.c_[gx.ravel(), gy.ravel()], k=4)
+    w = 1 / (far + 0.3) ** 2
+    seen = np.einsum("nk,nkc->nc", w / w.sum(1, keepdims=True), paint[on][k]).reshape(*gx.shape, 3).astype(np.float32)
+
+    these = cv2.medianBlur(raised[on][k[:, 0]].reshape(gx.shape).astype(np.uint8), 5)
+    # How far a dot lies from the edge: more than 0 on the raised plate, and less than 0 around it.
+    far = cv2.distanceTransform(these, cv2.DIST_L2, 5) - cv2.distanceTransform(1 - these, cv2.DIST_L2, 5)
+    hole = (np.abs(far) < HEAL) & (cv2.distanceTransform(c.every, cv2.DIST_L2, 5) > 2 * HEAL)          # The rim of the plate has paint on one side only.
+    dx, dy = (cv2.Sobel(soft(far, 2.0), cv2.CV_32F, *k) for k in ((1, 0), (0, 1)))
+    dx, dy = dx / np.hypot(dx, dy).clip(1e-6), dy / np.hypot(dx, dy).clip(1e-6)
+    # Straight across the edge from the paint on one side to that on the other. So a stripe that crosses the edge stays sharp.
+    x, y = (gx - box[2] - 0.5).astype(np.float32), (gy - box[0] - 0.5).astype(np.float32)
+    beyond = lambda to: cv2.remap(seen, x + (to - far) * dx, y + (to - far) * dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)  # noqa: E731
+    much = ((far + HEAL) / (2 * HEAL)).clip(0, 1)[..., None]
+    new = beyond(-HEAL) * (1 - much) + beyond(HEAL) * much
+    c.share = soft(hole.astype(np.float32), 0.8) * c.every
+    say(f"    {look['name']}: the paint goes on over the edges of {', '.join(how['heal'])}")
+    lay(p, c, i, new.astype(np.float32))
+
+
 def redraw(name: str, o: dict, look: dict, how: dict, p: Paint) -> None:
+    if "hue" in how:
+        return tint(p, o, look, how["hue"])
     at, names = overpaint.folder(name, look), set(how["plates"])
     c = Plates(at, how.get("view", VIEW), 0, names)
+    if "heal" in how:
+        return heal(p, look, how, c)
     now, was = (big(at / f"{how.get('view', VIEW)}{end}.png") for end in ("_painted", ""))
     if "around" in how:
         these = np.isin(c.part, [k for k, n in enumerate(c.seen.names) if n in how["around"] or n[:-2] in how["around"]]).astype(np.uint8)
@@ -378,7 +462,7 @@ def main(name: str, only: str | None = None) -> None:
     for l in dict.fromkeys(l for how in work for l in how["looks"]):
         if only in (None, l):
             look, mine = maps.look_of(o, l), [how for how in work if l in how["looks"]]
-            p = Paint(name, look, {n for how in mine for n in how["plates"]})
+            p = Paint(name, look, {n for how in mine for n in how.get("plates", []) + how.get("hue", [])})
             for how in mine:
                 redraw(name, o, look, how, p)
             p.save()
