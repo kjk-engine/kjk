@@ -173,12 +173,17 @@ def build(name: str, refresh: bool) -> None:
     folder.mkdir(exist_ok=True)
     long = (4.6, 6.2) if gender == "male" else (4.8, 6.6)
     levels = []
-    for level in (0, 1):
-        hair = Hair(name, gender, base, [0, 1647 if gender == "male" else 1616, 0])
-        rng = np.random.default_rng(108 + level)
-        # The far version has fewer and wider strips.
-        strips(hair, rng, 4.0 if level else 1.95, gender, 8.0 if level else 4.4, long)
-        m = hair.combine()
+    # The strips of the far version stand farther apart and are wider.
+    for level, gap, wide in ((0, 1.95, 4.4), (1, 4.0, 8.0)):
+        while True:
+            hair = Hair(name, gender, base, [0, 1647 if gender == "male" else 1616, 0])
+            strips(hair, np.random.default_rng(108 + level), gap, gender, wide, long)
+            m = hair.combine()
+            more = len(m["f"]) / (mesh.COUNT or 45000)
+            if more <= 1:
+                break
+            # Fewer strips that are wider cover the same skin.
+            gap, wide = gap * more**0.5 * 1.004, wide * more**0.5
         m["v"] = (m["v"] + hair.origin) * 0.001
         m = {k: q if k == "part" else q.astype(np.int32 if k == "f" else np.float32) for k, q in m.items()}
         hair.clear_faces(m)

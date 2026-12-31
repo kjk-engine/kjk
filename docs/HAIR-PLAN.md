@@ -423,17 +423,25 @@ On 2026-12-30 all other styles went through the new steps as they are, without a
 | Long hair | 41,600 | 14,986 | All checks pass. |
 | Afro, male | 42,260 | 14,999 | All checks pass. |
 | Afro, female | 42,718 | 14,999 | All checks pass. |
-| Ponytail | 35,292 | 14,990 | Up to 32 mm² of scalp show at the front hairline. |
-| Braid | 41,170 | 14,999 | Up to 67 mm² of scalp show at the front hairline. |
-| Short and swept back | 40,888 | 15,000 | Up to 27 mm² of scalp show at the nape. |
-| Buzz cut, male | 28,080 | 28,080 | Its recipe does not use the shared reduction yet. |
-| Buzz cut, female | 31,072 | 31,072 | Its recipe does not use the shared reduction yet. |
+| Ponytail | 35,292 | 14,990 | Up to 32 mm² of scalp showed at the front hairline. Repaired on 2026-12-31. |
+| Braid | 41,170 | 14,999 | Up to 67 mm² of scalp showed at the front hairline. Repaired on 2026-12-31. |
+| Short and swept back | 40,888 | 15,000 | Up to 27 mm² of scalp showed at the nape. Repaired on 2026-12-31. |
+| Buzz cut, male | 28,080 | 14,798 | All checks pass since the repair of 2026-12-31. |
+| Buzz cut, female | 31,072 | 14,864 | All checks pass since the repair of 2026-12-31. |
+
+The five repairs were these.
+
+- **Ponytail and braid.** The thin pieces along the hairline were among the first ones that the reduction took out. They now count nine times as much. Above each ear a closed layer is new on the skin. The hair stands up to 17 mm away from the head there to clear the ear, and one looks in under it from behind when the head bends down.
+- **Short and swept back.** Its closed lowest layer ended 7 mm before the nape line. It now ends 2 mm before it.
+- **Both buzz cuts.** They have fewer strips, which stand farther apart and are wider. The painted scalp shows the density, so the pictures look the same.
+
+Every recipe now makes at most 15,000 triangles by itself. `build.py --count 0` keeps all of them.
 
 The checks do not judge the shape. Several of these styles still lie on the head like a cap, and none of them has moving parts yet. That is the real work on each style.
 
 ### Order
 
-1. The five styles with a fault are repaired, and all styles get their 15,000 triangles. This needs no decision about the look.
+1. The five styles with a fault are repaired, and all styles have at most 15,000 triangles. This was done on 2026-12-31.
 2. The styles follow in the order of the characters who wear them. Carth comes first.
 3. The styles of the character creator come after that, and the beards with them.
 

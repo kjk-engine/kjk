@@ -11,7 +11,7 @@ use super::skin::Bound;
 
 /// The nodes that move one part of the body, with every node above them, are at
 /// most this many. A body with more keeps its weapons at the laid place.
-pub const MOST_NODES: usize = 32;
+pub const MOST_NODES: usize = 64;
 
 /// A node of the list of some `Clothes`: which node of the body it is, and where
 /// in the list its parent stands. Parents come first.
