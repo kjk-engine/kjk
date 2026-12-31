@@ -355,8 +355,8 @@ On a server with mods for KOTOR 2 these are the areas of KOTOR 2. What the mods 
 (`areas/`) is there too.
 
 - The server loads an area when a ship flies down to it or docks at a port that leads into it. The
-  ship waits above the area until then, and the universe goes on meanwhile. The area ends 10 seconds after everybody has left,
-  and its state is saved with the universe.
+  ship waits above the area until then, and the universe goes on meanwhile. The area ends 10 seconds
+  after everybody has left, and its state is saved with the universe.
 - The people, the shops, the doors inside of the area and the scripts work as in the game.
 - A door or a script that leads to another area of KOTOR 1 brings the player there, also when no ship
   can land in this area. The server loads the area first. The player stands still until the server and
@@ -479,8 +479,8 @@ part of your own that the section above describes.
 
 ## Limits
 
-- Nobody has joined such a server with the whole game yet. The checks join with the network
-  client of the game, and they do not draw anything.
+- The whole game has been tried only on servers without mods. The checks of a server with mods join
+  with the network client of the game, and they do not draw anything.
 - The areas of one game are in the world, never those of both. Without mods they are those of KOTOR 1.
   They are there only when the server has the files of both games.
 - The program loads no native crates of a project and no maps of a mod. See "The mods of a server".
