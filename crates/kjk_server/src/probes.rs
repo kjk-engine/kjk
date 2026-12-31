@@ -699,7 +699,7 @@ listen = "127.0.0.1:7401"
         (right.replace("sixteen", "ten"), "`secret`"),
         (right.replace("folder", "folders"), "folder"),
         (format!("seats = 65\n{right}"), "`seats`"),
-        (format!("cells = 17\n{right}"), "`cells`"),
+        (format!("cells = 258\n{right}"), "`cells`"),
         (format!("player_kb_s = -1\n{right}"), "`player_kb_s`"),
         // The network does not go below its own lowest limit.
         (
