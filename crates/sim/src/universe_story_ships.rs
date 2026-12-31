@@ -13,7 +13,8 @@
 //!
 //! The same variables decide about the ports of stations. A site such as the Star Forge names a
 //! ship of the story and has no landing place. A port into it is open only while the story has the
-//! ship there.
+//! ship there. A site such as Yavin Station names the ship too, but its field `port_stays_open`
+//! keeps the port open for every other ship.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,11 +80,11 @@ impl Universe {
     }
 
     /// Whether people can go through a port of a station into `site`. A site with ships of the
-    /// story and without a landing place is open only while one of these ships is there. Every
-    /// other site is always open.
+    /// story and without a landing place is open only while one of these ships is there, unless
+    /// its record keeps the port open. Every other site is always open.
     pub(crate) fn story_opens(&self, site: &SiteDef) -> bool {
         let (ships, landings) = (&site.record.story_ships, &site.record.landings);
-        let waits = !ships.is_empty() && landings.is_empty();
+        let waits = !ships.is_empty() && landings.is_empty() && !site.record.port_stays_open;
         !waits || ships.iter().any(|story| self.story_has(story))
     }
 

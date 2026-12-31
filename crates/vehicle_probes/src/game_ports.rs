@@ -104,7 +104,7 @@ fn told() -> Result<String, String> {
 }
 
 /// A site with `story_ships` and without `landings` has a shut port until the story has a ship
-/// there. With a landing place the port is always open.
+/// there. With a landing place, or with `port_stays_open`, the port is always open.
 fn only_with_the_story() -> Result<String, String> {
     let text = TEXT.replacen("module = \"hall\"", OF_STORY, 1);
     let (mut trip, station) = Trip::at_station_with(catalogs(&text)?)?;
@@ -134,11 +134,20 @@ fn only_with_the_story() -> Result<String, String> {
         is_docked
             && !asks_before
             && asks_then
+
+    let kept = format!("{OF_STORY}\nport_stays_open = true");
+    let text = TEXT.replacen("module = \"hall\"", &kept, 1);
+    let (mut trip, station) = Trip::at_station_with(catalogs(&text)?)?;
+    trip.story_says(ELSEWHERE)?;
+    trip.docks(station)?;
+    trip.opens(HALL)?;
+    let kept_open = trip.doors();
             && [before, then, after] == [0, 1, 0]
             && cell == HALL
-            && with_landing == 1,
+            && with_landing == 1
+            && kept_open == 1,
         format!(
-            "the ship docks at {STATION}: {is_docked}. Before the story comes there it asks for the area: {asks_before}, and {before} ways lead into it. While the story is there it asks: {asks_then}, {then} ways lead into it, and the second player comes into the cell {}. After that there are {after} ways. With a landing place there are {with_landing} ways without the story",
+            "the ship docks at {STATION}: {is_docked}. Before the story comes there it asks for the area: {asks_before}, and {before} ways lead into it. While the story is there it asks: {asks_then}, {then} ways lead into it, and the second player comes into the cell {}. After that there are {after} ways. With a landing place there are {with_landing} ways without the story, and with `port_stays_open` there are {kept_open}",
             cell.0
         ),
     )

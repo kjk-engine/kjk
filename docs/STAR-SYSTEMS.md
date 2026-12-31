@@ -465,6 +465,7 @@ These areas of the games have landing places.
 | Game | Planet or station | Areas |
 |---|---|---|
 | KOTOR | Taris | Upper City, Undercity |
+| `port_stays_open` | With `true` the port of a station into this site stays open while the ships of the story are somewhere else ("Ports that lead into an area"). It is `false` without this field. |
 | KOTOR | Dantooine | The landing pad at the Jedi Enclave, the courtyard |
 | KOTOR | Tatooine | The docking bay, Anchorhead, the Dune Sea |
 | KOTOR | Kashyyyk | The Great Walkway |
@@ -531,7 +532,7 @@ These sites have the Ebon Hawk.
 
 | Game | Sites |
 |---|---|
-| KOTOR | The landing pad at the Jedi Enclave, the landing port on Kashyyyk, the docking bays on Manaan and Tatooine, Dreshdae on Korriban, the first deck of the Star Forge |
+| KOTOR | The landing pad at the Jedi Enclave, the landing port on Kashyyyk, the docking bays on Manaan and Tatooine, Dreshdae on Korriban, Yavin Station, the first deck of the Star Forge |
 | KOTOR 2 | The docks of Citadel Station, the secret academy on Telos, the landing pad on Nar Shaddaa, the landing site on Dxun, the Khoonda plains on Dantooine, the Valley of the Dark Lords on Korriban |
 
 The Ebon Hawk is not docked on the Unknown World and on Malachor V. It has crashed there, and its
@@ -643,16 +644,18 @@ mod (`areas/<module>.toml`). A mod can replace a part of an airlock with an entr
 crate of a project adds files for areas in the same way (`record::SpaceAreas`).
 
 The story can keep a port shut. The rule uses the two fields of the site that also decide about
-landings and about the ships of the story.
+landings and about the ships of the story, and the field `port_stays_open`.
 
 | The site has | The port is open |
 |---|---|
 | no `story_ships` | always |
 | `story_ships` and `landings` | always, because a ship can land there at any time too |
-| `story_ships` and no `landings` | while a variable of the scripts says that one of these ships is there |
+| `story_ships` and `port_stays_open = true` | always |
+| `story_ships`, no `landings` and no `port_stays_open` | while a variable of the scripts says that one of these ships is there |
 
 Of the four stations only the Star Forge is of the last kind. Its port is open while the story has
-the Ebon Hawk there. A ship can dock at a shut port, but the game does not load the area, and the
+the Ebon Hawk there. Yavin Station has the Ebon Hawk too, but it is a trading post. Its record has
+`port_stays_open = true`, so other ships can dock there while the Ebon Hawk is away. A ship can dock at a shut port, but the game does not load the area, and the
 people stay in the ship. A player who comes within 1.5 m of the port inside of the ship reads that
 the port opens only while the story is at this station. The player in a pod reads it when the pod
 docks. Everybody reads it once, and again after they were 3 m away from the port.

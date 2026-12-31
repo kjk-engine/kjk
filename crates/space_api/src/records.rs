@@ -337,6 +337,10 @@ record! {
         /// How the galaxy map of KOTOR offers the site. The map does not show a
         /// site without it.
         galaxy_map: Option<MapEntryRecord> = None,
+        /// Whether a port of a station into this site stays open while the ships of the story are
+        /// somewhere else. Without it, a port into a site with `story_ships` and without
+        /// `landings` is open only while one of these ships is there.
+        port_stays_open: bool = false,
         /// How strong the gravity of the area is. 1 is that of the KOTOR games.
         gravity: f32 = 1.0,
         /// What the area is filled with. A vehicle there uses its handling record for it.

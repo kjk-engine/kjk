@@ -19,7 +19,7 @@ use crate::boarding::stand_at;
 use crate::docks::level_of;
 use crate::guns::put_as;
 use crate::ship_areas::{DECK, DECKS};
-use crate::travel::{DANTOOINE, FIELD, GUEST, PILOT, Trip, catalogs_with, id};
+use crate::travel::{DANTOOINE, FIELD, GUEST, PILOT, Trip, catalogs_of, catalogs_with, id};
 use crate::{BIKE, CELL as MEADOW, COURIER, Drive, ground};
 
 const SITES: &str = r#"
@@ -333,8 +333,62 @@ fn has_no_record() -> Result<String, String> {
     )
 }
 
+/// The records of KOTOR have the Ebon Hawk at Yavin Station while the story is there. The port of
+/// the station is open to other ships at any time, and the port of the Star Forge is not.
+fn is_at_yavin_station() -> Result<String, String> {
+    const YAVIN: i32 = 55;
+    const HAWK: &str = "kjk.space:vehicle/ebon_hawk";
+    const SITE: &str = "kjk.space:site/yavin_station";
+    let (vehicles, sky) = catalogs_of(vfs::Game::Kotor1, "probe.none", &[])?;
+    let keeps_open = |site: &str| {
+        let site = sky.site(id(site)).ok_or(format!("no {site}"))?;
+        Ok::<bool, String>(site.record.port_stays_open)
+    };
+    let open = [SITE, "kjk.space:site/star_forge_deck_1"].map(keeps_open);
+    let (drive, universe, ship) =
+        Trip::begin_in_traffic((vehicles, sky), [3_000.0, 0.0, 0.0], |level| level)?;
+    let mut trip = Trip::over(
+        drive,
+        universe,
+        (ship, "kjk.space:station/yavin_station"),
+        true,
+    );
+    trip.drive.universe.set_moves_players(true);
+    let mut moored = Vec::new();
+    for planet in [15, YAVIN] {
+        trip.drive.universe.change_kept(|campaign| {
+            let numbers = &mut campaign.scripts.numbers;
+            numbers.insert("k_current_planet".to_string(), planet);
+        });
+        trip.fly(Command::default(), 1.5)?;
+        for cell in trip.drive.universe.active_cell_ids() {
+            let Some(cell) = trip.drive.universe.cell_mut(cell) else {
+                continue;
+            };
+            for (_, craft) in cell.snapshot().crafts.iter() {
+                if craft.body.is_some_and(|body| body.class == id(HAWK)) {
+                    moored.push((planet, craft.travel));
+                }
+            }
+        }
+    }
+    let at = |site: &str| Some(Travel::Moored(id(site)));
+    check(
+        moored
+            == [
+                (15, at("kjk.space:site/dantooine_enclave")),
+                (YAVIN, at(SITE)),
+            ]
+            && open == [Ok(true), Ok(false)],
+        format!(
+            "the Ebon Hawk is moored at {moored:?}. The ports of Yavin Station and of the Star Forge stay open without the story: {open:?}"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
+        ("the Ebon Hawk is at Yavin Station", is_at_yavin_station()),
         ("the story has a ship, and the players fly it", flies()),
         ("the story has the ship at another site", moves()),
         ("the story moves the ship out of a group", leaves_others()),
