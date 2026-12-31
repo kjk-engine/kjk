@@ -127,6 +127,37 @@ fn saves_in_space() -> Result<String, String> {
     )
 }
 
+/// The area that loads first for a save from space has the look of the save for everybody.
+fn looks_as_in_space() -> Result<String, String> {
+    const LOOK: [i16; 3] = [-3_000, 9_000, 0];
+    let (mut universe, home) = vehicle_probes::landing::in_space()?;
+    let mut input = sim::TickInput::default();
+    let command = sim::Command {
+        angles: LOOK,
+        ..sim::Command::default()
+    };
+    input.insert(Seat(0), command);
+    let ship = universe.cell_mut(home).ok_or("the ship is nowhere")?;
+    let tick = ship.snapshot().tick + 1;
+    universe.step(tick, &input, 8, sim::StepReason::Authority);
+    let area = sim::determinism::proving_ground();
+    let area = SimWorld::new(WorldConfig::one_seat(), area).map_err(|why| why.to_string())?;
+    let mut area = { area }.snapshot();
+    let looks = |area: &Snapshot| {
+        let body = area.body(Seat(0)).and_then(|body| body.player.as_ref());
+        body.map(|player| player.command_angles)
+    };
+    let before = looks(&area);
+    look_as_in(&mut universe, &mut area);
+    let after = looks(&area);
+    check(
+        before != Some(LOOK) && after == Some(LOOK),
+        format!(
+            "the pilot looks at {LOOK:?}, and in the area first at {before:?} and then at {after:?}"
+        ),
+    )
+}
+
 /// A module keeps its cell, and a new one gets a number that nobody had.
 fn keeps_numbers() -> Result<String, String> {
     let known = Known::new(saved()?.known);
@@ -154,5 +185,9 @@ pub fn probes() -> Checks {
         ("modules keep their cells", keeps_numbers()),
         ("a save made in space needs flights", needs_flights()),
         ("a campaign is saved in space", saves_in_space()),
+        (
+            "the area of a save from space has its look",
+            looks_as_in_space(),
+        ),
     ]
 }

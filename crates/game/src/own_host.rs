@@ -812,8 +812,12 @@ fn obey(
         Order::Abandon => server.abandon_install(now),
         Order::Load(campaign) => {
             host.stop(now, server);
+            let is_outside = campaign.begins_outside();
             let (announced, after) = campaign.first;
-            server.reloaded(now, announced, &after);
+            match is_outside {
+                true => server.reloaded_outside(now, announced, &after),
+                false => server.reloaded(now, announced, &after),
+            }
             keep(server, &campaign.keys);
             let (cells, added) = (Box::new(campaign.cells), AddedInterest::default());
             let keeps = keeps_seats(&campaign.universe);

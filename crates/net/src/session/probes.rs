@@ -2585,6 +2585,7 @@ pub fn transport_fix_probes() -> crate::probes::Probes {
     probe_short_presses(&mut probes);
     probe_late_presses(&mut probes);
     probe_presses_while_the_clock_stands(&mut probes);
+    probe_look_of_a_save(&mut probes);
     probe_rebuild_beside_install_resumes(&mut probes);
     probe_hold_before_keyframe_resumes(&mut probes);
     probe_in_process_unpaced_on_hosted_server(&mut probes);
@@ -3473,6 +3474,67 @@ const LATE_KEYS: [LateKeys; 10] = [
         counts: 1,
     },
 ];
+
+/// Where a seat looks from the first tick after an install, before a command
+/// of its player is there. A save has its own look. On the way to another area
+/// the player keeps the one from before.
+fn probe_look_of_a_save(probes: &mut crate::probes::Probes) {
+    const BEFORE: [i16; 3] = [2_000, 16_000, 0];
+    const SAVED: [i16; 3] = [-3_000, -9_000, 0];
+    let ground = pinned::proving_ground();
+    let looks = |reload: bool| -> Option<[i16; 3]> {
+        let (mut server, mut hand, snapshot) = loaded_host()?;
+        let mut commands = Commands::new(0, Some(0));
+        let looking = Command {
+            angles: BEFORE,
+            ..Command::default()
+        };
+        commands.push(2, looking, 0);
+        let mut payload = Vec::new();
+        commands.encode(&mut payload);
+        hand.send_frame(&mut server, NetTime(8_000), frame::COMMANDS, &payload);
+        let input = server.commands_for(2);
+        let now = NetTime(16_000);
+        let mut world = SimWorld::from_snapshot(&snapshot, Level::arena()).ok()?;
+        let mut stepped = snapshot;
+        (stepped.tick, stepped.time_ms) = (2, 16);
+        server.stepped(now, &input, &stepped);
+        server.installing(InstallRequest {
+            game: "kjk".into(),
+            module: GROUND.into(),
+            arrival: String::new(),
+            seats: 1,
+            players: 1,
+        });
+        let mut after = world.install(ground.clone(), None).ok()?;
+        after.tick = 2;
+        let own = |entity: &&mut sim::EntityState| entity.kind == sim::Kind::Avatar(Seat(0));
+        let player = after.entities.iter_mut().find(own)?.player.as_mut()?;
+        player.command_angles = SAVED;
+        let announcement = sim::Announcement::new(&ground, None, &after)?;
+        if reload {
+            server.reloaded(now, announcement, &after);
+        } else {
+            server.installed(now, announcement, &after);
+        }
+        let loaded = Message::Loaded {
+            epoch: 1,
+            tick: 2,
+            check: crate::codec::Stepped::new(&after).check(),
+        };
+        hand.send(&mut server, now, &loaded);
+        server.can_step(now).then_some(())?;
+        let input = server.commands_for(3);
+        Some(input.get(Seat(0))?.angles)
+    };
+    let [saved, walked] = [true, false].map(looks);
+    probes.check(
+        "the look after a load",
+        "until its first command for the loaded world, a seat looks where the save has it look, and after a way to another area where the player looked before",
+        saved == Some(SAVED) && walked == Some(BEFORE),
+        format!("after a load {saved:?}, and after a way to another area {walked:?}"),
+    );
+}
 
 /// The host makes up for what was pressed in late commands (`SeatState`). A
 /// press of a key counts once, or never when it comes too late.
