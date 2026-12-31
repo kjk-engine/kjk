@@ -1749,6 +1749,7 @@ Only `name` is required.
 |---|---|
 | `name` | The name that the player reads. |
 | `model`, `model_at`, `model_turn_deg` | The model and where it is. Without a model kjk draws the boxes of the hull. |
+| `outside` | The shapes that are drawn when the game does not have the model ("The outside of a ship without a model"). |
 | `hull` | The boxes that shots and ships hit. |
 | `collision` | The exact shape of a large object, as for a ship (section "The shape of a large ship"). |
 | `solid` | Whether ships run into the object. With `false` they fly through it, but shots still hit it. It is `true` without this field. |
@@ -1767,6 +1768,19 @@ Only `name` is required.
 | `towable` | Whether a ship can take the object in tow with a tow line. It is `true` without this field. |
 | `mass_kg` | How heavy the object is for a ship that tows it, in kilograms. It is 1,000 without this field. |
 | `scripts` | The scripts of a KOTOR mod (NWScript) for the events `used`, `damaged`, `destroyed`, `docked` and `undocked`. See [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md). |
+
+kjk has these objects. A mod can use them as they are, or change them with a record of the same name.
+
+| Object | What it is |
+|---|---|
+| `kjk.vehicles:object/cargo_capsule` | A container. A pilot takes it on board with the key. |
+| `kjk.vehicles:object/mine` | A mine that a ship sets off when it comes closer than 60 m. It is hard for sensors to find, and one shot destroys it. |
+| `kjk.vehicles:object/buoy` | A buoy that marks a place. Sensors find it from four times as far away as a normal ship. |
+| `kjk.vehicles:object/wreck` | The broken hull of a small ship. A pilot searches it once with the key. |
+
+kjk itself does not say what happens when a ship uses one of them. The mine therefore does no damage
+until a mod hears the event `space.object.interacted` and damages the ship. The sample mod
+`samples/mods/salvage` shows how.
 
 An object comes into the game in three ways.
 
@@ -2184,6 +2198,10 @@ These numbers are in the records of one model.
 `kjk mod check` lists every name that a model knows when a record has an unknown one, and it says
 which values a number can have. No speed can be higher than the rule for the model in the section
 "Speed Limits" of [`RULEBOOK.md`](RULEBOOK.md).
+
+The sample mod `samples/mods/desert-machines` has a vehicle for each of the last two models. One is a
+droid on four legs that a character steers from a distance. The other one is a tram that follows a
+round track through the Dune Sea.
 
 A mod can add handling models of its own. A native crate implements the trait
 `HandlingModel` and registers it with `EngineBuilder`.
