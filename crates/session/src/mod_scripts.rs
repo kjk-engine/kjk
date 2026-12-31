@@ -6,7 +6,7 @@
 //! never wait for each other. The compiled script of a mod is shared by the worlds. It keeps
 //! nothing between two calls.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sim::hooks::ComponentDescriptor;
@@ -88,6 +88,8 @@ pub struct Interop {
     pub vehicles: Vehicles,
     /// The decisions about space that the mods take part in.
     pub space: Space,
+    /// The mods with `remove_vehicles` under `[capabilities]`, by their `sim_mod_index`.
+    pub vehicle_removers: BTreeSet<u32>,
 }
 
 impl Interop {
@@ -108,6 +110,9 @@ impl Interop {
             interop.campaign.add(manifest, load_index)?;
             interop.vehicles.add(manifest, load_index);
             interop.space.add(manifest, load_index);
+            if manifest.capabilities.remove_vehicles {
+                interop.vehicle_removers.insert(load_index);
+            }
             for name in script.iter().flat_map(|script| &script.section.conditions) {
                 let other =
                     (interop.scripts.iter()).find(|other| other.section.conditions.contains(name));
@@ -184,6 +189,7 @@ impl Interop {
             && !has_campaign
             && !has_vehicles
             && self.space.is_empty()
+            && self.vehicle_removers.is_empty()
         {
             return None;
         }
@@ -242,6 +248,12 @@ impl Interop {
             hasher.update(b"space\n");
             self.space.hash(&mut hasher);
         }
+        if !self.vehicle_removers.is_empty() {
+            hasher.update(b"vehicle removers\n");
+            for index in &self.vehicle_removers {
+                hasher.update(&index.to_le_bytes());
+            }
+        }
         Some(*hasher.finalize().as_bytes())
     }
 
@@ -272,6 +284,7 @@ impl Interop {
             #[cfg(feature = "wasm-mods")]
             services: self.services,
             campaign: self.campaign,
+            vehicle_removers: self.vehicle_removers,
         })
     }
 }
@@ -329,6 +342,7 @@ pub(crate) struct CompiledInterop {
     #[cfg(feature = "wasm-mods")]
     pub services: BTreeMap<String, u32>,
     pub campaign: Campaign,
+    pub vehicle_removers: BTreeSet<u32>,
 }
 
 #[cfg(feature = "script-mods")]

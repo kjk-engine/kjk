@@ -23,7 +23,7 @@ use sim_core::{CraftPos, InternId, PartInstanceId, SimId};
 use sim_world::craft::{Contact, CraftPilot, CraftState, CraftSystems, Order};
 use vehicle_api::VehicleCatalog;
 
-use crate::docks::{DOCK_FRONT, GAP_M, Voyage, level_of};
+use crate::docks::{ABOARD, DOCK_FRONT, GAP_M, Voyage, level_of};
 use crate::guns::put_as;
 use crate::landing::CAVE;
 use crate::news::Heard;
@@ -82,13 +82,18 @@ pub(crate) struct Mods {
     asks: Asks,
     seen: Seen,
     pub input: TickInput,
+    /// Whether the second mod has the permission to remove what it did not create.
+    may_remove: bool,
 }
 
-struct Profile(Asks, Seen);
+struct Profile(Asks, Seen, bool);
 
 impl ModHooks for Profile {
     fn hooks(&self) -> Hooks {
         let mut hooks = Hooks::default();
+        if self.2 {
+            hooks.vehicle_removers.insert(1);
+        }
         for (index, id) in (0..).zip(MODS) {
             hooks.mod_ids.insert(index, id.to_string());
             hooks.systems.push(System {
@@ -122,11 +127,13 @@ impl Mods {
             asks: Asks::default(),
             seen: Seen::default(),
             input,
+            may_remove: false,
         }
     }
 
     pub fn hooks(&self) -> Arc<dyn ModHooks> {
-        Arc::new(Profile(Arc::clone(&self.asks), Arc::clone(&self.seen)))
+        let (asks, seen) = (Arc::clone(&self.asks), Arc::clone(&self.seen));
+        Arc::new(Profile(asks, seen, self.may_remove))
     }
 
     /// What a mod reads of the ship `id` in the next tick.
@@ -497,6 +504,64 @@ fn ships_come_and_go() -> Result<String, String> {
         "room",
     );
     notes.end(&format!("{now} ships, and a loaded game is {said}"))
+}
+
+/// A mod with the permission for it removes ships that it did not create.
+fn others_go() -> Result<String, String> {
+    let mods = Mods {
+        may_remove: true,
+        ..Mods::new(1)
+    };
+    let mut drive = in_space(&mods)?;
+    let (ship, player) = (drive.craft, drive.player);
+    let mut notes = Notes::default();
+    let of_mod = mods.creates(&mut drive, new(COURIER, player, [100.0, 0.0, 0.0]))?;
+    let at = place(&mut drive, ship)?.0.map(|part| part as f32);
+    let of_level = [at[0] + 80.0, at[1], at[2]];
+    let of_level = put_as(&mut drive, COURIER, of_level, (0.0, [0.0; 3]), |_| {})?;
+    let before = count(&mut drive)?;
+    let remove = |craft: SimId| CraftRequest::Remove { craft };
+    let cases = [
+        (
+            "a ship of the level without the permission",
+            0,
+            of_level,
+            "vehicle",
+        ),
+        ("a ship of another mod", 1, of_mod, "done"),
+        ("a ship of the level", 1, of_level, "done"),
+        ("a ship with somebody in it", 1, ship, "not_now"),
+    ];
+    for (what, of, craft, wanted) in cases {
+        let found = mods.try_as(&mut drive, of, remove(craft));
+        notes.same(what, found.as_str(), wanted);
+    }
+    notes.same("ships that are left", count(&mut drive)?, before - 2);
+    notes.end("only the mod with the permission removes the ships of others")
+}
+
+/// A mod lets a pilot stand up in a ship with rooms.
+fn stands_up_inside() -> Result<String, String> {
+    let mods = Mods {
+        may_remove: true,
+        ..Mods::new(1)
+    };
+    let level = level_of("void", BoxWorld::new(), &Arc::new(vehicles()?));
+    let drive = Drive::in_level(level.with_mods(Some(mods.hooks())), true)?;
+    let mut voyage = Voyage::from_drive(drive, GAP_M, 0.0)?.with_insides()?;
+    let (player, ship) = (voyage.drive.player, voyage.drive.craft);
+    let mut notes = Notes::default();
+    let out = CraftRequest::Unseat { who: player };
+    let heard = mods.ask(&mut voyage.drive, 0, vec![out]);
+    notes.same("the change", why(&heard).as_str(), "done");
+    let told = heard.list(&["vehicle.left"], &["vehicle", "seat"]);
+    notes.same("the event", told, vec!["vehicle.left courier pilot".into()]);
+    voyage.stands_in(ABOARD)?;
+    let again = mods.tries(&mut voyage.drive, out);
+    notes.same("somebody who stands", again.as_str(), "seat");
+    let gone = mods.try_as(&mut voyage.drive, 1, CraftRequest::Remove { craft: ship });
+    notes.same("a ship with rooms", gone.as_str(), "not_now");
+    notes.end("the pilot stands beside the seat in the ship")
 }
 
 /// On a planet a new vehicle stands on the ground, and it needs room.
@@ -1227,8 +1292,13 @@ fn removed_on_the_way() -> Result<String, String> {
 pub fn probes() -> Checks {
     vec![
         ("a mod creates and removes ships", ships_come_and_go()),
+        ("a mod removes ships of others", others_go()),
         ("a mod creates vehicles on the ground", on_the_ground()),
         ("a mod seats a crew", crews()),
+        (
+            "a mod lets a pilot get up in a ship with rooms",
+            stands_up_inside(),
+        ),
         ("a mod changes the parts of a ship", repairs()),
         ("a mod gives orders to pilots", pilots()),
         ("a mod docks a ship", docks()),

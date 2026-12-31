@@ -39,6 +39,7 @@ use super::{
     craft_spawn, mod_campaign,
 };
 use crate::events::Told;
+use crate::hooks::Hooks;
 use crate::notice::Notice;
 use crate::script::mods::{Refusal, refusals};
 use crate::script::vehicles::{Vehicles, WayIn};
@@ -961,7 +962,7 @@ pub(super) fn change(
         CraftRequest::CreateObject(new) => {
             return create_object(world, (mod_index, mod_id), &new);
         }
-        CraftRequest::Remove { craft } => return remove(world, mod_id, craft),
+        CraftRequest::Remove { craft } => return remove(world, (mod_index, mod_id), craft),
         // The universe does it. A world alone has no other places.
         CraftRequest::Travel { .. } => return Err(refusals::NOT_NOW),
         CraftRequest::Unseat { who } => craft_of(world, who).ok_or(refusals::SEAT)?,
@@ -1075,11 +1076,18 @@ fn kept(
     Ok(id)
 }
 
-/// Takes a craft away that this mod created. Nobody may be in it or at one of its ports.
-fn remove(world: &mut World, mod_id: &str, craft: SimId) -> Result<(), Refusal> {
+/// Takes a craft away. A mod can do this to a craft that it created. With the permission for it
+/// (`Hooks::vehicle_removers`) it can do this to every craft. Nobody may be in the craft or at one
+/// of its ports, and the craft may not have an inside.
+fn remove(
+    world: &mut World,
+    (mod_index, mod_id): (u32, &str),
+    craft: SimId,
+) -> Result<(), Refusal> {
     let made = &world.resource::<Scripts>().state.mods.made;
     let is_own = made.get(&craft.0).is_some_and(|of| of == mod_id);
-    if !is_own || !is_craft(world, craft) {
+    let may = is_own || (world.resource::<Hooks>().vehicle_removers).contains(&mod_index);
+    if !may || !is_craft(world, craft) {
         return Err(refusals::VEHICLE);
     }
     let mut others = world.query::<&Attached>();

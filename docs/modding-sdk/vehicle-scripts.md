@@ -164,7 +164,7 @@ while nobody sits there. A large ship does not need a character for each of its 
 | Function | What it does |
 |---|---|
 | `EnterVehicleSeat(oVehicle, sSeat, oCharacter)` | Puts a character into a seat at once. Without a name it is the first free seat. A locked seat stays empty. The check of a seat is not asked. |
-| `LeaveVehicle(oCharacter)` | Lets a character out of its seat at once. |
+| `LeaveVehicle(oCharacter)` | Lets a character out of its seat at once. In a ship with rooms the character stands beside its seat in the next tick. |
 | `ActionEnterSeat(oVehicle, sSeat, bRun)` | An action. The character walks to the vehicle and sits down. When the seat has a check, its script is asked first (`docs/VEHICLES.md`, section "Locked seats and checks"). |
 | `ActionLeaveVehicle()` | An action. The character gets out of its seat. |
 | `RequestDock(oVehicle)`, `RequestUndock(oVehicle)` | The vehicle docks at the port within its reach, or leaves its port. |

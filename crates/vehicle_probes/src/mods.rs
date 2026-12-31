@@ -12,6 +12,7 @@ use record::{ModManifest, ModSource, RecordPatch, SolvedMod, parse_record_toml};
 use session::interop_probes::{SAMPLES, Scratch};
 use session::mod_hooks::ProfileMods;
 use session::mod_plugins::Plugins;
+use sim::hooks::ModHooks;
 use sim::probe::{Checks, check};
 use sim::{Command, Snapshot};
 use sim_core::events::{fact, topics};
@@ -1021,6 +1022,14 @@ pilot=${ship.is_steered}`);
 fn escorts(scratch: &Scratch, _: &Modules) -> Result<(bool, String), String> {
     let script: [(&str, &[u8]); 1] = [("main.rhai", ESCORT_SCRIPT.as_bytes())];
     let profile = Profile::of(&[scratch.with("escort", ESCORT, &script)?])?;
+    let may = ESCORT.replace("kv = true", "kv = true\nremove_vehicles = true");
+    let may = Profile::of(&[scratch.with("escort_may", &may, &script)?])?;
+    let removers = [&profile, &may].map(|own| ModHooks::hooks(own.hooks.as_ref()).vehicle_removers.len());
+    if removers != [0, 1] {
+        return Err(format!(
+            "{removers:?} mods may remove the vehicles of others"
+        ));
+    }
     let level = level_of("void", BoxWorld::new(), &Arc::new(profile.catalog));
     let level = level.with_mods(Some(profile.hooks));
     // The script hears of the player's ship in the tick in which the player gets in.
