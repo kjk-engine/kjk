@@ -3,9 +3,11 @@
 //! tick again with what is left.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use script_ncs::vm::ObjectId;
 use sim::action::{Action, Workbench};
+use sim::hooks::{Hooks, ModHooks};
 use sim::inventory::workshop::{self, Recipe, Workshop};
 use sim::inventory::{Catalog, FIRST_ITEM, ItemFacts, Items, PARTY, Terms, Trade};
 use sim::notice::Notice;
@@ -70,6 +72,24 @@ impl Shared {
             Shared::Party | Shared::World => &[],
             Shared::Groups(groups) => groups,
         }
+    }
+}
+
+/// A project with these rules. The game carries out only what a mod of the project asks for, so it
+/// has one mod. Its number is 0.
+struct Project(SessionRules);
+
+impl ModHooks for Project {
+    fn hooks(&self) -> Hooks {
+        Hooks {
+            session: self.0,
+            mod_ids: [(0, "groups".to_string())].into(),
+            ..Hooks::default()
+        }
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        [0x51; 32]
     }
 }
 
@@ -302,7 +322,12 @@ impl Market {
             .with_items(Catalog::new([facts(PART, 100), facts(GEM, 1)]))
             .with_workshop(workshop);
         let level = approved_tests::proving_ground().with_scripts(library);
-        let level = level.with_session_rules(shared.rules());
+        let level = match shared {
+            Shared::Party => level,
+            Shared::World | Shared::Groups(_) => {
+                level.with_mods(Some(Arc::new(Project(shared.rules()))))
+            }
+        };
         let cells: Vec<_> = ids.iter().map(|id| (*id, level.clone())).collect();
         let mut universe = universe(&cells, ids.len() as u8);
         step(&mut universe, 1);
@@ -328,6 +353,10 @@ impl Market {
             assert!(trader.asks_for(&mut universe, *group));
         }
         universe.flush_pending_intents();
+        for (trader, group) in traders.iter().zip(shared.groups()) {
+            let state = universe.cell_script_state(trader.cell).expect("active");
+            assert_eq!(trader.holder(state), group_holder(*group), "{trader:?}");
+        }
         let made = universe.with_cell_script_state_mut(ids[0], |state| {
             let mut holders = Vec::new();
             for trader in &traders {
