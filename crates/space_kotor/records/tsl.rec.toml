@@ -200,6 +200,8 @@ story_ships = [{ ship = "kjk.space:vehicle/ebon_hawk", global = "003EBO_RETURN_D
 [[records]]
 record = "kjk.space:station/citadel_station"
 [records.fields]
+# The turrets fire at ships of the factions that are hostile to friends of the party.
+faction = 2
 name = { strref = 125862 }
 vehicle = "kjk.space:vehicle/citadel_station"
 parent = "kjk.space:body/telos"

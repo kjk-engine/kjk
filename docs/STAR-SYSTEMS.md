@@ -31,7 +31,7 @@ crates" on, is for people who work on kjk.
   other star system.
 - Citadel Station, the mine of Peragus, Yavin Station and the Star Forge have a hull in space. A
   ship can dock at them, and the port leads into an area of the game ("Ports that lead into an
-  area").
+  area"). Shots damage the stations, and Citadel Station has turrets ("Stations that fight").
 - `kjk mod check` checks every record and names each mistake.
 
 "What is not built yet" at the end of this page says what is missing.
@@ -152,6 +152,7 @@ are those of a body.
 | `name` | The name that the player reads. |
 | `parent` | The body that the station goes around. |
 | `vehicle` | The record of the vehicle that the station is in space. Nobody can see or reach a station without this field in space. |
+| `faction` | The faction that the crew of the station fights for. It is the number of a row in the game's table of factions (`repute.2da`). The guns of a station without this field fire at nobody. See "Stations that fight". |
 | `space_radius_km` | A ship within this distance moves along with the station, in kilometres. It is 100 without this field. |
 | `turn_deg` | How the station is turned, as yaw, pitch and roll in degrees. |
 
@@ -172,6 +173,43 @@ No field of a `spin` is required.
 | `period_h` | How long one turn takes, in hours. With 0 the body does not turn. |
 | `tilt_deg` | How far the axis leans, in degrees. |
 | `phase_deg` | How far the body has turned at the start, in degrees. |
+
+### Stations that fight
+
+A station can have guns, shields, a reactor and other parts. It uses the same record as a ship, which
+is a record of the kind `vehicle` ([`VEHICLES.md`](VEHICLES.md)). It has no handling record, so
+nothing moves it.
+
+- Its parts are in `hardpoints` and `loadout`, as in a ship. A shot that hits the box of a part
+  damages the part.
+- Its turrets need a seat with the field `crew`, because nobody else fires them. A crew member
+  without a body then does. Give the seat `locked = true`, so that no player can sit down in it.
+- The record of the station names the side of the crew in the field `faction`. The turrets fire at
+  every ship of a faction that is hostile to it.
+- A seat with the channel `repair` and the field `crew_skill` has a crew member who repairs the
+  broken parts. Nobody repairs the hull.
+
+A station of a mod can be destroyed when its record has `hull_points` and does not have
+`least_hull_points`. AI pilots attack it when their faction is hostile to it. A station without hull
+points left is out of action. With `breaks_up_ms` it breaks up after that time, and it never comes
+back in this game. A station with rooms (`inside`) does not break up.
+
+The four stations of the games have shield generators and a reactor, and shots damage their hulls. The
+story needs these places. Their records therefore have `least_hull_points`, so a hull never has less
+than a quarter of its points, and nothing puts the station out of action. They also have
+`spared = true`. AI pilots do not attack them, because such a fight would never end.
+
+| Station | Hull points | Lowest number | Points of each shield | Turrets |
+|---|---|---|---|---|
+| Citadel Station | 400,000 | 100,000 | 5,000 | 4 heavy laser turrets, two above and two below |
+| The mine of Peragus | 200,000 | 50,000 | 2,500 | none |
+| Yavin Station | 60,000 | 15,000 | 2,500 | none |
+| The Star Forge | 2,000,000 | 500,000 | 7,500 | none |
+
+Only Citadel Station has turrets. The security force of Telos guards it, and its turrets fire at
+raiders. The mine of Peragus and the trading post at Yavin have no soldiers. The fleet of the Sith
+guards the Star Forge. Turrets there would also fire at the Ebon Hawk when the story brings the party
+to the Star Forge.
 
 ### Belts and rings
 
@@ -427,6 +465,7 @@ landings = [
 | `copy` | A short name of 1 to 32 letters, digits and underscores. A site with it has the area `module` for itself. Several sites can use the files of one area in this way, and what happens in one of them does not change the others. |
 | `at_deg` | Where the site is on the body, as its latitude and its longitude in degrees. The landing ports of a server use it for the time of day. It is `[0, 0]` without this field. |
 | `story_ships` | The ships that the story has at the site ("The ships of the story"). |
+| `port_stays_open` | With `true` the port of a station into this site stays open while the ships of the story are somewhere else ("Ports that lead into an area"). It is `false` without this field. |
 | `galaxy_map` | How the galaxy map offers the site ("Adding a planet to the galaxy map"). |
 | `gravity` | How strong the gravity of the area is, from 0.1 to 3. The default is 1, which is the gravity of the KOTOR games. |
 | `medium` | What the area is filled with. It is `air` (the default), `vacuum` for a moon without air, or `water` for the bottom of a sea. |
@@ -465,7 +504,6 @@ These areas of the games have landing places.
 | Game | Planet or station | Areas |
 |---|---|---|
 | KOTOR | Taris | Upper City, Undercity |
-| `port_stays_open` | With `true` the port of a station into this site stays open while the ships of the story are somewhere else ("Ports that lead into an area"). It is `false` without this field. |
 | KOTOR | Dantooine | The landing pad at the Jedi Enclave, the courtyard |
 | KOTOR | Tatooine | The docking bay, Anchorhead, the Dune Sea |
 | KOTOR | Kashyyyk | The Great Walkway |

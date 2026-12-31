@@ -44,8 +44,16 @@ outside = [
     { at = [112.0, 0.0, 0.0], half = [8.0, 2.0, 2.0], color = [0.36, 0.34, 0.31] },
     { at = [76.0, 3.55, 0.8], half = [26.0, 0.1, 0.4], glows = true, color = [1.0, 0.84, 0.55], both_sides = true },
     { at = [119.6, 0.0, 0.0], half = [0.45, 2.06, 2.06], color = [0.55, 0.36, 0.2] },
+    # The shield generators and the reactor.
+    { at = [0.0, 0.0, 33.0], half = [4.0, 4.0, 3.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [0.0, 0.0, 34.2], half = [4.3, 4.3, 0.36], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
 ]
 # Nobody can damage a station of the story.
+# The story needs the station, so its hull never has less than a quarter of its points.
+hull_points = 60000
+least_hull_points = 15000
+armour = "heavy"
+shield_sides = "quadrants"
 spared = true
 sensors_m = 8000.0
 # The workshop of the traders repairs every ship that is docked.
@@ -60,6 +68,37 @@ at = [120.0, 0.0, 0.25]
 half = [0.5, 0.8, 1.25]
 
 # The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
+
+[records.fields.hardpoints.shield]
+name = "Shield generator"
+order = 1
+kinds = ["shield"]
+size = 4
+at = [0.0, 0.0, 33.0]
+half = [4.0, 4.0, 3.0]
+
+[records.fields.hardpoints.reactor]
+name = "Reactor"
+order = 2
+kinds = ["reactor"]
+size = 2
+at = [0.0, 0.0, -53.0]
+half = [5.0, 5.0, 5.0]
+
+[records.fields.loadout]
+shield = "kjk.vehicles:part/heavy_shield"
+reactor = "kjk.vehicles:part/small_reactor"
+
+# A crew member without a body repairs the parts.
+[records.fields.seats.engineer]
+order = 0
+kind = "engineer"
+at = [0.0, 0.0, 0.0]
+channels = ["repair"]
+crew_skill = 8
+locked = true
+exits = [[0.0, 0.0, 0.0]]
+
 [[records]]
 record = "kjk.space:port/yavin_station_dock"
 [records.fields]

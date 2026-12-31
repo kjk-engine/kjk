@@ -239,6 +239,9 @@ record! {
         /// The record of the vehicle that the station is. A station without one
         /// cannot be seen or reached in space.
         vehicle: Option<String> = None,
+        /// The faction that the crew of the station fights for: a row of the game's
+        /// `repute.2da`. The guns of a station without one fire at nobody.
+        faction: Option<u8> = None,
         /// Ships that are closer than this move along with the station. The
         /// distance is in kilometres.
         space_radius_km: f64 = 100.0,
@@ -334,13 +337,13 @@ record! {
         landings: Vec<LandingRecord> = Vec::new(),
         /// The ships that the story of the game has here. The area shows them itself.
         story_ships: Vec<StoryShipRecord> = Vec::new(),
-        /// How the galaxy map of KOTOR offers the site. The map does not show a
-        /// site without it.
-        galaxy_map: Option<MapEntryRecord> = None,
         /// Whether a port of a station into this site stays open while the ships of the story are
         /// somewhere else. Without it, a port into a site with `story_ships` and without
         /// `landings` is open only while one of these ships is there.
         port_stays_open: bool = false,
+        /// How the galaxy map of KOTOR offers the site. The map does not show a
+        /// site without it.
+        galaxy_map: Option<MapEntryRecord> = None,
         /// How strong the gravity of the area is. 1 is that of the KOTOR games.
         gravity: f32 = 1.0,
         /// What the area is filled with. A vehicle there uses its handling record for it.

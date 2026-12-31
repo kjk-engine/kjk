@@ -92,6 +92,7 @@ pub(crate) fn object(
         wheels: Default::default(),
         path: None,
         hull_points: record.hull_points,
+        least_hull_points: 0,
         armour: record.armour,
         shield_sides: ShieldSides::FrontRear,
         disabled_by: DisabledBy::Hull,

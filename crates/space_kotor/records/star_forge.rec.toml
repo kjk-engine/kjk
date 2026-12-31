@@ -76,8 +76,21 @@ outside = [
     { at = [322.0, 0.0, 0.0], half = [13.0, 2.0, 2.0], color = [0.2, 0.18, 0.17] },
     { at = [262.0, 6.05, 1.0], half = [40.0, 0.2, 0.6], glows = true, color = [1.0, 0.8, 0.5], both_sides = true },
     { at = [334.6, 0.0, 0.0], half = [0.45, 2.06, 2.06], color = [0.33, 0.29, 0.25] },
+    # The shield generators and the reactor.
+    { at = [-115.0, 199.2, 0.0], half = [10.0, 10.0, 18.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-115.0, 199.2, 7.2], half = [10.3, 10.3, 2.16], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [-115.0, -199.2, 0.0], half = [10.0, 10.0, 18.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-115.0, -199.2, 7.2], half = [10.3, 10.3, 2.16], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [0.0, 0.0, 514.0], half = [8.0, 8.0, 5.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [0.0, 0.0, 516.0], half = [8.3, 8.3, 0.6], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [0.0, 0.0, -555.0], half = [12.0, 12.0, 7.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
 ]
 # Nobody can damage a station of the story.
+# The story needs the station, so its hull never has less than a quarter of its points.
+hull_points = 2000000
+least_hull_points = 500000
+armour = "capital"
+shield_sides = "quadrants"
 spared = true
 signature = 5.0
 
@@ -89,6 +102,55 @@ at = [335.0, 0.0, 0.25]
 half = [0.5, 0.8, 1.25]
 
 # The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
+
+[records.fields.hardpoints.shield_left]
+name = "Left shield generator"
+order = 1
+kinds = ["shield"]
+size = 4
+at = [-115.0, 199.2, 0.0]
+half = [10.0, 10.0, 18.0]
+
+[records.fields.hardpoints.shield_right]
+name = "Right shield generator"
+order = 2
+kinds = ["shield"]
+size = 4
+at = [-115.0, -199.2, 0.0]
+half = [10.0, 10.0, 18.0]
+
+[records.fields.hardpoints.shield_top]
+name = "Top shield generator"
+order = 3
+kinds = ["shield"]
+size = 4
+at = [0.0, 0.0, 514.0]
+half = [8.0, 8.0, 5.0]
+
+[records.fields.hardpoints.reactor]
+name = "Reactor"
+order = 4
+kinds = ["reactor"]
+size = 5
+at = [0.0, 0.0, -555.0]
+half = [12.0, 12.0, 7.0]
+
+[records.fields.loadout]
+shield_left = "kjk.vehicles:part/heavy_shield"
+shield_right = "kjk.vehicles:part/heavy_shield"
+shield_top = "kjk.vehicles:part/heavy_shield"
+reactor = "kjk.vehicles:part/large_reactor"
+
+# A crew member without a body repairs the parts.
+[records.fields.seats.engineer]
+order = 0
+kind = "engineer"
+at = [0.0, 0.0, 0.0]
+channels = ["repair"]
+crew_skill = 8
+locked = true
+exits = [[0.0, 0.0, 0.0]]
+
 [[records]]
 record = "kjk.space:port/star_forge_dock"
 [records.fields]
