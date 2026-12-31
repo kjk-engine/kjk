@@ -362,12 +362,13 @@ impl Campaign {
         let config = WorldConfig { seats, ..config };
         if head.space.like(primary) != primary {
             // The save was made in space. The players load the area that the space is like first,
-            // because a session begins in an area.
+            // because a session begins in an area. This area has the clock of the save, because a
+            // jump of the time would count as time that somebody played.
             let world = SimWorld::new_with_rules(config, area.clone(), Arc::clone(rules));
             let mut world = world.map_err(|why| why.to_string())?;
-            let tick = after.tick;
+            let (tick, time_ms) = (after.tick, after.time_ms);
             after = world.snapshot();
-            after.tick = tick;
+            (after.tick, after.time_ms) = (tick, time_ms);
             look_as_in(&mut universe, &mut after);
         }
         let first = Announcement::new(area, None, &after).ok_or("the save is in no area")?;

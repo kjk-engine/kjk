@@ -3378,6 +3378,11 @@ impl AutosaveDue {
         true
     }
 
+    /// The time of play for `wait` counts from its next call on, because a save comes into play.
+    pub(crate) fn count_again(&mut self) {
+        self.since_ms = None;
+    }
+
     /// An autosave was made at `time_ms`.
     pub(crate) fn made(&mut self, time_ms: u64) {
         self.owed = false;
@@ -3814,15 +3819,22 @@ pub fn autosave_probes() -> sim::probe::Checks {
         timed.wait(minute, 9_000, true),
         timed.wait(minute, 69_000, true),
     ];
+    timed.made(69_000);
+    timed.count_again();
+    let later = [
+        timed.wait(minute, 500_000, true),
+        timed.wait(minute, 560_000, true),
+    ];
     vec![
         (
             "autosave_owed_as_often_as_the_project_wants",
             sim::probe::check(
                 waits == [false, false, true]
                     && next == [false, false, false, true]
-                    && earlier == [false, true],
+                    && earlier == [false, true]
+                    && later == [false, true],
                 format!(
-                    "after the start {waits:?}, after an autosave {next:?}, after an older save was loaded {earlier:?}"
+                    "after the start {waits:?}, after an autosave {next:?}, after an older save was loaded {earlier:?}, after a newer save was loaded {later:?}"
                 ),
             ),
         ),

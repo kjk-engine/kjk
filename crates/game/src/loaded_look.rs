@@ -70,6 +70,11 @@ impl LoadedLook {
         self.stage != Stage::Unseen
     }
 
+    /// Whether the views show the world that came into play last.
+    pub(crate) fn is_shown(self) -> bool {
+        self.stage == Stage::Done
+    }
+
     /// The player's command of this frame, made with `look`. `newest` is the
     /// newest snapshot of the host, and `seat` that of the player.
     pub(crate) fn command(
@@ -175,11 +180,15 @@ fn at_the_start() -> Result<String, String> {
     let mut loaded = LoadedLook::joined();
     frame(&mut loaded, &mut look, (0, false), None);
     let first = frame(&mut loaded, &mut look, (0, false), Some(&saved));
-    let held = !loaded.turns();
+    let held = !loaded.turns() && !loaded.is_shown();
     loaded.shown();
     let shown = frame(&mut loaded, &mut look, (0, false), Some(&saved));
     sim::probe::check(
-        first == (wanted, false) && held && shown == (wanted, true) && loaded.turns(),
+        first == (wanted, false)
+            && held
+            && shown == (wanted, true)
+            && loaded.turns()
+            && loaded.is_shown(),
         format!(
             "the first command has the angles and turns the ship {first:?}, and with the picture {shown:?}. The save has {wanted:?}"
         ),
