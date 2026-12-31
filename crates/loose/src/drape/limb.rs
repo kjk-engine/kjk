@@ -481,10 +481,19 @@ impl Drape {
         }
         for limb in 1..LIMBS {
             // In some clips a hand lies in the hip. The line through it goes through the
-            // skirt there, and this is right.
-            if pattern.cut.stays_out(guide, limb) {
+            // skirt there, and this is right. But a skirt that is turned over the waist can
+            // fold over a hand, and the hand must not go through the fold.
+            if self.presses(pattern, guide, limb) {
+                // The next fold starts without a known side.
+                if std::mem::take(&mut self.lined[guide][limb - 1]) {
+                    self.astray[guide][limb - 1] = false;
+                    for sides in &mut self.sides[part.triangles.clone()] {
+                        sides[limb - 1] = [Past::UNKNOWN; PIECES];
+                    }
+                }
                 continue;
             }
+            self.lined[guide][limb - 1] = true;
             let astray = self.find_cores(pattern, part, limb);
             self.astray[guide][limb - 1] = astray;
             // The cloth does not come to rest around a limb that goes through it.

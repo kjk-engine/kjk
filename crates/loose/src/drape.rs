@@ -411,6 +411,8 @@ pub struct Drape {
     /// For each guide and each limb, whether the line was on the wrong side of the cloth
     /// somewhere in the last step.
     astray: Vec<[bool; LIMBS - 1]>,
+    /// Whether the lines through the arms counted for each guide in the last step.
+    lined: Vec<[bool; LIMBS - 1]>,
     /// How far the contacts pushed each guide point in this step.
     pushed: Vec<Vec3A>,
     /// How far each guide point came out of the body in this step without any speed.
@@ -546,6 +548,7 @@ impl Drape {
             core_clear: vec![[0.0; LIMBS - 1]; pattern.cut.triangles.len()],
             sides: vec![limb::BELOW; pattern.cut.triangles.len()],
             astray: vec![[false; LIMBS - 1]; pattern.cut.hangs.len()],
+            lined: vec![[false; LIMBS - 1]; pattern.cut.hangs.len()],
             pushed: vec![Vec3A::ZERO; count],
             eased: vec![Vec3A::ZERO; count],
             back: vec![solve::Back::default(); pattern.cut.hangs.len()],
