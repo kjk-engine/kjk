@@ -1047,6 +1047,7 @@ pub fn look_probes() -> sim::probe::Checks {
         "a save loaded during play brings its view",
         view_after_load(world.snapshot()),
     ));
+    checks.extend(crate::loaded_look::probes());
     checks
 }
 

@@ -233,6 +233,7 @@ fn load(
                 let in_space = campaign.begins_outside();
                 host.load(campaign);
                 joined.cells.begin_from_save(in_space);
+                joined.loaded_look.awaits_save();
                 asked.is_loaded = true;
                 if let Some(mut played) = played {
                     *played = Played::from(then);

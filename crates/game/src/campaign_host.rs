@@ -23,7 +23,7 @@ use std::sync::atomic::AtomicU8;
 use net::session::msg::InstallRequest;
 use net::session::server::SeatKey;
 use sim::{
-    Announcement, CellId, CellWorld, InGalaxy, Level, Origin, Save, Seat, SimWorld, Snapshot,
+    Announcement, CellId, CellWorld, InGalaxy, Kind, Level, Origin, Save, Seat, SimWorld, Snapshot,
     Universe, UniverseHead, UniverseLoadPolicy, UniverseMode, WorldConfig,
 };
 use sim_core::campaign::GuestPlays;
@@ -368,6 +368,7 @@ impl Campaign {
             let tick = after.tick;
             after = world.snapshot();
             after.tick = tick;
+            look_as_in(&mut universe, &mut after);
         }
         let first = Announcement::new(area, None, &after).ok_or("the save is in no area")?;
         let now = session.map(|session| session.players);
@@ -422,6 +423,25 @@ impl Campaign {
             about,
             first,
             keys: Vec::new(),
+        }
+    }
+}
+
+/// Everybody in `area` looks where their character in `universe` looks. The game of a player takes
+/// its look from the first world that it is sent (`loaded_look`).
+fn look_as_in(universe: &mut Universe, area: &mut Snapshot) {
+    for cell in universe.active_cell_ids() {
+        let Some(world) = universe.cell_mut(cell).map(CellWorld::snapshot) else {
+            continue;
+        };
+        for entity in &mut area.entities {
+            let Kind::Avatar(seat) = entity.kind else {
+                continue;
+            };
+            let looks = world.body(seat).and_then(|body| body.player.as_ref());
+            if let (Some(looks), Some(player)) = (looks, entity.player.as_mut()) {
+                player.command_angles = looks.command_angles;
+            }
         }
     }
 }

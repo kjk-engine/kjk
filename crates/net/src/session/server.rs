@@ -411,7 +411,8 @@ struct SeatState {
     last: Option<(Command, u16)>,
     /// What the seat applies with no command of its own nor one to repeat
     /// (`Command::idle` of its last own one); kept across `clear`, gone
-    /// with the occupant (`vacate`).
+    /// with the occupant (`vacate`). A save that is loaded brings its own
+    /// (`resume`).
     idle: Option<Command>,
     /// Ticks in a row without the seat's own command.
     missing: u32,
@@ -495,6 +496,20 @@ impl SeatState {
         self.missing = 0;
         self.pressed = Buttons::default();
         self.heard = None;
+    }
+
+    /// The world of a save comes into play, with `body` as the seat's character.
+    /// Until the first command of its own, the seat looks where the save has it
+    /// look, and not where the player looked before the load.
+    fn resume(&mut self, body: Option<&sim::EntityState>) {
+        self.idle = body.and_then(|body| {
+            let (player, fighter) = (body.player.as_ref()?, body.fighter.as_ref()?);
+            Some(Command {
+                angles: player.command_angles,
+                aim: player.command_aim,
+                ..fighter.last_command.idle()
+            })
+        });
     }
 
     /// Notes that the seat's command for `tick` came. What was pressed in it,
@@ -2999,6 +3014,11 @@ impl Server {
             }
             let message = messages[usize::from(whole)].clone();
             send_control(connection, Some(now), message);
+        }
+        if reload {
+            for (seat, state) in (0..).map(Seat).zip(&mut self.seats) {
+                state.resume(after.body(seat));
+            }
         }
         self.level = LevelRequest::Module(announcement);
         self.phase = Phase::Waiting { tick, since: now };

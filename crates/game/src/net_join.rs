@@ -42,6 +42,7 @@ use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::doorways::{self, SeenDoorways, ShutDoorways};
 use crate::hatches::Hatch;
+use crate::loaded_look::LoadedLook;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
 use crate::own_character::Turn;
@@ -978,6 +979,8 @@ pub(crate) struct Joined {
     pub(crate) level: Level,
     driver: Driver,
     look: Look,
+    /// What the look of a world that comes into play still waits for.
+    pub(crate) loaded_look: LoadedLook,
     controls: Controls,
     pub(crate) lifecycle: Option<Lifecycle>,
     job: Option<Job>,
@@ -1118,6 +1121,7 @@ pub fn install(
             pitch: 0.0,
             yaw: 0.0,
         },
+        loaded_look: LoadedLook::joined(),
         controls: Controls::default(),
         lifecycle,
         job: None,
@@ -1730,6 +1734,7 @@ pub(crate) fn advance(
                 .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0));
     if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver)
         && !suppress_look
+        && joined.loaded_look.turns()
     {
         let held = crate::sim_host::held_pitch(own.presented.current(), joined.joining.seat);
         joined.look.turn(degrees, held);
@@ -1828,6 +1833,13 @@ pub(crate) fn advance(
     // waits); the client steps no world in it (issue 229).
     let perf_lock = crate::perf::enabled().then(Instant::now);
     let mut client = lock(&joined.joining.client);
+    // The first command for the world of a save looks where the save does.
+    let is_guest = joined.joining.own_host.is_none();
+    joined.loaded_look.begin_frame(client.epoch(), is_guest);
+    let host_has = (client.authority(), joined.joining.seat);
+    let looked = (joined.loaded_look).command(&mut joined.look, host_has, command);
+    let has_own_look = matches!(joined.driver, Driver::Player(None)) && !autopilot_active;
+    let command = if has_own_look { looked } else { command };
     let dialog_woke = dialog_action.is_some();
     if let Some(action) = dialog_action {
         client.act(action);
@@ -1867,6 +1879,7 @@ pub(crate) fn advance(
         let catalog: &vehicle_api::VehicleCatalog = swap.level.vehicles();
         let doorways = &mut *doorways;
         hatch.show((&*own, &*presented), seated, (catalog, doorways));
+        joined.loaded_look.shown();
     }
     if let Some(snap) = client.authority_arc().filter(|_| shows) {
         authority.0 = snap;

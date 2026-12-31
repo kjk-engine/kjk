@@ -362,8 +362,8 @@ still save by hand. The session rule `save_every_min` works in space too. A play
 option "Autosave" off gets no autosave in a flight either.
 
 When the player loads a save that was made in a flight, the ship is at the same place with the same
-speed, and everybody in it is where they were. A ship that does not fly by itself then slows down as
-always, until the pilot presses the key W.
+speed, and everybody in it is where they were. The camera looks in the same direction as before. A
+ship that does not fly by itself then slows down as always, until the pilot presses the key W.
 
 A save that was made in space needs the mod that turns flights on. Without such a mod the game does
 not load it. The message says that the save was made in space and that the mod has to be turned on

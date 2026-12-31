@@ -186,6 +186,7 @@ pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lights;
 pub mod limbs;
+mod loaded_look;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
