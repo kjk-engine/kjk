@@ -804,9 +804,8 @@ fn glow_over(map: &SmallTex, strength: f32, corners: [[f32; 2]; 3]) -> [f32; 3] 
         if u + v > 1.0 {
             (u, v) = (1.0 - u, 1.0 - v);
         }
-        let at = [0, 1].map(|k| {
-            corners[0][k] * (1.0 - u - v) + corners[1][k] * u + corners[2][k] * v
-        });
+        let at =
+            [0, 1].map(|k| corners[0][k] * (1.0 - u - v) + corners[1][k] * u + corners[2][k] * v);
         for (sum, level) in sum.iter_mut().zip(map.sample(at)) {
             *sum += linear[usize::from(level)];
         }
@@ -1061,9 +1060,8 @@ fn ray_tris_of(
         // triangle's middle, so a corner on a chart's edge does not read the
         // texels beyond it. A light of exactly zero would read as no
         // lightmap, so the darkest corner keeps a trace of light.
-        let corners_of = |uv: &[[f32; 2]]| {
-            [a, b, c].map(|i| uv.get(i as usize).copied().unwrap_or([0.5, 0.5]))
-        };
+        let corners_of =
+            |uv: &[[f32; 2]]| [a, b, c].map(|i| uv.get(i as usize).copied().unwrap_or([0.5, 0.5]));
         // Only a reflection sees the glow map's light, as light that falls on
         // the triangle's colour. The traced light of the room
         // (`rt_gi.wesl`) reads `emissive_rgb9e5` alone: a lamp with a glow map
