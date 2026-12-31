@@ -244,6 +244,48 @@ fn shown() -> Result<(bool, String), String> {
     ))
 }
 
+/// A character with the pose of a seat is in a fight. Its blows, its answers to the blows of others
+/// and its Force powers do not take it out of the seat. An animation of a script does as long as it
+/// plays, if the body has a clip for it.
+fn plays_in_a_seat() -> Result<(bool, String), String> {
+    use sim::combat::idle::ActingOrigin;
+    use sim::script::effects::blows::SWING;
+    /// A looped animation of scripts.
+    const TALKS: u16 = 5;
+    /// Another one, for which the body has no clip.
+    const KNEELS: u16 = 31;
+    let swing = acting::stance_of(SWING, 0)[0].ok_or("a blow has no clip")?;
+    let bound = synthetic_bound(&[
+        (36, "sit", 1.0, 0.25, &[]),
+        (TALKS, "tlknorm", 1.0, 0.25, &[]),
+        (swing, "g0a1", 1.0, 0.25, &[]),
+    ]);
+    let seat = acting::riding(&bound, "");
+    let plays = |animation, origin| {
+        Some(Acting {
+            animation,
+            since: 0,
+            ms: 1_500,
+            origin,
+        })
+    };
+    let shown = [
+        (None, 1_000.0),
+        (plays(SWING, ActingOrigin::Combat), 1_000.0),
+        (plays(TALKS, ActingOrigin::Script), 1_000.0),
+        (plays(TALKS, ActingOrigin::Script), 1_600.0),
+        (plays(KNEELS, ActingOrigin::Script), 1_000.0),
+    ]
+    .map(|(playing, ms)| acting::in_seat(playing, seat, &bound, (0, ms)).animation);
+    Ok((
+        shown == [36, 36, TALKS, 36, 36],
+        format!(
+            "in a seat these characters play {shown:?}: one at rest, one who strikes, one who \
+             talks, one who has talked, and one whose body has no clip for its animation"
+        ),
+    ))
+}
+
 /// The two animations of the sample `stealth-takedown`: the arm of the attacker lies around the
 /// neck of the target, and the hands of the target reach for it.
 fn takedown() -> Result<(bool, String), String> {
@@ -286,13 +328,14 @@ fn takedown() -> Result<(bool, String), String> {
 type Seen = fn() -> Result<(bool, String), String>;
 
 pub fn probes() -> Checks {
-    let all: [(&'static str, Seen); 7] = [
+    let all: [(&'static str, Seen); 8] = [
         ("a bone turns", turn),
         ("a bone points somewhere", points),
         ("a bone moves", moved),
         ("a whole turn", whole_turn),
         ("the animations of a body", found),
         ("how long an animation shows", shown),
+        ("a character stays in the seat", plays_in_a_seat),
         ("the takedown of the sample", takedown),
     ];
     (all.into_iter())

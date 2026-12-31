@@ -47,7 +47,7 @@ use bevy::prelude::*;
 use sim::combat::Fighter;
 use sim::combat::death::DIE;
 use sim::combat::fighter::Fists;
-use sim::combat::idle::{Acting, FIRE_AND_FORGET};
+use sim::combat::idle::{Acting, ActingOrigin, FIRE_AND_FORGET};
 use sim::combat::saber::Change;
 use sim::script::effects::blows;
 
@@ -192,6 +192,33 @@ pub fn riding(bound: &Bound, pose: &str) -> Acting {
         ms: u32::MAX,
         origin: Default::default(),
     }
+}
+
+/// What a character in a seat plays at `ms`, which has the animation `playing` and in the seat the
+/// animation `seat`. A script's animation shows in the seat too. So does the one of a character that
+/// is stunned. The moves of a fight show a character that stands: in KOTOR's mode somebody on a
+/// speeder bike stood up when an enemy attacked. They do not show in a seat. The simulation keeps an
+/// animation that is over, and it can name one that the body with the clips `bound` and the wield
+/// number `wield` does not have. The character sits then.
+pub fn in_seat(
+    playing: Option<Acting>,
+    seat: Acting,
+    bound: &Bound,
+    (wield, ms): (u8, f64),
+) -> Acting {
+    let is_shown = |acting: &Acting| {
+        let clip = clip_for(bound, acting.animation, wield);
+        clip.is_some_and(|clip| {
+            let lasts = match plays_once(acting.animation) {
+                true => once_ms(acting, clip.length()),
+                false => f64::from(acting.ms),
+            };
+            acting.animation == DIE || ms < acting.since as f64 + lasts
+        })
+    };
+    playing
+        .filter(|playing| playing.origin != ActingOrigin::Combat && is_shown(playing))
+        .unwrap_or(seat)
 }
 
 /// What a character plays that gets into the seat of a vehicle or out of it: the clip of `bound`

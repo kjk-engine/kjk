@@ -46,6 +46,7 @@ use crate::loaded_look::LoadedLook;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
 use crate::own_character::Turn;
+use crate::own_host::{Order, RECORDINGS};
 use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
@@ -1029,6 +1030,13 @@ pub fn install(
         .then(|| std::fs::File::create(folder.join("rebuilt.txt")).ok())
         .flatten()
         .map(std::io::BufWriter::new);
+    if let Some(host) = joining
+        .own_host
+        .as_ref()
+        .filter(|own| own.about().is_none())
+    {
+        host.order(Order::Record(folder.join(RECORDINGS)));
+    }
     app.insert_resource(crate::sim_host::LiveRules(joining.client().rules()));
     // Until the host's snapshots come, the stage's own start is shown.
     let first = Presented::new(start);
@@ -1065,6 +1073,7 @@ pub fn install(
         followed: None,
         contacts: None,
         place: None,
+        has_flights: has_flights(&level, lifecycle.as_ref()),
         ports: Arc::default(),
         others: Vec::new(),
         moved: None,
@@ -1143,6 +1152,13 @@ pub fn install(
         #[cfg(feature = "steam")]
         steam_info: None,
     });
+}
+
+/// Whether ships can fly from the areas of the game into space. They can in the space stage, and
+/// in a world whose areas were planned for flights.
+fn has_flights(level: &Level, lifecycle: Option<&Lifecycle>) -> bool {
+    crate::own_host::has_travel(level.name())
+        || lifecycle.is_some_and(|lifecycle| lifecycle.installer.is_in_space())
 }
 
 /// The loading screen a player sees from joining until the host's world

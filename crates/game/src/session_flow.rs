@@ -1410,12 +1410,17 @@ fn archive_session_artifacts(world: &mut World) {
     let mut files = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
+        if !path.is_file() {
+            // The recordings of a stage whose host has several areas.
+            if name == crate::own_host::RECORDINGS {
+                let name = name.to_string();
+                files.push((path, name));
+            }
+            continue;
+        }
         let is_session_file = matches!(
             name,
             "inputs.kjkr"
@@ -1649,6 +1654,10 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
         ] {
             std::fs::write(dir.join(name), body).map_err(|e| format!("write {name}: {e}"))?;
         }
+        let part = std::path::Path::new(crate::own_host::RECORDINGS).join("000000000001.kjkr");
+        std::fs::create_dir_all(dir.join(crate::own_host::RECORDINGS))
+            .and_then(|()| std::fs::write(dir.join(&part), b"part"))
+            .map_err(|e| format!("write the recording of a stage: {e}"))?;
 
         let mut world = probe_world();
         world.insert_resource(console::RunFolder(dir.clone()));
@@ -1713,6 +1722,10 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
             if !dir.join("session-001").join(name).is_file() {
                 return Err(format!("session-001/{name} missing"));
             }
+        }
+
+        if dir.join(&part).exists() || !dir.join("session-001").join(&part).is_file() {
+            return Err("the recordings of a stage are not in session-001".into());
         }
 
         // An empty teardown does not consume a session archive index.

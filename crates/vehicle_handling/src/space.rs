@@ -410,7 +410,9 @@ fn touches(
         return Contact::Free;
     }
     let belly = fmax(-step.vehicle.bounds.0[2], 0.1);
-    under(craft, step, down, belly).map_or(Contact::Free, |ground| {
-        ground.contact((craft, arrives), step, (down, belly))
-    })
+    under(craft, step, down, belly)
+        .filter(|ground| ground.carries(craft, step, (down, belly)))
+        .map_or(Contact::Free, |ground| {
+            ground.contact((craft, arrives), step, down)
+        })
 }

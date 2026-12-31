@@ -9,9 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
-use sim::{Checkpoint, UniverseRecording};
+use net::NetTime;
+use net::session::server::Server;
+use sim::{Checkpoint, Universe, UniverseRecording};
 
-use crate::host::Landed;
+use crate::host::{Landed, UniverseHost};
 
 /// The end of the names of the files.
 const ENDS: &str = "kjkr";
@@ -99,6 +101,25 @@ impl Recorder {
     pub fn note(&mut self, landed: Vec<Landed>) {
         for tick in landed {
             self.send(Job::Tick(Box::new(tick)));
+        }
+    }
+
+    /// Takes the ticks that `host` has finished, and a copy of its universe when the next part
+    /// begins.
+    pub fn follow(
+        &mut self,
+        landed: Vec<Landed>,
+        now: NetTime,
+        (host, server): (&mut UniverseHost, &mut Server),
+    ) {
+        let tick = landed.last().map_or(host.tick(), |last| last.tick);
+        self.note(landed);
+        if self.wants(tick) {
+            let (copy, landed) = host.with_universe(now, server, Universe::checkpoint);
+            self.note(landed);
+            if let Some(copy) = copy {
+                self.begin(copy);
+            }
         }
     }
 

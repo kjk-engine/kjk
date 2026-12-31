@@ -12,12 +12,14 @@ use sim::moves::view_angles;
 use sim::probe::{Checks, check};
 use sim::{Command, Level, TickInput, TravelStep, UniverseRecording};
 use sim_core::CellId;
+use sim_core::universe::CellFrame;
+use sim_world::craft::Contact;
 use sim_world::motion::MotionState;
 
 use crate::docks::{ABOARD, level_of};
 use crate::guns::put_as;
 use crate::travel::{GUEST, PILOT, Trip, catalogs_with, id, level_for};
-use crate::{CELL as FIELD, COURIER, TICKS_A_SECOND, ground, soles};
+use crate::{CELL as FIELD, COURIER, Drive, TICKS_A_SECOND, ground, soles};
 
 /// The stairs of the courier.
 pub(crate) const STAIRS: &str = r#"
@@ -317,6 +319,40 @@ fn no_room() -> Result<String, String> {
     )
 }
 
+/// A ship comes down on uneven ground. A flat rock is under its middle, so its hull stands on the
+/// rock and is 30 cm above the rest of the ground. The ramp comes down there too, and people walk
+/// out and back in.
+fn on_a_rock() -> Result<String, String> {
+    let [x, y] = SHIP_AT;
+    let rock = Solid::level([x - 1.0, y - 1.0, 0.0], [x + 1.0, y + 1.0, 0.3]);
+    let mut trip = Trip::landed(Trip::area("rock", ground().with(rock))?)?;
+    trip.walks(AT_DOOR)?;
+    let (out, on) = trip.walks(THROUGH_DOOR)?;
+    trip.walks(BESIDE_RAMP)?;
+    let (back, inside) = trip.walks([BESIDE_RAMP[0], 3.5])?;
+    check(
+        out == FIELD && on[2].abs() < 0.05 && back == ABOARD,
+        format!(
+            "the second player comes out at {on:.2?} in {} and goes back in to {inside:.2?} in {}",
+            out.0, back.0
+        ),
+    )
+}
+
+/// Whether the ship `vehicle` stands on the ground of `level` half a second after its middle was at
+/// `at`, looking along `facing_deg`. Only such a ship lets down its ramp.
+pub fn stands(
+    level: &Level,
+    vehicle: &str,
+    (at, facing_deg): ([f32; 3], f32),
+) -> Result<bool, String> {
+    let mut drive = Drive::among_cells(1, level.clone(), CellFrame::root(FIELD), 1)?;
+    let ship = put_as(&mut drive, vehicle, at, (facing_deg, [0.0; 3]), |_| {})?;
+    drive.run(Command::default(), 0.5);
+    let craft = drive.universe.craft(ship).and_then(|craft| craft.body);
+    Ok(craft.ok_or("the ship is gone")?.contact == Contact::Ground)
+}
+
 /// The same walk is the same after loads, with the cells in the other order, and in a
 /// recording.
 fn repeats() -> Result<String, String> {
@@ -392,6 +428,7 @@ pub fn probes() -> Checks {
             left_behind(),
         ),
         ("a ramp without room at its foot", no_room()),
+        ("the ramp of a ship on uneven ground", on_a_rock()),
         ("a ship whose pilot is gone", stays_for_people()),
         (
             "a walk over ramps that is saved, turned round and replayed",

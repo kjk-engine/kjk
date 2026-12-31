@@ -233,6 +233,8 @@ mod net_thread;
 pub mod odyssey_anim;
 pub mod own_character;
 pub mod own_host;
+#[cfg(feature = "probes")]
+pub mod own_host_probes;
 pub mod pad;
 mod party_calls;
 pub mod passes;

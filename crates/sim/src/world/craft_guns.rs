@@ -516,7 +516,7 @@ fn fly(
         .collect();
 
     let mut found: Vec<(CraftShot, Vec3, Struck)> = Vec::new();
-    level.0.with(states.as_deref(), |world| {
+    level.0.with_for_crafts(states.as_deref(), |world| {
         // Whether the shot still flies after the tick.
         let mut goes_on = |shot: &CraftShot, tick: [u64; 2], range: &Range<'_>| {
             let Some(kind) = catalog.shot(shot.kind) else {

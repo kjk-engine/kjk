@@ -1,7 +1,7 @@
 //! The star systems of KOTOR and KOTOR 2 (`space_kotor`) compared with the installed
 //! games. A planet has the name, the model and the picture of its row in
 //! `planetary.2da`, and every area is there and has the name that its record gives. Every
-//! landing place has ground, and the courier fits on it.
+//! landing place has ground, and the courier fits and stands on it.
 
 use std::sync::Arc;
 
@@ -182,7 +182,7 @@ fn room_to_land(game: Game) -> Result<String, String> {
         wrong.is_empty() && places > 0,
         match wrong.is_empty() {
             true => format!(
-                "the courier fits on all {places} places in {} areas",
+                "the courier fits and stands on all {places} places in {} areas",
                 sites.len()
             ),
             false => wrong.join("; "),
@@ -254,6 +254,13 @@ fn uneven_places(level: &Level, site: &SiteRecord) -> Result<Vec<String>, String
         let room = sim::landing_room(level, ship, landing).ok_or("there is no courier")?;
         if !fits(&room) {
             wrong.push(format!("{} place {nth}: {room:?}", site.module));
+        }
+        // The ramp of a ship that floats stays up, and nobody can get out.
+        if !vehicle_probes::ramps::stands(level, SHIP, (room.middle, landing.facing_deg))? {
+            wrong.push(format!(
+                "{} place {nth}: the courier does not stand on the ground, {room:?}",
+                site.module
+            ));
         }
     }
     Ok(wrong)

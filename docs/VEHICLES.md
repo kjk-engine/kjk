@@ -142,7 +142,8 @@ The stage has the ships, the scripts and the creatures of one game. It is the ga
 that `--profile` names, and otherwise KOTOR, or KOTOR 2 when only KOTOR 2 is installed.
 
 A host runs inside of the player's program for this (`kjk_game::own_host`), and the player's
-own game joins it. The stage cannot be saved. The options of `kjk play` for scripts, such as
+own game joins it. The stage cannot be saved. The run folder gets recordings of the last hour
+([`RUN.md`](RUN.md), "The run folder"). The options of `kjk play` for scripts, such as
 `--moves`, `--aim`, `--at`, `--hostile`, `--ally` and `--replay`, start the stage without such a
 host. No ship can leave it then.
 
@@ -2010,6 +2011,10 @@ from the X axis of the star system. `after_s` counts from the moment when the fi
 player comes there. The section "Points of interest" in
 [STAR-SYSTEMS.md](STAR-SYSTEMS.md) has an example.
 
+The fight is in open space, so nothing of the area stops a ship or a shot. In `m12ab` that is the
+dome with the picture of the stars, which is about 700 m away from the ship of the players. In
+`505ond` the ships also fly through the ground and the buildings.
+
 The first player gets the seat in `seat`. The other players and the companions who
 follow get the other seats, and seats with turrets come first. A companion never gets a
 seat that steers. Players for whom the ship has no seat do not take part.
@@ -2269,7 +2274,8 @@ character cannot hurt. A mod changes the numbers with records of the same names.
 
 A ship has touched down when its belly is on the ground, the ground is not too steep, and the ship
 does not sink too fast. The rules `vehicles.landing.slope_deg` and `vehicles.landing.sink_m_s` set
-these limits. Rays under the four corners of the hull look for the ground.
+these limits. Rays under the four corners of the hull look for the ground. On uneven ground a ship
+also stands when only a part of its hull is on the ground, because it can sink no further.
 
 In air every ship can do this. In space a ship needs landing gear, which is the field
 `hover_height_m` of its handling record. The courier, the freighter and the boarding pod have it.

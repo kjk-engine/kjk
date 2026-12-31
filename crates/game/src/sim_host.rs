@@ -380,6 +380,9 @@ pub struct OwnView {
     /// Where the cell that is shown is in the galaxy. Only the host knows it. For the room
     /// inside of a ship it is where the cell is in which the ship flies.
     pub place: Option<PlaceTold>,
+    /// Whether ships can fly from an area into space in this game. The host tells no `place`
+    /// before the first take-off, so the pilot of a ship on the ground needs this.
+    pub has_flights: bool,
     /// The crafts at the ports of a station that lead into the cell that is shown. The host tells
     /// them, because the snapshots of this cell do not have them.
     pub ports: Arc<[sim::CraftAtPort]>,

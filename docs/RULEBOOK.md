@@ -13800,7 +13800,7 @@ A ship that flies off from the deck of another craft leaves it with 2 m/s.
 
 <a id="vehicles-landing-stands-m"></a>**Height of a Standing Ship** = **0.2 m** · `vehicles.landing.stands_m`
 
-A ship stands on the ground when its belly is less than 0.2 m above it. A ship that lands or that somebody calls is put 0.15 m above the ground.
+A ship stands on the ground when its belly is less than 0.2 m above it. On uneven ground it also stands when only a part of its hull is that close to the ground. A ship that lands or that somebody calls is put 0.15 m above the ground.
 
 <sub>Source: ours. Code: `vehicle_handling::ground::Under::carries`.</sub>
 

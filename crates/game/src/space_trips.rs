@@ -23,16 +23,10 @@ const JUMPS: usize = 20;
 /// - A ship in space can jump to the nearest [`JUMPS`] other star systems, the nearest one
 ///   first.
 pub fn choices(level: &Level, place: &InGalaxy, travel: Option<&Travel>) -> Vec<TravelOrder> {
+    if let Some(orders) = without_place(level, travel) {
+        return orders;
+    }
     let stars = level.universe();
-    match travel {
-        Some(Travel::Charging { .. } | Travel::Cruise(_)) => return vec![TravelOrder::Stop],
-        Some(Travel::Jump(_) | Travel::Descent(_)) => return Vec::new(),
-        Some(Travel::Moored(_)) => return vec![TravelOrder::Go(Goal::Launch)],
-        None => {}
-    }
-    if !level.is_open_space() && stars.landable_in(level.name()).is_some() {
-        return vec![TravelOrder::Go(Goal::Launch)];
-    }
     let goals: Vec<Goal> = match place.spot {
         None => Vec::new(),
         Some(Spot::In { system, at_mm }) => {
@@ -53,6 +47,20 @@ pub fn choices(level: &Level, place: &InGalaxy, travel: Option<&Travel>) -> Vec<
         .chain(jumps)
         .map(TravelOrder::Go)
         .collect()
+}
+
+/// The orders of [`choices`] when they do not depend on where the ship is in the galaxy. The host
+/// tells the players the place only after the first take-off. Until then a ship can only take off,
+/// or stop again.
+pub fn without_place(level: &Level, travel: Option<&Travel>) -> Option<Vec<TravelOrder>> {
+    match travel {
+        Some(Travel::Charging { .. } | Travel::Cruise(_)) => return Some(vec![TravelOrder::Stop]),
+        Some(Travel::Jump(_) | Travel::Descent(_)) => return Some(Vec::new()),
+        Some(Travel::Moored(_)) => return Some(vec![TravelOrder::Go(Goal::Launch)]),
+        None => {}
+    }
+    let is_area = !level.is_open_space() && level.universe().landable_in(level.name()).is_some();
+    is_area.then(|| vec![TravelOrder::Go(Goal::Launch)])
 }
 
 /// The jumps to other star systems from `from`.

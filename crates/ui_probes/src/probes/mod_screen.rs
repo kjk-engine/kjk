@@ -10,7 +10,7 @@ use super::paint::{Fake, button};
 use super::{Check, check, expect};
 use crate::input::{Key, UiInput};
 use crate::intent::{GameAction, Intent, ScreenAct};
-use crate::layout_files::Tokens;
+use crate::layout_files::{File, Tokens, Words};
 use crate::screen::{Frame, Stack};
 use crate::screen_files::{self, Cursor, Pause};
 use crate::screens::mod_screen::ModScreenView;
@@ -32,6 +32,7 @@ pub fn all() -> Vec<Check> {
         check("mod_screen_back", back()),
         check("mod_screen_files", files()),
         check("mod_screen_title", title()),
+        check("mod_screen_no_value_yet", no_value_yet()),
         check("mod_screen_time", time()),
         check("mod_tables", tables()),
     ]
@@ -421,6 +422,29 @@ fn title() -> Result<String, String> {
         && shown[0].as_deref() == Some("Market")
         && shown[1].as_deref() != Some("Market");
     expect(&told, is_right).map(|()| told)
+}
+
+/// A label that shows a value of the mod is empty until the mod sends the value, also when the
+/// label is a copy of one of the game that has other words. A label with words of its own in the
+/// file shows those until then.
+fn no_value_yet() -> Result<String, String> {
+    let tokens = Tokens::read()?;
+    let read = |label: &str| {
+        let text = format!(
+            "[screen]\n[[control]]\ntag = \"LBL_SAID\"\npart = \"optsound:LBL_MUSIC\"\n{label}\n"
+        );
+        let screen = screen_files::parse(("my-mod", "market"), "market.toml", &text, &tokens)?;
+        let (File::Override { controls, .. } | File::Standalone { controls, .. }) = screen.layout;
+        Ok::<_, String>(controls.first().and_then(|control| control.words.clone()))
+    };
+    let words = [
+        read("bind_text = \"mod:my-mod:said\"")?,
+        read("bind_text = \"mod:my-mod:said\"\ntext = \"Welcome\"")?,
+        read("")?,
+    ];
+    let own = |text: &str| Some(Words::Own(text.to_string()));
+    let told = format!("the words of the three labels are {words:?}");
+    expect(&told, words == [own(""), own("Welcome"), None]).map(|()| told)
 }
 
 /// A long table keeps the rows near the last page. A shorter one drops the rows past its end.
