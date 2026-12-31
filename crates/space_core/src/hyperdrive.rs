@@ -375,6 +375,10 @@ impl TravelRules for Hyperdrive {
     }
 
     fn arrives_m(&self, numbers: &[f32], ask: &Arrival<'_>) -> f64 {
+        let poi = ask.catalog.poi(ask.at);
+        if let Some(own_km) = poi.and_then(|poi| poi.record.arrive_km) {
+            return own_km * 1_000.0;
+        }
         let numbers = Numbers(numbers);
         let radius_m = ask.catalog.radius_mm(ask.at) as f64 / 1_000.0;
         let own = radius_m * numbers.arrive_radii();

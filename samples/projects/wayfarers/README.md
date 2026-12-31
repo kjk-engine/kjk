@@ -33,6 +33,8 @@ path = "samples/projects/wayfarers/rules/together"
   there, it tries four other places, and the screen says where it is. The mod writes down the
   permanent number of the ship in a table, so the ship stays theirs after a save.
 - **Places to find.** The first character who flies to a place gets 200, 300 or 500 credits.
+  At the Drifting Cargo there are four cargo capsules close to each other. The flight ends about 4
+  kilometres away from them, and the pilot flies the rest of the way without the fast flight.
 - **Wrecks.** A pilot who docks at a ship that is out of action gets 600 credits, once for each
   wreck. A player can walk into the wreck through the port. The Silent Freighter is a barge from
   `records/ships.rec.toml`. Its port is at the end of a 6 m long tube at the nose, so the wings of

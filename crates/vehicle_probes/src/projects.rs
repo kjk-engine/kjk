@@ -422,6 +422,29 @@ impl Play {
         self.until(&what, 300, |play| play.is_at(ship, id(place)))
     }
 
+    /// How many objects are at the point of interest `place`, and how far the nearest one is from
+    /// `ship`, in metres.
+    fn capsules(&mut self, ship: SimId, place: &str) -> Result<(usize, f64), String> {
+        let there = self.drive.universe.encounter_objects();
+        let objects: Vec<SimId> = there
+            .filter(|(at, _)| *at == id(place))
+            .map(|(_, object)| object)
+            .collect();
+        let own = self.craft(ship)?.body.ok_or("the ship has no body")?;
+        let own = own.body.pos.metres();
+        let mut nearest = f64::INFINITY;
+        for object in &objects {
+            let body = self.craft(*object)?.body.ok_or("an object has no body")?;
+            let at = body.body.pos.metres();
+            let far = (0..3)
+                .map(|axis| (at[axis] - own[axis]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            nearest = nearest.min(far);
+        }
+        Ok((objects.len(), nearest))
+    }
+
     /// The ship of the player `seat` jumps to `goal` and comes out at `place`. When something
     /// pulls it out of its jump on the way, the pilot jumps again.
     fn jumps(&mut self, seat: u8, ship: SimId, (goal, place): (&str, &str)) -> Result<(), String> {
@@ -640,6 +663,9 @@ const FINDS: [(&str, i64); 3] = [
     ("wayfarers:poi/drifting_cargo", 200),
 ];
 
+/// The capsules are at most this far away when a flight to them ends, in metres.
+const SEEN_M: f64 = 5_000.0;
+
 /// Wayfarers with the session rules in `rules`. Every player has called the own ship and sits in
 /// it.
 fn wayfarers(rules: &str, host: Host) -> Result<(Play, Vec<SimId>), String> {
@@ -724,6 +750,12 @@ fn wayfarers_alone() -> Result<String, String> {
         play.cruises(0, ships[0], place)?;
         play.wait(1.0);
     }
+    let (count, nearest_m) = play.capsules(ships[0], cargo)?;
+    if count != 4 || nearest_m > SEEN_M {
+        return Err(play.failed(&format!(
+            "{count} capsules are at the Drifting Cargo and not 4, and the nearest is {nearest_m:.0} m away"
+        )));
+    }
     let (group, own) = play.credits()?;
     if group != 1_000 || own != [0] {
         return Err(play.failed(&format!(
@@ -731,7 +763,7 @@ fn wayfarers_alone() -> Result<String, String> {
         )));
     }
     Ok(format!(
-        "the player found three places, and the group has {group} credits. {}",
+        "the player found three places, the nearest of four capsules was {nearest_m:.0} m away, and the group has {group} credits. {}",
         play.repeats()?
     ))
 }

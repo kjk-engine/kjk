@@ -1003,6 +1003,7 @@ A `poi` needs the fields `name` and `parent`.
 | `name` | The name that the player reads. |
 | `parent`, `orbit`, `at_km` | Where the place is, as for a station. |
 | `radius_km` | A ship within this distance is at the place and moves along with it. It is 50 without this field. |
+| `arrive_km` | How far from the place a fast flight or a jump to it ends, in kilometres. It has to be more than 0 and at most `radius_km`. Without this field the travel rules decide, and that is 15 kilometres with kjk's rules. Ships and objects appear only within `space.traffic.near_m`, which is 9 kilometres. So a place with small objects needs a number below that. A fast flight ends about 4 kilometres away at the least, because the ship is too slow for it from there on. |
 | `what` | A word for what the place is. A crate that decides who comes to the place can look for it (`space_api::EncounterProvider`). |
 | `encounter` | The ships: a record of the kind `encounter` without `ship` and without `replaces`. [`VEHICLES.md`](VEHICLES.md) has all of its fields. |
 | `objects` | The objects, in groups that each have a name of their own. The next table has the fields of a group. |
