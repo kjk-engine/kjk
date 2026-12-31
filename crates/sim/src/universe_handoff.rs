@@ -666,7 +666,8 @@ impl Universe {
     ///
     /// As many of them are kept as the universe has seats. When there is one more, the one
     /// that was stored first is gone for good. Otherwise players who come and leave could fill
-    /// the universe with them.
+    /// the universe with them. The things of its group or of the party stay, also when nobody is
+    /// in that group any more. The next player who joins the group gets them.
     fn store_character(&mut self, seat: Seat) -> Result<(), Refused> {
         let (id, home) = self.character_of(seat).ok_or(Refused::Seat(seat))?;
         if let Some(cell) = self.cell_mut(home) {
