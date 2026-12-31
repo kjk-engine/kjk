@@ -277,6 +277,10 @@ pub(crate) enum Verb {
         /// The program of the server, or the `kjk-server` beside this program
         #[arg(long)]
         server: Option<std::path::PathBuf>,
+        /// Begins with this stage: `land`, `travel`, `visit`, `dock`,
+        /// `come-back` or `board`. An earlier trial has to have come this far
+        #[arg(long)]
+        from: Option<String>,
     },
     /// Films three scenes in space without a window and compares the frames
     /// (the experiments E12, E13 and E14 in `docs/EXPERIMENTS.md`). The
@@ -656,8 +660,9 @@ pub(crate) fn run(
                 size: size.unwrap_or((960, 540)),
             })
         }
-        Verb::ServerTrial { server } => server_trial::run(&server_trial::Options {
+        Verb::ServerTrial { server, from } => server_trial::run(&server_trial::Options {
             server,
+            from,
             size: size.unwrap_or((960, 540)),
         }),
         Verb::SpacePictures { only, look, keep } => {

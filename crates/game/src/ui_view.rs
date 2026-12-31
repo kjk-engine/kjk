@@ -1258,9 +1258,9 @@ fn requests(
                 }
             },
             ["close"] => ui.stack.pop(),
-            ["key" | "wheel" | "look" | "stick", ..] => {
+            ["key" | "wheel" | "look" | "stick" | "walk", ..] => {
                 if !picking.script(&words) {
-                    warn!(target: "console", "ui: {words:?} is no key, wheel or look request");
+                    warn!(target: "console", "ui: {words:?} is no key, wheel, look, stick or walk request");
                 }
             }
             ["powerwheel", ..] => {

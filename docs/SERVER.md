@@ -574,6 +574,12 @@ of the games and those of the server are in `kjk-artifacts/server-trial`. Look a
 because the command does not see what is wrong in them. `--server` names another program than the
 `kjk-server` beside the game, and `--size` sets the size of the pictures.
 
+Before each stage the command keeps the saves of the server and of the players in
+`kjk-artifacts/server-trial/before`. When a stage fails, you can start again with this stage and do not
+have to wait for those before it. `kjk server-trial --from travel` begins with the third stage. The
+stages are `arrive`, `land`, `travel`, `visit`, `dock`, `come-back` and `board`. A trial without
+`--from` deletes what was kept.
+
 ### Many players and killed processes
 
 The example `proof` starts a process for each part of the server, and it needs no files of the games:
