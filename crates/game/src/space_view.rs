@@ -207,6 +207,9 @@ struct CellSky {
     /// The place that its box was painted for or is painted for now.
     painted_for: Option<InGalaxy>,
     bodies: Bodies,
+    /// How the bodies are turned along the axes of the cell ([`lean`]). They have none before the
+    /// first frame.
+    lean: Option<Quat>,
     /// How the sky is turned against the cell.
     turn: Quat,
     /// The player saw it in the last frame. The bodies of a sky that nobody saw meanwhile are at
@@ -244,6 +247,13 @@ impl CellSky {
             self.painted_for = Some(at);
             let (universe, name) = (Arc::clone(universe), name.to_string());
             self.begin(move || stars(&universe, Some(&at)).pictures(&name));
+        }
+        // A ship that has risen from an area gets a place in space, and its cell gets the axes of
+        // that place.
+        let new = lean(&at);
+        let had = self.lean.replace(new).filter(|had| *had != new);
+        if let Some(had) = had {
+            self.bodies.lean(new * had.inverse());
         }
         let bodies = space_bodies::seen(universe, &at);
         let sun = space_sky::sun_of(&bodies);
