@@ -619,8 +619,6 @@ record! {
 record! {
     /// How a system or a body looks.
     pub struct LookRecord {
-        /// The texture of the surface or of the sky.
-        texture: Option<String> = None,
         /// The model that the galaxy map shows.
         model: Option<String> = None,
         /// The picture on the galaxy map.
