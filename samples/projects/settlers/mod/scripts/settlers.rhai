@@ -53,6 +53,7 @@ fn asks(who, what, ship, parts) {
     let number = if last == () { 1 } else { last + 1 };
     kv_set("trades", number);
     table_set("orders", number, `${what} ${who} ${ship}`);
+    say(who, "The trade waits for the program of the project.");
     request_trade(number, who, parts);
 }
 
@@ -81,6 +82,10 @@ fn accepted(number) {
         say(who, "The new engine is in its place.");
     } else if parts[0] == "tax" {
         say(who, "The town thanks you.");
+    } else if parts[0] == "welcome" {
+        say(who, `Welcome. The town gave you ${FIRST_CREDITS} credits.`);
+    } else {
+        say(who, "You have your credits back.");
     }
     emit_event("settlers.traded", parts[0], who, ());
     shows(who);
@@ -97,7 +102,12 @@ fn refused(number, reason) {
         table_remove("settlers", permanent_id(who));
         add_fame(who, TOWN, -KNOWN);
     }
-    say(who, if reason == "money" { "You have too few credits." } else { `The trade was refused: ${reason}` });
+    say(who, switch reason {
+        "money" => "You have too few credits.",
+        // The setting `trade_approval_s` in `mod.toml` says how long a trade waits.
+        "time" => "No answer came. Trades need the program settlers-server.",
+        _ => `The trade was refused: ${reason}`,
+    });
     emit_event("settlers.refused", `${parts[0]} ${reason}`, who, ());
     shows(who);
 }
