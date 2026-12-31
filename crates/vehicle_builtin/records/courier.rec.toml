@@ -4,7 +4,7 @@ record = "kjk.vehicles:vehicle/courier"
 [fields]
 name = "Courier"
 mass_kg = 24000
-max_mass_kg = 27000
+max_mass_kg = 28000
 # The wings are short. They reach 1.6 m past the airlock, so that the airlock gets close enough to
 # the flat side of another ship.
 hull = [

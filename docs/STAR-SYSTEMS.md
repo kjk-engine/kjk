@@ -29,6 +29,8 @@ crates" on, is for people who work on kjk.
 - The landing ports on planets and moons have day and night (`docs/SERVER.md`, "The world").
 - A generator makes up star systems around Halvane. A ship can jump to them as to any
   other star system.
+- Three freighters fly goods between the two planets of Halvane that have a market, Halvane Prime and
+  Cinder. The waystation has no market, and a mod can bring one for it.
 - Citadel Station, the mine of Peragus, Yavin Station and the Star Forge have a hull in space. A
   ship can dock at them, and the port leads into an area of the game ("Ports that lead into an
   area"). Shots damage the stations, and Citadel Station has turrets ("Stations that fight").
@@ -519,6 +521,9 @@ These areas of the games have landing places.
 | KOTOR 2 | Dantooine | The Khoonda plains, the courtyard of the enclave |
 | KOTOR 2 | Korriban | The Valley of the Dark Lords |
 | KOTOR 2 | Malachor V | The surface |
+
+KOTOR 2 names the planet M4-78 and has no module for it. The galaxy map shows the planet, and a ship
+can fly there, but it has no landing place. A mod that adds such a module can add a site for it.
 
 Each landing place is large enough for the courier. The other areas in the
 records have no free ground of this size.

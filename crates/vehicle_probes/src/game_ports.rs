@@ -56,6 +56,9 @@ fn records() -> Result<String, String> {
             if hull.record.least_hull_points == 0 || !hull.record.spared {
                 wrong.push(format!("{name} can be destroyed"));
             }
+            if hull.record.sensors_m <= 0.0 || !hull.record.repairs_docked {
+                wrong.push(format!("{name} has no sensors or no workshop"));
+            }
             if universe.ports_of(station).next().is_none() {
                 wrong.push(format!("{name} has no port"));
             }

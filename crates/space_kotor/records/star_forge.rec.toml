@@ -85,13 +85,15 @@ outside = [
     { at = [0.0, 0.0, 516.0], half = [8.3, 8.3, 0.6], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
     { at = [0.0, 0.0, -555.0], half = [12.0, 12.0, 7.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
 ]
-# Nobody can damage a station of the story.
 # The story needs the station, so its hull never has less than a quarter of its points.
 hull_points = 2000000
 least_hull_points = 500000
 armour = "capital"
 shield_sides = "quadrants"
 spared = true
+sensors_m = 16000.0
+# The workshop repairs every ship that is docked.
+repairs_docked = true
 signature = 5.0
 
 [records.fields.hardpoints.dock]

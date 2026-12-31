@@ -176,6 +176,33 @@ vehicle = "kjk.vehicles:vehicle/waystation"
 space_radius_km = 100
 orbit = { radius_km = 14_000, period_days = 0.19, phase_deg = 57, tilt_deg = 30, node_deg = 119 }
 
+# The two planets with people trade with each other. The waystation has no market, so that a mod can
+# bring one for it.
+[[records]]
+record = "kjk.space:market/halvane_prime"
+[records.fields]
+at = "kjk.space:body/halvane_prime"
+goods.food = { good = "kjk.space:good/food", stock = 600, most = 1_000, per_hour = 30 }
+goods.medicine = { good = "kjk.space:good/medicine", stock = 80, most = 200, per_hour = 3 }
+goods.ore = { good = "kjk.space:good/ore", stock = 200, most = 1_000, per_hour = -25 }
+
+[[records]]
+record = "kjk.space:market/cinder"
+[records.fields]
+at = "kjk.space:body/cinder"
+goods.ore = { good = "kjk.space:good/ore", stock = 700, most = 1_000, per_hour = 40 }
+goods.food = { good = "kjk.space:good/food", stock = 100, most = 400, per_hour = -10 }
+goods.medicine = { good = "kjk.space:good/medicine", stock = 20, most = 100, per_hour = -2 }
+
+[[records]]
+record = "kjk.space:traffic/halvane_traders"
+[records.fields]
+name = "Trader"
+fleets = 3
+ship = "kjk.vehicles:vehicle/freighter"
+pilot = "kjk.vehicles:pilot/trader"
+places = ["kjk.space:body/halvane_prime", "kjk.space:body/cinder"]
+
 [[records]]
 record = "kjk.space:look/halvane_sky"
 [records.fields]
