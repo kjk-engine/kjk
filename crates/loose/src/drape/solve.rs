@@ -70,6 +70,10 @@ const STARTS: f32 = 0.1;
 /// only breathes would otherwise leave it stiff.
 const WAKES: f32 = 0.75;
 
+/// The latest time after the last fast movement of a body that then stands perfectly still at
+/// which the cloth rests, in seconds, also when a skirt has to go back to its pose.
+const LATEST: f32 = 1.9;
+
 const UPRIGHT: f32 = 0.7;
 
 /// A point is folded up when it is this much higher than the bones would carry it, and closer
@@ -602,7 +606,12 @@ impl Drape {
             } else if stay > MANY * count && (self.stirs || self.stirred > WAKES * 0.7) {
                 // The cloth of a body that stands perfectly still comes to rest, and nothing
                 // wakes it up again.
-                self.stirred = self.stirred.max(WAKES);
+                let wakes = if self.stirs {
+                    WAKES
+                } else {
+                    WAKES.min((LATEST - self.caught) / CALMS)
+                };
+                self.stirred = self.stirred.max(wakes);
                 self.folded[own].fill(0.0);
                 back = Back {
                     left: FALLS,
