@@ -110,14 +110,22 @@ fn seat_beside_a_target() -> Result<String, String> {
 /// What the use key does with KOTOR's controls beside a bike, while the game itself selects
 /// somebody whom the player can talk to and who stands `ahead_m` metres in front of the player.
 /// `preset` is the option for the controls of this mode. The line about the bike, whether somebody
-/// is selected, and what the key asks for.
+/// is selected, and what the key asks for. Somebody who `follows` is a companion of the player.
 fn use_beside_somebody(
     ahead_m: f32,
     preset: &str,
+    follows: bool,
 ) -> Result<(Option<String>, bool, Vec<Action>), String> {
     let mut drive = on_foot::beside_a_talker([ahead_m, 0.0, 0.0])?;
     drive.step(Command::default(), None);
-    let now = Arc::new(drive.snapshot()?);
+    let mut now = drive.snapshot()?;
+    if follows {
+        let mut entities = now.entities.iter_mut();
+        let one = entities.find(|entity| matches!(entity.kind, sim::Kind::Object(..)));
+        let fighter = one.and_then(|entity| entity.fighter.as_mut());
+        fighter.ok_or("nobody can follow")?.mind.leader = Some(Seat(0));
+    }
+    let now = Arc::new(now);
     let mode = SimModeSpec {
         mod_index: 0,
         caps: ModeCaps::KOTOR_CONTROLS,
@@ -155,11 +163,13 @@ fn use_beside_somebody(
 /// With KOTOR's controls the use key talks to somebody who stands beside the player, also when a
 /// bike is within reach. When they stand too far away for a talk, the key gets the player on the
 /// bike. It also does so with the Classic KOTOR controls preset, where the key E of the keyboard
-/// only steps from target to target.
+/// only steps from target to target. A companion who follows the player nearly always stands close
+/// enough for a talk. So the key gets the player on the bike there too.
 fn target_in_reach() -> Result<String, String> {
-    let near = use_beside_somebody(1.2, "modern")?;
-    let far = use_beside_somebody(6.0, "modern")?;
-    let steps = use_beside_somebody(1.2, "classic")?;
+    let near = use_beside_somebody(1.2, "modern", false)?;
+    let far = use_beside_somebody(6.0, "modern", false)?;
+    let steps = use_beside_somebody(1.2, "classic", false)?;
+    let companion = use_beside_somebody(1.2, "modern", true)?;
     let talks = |asked: &[Action]| {
         let verb = sim::action::Verb::Talk;
         matches!(asked, [Action::Use { verb: own, .. }] if *own == verb)
@@ -168,10 +178,12 @@ fn target_in_reach() -> Result<String, String> {
     check(
         near.0.is_none()
             && talks(&near.2)
-            && [&far, &steps].map(|(line, _, asked)| line.is_some() && rides(asked)) == [true; 2]
-            && [near.1, far.1, steps.1] == [true; 3],
+            && [&far, &steps, &companion]
+                .iter()
+                .all(|(line, _, asked)| line.is_some() && rides(asked))
+            && [near.1, far.1, steps.1, companion.1] == [true; 4],
         format!(
-            "(the line about the bike, whether somebody is selected, what the key asks for) with somebody 1.2 m away: {near:?}, with somebody 6 m away: {far:?}, with somebody 1.2 m away and the Classic KOTOR controls preset: {steps:?}"
+            "(the line about the bike, whether somebody is selected, what the key asks for) with somebody 1.2 m away: {near:?}, with somebody 6 m away: {far:?}, with somebody 1.2 m away and the Classic KOTOR controls preset: {steps:?}, with a companion 1.2 m away: {companion:?}"
         ),
     )
 }

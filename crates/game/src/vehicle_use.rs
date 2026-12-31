@@ -256,6 +256,9 @@ pub struct Seated {
     pub commands: bool,
     /// Whether the vehicle can fly in space. The host refuses the journey of any other one.
     pub flies_in_space: bool,
+    /// Whether the player can send the ship on a journey from this seat. Nobody can who controls
+    /// it from a distance, because the character would stay behind.
+    pub travels: bool,
     /// The order that the ship carries out by itself.
     pub helm: Option<Helm>,
     /// How the ship travels through the galaxy.
@@ -530,6 +533,7 @@ impl VehicleUse {
                 steers: true,
                 commands: true,
                 flies_in_space: false,
+                travels: true,
                 helm: None,
                 travel: None,
                 side_keys_turn: false,
@@ -848,19 +852,17 @@ pub(crate) fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) 
     });
     let steers = def.steering(seats) == Some(usize::from(seat));
     let side_keys_turn = catalog.side_keys_turn(body);
-    let is_open = (def.seats.get(usize::from(seat)))
-        .is_some_and(|seat| seat.record.open && seat.guns().next().is_none());
+    let own = def.seats.get(usize::from(seat));
+    let is_open = own.is_some_and(|seat| seat.record.open && seat.guns().next().is_none());
+    let commands = own.is_some_and(|seat| seat.commands()) && catalog.flies(body);
     Some(Seated {
         vehicle,
         class: body.class,
         seat,
         steers,
-        commands: def
-            .seats
-            .get(usize::from(seat))
-            .is_some_and(|seat| seat.commands())
-            && catalog.flies(body),
+        commands,
         flies_in_space: def.tuning(sim_core::Medium::Vacuum).is_some(),
+        travels: commands && own.is_some_and(|seat| !seat.is_remote()),
         helm: state.helm,
         travel: state.travel,
         side_keys_turn,
@@ -968,7 +970,7 @@ pub(crate) fn add_take_keys(app: &mut App) {
 
 /// The orders for a journey that the player in the seat `now` can choose from.
 fn trips_of(now: &Seated, own: &OwnView, level: &sim::Level, time_ms: u64) -> Vec<TravelOrder> {
-    if !now.commands || !now.flies_in_space {
+    if !now.travels || !now.flies_in_space {
         return Vec::new();
     }
     // A pilot whose ship cannot land can bring it back into space.

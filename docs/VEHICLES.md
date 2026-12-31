@@ -66,9 +66,11 @@ sits in a vehicle, all of these belong to the vehicle, and the screen of the cla
 hidden (`ActiveModeCapabilities::seated` in `crates/game/src/combat_modes.rs`). On foot, the
 use key gets the character into the vehicle that the screen offers, or repairs it. While the mode
 has a target selected and the character is close enough to use it, the use key uses this target
-instead, and the screen offers no vehicle. With the controls preset "Classic KOTOR", the key E
-picks the next target. When the screen offers a vehicle or a repair there, E does that instead,
-and a click uses the target.
+instead, and the screen offers no vehicle. A companion who follows the player is an exception.
+Beside a vehicle, the use key gets the character into the vehicle also while such a companion is
+selected, and a click on the companion begins the talk. With the controls preset "Classic KOTOR",
+the key E picks the next target. When the screen offers a vehicle or a repair there, E does that
+instead, and a click uses the target.
 
 On foot, the space bar pauses the game in this mode and lets it go on. In a vehicle the
 key Z does this ("Pause" in the options), also after the game has paused by itself because an
@@ -755,6 +757,7 @@ has such a seat for a distance of at most 80 m.
 - The character cannot walk or fight in the meantime. Enemies see it where it stands and can hit it
   there.
 - When the vehicle goes to another area or to another part of space, the character stays behind.
+- Nobody can send the vehicle on a journey from this seat, or change its parts.
 - The seat has no `enter_ms`, no `leave_ms` and no `open`.
 - A vehicle with an `inside` cannot have such a seat. The game refuses its record and names the field.
 
